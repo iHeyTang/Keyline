@@ -13,15 +13,18 @@
   pointer-events: none;
 }
 .keyline-segmented-capsule[data-keyline-indicator="sliding"]::before {
-  transition: transform 145ms cubic-bezier(.22, .85, .3, 1),
-    width 145ms cubic-bezier(.22, .85, .3, 1);
+  --keyline-capsule-indicator-motion: 200ms cubic-bezier(.28, .55, .38, 1);
+  transition: transform var(--keyline-capsule-indicator-motion),
+    width var(--keyline-capsule-indicator-motion);
 }
 .keyline-segmented-capsule > button.keyline-button:where([data-variant="capsule"]) { position: relative; }
 .keyline-segmented-capsule[data-keyline-indicator] > .keyline-button:where([data-variant="capsule"]):is([aria-pressed="true"], [aria-selected="true"], :active) {
   background-color: transparent;
 }
-.keyline-segmented-capsule[data-keyline-indicator] > .keyline-button:where([data-variant="capsule"]):is([aria-pressed="true"], [aria-selected="true"]):focus-visible {
-  background-color: var(--keyline-capsule-selected);
+.keyline-segmented-capsule[data-keyline-indicator] > .keyline-button:where([data-variant="capsule"]):focus-visible {
+  background-color: transparent;
+  outline: 1px solid color-mix(in srgb, var(--keyline-capsule-label) 50%, transparent);
+  outline-offset: -2px;
 }
 @media (prefers-reduced-motion: reduce) {
   .keyline-segmented-capsule[data-keyline-indicator="sliding"]::before { transition: none; }
