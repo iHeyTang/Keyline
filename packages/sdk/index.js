@@ -331,8 +331,8 @@ function createClient() {
       status: () => request("hosts.status", undefined, HOSTS_TIMEOUT_MS),
       requestAuthorization: () => request("hosts.requestAuthorization", undefined, HOSTS_TIMEOUT_MS),
       openSettings: () => request("hosts.openSettings", undefined, REQUEST_TIMEOUT_MS),
-      apply: ({ expected, content }) => request("hosts.apply", { expected, content }, HOSTS_TIMEOUT_MS),
-      restore: ({ expected }) => request("hosts.restore", { expected }, HOSTS_TIMEOUT_MS),
+      apply: ({ expected, content }) => request("hosts.apply", { expected, content }),
+      restore: ({ expected }) => request("hosts.restore", { expected }),
     },
     mole: {
       status: () => request("mole.status", undefined, UTILITY_STATUS_TIMEOUT_MS),
