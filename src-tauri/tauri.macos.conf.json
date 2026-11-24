@@ -24,6 +24,7 @@
         "maximizable": false,
         "minimizable": false,
         "skipTaskbar": true,
+        "dragDropEnabled": false,
         "alwaysOnTop": true,
         "visibleOnAllWorkspaces": true,
         "transparent": true,
