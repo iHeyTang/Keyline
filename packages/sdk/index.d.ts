@@ -5,11 +5,11 @@ export type Appearance = "light" | "dark";
 export type JsonValue = null | boolean | number | string
   | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 
-export type CommandArguments = Readonly<Record<string, string | number | boolean>>;
+export type CommandArguments = Readonly<Record<string, string | number | boolean | Blob>>;
 
 export interface CommandResult<Output extends JsonValue = JsonValue> {
   readonly output: Output;
-  readonly artifacts?: readonly { name: string; mimeType: string; text: string }[];
+  readonly artifacts?: readonly ({ name: string; mimeType: string } & ({ text: string } | { data: Blob }))[];
 }
 
 export type CommandHandler<Args extends CommandArguments = CommandArguments> = (args: Args) => CommandResult;

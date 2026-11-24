@@ -160,7 +160,7 @@ npm run dev:mac
 
 命令会增量构建、用本机钥匙串的 Apple Development 身份签名，并重启 `~/Applications/Keyline Dev.app`。首次在「系统设置 → 隐私与安全性 → 辅助功能」添加并启用这份开发包。后续修改代码后重跑同一条命令，新包通过旧包的签名要求校验后才会替换。开发版独立保存扩展、数据和 AI 密钥。运行日志在 `src-tauri/target/keyline-dev.log`。
 
-每次更新 `dev` 后，运行该命令同步共用预览。构建会核对 `dev` 与内置 Hosts 的源码，并将源码版本和 Agent 运行时校验值写入签名包。用 `npm run dev:mac -- --check` 可单独核对已安装开发版。
+每次更新 `dev` 后，运行该命令同步共用预览。构建会核对 `dev` 源码，并将源码版本和 Agent 运行时校验值写入签名包。用 `npm run dev:mac -- --check` 可单独核对已安装开发版。
 
 本机有多个 Apple Development 身份时，初次构建可通过 `KEYLINE_DEV_SIGNING_IDENTITY` 指定证书名称或指纹。只更新开发包时，运行 `npm run dev:mac -- --no-open`。需要前端热更新时，仍可运行 `npm run tauri -- dev`。
 
@@ -191,7 +191,7 @@ npm run tauri -- build --bundles nsis
 
 #### 可选的随应用分发扩展
 
-macOS 安装包内置 Hosts 扩展及签名的系统写入助手。构建时需将 `Keyline-Hosts` 项目放在本项目同级，构建脚本会将插件资源嵌入 Keyline，并随 app 打包写入助手。查阅系统 hosts 和编辑方案无需授权，首次确认应用后才会在「系统设置 → 通用 → 登录项与扩展」请求授权。停用或卸载插件会注销助手。助手保存在上一次成功应用前的文件备份，供恢复操作使用。原生授权与写入需在已签名的 app 中验证，正式分发包需使用 Developer ID 签名并通过 Apple 公证。
+Hosts 是独立安装的 macOS 扩展。在扩展管理中导入 `Keyline-Hosts` 的 `dist/` 可以安装或更新，已有方案由相同的扩展 ID 继续访问。Keyline 的 macOS 安装包提供签名的系统写入助手。查阅系统 hosts 和编辑方案无需授权，首次应用要在「系统设置 → 通用 → 登录项与扩展」授权助手。写入和恢复均需通过 Keyline 的原生对话框确认。停用或卸载插件会注销助手。助手保存在上一次成功应用前的文件备份，供恢复操作使用。原生授权与写入需在已签名的 app 中验证，正式分发包需使用 Developer ID 签名并通过 Apple 公证。
 
 其他扩展可从独立项目构建后放进同一安装包。以下命令在 Keyline 项目根目录运行，各扩展的 `dist/` 需先按各自项目的说明构建。
 

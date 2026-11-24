@@ -316,6 +316,11 @@ function createClient() {
         if (!isRecord(result) || !Object.hasOwn(result, "output")) {
           throw new Error("Keyline returned an invalid command result.");
         }
+        if (Array.isArray(result.artifacts)) {
+          result.artifacts = result.artifacts.map(({ base64, ...artifact }) => typeof base64 === "string"
+            ? { ...artifact, data: new Blob([Uint8Array.from(atob(base64), (character) => character.charCodeAt(0))], { type: artifact.mimeType }) }
+            : artifact);
+        }
         return result;
       },
     },

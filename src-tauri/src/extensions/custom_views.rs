@@ -10,10 +10,11 @@ use tauri::{
     AppHandle, Manager,
 };
 
-use super::{enabled, friendly, hosts, is_link, packages, read_enablement, ExtensionStore};
+use super::{enabled, friendly, is_link, packages, read_enablement, ExtensionStore};
 
 pub(crate) const SCHEME: &str = "keyline-view";
 const MATCHER_FRAME_PATH: &str = "/__matcher__/runner.html";
+const COMMAND_FRAME_NAME: &str = "__command__.html";
 const BUNDLE_PREFIX: &str = "view-";
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_MATCHER_BYTES: u64 = 2 * 1024 * 1024;
@@ -56,7 +57,9 @@ fn safe_path(path: &str) -> bool {
 }
 
 pub(super) fn html_path(path: &str) -> bool {
-    safe_path(path) && content_type(path) == Some("text/html; charset=utf-8")
+    safe_path(path)
+        && !path.eq_ignore_ascii_case(COMMAND_FRAME_NAME)
+        && content_type(path) == Some("text/html; charset=utf-8")
 }
 
 pub(super) fn matcher_path(path: &str) -> bool {
@@ -146,6 +149,7 @@ impl Snapshot {
             };
             if self.paths.len() >= MAX_ENTRIES
                 || !safe_path(&relative)
+                || relative.eq_ignore_ascii_case(COMMAND_FRAME_NAME)
                 || !self.paths.insert(relative.to_ascii_lowercase())
             {
                 return Err("扩展资源路径格式、数量或大小写冲突。".into());
@@ -231,15 +235,6 @@ pub(super) fn read_command(directory: &Path, path: &str) -> Result<String, Strin
     String::from_utf8(bytes).map_err(|_| "扩展命令需要使用 UTF-8 编码。".into())
 }
 
-pub(super) fn read_hosts_command(path: &str) -> Result<String, String> {
-    let bytes = hosts::asset(path)
-        .filter(|bytes| matcher_path(path) && bytes.len() as u64 <= MAX_COMMAND_BYTES)
-        .ok_or("找不到有效的 Hosts 扩展命令。")?;
-    std::str::from_utf8(bytes)
-        .map(str::to_owned)
-        .map_err(|_| "扩展命令需要使用 UTF-8 编码。".into())
-}
-
 fn protocol_address(uri: &Uri) -> bool {
     matches!(
         (uri.scheme_str(), uri.host()),
@@ -248,14 +243,17 @@ fn protocol_address(uri: &Uri) -> bool {
     )
 }
 
-fn matcher_frame_address(uri: &Uri) -> bool {
+fn reserved_frame_origin(uri: &Uri) -> bool {
     let authority = uri.authority().map(|authority| authority.as_str());
     matches!(
         (uri.scheme_str(), authority),
         (Some(SCHEME), Some("localhost"))
             | (Some("http" | "https"), Some("keyline-view.localhost"))
-    ) && uri.path() == MATCHER_FRAME_PATH
-        && uri.query().is_none()
+    ) && uri.query().is_none()
+}
+
+fn matcher_frame_address(uri: &Uri) -> bool {
+    reserved_frame_origin(uri) && uri.path() == MATCHER_FRAME_PATH
 }
 
 fn address(uri: &Uri) -> Option<(&str, &str)> {
@@ -263,17 +261,27 @@ fn address(uri: &Uri) -> Option<(&str, &str)> {
         return None;
     }
     let (id, path) = uri.path().strip_prefix('/')?.split_once('/')?;
+    if path.eq_ignore_ascii_case(COMMAND_FRAME_NAME)
+        && (path != COMMAND_FRAME_NAME || !reserved_frame_origin(uri))
+    {
+        return None;
+    }
     // Reject any alternative URL encoding instead of decoding filesystem paths.
     (packages::valid_id(id) && safe_path(path) && content_type(path).is_some())
         .then_some((id, path))
 }
 
-fn content_policy(id: &str) -> String {
+fn content_policy(id: &str, command_frame: bool) -> String {
     let assets = format!(
         "keyline-view://localhost/{id}/ http://keyline-view.localhost/{id}/ https://keyline-view.localhost/{id}/"
     );
+    let bridge = if command_frame {
+        " 'nonce-keyline-command-bridge'"
+    } else {
+        ""
+    };
     format!(
-        "default-src 'none'; script-src 'wasm-unsafe-eval' {assets}; style-src 'unsafe-inline' {assets}; \
+        "default-src 'none'; script-src 'wasm-unsafe-eval' {assets}{bridge}; style-src 'unsafe-inline' {assets}; \
          img-src data: blob: {assets}; font-src {assets}; connect-src 'none'; \
          object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; \
          sandbox allow-scripts; frame-ancestors tauri: http://tauri.localhost https://tauri.localhost http://127.0.0.1:1420"
@@ -306,23 +314,18 @@ pub(crate) fn serve(app: &AppHandle, label: &str, request: Request<Vec<u8>>) -> 
     let Some((id, path)) = address(request.uri()) else {
         return error_response(StatusCode::NOT_FOUND);
     };
+    let command_frame = path == COMMAND_FRAME_NAME;
     let asset = (|| -> Result<Vec<u8>, String> {
         let store = app.state::<ExtensionStore>();
         let _guard = store.0.lock().map_err(friendly)?;
         if !enabled(&read_enablement(app)?, id) {
             return Err("扩展已停用。".into());
         }
-        if id == hosts::ID {
-            if packages::get(app, id)?.is_none() {
-                return Err("Hosts 扩展未安装。".into());
-            }
-            return hosts::asset(path).map(<[u8]>::to_vec).ok_or_else(|| "找不到 Hosts 扩展资源。".into());
+        let directory = packages::custom_asset_directory(app, id)?;
+        if command_frame {
+            return Ok(include_bytes!("command_frame.html").to_vec());
         }
-        read_asset(
-            &packages::custom_asset_directory(app, id)?,
-            path,
-            MAX_FILE_BYTES,
-        )
+        read_asset(&directory, path, MAX_FILE_BYTES)
     })();
 
     match asset {
@@ -331,7 +334,7 @@ pub(crate) fn serve(app: &AppHandle, label: &str, request: Request<Vec<u8>>) -> 
                 "Content-Type",
                 content_type(path).expect("validated asset type"),
             )
-            .header("Content-Security-Policy", content_policy(id))
+            .header("Content-Security-Policy", content_policy(id, command_frame))
             .header("Access-Control-Allow-Origin", "null")
             .header("X-Content-Type-Options", "nosniff")
             .header("Referrer-Policy", "no-referrer")
@@ -385,6 +388,28 @@ mod tests {
         ] {
             assert!(!matcher_frame_address(&uri.parse().unwrap()), "{uri}");
         }
+    }
+
+    #[test]
+    fn command_frame_is_reserved_to_the_exact_extension_route() {
+        for host in ["keyline-view://localhost", "https://keyline-view.localhost"] {
+            let uri = format!("{host}/keyline.demo/{COMMAND_FRAME_NAME}")
+                .parse()
+                .unwrap();
+            assert_eq!(address(&uri), Some(("keyline.demo", COMMAND_FRAME_NAME)));
+        }
+        for uri in [
+            "keyline-view://localhost/keyline.demo/__command__.HTML",
+            "keyline-view://localhost/keyline.demo/%5F_command__.html",
+            "keyline-view://localhost/keyline.demo/__command__.html?x=1",
+            "keyline-view://localhost:2026/keyline.demo/__command__.html",
+            "keyline-view://example.com/keyline.demo/__command__.html",
+        ] {
+            assert_eq!(address(&uri.parse().unwrap()), None, "{uri}");
+        }
+        assert!(!html_path(COMMAND_FRAME_NAME));
+        assert!(content_policy("keyline.demo", true).contains("'nonce-keyline-command-bridge'"));
+        assert!(!content_policy("keyline.demo", false).contains("'nonce-keyline-command-bridge'"));
     }
 
     #[test]

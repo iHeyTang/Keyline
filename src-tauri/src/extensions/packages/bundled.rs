@@ -7,7 +7,7 @@ use std::{
 use tauri::{path::BaseDirectory, AppHandle, Manager};
 
 use super::{
-    data_path, directory_exists, friendly, hosts, install_new, is_link, package_directory, raycast,
+    data_path, directory_exists, friendly, install_new, is_link, package_directory, raycast,
     read_json, read_manifest, save_json, storage_root, Imported,
 };
 
@@ -115,19 +115,7 @@ pub(crate) fn install(app: &AppHandle) -> Result<bool, String> {
     let root = storage_root(app)?;
     let receipt = data_path(app, RECEIPTS_FILE)?;
     let installed_elsewhere = |id: &str| raycast::has_extension_id(app, id);
-    let mut imported = false;
-    if !hosts::assets().is_empty() && !read_receipts(&receipt)?.contains(hosts::ID) {
-        let package = tempfile::tempdir().map_err(friendly)?;
-        let source = package.path().join(hosts::ID);
-        for (relative, bytes) in hosts::assets() {
-            let path = source.join(relative);
-            fs::create_dir_all(path.parent().ok_or("Hosts 扩展资源路径无效。")?).map_err(friendly)?;
-            fs::write(path, bytes).map_err(friendly)?;
-        }
-        imported = install_from(package.path(), &root, &receipt, installed_elsewhere)?;
-    }
-    imported |= install_from(&directory, &root, &receipt, installed_elsewhere)?;
-    Ok(imported)
+    install_from(&directory, &root, &receipt, installed_elsewhere)
 }
 
 #[cfg(test)]

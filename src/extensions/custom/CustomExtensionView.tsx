@@ -8,6 +8,7 @@ import type { CustomTool, ToolLayout } from "../installed-types";
 import { useExtensionEscape } from "../useExtensionEscape";
 import { createRecordBridge } from "./record-requests";
 import { systemUtilityRequest } from "./system-utility-requests";
+import { commandArguments } from "./web-commands";
 import "./custom-view.css";
 
 type PendingCapture = { id: number; finish: (state: JsonValue | undefined, error?: string) => void };
@@ -205,7 +206,11 @@ export function CustomExtensionView({
         const args = data.args;
         if (data.method === "commands.run" && record(args) && typeof args.commandId === "string"
             && /^[a-z][a-z0-9_]{0,31}$/.test(args.commandId) && record(args.arguments)) {
-          void invoke("extension_run_command", { extensionId, commandId: args.commandId, arguments: args.arguments }).then(
+          const commandId = args.commandId;
+          void commandArguments(args.arguments).then((payload) => {
+            if (frameWindow(surface) !== event.source) return;
+            return invoke("extension_run_command", { extensionId, commandId, ...payload });
+          }).then(
             (value) => {
               if (frameWindow(surface) === event.source) send(surface, { type: "response", id, ok: true, value });
             },

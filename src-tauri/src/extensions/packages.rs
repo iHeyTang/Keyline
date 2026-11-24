@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use super::{
-    commands, custom_views, data_path, friendly, hosts, icons, is_link, read_json, save_json, system_utilities, Imported,
+    commands, custom_views, data_path, friendly, hosts, icons, is_link, read_json, save_json,
+    system_utilities, Imported,
 };
 use crate::raycast;
 
@@ -160,13 +161,15 @@ impl PackageManifest {
             return Err("剪贴板采集需要扩展声明 records 能力。".into());
         }
         if self.has_capability(Capability::HostsManage) && self.id != hosts::ID {
-            return Err("Hosts 写入仅供 Keyline 随应用提供的 Hosts 扩展使用。".into());
+            return Err("Hosts 管理仅供 Keyline Hosts 扩展使用。".into());
         }
 
         if self.has_capability(Capability::MoleManage) && self.id != system_utilities::MOLE_ID {
             return Err("Mole 能力仅供 Keyline-Mole 扩展使用。".into());
         }
-        if self.has_capability(Capability::HomebrewManage) && self.id != system_utilities::HOMEBREW_ID {
+        if self.has_capability(Capability::HomebrewManage)
+            && self.id != system_utilities::HOMEBREW_ID
+        {
             return Err("Homebrew 能力仅供 Keyline-Homebrew 扩展使用。".into());
         }
 
@@ -257,16 +260,6 @@ fn read_installed(directory: &Path, expected: &str) -> Result<PackageManifest, S
     read_installation(directory, expected).map(|(_, manifest)| manifest)
 }
 
-fn hosts_manifest() -> Result<PackageManifest, String> {
-    let bytes = hosts::asset(FILE_NAME).ok_or("系统不支持随应用提供的 Hosts 扩展。")?;
-    let manifest: PackageManifest = serde_json::from_slice(bytes).map_err(friendly)?;
-    manifest.validate()?;
-    if manifest.id != hosts::ID || !manifest.has_capability(Capability::HostsManage) {
-        return Err("随应用提供的 Hosts 扩展清单无效。".into());
-    }
-    Ok(manifest)
-}
-
 fn read_installation(
     directory: &Path,
     expected: &str,
@@ -281,8 +274,7 @@ fn read_installation(
     if !directory_exists(&assets)? {
         return Err("扩展资源不存在。".into());
     }
-    let manifest = if expected == hosts::ID { hosts_manifest()? } else { install.manifest };
-    Ok((assets, manifest))
+    Ok((assets, install.manifest))
 }
 
 pub(super) fn installed_location(app: &AppHandle, id: &str) -> Result<Option<PathBuf>, String> {
@@ -371,7 +363,9 @@ fn install_bundle(
     }
     if let Some(declaration) = &manifest.commands {
         for command in &declaration.commands {
-            custom_views::read_command(staging.path(), &command.entry)?;
+            if let Some(entry) = &command.entry {
+                custom_views::read_command(staging.path(), entry)?;
+            }
         }
     }
     let bundle = staging
@@ -403,9 +397,6 @@ pub(super) fn import(app: &AppHandle, directory: &Path) -> Result<Imported, Stri
         return Err("请选择 Keyline 扩展目录。".into());
     }
     let manifest = read_manifest(directory)?;
-    if manifest.id == hosts::ID {
-        return Err("Hosts 扩展由 Keyline 随应用提供，请通过应用更新安装。".into());
-    }
     if raycast::has_extension_id(app, &manifest.id)? {
         return Err(format!("扩展 ID {} 已被使用。", manifest.id));
     }
@@ -588,6 +579,7 @@ mod tests {
     #[test]
     fn system_utility_capabilities_are_bound_to_extension_ids() {
         for (id, capability) in [
+            (hosts::ID, "hosts.manage"),
             (system_utilities::MOLE_ID, "mole.manage"),
             (system_utilities::HOMEBREW_ID, "homebrew.manage"),
         ] {
@@ -596,6 +588,37 @@ mod tests {
             source["capabilities"] = json!([capability]);
             assert!(validate(source).is_ok(), "{id}");
         }
+    }
+
+    #[test]
+    fn hosts_upgrade_uses_the_installed_manifest_and_retains_saved_records() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let mut value = manifest();
+        value["id"] = json!(hosts::ID);
+        value["title"] = json!("Hosts");
+        value["capabilities"] = json!(["hosts.manage", "records"]);
+        fs::write(source.path().join("index.html"), "Hosts original").unwrap();
+        fs::write(source.path().join("toolbar.html"), "Toolbar").unwrap();
+        install_at(root.path(), source.path(), validate(value.clone()).unwrap()).unwrap();
+        let location = package_directory(root.path(), hosts::ID);
+        let record = location.join(".records/saved-plan");
+        fs::create_dir(record.parent().unwrap()).unwrap();
+        fs::write(&record, "Existing plan").unwrap();
+        let (original, old) = read_installation(&location, hosts::ID).unwrap();
+        assert_eq!(old.title, "Hosts");
+
+        value["title"] = json!("Hosts updated");
+        fs::write(source.path().join("index.html"), "Hosts updated").unwrap();
+        install_at(root.path(), source.path(), validate(value).unwrap()).unwrap();
+        let (active, updated) = read_installation(&location, hosts::ID).unwrap();
+        assert_eq!(updated.title, "Hosts updated");
+        assert_eq!(
+            fs::read_to_string(active.join("index.html")).unwrap(),
+            "Hosts updated"
+        );
+        assert_eq!(fs::read_to_string(record).unwrap(), "Existing plan");
+        assert!(!original.exists());
     }
 
     #[test]
@@ -633,9 +656,14 @@ mod tests {
         assert!(read_manifest(root).err().unwrap().contains("commands"));
         let bundle = "view-RjF53xEMmrft";
         fs::create_dir(root.join(bundle)).unwrap();
-        fs::write(root.join(BUNDLE_INSTALL_NAME), serde_json::to_vec(&json!({
-            "manifest": legacy, "bundle": bundle,
-        })).unwrap()).unwrap();
+        fs::write(
+            root.join(BUNDLE_INSTALL_NAME),
+            serde_json::to_vec(&json!({
+                "manifest": legacy, "bundle": bundle,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         let (_, installed) = read_installation(root, "keyline.tool").unwrap();
         assert!(installed.commands.is_none());
         assert_eq!(installed.agent_tools.unwrap().tools.len(), 1);

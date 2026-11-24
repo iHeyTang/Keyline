@@ -1,27 +1,8 @@
 use serde::Deserialize;
 use serde_json::Value;
-#[cfg(target_os = "macos")]
-use tauri::Manager;
 use tauri::WebviewWindow;
 
 pub(super) const ID: &str = "keyline.hosts";
-
-#[cfg(target_os = "macos")]
-static ASSETS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/hosts-extension.rs"));
-
-#[cfg(not(target_os = "macos"))]
-static ASSETS: &[(&str, &[u8])] = &[];
-
-pub(super) fn assets() -> &'static [(&'static str, &'static [u8])] {
-    ASSETS
-}
-
-pub(super) fn asset(path: &str) -> Option<&'static [u8]> {
-    ASSETS
-        .iter()
-        .find(|(name, _)| *name == path)
-        .map(|(_, bytes)| *bytes)
-}
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
@@ -39,15 +20,13 @@ pub async fn extension_hosts(
     extension_id: String,
     request: HostsRequest,
 ) -> Result<Value, String> {
-    if window.label() != "launcher" || extension_id != ID || ASSETS.is_empty() {
+    if window.label() != "launcher" || extension_id != ID {
         return Err("此窗口或扩展无法访问系统 hosts。".into());
     }
     #[cfg(target_os = "macos")]
-    return super::extension_job(window.app_handle().clone(), move |app| {
-        super::check_tool_capability(app, ID, super::ToolCapability::HostsManage)?;
-        native::perform(app, request)
-    })
-    .await;
+    return tauri::async_runtime::spawn_blocking(move || native::run(&window, request))
+        .await
+        .map_err(super::friendly)?;
 
     #[cfg(not(target_os = "macos"))]
     {
@@ -75,9 +54,13 @@ mod native {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use serde::{Deserialize, Serialize};
     use serde_json::{json, Value};
-    use tauri::AppHandle;
+    use tauri::{AppHandle, Manager, WebviewWindow};
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
-    use super::{unprivileged, HostsRequest};
+    use super::{
+        super::{check_tool_capability, files, friendly, ExtensionStore, ToolCapability},
+        unprivileged, HostsRequest, ID,
+    };
 
     extern "C" {
         fn keyline_hosts_service(action: *const c_char) -> *mut c_char;
@@ -186,15 +169,81 @@ mod native {
         Ok(())
     }
 
-    fn write(app: &AppHandle, request: Value) -> Result<Value, String> {
+    fn require_write_authorization() -> Result<Authorization, String> {
         let authorization = service(c"status")?;
         if authorization != Authorization::Enabled {
             return Err("请先在 macOS 系统设置中授权 Keyline Hosts 助手。".into());
         }
-        Ok(status(authorization, writer(app, request)?))
+        Ok(authorization)
     }
 
-    pub(super) fn perform(app: &AppHandle, request: HostsRequest) -> Result<Value, String> {
+    fn write(app: &AppHandle, request: Value) -> Result<Value, String> {
+        Ok(status(
+            require_write_authorization()?,
+            writer(app, request)?,
+        ))
+    }
+
+    fn write_prompt(
+        request: &HostsRequest,
+    ) -> Result<Option<(&'static str, String, &'static str)>, String> {
+        Ok(match request {
+            HostsRequest::Apply { expected, content } => {
+                validate_text(expected)?;
+                validate_text(content)?;
+                Some((
+                    "写入系统 Hosts？",
+                    format!(
+                        "Hosts 扩展请求将 {} 行配置写入 /etc/hosts。请确认已核对预览中的改动。",
+                        content.lines().count()
+                    ),
+                    "写入",
+                ))
+            }
+            HostsRequest::Restore { expected } => {
+                validate_text(expected)?;
+                Some((
+                    "恢复系统 Hosts？",
+                    "Hosts 扩展请求将 /etc/hosts 恢复为上次写入前的备份。".into(),
+                    "恢复",
+                ))
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn run(window: &WebviewWindow, request: HostsRequest) -> Result<Value, String> {
+        let app = window.app_handle();
+        let store = app.state::<ExtensionStore>();
+        if let Some((title, description, button)) = write_prompt(&request)? {
+            {
+                let _guard = store.0.lock().map_err(friendly)?;
+                check_tool_capability(app, ID, ToolCapability::HostsManage)?;
+                require_write_authorization()?;
+            }
+            let dialogs = app.state::<files::FileSaveState>();
+            let slot = files::window_slot(window.label()).ok_or("主窗口不可用。")?;
+            let _dialog = dialogs.begin(slot)?;
+            let confirmed = app
+                .dialog()
+                .message(description)
+                .title(title)
+                .parent(window)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    button.into(),
+                    "取消".into(),
+                ))
+                .blocking_show();
+            if !confirmed {
+                return Err("已取消系统 Hosts 操作。".into());
+            }
+        }
+        let _guard = store.0.lock().map_err(friendly)?;
+        check_tool_capability(app, ID, ToolCapability::HostsManage)?;
+        perform(app, request)
+    }
+
+    fn perform(app: &AppHandle, request: HostsRequest) -> Result<Value, String> {
         match request {
             HostsRequest::Status => read(app, service(c"status")?),
             HostsRequest::RequestAuthorization => read(app, service(c"register")?),
@@ -205,29 +254,60 @@ mod native {
                 .map_err(|error| error.to_string())?;
                 Ok(Value::Null)
             }
-            HostsRequest::Apply { expected, content } => {
-                validate_text(&expected)?;
-                validate_text(&content)?;
-                write(
-                    app,
-                    json!({
-                        "action": "apply",
-                        "expectedBase64": STANDARD.encode(expected),
-                        "contentBase64": STANDARD.encode(content),
-                    }),
-                )
-            }
-            HostsRequest::Restore { expected } => {
-                validate_text(&expected)?;
-                write(
-                    app,
-                    json!({"action": "restore", "expectedBase64": STANDARD.encode(expected)}),
-                )
-            }
+            HostsRequest::Apply { expected, content } => write(
+                app,
+                json!({
+                    "action": "apply",
+                    "expectedBase64": STANDARD.encode(expected),
+                    "contentBase64": STANDARD.encode(content),
+                }),
+            ),
+            HostsRequest::Restore { expected } => write(
+                app,
+                json!({"action": "restore", "expectedBase64": STANDARD.encode(expected)}),
+            ),
         }
     }
 
     pub(super) fn unregister(_app: &AppHandle) -> Result<(), String> {
         service(c"unregister").map(|_| ())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_system_writes_require_native_confirmation() {
+            for request in [
+                HostsRequest::Status,
+                HostsRequest::RequestAuthorization,
+                HostsRequest::OpenSettings,
+            ] {
+                assert!(write_prompt(&request).unwrap().is_none());
+            }
+            let apply = HostsRequest::Apply {
+                expected: String::new(),
+                content: "127.0.0.1 example.test\n".into(),
+            };
+            let restore = HostsRequest::Restore {
+                expected: String::new(),
+            };
+            assert_eq!(write_prompt(&apply).unwrap().unwrap().2, "写入");
+            assert_eq!(write_prompt(&restore).unwrap().unwrap().2, "恢复");
+        }
+
+        #[test]
+        fn malformed_write_requests_never_reach_confirmation() {
+            let apply = HostsRequest::Apply {
+                expected: String::new(),
+                content: "bad\0content".into(),
+            };
+            let restore = HostsRequest::Restore {
+                expected: "x".repeat(unprivileged::MAX_BYTES + 1),
+            };
+            assert!(write_prompt(&apply).is_err());
+            assert!(write_prompt(&restore).is_err());
+        }
     }
 }

@@ -49,7 +49,7 @@ function previewSource() {
   if (capture("git", ["branch", "--show-current"]) !== "dev") {
     throw new Error("共用 Keyline Dev 必须从 dev 分支构建。请在 dev 的 worktree 运行此命令。");
   }
-  return { keyline: checkoutState(root), hosts: checkoutState(join(root, "..", "Keyline-Hosts")) };
+  return { keyline: checkoutState(root) };
 }
 
 function sameSource(left, right) {
@@ -204,7 +204,7 @@ async function installBundle(bundle, identity, previous, source) {
     }
     verifyAgentRuntimes(incoming, work);
     if (!sameSource(source, previewSource())) {
-      throw new Error("构建期间 dev 或内置 Hosts 源码发生变化，请重新构建。");
+      throw new Error("构建期间 dev 源码发生变化，请重新构建。");
     }
     await stopInstalled();
     if (previous) renameSync(installed, backup);

@@ -11,23 +11,25 @@ use std::{
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{path::BaseDirectory, AppHandle, Manager, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use super::{
-    custom_views, enabled, friendly, hosts,
+    command_services, custom_views, enabled, friendly,
     packages::{self, Capability, PackageManifest},
-    read_enablement, ExtensionStore,
+    read_enablement, web_commands, ExtensionStore,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const TOOL_TIME: Duration = Duration::from_secs(5);
 const INPUT_LIMIT: usize = 65_536;
 const OUTPUT_LIMIT: u64 = 512 * 1024;
+const IMAGE_LIMIT: usize = 12 * 1024 * 1024;
 const STOPPED: &str = "Agent 已停止工具调用。";
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -50,7 +52,14 @@ pub(super) struct ExtensionCommand {
     id: String,
     label: String,
     description: String,
-    pub(super) entry: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    service: Option<String>,
+    #[serde(default, skip_serializing_if = "Runtime::is_sandbox")]
+    runtime: Runtime,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<String>,
     parameters: Parameters,
     side_effect: SideEffect,
 }
@@ -61,6 +70,22 @@ enum SideEffect {
     None,
     #[serde(rename = "clipboard.writeText")]
     ClipboardWriteText,
+    #[serde(rename = "system.change")]
+    SystemChange,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Runtime {
+    #[default]
+    Sandbox,
+    Web,
+}
+
+impl Runtime {
+    fn is_sandbox(&self) -> bool {
+        *self == Self::Sandbox
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -102,7 +127,13 @@ enum ParameterType {
 
 impl Declaration {
     pub(super) fn validate(&self, manifest: &PackageManifest) -> Result<(), String> {
-        validate_declaration(self.version, &self.commands, manifest, valid_command_id)
+        validate_declaration(
+            self.version,
+            &self.commands,
+            manifest,
+            valid_command_id,
+            false,
+        )
     }
 }
 
@@ -111,9 +142,13 @@ impl LegacyDeclaration {
         if !manifest.has_capability(Capability::AgentTools) {
             return Err("旧版 Agent 工具缺少 agent.tools 能力。".into());
         }
-        validate_declaration(self.version, &self.tools, manifest, |id| {
-            valid_symbol(id, 20)
-        })
+        validate_declaration(
+            self.version,
+            &self.tools,
+            manifest,
+            |id| valid_symbol(id, 20),
+            true,
+        )
     }
 }
 
@@ -122,6 +157,7 @@ fn validate_declaration(
     commands: &[ExtensionCommand],
     manifest: &PackageManifest,
     valid_id: impl Fn(&str) -> bool,
+    legacy: bool,
 ) -> Result<(), String> {
     if version != 1 || commands.is_empty() || commands.len() > 8 {
         return Err("扩展命令需要使用版本 1，且须包含 1 至 8 个命令。".into());
@@ -132,10 +168,43 @@ fn validate_declaration(
             || !ids.insert(&command.id)
             || !valid_text(&command.label, 80)
             || !valid_text(&command.description, 512)
-            || !custom_views::matcher_path(&command.entry)
             || !command.parameters.is_valid()
         {
             return Err("扩展命令的 ID、入口或参数无效。".into());
+        }
+        match (&command.entry, &command.service) {
+            (Some(entry), None)
+                if custom_views::matcher_path(entry)
+                    && command.side_effect != SideEffect::SystemChange
+                    && (command.runtime.is_sandbox()
+                        || command.side_effect == SideEffect::None)
+                    && (!legacy || command.runtime.is_sandbox()) => {}
+            (None, Some(service))
+                if !legacy
+                    && command.runtime.is_sandbox()
+                    && command.side_effect != SideEffect::ClipboardWriteText =>
+            {
+                command_services::validate(
+                    manifest,
+                    service,
+                    command.side_effect == SideEffect::SystemChange,
+                )?;
+            }
+            _ => return Err("扩展的命令入口或执行方式无效。".into()),
+        }
+        let attachments: BTreeSet<_> = command.attachments.iter().collect();
+        if command.attachments.len() != attachments.len()
+            || attachments.len() > 4
+            || (!attachments.is_empty() && command.runtime != Runtime::Web)
+            || attachments.iter().any(|name| {
+                !command
+                    .parameters
+                    .properties
+                    .get(*name)
+                    .is_some_and(|field| field.kind == ParameterType::String)
+            })
+        {
+            return Err("扩展命令的附件参数无效。".into());
         }
         if command.side_effect == SideEffect::ClipboardWriteText
             && !manifest.has_capability(Capability::ClipboardWriteText)
@@ -261,6 +330,8 @@ struct Descriptor {
     description: String,
     parameters: Parameters,
     side_effect: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attachment_arguments: Vec<String>,
 }
 
 struct RegisteredCommand {
@@ -307,6 +378,16 @@ struct Call {
     arguments: Value,
     #[serde(default, rename = "runId")]
     _run_id: Option<String>,
+    #[serde(default)]
+    attachments: BTreeMap<String, ImageAttachment>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ImageAttachment {
+    name: String,
+    mime_type: String,
+    base64: String,
 }
 
 #[derive(Serialize)]
@@ -339,23 +420,43 @@ struct ToolResult {
 struct Artifact {
     name: String,
     mime_type: String,
-    text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base64: Option<String>,
 }
 
 impl ToolResult {
     fn validate(&self, effect: SideEffect) -> Result<(), String> {
+        let mut bytes = 0;
         if self.artifacts.len() > 4
             || self.artifacts.iter().any(|artifact| {
                 !valid_text(&artifact.name, 100)
                     || artifact.name.contains(['/', '\\'])
                     || matches!(artifact.name.as_str(), "." | "..")
-                    || !matches!(
-                        artifact.mime_type.as_str(),
-                        "application/json" | "text/plain" | "text/csv" | "text/markdown"
-                    )
+                    || match (&artifact.text, &artifact.base64) {
+                        (Some(text), None) => {
+                            bytes += text.len();
+                            !matches!(
+                                artifact.mime_type.as_str(),
+                                "application/json" | "text/plain" | "text/csv" | "text/markdown"
+                            )
+                        }
+                        (None, Some(base64)) if supported_image(&artifact.mime_type) => {
+                            match image_bytes(base64) {
+                                Ok(size) => {
+                                    bytes += size;
+                                    false
+                                }
+                                Err(_) => true,
+                            }
+                        }
+                        _ => true,
+                    }
             })
+            || bytes > IMAGE_LIMIT
             || match effect {
-                SideEffect::None => self.clipboard_text.is_some(),
+                SideEffect::None | SideEffect::SystemChange => self.clipboard_text.is_some(),
                 SideEffect::ClipboardWriteText => self
                     .clipboard_text
                     .as_ref()
@@ -366,6 +467,62 @@ impl ToolResult {
         }
         Ok(())
     }
+}
+
+fn supported_image(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png"
+            | "image/jpeg"
+            | "image/webp"
+            | "image/gif"
+            | "image/avif"
+            | "image/heic"
+            | "image/heif"
+            | "image/tiff"
+            | "image/bmp"
+            | "image/x-icon"
+            | "image/vnd.microsoft.icon"
+    )
+}
+
+fn image_bytes(encoded: &str) -> Result<usize, String> {
+    if encoded.is_empty() || encoded.len() > 4 * IMAGE_LIMIT.div_ceil(3) {
+        return Err("扩展图片数据无效或过大。".into());
+    }
+    let size = STANDARD.decode(encoded).map_err(friendly)?.len();
+    if size == 0 || size > IMAGE_LIMIT {
+        return Err("扩展图片数据无效或过大。".into());
+    }
+    Ok(size)
+}
+
+fn validate_attachments(
+    command: &ExtensionCommand,
+    args: &Value,
+    attachments: &BTreeMap<String, ImageAttachment>,
+) -> Result<(), String> {
+    let requested = command
+        .attachments
+        .iter()
+        .filter_map(|name| args[name].as_str())
+        .collect::<BTreeSet<_>>();
+    if requested.len() != attachments.len()
+        || !requested.iter().all(|id| attachments.contains_key(*id))
+    {
+        return Err("扩展命令缺少所选的附件。".into());
+    }
+    let mut bytes = 0;
+    for file in attachments.values() {
+        if !valid_text(&file.name, 256) || !supported_image(&file.mime_type) {
+            return Err("扩展命令需要支持的图片附件。".into());
+        }
+        bytes += image_bytes(&file.base64)?;
+        if bytes > IMAGE_LIMIT {
+            return Err("扩展附件总大小不能超过 12 MiB。".into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn dispatch(
@@ -401,8 +558,9 @@ pub(crate) fn dispatch_with_effect(
                 parameters: entry.command.parameters,
                 side_effect: match entry.command.side_effect {
                     SideEffect::None => "read",
-                    SideEffect::ClipboardWriteText => "write",
+                    SideEffect::ClipboardWriteText | SideEffect::SystemChange => "write",
                 },
+                attachment_arguments: entry.command.attachments,
             })
             .collect::<Vec<_>>();
         return serde_json::to_value(tools).map_err(friendly);
@@ -415,6 +573,7 @@ pub(crate) fn dispatch_with_effect(
     execute_command(
         &parent,
         &call.arguments,
+        &call.attachments,
         |entry| entry.name == call.name,
         cancelled,
         commit,
@@ -427,6 +586,7 @@ pub async fn extension_run_command(
     extension_id: String,
     command_id: String,
     arguments: Value,
+    attachments: Option<BTreeMap<String, ImageAttachment>>,
 ) -> Result<Value, String> {
     if !custom_views::allowed_window(window.label()) {
         return Err("当前窗口无法运行扩展命令。".into());
@@ -438,6 +598,7 @@ pub async fn extension_run_command(
         execute_command(
             &window,
             &arguments,
+            &attachments.unwrap_or_default(),
             |entry| {
                 !entry.legacy_agent_entry
                     && entry.id == extension_id
@@ -454,6 +615,7 @@ pub async fn extension_run_command(
 fn execute_command(
     parent: &WebviewWindow,
     arguments: &Value,
+    attachments: &BTreeMap<String, ImageAttachment>,
     matches_command: impl FnMut(&RegisteredCommand) -> bool,
     cancelled: impl Fn() -> bool,
     commit: impl FnOnce(&dyn Fn() -> Result<(), String>) -> Result<(), String>,
@@ -466,33 +628,50 @@ fn execute_command(
         .find(matches_command)
         .ok_or("扩展命令已停用、已移除或未授权。")?;
     entry.command.parameters.validate_arguments(arguments)?;
-    let source = if entry.id == hosts::ID {
-        custom_views::read_hosts_command(&entry.command.entry)?
-    } else {
-        custom_views::read_command(&entry.assets, &entry.command.entry)?
-    };
+    validate_attachments(&entry.command, arguments, attachments)?;
+    if let Some(service) = &entry.command.service {
+        if parent.label() != "launcher" {
+            return Err("当前窗口无法运行系统工具命令。".into());
+        }
+        drop(guard);
+        return command_services::run(app, &entry.id, service, arguments.clone(), cancelled);
+    }
+    let path = entry.command.entry.as_deref().ok_or("扩展缺少命令入口。")?;
+    let source = custom_views::read_command(&entry.assets, path)?;
     drop(guard);
 
-    let runner = app
-        .path()
-        .resolve(
-            "raycast-runtime/extension-command-runner.mjs",
-            BaseDirectory::Resource,
-        )
-        .map_err(friendly)?;
-    let node = std::env::current_exe()
-        .map_err(friendly)?
-        .with_file_name(format!("keyline-node{}", std::env::consts::EXE_SUFFIX));
-    let result = run_sandbox(
-        &node,
-        &runner,
-        SandboxInput {
-            source: &source,
+    let result = if entry.command.runtime == Runtime::Web {
+        let reply = web_commands::run(
+            parent,
+            &entry.id,
+            path,
             arguments,
-            legacy_agent_entry: entry.legacy_agent_entry,
-        },
-        &cancelled,
-    )?;
+            &json!(attachments),
+            &cancelled,
+        )?;
+        serde_json::from_value(reply).map_err(friendly)?
+    } else {
+        let runner = app
+            .path()
+            .resolve(
+                "raycast-runtime/extension-command-runner.mjs",
+                BaseDirectory::Resource,
+            )
+            .map_err(friendly)?;
+        let node = std::env::current_exe()
+            .map_err(friendly)?
+            .with_file_name(format!("keyline-node{}", std::env::consts::EXE_SUFFIX));
+        run_sandbox(
+            &node,
+            &runner,
+            SandboxInput {
+                source: &source,
+                arguments,
+                legacy_agent_entry: entry.legacy_agent_entry,
+            },
+            &cancelled,
+        )?
+    };
     result.validate(entry.command.side_effect)?;
 
     {
@@ -710,5 +889,36 @@ mod tests {
         }))
         .unwrap();
         assert!(result.validate(SideEffect::None).is_err());
+    }
+
+    #[test]
+    fn only_accepts_bounded_binary_images_and_declared_input_references() {
+        let mut result: ToolResult = serde_json::from_value(json!({
+            "output": { "width": 1, "height": 1 },
+            "artifacts": [{ "name": "output.png", "mimeType": "image/png", "base64": "YQ==" }],
+        }))
+        .unwrap();
+        assert!(result.validate(SideEffect::None).is_ok());
+        result.artifacts[0].mime_type = "application/octet-stream".into();
+        assert!(result.validate(SideEffect::None).is_err());
+        result.artifacts[0].mime_type = "image/png".into();
+        result.artifacts[0].base64 = Some("not Base64".into());
+        assert!(result.validate(SideEffect::None).is_err());
+
+        let command: ExtensionCommand = serde_json::from_value(json!({
+            "id": "resize", "label": "Resize", "description": "Resize an image", "runtime": "web",
+            "entry": "image-command.js", "attachments": ["image"], "sideEffect": "none",
+            "parameters": {
+                "type": "object", "properties": { "image": { "type": "string", "description": "Reference" } },
+                "required": ["image"], "additionalProperties": false,
+            },
+        })).unwrap();
+        let inputs: BTreeMap<String, ImageAttachment> = serde_json::from_value(json!({
+            "chosen": { "name": "image.png", "mimeType": "image/png", "base64": "YQ==" },
+        }))
+        .unwrap();
+        assert!(validate_attachments(&command, &json!({"image": "chosen"}), &inputs).is_ok());
+        assert!(validate_attachments(&command, &json!({"image": "another"}), &inputs).is_err());
+        assert!(validate_attachments(&command, &json!({}), &inputs).is_err());
     }
 }

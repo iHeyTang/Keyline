@@ -22,6 +22,7 @@ import { readContextSelection, type ContextHandoff } from "./context-handoff";
 import { createSelectionGlass } from "./selection-glass";
 import { addAgentDraftInput, emptyAgentDraft, type AgentDraft } from "./agent-draft";
 import { AgentOpening } from "./AgentLoading";
+import { readAgentImage } from "./agent-image";
 import "./launcher.css";
 
 const AgentView = lazy(() => import("./AgentView").then(({ AgentView }) => ({ default: AgentView })));
@@ -34,22 +35,6 @@ type LockedResults = { input: SearchContext; groups: string[]; entries: string[]
 const MAX_SEARCH_IMAGE_BYTES = 16 * 1024 * 1024;
 const TEXT_MATCH_DELAY = 90;
 const RESULT_FEEDBACK_DURATION = 1600;
-
-async function readAgentImage(image: NonNullable<ExtensionHandoff["image"]>) {
-  if (!image.size || image.size > MAX_SEARCH_IMAGE_BYTES) throw new Error("图片尺寸超出扩展输入限制。");
-  const parts: ArrayBuffer[] = [];
-  let offset = 0;
-  while (offset < image.size) {
-    const { base64 } = await invoke<{ base64: string }>("agent_artifact_read", {
-      id: image.id, offset, length: Math.min(256 * 1024, image.size - offset),
-    });
-    const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-    if (!bytes.length || offset + bytes.length > image.size) throw new Error("无法完整读取图片。");
-    parts.push(bytes.buffer);
-    offset += bytes.length;
-  }
-  return new File(parts, image.name, { type: image.mimeType });
-}
 
 function selectionIndex(selection: Selection, count: number, indices: ReadonlyMap<string, number>) {
   const index = selection.resultId === undefined ? undefined : indices.get(selection.resultId);

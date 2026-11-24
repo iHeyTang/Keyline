@@ -161,6 +161,54 @@ function done(snapshot, id) {
   return snapshot.runs.some((run) => run.id === id && run.status !== "running");
 }
 
+test("only supplies visible image attachments to commands and saves their binary artifacts", { timeout: 15_000 }, async (t) => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aHPkAAAAASUVORK5CYII=";
+  const hidden = "00000000-0000-4000-8000-000000000001";
+  const command = {
+    name: "ext_resize_image", label: "调整图片", description: "Resize an image attachment.", sideEffect: "read",
+    parameters: { type: "object", properties: { image: { type: "string" } }, required: ["image"], additionalProperties: false },
+    attachmentArguments: ["image"],
+  };
+  let inputId;
+  let calls = 0;
+  const model = await localModel(t, ({ payload, sequence, send, finish }) => {
+    const messages = JSON.stringify(payload.messages);
+    if (sequence === 1) {
+      inputId = messages.match(/([a-f0-9-]{36})[^a-f0-9-]*name[^a-f0-9-]*selected\.png/)?.[1];
+      assert.ok(inputId);
+      callTool(send, command.name, "resize", { image: inputId });
+    } else if (sequence === 2) {
+      assert.match(messages, /resized.png/);
+      assert.doesNotMatch(messages, /iVBORw0KGgoAAAANSUhEUgAAAAE/);
+      callTool(send, command.name, "out-of-scope", { image: hidden });
+    } else {
+      assert.match(messages, /当前任务可用的范围/);
+      replyText(send, finish, "图片已生成。");
+      return;
+    }
+    finish();
+  });
+  const data = dataDirectory(t);
+  const agent = boot(t, data, (method, args) => {
+    calls++;
+    assert.equal(method, "tool.call");
+    assert.deepEqual(args.attachments, { [inputId]: { name: "selected.png", mimeType: "image/png", base64: png } });
+    return { output: { width: 1, height: 1 }, artifacts: [{ name: "resized.png", mimeType: "image/png", base64: png }] };
+  });
+  const { runId } = await agent.request("send", {
+    requestId: "resize", text: "调整图片。", connection: model.connection, tools: [command],
+    attachments: [{ name: "selected.png", mimeType: "image/png", base64: png }],
+  });
+  const snapshot = await agent.wait((state) => done(state, runId));
+  const result = snapshot.runs[0];
+  assert.equal(calls, 1);
+  assert.equal(result.status, "completed");
+  assert.equal(result.artifacts[0].name, "resized.png");
+  const file = await agent.request("artifact_read", { id: result.artifacts[0].id });
+  assert.equal(file.base64, png);
+  await agent.terminate();
+});
+
 test("discovers ordinary plugins, uses matching values, and persists a view handoff", { timeout: 15_000 }, async (t) => {
   const calculator = { id: "keyline.calculator", title: "计算与换算", matchesInput: true };
   const editor = { id: "keyline.image-studio", title: "图片工作台", matchesInput: true };

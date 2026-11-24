@@ -9,6 +9,7 @@ import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { addAgentDraftInput, emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { getAgentToolPresentation, type AgentToolCall } from "./agent-tool-presentation";
+import { readAgentImage } from "./agent-image";
 import "./agent.css";
 
 interface Artifact {
@@ -101,21 +102,42 @@ function AgentArtifact({ artifact }: { artifact: Artifact }) {
   const [preview, setPreview] = useState<string>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const image = /^image\/(png|jpeg|gif|webp)$/.test(artifact.mimeType);
+  const image = /^image\/(png|jpeg|gif|webp|avif)$/.test(artifact.mimeType);
   const text = isTextArtifact(artifact.mimeType);
+  const imageUrl = useRef<string | undefined>(undefined);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (imageUrl.current) URL.revokeObjectURL(imageUrl.current);
+    };
+  }, []);
   async function view() {
     if (preview !== undefined) {
+      if (imageUrl.current) {
+        URL.revokeObjectURL(imageUrl.current);
+        imageUrl.current = undefined;
+      }
       setPreview(undefined);
       return;
     }
     setLoading(true);
     setError("");
     try {
+      if (image) {
+        const file = await readAgentImage(artifact);
+        if (mounted.current) {
+          imageUrl.current = URL.createObjectURL(file);
+          setPreview(imageUrl.current);
+        }
+        return;
+      }
       const { base64 } = await invoke<{ base64: string }>("agent_artifact_read", {
         id: artifact.id, offset: 0, length: MAX_PREVIEW_BYTES,
       });
       const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-      setPreview(image ? `data:${artifact.mimeType};base64,${base64}` : new TextDecoder().decode(bytes));
+      setPreview(new TextDecoder().decode(bytes));
     } catch (failure) {
       setError(displayError(failure));
     } finally {
@@ -134,7 +156,7 @@ function AgentArtifact({ artifact }: { artifact: Artifact }) {
     <div className="agent-artifact">
       <span className="agent-artifact-name">{artifact.name}</span>
       <div className="agent-artifact-actions">
-        {(text || (image && artifact.size <= MAX_PREVIEW_BYTES)) && (
+        {(text || image) && (
           <Button variant="text" disabled={loading} onClick={() => void view()}>{preview === undefined ? "预览" : "收起"}</Button>
         )}
         <Button variant="capsule" onClick={() => void save()}>保存</Button>

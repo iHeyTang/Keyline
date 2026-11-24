@@ -1,7 +1,8 @@
 use super::{
-    capture_until, capture_with_stdin, check_tool_capability, configure, confirm, friendly,
-    mole_installation, mole_path, mole_process, mole_version, Captured, MoleTask, ToolCapability,
-    INVENTORY_LIMIT, LOG_LIMIT, MOLE_ID, MOLE_SCAN_TIMEOUT, PREVIEW_TTL,
+    capture_controlled, capture_read, capture_until, check_tool_capability, configure, confirm,
+    ensure_active, friendly, mole_installation, mole_path, mole_process, mole_version, Captured,
+    MoleTask, ProcessDeadline, ToolCapability, INVENTORY_LIMIT, LOG_LIMIT, MOLE_ID,
+    MOLE_SCAN_TIMEOUT, PREVIEW_TTL,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -26,6 +27,14 @@ struct Plan {
     executable: PathBuf,
     version: String,
     created: Instant,
+}
+
+impl Plan {
+    fn matches(&self, token: &str, task: Option<MoleTask>) -> bool {
+        self.token == token
+            && self.created.elapsed() < PREVIEW_TTL
+            && task.is_none_or(|task| task == self.task)
+    }
 }
 
 struct Target {
@@ -63,11 +72,13 @@ struct App {
     source: String,
 }
 
-fn apps(executable: &Path) -> Result<Vec<App>, String> {
-    let output = capture_until(
+fn apps(executable: &Path, cancelled: &dyn Fn() -> bool) -> Result<Vec<App>, String> {
+    let output = capture_read(
         mole_process(executable, &["uninstall", "--list"]),
         INVENTORY_LIMIT,
-        Some(MOLE_SCAN_TIMEOUT),
+        MOLE_SCAN_TIMEOUT,
+        cancelled,
+        "读取应用列表超时。",
     )?
     .require_success("读取应用列表")?;
     serde_json::from_str(&output.stdout).map_err(|_| "当前 Mole 未返回可用的应用列表。".into())
@@ -144,12 +155,19 @@ fn installers(executable: &Path) -> Result<Vec<(PathBuf, Identity)>, String> {
         .collect())
 }
 
-pub(super) fn inventory(task: MoleTask) -> Result<Value, String> {
+pub(super) fn inventory(
+    task: MoleTask,
+    include_icons: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Value, String> {
     let (executable, _) = mole_installation().ok_or("请先安装 Mole。")?;
     let rows: Vec<_> = match task {
-        MoleTask::Uninstall => apps(&executable)?.into_iter().map(|app| {
-            let icon = crate::platform::application_icon(&app.path);
-            json!({ "name": app.name, "path": app.path, "size": app.size, "source": app.source, "iconDataUrl": icon })
+        MoleTask::Uninstall => apps(&executable, cancelled)?.into_iter().map(|app| {
+            let mut row = json!({ "name": app.name, "path": app.path, "size": app.size, "source": app.source });
+            if include_icons {
+                row["iconDataUrl"] = json!(crate::platform::application_icon(&app.path));
+            }
+            row
         }).collect(),
         MoleTask::Installer => installers(&executable)?.into_iter().map(|(path, identity)| {
             json!({ "name": path.file_name(), "path": path, "bytes": identity.2 })
@@ -159,8 +177,12 @@ pub(super) fn inventory(task: MoleTask) -> Result<Value, String> {
     Ok(json!(rows))
 }
 
-fn uninstall_target(executable: &Path, path: &Path) -> Result<Target, String> {
-    let inventory = apps(executable)?;
+fn uninstall_target(
+    executable: &Path,
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Target, String> {
+    let inventory = apps(executable, cancelled)?;
     let app = inventory
         .iter()
         .find(|app| app.path == path)
@@ -191,7 +213,12 @@ fn uninstall_target(executable: &Path, path: &Path) -> Result<Target, String> {
     })
 }
 
-fn uninstall(executable: &Path, name: &str, preview: bool) -> Result<Captured, String> {
+fn uninstall(
+    executable: &Path,
+    name: &str,
+    preview: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Captured, String> {
     let mut args = vec!["uninstall"];
     if preview {
         args.push("--dry-run");
@@ -202,23 +229,37 @@ fn uninstall(executable: &Path, name: &str, preview: bool) -> Result<Captured, S
     confirmation.rewind().map_err(friendly)?;
     let mut command = mole_process(executable, &args);
     command.env("MOLE_DELETE_MODE", "trash");
-    capture_with_stdin(
+    ensure_active(cancelled)?;
+    capture_controlled(
         command,
         LOG_LIMIT,
-        preview.then_some(MOLE_SCAN_TIMEOUT),
         Stdio::from(confirmation),
+        preview.then_some(ProcessDeadline {
+            timeout: MOLE_SCAN_TIMEOUT,
+            cancelled,
+            message: "预览卸载超时。",
+        }),
     )
 }
 
-pub(super) fn preview(task: MoleTask, target: Option<&str>) -> Result<Value, String> {
+pub(super) fn preview(
+    task: MoleTask,
+    target: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Value, String> {
     *PLAN.lock().map_err(friendly)? = None;
     let (executable, version) = mole_installation().ok_or("请先安装 Mole。")?;
     let (selected, output) = match (task, target.map(Path::new)) {
         (MoleTask::Uninstall, Some(path)) => {
-            let target = uninstall_target(&executable, path)?;
-            let output = uninstall(&executable, target.app_name.as_deref().unwrap(), true)?
-                .require_success("预览卸载")?
-                .log();
+            let target = uninstall_target(&executable, path, cancelled)?;
+            let output = uninstall(
+                &executable,
+                target.app_name.as_deref().unwrap(),
+                true,
+                cancelled,
+            )?
+            .require_success("预览卸载")?
+            .log();
             (Some(target), output)
         }
         (MoleTask::Installer, Some(path)) => {
@@ -266,12 +307,17 @@ pub(super) fn preview(task: MoleTask, target: Option<&str>) -> Result<Value, Str
     Ok(json!({ "token": token, "output": output }))
 }
 
-pub(super) fn apply(window: &WebviewWindow, token: &str) -> Result<Value, String> {
+pub(super) fn apply(
+    window: &WebviewWindow,
+    token: &str,
+    task: Option<MoleTask>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Value, String> {
     let mut plan = PLAN.lock().map_err(friendly)?;
     let expired = "预览已失效，请重新预览。";
     let valid = plan
         .as_ref()
-        .filter(|plan| plan.token == token && plan.created.elapsed() < PREVIEW_TTL)
+        .filter(|plan| plan.matches(token, task))
         .ok_or(expired)?;
     let (title, description) = match valid.task {
         MoleTask::Uninstall => (
@@ -303,16 +349,22 @@ pub(super) fn apply(window: &WebviewWindow, token: &str) -> Result<Value, String
     {
         return Err(expired.into());
     }
+    ensure_active(cancelled)?;
     let plan = plan.take().expect("validated maintenance plan");
     let executable = &plan.executable;
     let output = match plan.task {
         MoleTask::Uninstall => {
             let target = plan.target.expect("uninstall target");
-            let latest = uninstall_target(executable, &target.path)?;
+            let latest = uninstall_target(executable, &target.path, cancelled)?;
             if target.identity != latest.identity || target.app_name != latest.app_name {
                 return Err("应用自预览后发生变化，请重新预览。".into());
             }
-            let result = uninstall(executable, latest.app_name.as_deref().unwrap(), false)?;
+            let result = uninstall(
+                executable,
+                latest.app_name.as_deref().unwrap(),
+                false,
+                cancelled,
+            )?;
             if result.success() && target.path.exists() {
                 return Err(format!(
                     "应用仍在原位置，请查看 Mole 输出。\n{}",
@@ -345,4 +397,28 @@ pub(super) fn apply(window: &WebviewWindow, token: &str) -> Result<Value, String
         }
     };
     Ok(output.result())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uninstall_apply_accepts_only_a_fresh_uninstall_plan() {
+        let mut plan = Plan {
+            token: "token".into(),
+            task: MoleTask::Purge,
+            target: None,
+            executable: PathBuf::from("fixture"),
+            version: "1.0".into(),
+            created: Instant::now(),
+        };
+        assert!(plan.matches("token", None));
+        assert!(!plan.matches("token", Some(MoleTask::Uninstall)));
+        plan.task = MoleTask::Uninstall;
+        assert!(plan.matches("token", Some(MoleTask::Uninstall)));
+        assert!(!plan.matches("other-token", Some(MoleTask::Uninstall)));
+        plan.created -= PREVIEW_TTL;
+        assert!(!plan.matches("token", Some(MoleTask::Uninstall)));
+    }
 }

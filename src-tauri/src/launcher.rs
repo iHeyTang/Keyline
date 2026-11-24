@@ -931,6 +931,7 @@ pub fn run() {
         .manage(agent::AgentState::default())
         .manage(extensions::ExtensionStore::default())
         .manage(extensions::agent_plugins::PendingMatches::default())
+        .manage(extensions::web_commands::PendingCommands::default())
         .manage(extensions::files::FileSaveState::default())
         .manage(crate::system_clipboard::SystemClipboard::default())
         .manage(raycast::RaycastWorkers::default())
@@ -1001,6 +1002,7 @@ pub fn run() {
             extensions::extension_view_copy_text,
             extensions::extension_view_copy_image,
             extensions::commands::extension_run_command,
+            extensions::web_commands::extension_web_command_reply,
             extensions::files::extension_view_save_file,
             extensions::local_files::extension_choose_folder,
             extensions::local_files::extension_local_files,

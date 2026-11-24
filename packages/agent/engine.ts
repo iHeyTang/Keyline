@@ -8,7 +8,7 @@ import { describeMemoryScope, memoryScopeMatcher, memoryScopeMentions, normalize
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { assistantTemplate, connect } from "./model.ts";
 import {
-  MAX_ARTIFACT_READ_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
+  MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type Checkpoint, type ExtensionHandoff, type HostToolResult, type RunPhase, type RunStatus, type Send, type Snapshot, type ToolDefinition,
 } from "./protocol.ts";
 import { AgentStore, decodeUpload } from "./store.ts";
@@ -55,7 +55,9 @@ function toolsFromHost(value: unknown): ToolDefinition[] {
     if (!tool || typeof tool.name !== "string" || !SAFE_TOOL_NAME.test(tool.name) ||
         BUILTIN_NAMES.has(tool.name) || tool.name.startsWith("mcp_") || seen.has(tool.name) ||
         typeof tool.description !== "string" || !tool.description.trim() ||
-        tool.parameters?.type !== "object" || !["read", "write", "external"].includes(tool.sideEffect)) {
+        tool.parameters?.type !== "object" || !["read", "write", "external"].includes(tool.sideEffect) ||
+        (tool.attachmentArguments !== undefined && (!Array.isArray(tool.attachmentArguments) ||
+          tool.attachmentArguments.length > 4 || tool.attachmentArguments.some((name) => typeof name !== "string")))) {
       throw new Error("扩展工具声明无效。");
     }
     seen.add(tool.name);
@@ -359,7 +361,7 @@ export class AgentEngine {
         ...(memoryManager ? [memoryManager] : []),
         ...(webSearch ? deepseekWebTools(apiKey, requestText) : []),
         ...this.extensionAccess(runId, () => visibleRefs),
-        ...toolDefinitions.map((tool) => this.extensionTool(tool, runId, inputRefs)),
+        ...toolDefinitions.map((tool) => this.extensionTool(tool, runId, inputRefs, () => visibleRefs)),
       ];
       const toolLabels = new Map(tools.map(({ name, label }) => [name, label]));
       const systemPrompt = [
@@ -919,20 +921,39 @@ export class AgentEngine {
     ];
   }
 
-  private extensionTool(tool: ToolDefinition, runId: string, refs: Set<string>): AgentTool {
+  private extensionTool(tool: ToolDefinition, runId: string, refs: Set<string>, visibleRefs: () => Set<string>): AgentTool {
     return {
       name: tool.name, label: tool.label ?? tool.name, parameters: tool.parameters,
       description: tool.description, replay: "never",
       execute: async (_call, args, signal) => {
         signal?.throwIfAborted();
-        const reply = await this.host("tool.call", { name: tool.name, arguments: args, runId }) as HostToolResult;
+        const attachments: Record<string, { name: string; mimeType: string; base64: string }> = Object.create(null);
+        let bytes = 0;
+        for (const name of tool.attachmentArguments ?? []) {
+          const argument = (args as Record<string, unknown>)[name];
+          if (argument === undefined) continue;
+          const id = validation(argument, "附件标识", 64);
+          if (!visibleRefs().has(id)) throw new Error("该附件不在当前任务可用的范围内。");
+          if (Object.hasOwn(attachments, id)) continue;
+          const artifact = this.store.artifact(id);
+          if (!artifact.mimeType.startsWith("image/") || artifact.size === 0 ||
+              (bytes += artifact.size) > MAX_COMMAND_IMAGE_BYTES) {
+            throw new Error("扩展需要图片附件，总大小不能超过 12 MiB。");
+          }
+          const { buffer } = this.store.readArtifact(id, 0, artifact.size, MAX_COMMAND_IMAGE_BYTES);
+          attachments[id] = { name: artifact.name, mimeType: artifact.mimeType, base64: buffer.toString("base64") };
+        }
+        const reply = await this.host("tool.call", { name: tool.name, arguments: args, runId,
+          ...(bytes ? { attachments } : {}) }) as HostToolResult;
+        signal?.throwIfAborted();
         let output = reply?.output ?? null;
         const serialized = JSON.stringify(output);
         if (reply?.artifacts && (!Array.isArray(reply.artifacts) || reply.artifacts.length > 8)) {
           throw new Error("扩展返回的产物列表无效。");
         }
-        const artifacts = (reply?.artifacts ?? []).map(({ name, mimeType, text }) =>
-          this.store.putArtifact(runId, name, mimeType, Buffer.from(text, "utf8")));
+        const artifacts = (reply?.artifacts ?? []).map((artifact) =>
+          this.store.putArtifact(runId, artifact.name, artifact.mimeType, "text" in artifact
+            ? Buffer.from(artifact.text, "utf8") : decodeUpload(artifact.base64, MAX_COMMAND_IMAGE_BYTES)));
         if (Buffer.byteLength(serialized) > TOOL_EXCERPT_BYTES) {
           artifacts.push(this.store.putArtifact(runId, `${tool.name}.json`, "application/json", Buffer.from(serialized)));
           output = boundText(serialized, TOOL_EXCERPT_BYTES);

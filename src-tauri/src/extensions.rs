@@ -31,6 +31,8 @@ pub(crate) mod local_files;
 mod packages;
 pub(crate) mod records;
 pub(crate) mod system_utilities;
+pub(crate) mod web_commands;
+pub(crate) mod command_services;
 pub(crate) use packages::Capability as ToolCapability;
 use packages::InstalledPackage;
 

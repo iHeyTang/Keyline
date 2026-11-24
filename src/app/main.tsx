@@ -10,6 +10,7 @@ import { Launcher } from "../panels/Launcher";
 import { ExtensionManager } from "../settings/ExtensionManager";
 import { Settings } from "../settings/Settings";
 import { LauncherFrame } from "./LauncherFrame";
+import { startWebCommands } from "../extensions/custom/web-commands";
 
 type PanelPhase = "opening" | "closing";
 
@@ -100,7 +101,10 @@ if (label === "launcher") {
   document.addEventListener("drop", preventFileNavigation);
 }
 if (isTauri()) {
-  if (label === "launcher" || label === "context") watchPanelMotion(root, label);
+  if (label === "launcher" || label === "context") {
+    watchPanelMotion(root, label);
+    startWebCommands(label);
+  }
   if (label === "settings" || label === "extensions") watchSystemColors(document.documentElement);
   invoke<string>("desktop_material").then((material) => {
     document.documentElement.dataset.material = material;

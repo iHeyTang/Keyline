@@ -1,6 +1,7 @@
 export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 32 * 1024;
 export const MAX_ARTIFACT_READ_BYTES = 1024 * 1024;
+export const MAX_COMMAND_IMAGE_BYTES = 12 * 1024 * 1024;
 export const WEB_SEARCH_TOOL_NAME = "web_search";
 
 export type RunStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
@@ -89,6 +90,7 @@ export interface ToolDefinition {
   description: string;
   parameters: Record<string, unknown>;
   sideEffect: SideEffect;
+  attachmentArguments?: string[];
 }
 
 export interface Connection {
@@ -110,7 +112,7 @@ export interface Send {
 
 export interface HostToolResult {
   output: unknown;
-  artifacts?: { name: string; mimeType: string; text: string }[];
+  artifacts?: ({ name: string; mimeType: string } & ({ text: string } | { base64: string }))[];
 }
 
 export interface Checkpoint {

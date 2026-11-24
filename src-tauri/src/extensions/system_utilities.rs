@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::WebviewWindow;
 
@@ -23,6 +23,8 @@ pub enum MoleRequest {
     PreviewOptimization,
     TaskInventory {
         task: MoleTask,
+        #[serde(rename = "includeIcons")]
+        include_icons: Option<bool>,
     },
     TaskPreview {
         task: MoleTask,
@@ -30,6 +32,7 @@ pub enum MoleRequest {
     },
     TaskApply {
         token: String,
+        task: Option<MoleTask>,
     },
     Open {
         tool: MoleTool,
@@ -81,7 +84,7 @@ pub enum MoleTool {
     Remove,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BrewInstallation {
     AppleSilicon,
@@ -133,14 +136,21 @@ pub async fn extension_mole(
     if window.label() != "launcher" || extension_id != MOLE_ID {
         return Err("此窗口或扩展无法访问 Mole。".into());
     }
-    #[cfg(target_os = "macos")]
-    return tauri::async_runtime::spawn_blocking(move || macos::mole(&window, request))
+    tauri::async_runtime::spawn_blocking(move || run_mole(&window, request, &|| false))
         .await
-        .map_err(super::friendly)?;
+        .map_err(super::friendly)?
+}
 
+pub(super) fn run_mole(
+    window: &WebviewWindow,
+    request: MoleRequest,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Value, String> {
+    #[cfg(target_os = "macos")]
+    return macos::mole(window, request, cancelled);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = request;
+        let _ = (window, request, cancelled);
         Err("Mole 扩展仅支持 macOS。".into())
     }
 }
@@ -154,14 +164,21 @@ pub async fn extension_homebrew(
     if window.label() != "launcher" || extension_id != HOMEBREW_ID {
         return Err("此窗口或扩展无法访问 Homebrew。".into());
     }
-    #[cfg(target_os = "macos")]
-    return tauri::async_runtime::spawn_blocking(move || macos::homebrew(&window, request))
+    tauri::async_runtime::spawn_blocking(move || run_homebrew(&window, request, &|| false))
         .await
-        .map_err(super::friendly)?;
+        .map_err(super::friendly)?
+}
 
+pub(super) fn run_homebrew(
+    window: &WebviewWindow,
+    request: HomebrewRequest,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Value, String> {
+    #[cfg(target_os = "macos")]
+    return macos::homebrew(window, request, cancelled);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = request;
+        let _ = (window, request, cancelled);
         Err("此 Homebrew 扩展仅支持 macOS。".into())
     }
 }
@@ -199,6 +216,7 @@ mod macos {
     const LOG_LIMIT: usize = 1024 * 1024;
     const INVENTORY_LIMIT: usize = 16 * 1024 * 1024;
     const MOLE_SCAN_TIMEOUT: Duration = Duration::from_secs(14 * 60);
+    const BREW_READ_TIMEOUT: Duration = Duration::from_secs(90);
     const PREVIEW_TTL: Duration = Duration::from_secs(10 * 60);
     const TERMINAL_TIMEOUT: Duration = Duration::from_secs(28 * 60);
     const MOLE_INSTALLER: &str = "https://raw.githubusercontent.com/tw93/Mole/main/install.sh";
@@ -358,13 +376,17 @@ mod macos {
         Ok((String::from_utf8_lossy(&retained).into_owned(), truncated))
     }
 
-    fn wait_for_child(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+    fn wait_for_child(
+        child: &mut Child,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Option<ExitStatus>> {
         let started = Instant::now();
         loop {
             if let Some(status) = child.try_wait()? {
                 return Ok(Some(status));
             }
-            if started.elapsed() >= timeout {
+            if cancelled() || started.elapsed() >= timeout {
                 return Ok(None);
             }
             thread::sleep(Duration::from_millis(100));
@@ -384,12 +406,67 @@ mod macos {
     }
 
     fn capture_with_stdin(
-        mut command: Command,
+        command: Command,
         limit: usize,
         timeout: Option<Duration>,
         input: Stdio,
     ) -> Result<Captured, String> {
-        if timeout.is_some() {
+        capture_controlled(
+            command,
+            limit,
+            input,
+            timeout.map(|limit| ProcessDeadline {
+                timeout: limit,
+                cancelled: &never_cancelled,
+                message: "Mole 扫描超时。",
+            }),
+        )
+    }
+
+    fn never_cancelled() -> bool {
+        false
+    }
+
+    fn ensure_active(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+        if cancelled() {
+            return Err("操作已停止。".into());
+        }
+        Ok(())
+    }
+
+    fn capture_read(
+        command: Command,
+        limit: usize,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+        timeout_message: &'static str,
+    ) -> Result<Captured, String> {
+        capture_controlled(
+            command,
+            limit,
+            Stdio::null(),
+            Some(ProcessDeadline {
+                timeout,
+                cancelled,
+                message: timeout_message,
+            }),
+        )
+    }
+
+    struct ProcessDeadline<'a> {
+        timeout: Duration,
+        cancelled: &'a dyn Fn() -> bool,
+        message: &'static str,
+    }
+
+    fn capture_controlled(
+        mut command: Command,
+        limit: usize,
+        input: Stdio,
+        control: Option<ProcessDeadline<'_>>,
+    ) -> Result<Captured, String> {
+        if let Some(control) = &control {
+            ensure_active(control.cancelled)?;
             command.process_group(0);
         }
         let mut child = command
@@ -403,26 +480,33 @@ mod macos {
         thread::scope(|scope| {
             let stdout = scope.spawn(move || read_capped(stdout, limit));
             let stderr = scope.spawn(move || read_capped(stderr, LOG_LIMIT));
-            let (status, timed_out) = match timeout {
-                Some(timeout) => match wait_for_child(&mut child, timeout).map_err(friendly)? {
-                    Some(status) => (status, false),
-                    None => {
-                        // Only the read-only preview has a deadline. Stop its descendants too
-                        // so a process holding a pipe open cannot leave the preview locked.
-                        let group = -(child.id() as libc::pid_t);
-                        unsafe { libc::kill(group, libc::SIGTERM) };
-                        let stopped =
-                            wait_for_child(&mut child, Duration::from_secs(2)).map_err(friendly)?;
-                        unsafe { libc::kill(group, libc::SIGKILL) };
-                        (
-                            stopped
-                                .map(Ok)
-                                .unwrap_or_else(|| child.wait())
-                                .map_err(friendly)?,
-                            true,
-                        )
+            let (status, interrupted) = match &control {
+                Some(control) => {
+                    match wait_for_child(&mut child, control.timeout, control.cancelled)
+                        .map_err(friendly)?
+                    {
+                        Some(status) => (status, false),
+                        None => {
+                            // Stop read-only subprocess descendants too so open pipes cannot block cleanup.
+                            let group = -(child.id() as libc::pid_t);
+                            unsafe { libc::kill(group, libc::SIGTERM) };
+                            let stopped = wait_for_child(
+                                &mut child,
+                                Duration::from_secs(2),
+                                &never_cancelled,
+                            )
+                            .map_err(friendly)?;
+                            unsafe { libc::kill(group, libc::SIGKILL) };
+                            (
+                                stopped
+                                    .map(Ok)
+                                    .unwrap_or_else(|| child.wait())
+                                    .map_err(friendly)?,
+                                true,
+                            )
+                        }
                     }
-                },
+                }
                 None => (child.wait().map_err(friendly)?, false),
             };
             let (stdout, stdout_truncated) = stdout
@@ -439,8 +523,11 @@ mod macos {
                 stderr,
                 truncated: stdout_truncated || stderr_truncated,
             };
-            if timed_out {
-                return Err(format!("Mole 扫描超时。\n{}", captured.log()));
+            if let Some(control) = control {
+                ensure_active(control.cancelled)?;
+                if interrupted {
+                    return Err(format!("{}\n{}", control.message, captured.log()));
+                }
             }
             Ok(captured)
         })
@@ -731,12 +818,18 @@ exit "$status""#
         (!truncated).then(|| clean_terminal_output(&text))
     }
 
-    fn scan_mole() -> Result<Preview, String> {
+    fn scan_mole(cancelled: &dyn Fn() -> bool) -> Result<Preview, String> {
         let (path, _) = mole_installation().ok_or("请先安装 Mole。")?;
         let started = SystemTime::now();
-        let output = mole_command(&path, &["clean", "--dry-run"], Some(MOLE_SCAN_TIMEOUT))?
-            .require_success("扫描 Mole 清理项目")?
-            .log();
+        let output = capture_read(
+            mole_process(&path, &["clean", "--dry-run"]),
+            LOG_LIMIT,
+            MOLE_SCAN_TIMEOUT,
+            cancelled,
+            "Mole 扫描超时。",
+        )?
+        .require_success("扫描 Mole 清理项目")?
+        .log();
         let details = mole_details(&output, started);
         if output.is_empty() && details.as_deref().is_none_or(str::is_empty) {
             return Err("未收到扫描结果，请重新扫描。".into());
@@ -770,7 +863,12 @@ exit "$status""#
         }
     }
 
-    pub(super) fn mole(window: &WebviewWindow, request: MoleRequest) -> Result<Value, String> {
+    pub(super) fn mole(
+        window: &WebviewWindow,
+        request: MoleRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
+        ensure_active(cancelled)?;
         let app = window.app_handle();
         check_tool_capability(app, MOLE_ID, ToolCapability::MoleManage)?;
         let _operation = match request {
@@ -807,10 +905,11 @@ exit "$status""#
                     return Ok(json!({ "cancelled": true }));
                 }
                 check_tool_capability(app, MOLE_ID, ToolCapability::MoleManage)?;
+                ensure_active(cancelled)?;
                 installer(MOLE_INSTALLER)?;
                 Ok(json!({ "started": true }))
             }
-            MoleRequest::Preview => run_mole_scan(&MOLE_CLEANUP, scan_mole),
+            MoleRequest::Preview => run_mole_scan(&MOLE_CLEANUP, || scan_mole(cancelled)),
             MoleRequest::Clean { token } => {
                 let expired = "清理预览已失效，请重新扫描。";
                 let (path, created) = match &*MOLE_CLEANUP.lock().map_err(friendly)? {
@@ -836,6 +935,7 @@ exit "$status""#
                 if created.elapsed() >= PREVIEW_TTL {
                     return Err(expired.into());
                 }
+                ensure_active(cancelled)?;
                 *MOLE_CLEANUP.lock().map_err(friendly)? = MoleCleanup::Cleaning(Instant::now());
                 let outcome = mole_command(&path, &["clean"], None).map(Captured::result);
                 *MOLE_CLEANUP.lock().map_err(friendly)? = match &outcome {
@@ -882,12 +982,15 @@ exit "$status""#
                         .result(),
                 )
             }
-            MoleRequest::TaskInventory { task } => mole_tasks::inventory(task),
+            MoleRequest::TaskInventory {
+                task,
+                include_icons,
+            } => mole_tasks::inventory(task, include_icons.unwrap_or(true), cancelled),
             MoleRequest::TaskPreview { task, target } => {
-                mole_tasks::preview(task, target.as_deref())
+                mole_tasks::preview(task, target.as_deref(), cancelled)
             }
-            MoleRequest::TaskApply { token } => {
-                let result = mole_tasks::apply(window, &token)?;
+            MoleRequest::TaskApply { token, task } => {
+                let result = mole_tasks::apply(window, &token, task, cancelled)?;
                 if result.get("code").is_some() {
                     let mut cleanup = MOLE_CLEANUP.lock().map_err(friendly)?;
                     if matches!(*cleanup, MoleCleanup::Preview(_)) {
@@ -1041,7 +1144,9 @@ exit "$status""#
     pub(super) fn homebrew(
         window: &WebviewWindow,
         request: HomebrewRequest,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Value, String> {
+        ensure_active(cancelled)?;
         let app = window.app_handle();
         check_tool_capability(app, HOMEBREW_ID, ToolCapability::HomebrewManage)?;
         let _operation = BREW_OPERATION
@@ -1057,9 +1162,12 @@ exit "$status""#
             HomebrewRequest::Status => {
                 let mut installations = Vec::new();
                 for installation in candidates.into_iter().filter(|item| item.available()) {
-                    let version = capture(
+                    let version = capture_read(
                         brew_command(installation, apple_silicon, &["--version"], true),
                         LOG_LIMIT,
+                        BREW_READ_TIMEOUT,
+                        cancelled,
+                        "读取 Homebrew 版本超时。",
                     )
                     .and_then(|output| output.require_success("读取 Homebrew 版本"))
                     .map(|output| {
@@ -1071,6 +1179,7 @@ exit "$status""#
                             .trim()
                             .to_owned()
                     });
+                    ensure_active(cancelled)?;
                     let available = version.is_ok();
                     let version = version.unwrap_or_else(|_| "版本不可用".into());
                     let item = json!({ "id": installation.id(), "path": installation.path(), "version": version });
@@ -1100,6 +1209,7 @@ exit "$status""#
                     return Ok(json!({ "cancelled": true }));
                 }
                 check_tool_capability(app, HOMEBREW_ID, ToolCapability::HomebrewManage)?;
+                ensure_active(cancelled)?;
                 installer(BREW_INSTALLER)?;
                 Ok(json!({ "started": true }))
             }
@@ -1107,7 +1217,7 @@ exit "$status""#
                 if !installation_id.available() {
                     return Err("找不到所选的 Homebrew，请刷新安装状态。".into());
                 }
-                let installed = capture(
+                let installed = capture_read(
                     brew_command(
                         installation_id,
                         apple_silicon,
@@ -1115,10 +1225,13 @@ exit "$status""#
                         true,
                     ),
                     INVENTORY_LIMIT,
+                    BREW_READ_TIMEOUT,
+                    cancelled,
+                    "读取已安装软件包超时。",
                 )?
                 .require_success("读取已安装软件包")?
                 .stdout;
-                let outdated = capture(
+                let outdated = capture_read(
                     brew_command(
                         installation_id,
                         apple_silicon,
@@ -1126,8 +1239,12 @@ exit "$status""#
                         true,
                     ),
                     INVENTORY_LIMIT,
+                    BREW_READ_TIMEOUT,
+                    cancelled,
+                    "读取可更新软件包超时。",
                 )
                 .and_then(|output| output.require_success("读取可更新软件包"));
+                ensure_active(cancelled)?;
                 match outdated {
                     Ok(outdated) => {
                         Ok(json!({ "installed": installed, "outdated": outdated.stdout }))
@@ -1165,6 +1282,7 @@ exit "$status""#
                 }
                 check_tool_capability(app, HOMEBREW_ID, ToolCapability::HomebrewManage)?;
                 let args = [action.command(), kind.flag(), "--", &name];
+                ensure_active(cancelled)?;
                 if matches!(kind, BrewKind::Cask) {
                     let architecture = if apple_silicon {
                         match installation_id {
@@ -1398,6 +1516,24 @@ exit "$status""#
                 .unwrap();
             assert!(error.contains("扫描超时"));
             assert!(error.contains("progress"));
+        }
+
+        #[test]
+        fn cancelling_scan_terminates_read_only_process_group() {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "printf progress; /bin/sleep 60 & wait"]);
+            let started = Instant::now();
+            let error = capture_read(
+                command,
+                512,
+                Duration::from_secs(30),
+                &|| started.elapsed() > Duration::from_millis(250),
+                "fixture overdue",
+            )
+            .err()
+            .unwrap();
+            assert_eq!(error, "操作已停止。");
+            assert!(started.elapsed() < Duration::from_secs(5));
         }
 
         #[test]

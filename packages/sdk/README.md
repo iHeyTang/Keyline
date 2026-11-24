@@ -98,5 +98,9 @@ SDK 会在 `<html>` 设置 `data-keyline-appearance="light"` 或 `"dark"`，并�
 
 `sideEffect: "none"` 适用于计算和本地文本转换。`sideEffect: "clipboard.writeText"` 同时需要已有的 `clipboard.writeText` 能力。函数可在结果中返回 `clipboardText`，宿主展示内容并在用户确认后写入。
 
+使用 `runtime: "web"` 的命令在和扩展页面相同的隔离 WebView 环境中运行。脚本入口可提供异步函数 `keylineCommand(args, host)`，使用 Canvas、Blob 和包内编解码资源。声明 `attachments: ["image"]` 可将命令的字符串参数标记为图片引用。页面调用时传入 `File` 或 `Blob`，Agent 使用当前任务中可见的附件 ID。命令用 `await host.attachments.read(args.image)` 获取文件，可通过 `{ name, mimeType, data: blob }` 返回图片。输入和输出各最多 12 MiB。
+
+声明 `ai.generateText` 的扩展可调用 `host.ai.generateText({ system, prompt, configurationKey? })` 每次运行最多一次。目标语言可读取 `host.primaryLanguage`。系统工具由本体提供已注册的服务，命令用 `service` 指定既有操作。安装、卸载和清理等操作使用 `sideEffect: "system.change"`，沿用服务自身的权限、预览和确认。
+
 现有扩展也会自动进入 Agent 的扩展列表。Agent 可以读取标准匹配结果，或者把输入交给插件页面。需要交互的页面可用 `keyline.ready()` 接收文字和图片。
 
