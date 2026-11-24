@@ -160,7 +160,7 @@ test("streams through Pi, isolates attachment references, and persists tool arti
       send({ role: "assistant", reasoning_content: privateReasoning });
       send({ role: "assistant", content: preamble });
       await useTools.answer;
-      callTool(send, "keyline_read_reference", "read-1", { id: firstRef });
+      callTool(send, "reference_read", "read-1", { id: firstRef });
     } else if (sequence === 2) {
       assert.match(messages, /Fixture selected file/);
       callTool(send, tool.name, "format-1", { input: '{"a":1}' });
@@ -293,7 +293,7 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
   ]);
   const content = "# 核算结果\n\n示例数据为 123 万亿元。";
   const answer = `最新数据为 123 万亿元。[${title}](${url})`;
-  const tools = ["keyline_web_search", "keyline_read_web_page"];
+  const tools = ["web_search", "web_read"];
   const webRequests = [];
   const model = await localModel(t, ({ payload, send, finish, sequence }) => {
     const names = (payload.tools ?? []).map(({ function: definition }) => definition.name);
@@ -420,6 +420,10 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
   assert.equal(webRequests.length, 3);
   await agent.terminate();
 
+  const legacyToolNames = new DatabaseSync(join(data, "agent.sqlite"));
+  legacyToolNames.prepare("UPDATE tool_executions SET name = 'keyline_web_search' WHERE name = 'web_search'").run();
+  legacyToolNames.prepare("UPDATE tool_executions SET name = 'keyline_read_web_page' WHERE name = 'web_read'").run();
+  legacyToolNames.close();
   const restored = boot(t, data);
   const history = await restored.request("snapshot");
   assert.deepEqual(history.runs.find(({ id }) => id === runId).tools, trace);
@@ -530,8 +534,8 @@ test("checks every request budget, compacts repeatedly, and invalidates old memo
 });
 
 test("manages layered memory from conversation and retires outdated memory context", { timeout: 20_000 }, async (t) => {
-  const manage = "keyline_manage_memory";
-  const lookup = "keyline_list_memory";
+  const manage = "memory_manage";
+  const lookup = "memory_read";
   const key = "response format";
   const general = { scope: "global", key, value: "Use concise replies." };
   const topic = { scope: "topic:Workshop", key, value: "Use examples in Workshop replies." };
@@ -575,7 +579,7 @@ test("manages layered memory from conversation and retires outdated memory conte
   }
   function injected(payload) {
     return payload.messages.flatMap(({ role, content }) => {
-      if (role !== "user" || typeof content !== "string" || !content.startsWith("Saved user preference")) return [];
+      if (role !== "user" || typeof content !== "string" || !content.startsWith("Saved memory")) return [];
       return [JSON.parse(content.slice(content.indexOf("{")))];
     });
   }
@@ -673,4 +677,143 @@ test("compacts repeatedly between tool calls without sending orphaned tool messa
   } finally {
     db.close();
   }
+});
+
+test("migrates old memories in place and keeps them after restart", async (t) => {
+  const data = dataDirectory(t);
+  const path = join(data, "agent.sqlite");
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE memory (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+    source TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(scope, key)) STRICT`);
+  db.prepare("INSERT INTO memory VALUES (?, ?, ?, ?, ?)").run("global", "format", "Legacy value", "user", 1);
+  db.close();
+  let agent = boot(t, data);
+  assert.deepEqual(await agent.request("memory_list"), [
+    { scope: "global", key: "format", value: "Legacy value", source: "user", updatedAt: 1 },
+  ]);
+  await agent.request("memory_delete", { scope: "global", key: "format" });
+  await agent.terminate();
+  agent = boot(t, data);
+  assert.deepEqual(await agent.request("memory_list"), []);
+  await agent.terminate();
+});
+
+test("separates preferences, expiring constraints and grounds causes in the source turn", { timeout: 15_000 }, async (t) => {
+  let calls = [];
+  const model = await localModel(t, ({ send, finish, sequence }) => {
+    const next = calls.shift();
+    if (next) callTool(send, next.name, `memory-${sequence}`, next.args);
+    else {
+      send({ role: "assistant", content: "Ready." });
+      send({}, "stop");
+    }
+    finish();
+  });
+  const data = dataDirectory(t);
+  const agent = boot(t, data);
+  const submit = async (requestId, text, steps) => {
+    calls = steps;
+    const start = model.payloads.length;
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection, tools: [] });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    for (const call of run.tools) assert.equal(call.status, "completed", call.error);
+    return model.payloads.slice(start);
+  };
+  const mutate = (args) => [{ name: "memory_manage", args: { scope: "global", ...args } }];
+  const inspect = (args) => [{ name: "memory_read", args: { scope: "global", ...args } }];
+  const toolResult = (requests) => JSON.parse(requests.at(-1).messages.findLast(({ role }) => role === "tool").content);
+  const preference = "I like sweet flavors.";
+  await submit("sweet", preference, mutate({ operation: "save", key: "taste", kind: "preference", value: "sweet flavors", evidence: preference }));
+  const goal = "I am working toward a fitness goal.";
+  await submit("fitness", goal, mutate({ operation: "save", key: "fitness", kind: "goal", value: "fitness goal", evidence: goal }));
+  const [goalRecord] = toolResult(await submit("lookup-goal", "What is my fitness goal?", inspect({ key: "fitness" })));
+  const constraint = "I started limiting sugar in 2024 for my fitness goal.";
+  await submit("limit", constraint, mutate({
+    operation: "save", key: "sugar", kind: "constraint", value: "limit sugar", effectiveAt: "2024-01-01",
+    evidence: constraint, relation: { kind: "caused_by", targetId: goalRecord.id },
+  }));
+  const [why] = toolResult(await submit("why", "Why am I limiting sugar?", inspect({ key: "sugar", view: "why" })));
+  assert.equal(why.quote, constraint);
+  assert.equal(why.causes[0].value, "fitness goal");
+  const end = "I stopped limiting sugar in January 2025.";
+  await submit("end", end, mutate({ operation: "end", id: why.id, expectedVersion: why.version, effectiveAt: "2025-01-01", evidence: end }));
+  const current = await agent.request("memory_list");
+  assert.equal(current.find(({ key }) => key === "taste").value, "sweet flavors");
+  assert.ok(!current.some(({ key }) => key === "sugar"));
+  const [historical] = toolResult(await submit("past", "Why did I limit sugar in 2024?", inspect({
+    id: why.id, view: "why", at: "2024-06-01",
+  })));
+  assert.equal(historical.value, "limit sugar");
+  assert.equal(historical.validUntil, Date.parse("2025-01-01"));
+  assert.equal(historical.causes[0].value, "fitness goal");
+  assert.equal(historical.causes[0].version, goalRecord.version);
+  await agent.request("memory_delete", { scope: "global", key: "fitness" });
+  const [afterForget] = toolResult(await submit("past-without-cause", "What was the sugar constraint in 2024?", inspect({
+    id: why.id, view: "why", at: "2024-06-01",
+  })));
+  assert.equal(afterForget.value, "limit sugar");
+  assert.equal(afterForget.causes, undefined);
+  assert.equal(afterForget.quote, null);
+  await agent.terminate();
+});
+
+test("resumes scoped task progress after restart without restoring a corrected rule", { timeout: 15_000 }, async (t) => {
+  let calls = [];
+  const model = await localModel(t, ({ send, finish, sequence }) => {
+    const next = calls.shift();
+    if (next) callTool(send, next.name, `task-${sequence}`, next.args);
+    else {
+      send({ role: "assistant", content: "Ready." });
+      send({}, "stop");
+    }
+    finish();
+  });
+  const data = dataDirectory(t);
+  const host = () => ({ output: { verified: "the build passed" }, artifacts: [
+    { name: "build-result.txt", mimeType: "text/plain", text: "Verified independent build result." },
+  ] });
+  let agent = boot(t, data, host);
+  const submit = async (requestId, text, steps = []) => {
+    calls = steps;
+    const start = model.payloads.length;
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection, tools: [tool] });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    for (const call of run.tools) assert.equal(call.status, "completed", call.error);
+    return { runId, run, requests: model.payloads.slice(start) };
+  };
+  const rule = "Keyline 项目也叫启动器。旧发布规则是 fixture-release-v1。";
+  await submit("alias", rule, [{ name: "memory_manage", args: {
+    operation: "save", scope: "project:Keyline", key: "release", kind: "rule",
+    value: "fixture-release-v1", evidence: rule, aliases: ["启动器"],
+  } }]);
+  const work = "Keyline 按钮统一，验证旧按钮。这次只构建，限制 fixture-task-only。";
+  const verified = await submit("work", work, [
+    { name: "memory_manage", args: { operation: "save", scope: "task", kind: "constraint", key: "build only",
+      value: "fixture-task-only", evidence: work } },
+    { name: tool.name, args: { input: "fixture" } },
+  ]);
+  assert.ok(verified.run.artifacts.length);
+  assert.match(JSON.stringify(verified.requests[0]), /fixture-release-v1/);
+  const other = await submit("other", "Verify the unrelated dashboard report fixture-z9.");
+  assert.doesNotMatch(JSON.stringify(other.requests[0]), /fixture-task-only/);
+  await agent.request("memory_update", { scope: "project:Keyline", key: "release", value: "fixture-release-v2" });
+  await agent.terminate();
+
+  agent = boot(t, data, host);
+  const next = await submit("resume", "继续昨天启动器的按钮统一。");
+  const context = JSON.stringify(next.requests[0].messages);
+  assert.match(context, /Verified task progress/);
+  assert.ok(context.includes(verified.run.artifacts[0].id));
+  assert.match(context, /fixture-release-v2/);
+  assert.match(context, /fixture-task-only/);
+  assert.doesNotMatch(context, /fixture-release-v1/);
+  const search = await submit("search-progress", "启动器的按钮统一之前进展如何？", [
+    { name: "memory_search", args: { query: "按钮统一", scope: "project:Keyline" } },
+  ]);
+  assert.match(JSON.stringify(search.requests.at(-1).messages.filter(({ role }) => role === "tool")), /ext_test_json/);
+  await agent.terminate();
 });

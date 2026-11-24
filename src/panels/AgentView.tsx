@@ -348,6 +348,7 @@ const memoryGroups = [
   { kind: "global", label: "全局" },
   { kind: "topic", label: "主题" },
   { kind: "project", label: "项目" },
+  { kind: "task", label: "任务" },
 ] as const;
 
 function AgentMemory({ entries, active, onRefresh }: {
@@ -391,12 +392,16 @@ function AgentMemory({ entries, active, onRefresh }: {
   const saved = entries ?? fallback?.entries;
   const statusError = error || (entries === undefined && fallback?.error);
   const groups: Record<(typeof memoryGroups)[number]["kind"], { entry: Memory; scopeLabel?: string }[]> = {
-    global: [], topic: [], project: [],
+    global: [], topic: [], project: [], task: [],
   };
   for (const entry of saved ?? []) {
     const scope = entry.scope.trim();
     if (scope.toLowerCase() === "global") {
       groups.global.push({ entry });
+      continue;
+    }
+    if (/^task:/i.test(scope)) {
+      groups.task.push({ entry });
       continue;
     }
     const prefix = /^(topic|project):(.+)$/i.exec(scope);
@@ -406,8 +411,8 @@ function AgentMemory({ entries, active, onRefresh }: {
 
   return <section className="agent-memory" aria-labelledby="agent-memory-title">
     <div className="agent-memory-inner">
-      <h2 id="agent-memory-title">长期记忆</h2>
-      <p>Agent 会从对话中保存长期偏好和约定。你可以在对话中请它更新或忘记。</p>
+      <h2 id="agent-memory-title">记忆</h2>
+      <p>Agent 会保存长期偏好、约定和任务限制。你可以在对话中请它更新或忘记。</p>
       {statusError && <div className="agent-error" role="alert">{statusError}</div>}
       {saved === undefined && !statusError && <p role="status">正在读取记忆…</p>}
       {saved?.length === 0 && <p role="status">还没有保存的记忆。</p>}

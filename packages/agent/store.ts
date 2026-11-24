@@ -3,8 +3,10 @@ import { mkdirSync, openSync, closeSync, readSync, readdirSync, rmSync, writeFil
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { makeCheckpoint } from "./context.ts";
+import { MemoryStore, type MemoryChange } from "./memory.ts";
+import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
-  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, WEB_SEARCH_TOOL_NAME, boundText,
+  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText,
   type Artifact, type Checkpoint, type ConversationMessage, type Memory, type Run,
   type RunStatus, type Send, type Snapshot, type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
@@ -80,12 +82,14 @@ function timeline(events: ActivityEvent[]) {
 export class AgentStore {
   private readonly db: DatabaseSync;
   private readonly blobs: string;
+  readonly memory: MemoryStore;
 
   constructor(directory: string) {
     this.blobs = join(directory, "artifacts");
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     mkdirSync(this.blobs, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(directory, "agent.sqlite"));
+    this.memory = new MemoryStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
@@ -116,14 +120,15 @@ export class AgentStore {
         seq INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), kind TEXT NOT NULL,
         created_at INTEGER NOT NULL, payload TEXT NOT NULL
       ) STRICT;
-      CREATE TABLE IF NOT EXISTS memory (
-        scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL,
-        updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
-      ) STRICT;
       CREATE TABLE IF NOT EXISTS run_memory (
         run_id TEXT NOT NULL REFERENCES runs(id), scope TEXT NOT NULL, key TEXT NOT NULL,
         PRIMARY KEY (run_id, scope, key)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS run_memory_versions (
+        run_id TEXT NOT NULL REFERENCES runs(id), version INTEGER NOT NULL,
+        PRIMARY KEY (run_id, version)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS run_memory_versions_lookup ON run_memory_versions(version);
       CREATE INDEX IF NOT EXISTS runs_created_idx ON runs(created_at);
       CREATE INDEX IF NOT EXISTS messages_run_idx ON messages(run_id);
       CREATE INDEX IF NOT EXISTS artifacts_run_idx ON artifacts(run_id);
@@ -133,6 +138,7 @@ export class AgentStore {
     `);
     this.transaction(() => {
       const columns = this.db.prepare("PRAGMA table_info(tool_executions)").all();
+      this.memory.initialize();
       if (!columns.some(({ name }) => name === "input")) this.db.exec("ALTER TABLE tool_executions ADD COLUMN input TEXT");
       if (!columns.some(({ name }) => name === "output")) this.db.exec("ALTER TABLE tool_executions ADD COLUMN output TEXT");
     });
@@ -174,6 +180,7 @@ export class AgentStore {
         this.checkpoint(id, "run", makeCheckpoint(interrupted, text, assistantText ?? "", unresolved, artifacts,
           tools.map(({ name, status }) => `${name}: ${status}`)));
         this.event(id, "interrupted", { error: message });
+        this.memory.enqueue(id);
       });
     }
     const exists = this.db.prepare("SELECT 1 FROM artifacts WHERE id = ?");
@@ -313,7 +320,7 @@ export class AgentStore {
 
   webSearchOutput(runId: string, toolCallId: string) {
     const row = this.db.prepare(`SELECT output FROM tool_executions
-      WHERE run_id = ? AND id = ? AND name = ? AND output IS NOT NULL`).get(runId, toolCallId, WEB_SEARCH_TOOL_NAME);
+      WHERE run_id = ? AND id = ? AND name IN (?, ?) AND output IS NOT NULL`).get(runId, toolCallId, ...WEB_SEARCH_HISTORY_NAMES);
     if (typeof row?.output !== "string") throw new Error("找不到这次搜索的结果。");
     return { output: row.output };
   }
@@ -325,6 +332,7 @@ export class AgentStore {
       this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
         .run("执行结果未知。", runId);
       this.event(runId, status, { error });
+      this.memory.enqueue(runId);
     });
   }
 
@@ -334,45 +342,64 @@ export class AgentStore {
       .run(runId, kind, Date.now(), JSON.stringify(checkpoint), runId);
   }
 
-  history(runId: string, limit: number): HistoricalRun[] {
+  drainMemoryJob() {
+    return this.transaction(() => this.memory.drainOne());
+  }
+
+  history(runId: string, limit: number, taskId?: string, includeRecent = true): HistoricalRun[] {
     const rows = this.db.prepare(`
-      SELECT r.id, r.status, r.error, r.created_at AS createdAt, r.updated_at AS updatedAt,
+      SELECT r.id, r.status, r.error, r.rowid AS chronology, r.created_at AS createdAt, r.updated_at AS updatedAt,
              r.user_id AS userId, r.assistant_id AS assistantId, u.text AS userText,
              a.text AS assistantText, u.attachments,
              (SELECT payload FROM checkpoints WHERE run_id = r.id AND kind = 'run' ORDER BY seq DESC LIMIT 1) AS checkpoint
       FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
+      LEFT JOIN memory_task_runs tr ON tr.run_id = r.id
       WHERE r.id != ? AND r.reinject = 1 AND r.status != 'running'
-      ORDER BY r.rowid DESC LIMIT ?
-    `).all(runId, limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "refs"> & {
+        AND (tr.task_id = ? OR (? AND r.rowid IN (SELECT rowid FROM runs ORDER BY rowid DESC LIMIT ?)))
+        AND NOT EXISTS (SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
+          WHERE rv.run_id = r.id AND (mv.version IS NULL OR mv.corrected = 1 OR mv.valid_until <= ?))
+      ORDER BY (tr.task_id = ?) DESC, r.rowid DESC LIMIT ?
+    `).all(runId, taskId ?? null, Number(includeRecent), limit + 1, Date.now(), taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "refs"> & {
       checkpoint: string | null;
-      attachments: string;
+      attachments: string; chronology: number;
     })[];
     const scopes = this.db.prepare("SELECT DISTINCT scope FROM run_memory WHERE run_id = ?");
-    return rows.reverse().map(({ checkpoint, attachments, ...row }) => {
+    return rows.sort((left, right) => left.chronology - right.chronology).map(({ checkpoint, attachments, chronology: _chronology, ...row }) => {
       const artifacts = [...unpack<Artifact[]>(attachments), ...this.runArtifacts(row.id)];
       return {
         ...row,
         checkpoint: checkpoint ? unpack<Checkpoint>(checkpoint) : null,
         refs: [...new Map(artifacts.map((artifact) => [artifact.id, artifact])).values()],
-        memoryScopes: (scopes.all(row.id) as { scope: string }[]).map(({ scope }) => scope),
+        memoryScopes: [...new Set([
+          ...(scopes.all(row.id) as { scope: string }[]).map(({ scope }) => scope),
+          this.memory.taskForRun(row.id)?.scope ?? "global",
+        ])],
       };
     });
   }
 
   listMemory(): Memory[] {
-    return this.db.prepare("SELECT scope, key, value, source, updated_at AS updatedAt FROM memory ORDER BY updated_at DESC, scope, key")
-      .all() as unknown as Memory[];
+    return this.memory.list();
   }
 
-  useMemory(runId: string, records: Pick<Memory, "scope" | "key">[]) {
+  useMemory(runId: string, records: (Pick<Memory, "scope" | "key"> & { version?: number })[]) {
     const insert = this.db.prepare("INSERT OR IGNORE INTO run_memory VALUES (?, ?, ?)");
-    for (const { scope, key } of records) insert.run(runId, scope, key);
+    const insertVersion = this.db.prepare("INSERT OR IGNORE INTO run_memory_versions VALUES (?, ?)");
+    for (const { scope, key, version } of records) {
+      insert.run(runId, scope, key);
+      if (version !== undefined) insertVersion.run(runId, version);
+    }
   }
 
   inheritMemory(runId: string, ancestors: string[]) {
     const inherit = this.db.prepare(`INSERT OR IGNORE INTO run_memory
       SELECT ?, scope, key FROM run_memory WHERE run_id = ?`);
-    for (const ancestor of ancestors) inherit.run(runId, ancestor);
+    const inheritVersions = this.db.prepare(`INSERT OR IGNORE INTO run_memory_versions
+      SELECT ?, version FROM run_memory_versions WHERE run_id = ?`);
+    for (const ancestor of ancestors) {
+      inherit.run(runId, ancestor);
+      inheritVersions.run(runId, ancestor);
+    }
   }
 
   tracksMemory(runId: string, scope: string, key: string): boolean {
@@ -380,39 +407,42 @@ export class AgentStore {
       .get(runId, scope, key));
   }
 
-  memoryUpdate(scope: string, key: string, value: string, source: string, runId?: string): { record: Memory; invalidated: boolean } {
-    return this.transaction(() => {
-      const previous = this.db.prepare("SELECT scope, key, value, source, updated_at AS updatedAt FROM memory WHERE scope = ? AND key = ?")
-        .get(scope, key) as Memory | undefined;
-      if (runId) this.useMemory(runId, [{ scope, key }]);
-      if (previous?.value === value) return { record: previous, invalidated: false };
-      const count = this.db.prepare("SELECT COUNT(*) AS total FROM memory").get() as { total: number };
-      if (!previous && count.total >= 256) throw new Error("请先移除一条记忆，再添加新的记忆。");
-      const invalidated = Boolean(previous);
-      if (invalidated) this.invalidateMemory(scope, key);
-      const record = { scope, key, value, source, updatedAt: Date.now() };
-      this.db.prepare(`INSERT INTO memory VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value, source = excluded.source, updated_at = excluded.updated_at`)
-        .run(scope, key, value, source, record.updatedAt);
-      return { record, invalidated };
-    });
+  memoryUpdate(scope: string, key: string, value: string, source: string) {
+    const { record, invalidated } = this.changeMemory({ operation: "save", scope, key, value, source });
+    if (!record) throw new Error("未能保存该记忆。");
+    const { scope: savedScope, key: savedKey, value: savedValue, source: savedSource, updatedAt } = record;
+    return { record: { scope: savedScope, key: savedKey, value: savedValue, source: savedSource, updatedAt }, invalidated };
   }
 
-  memoryDelete(scope: string, key: string, runId?: string): boolean {
+  memoryDelete(scope: string, key: string) {
+    return this.changeMemory({ operation: "forget", scope, key, source: "user" }).status === "forgotten";
+  }
+
+  changeMemory(change: MemoryChange, runId?: string, aliases: string[] = []) {
     return this.transaction(() => {
-      const deleted = this.db.prepare("DELETE FROM memory WHERE scope = ? AND key = ?").run(scope, key).changes > 0;
-      if (deleted) {
-        if (runId) this.useMemory(runId, [{ scope, key }]);
-        this.invalidateMemory(scope, key);
+      const result = this.memory.write(change);
+      const invalidated = result.previous !== undefined && ["updated", "ended", "forgotten"].includes(result.status);
+      const affected = result.previous ?? result.record;
+      if (invalidated && affected) this.invalidateMemory(affected.scope, affected.key, result.status === "forgotten");
+      if (runId && affected) {
+        this.useMemory(runId, [result.record ?? affected]);
+        if (invalidated && result.status !== "updated") this.excludeFromHistory(runId);
       }
-      return deleted;
+      if (result.record) for (const alias of aliases) this.memory.addAlias(change.scope, alias);
+      return { ...result, invalidated };
     });
   }
 
-  private invalidateMemory(scope: string, key: string) {
-    const affected = "SELECT run_id FROM run_memory WHERE scope = ? AND key = ?";
-    this.db.prepare(`UPDATE runs SET reinject = 0 WHERE id IN (${affected})`).run(scope, key);
-    this.db.prepare(`DELETE FROM checkpoints WHERE run_id IN (${affected})`).run(scope, key);
+  excludeFromHistory(runId: string, removeIndex = true) {
+    this.db.prepare("UPDATE runs SET reinject = 0 WHERE id = ?").run(runId);
+    this.db.prepare("DELETE FROM checkpoints WHERE run_id = ?").run(runId);
+    if (removeIndex) this.memory.removeIndex([runId]);
+  }
+
+  private invalidateMemory(scope: string, key: string, removeIndex: boolean) {
+    const affected = this.db.prepare("SELECT run_id AS runId FROM run_memory WHERE scope = ? AND key = ?")
+      .all(scope, key);
+    for (const { runId } of affected) this.excludeFromHistory(String(runId), removeIndex);
   }
 
   snapshot(beforeRunId?: string): Snapshot {
@@ -424,7 +454,7 @@ export class AgentStore {
     const hasEarlier = rows.length > pageSize;
     const byRun = this.db.prepare(`WITH calls AS (
       SELECT id, name, label, status, error, input, output, rowid,
-        name = ? AND length(CAST(output AS BLOB)) > ? AS deferred
+        name IN (?, ?) AND length(CAST(output AS BLOB)) > ? AS deferred
       FROM tool_executions WHERE run_id = ?
     )
     SELECT id, name, label, status, error, input, deferred, CASE WHEN deferred THEN NULL ELSE output END AS output
@@ -445,10 +475,10 @@ export class AgentStore {
         messages.push({ ...message, attachments: assets });
       }
       const { thinking: activity, toolTiming } = timeline(activityByRun.all(run.id) as unknown as ActivityEvent[]);
-      const tools = (byRun.all(WEB_SEARCH_TOOL_NAME, INLINE_SEARCH_OUTPUT_BYTES, run.id) as unknown as
+      const tools = (byRun.all(...WEB_SEARCH_HISTORY_NAMES, INLINE_SEARCH_OUTPUT_BYTES, run.id) as unknown as
           (ToolExecution & { deferred: number | null })[])
         .map(({ error, label, input, output, deferred, ...tool }) => ({
-          ...tool, ...toolTiming.get(tool.id), ...(label ? { label } : {}), ...(error ? { error } : {}),
+          ...tool, name: canonicalToolName(tool.name), ...toolTiming.get(tool.id), ...(label ? { label } : {}), ...(error ? { error } : {}),
           ...(input ? { input } : {}), ...(output ? { output } : {}), ...(deferred ? { outputDeferred: true as const } : {}),
         }));
       const thinking = run.status === "running" ? activity
