@@ -1,5 +1,5 @@
 import type {
-  ButtonHTMLAttributes, ForwardRefExoticComponent, HTMLAttributes,
+  ButtonHTMLAttributes, DialogHTMLAttributes, ForwardRefExoticComponent, HTMLAttributes,
   KeyboardEventHandler, MouseEventHandler, ReactElement, ReactNode, Ref, RefAttributes, RefObject, SelectHTMLAttributes,
 } from "react";
 
@@ -18,6 +18,25 @@ export interface CardProps extends HTMLAttributes<HTMLDivElement> {
 }
 
 export const Button: ForwardRefExoticComponent<ButtonProps & RefAttributes<HTMLButtonElement>>;
+
+export interface ModalProps extends Omit<DialogHTMLAttributes<HTMLDialogElement>, "open" | "title" | "onCancel"> {
+  open: boolean;
+  title: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+  size?: "regular" | "compact";
+  onCancel: () => void;
+}
+
+export interface ConfirmModalProps extends Omit<ModalProps, "actions" | "size"> {
+  confirmLabel: ReactNode;
+  cancelLabel?: ReactNode;
+  onConfirm: () => void;
+  busy?: boolean;
+}
+
+export const Modal: ForwardRefExoticComponent<ModalProps & RefAttributes<HTMLDialogElement>>;
+export const ConfirmModal: ForwardRefExoticComponent<ConfirmModalProps & RefAttributes<HTMLDialogElement>>;
 export const Toolbar: ForwardRefExoticComponent<HTMLAttributes<HTMLDivElement> & RefAttributes<HTMLDivElement>>;
 export const Card: ForwardRefExoticComponent<CardProps & RefAttributes<HTMLDivElement>>;
 export const ActionCapsule: ForwardRefExoticComponent<HTMLAttributes<HTMLDivElement> & RefAttributes<HTMLDivElement>>;

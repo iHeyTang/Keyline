@@ -33,6 +33,47 @@ export function ResultTools({ onCopy }: { onCopy: () => void }) {
 
 原生 HTML 页面可以引入 `@keyline/ui/button.css`，使用 `<button class="keyline-button" data-variant="capsule" type="button">`。图标按钮使用 `data-icon-only="true"`，尺寸通过 `data-size` 指定。
 
+## 模态框
+
+`Modal` 使用原生 `dialog`，接收标题、说明、正文和 `actions`。通过 `open` 控制开关，按 Esc 会调用 `onCancel`。
+
+`ConfirmModal` 基于 `Modal`，提供独立的实底确认按钮和文字取消按钮。打开时聚焦取消，`busy` 为真时禁用两项操作。页面负责在确认完成后关闭。
+
+```tsx
+import { ConfirmModal } from "@keyline/ui";
+import "@keyline/ui/modal.css";
+
+<ConfirmModal
+  open={open}
+  title="保存改动？"
+  description="将当前内容写入文档。"
+  confirmLabel="保存"
+  busy={saving}
+  onConfirm={save}
+  onCancel={() => setOpen(false)}
+/>
+```
+
+原生 HTML 页面可以从 `@keyline/ui/modal` 导入 `createModal` 或 `createConfirmModal`。两者都使用 `@keyline/ui/modal.css`。将返回的 `dialog` 插入页面后调用 `showModal()`，通过 `close()` 关闭。
+
+```js
+import { createConfirmModal } from "@keyline/ui/modal";
+import "@keyline/ui/modal.css";
+
+const { dialog, confirmButton, cancelButton } = createConfirmModal({
+  title: "保存改动？",
+  confirmLabel: "保存",
+  onConfirm: () => {
+    saveDraft();
+    dialog.close();
+  },
+});
+document.body.append(dialog);
+dialog.showModal();
+```
+
+异步执行期间可禁用 `confirmButton` 和 `cancelButton`，取消按钮禁用时也会阻止 Esc 关闭。可传入 `content` 添加正文节点。
+
 ## 半透明卡片
 
 `Card` 用半透明底色组织内容，透出 Keyline 窗口的玻璃背景。嵌套时内层自动使用更明显的底色。设置 `layer="raised"` 可选用较明显的底色，`layer="base"` 可指定基础底色。
