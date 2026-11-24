@@ -5,10 +5,10 @@ export function normalizeMemoryName(value: string) {
 export function describeMemoryScope(scope: string) {
   const normalized = normalizeMemoryName(scope);
   if (normalized === "global") return { id: "global", name: "", priority: 0 };
-  const match = /^(project|topic):(.+)$/.exec(normalized);
+  const match = /^(project|topic|task):(.+)$/.exec(normalized);
   const kind = match?.[1] ?? "topic";
   const name = (match?.[2] ?? normalized).trim();
-  return { id: `${kind}:${name}`, name, priority: kind === "project" ? 2 : 1 };
+  return { id: `${kind}:${name}`, name, priority: kind === "task" ? 3 : kind === "project" ? 2 : 1 };
 }
 
 function mentions(text: string, name: string) {
@@ -18,14 +18,22 @@ function mentions(text: string, name: string) {
   return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`).test(text);
 }
 
-export function memoryScopeMatcher(request: string, knownScopes: string[], recentScopes: string[]) {
+export function memoryScopeMentions(request: string, scope: string, aliases: { scope: string; alias: string }[] = []) {
   const text = normalizeMemoryName(request);
-  const scoped = knownScopes.map(describeMemoryScope).filter(({ priority }) => priority > 0);
+  const { id, name } = describeMemoryScope(scope);
+  return mentions(text, name) || aliases.some(({ scope: owner, alias }) => owner === id && mentions(text, alias));
+}
+
+export function memoryScopeMatcher(request: string, knownScopes: string[], recentScopes: string[],
+  aliases: { scope: string; alias: string }[] = [],
+) {
+  const text = normalizeMemoryName(request);
+  const scoped = knownScopes.map(describeMemoryScope).filter(({ priority }) => priority > 0 && priority < 3);
   const continuing = /^(?:继续[。.!！]?$|接着[做说看]?[。.!！]?$|(?:这个|该)(?:项目|主题)|(?:忘记|忘掉|更新|删除)(?:刚才|上一条|这条|那条)|continue[.!]?$|(?:this|same) (?:project|topic)\b|(?:forget|update|remove) (?:this|that|the last) (?:memory|preference)\b)/i.test(text);
-  const recent = [...new Set(recentScopes.map((scope) => describeMemoryScope(scope).id).filter((id) => id !== "global"))];
-  const inherited = continuing && !scoped.some(({ name }) => mentions(text, name)) && recent.length === 1 ? recent[0] : undefined;
+  const recent = [...new Set(recentScopes.map((scope) => describeMemoryScope(scope).id).filter((id) => id !== "global" && !id.startsWith("task:")))];
+  const inherited = continuing && !scoped.some(({ id }) => memoryScopeMentions(text, id, aliases)) && recent.length === 1 ? recent[0] : undefined;
   return (scope: string) => {
-    const { id, name, priority } = describeMemoryScope(scope);
-    return priority === 0 || id === inherited || mentions(text, name);
+    const { id, priority } = describeMemoryScope(scope);
+    return priority === 0 || id === inherited || memoryScopeMentions(text, scope, aliases);
   };
 }

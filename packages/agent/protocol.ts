@@ -1,7 +1,7 @@
 export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 32 * 1024;
 export const MAX_ARTIFACT_READ_BYTES = 1024 * 1024;
-export const WEB_SEARCH_TOOL_NAME = "keyline_web_search";
+export const WEB_SEARCH_TOOL_NAME = "web_search";
 
 export type RunStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
 export type RunPhase = "thinking" | "tool" | "answer";

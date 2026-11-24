@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { WEB_SEARCH_TOOL_NAME, boundText } from "./protocol.ts";
+import { boundText } from "./protocol.ts";
+import { WEB_READ, WEB_SEARCH_TOOL_NAME } from "./tool-names.ts";
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_WEB_CALLS = 8;
@@ -144,7 +145,7 @@ export function deepseekWebTools(apiKey: string, userText: string): AgentTool[] 
       },
     },
     {
-      name: "keyline_read_web_page", label: "读取网页", replay: "never",
+      name: WEB_READ, label: "读取网页", replay: "never",
       description: "Read a public page from this run's search results or the latest user message. Returns a Markdown excerpt with its source URL.",
       parameters: {
         type: "object", properties: { url: { type: "string", maxLength: MAX_URL_LENGTH } },
