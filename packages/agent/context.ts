@@ -180,6 +180,7 @@ export function buildContext({
 
   const older: AgentMessage[][] = [];
   const includedHistory: HistoricalRun[] = [];
+  const fullHistory: HistoricalRun[] = [];
   const refs = new Set<string>();
   const episodeMessages: UserMessage[] = [];
   if (ambiguousTask) {
@@ -208,6 +209,7 @@ export function buildContext({
     if (history.length - index <= 3 && fullCost + checkpointReserve <= remaining && choose(full)) {
       older.unshift(full);
       includedHistory.push(entry);
+      fullHistory.push(entry);
       for (const artifact of entry.refs) refs.add(artifact.id);
       continue;
     }
@@ -224,6 +226,7 @@ export function buildContext({
     ] as Message[],
     usedMemories,
     includedHistory: includedHistory.map(({ id }) => id),
+    fullHistory,
     refs,
     compacted,
     charged: limit - remaining,

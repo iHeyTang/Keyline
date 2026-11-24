@@ -346,6 +346,12 @@ export class AgentStore {
     return this.transaction(() => this.memory.drainOne());
   }
 
+  precedingRuns(runId: string, limit: number) {
+    return this.db.prepare(`SELECT id FROM runs
+      WHERE rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY rowid DESC LIMIT ?`)
+      .all(runId, limit).map(({ id }) => String(id));
+  }
+
   history(runId: string, limit: number, taskId?: string, includeRecent = true): HistoricalRun[] {
     const rows = this.db.prepare(`
       SELECT r.id, r.status, r.error, r.rowid AS chronology, r.created_at AS createdAt, r.updated_at AS updatedAt,

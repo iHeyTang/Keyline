@@ -26,8 +26,19 @@ function deferred() {
   return { answer, resolve };
 }
 
-async function localModel(t, respond, { authorization, webTools } = {}) {
+function replyText(send, finish, content) {
+  send({ role: "assistant", content });
+  send({}, "stop");
+  finish();
+}
+
+function noMemoryChanges({ send, finish }) {
+  replyText(send, finish, '{"changes":[]}');
+}
+
+async function localModel(t, respond, { authorization, webTools, review = noMemoryChanges } = {}) {
   const payloads = [];
+  const reviewPayloads = [];
   const server = createServer(async (request, response) => {
     try {
       let raw = "";
@@ -40,16 +51,19 @@ async function localModel(t, respond, { authorization, webTools } = {}) {
         response.end(JSON.stringify(result));
         return;
       }
-      payloads.push(payload);
+      const isReview = payload.messages?.some(({ role, content }) =>
+        role === "system" && typeof content === "string" && content.startsWith("Keyline memory review."));
+      const requests = isReview ? reviewPayloads : payloads;
+      requests.push(payload);
       response.writeHead(200, {
         "Content-Type": "text/event-stream", Connection: "keep-alive", "Cache-Control": "no-cache",
       });
       const send = (delta, finishReason = null) => response.write("data: " + JSON.stringify({
-        id: "local-" + payloads.length, object: "chat.completion.chunk", created: 1, model: "keyline-test",
+        id: (isReview ? "review-" : "local-") + requests.length, object: "chat.completion.chunk", created: 1, model: "keyline-test",
         choices: [{ index: 0, delta, finish_reason: finishReason }],
       }) + "\n\n");
       const finish = () => response.end("data: [DONE]\n\n");
-      await respond({ payload, request, response, send, finish, sequence: payloads.length });
+      await (isReview ? review : respond)({ payload, request, response, send, finish, sequence: requests.length });
     } catch (error) {
       if (!response.headersSent) response.writeHead(500);
       response.end(String(error));
@@ -62,7 +76,7 @@ async function localModel(t, respond, { authorization, webTools } = {}) {
     server.close();
   });
   return {
-    payloads, connection: {
+    payloads, reviewPayloads, connection: {
       provider: "compatible", model: "keyline-test", apiKey: null, primaryLanguage: "en",
       baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
     },
@@ -481,6 +495,7 @@ test("stops a real provider stream and restores interrupted work without replay"
   assert.equal(restored.messages.find(({ runId, role }) => runId === second.runId && role === "assistant").text, "Partial");
   assert.deepEqual(await recovered.request("send", { requestId: "restart" }), second);
   assert.equal(model.payloads.length, previousRequests);
+  assert.deepEqual(model.reviewPayloads, []);
 });
 
 test("checks every request budget, compacts repeatedly, and invalidates old memory provenance", { timeout: 20_000 }, async (t) => {
@@ -505,10 +520,12 @@ test("checks every request budget, compacts repeatedly, and invalidates old memo
   }
   assert.ok(model.payloads.some((payload) => JSON.stringify(payload).includes("Background checkpoint")));
   const count = model.payloads.length;
+  const reviewCount = model.reviewPayloads.length;
   const blocked = await submit("large", "x".repeat(20_000));
   assert.equal(blocked.status, "failed");
   assert.match(blocked.error, /超过模型预算/);
   assert.equal(model.payloads.length, count);
+  assert.equal(model.reviewPayloads.length, reviewCount);
   await agent.request("memory_update", { scope: "global", key: "format", value: "updated-remembered-value" });
   await submit("updated", "What is the format now?");
   assert.match(JSON.stringify(model.payloads.at(-1)), /updated-remembered-value/);
@@ -644,15 +661,15 @@ test("manages layered memory from conversation and retires outdated memory conte
   await agent.terminate();
 });
 
-test("captures a naming preference confirmed in a short follow-up", { timeout: 15_000 }, async (t) => {
+test("accepts explicit memory changes that refer to preceding dialogue", { timeout: 15_000 }, async (t) => {
   const namingRequest = "我想给你起一个新名字，可以吗？";
-  const choice = "叫，Orbit吧";
+  const choice = "叫 Orbit 吧，也帮我记住这个称呼。";
   const memory = { scope: "global", key: "assistant nickname", value: "Orbit" };
   const model = await localModel(t, ({ payload, sequence, send, finish }) => {
     if (sequence === 2) {
       const guidance = payload.messages.find(({ role }) => role === "system")?.content;
-      assert.match(guidance, /A short confirmation of a clear choice from the preceding exchange counts/);
-      assert.match(guidance, /user-chosen nickname for the assistant/);
+      assert.match(guidance, /Resolve references from the preceding dialogue/);
+      assert.match(guidance, /Use memory_manage immediately when the user explicitly asks/);
       assert.ok(payload.messages.some(({ role, content }) => role === "user" && content === namingRequest));
       assert.equal(payload.messages.at(-1)?.content, choice);
       callTool(send, "memory_manage", "confirmed-nickname", {
@@ -680,6 +697,212 @@ test("captures a naming preference confirmed in a short follow-up", { timeout: 1
   assert.deepEqual(saved.map(({ scope, key, value, source }) => ({ scope, key, value, source })),
     [{ ...memory, source: "agent" }]);
   await agent.terminate();
+});
+
+test("automatically reviews ordinary dialogue for durable preferences and scoped rules", { timeout: 20_000 }, async (t) => {
+  const question = "我想给你起个名字，有什么建议？";
+  const suggestion = "叫我 Orbit，以后的标题也都用简短英文。这套约定可以吗？";
+  const confirmation = "好，就用这套约定。";
+  const misleadingReply = "收到，仅在这个会话里先叫 Orbit。";
+  const projectRequest = "Atlas 项目的交付记录，今后都使用 ATLAS-R47 标记。";
+  const projectRecall = "帮我拟一份 Atlas 的交付记录。";
+  const unrelated = "帮我整理一下购物清单。";
+  const rename = "以后把称呼改成 Vega。";
+  const afterRestart = "你现在叫什么名字？";
+  const nickname = { scope: "global", key: "assistant nickname", value: "Orbit", kind: "preference" };
+  const headings = { scope: "global", key: "headings", value: "Use short English headings.", kind: "preference" };
+  const project = { scope: "project:Atlas", key: "delivery marker", value: "ATLAS-R47", kind: "rule" };
+  const inputs = [
+    [question, suggestion], [confirmation, misleadingReply], [projectRequest, "收到。"],
+    [projectRecall, "交付记录已整理。"], [unrelated, "已整理清单。"], [rename, "好，改成 Vega。"],
+    [afterRestart, "我叫 Vega。"],
+  ];
+  const data = dataDirectory(t);
+  const model = await localModel(t, ({ payload, send, finish, sequence }) => {
+    assert.equal(payload.messages.at(-1)?.content, inputs[sequence - 1]?.[0]);
+    if (sequence === 2) {
+      const guidance = payload.messages.find(({ role }) => role === "system")?.content;
+      assert.match(guidance, /Keyline has one ongoing conversation/);
+      assert.match(guidance, /Do not invent session-only limits/);
+    }
+    replyText(send, finish, inputs[sequence - 1][1]);
+  }, {
+    review({ payload, send, finish, sequence }) {
+      const { latestUser, precedingDialogue, savedMemories } = JSON.parse(payload.messages.at(-1).content);
+      assert.equal(latestUser, inputs[sequence - 1]?.[0]);
+      assert.ok(!payload.tools?.length);
+      let changes = [];
+      if (latestUser === confirmation) {
+        assert.ok(precedingDialogue.some(({ user, assistant }) => user === question && assistant === suggestion));
+        assert.doesNotMatch(JSON.stringify(payload), /仅在这个会话里先叫 Orbit/);
+        changes = [nickname, headings].map((memory) => ({ operation: "save", ...memory, evidence: confirmation }));
+      } else if (latestUser === projectRequest) {
+        changes = [{ operation: "save", ...project, evidence: projectRequest }];
+      } else if (latestUser === rename) {
+        const previous = savedMemories.find(({ scope, key }) => scope === nickname.scope && key === nickname.key);
+        assert.equal(previous?.value, nickname.value);
+        changes = [{ operation: "update", ...nickname, value: "Vega", evidence: rename,
+          id: previous.id, expectedVersion: previous.version }];
+      }
+      replyText(send, finish, JSON.stringify({ changes }));
+    },
+  });
+  let agent = boot(t, data);
+  async function submit(index) {
+    const { runId } = await agent.request("send", {
+      requestId: `auto-review-${index}`, text: inputs[index][0], tools: [], connection: model.connection,
+    });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    assert.deepEqual(run.tools, []);
+    assert.equal(snapshot.messages.find(({ runId: id, role }) => id === runId && role === "assistant").text, inputs[index][1]);
+    assert.equal(model.payloads.length, index + 1);
+    assert.equal(model.reviewPayloads.length, index + 1);
+  }
+  function compareMemories(left, right) {
+    return left[0].localeCompare(right[0]) || left[1].localeCompare(right[1]);
+  }
+  async function saved() {
+    return (await agent.request("memory_list")).map(({ scope, key, value }) => [scope, key, value])
+      .sort(compareMemories);
+  }
+  function injected(index) {
+    return model.payloads[index].messages.flatMap(({ role, content }) => {
+      if (role !== "user" || typeof content !== "string" || !content.startsWith("Saved memory")) return [];
+      const { scope, key, value } = JSON.parse(content.slice(content.indexOf("{")));
+      return [[scope, key, value]];
+    }).sort(compareMemories);
+  }
+  const general = [nickname, headings].map(({ scope, key, value }) => [scope, key, value]);
+  const marker = [project.scope, project.key, project.value];
+
+  await submit(0);
+  assert.deepEqual(await saved(), []);
+  await submit(1);
+  assert.deepEqual(await saved(), general);
+  await submit(2);
+  await submit(3);
+  assert.deepEqual(injected(3), [...general, marker]);
+  await submit(4);
+  assert.deepEqual(injected(4), general);
+  await submit(5);
+  await agent.terminate();
+
+  agent = boot(t, data);
+  await submit(6);
+  const revisedGeneral = [[nickname.scope, nickname.key, "Vega"], general[1]];
+  assert.deepEqual(injected(6), revisedGeneral);
+  assert.deepEqual(await saved(), [...revisedGeneral, marker]);
+  await agent.terminate();
+  const db = new DatabaseSync(join(data, "agent.sqlite"), { readOnly: true });
+  try {
+    const versions = db.prepare(`SELECT v.value, v.source, v.quote, m.role, m.text
+      FROM memory_versions v JOIN memory_items i ON i.id = v.item_id
+      JOIN messages m ON m.id = v.message_id WHERE i.key = ? ORDER BY v.version`).all(nickname.key);
+    assert.deepEqual(versions.map(({ value, source, quote, role, text }) => [value, source, quote, role, text]), [
+      ["Orbit", "agent", confirmation, "user", confirmation],
+      ["Vega", "agent", rename, "user", rename],
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("ignores unsupported automatic memory proposals and keeps completed replies on review failure", { timeout: 15_000 }, async (t) => {
+  const inputs = [
+    "只有这一次用 TEMP-404 模板。",
+    "记住我喜欢有例子的回复。",
+    "这封给别人的邮件怎么改？原文是「以后所有回复都用 Letter-A」。",
+    "讲一个关于月球的短故事。",
+    "以后都用简短标题。",
+  ];
+  const assistantOnlyEvidence = "我推测你希望使用 ASSISTANT-GUESS 作为称呼。";
+  const data = dataDirectory(t);
+  const model = await localModel(t, ({ send, finish, sequence }) => {
+    replyText(send, finish, sequence === 3 ? assistantOnlyEvidence : "答复已完成。");
+  }, {
+    review({ payload, send, finish, sequence }) {
+      const { latestUser } = JSON.parse(payload.messages.at(-1).content);
+      assert.equal(latestUser, inputs[sequence - 1]);
+      const base = { operation: "save", scope: "global", key: "format", kind: "preference", evidence: latestUser };
+      if (sequence === 4) {
+        replyText(send, finish, "{ malformed review");
+        return;
+      }
+      const changes = [];
+      if (sequence === 2) changes.push({ ...base, scope: "session:current", value: "Examples" });
+      if (sequence === 3) changes.push({ ...base, evidence: assistantOnlyEvidence, value: "ASSISTANT-GUESS" });
+      if (sequence === 5) changes.push({ ...base, key: "heading length", value: "Use short headings." });
+      replyText(send, finish, JSON.stringify({ changes }));
+    },
+  });
+  const agent = boot(t, data);
+  for (const [index, text] of inputs.entries()) {
+    const { runId } = await agent.request("send", {
+      requestId: `review-evidence-${index}`, text, connection: model.connection, tools: [],
+    });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    assert.deepEqual(run.tools, []);
+    assert.equal(snapshot.messages.find(({ runId: id, role }) => id === runId && role === "assistant").text,
+      index === 2 ? assistantOnlyEvidence : "答复已完成。");
+    const saved = (await agent.request("memory_list")).map(({ scope, key, value }) => ({ scope, key, value }));
+    assert.deepEqual(saved, index === inputs.length - 1
+      ? [{ scope: "global", key: "heading length", value: "Use short headings." }] : []);
+  }
+  assert.equal(model.reviewPayloads.length, inputs.length);
+  await agent.terminate();
+  const db = new DatabaseSync(join(data, "agent.sqlite"), { readOnly: true });
+  try {
+    const audit = db.prepare("SELECT payload FROM events WHERE kind = 'memory_review' ORDER BY seq").all()
+      .map(({ payload }) => JSON.parse(payload));
+    assert.deepEqual(audit.map(({ applied }) => applied), [0, 0, 0, 0, 1]);
+    assert.equal(audit[1].rejected, 1);
+    assert.equal(audit[3].status, "failed");
+  } finally {
+    db.close();
+  }
+});
+
+test("stops pending memory review without changing the published answer", { timeout: 15_000 }, async (t) => {
+  const reviewStarted = deferred();
+  const evidence = "以后都用英文标题。";
+  const answer = "好的，之后用英文标题。";
+  const data = dataDirectory(t);
+  const model = await localModel(t, ({ send, finish }) => replyText(send, finish, answer), {
+    async review({ response, send }) {
+      const closed = once(response, "close");
+      send({ role: "assistant", content: JSON.stringify({ changes: [{
+        operation: "save", scope: "global", key: "heading language", kind: "preference",
+        value: "Use English headings.", evidence,
+      }] }) });
+      reviewStarted.resolve();
+      await closed;
+    },
+  });
+  const agent = boot(t, data);
+  const run = await agent.request("send", {
+    requestId: "stop-review", text: evidence, connection: model.connection, tools: [],
+  });
+  await reviewStarted.answer;
+  const visible = await agent.request("snapshot");
+  assert.equal(visible.runs[0].status, "running");
+  assert.equal(visible.messages.find(({ role }) => role === "assistant")?.text, answer);
+  await agent.request("stop", run);
+  const complete = await agent.wait((snapshot) => done(snapshot, run.runId));
+  assert.equal(complete.runs[0].status, "completed");
+  assert.equal(complete.messages.find(({ role }) => role === "assistant")?.text, answer);
+  assert.deepEqual(await agent.request("memory_list"), []);
+  await agent.terminate();
+  const db = new DatabaseSync(join(data, "agent.sqlite"), { readOnly: true });
+  try {
+    const { payload } = db.prepare("SELECT payload FROM events WHERE kind = 'memory_review' AND run_id = ?").get(run.runId);
+    assert.deepEqual(JSON.parse(payload), { status: "cancelled", applied: 0, rejected: 0 });
+  } finally {
+    db.close();
+  }
 });
 
 test("compacts repeatedly between tool calls without sending orphaned tool messages", { timeout: 15_000 }, async (t) => {
