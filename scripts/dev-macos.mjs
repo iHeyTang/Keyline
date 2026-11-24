@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -14,9 +15,57 @@ const installed = join(applications, bundleName);
 const lock = join(applications, ".keyline-dev-build.lock");
 const log = join(targetDir, "keyline-dev.log");
 const nodeEntitlements = join(root, "src-tauri", "entitlements", "node.plist");
+const previewRecord = join("Contents", "Resources", "keyline-dev-build.json");
+const agentRuntime = join("Contents", "Resources", "raycast-runtime", "agent-runner.mjs");
 
 function capture(command, args) {
   return execFileSync(command, args, { cwd: root, encoding: "utf8" }).trim();
+}
+
+function fileHash(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function checkoutState(directory) {
+  const revision = capture("git", ["-C", directory, "rev-parse", "HEAD"]);
+  const paths = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    { cwd: directory, encoding: "utf8" })
+    .split("\0").filter(Boolean);
+  const fingerprint = createHash("sha256");
+  for (const path of [...new Set(paths)].sort()) {
+    let hash;
+    try {
+      hash = fileHash(join(directory, path));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      hash = null;
+    }
+    fingerprint.update(JSON.stringify([path, hash]));
+  }
+  return { revision, fingerprint: fingerprint.digest("hex") };
+}
+
+function previewSource() {
+  if (capture("git", ["branch", "--show-current"]) !== "dev") {
+    throw new Error("共用 Keyline Dev 必须从 dev 分支构建。请在 dev 的 worktree 运行此命令。");
+  }
+  return { keyline: checkoutState(root), hosts: checkoutState(join(root, "..", "Keyline-Hosts")) };
+}
+
+function sameSource(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function checkPreview(bundle, source) {
+  const record = join(bundle, previewRecord);
+  if (!existsSync(record)) throw new Error("已安装的开发版没有构建记录，请从 dev 重新构建。");
+  const build = JSON.parse(readFileSync(record, "utf8"));
+  if (!sameSource(build.source, source)) {
+    throw new Error("已安装的开发版与当前 dev 源码不一致，请重新构建。");
+  }
+  if (build.agentSha256 !== fileHash(join(bundle, agentRuntime))) {
+    throw new Error("开发版的 Agent 运行时与构建记录不一致。");
+  }
 }
 
 function run(command, args, env = process.env) {
@@ -125,13 +174,18 @@ function verifyAgentRuntimes(bundle, work) {
   console.log("签名后的 Agent 和扩展工具运行时均已通过启动检查。");
 }
 
-async function installBundle(bundle, identity, previous) {
+async function installBundle(bundle, identity, previous, source) {
   const work = mkdtempSync(join(applications, ".keyline-dev-"));
   const incoming = join(work, bundleName);
   const backup = join(work, "Previous.app");
   let retainedBackup = false;
   try {
     run("/usr/bin/ditto", [bundle, incoming]);
+    writeFileSync(join(incoming, previewRecord), JSON.stringify({
+      source,
+      agentSha256: fileHash(join(bundle, agentRuntime)),
+    }, null, 2) + "\n");
+    checkPreview(incoming, source);
     const sign = ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime"];
     run("/usr/bin/codesign", [...sign, "--entitlements", nodeEntitlements, join(incoming, "Contents", "MacOS", "keyline-node")]);
     run("/usr/bin/codesign", [...sign, "--identifier", "keyline-hosts-writer", join(incoming, "Contents", "MacOS", "keyline-hosts-writer")]);
@@ -147,6 +201,9 @@ async function installBundle(bundle, identity, previous) {
       console.log("新版通过旧包的签名要求校验。");
     }
     verifyAgentRuntimes(incoming, work);
+    if (!sameSource(source, previewSource())) {
+      throw new Error("构建期间 dev 或内置 Hosts 源码发生变化，请重新构建。");
+    }
     await stopInstalled();
     if (previous) renameSync(installed, backup);
     try {
@@ -174,9 +231,12 @@ async function main() {
   if (args.includes("--help")) {
     console.log("npm run dev:mac            构建、签名并重启Keyline Dev");
     console.log("npm run dev:mac -- --no-open  更新已安装的开发包");
+    console.log("npm run dev:mac -- --check    核对开发包与当前 dev 源码");
     return;
   }
-  if (args.some((arg) => arg !== "--no-open")) throw new Error("支持的选项为 --no-open 和 --help。");
+  if (args.length > 1 || args.some((arg) => arg !== "--no-open" && arg !== "--check")) {
+    throw new Error("支持的选项为 --no-open、--check 和 --help。");
+  }
   if (process.platform !== "darwin") throw new Error("dev:mac 需要在 macOS 上运行。");
 
   if (!lockHeld) {
@@ -189,6 +249,14 @@ async function main() {
     return;
   }
 
+  const source = previewSource();
+  if (args.includes("--check")) {
+    checkPreview(installed, source);
+    run("/usr/bin/codesign", ["--verify", "--deep", "--strict", installed]);
+    console.log(`已核对 Keyline Dev 与当前 dev 源码（${source.keyline.revision.slice(0, 12)}）。`);
+    return;
+  }
+
   const previous = installedSignature();
   const identity = signingIdentity(previous?.authority);
   const target = capture("rustc", ["--print", "host-tuple"]);
@@ -197,9 +265,10 @@ async function main() {
     "--bundles", "app", "--config", "src-tauri/tauri.dev-macos.conf.json",
   ], { ...process.env, CARGO_TARGET_DIR: targetDir, KEYLINE_HOSTS_DEV: "1" });
   const bundle = join(targetDir, target, "debug", "bundle", "macos", bundleName);
-  await installBundle(bundle, identity, previous);
+  await installBundle(bundle, identity, previous, source);
+  checkPreview(installed, previewSource());
   rmSync(bundle, { recursive: true, force: true });
-  console.log(`开发包已更新到 ${installed}`);
+  console.log(`开发包已更新到 ${installed} 并核对 dev ${source.keyline.revision.slice(0, 12)}。`);
   if (!args.includes("--no-open")) {
     run("/usr/bin/open", ["-n", "-a", installed, "--stdout", log, "--stderr", log, "--args", "--show"]);
     console.log(`运行日志在 ${log}`);

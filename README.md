@@ -152,13 +152,15 @@ npm run tauri -- dev
 
 ### macOS 原生调试
 
-涉及随境面板、系统快捷键或选区读取时，使用固定签名的开发版：
+涉及随境面板、系统快捷键或选区读取时，在 `dev` 分支的 worktree 构建固定签名的开发版：
 
 ```sh
 npm run dev:mac
 ```
 
 命令会增量构建、用本机钥匙串的 Apple Development 身份签名，并重启 `~/Applications/Keyline Dev.app`。首次在「系统设置 → 隐私与安全性 → 辅助功能」添加并启用这份开发包。后续修改代码后重跑同一条命令，新包通过旧包的签名要求校验后才会替换。开发版独立保存扩展、数据和 AI 密钥。运行日志在 `src-tauri/target/keyline-dev.log`。
+
+每次更新 `dev` 后，运行该命令同步共用预览。构建会核对 `dev` 与内置 Hosts 的源码，并将源码版本和 Agent 运行时校验值写入签名包。用 `npm run dev:mac -- --check` 可单独核对已安装开发版。
 
 本机有多个 Apple Development 身份时，初次构建可通过 `KEYLINE_DEV_SIGNING_IDENTITY` 指定证书名称或指纹。只更新开发包时，运行 `npm run dev:mac -- --no-open`。需要前端热更新时，仍可运行 `npm run tauri -- dev`。
 
