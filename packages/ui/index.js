@@ -1,6 +1,8 @@
 import { createElement, forwardRef, useImperativeHandle, useLayoutEffect, useRef } from "react";
+import { Modal } from "./modal-react.js";
 import { attachSegmentedCapsule } from "./segmented-capsule.js";
 import { attachSelectionList } from "./selection-list.js";
+export { Modal };
 export { Popover } from "./popover.js";
 export { Menu } from "./menu.js";
 export { Tooltip } from "./tooltip-react.js";
@@ -20,6 +22,35 @@ export const Button = forwardRef(function Button({
     "data-variant": variant,
     "data-icon-only": iconOnly || undefined,
     "data-size": size,
+  });
+});
+
+function setCancelAutofocus(button) {
+  // Set the native attribute so showModal() can find it even while the dialog is closed.
+  if (button) button.autofocus = true;
+}
+
+export const ConfirmModal = forwardRef(function ConfirmModal({
+  onCancel, onConfirm, cancelLabel = "取消", confirmLabel, busy = false, ...props
+}, ref) {
+  function cancel() {
+    if (!busy) onCancel();
+  }
+
+  return createElement(Modal, {
+    ...props,
+    ref,
+    size: "compact",
+    onCancel: cancel,
+    "aria-busy": busy || undefined,
+    actions: [
+      createElement(Button, {
+        key: "cancel", ref: setCancelAutofocus, variant: "text", disabled: busy, onClick: cancel,
+      }, cancelLabel),
+      createElement(Button, {
+        key: "confirm", variant: "filled", disabled: busy, onClick: onConfirm,
+      }, confirmLabel),
+    ],
   });
 });
 
