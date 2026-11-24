@@ -1,0 +1,85 @@
+@import "./button.css";
+
+:root {
+  --keyline-checkbox-mark: #fff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance]) {
+    --keyline-checkbox-mark: #24262b;
+  }
+}
+
+:root[data-keyline-appearance="dark"] {
+  --keyline-checkbox-mark: #24262b;
+}
+
+.keyline-checkbox {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  flex: none;
+  inline-size: 14px;
+  block-size: 14px;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--keyline-capsule-label) 47%, transparent);
+  border-radius: 4px;
+  background-color: var(--keyline-capsule-selected);
+  color: var(--keyline-checkbox-mark);
+  color-scheme: var(--keyline-capsule-scheme);
+  vertical-align: -2px;
+  cursor: pointer;
+}
+
+.keyline-checkbox:hover:where(:not(:disabled, :checked, :indeterminate)) {
+  border-color: color-mix(in srgb, var(--keyline-capsule-label) 70%, transparent);
+}
+
+.keyline-checkbox:is(:checked, :indeterminate) {
+  border-color: transparent;
+  background-color: color-mix(in srgb, var(--keyline-capsule-label) 76%, transparent);
+}
+
+.keyline-checkbox:is(:checked, :indeterminate):hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--keyline-capsule-label) 88%, transparent);
+}
+
+.keyline-checkbox:is(:checked, :indeterminate)::before {
+  content: "";
+  box-sizing: border-box;
+  inline-size: 8px;
+  block-size: 5px;
+  border: solid currentColor;
+  border-width: 0 0 1.5px 1.5px;
+  transform: translateY(-1px) rotate(-45deg);
+  pointer-events: none;
+}
+
+.keyline-checkbox:indeterminate::before {
+  inline-size: 7px;
+  block-size: 0;
+  border-width: 0 0 1.5px;
+  transform: none;
+}
+
+.keyline-checkbox:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--keyline-capsule-label) 62%, transparent);
+  outline-offset: 2px;
+}
+
+.keyline-checkbox:disabled {
+  opacity: .48;
+  cursor: default;
+}
+
+@media (forced-colors: active) {
+  .keyline-checkbox {
+    -webkit-appearance: auto;
+    appearance: auto;
+  }
+
+  .keyline-checkbox:is(:checked, :indeterminate)::before { content: none; }
+  .keyline-checkbox:focus-visible { outline-color: Highlight; }
+}
