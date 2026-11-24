@@ -644,6 +644,44 @@ test("manages layered memory from conversation and retires outdated memory conte
   await agent.terminate();
 });
 
+test("captures a naming preference confirmed in a short follow-up", { timeout: 15_000 }, async (t) => {
+  const namingRequest = "我想给你起一个新名字，可以吗？";
+  const choice = "叫，Orbit吧";
+  const memory = { scope: "global", key: "assistant nickname", value: "Orbit" };
+  const model = await localModel(t, ({ payload, sequence, send, finish }) => {
+    if (sequence === 2) {
+      const guidance = payload.messages.find(({ role }) => role === "system")?.content;
+      assert.match(guidance, /A short confirmation of a clear choice from the preceding exchange counts/);
+      assert.match(guidance, /user-chosen nickname for the assistant/);
+      assert.ok(payload.messages.some(({ role, content }) => role === "user" && content === namingRequest));
+      assert.equal(payload.messages.at(-1)?.content, choice);
+      callTool(send, "memory_manage", "confirmed-nickname", {
+        operation: "save", kind: "preference", evidence: choice, ...memory,
+      });
+    } else {
+      send({ role: "assistant", content: sequence === 1 ? "可以，你想怎么称呼我？" : "好，你可以叫我 Orbit。" });
+      send({}, "stop");
+    }
+    finish();
+  });
+  const agent = boot(t, dataDirectory(t));
+  for (const [requestId, text] of [["naming", namingRequest], ["choice", choice]]) {
+    const { runId } = await agent.request("send", { requestId, text, tools: [], connection: model.connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    if (requestId === "choice") {
+      assert.equal(run.tools[0]?.name, "memory_manage");
+      assert.equal(run.tools[0]?.status, "completed", run.tools[0]?.error);
+    }
+  }
+  assert.equal(model.payloads.length, 3);
+  const saved = await agent.request("memory_list");
+  assert.deepEqual(saved.map(({ scope, key, value, source }) => ({ scope, key, value, source })),
+    [{ ...memory, source: "agent" }]);
+  await agent.terminate();
+});
+
 test("compacts repeatedly between tool calls without sending orphaned tool messages", { timeout: 15_000 }, async (t) => {
   const model = await localModel(t, ({ payload, send, finish, sequence }) => {
     assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 14_336);
