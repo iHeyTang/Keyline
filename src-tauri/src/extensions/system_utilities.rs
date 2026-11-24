@@ -9,9 +9,76 @@ pub(super) const HOMEBREW_ID: &str = "keyline.homebrew";
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub enum MoleRequest {
     Status,
+    CleanupState,
     Install,
     Preview,
-    Clean { token: String },
+    Clean {
+        token: String,
+    },
+    Inspect {
+        view: MoleInspection,
+        path: Option<String>,
+    },
+    ChooseFolder,
+    PreviewOptimization,
+    TaskInventory {
+        task: MoleTask,
+    },
+    TaskPreview {
+        task: MoleTask,
+        target: Option<String>,
+    },
+    TaskApply {
+        token: String,
+    },
+    Open {
+        tool: MoleTool,
+        mode: MoleMode,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum MoleTask {
+    Uninstall,
+    Purge,
+    Installer,
+    Optimize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoleInspection {
+    Analyze,
+    Monitor,
+    History,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum MoleMode {
+    Preview,
+    Run,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoleTool {
+    Analyze,
+    Monitor,
+    History,
+    Uninstall,
+    Purge,
+    Installer,
+    Optimize,
+    Slim,
+    CleanWhitelist,
+    OptimizeWhitelist,
+    PurgePaths,
+    TouchId,
+    Completion,
+    Update,
+    Remove,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -101,6 +168,7 @@ pub async fn extension_homebrew(
 
 #[cfg(target_os = "macos")]
 mod macos {
+    mod mole_tasks;
     use std::{
         env,
         fs::{self, OpenOptions},
@@ -122,7 +190,8 @@ mod macos {
     use uuid::Uuid;
 
     use super::{
-        BrewAction, BrewInstallation, BrewKind, HomebrewRequest, MoleRequest, HOMEBREW_ID, MOLE_ID,
+        BrewAction, BrewInstallation, BrewKind, HomebrewRequest, MoleInspection, MoleMode,
+        MoleRequest, MoleTask, MoleTool, HOMEBREW_ID, MOLE_ID,
     };
     use crate::extensions::{check_tool_capability, files, friendly, ToolCapability};
 
@@ -137,12 +206,60 @@ mod macos {
         "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh";
 
     static BREW_OPERATION: Mutex<()> = Mutex::new(());
-    static MOLE_PREVIEW: Mutex<Option<Preview>> = Mutex::new(None);
+    static MOLE_OPERATION: Mutex<()> = Mutex::new(());
+    static MOLE_CLEANUP: Mutex<MoleCleanup> = Mutex::new(MoleCleanup::Idle);
+
+    enum MoleCleanup {
+        Idle,
+        Scanning(Instant),
+        Preview(Preview),
+        Cleaning(Instant),
+        Result(Value),
+        Failed(String),
+    }
+
+    impl MoleCleanup {
+        fn snapshot(&self) -> Value {
+            match self {
+                Self::Idle => json!({ "state": "idle" }),
+                Self::Scanning(start) => {
+                    json!({ "state": "scanning", "elapsedSeconds": start.elapsed().as_secs() })
+                }
+                Self::Preview(preview) => {
+                    json!({ "state": "preview", "preview": preview.response() })
+                }
+                Self::Cleaning(start) => {
+                    json!({ "state": "cleaning", "elapsedSeconds": start.elapsed().as_secs() })
+                }
+                Self::Result(result) => json!({ "state": "result", "result": result }),
+                Self::Failed(error) => json!({ "state": "failed", "error": error }),
+            }
+        }
+    }
 
     struct Preview {
         token: String,
         executable: PathBuf,
         created: Instant,
+        output: String,
+        details: Option<String>,
+    }
+
+    impl Preview {
+        fn is_current(&self) -> bool {
+            self.created.elapsed() < PREVIEW_TTL
+        }
+
+        fn response(&self) -> Value {
+            let mut result = json!({ "output": self.output });
+            if self.is_current() {
+                result["token"] = json!(self.token);
+            }
+            if let Some(details) = &self.details {
+                result["details"] = json!(details);
+            }
+            result
+        }
     }
 
     struct Captured {
@@ -259,15 +376,24 @@ mod macos {
     }
 
     fn capture_until(
+        command: Command,
+        limit: usize,
+        timeout: Option<Duration>,
+    ) -> Result<Captured, String> {
+        capture_with_stdin(command, limit, timeout, Stdio::null())
+    }
+
+    fn capture_with_stdin(
         mut command: Command,
         limit: usize,
         timeout: Option<Duration>,
+        input: Stdio,
     ) -> Result<Captured, String> {
         if timeout.is_some() {
             command.process_group(0);
         }
         let mut child = command
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -464,8 +590,18 @@ exit "$status""#
         args: &[&str],
         timeout: Option<Duration>,
     ) -> Result<Captured, String> {
+        capture_until(mole_process(path, args), LOG_LIMIT, timeout)
+    }
+
+    fn mole_process(path: &Path, args: &[&str]) -> Command {
         let mut command = Command::new(path);
         configure(&mut command);
+        command.env("PATH", mole_path());
+        command.env_remove("MOLE_DRY_RUN").args(args);
+        command
+    }
+
+    fn mole_path() -> std::ffi::OsString {
         // Finder-launched apps do not inherit Bun's standard per-user bin directory.
         // Mole can use Bun's own cache handling when the installed tool is visible.
         if let Some(bun_dir) = env::var_os("HOME")
@@ -473,15 +609,14 @@ exit "$status""#
             .filter(|directory| directory.is_absolute() && accessible_file(&directory.join("bun")))
         {
             if let Ok(path) = env::join_paths(env::split_paths(PATH).chain([bun_dir])) {
-                command.env("PATH", path);
+                return path;
             }
         }
-        command.env_remove("MOLE_DRY_RUN").args(args);
-        capture_until(command, LOG_LIMIT, timeout)
+        PATH.into()
     }
 
     fn mole_version(path: &Path) -> Option<String> {
-        let output = mole_command(path, &["--version"], None).ok()?;
+        let output = mole_command(path, &["--version"], Some(Duration::from_secs(3))).ok()?;
         if !output.success() {
             return None;
         }
@@ -490,6 +625,88 @@ exit "$status""#
             .filter_map(|line| line.trim().strip_prefix("Mole version "))
             .find(|version| version.as_bytes().first().is_some_and(u8::is_ascii_digit))
             .map(str::to_owned)
+    }
+
+    fn mole_has_slim(path: &Path) -> bool {
+        mole_command(path, &["--help"], Some(Duration::from_secs(3))).is_ok_and(|output| {
+            output.success()
+                && clean_terminal_output(&output.stdout).lines().any(|line| {
+                    let mut words = line.split_whitespace();
+                    matches!(words.next(), Some("mo" | "mole")) && words.next() == Some("slim")
+                })
+        })
+    }
+
+    fn mole_inspection_args(
+        view: MoleInspection,
+        directory: Option<&str>,
+    ) -> Result<Vec<&str>, String> {
+        match (view, directory) {
+            (MoleInspection::Analyze, path) => {
+                let mut args = vec!["analyze", "--json"];
+                if let Some(path) = path {
+                    if path.contains('\0')
+                        || !Path::new(path).is_absolute()
+                        || !Path::new(path).is_dir()
+                    {
+                        return Err("此目录已不可用，请重新选择。".into());
+                    }
+                    args.push(path);
+                }
+                Ok(args)
+            }
+            (MoleInspection::Monitor, None) => Ok(vec!["status", "--json"]),
+            (MoleInspection::History, None) => Ok(vec!["history", "--json", "--limit", "200"]),
+            _ => Err("此功能不接受目录参数。".into()),
+        }
+    }
+
+    struct MoleTerminalAction {
+        args: &'static [&'static str],
+        name: &'static str,
+        confirm_text: Option<&'static str>,
+        can_preview: bool,
+    }
+
+    impl MoleTool {
+        fn terminal_action(self) -> MoleTerminalAction {
+            let (args, name, confirm_text, can_preview): (&[_], _, _, _) = match self {
+                Self::Analyze => (&["analyze"], "磁盘分析", None, false),
+                Self::Monitor => (&["status"], "系统状态", None, false),
+                Self::History => (&["history"], "操作历史", None, false),
+                Self::Uninstall => (&["uninstall"], "卸载应用", Some("Mole 会在终端显示应用列表。请核对应用和关联文件，再确认卸载。"), true),
+                Self::Purge => (&["purge"], "清理构建产物", Some("Mole 会重新扫描项目目录。请在终端核对要移除的构建产物。"), true),
+                Self::Installer => (&["installer"], "清理安装包", Some("Mole 会在终端显示候选安装包。请核对所选文件后再确认删除。"), true),
+                Self::Optimize => (&["optimize"], "优化系统", Some("确认后 Mole 将在终端运行系统维护，可能刷新缓存和系统服务，并请求管理员权限。"), true),
+                Self::Slim => (&["slim"], "精简通用应用", Some("Mole 将在终端处理通用应用中的未使用架构。请先核对预览，应用更新后可能还原这些内容。"), true),
+                Self::CleanWhitelist => (&["clean", "--whitelist"], "清理保护规则", None, false),
+                Self::OptimizeWhitelist => (&["optimize", "--whitelist"], "优化保护规则", None, false),
+                Self::PurgePaths => (&["purge", "--paths"], "项目扫描目录", None, false),
+                Self::TouchId => (&["touchid"], "sudo 的 Touch ID", Some("Mole 将在终端打开 Touch ID 设置，其中的修改需要管理员授权。"), false),
+                Self::Completion => (&["completion"], "终端自动补全", Some("Mole 将在终端打开补全设置，其中的修改会写入你的 Shell 配置。"), true),
+                Self::Update => (&["update"], "更新 Mole", Some("Mole 将在终端使用当前安装方式检查并应用更新。"), false),
+                Self::Remove => (&["remove"], "移除 Mole", Some("Mole 将在终端启动自卸载流程。确认后，本机的 Mole 命令将不可用。"), true),
+            };
+            MoleTerminalAction {
+                args,
+                name,
+                confirm_text,
+                can_preview,
+            }
+        }
+    }
+
+    fn mole_terminal_body(path: &Path, args: &[&str]) -> Result<String, String> {
+        let path = path
+            .to_str()
+            .ok_or("Mole 路径无效。")?
+            .replace('\'', "'\\''");
+        let search_path = mole_path().to_string_lossy().replace('\'', "'\\''");
+        // Arguments are exclusively fixed command names and flags from the allowlist.
+        Ok(format!(
+            "export PATH='{search_path}'\nunset MOLE_DRY_RUN MOLE_PURGE_YES\ncd /\n'{path}' {}",
+            args.join(" ")
+        ))
     }
 
     fn mole_details(output: &str, started: SystemTime) -> Option<String> {
@@ -514,19 +731,69 @@ exit "$status""#
         (!truncated).then(|| clean_terminal_output(&text))
     }
 
+    fn scan_mole() -> Result<Preview, String> {
+        let (path, _) = mole_installation().ok_or("请先安装 Mole。")?;
+        let started = SystemTime::now();
+        let output = mole_command(&path, &["clean", "--dry-run"], Some(MOLE_SCAN_TIMEOUT))?
+            .require_success("扫描 Mole 清理项目")?
+            .log();
+        let details = mole_details(&output, started);
+        if output.is_empty() && details.as_deref().is_none_or(str::is_empty) {
+            return Err("未收到扫描结果，请重新扫描。".into());
+        }
+        Ok(Preview {
+            token: Uuid::new_v4().to_string(),
+            executable: path,
+            created: Instant::now(),
+            output,
+            details,
+        })
+    }
+
+    fn run_mole_scan(
+        cleanup: &Mutex<MoleCleanup>,
+        scan: impl FnOnce() -> Result<Preview, String>,
+    ) -> Result<Value, String> {
+        *cleanup.lock().map_err(friendly)? = MoleCleanup::Scanning(Instant::now());
+        let outcome = scan();
+        let mut state = cleanup.lock().map_err(friendly)?;
+        match outcome {
+            Ok(preview) => {
+                let response = preview.response();
+                *state = MoleCleanup::Preview(preview);
+                Ok(response)
+            }
+            Err(error) => {
+                *state = MoleCleanup::Failed(error.clone());
+                Err(error)
+            }
+        }
+    }
+
     pub(super) fn mole(window: &WebviewWindow, request: MoleRequest) -> Result<Value, String> {
         let app = window.app_handle();
         check_tool_capability(app, MOLE_ID, ToolCapability::MoleManage)?;
-        let mut preview = MOLE_PREVIEW
-            .try_lock()
-            .map_err(|_| "已有 Mole 操作正在进行。")?;
+        let _operation = match request {
+            MoleRequest::Status
+            | MoleRequest::CleanupState
+            | MoleRequest::Inspect {
+                view: MoleInspection::Monitor | MoleInspection::History,
+                ..
+            } => None,
+            _ => Some(
+                MOLE_OPERATION
+                    .try_lock()
+                    .map_err(|_| "已有 Mole 操作正在进行。")?,
+            ),
+        };
         match request {
             MoleRequest::Status => match mole_installation() {
-                Some((path, version)) => {
-                    Ok(json!({ "installed": true, "version": version, "path": path }))
-                }
+                Some((path, version)) => Ok(
+                    json!({ "installed": true, "version": version, "path": path, "canSlim": mole_has_slim(&path) }),
+                ),
                 None => Ok(json!({ "installed": false })),
             },
+            MoleRequest::CleanupState => Ok(MOLE_CLEANUP.lock().map_err(friendly)?.snapshot()),
             MoleRequest::Install => {
                 if mole_installation().is_some() {
                     return Err("Mole 已安装，请刷新状态。".into());
@@ -543,34 +810,20 @@ exit "$status""#
                 installer(MOLE_INSTALLER)?;
                 Ok(json!({ "started": true }))
             }
-            MoleRequest::Preview => {
-                *preview = None;
-                let (path, _) = mole_installation().ok_or("请先安装 Mole。")?;
-                let started = SystemTime::now();
-                let output = mole_command(&path, &["clean", "--dry-run"], Some(MOLE_SCAN_TIMEOUT))?
-                    .require_success("扫描 Mole 清理项目")?
-                    .log();
-                let details = mole_details(&output, started);
-                let token = Uuid::new_v4().to_string();
-                *preview = Some(Preview {
-                    token: token.clone(),
-                    executable: path,
-                    created: Instant::now(),
-                });
-                let mut result = json!({ "token": token, "output": output });
-                if let Some(details) = details {
-                    result["details"] = json!(details);
-                }
-                Ok(result)
-            }
+            MoleRequest::Preview => run_mole_scan(&MOLE_CLEANUP, scan_mole),
             MoleRequest::Clean { token } => {
-                let valid = preview
-                    .as_ref()
-                    .filter(|preview| {
-                        preview.token == token && preview.created.elapsed() < PREVIEW_TTL
-                    })
-                    .filter(|preview| mole_version(&preview.executable).is_some())
-                    .ok_or("清理预览已失效，请重新扫描。")?;
+                let expired = "清理预览已失效，请重新扫描。";
+                let (path, created) = match &*MOLE_CLEANUP.lock().map_err(friendly)? {
+                    MoleCleanup::Preview(preview)
+                        if preview.token == token && preview.is_current() =>
+                    {
+                        (preview.executable.clone(), preview.created)
+                    }
+                    _ => return Err(expired.into()),
+                };
+                if mole_version(&path).is_none() {
+                    return Err(expired.into());
+                }
                 if !confirm(
                     window,
                     "确认运行 Mole 清理？",
@@ -580,11 +833,100 @@ exit "$status""#
                     return Ok(json!({ "cancelled": true }));
                 }
                 check_tool_capability(app, MOLE_ID, ToolCapability::MoleManage)?;
-                if valid.created.elapsed() >= PREVIEW_TTL {
-                    return Err("清理预览已失效，请重新扫描。".into());
+                if created.elapsed() >= PREVIEW_TTL {
+                    return Err(expired.into());
                 }
-                let path = preview.take().expect("valid preview").executable;
-                Ok(mole_command(&path, &["clean"], None)?.result())
+                *MOLE_CLEANUP.lock().map_err(friendly)? = MoleCleanup::Cleaning(Instant::now());
+                let outcome = mole_command(&path, &["clean"], None).map(Captured::result);
+                *MOLE_CLEANUP.lock().map_err(friendly)? = match &outcome {
+                    Ok(result) => MoleCleanup::Result(result.clone()),
+                    Err(error) => MoleCleanup::Failed(error.clone()),
+                };
+                outcome
+            }
+            MoleRequest::Inspect { view, path } => {
+                let args = mole_inspection_args(view, path.as_deref())?;
+                let (path, _) = mole_installation().ok_or("请先安装 Mole。")?;
+                let output = capture_until(
+                    mole_process(&path, &args),
+                    INVENTORY_LIMIT,
+                    Some(Duration::from_secs(4 * 60)),
+                )?
+                .require_success("读取 Mole 数据")?;
+                let data: Value = serde_json::from_str(&output.stdout)
+                    .map_err(|_| "Mole 返回的内容无法解析。可在终端查看。")?;
+                if !data.is_object() {
+                    return Err("Mole 返回的数据格式不受支持。可在终端查看。".into());
+                }
+                Ok(data)
+            }
+            MoleRequest::ChooseFolder => {
+                let dialogs = app.state::<files::FileSaveState>();
+                let slot = files::window_slot(window.label()).ok_or("主窗口不可用。")?;
+                let _dialog = dialogs.begin(slot)?;
+                let chosen = app
+                    .dialog()
+                    .file()
+                    .set_title("选择要分析的目录")
+                    .set_parent(window)
+                    .blocking_pick_folder()
+                    .map(|path| path.into_path().map_err(friendly))
+                    .transpose()?;
+                Ok(json!(chosen))
+            }
+            MoleRequest::PreviewOptimization => {
+                let (path, _) = mole_installation().ok_or("请先安装 Mole。")?;
+                Ok(
+                    mole_command(&path, &["optimize", "--dry-run"], Some(MOLE_SCAN_TIMEOUT))?
+                        .require_success("预览系统优化")?
+                        .result(),
+                )
+            }
+            MoleRequest::TaskInventory { task } => mole_tasks::inventory(task),
+            MoleRequest::TaskPreview { task, target } => {
+                mole_tasks::preview(task, target.as_deref())
+            }
+            MoleRequest::TaskApply { token } => {
+                let result = mole_tasks::apply(window, &token)?;
+                if result.get("code").is_some() {
+                    let mut cleanup = MOLE_CLEANUP.lock().map_err(friendly)?;
+                    if matches!(*cleanup, MoleCleanup::Preview(_)) {
+                        *cleanup = MoleCleanup::Idle;
+                    }
+                }
+                Ok(result)
+            }
+            MoleRequest::Open { tool, mode } => {
+                let action = tool.terminal_action();
+                let (path, _) = mole_installation().ok_or("请先安装 Mole。")?;
+                if matches!(tool, MoleTool::Slim) && !mole_has_slim(&path) {
+                    return Err("当前版本的 Mole 未提供应用精简。".into());
+                }
+                let mut args = action.args.to_vec();
+                if mode == MoleMode::Preview {
+                    if !action.can_preview {
+                        return Err("此功能没有独立的预览命令。".into());
+                    }
+                    args.push("--dry-run");
+                } else if let Some(description) = action.confirm_text {
+                    if !confirm(
+                        window,
+                        &format!("{}？", action.name),
+                        description,
+                        "打开终端",
+                    )? {
+                        return Ok(json!({ "cancelled": true }));
+                    }
+                }
+                check_tool_capability(app, MOLE_ID, ToolCapability::MoleManage)?;
+                terminal_script(&mole_terminal_body(&path, &args)?)?;
+                if mode == MoleMode::Run && action.confirm_text.is_some() {
+                    let mut cleanup = MOLE_CLEANUP.lock().map_err(friendly)?;
+                    if matches!(*cleanup, MoleCleanup::Preview(_)) {
+                        *cleanup = MoleCleanup::Idle;
+                    }
+                }
+                Ok(json!({ "started": true }))
             }
         }
     }
@@ -904,6 +1246,123 @@ exit "$status""#
                 "operation": "clean", "token": "token", "args": ["--force"]
             }))
             .is_err());
+        }
+
+        #[test]
+        fn mole_workbench_accepts_only_known_operations_and_scoped_paths() {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().to_str().unwrap();
+            assert_eq!(
+                mole_inspection_args(MoleInspection::Analyze, Some(path)).unwrap(),
+                ["analyze", "--json", path]
+            );
+            assert!(mole_inspection_args(MoleInspection::Analyze, Some("--debug")).is_err());
+            assert!(mole_inspection_args(MoleInspection::History, Some(path)).is_err());
+            assert!(matches!(
+                serde_json::from_value::<MoleRequest>(json!({
+                    "operation": "open", "tool": "touchId", "mode": "run"
+                }))
+                .unwrap(),
+                MoleRequest::Open {
+                    tool: MoleTool::TouchId,
+                    mode: MoleMode::Run
+                }
+            ));
+            for invalid in [
+                json!({ "operation": "open", "tool": "/bin/sh", "mode": "run" }),
+                json!({ "operation": "open", "tool": "uninstall", "mode": "force" }),
+                json!({ "operation": "open", "tool": "purge", "mode": "run", "args": ["--yes"] }),
+            ] {
+                assert!(serde_json::from_value::<MoleRequest>(invalid).is_err());
+            }
+        }
+
+        #[test]
+        fn mole_scan_can_be_read_from_another_view_before_and_after_completion() {
+            use std::sync::mpsc;
+
+            let cleanup = Mutex::new(MoleCleanup::Idle);
+            thread::scope(|scope| {
+                let (started, running) = mpsc::sync_channel(0);
+                let (finish, wait) = mpsc::sync_channel(0);
+                let cleanup_ref = &cleanup;
+                let scan = scope.spawn(move || {
+                    run_mole_scan(cleanup_ref, || {
+                        started.send(()).unwrap();
+                        wait.recv().unwrap();
+                        Ok(Preview {
+                            token: "same-preview".into(),
+                            executable: "/opt/homebrew/bin/mo".into(),
+                            created: Instant::now(),
+                            output: "Potential space: 2 MB".into(),
+                            details: Some("candidate list".into()),
+                        })
+                    })
+                });
+                running.recv().unwrap();
+                let during = cleanup.try_lock().map(|state| state.snapshot());
+                finish.send(()).unwrap();
+                let during = during.expect("status must be available while scanning");
+                assert_eq!(during["state"], "scanning");
+                assert!(during["elapsedSeconds"].is_u64());
+
+                let response = scan.join().unwrap().unwrap();
+                let mut state = cleanup.lock().unwrap();
+                assert_eq!(
+                    state.snapshot(),
+                    json!({ "state": "preview", "preview": response })
+                );
+                if let MoleCleanup::Preview(preview) = &mut *state {
+                    preview.created = Instant::now() - PREVIEW_TTL;
+                }
+                assert_eq!(
+                    state.snapshot(),
+                    json!({
+                        "state": "preview",
+                        "preview": { "output": "Potential space: 2 MB", "details": "candidate list" }
+                    })
+                );
+            });
+        }
+
+        #[test]
+        fn failed_mole_scan_remains_visible_and_can_be_retried() {
+            let cleanup = Mutex::new(MoleCleanup::Idle);
+            assert!(run_mole_scan(&cleanup, || Err("扫描失败。\n日志详情".into())).is_err());
+            assert_eq!(
+                cleanup.lock().unwrap().snapshot(),
+                json!({ "state": "failed", "error": "扫描失败。\n日志详情" })
+            );
+            run_mole_scan(&cleanup, || {
+                Ok(Preview {
+                    token: "retry".into(),
+                    executable: "/opt/homebrew/bin/mo".into(),
+                    created: Instant::now(),
+                    output: "retry output".into(),
+                    details: None,
+                })
+            })
+            .unwrap();
+            assert_eq!(
+                cleanup.lock().unwrap().snapshot()["preview"]["token"],
+                "retry"
+            );
+        }
+
+        #[test]
+        fn mole_terminal_passes_preview_flags_and_quotes_the_executable() {
+            let directory = tempfile::tempdir().unwrap();
+            let executable = directory.path().join("mo test 'quote'");
+            fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"").unwrap();
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+            let action = MoleTool::Uninstall.terminal_action();
+            assert!(action.can_preview);
+            assert!(action.confirm_text.is_some());
+            let mut args = action.args.to_vec();
+            args.push("--dry-run");
+            let mut command = Command::new("/bin/bash");
+            command.args(["-c", &mole_terminal_body(&executable, &args).unwrap()]);
+            assert_eq!(capture(command, 512).unwrap().log(), "uninstall\n--dry-run");
         }
 
         #[test]

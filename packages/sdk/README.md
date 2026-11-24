@@ -55,6 +55,9 @@ await keyline.records.delete(id);
 从 SDK 0.8.0 起，Keyline 主面板的扩展正文可以调用对应的系统工具接口。`mole.manage` 仅供 `keyline.mole` 使用，`homebrew.manage` 仅供 `keyline.homebrew` 使用。
 
 - `keyline.mole.status()` 检测 Mole。`preview()` 返回清理预览和本次预览的令牌。`clean({ token })` 使用该令牌请求清理。
+- SDK 0.9 新增 `keyline.mole.inspect({ view, path? })` 读取磁盘分析、系统状态和操作历史。`chooseFolder()` 为磁盘分析选择目录。`previewOptimization()` 返回系统优化的 dry run 输出。`open({ tool, mode })` 只接受宿主列出的 Mole 功能和运行模式，用于终端中的交互式预览、选择和确认。
+- `keyline.mole.cleanupState()` 读取 Keyline 当前会话内的磁盘清理状态。重新打开插件时可恢复扫描进度、预览、结果或失败信息。过期预览保留内容，清理令牌随有效期失效。
+- `taskInventory({ task })` 列出可选应用或安装包。`taskPreview({ task, target? })` 为卸载、安装包清理、产物清理或优化生成预览。持有有效预览令牌时可调用 `taskApply({ token })`，确认由 Keyline 宿主处理。
 - `keyline.homebrew.status()` 返回 Homebrew 安装位置及选用的安装。`inventory({ installationId })` 返回已安装项和可更新项的 JSON 文本。`change({ installationId, operation, kind, name })` 请求安装、升级或卸载指定 formula 或 cask。
 - 两个工具均通过 `install()` 请求打开安装流程。返回 `{ started: true }` 表示宿主已发起流程，之后可通过 `status()` 重新检测。用户取消时返回 `{ cancelled: true }`。
 

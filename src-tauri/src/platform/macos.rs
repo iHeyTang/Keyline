@@ -345,6 +345,10 @@ fn app_icon(path: &NSString) -> Option<String> {
     Some(format!("data:image/png;base64,{encoded}"))
 }
 
+pub(crate) fn application_icon(path: &Path) -> Option<String> {
+    autoreleasepool(|_| app_icon(&NSString::from_str(path.to_str()?)))
+}
+
 pub fn capture_focus() -> Option<FocusAnchor> {
     let pid = NSWorkspace::sharedWorkspace()
         .frontmostApplication()?
