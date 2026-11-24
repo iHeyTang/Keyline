@@ -704,7 +704,9 @@ test("automatically reviews ordinary dialogue for durable preferences and scoped
   const suggestion = "叫我 Orbit，以后的标题也都用简短英文。这套约定可以吗？";
   const confirmation = "好，就用这套约定。";
   const misleadingReply = "收到，仅在这个会话里先叫 Orbit。";
-  const projectRequest = "Atlas 项目的交付记录，今后都使用 ATLAS-R47 标记。";
+  const projectDiscussion = "Atlas 项目以后的交付记录，用哪套标记好？";
+  const projectSuggestion = "第一套用 ATLAS-R47，第二套用 ATLAS-R61。Echo 项目也可以考虑用这个格式。";
+  const projectRequest = "那就按第一套来。";
   const projectRecall = "帮我拟一份 Atlas 的交付记录。";
   const unrelated = "帮我整理一下购物清单。";
   const rename = "以后把称呼改成 Vega。";
@@ -713,7 +715,7 @@ test("automatically reviews ordinary dialogue for durable preferences and scoped
   const headings = { scope: "global", key: "headings", value: "Use short English headings.", kind: "preference" };
   const project = { scope: "project:Atlas", key: "delivery marker", value: "ATLAS-R47", kind: "rule" };
   const inputs = [
-    [question, suggestion], [confirmation, misleadingReply], [projectRequest, "收到。"],
+    [question, suggestion], [confirmation, misleadingReply], [projectDiscussion, projectSuggestion], [projectRequest, "收到。"],
     [projectRecall, "交付记录已整理。"], [unrelated, "已整理清单。"], [rename, "好，改成 Vega。"],
     [afterRestart, "我叫 Vega。"],
   ];
@@ -737,7 +739,9 @@ test("automatically reviews ordinary dialogue for durable preferences and scoped
         assert.doesNotMatch(JSON.stringify(payload), /仅在这个会话里先叫 Orbit/);
         changes = [nickname, headings].map((memory) => ({ operation: "save", ...memory, evidence: confirmation }));
       } else if (latestUser === projectRequest) {
-        changes = [{ operation: "save", ...project, evidence: projectRequest }];
+        assert.deepEqual(precedingDialogue.at(-1), { user: projectDiscussion, assistant: projectSuggestion });
+        changes = [project, { ...project, scope: "project:Echo" }]
+          .map((memory) => ({ operation: "save", ...memory, evidence: projectRequest }));
       } else if (latestUser === rename) {
         const previous = savedMemories.find(({ scope, key }) => scope === nickname.scope && key === nickname.key);
         assert.equal(previous?.value, nickname.value);
@@ -783,16 +787,18 @@ test("automatically reviews ordinary dialogue for durable preferences and scoped
   assert.deepEqual(await saved(), general);
   await submit(2);
   await submit(3);
-  assert.deepEqual(injected(3), [...general, marker]);
+  assert.deepEqual(await saved(), [...general, marker]);
   await submit(4);
-  assert.deepEqual(injected(4), general);
+  assert.deepEqual(injected(4), [...general, marker]);
   await submit(5);
+  assert.deepEqual(injected(5), general);
+  await submit(6);
   await agent.terminate();
 
   agent = boot(t, data);
-  await submit(6);
+  await submit(7);
   const revisedGeneral = [[nickname.scope, nickname.key, "Vega"], general[1]];
-  assert.deepEqual(injected(6), revisedGeneral);
+  assert.deepEqual(injected(7), revisedGeneral);
   assert.deepEqual(await saved(), [...revisedGeneral, marker]);
   await agent.terminate();
   const db = new DatabaseSync(join(data, "agent.sqlite"), { readOnly: true });

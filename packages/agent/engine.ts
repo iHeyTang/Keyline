@@ -4,7 +4,7 @@ import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, to
 import { deepseekWebTools } from "./deepseek-web.ts";
 import { modelImage } from "./images.ts";
 import { reviewMemory } from "./memory-review.ts";
-import { describeMemoryScope, memoryScopeMatcher, normalizeMemoryName } from "./memory-scope.ts";
+import { describeMemoryScope, memoryScopeMatcher, memoryScopeMentions, normalizeMemoryName } from "./memory-scope.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { assistantTemplate, connect } from "./model.ts";
 import {
@@ -322,9 +322,9 @@ export class AgentEngine {
       for (const id of memoryReads) staleMemoryReads.add(id);
       turnCheckpoints.length = 0;
     };
-    const memoryManager = requestText.trim()
-      ? this.manageMemoryTool(requestText, submission.userId, runId, apiKey, acceptsScope, scopeName, reviseMemory)
-      : undefined;
+    const makeMemoryManager = (matches: (scope: string) => boolean) =>
+      this.manageMemoryTool(requestText, submission.userId, runId, apiKey, matches, scopeName, reviseMemory);
+    const memoryManager = requestText.trim() ? makeMemoryManager(acceptsScope) : undefined;
     const precedingRuns = this.store.precedingRuns(runId, 3);
     let reviewDialogue: { user: string; assistant: string }[] = [];
     let reviewMemories: MemoryVersion[] = [];
@@ -579,7 +579,14 @@ export class AgentEngine {
       await agent.prompt(prompt);
       if (status === "completed" && answer && memoryManager && !this.closed && !active.stopRequested) {
         publish();
-        await this.reviewTurn(active, api, requestText, submission.at, reviewDialogue, reviewMemories, memoryManager, scopeName);
+        await this.reviewTurn(active, api, requestText, submission.at, reviewDialogue, reviewMemories, (precedingUsers) => {
+          const memory = this.store.memory;
+          const aliases = memory.aliases();
+          const namedScopes = memory.scopes().filter((scope) => memoryScopeMentions(requestText, scope, aliases));
+          return makeMemoryManager((scope) => acceptsScope(scope) ||
+            (/^(project|topic):/i.test(scope) && namedScopes.length === 0 &&
+              precedingUsers.some((text) => memoryScopeMentions(text, scope, aliases))));
+        }, scopeName);
       }
     } catch (error) {
       status = "failed";
@@ -611,14 +618,15 @@ export class AgentEngine {
   private async reviewTurn(
     active: ActiveRun, api: ReturnType<typeof connect>, request: string, at: number,
     history: { user: string; assistant: string }[], memories: MemoryVersion[],
-    memoryManager: AgentTool, scopeName: (scope: string) => string,
+    makeMemoryManager: (precedingUsers: string[]) => AgentTool, scopeName: (scope: string) => string,
   ) {
     const review = new AbortController();
     active.review = review;
     let applied = 0;
     let rejected = 0;
     try {
-      const proposals = await reviewMemory({ api, request, at, history, memories, signal: review.signal });
+      const { proposals, precedingUsers } = await reviewMemory({ api, request, at, history, memories, signal: review.signal });
+      const memoryManager = makeMemoryManager(precedingUsers);
       for (const proposal of proposals) {
         if (this.closed || review.signal.aborted || this.active !== active) break;
         try {
@@ -629,7 +637,7 @@ export class AgentEngine {
               ? memory.item(scopeName(proposal.scope), proposal.key) : undefined;
           const seen = item && memories.find(({ id }) => id === item.id);
           const current = item && !item.forgotten ? memory.timeline(item.id)[0] : undefined;
-          if (current?.version !== seen?.version || (proposal.id !== undefined && !seen)) {
+          if (current?.version !== seen?.version || (proposal.operation === "save" ? current : !seen)) {
             rejected += 1;
             continue;
           }
@@ -642,7 +650,9 @@ export class AgentEngine {
           rejected += 1;
         }
       }
-      this.store.event(active.id, "memory_review", { candidates: proposals.length, applied, rejected });
+      if (!this.closed) this.store.event(active.id, "memory_review", {
+        candidates: proposals.length, applied, rejected, ...(review.signal.aborted ? { status: "cancelled" } : {}),
+      });
     } catch {
       if (!this.closed) this.store.event(active.id, "memory_review", {
         status: review.signal.aborted ? "cancelled" : "failed", applied, rejected,
