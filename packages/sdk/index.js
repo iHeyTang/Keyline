@@ -8,6 +8,10 @@ const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_EXPORT_BYTES = 96 * 1024 * 1024;
 const MAX_EXPORT_NAME_LENGTH = 256;
 const HOSTS_TIMEOUT_MS = 25_000;
+const UTILITY_STATUS_TIMEOUT_MS = 15_000;
+const UTILITY_INSTALL_TIMEOUT_MS = 90_000;
+const UTILITY_READ_TIMEOUT_MS = 5 * 60_000;
+const UTILITY_CHANGE_TIMEOUT_MS = 30 * 60_000;
 const RECORD_TRANSFER_TIMEOUT_MS = 120_000;
 const MAX_ATTACHMENT_BYTES = 96 * 1024 * 1024;
 const RECORD_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -311,6 +315,19 @@ function createClient() {
       openSettings: () => request("hosts.openSettings", undefined, REQUEST_TIMEOUT_MS),
       apply: ({ expected, content }) => request("hosts.apply", { expected, content }, HOSTS_TIMEOUT_MS),
       restore: ({ expected }) => request("hosts.restore", { expected }, HOSTS_TIMEOUT_MS),
+    },
+    mole: {
+      status: () => request("mole.status", undefined, UTILITY_STATUS_TIMEOUT_MS),
+      install: () => request("mole.install", undefined, UTILITY_INSTALL_TIMEOUT_MS),
+      preview: () => request("mole.preview", undefined, UTILITY_READ_TIMEOUT_MS),
+      clean: ({ token }) => request("mole.clean", { token }, UTILITY_CHANGE_TIMEOUT_MS),
+    },
+    homebrew: {
+      status: () => request("homebrew.status", undefined, UTILITY_STATUS_TIMEOUT_MS),
+      install: () => request("homebrew.install", undefined, UTILITY_INSTALL_TIMEOUT_MS),
+      inventory: ({ installationId }) => request("homebrew.inventory", { installationId }, UTILITY_READ_TIMEOUT_MS),
+      change: ({ installationId, operation, kind, name }) =>
+        request("homebrew.change", { installationId, operation, kind, name }, UTILITY_CHANGE_TIMEOUT_MS),
     },
     localFiles: {
       chooseFolder: () => request("localFiles.chooseFolder", undefined),

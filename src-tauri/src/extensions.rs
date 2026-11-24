@@ -29,6 +29,7 @@ pub(crate) mod icons;
 pub(crate) mod local_files;
 mod packages;
 pub(crate) mod records;
+pub(crate) mod system_utilities;
 pub(crate) use packages::Capability as ToolCapability;
 use packages::InstalledPackage;
 

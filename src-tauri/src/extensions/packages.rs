@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use super::{
-    agent_tools, custom_views, data_path, friendly, hosts, icons, is_link, read_json, save_json, Imported,
+    agent_tools, custom_views, data_path, friendly, hosts, icons, is_link, read_json, save_json, system_utilities, Imported,
 };
 use crate::raycast;
 
@@ -73,6 +73,10 @@ pub(crate) enum Capability {
     FilesSearch,
     #[serde(rename = "hosts.manage")]
     HostsManage,
+    #[serde(rename = "mole.manage")]
+    MoleManage,
+    #[serde(rename = "homebrew.manage")]
+    HomebrewManage,
     #[serde(rename = "records")]
     Records,
 }
@@ -147,6 +151,13 @@ impl PackageManifest {
         }
         if self.has_capability(Capability::HostsManage) && self.id != hosts::ID {
             return Err("Hosts 写入仅供 Keyline 随应用提供的 Hosts 扩展使用。".into());
+        }
+
+        if self.has_capability(Capability::MoleManage) && self.id != system_utilities::MOLE_ID {
+            return Err("Mole 能力仅供 Keyline-Mole 扩展使用。".into());
+        }
+        if self.has_capability(Capability::HomebrewManage) && self.id != system_utilities::HOMEBREW_ID {
+            return Err("Homebrew 能力仅供 Keyline-Homebrew 扩展使用。".into());
         }
 
         let mut unique_capabilities = BTreeSet::new();
@@ -526,6 +537,8 @@ mod tests {
             ),
             ("capabilities", json!(["clipboard.history"])),
             ("capabilities", json!(["hosts.manage"])),
+            ("capabilities", json!(["mole.manage"])),
+            ("capabilities", json!(["homebrew.manage"])),
             ("capabilities", json!(["clipboard.capture"])),
             (
                 "capabilities",
@@ -551,6 +564,19 @@ mod tests {
         assert!(parsed.has_capability(Capability::ClipboardCapture));
         assert!(parsed.has_capability(Capability::AiGenerateText));
         assert!(parsed.has_capability(Capability::Records));
+    }
+
+    #[test]
+    fn system_utility_capabilities_are_bound_to_extension_ids() {
+        for (id, capability) in [
+            (system_utilities::MOLE_ID, "mole.manage"),
+            (system_utilities::HOMEBREW_ID, "homebrew.manage"),
+        ] {
+            let mut source = manifest();
+            source["id"] = json!(id);
+            source["capabilities"] = json!([capability]);
+            assert!(validate(source).is_ok(), "{id}");
+        }
     }
 
     #[test]

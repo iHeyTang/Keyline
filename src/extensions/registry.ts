@@ -71,6 +71,8 @@ function openPackage(
       canSearchFiles: capabilities.includes("files.search"),
       canUseRecords: capabilities.includes("records"),
       canManageHosts: id === "keyline.hosts" && capabilities.includes("hosts.manage"),
+      canManageMole: surface === "launcher" && id === "keyline.mole" && capabilities.includes("mole.manage"),
+      canManageHomebrew: surface === "launcher" && id === "keyline.homebrew" && capabilities.includes("homebrew.manage"),
     }),
   };
 }

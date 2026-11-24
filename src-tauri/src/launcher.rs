@@ -1002,6 +1002,8 @@ pub fn run() {
             extensions::local_files::extension_choose_folder,
             extensions::local_files::extension_local_files,
             extensions::hosts::extension_hosts,
+            extensions::system_utilities::extension_mole,
+            extensions::system_utilities::extension_homebrew,
             extensions::records::extension_view_record_begin,
             extensions::records::extension_view_record_write,
             extensions::records::extension_view_record_commit,
