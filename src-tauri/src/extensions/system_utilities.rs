@@ -105,9 +105,12 @@ mod macos {
         env,
         fs::{self, OpenOptions},
         io::{self, Read, Write},
-        os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        os::unix::{
+            fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+            process::CommandExt,
+        },
         path::{Path, PathBuf},
-        process::{Command, Stdio},
+        process::{Child, Command, ExitStatus, Stdio},
         sync::Mutex,
         thread,
         time::{Duration, Instant, SystemTime},
@@ -126,6 +129,7 @@ mod macos {
     const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";
     const LOG_LIMIT: usize = 1024 * 1024;
     const INVENTORY_LIMIT: usize = 16 * 1024 * 1024;
+    const MOLE_SCAN_TIMEOUT: Duration = Duration::from_secs(14 * 60);
     const PREVIEW_TTL: Duration = Duration::from_secs(10 * 60);
     const TERMINAL_TIMEOUT: Duration = Duration::from_secs(28 * 60);
     const MOLE_INSTALLER: &str = "https://raw.githubusercontent.com/tw93/Mole/main/install.sh";
@@ -237,7 +241,31 @@ mod macos {
         Ok((String::from_utf8_lossy(&retained).into_owned(), truncated))
     }
 
-    fn capture(mut command: Command, limit: usize) -> Result<Captured, String> {
+    fn wait_for_child(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Some(status));
+            }
+            if started.elapsed() >= timeout {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn capture(command: Command, limit: usize) -> Result<Captured, String> {
+        capture_until(command, limit, None)
+    }
+
+    fn capture_until(
+        mut command: Command,
+        limit: usize,
+        timeout: Option<Duration>,
+    ) -> Result<Captured, String> {
+        if timeout.is_some() {
+            command.process_group(0);
+        }
         let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -249,7 +277,28 @@ mod macos {
         thread::scope(|scope| {
             let stdout = scope.spawn(move || read_capped(stdout, limit));
             let stderr = scope.spawn(move || read_capped(stderr, LOG_LIMIT));
-            let status = child.wait().map_err(friendly)?;
+            let (status, timed_out) = match timeout {
+                Some(timeout) => match wait_for_child(&mut child, timeout).map_err(friendly)? {
+                    Some(status) => (status, false),
+                    None => {
+                        // Only the read-only preview has a deadline. Stop its descendants too
+                        // so a process holding a pipe open cannot leave the preview locked.
+                        let group = -(child.id() as libc::pid_t);
+                        unsafe { libc::kill(group, libc::SIGTERM) };
+                        let stopped =
+                            wait_for_child(&mut child, Duration::from_secs(2)).map_err(friendly)?;
+                        unsafe { libc::kill(group, libc::SIGKILL) };
+                        (
+                            stopped
+                                .map(Ok)
+                                .unwrap_or_else(|| child.wait())
+                                .map_err(friendly)?,
+                            true,
+                        )
+                    }
+                },
+                None => (child.wait().map_err(friendly)?, false),
+            };
             let (stdout, stdout_truncated) = stdout
                 .join()
                 .map_err(|_| "无法读取命令输出。")?
@@ -258,12 +307,16 @@ mod macos {
                 .join()
                 .map_err(|_| "无法读取命令错误输出。")?
                 .map_err(friendly)?;
-            Ok(Captured {
+            let captured = Captured {
                 code: status.code().unwrap_or(-1),
                 stdout,
                 stderr,
                 truncated: stdout_truncated || stderr_truncated,
-            })
+            };
+            if timed_out {
+                return Err(format!("Mole 扫描超时。\n{}", captured.log()));
+            }
+            Ok(captured)
         })
     }
 
@@ -406,15 +459,19 @@ exit "$status""#
             .find_map(|path| mole_version(&path).map(|version| (path, version)))
     }
 
-    fn mole_command(path: &Path, args: &[&str]) -> Result<Captured, String> {
+    fn mole_command(
+        path: &Path,
+        args: &[&str],
+        timeout: Option<Duration>,
+    ) -> Result<Captured, String> {
         let mut command = Command::new(path);
         configure(&mut command);
         command.env_remove("MOLE_DRY_RUN").args(args);
-        capture(command, LOG_LIMIT)
+        capture_until(command, LOG_LIMIT, timeout)
     }
 
     fn mole_version(path: &Path) -> Option<String> {
-        let output = mole_command(path, &["--version"]).ok()?;
+        let output = mole_command(path, &["--version"], None).ok()?;
         if !output.success() {
             return None;
         }
@@ -480,7 +537,7 @@ exit "$status""#
                 *preview = None;
                 let (path, _) = mole_installation().ok_or("请先安装 Mole。")?;
                 let started = SystemTime::now();
-                let output = mole_command(&path, &["clean", "--dry-run"])?
+                let output = mole_command(&path, &["clean", "--dry-run"], Some(MOLE_SCAN_TIMEOUT))?
                     .require_success("扫描 Mole 清理项目")?
                     .log();
                 let details = mole_details(&output, started);
@@ -517,7 +574,7 @@ exit "$status""#
                     return Err("清理预览已失效，请重新扫描。".into());
                 }
                 let path = preview.take().expect("valid preview").executable;
-                Ok(mole_command(&path, &["clean"])?.result())
+                Ok(mole_command(&path, &["clean"], None)?.result())
             }
         }
     }
@@ -861,6 +918,17 @@ exit "$status""#
             assert_eq!(result.code, 7);
             assert_eq!(result.log(), "preview\ndetails");
             assert!(!result.success());
+        }
+
+        #[test]
+        fn timed_out_preview_unblocks_with_partial_output() {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "printf progress; /bin/sleep 60 & wait"]);
+            let error = capture_until(command, 512, Some(Duration::from_millis(300)))
+                .err()
+                .unwrap();
+            assert!(error.contains("扫描超时"));
+            assert!(error.contains("progress"));
         }
 
         #[test]

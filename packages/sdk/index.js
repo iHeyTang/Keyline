@@ -11,6 +11,7 @@ const HOSTS_TIMEOUT_MS = 25_000;
 const UTILITY_STATUS_TIMEOUT_MS = 15_000;
 const UTILITY_INSTALL_TIMEOUT_MS = 90_000;
 const UTILITY_READ_TIMEOUT_MS = 5 * 60_000;
+const MOLE_PREVIEW_TIMEOUT_MS = 15 * 60_000;
 const UTILITY_CHANGE_TIMEOUT_MS = 30 * 60_000;
 const RECORD_TRANSFER_TIMEOUT_MS = 120_000;
 const MAX_ATTACHMENT_BYTES = 96 * 1024 * 1024;
@@ -319,7 +320,7 @@ function createClient() {
     mole: {
       status: () => request("mole.status", undefined, UTILITY_STATUS_TIMEOUT_MS),
       install: () => request("mole.install", undefined, UTILITY_INSTALL_TIMEOUT_MS),
-      preview: () => request("mole.preview", undefined, UTILITY_READ_TIMEOUT_MS),
+      preview: () => request("mole.preview", undefined, MOLE_PREVIEW_TIMEOUT_MS),
       clean: ({ token }) => request("mole.clean", { token }, UTILITY_CHANGE_TIMEOUT_MS),
     },
     homebrew: {
