@@ -466,6 +466,16 @@ exit "$status""#
     ) -> Result<Captured, String> {
         let mut command = Command::new(path);
         configure(&mut command);
+        // Finder-launched apps do not inherit Bun's standard per-user bin directory.
+        // Mole can use Bun's own cache handling when the installed tool is visible.
+        if let Some(bun_dir) = env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(".bun/bin"))
+            .filter(|directory| directory.is_absolute() && accessible_file(&directory.join("bun")))
+        {
+            if let Ok(path) = env::join_paths(env::split_paths(PATH).chain([bun_dir])) {
+                command.env("PATH", path);
+            }
+        }
         command.env_remove("MOLE_DRY_RUN").args(args);
         capture_until(command, LOG_LIMIT, timeout)
     }
