@@ -102,6 +102,51 @@ export interface HostsStatus {
   readonly writerError?: string;
 }
 
+export interface MoleStatus {
+  readonly installed: boolean;
+  readonly path?: string;
+  readonly version?: string;
+}
+
+export interface MolePreview {
+  readonly token: string;
+  readonly output: string;
+  readonly details?: string;
+}
+
+export type UtilityInstallResult = { readonly started: true } | { readonly cancelled: true };
+
+export type UtilityCommandResult = { readonly code: number; readonly output: string } | { readonly cancelled: true };
+
+export type HomebrewInstallationId = "apple-silicon" | "intel";
+
+export interface HomebrewInstallation {
+  readonly id: HomebrewInstallationId;
+  readonly path: string;
+  readonly version: string;
+}
+
+export interface HomebrewStatus {
+  readonly installed: boolean;
+  readonly path?: string;
+  readonly version?: string;
+  readonly installations: readonly HomebrewInstallation[];
+  readonly preferredId?: HomebrewInstallationId;
+}
+
+export interface HomebrewInventory {
+  readonly installed: string;
+  readonly outdated: string;
+  readonly outdatedError?: string;
+}
+
+export interface HomebrewPackageChange {
+  readonly installationId: HomebrewInstallationId;
+  readonly operation: "install" | "upgrade" | "uninstall";
+  readonly kind: "formula" | "cask";
+  readonly name: string;
+}
+
 export interface KeylineClient {
   ready(): Promise<Launch>;
   readonly clipboard: {
@@ -128,6 +173,18 @@ export interface KeylineClient {
     openSettings(): Promise<void>;
     apply(input: { expected: string; content: string }): Promise<HostsStatus>;
     restore(input: { expected: string }): Promise<HostsStatus>;
+  };
+  readonly mole: {
+    status(): Promise<MoleStatus>;
+    install(): Promise<UtilityInstallResult>;
+    preview(): Promise<MolePreview>;
+    clean(input: { token: string }): Promise<UtilityCommandResult>;
+  };
+  readonly homebrew: {
+    status(): Promise<HomebrewStatus>;
+    install(): Promise<UtilityInstallResult>;
+    inventory(input: { installationId: HomebrewInstallationId }): Promise<HomebrewInventory>;
+    change(input: HomebrewPackageChange): Promise<UtilityCommandResult | { readonly started: true }>;
   };
   readonly records: {
     create(metadata: unknown, files: readonly { key: string; data: Blob }[]): Promise<string>;

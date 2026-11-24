@@ -50,6 +50,14 @@ await keyline.records.delete(id);
 
 `open(path, mode)` 支持 `open`、`reveal`、`terminal` 和 `editor`。路径必须位于已授权目录内。
 
+## macOS 系统工具
+
+从 SDK 0.8.0 起，Keyline 主面板的扩展正文可以调用对应的系统工具接口。`mole.manage` 仅供 `keyline.mole` 使用，`homebrew.manage` 仅供 `keyline.homebrew` 使用。
+
+- `keyline.mole.status()` 检测 Mole。`preview()` 返回清理预览和本次预览的令牌。`clean({ token })` 使用该令牌请求清理。
+- `keyline.homebrew.status()` 返回 Homebrew 安装位置及选用的安装。`inventory({ installationId })` 返回已安装项和可更新项的 JSON 文本。`change({ installationId, operation, kind, name })` 请求安装、升级或卸载指定 formula 或 cask。
+- 两个工具均通过 `install()` 请求打开安装流程。返回 `{ started: true }` 表示宿主已发起流程，之后可通过 `status()` 重新检测。用户取消时返回 `{ cancelled: true }`。
+
 ## 自定义匹配
 
 在扩展清单中声明 `"matcher": "matcher.js"`。匹配脚本调用一次 `registerMatcher`。同一个回调处理主搜索和随境输入，通过 `request.kind` 区分 `"search"` 和 `"context"`，返回最多 20 条命令。没有匹配时返回空数组。

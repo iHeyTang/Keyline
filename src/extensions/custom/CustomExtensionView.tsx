@@ -7,6 +7,7 @@ import type { DesktopContext } from "../api";
 import type { CustomTool, ToolLayout } from "../installed-types";
 import { useExtensionEscape } from "../useExtensionEscape";
 import { createRecordBridge } from "./record-requests";
+import { systemUtilityRequest } from "./system-utility-requests";
 import "./custom-view.css";
 
 type PendingCapture = { id: number; finish: (state: JsonValue | undefined, error?: string) => void };
@@ -30,6 +31,8 @@ interface CustomExtensionViewProps {
   canUseRecords: boolean;
   canSearchFiles: boolean;
   canManageHosts?: boolean;
+  canManageMole?: boolean;
+  canManageHomebrew?: boolean;
   onBack: () => void;
   onReady?: () => void;
   onUse?: () => void;
@@ -83,7 +86,8 @@ function validHostsText(value: unknown): value is string {
 
 export function CustomExtensionView({
   extensionId, title, tool, input, layout, context, searchContext, primaryLanguage, state,
-  canCopy, canWriteImage, canCaptureClipboard, canGenerateText, canSaveFiles, canUseRecords, canSearchFiles, canManageHosts,
+  canCopy, canWriteImage, canCaptureClipboard, canGenerateText, canSaveFiles, canUseRecords, canSearchFiles,
+  canManageHosts, canManageMole, canManageHomebrew,
   onBack, onReady, onUse,
 }: CustomExtensionViewProps) {
   const body = useRef<HTMLIFrameElement>(null);
@@ -288,6 +292,23 @@ export function CustomExtensionView({
             if (operation === "apply" || operation === "restore") markUsed();
             send(surface, { type: "response", id, ok: true, value });
           }).catch((error: unknown) => fail(error, "Hosts 操作失败。"));
+        } else if (surface === "body" && typeof data.method === "string" && (
+          (canManageMole && extensionId === "keyline.mole" && data.method.startsWith("mole."))
+          || (canManageHomebrew && extensionId === "keyline.homebrew" && data.method.startsWith("homebrew."))
+        )) {
+          const request = systemUtilityRequest(data.method, record(args) ? args : undefined);
+          if (!request) {
+            fail("系统工具请求无效。", "系统工具请求无效。");
+            return;
+          }
+          const command = extensionId === "keyline.mole" ? "extension_mole" : "extension_homebrew";
+          void invoke(command, { extensionId, request }).then((value) => {
+            if (frameWindow(surface) !== event.source) return;
+            if (record(value) && (value.started === true || value.code === 0)) markUsed();
+            send(surface, { type: "response", id, ok: true, value });
+          }).catch((error: unknown) => {
+            if (frameWindow(surface) === event.source) fail(error, "系统工具操作失败。");
+          });
         } else if (canSearchFiles && typeof data.method === "string" && data.method.startsWith("localFiles.")) {
           const operation = data.method.slice("localFiles.".length);
           const fields = record(args) ? { path: args.path, mode: args.mode, query: args.query } : {};
@@ -321,7 +342,8 @@ export function CustomExtensionView({
       window.removeEventListener("message", onMessage);
       theme.removeEventListener("change", onTheme);
     };
-  }, [canCopy, canCaptureClipboard, canGenerateText, canWriteImage, canSaveFiles, canUseRecords, canSearchFiles, context, extensionId,
+  }, [canCopy, canCaptureClipboard, canGenerateText, canWriteImage, canSaveFiles, canUseRecords, canSearchFiles, canManageHosts,
+    canManageMole, canManageHomebrew, context, extensionId,
     frames, input, layout, onBack, primaryLanguage, recordBridge, searchContext, state, tool.toolbar]);
 
   useExtensionEscape(onBack);
