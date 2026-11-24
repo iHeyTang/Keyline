@@ -33,6 +33,16 @@ export function ResultTools({ onCopy }: { onCopy: () => void }) {
 
 原生 HTML 页面可以引入 `@keyline/ui/button.css`，使用 `<button class="keyline-button" data-variant="capsule" type="button">`。图标按钮使用 `data-icon-only="true"`，尺寸通过 `data-size` 指定。
 
+## 复选框
+
+引入 `@keyline/ui/checkbox.css` 或 `@keyline/ui/styles.css`，在原生复选框上使用 `.keyline-checkbox`。样式跟随 Keyline 的明暗外观，支持原生禁用、半选和焦点状态。
+
+```html
+<label><input class="keyline-checkbox" type="checkbox" checked> 只看差异</label>
+```
+
+用 `input.indeterminate` 设置半选状态。React 页面可直接给原生 `input` 设置 `className="keyline-checkbox"`。
+
 ## 模态框
 
 `Modal` 使用原生 `dialog`，接收标题、说明、正文和 `actions`。通过 `open` 控制开关，按 Esc 会调用 `onCancel`。
