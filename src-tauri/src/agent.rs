@@ -24,7 +24,7 @@ use tauri_plugin_dialog::DialogExt;
 use crate::{
     ai,
     context::{ContextFile, ContextImage, ContextSnapshot, MAX_CONTEXT_FILE_BYTES},
-    extensions::{agent_tools, files},
+    extensions::{commands, files},
 };
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -493,7 +493,8 @@ impl Client {
     }
 
     fn handle_host_call(self: &Arc<Self>, id: Value, method: String, args: Value) {
-        if !matches!(method.as_str(), "tool.call" | "tool.list") {
+        let extension_request = matches!(method.as_str(), "extension.list" | "extension.use");
+        if !extension_request && !matches!(method.as_str(), "tool.call" | "tool.list") {
             self.finish_host_call(id, Err("Agent 请求了未知的宿主操作。".into()));
             return;
         }
@@ -501,7 +502,7 @@ impl Client {
             .get("runId")
             .and_then(Value::as_str)
             .filter(|id| valid_id(id));
-        if method == "tool.call" && run_id.is_none() {
+        if (extension_request || method == "tool.call") && run_id.is_none() {
             self.finish_host_call(id, Err("Agent 工具调用缺少有效的任务 ID。".into()));
             return;
         }
@@ -520,8 +521,10 @@ impl Client {
                     || !client.is_live() || run_id.as_deref().is_some_and(|id| client.stopped(id));
                 let result = if cancelled() {
                     Err("Agent 已停止该任务。".into())
+                } else if extension_request {
+                    crate::extensions::agent_plugins::dispatch(&client.app, &method, args, cancelled)
                 } else {
-                    agent_tools::dispatch_with_effect(
+                    commands::dispatch_with_effect(
                         &client.app,
                         &method,
                         args,
@@ -750,7 +753,7 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
             .iter()
             .map(|attachment| agent.upload(attachment, &mut available))
             .collect::<Result<Vec<_>, _>>()?;
-        let tools = agent_tools::dispatch(&app, "tool.list", json!({}), || false)?;
+        let tools = commands::dispatch(&app, "tool.list", json!({}), || false)?;
         let connection = ai::agent_connection(&app)?;
         let response = agent.call(
             &app,

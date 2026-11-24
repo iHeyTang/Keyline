@@ -203,7 +203,17 @@ export function CustomExtensionView({
         });
         const markUsed = () => { if (frameWindow(surface) === event.source) notifyUse(); };
         const args = data.args;
-        if (data.method === "clipboard.writeText" && canCopy && record(args)
+        if (data.method === "commands.run" && record(args) && typeof args.commandId === "string"
+            && /^[a-z][a-z0-9_]{0,31}$/.test(args.commandId) && record(args.arguments)) {
+          void invoke("extension_run_command", { extensionId, commandId: args.commandId, arguments: args.arguments }).then(
+            (value) => {
+              if (frameWindow(surface) === event.source) send(surface, { type: "response", id, ok: true, value });
+            },
+            (error: unknown) => {
+              if (frameWindow(surface) === event.source) fail(error, "扩展命令执行失败。");
+            },
+          );
+        } else if (data.method === "clipboard.writeText" && canCopy && record(args)
             && typeof args.text === "string" && args.text.length <= MAX_CLIPBOARD_LENGTH) {
           const preventCapture = canCaptureClipboard && args.preventCapture === true;
           void invoke("extension_view_copy_text", { extensionId, text: args.text, preventCapture }).then(

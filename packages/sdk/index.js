@@ -307,6 +307,18 @@ function createClient() {
 
   return {
     ready,
+    commands: {
+      async run(commandId, args = {}) {
+        if (typeof commandId !== "string" || !/^[a-z][a-z0-9_]{0,31}$/.test(commandId) || !isRecord(args)) {
+          throw new TypeError("commands.run requires a command ID and an arguments object.");
+        }
+        const result = await request("commands.run", { commandId, arguments: args }, AI_TIMEOUT_MS);
+        if (!isRecord(result) || !Object.hasOwn(result, "output")) {
+          throw new Error("Keyline returned an invalid command result.");
+        }
+        return result;
+      },
+    },
     clipboard: { writeText, writeImage, captureStatus, setCaptureEnabled },
     ai: { generateText, getConfigurationKey },
     files: { save },

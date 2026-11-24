@@ -21,12 +21,12 @@ export interface RegisteredExtension {
 
 export type MatcherResult = MatchCommand[];
 
-export async function loadRegisteredExtensions(): Promise<RegisteredExtension[]> {
+export async function loadRegisteredExtensions(filterId?: string): Promise<RegisteredExtension[]> {
   const [manifests, primaryLanguage] = await Promise.all([
     invoke<InstalledManifest[]>("installed_keyline_extensions"),
     invoke<string>("ai_primary_language").catch(() => "zh-CN"),
   ]);
-  return Promise.all(manifests.map(async (manifest) => ({
+  return Promise.all(manifests.filter(({ id }) => !filterId || id === filterId).map(async (manifest) => ({
     manifest, primaryLanguage: primaryLanguage || "zh-CN",
     matcherSource: manifest.matcher ? await invoke<string | null>("extension_matcher_source", {
       extensionId: manifest.id,
@@ -80,6 +80,32 @@ function openPackage(
 export function restorePackageView(extensions: RegisteredExtension[], target: PackageViewTarget, context: DesktopContext) {
   const extension = extensions.find(({ manifest }) => manifest.id === target.extensionId);
   if (extension) return openPackage(extension, target, "打开", { kind: "context", input: context });
+}
+
+export function openExtensionWithInput(extension: RegisteredExtension, input: SearchContext) {
+  const { id, title, search } = extension.manifest;
+  return openPackage(extension, { extensionId: id, id: "main", title, layout: search?.layout ?? "result" },
+    search?.enterLabel ?? "打开", { kind: "search", input });
+}
+
+export async function matchExtensionInput(extensionId: string, input: string, signal: AbortSignal) {
+  const [extension] = await loadRegisteredExtensions(extensionId);
+  if (!extension?.matcherSource || signal.aborted) throw new Error("扩展匹配器不可用。");
+  const commands = await match(extension, { kind: "search", input: { query: input } }, signal);
+  const capabilities = extension.manifest.capabilities;
+  return commands.flatMap<{ id: string; title: string; detail?: string; value?: string; path?: string; requiresView?: boolean }>(
+    ({ id, title, detail, action }) => {
+      const item = { id, title, detail };
+      if (action.kind === "copy" && capabilities.includes("clipboard.writeText")) {
+        return [{ ...item, value: action.text }];
+      }
+      if (action.kind === "path" && capabilities.includes("files.search")) {
+        return [{ ...item, path: action.path }];
+      }
+      if (action.kind === "open") return [{ ...item, requiresView: true }];
+      return [];
+    },
+  );
 }
 
 function menuCommands(extension: RegisteredExtension, commands: MatchCommand[], request: MatchRequest): PackageCommand[] {

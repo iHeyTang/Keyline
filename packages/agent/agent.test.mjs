@@ -161,6 +161,54 @@ function done(snapshot, id) {
   return snapshot.runs.some((run) => run.id === id && run.status !== "running");
 }
 
+test("discovers ordinary plugins, uses matching values, and persists a view handoff", { timeout: 15_000 }, async (t) => {
+  const calculator = { id: "keyline.calculator", title: "计算与换算", matchesInput: true };
+  const editor = { id: "keyline.image-studio", title: "图片工作台", matchesInput: true };
+  const input = "25*4+10";
+  let runId;
+  const hostCalls = [];
+  const model = await localModel(t, ({ payload, send, finish, sequence }) => {
+    if (sequence === 1) {
+      assert.ok(payload.tools.some(({ function: fn }) => fn.name === "extension_list"));
+      callTool(send, "extension_list", "discover", {});
+    } else if (sequence === 2) {
+      assert.match(payload.messages.find(({ tool_call_id }) => tool_call_id === "discover").content, /keyline.calculator/);
+      callTool(send, "extension_use", "match", { extensionId: calculator.id, operation: "match", input });
+    } else if (sequence === 3) {
+      assert.match(payload.messages.find(({ tool_call_id }) => tool_call_id === "match").content, /"value":"110"/);
+      callTool(send, "extension_use", "open", { extensionId: editor.id, operation: "open", input: "草稿" });
+    } else {
+      assert.match(payload.messages.find(({ tool_call_id }) => tool_call_id === "open").content, /ready_for_user/);
+      replyText(send, finish, "结果是 110。你可以打开图片工作台继续。");
+      return;
+    }
+    finish();
+  });
+  const data = dataDirectory(t);
+  const agent = boot(t, data, (method, args) => {
+    hostCalls.push({ method, args });
+    if (method === "extension.list") return [calculator, editor];
+    assert.equal(method, "extension.use");
+    if (args.operation === "match") return [{ id: "calculate", title: "110", value: "110" }];
+    return { extensionId: editor.id, title: editor.title, input: args.input };
+  });
+  ({ runId } = await agent.request("send", {
+    requestId: "plugins", text: "算一下 25*4+10，再打开图片工作台。", tools: [], connection: model.connection,
+  }));
+  const snapshot = await agent.wait((state) => done(state, runId));
+  const handoff = [{ extensionId: editor.id, title: editor.title, input: "草稿" }];
+  assert.deepEqual(snapshot.runs[0].extensions, handoff);
+  assert.deepEqual(hostCalls, [
+    { method: "extension.list", args: { runId } },
+    { method: "extension.use", args: { runId, extensionId: calculator.id, operation: "match", input } },
+    { method: "extension.use", args: { runId, extensionId: editor.id, operation: "open", input: "草稿" } },
+  ]);
+  await agent.terminate();
+  const restored = boot(t, data);
+  assert.deepEqual((await restored.request("snapshot")).runs[0].extensions, handoff);
+  await restored.terminate();
+});
+
 test("streams through Pi, isolates attachment references, and persists tool artifacts and send deduplication", { timeout: 15_000 }, async (t) => {
   const useTools = deferred();
   const resume = deferred();

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use super::{
-    agent_tools, custom_views, data_path, friendly, hosts, icons, is_link, read_json, save_json, system_utilities, Imported,
+    commands, custom_views, data_path, friendly, hosts, icons, is_link, read_json, save_json, system_utilities, Imported,
 };
 use crate::raycast;
 
@@ -35,14 +35,16 @@ pub struct PackageManifest {
     pub(super) title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     icon: Option<String>,
-    keywords: Vec<String>,
+    pub(super) keywords: Vec<String>,
     capabilities: Vec<Capability>,
     #[serde(skip_serializing_if = "Option::is_none")]
     matcher: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     search: Option<Search>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) agent_tools: Option<agent_tools::Declaration>,
+    pub(super) commands: Option<commands::Declaration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) agent_tools: Option<commands::LegacyDeclaration>,
     tool: Tool,
 }
 
@@ -106,8 +108,16 @@ enum Tool {
 }
 
 impl PackageManifest {
+    pub(super) fn has_matcher(&self) -> bool {
+        self.matcher.is_some()
+    }
+
     pub(super) fn has_capability(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
+    }
+
+    fn has_legacy_tools(&self) -> bool {
+        self.agent_tools.is_some() || self.has_capability(Capability::AgentTools)
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -168,6 +178,12 @@ impl PackageManifest {
         {
             return Err("扩展的每项能力只能声明一次。".into());
         }
+        if let Some(declaration) = &self.commands {
+            if self.has_legacy_tools() {
+                return Err("扩展不能同时声明共享命令和旧版 Agent 工具。".into());
+            }
+            declaration.validate(self)?;
+        }
         if let Some(declaration) = &self.agent_tools {
             declaration.validate(self)?;
         }
@@ -223,6 +239,9 @@ fn read_manifest(directory: &Path) -> Result<PackageManifest, String> {
     let manifest: PackageManifest = read_json(&directory.join(FILE_NAME), MANIFEST_LIMIT)
         .map_err(|error| format!("无法读取 {FILE_NAME}：{error}"))?;
     manifest.validate()?;
+    if manifest.has_legacy_tools() {
+        return Err("请在扩展清单中使用 commands 声明共享命令。".into());
+    }
     Ok(manifest)
 }
 
@@ -350,9 +369,9 @@ fn install_bundle(
     if let Some(path) = &manifest.matcher {
         custom_views::read_matcher(staging.path(), path)?;
     }
-    if let Some(declaration) = &manifest.agent_tools {
-        for tool in &declaration.tools {
-            custom_views::read_agent_tool(staging.path(), &tool.entry)?;
+    if let Some(declaration) = &manifest.commands {
+        for command in &declaration.commands {
+            custom_views::read_command(staging.path(), &command.entry)?;
         }
     }
     let bundle = staging
@@ -456,10 +475,10 @@ mod tests {
         Ok(parsed)
     }
 
-    fn agent_tools() -> Value {
+    fn commands() -> Value {
         json!({
             "version": 1,
-            "tools": [{
+            "commands": [{
                 "id": "test",
                 "label": "Test",
                 "description": "Example tool",
@@ -580,25 +599,46 @@ mod tests {
     }
 
     #[test]
-    fn validates_agent_tool_versions_paths_and_explicit_capabilities() {
+    fn validates_shared_command_versions_paths_and_explicit_side_effect_capabilities() {
         let mut source = manifest();
-        source["agentTools"] = agent_tools();
-        assert!(validate(source.clone()).is_err());
-        source["capabilities"] = json!(["agent.tools"]);
+        source["commands"] = commands();
+        source["capabilities"] = json!([]);
         let parsed = validate(source.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), source);
 
-        let declaration = source["agentTools"].clone();
-        source["agentTools"]["version"] = json!(2);
+        let declaration = source["commands"].clone();
+        source["capabilities"] = json!(["agent.tools"]);
         assert!(validate(source.clone()).is_err());
-        source["agentTools"] = declaration.clone();
-        source["agentTools"]["tools"][0]["entry"] = json!("assets/../other.js");
+        source["capabilities"] = json!([]);
+        source["commands"]["version"] = json!(2);
         assert!(validate(source.clone()).is_err());
-        source["agentTools"] = declaration;
-        source["agentTools"]["tools"][0]["sideEffect"] = json!("clipboard.writeText");
+        source["commands"] = declaration.clone();
+        source["commands"]["commands"][0]["entry"] = json!("assets/../other.js");
         assert!(validate(source.clone()).is_err());
-        source["capabilities"] = json!(["agent.tools", "clipboard.writeText"]);
+        source["commands"] = declaration;
+        source["commands"]["commands"][0]["sideEffect"] = json!("clipboard.writeText");
+        assert!(validate(source.clone()).is_err());
+        source["capabilities"] = json!(["clipboard.writeText"]);
         assert!(validate(source).is_ok());
+    }
+
+    #[test]
+    fn retains_existing_agent_tools_but_new_imports_require_shared_commands() {
+        let mut legacy = manifest();
+        legacy["capabilities"] = json!(["agent.tools"]);
+        legacy["agentTools"] = json!({ "version": 1, "tools": commands()["commands"] });
+        let fixtures = tempfile::tempdir().unwrap();
+        let root = fixtures.path();
+        fs::write(root.join(FILE_NAME), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(read_manifest(root).err().unwrap().contains("commands"));
+        let bundle = "view-RjF53xEMmrft";
+        fs::create_dir(root.join(bundle)).unwrap();
+        fs::write(root.join(BUNDLE_INSTALL_NAME), serde_json::to_vec(&json!({
+            "manifest": legacy, "bundle": bundle,
+        })).unwrap()).unwrap();
+        let (_, installed) = read_installation(root, "keyline.tool").unwrap();
+        assert!(installed.commands.is_none());
+        assert_eq!(installed.agent_tools.unwrap().tools.len(), 1);
     }
 
     #[test]
@@ -662,8 +702,8 @@ mod tests {
         );
         assert!(!current.join(".records").exists());
 
-        package["capabilities"] = json!(["agent.tools"]);
-        package["agentTools"] = agent_tools();
+        package["capabilities"] = json!([]);
+        package["commands"] = commands();
         assert!(install_at(
             root.path(),
             source.path(),
@@ -676,12 +716,12 @@ mod tests {
         );
         fs::write(
             source.path().join("tool.js"),
-            "globalThis.keylineAgentTool = () => ({ output: true });",
+            "globalThis.keylineCommand = () => ({ output: true });",
         )
         .unwrap();
         install_at(root.path(), source.path(), validate(package).unwrap()).unwrap();
         let (active, installed) = read_installation(&destination, "keyline.tool").unwrap();
         assert!(active.join("tool.js").exists());
-        assert!(installed.has_capability(Capability::AgentTools));
+        assert_eq!(installed.commands.unwrap().commands.len(), 1);
     }
 }

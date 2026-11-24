@@ -88,13 +88,15 @@ registerMatcher((request) => {
 
 SDK 会在 `<html>` 设置 `data-keyline-appearance="light"` 或 `"dark"`，并随宿主外观更新。工具栏按内容和 `body` 外边距报告宽高，宿主据此分配空间。将工具栏控件放在正常文档流中，尺寸由内容决定。
 
-## Agent 工具
+## 扩展命令
 
-扩展可在版本 2 清单中声明 `agent.tools` 能力和可选的 `agentTools` 对象。该对象采用 `version: 1`，`tools` 中的每项包含 `id`、`label`、`description`、`entry`、`parameters` 和 `sideEffect`。参数采用 JSON Schema 的单层对象，支持字符串、整数、数值和布尔值，以及字符串枚举和长度限制。声明 `required` 和 `additionalProperties: false`。
+扩展在版本 2 清单中声明可选的 `commands: { version: 1, commands: [...] }`。每项包含 `id`、`label`、`description`、`entry`、`parameters` 和 `sideEffect`。参数采用单层 JSON Schema 对象，支持字符串、整数、数值和布尔值。声明 `required` 和 `additionalProperties: false`。
 
-`entry` 是随扩展成品打包的独立 JavaScript 文件。它向 `globalThis.keylineAgentTool` 注册一个同步函数，接收参数对象，返回 `{ output, artifacts? }`。工具代码运行在独立的 QuickJS WASM 环境里，可用数据来自本次参数。序列化后的参数最多 64 KiB，整个输出最多 512 KiB。
+`entry` 是随扩展打包的独立 JavaScript 文件，将同步函数赋给 `globalThis.keylineCommand`。它接收参数对象，返回 `{ output, artifacts? }`。函数在独立的 QuickJS 环境里运行，序列化后的参数最多 64 KiB，结果最多 512 KiB。文本产物使用 `{ name, mimeType, text }`，支持 JSON、纯文本、CSV 和 Markdown。
 
-文本产物使用 `{ name, mimeType, text }`，支持 JSON、纯文本、CSV 和 Markdown。宿主保存后在 Agent 对话中提供引用。
+扩展页面使用 `await keyline.commands.run(id, arguments)` 调用自己的命令。Keyline 会把已启用扩展的命令提供给 Agent，页面和 Agent 通过同一执行器拿到结果。
 
-`sideEffect: "none"` 适用于计算和本地文本转换。`sideEffect: "clipboard.writeText"` 同时需要已有的 `clipboard.writeText` 能力。工具在结果中返回 `clipboardText`，宿主展示待写入的内容，经用户确认后写入。宿主只注册已启用扩展的工具，并在调用时检查安装和能力。
+`sideEffect: "none"` 适用于计算和本地文本转换。`sideEffect: "clipboard.writeText"` 同时需要已有的 `clipboard.writeText` 能力。函数可在结果中返回 `clipboardText`，宿主展示内容并在用户确认后写入。
+
+现有扩展也会自动进入 Agent 的扩展列表。Agent 可以读取标准匹配结果，或者把输入交给插件页面。需要交互的页面可用 `keyline.ready()` 接收文字和图片。
 

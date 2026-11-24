@@ -151,7 +151,7 @@ function verifyAgentRuntimes(bundle, work) {
   const resources = realpathSync(join(bundle, "Contents", "Resources", "raycast-runtime"));
   const data = realpathSync(mkdtempSync(join(work, "agent-check-")));
   const agent = join(resources, "agent-runner.mjs");
-  const tools = join(resources, "agent-tool-runner.mjs");
+  const commands = join(resources, "extension-command-runner.mjs");
   const check = (name, args, input) => {
     const result = spawnSync(node, ["--permission", ...args], {
       env: {}, input: input + "\n", encoding: "utf8", timeout: 5_000, maxBuffer: 256 * 1024,
@@ -168,9 +168,11 @@ function verifyAgentRuntimes(bundle, work) {
   if (snapshot.id !== 1 || !snapshot.ok || !Array.isArray(snapshot.result?.messages)) {
     throw new Error("Agent 运行时未返回对话。");
   }
-  const tool = check("扩展工具", ["--max-old-space-size=64", `--allow-fs-read=${tools}`, tools],
-    JSON.stringify({ source: 'globalThis.keylineAgentTool = () => ({ output: "ready" });', arguments: {} }));
-  if (tool.result?.output !== "ready") throw new Error("扩展工具运行时未返回预期结果。");
+  for (const [legacyAgentEntry, entry] of [[false, "keylineCommand"], [true, "keylineAgentTool"]]) {
+    const result = check("扩展命令", ["--max-old-space-size=64", `--allow-fs-read=${commands}`, commands],
+      JSON.stringify({ source: `globalThis.${entry} = () => ({ output: "ready" });`, arguments: {}, legacyAgentEntry }));
+    if (result.result?.output !== "ready") throw new Error("扩展命令运行时未返回预期结果。");
+  }
   console.log("签名后的 Agent 和扩展工具运行时均已通过启动检查。");
 }
 

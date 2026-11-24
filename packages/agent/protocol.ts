@@ -16,6 +16,13 @@ export interface Artifact {
   createdAt: number;
 }
 
+export interface ExtensionHandoff {
+  extensionId: string;
+  title: string;
+  input: string;
+  image?: Artifact;
+}
+
 export interface ConversationMessage {
   id: string;
   runId: string;
@@ -58,6 +65,7 @@ export interface Run {
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
   artifacts: Artifact[];
+  extensions?: ExtensionHandoff[];
 }
 
 export interface Memory {

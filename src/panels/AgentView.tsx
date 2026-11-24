@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import { Button } from "../../packages/ui/index.js";
+import type { ExtensionHandoff } from "../../packages/agent/protocol.ts";
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
 import { AgentBrainGlyph, AgentGlyph } from "./AgentGlyph";
 import { AgentLoading } from "./AgentLoading";
@@ -44,6 +45,7 @@ interface Run {
   thinking?: ThinkingStep[];
   tools?: AgentToolCall[];
   artifacts?: Artifact[];
+  extensions?: ExtensionHandoff[];
 }
 
 interface Snapshot {
@@ -315,11 +317,36 @@ function AgentRunProgress({ run, onOpenLink }: { run: Run; onOpenLink(url: strin
   </details>;
 }
 
-function AgentRunOutcome({ run }: { run: Run }) {
+function AgentExtensionLink({ extension, onOpen }: {
+  extension: ExtensionHandoff;
+  onOpen(extension: ExtensionHandoff): Promise<void>;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  async function open() {
+    setPending(true);
+    setError("");
+    try { await onOpen(extension); }
+    catch (failure) { setError(displayError(failure)); }
+    finally { setPending(false); }
+  }
+  return <>
+    <div className="agent-artifact">
+      <span className="agent-artifact-name">{extension.title}</span>
+      <Button variant="capsule" disabled={pending} onClick={() => void open()}>{pending ? "正在打开…" : "打开"}</Button>
+    </div>
+    {error && <div className="agent-error" role="alert">{error}</div>}
+  </>;
+}
+
+function AgentRunOutcome({ run, onOpenExtension }: { run: Run; onOpenExtension(extension: ExtensionHandoff): Promise<void> }) {
   const status = run.status === "running" ? "" : run.error || endedStatuses[run.status];
   return <>
-    {Boolean(run.artifacts?.length) && <div className="agent-artifacts">
+    {Boolean(run.artifacts?.length || run.extensions?.length) && <div className="agent-artifacts">
       {run.artifacts?.map((artifact) => <AgentArtifact key={artifact.id} artifact={artifact} />)}
+      {run.extensions?.map((extension) => <AgentExtensionLink
+        key={JSON.stringify([extension.extensionId, extension.input, extension.image?.id])}
+        extension={extension} onOpen={onOpenExtension} />)}
     </div>}
     {status && <div className={`agent-run-outcome ${run.status === "failed" ? "agent-error" : ""}`} role="status">{status}</div>}
   </>;
@@ -441,7 +468,10 @@ function AgentMemory({ entries, active, onRefresh }: {
   </section>;
 }
 
-export function AgentView({ draft, onDraftChange, onBack }: { draft: AgentDraft; onDraftChange: DraftUpdate; onBack(): void }) {
+export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
+  draft: AgentDraft; onDraftChange: DraftUpdate; onBack(): void;
+  onOpenExtension(extension: ExtensionHandoff): Promise<void>;
+}) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -669,7 +699,7 @@ export function AgentView({ draft, onDraftChange, onBack }: { draft: AgentDraft;
                   {run && <AgentRunProgress run={run} onOpenLink={openLink} />}
                   {replies.map((message) => <AgentConversationMessage key={message.id} message={message}
                     incomplete={Boolean(run && run.status !== "completed" && run.phase !== "answer")} onOpenLink={openLink} />)}
-                  {run && <AgentRunOutcome run={run} />}
+                  {run && <AgentRunOutcome run={run} onOpenExtension={onOpenExtension} />}
                 </div>
               </div>;
             })}

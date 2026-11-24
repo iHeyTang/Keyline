@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command as ProcessCommand, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -14,12 +14,12 @@ use std::os::windows::process::CommandExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tauri::{path::BaseDirectory, AppHandle, Manager};
+use tauri::{path::BaseDirectory, AppHandle, Manager, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use super::{
-    custom_views, enabled, friendly,
+    custom_views, enabled, friendly, hosts,
     packages::{self, Capability, PackageManifest},
     read_enablement, ExtensionStore,
 };
@@ -34,12 +34,19 @@ const STOPPED: &str = "Agent 已停止工具调用。";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Declaration {
     version: u32,
-    pub(super) tools: Vec<Tool>,
+    pub(super) commands: Vec<ExtensionCommand>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LegacyDeclaration {
+    version: u32,
+    pub(super) tools: Vec<ExtensionCommand>,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Tool {
+pub(super) struct ExtensionCommand {
     id: String,
     label: String,
     description: String,
@@ -95,32 +102,48 @@ enum ParameterType {
 
 impl Declaration {
     pub(super) fn validate(&self, manifest: &PackageManifest) -> Result<(), String> {
-        if self.version != 1
-            || self.tools.is_empty()
-            || self.tools.len() > 8
-            || !manifest.has_capability(Capability::AgentTools)
-        {
-            return Err("Agent 工具需要版本 1 清单和 agent.tools 能力。".into());
-        }
-        let mut ids = BTreeSet::new();
-        for tool in &self.tools {
-            if !valid_symbol(&tool.id, 20)
-                || !ids.insert(&tool.id)
-                || !valid_text(&tool.label, 80)
-                || !valid_text(&tool.description, 512)
-                || !custom_views::matcher_path(&tool.entry)
-                || !tool.parameters.is_valid()
-            {
-                return Err("扩展 Agent 工具的 ID、入口或参数无效。".into());
-            }
-            if tool.side_effect == SideEffect::ClipboardWriteText
-                && !manifest.has_capability(Capability::ClipboardWriteText)
-            {
-                return Err("Agent 剪贴板工具需要扩展声明 clipboard.writeText 能力。".into());
-            }
-        }
-        Ok(())
+        validate_declaration(self.version, &self.commands, manifest, valid_command_id)
     }
+}
+
+impl LegacyDeclaration {
+    pub(super) fn validate(&self, manifest: &PackageManifest) -> Result<(), String> {
+        if !manifest.has_capability(Capability::AgentTools) {
+            return Err("旧版 Agent 工具缺少 agent.tools 能力。".into());
+        }
+        validate_declaration(self.version, &self.tools, manifest, |id| {
+            valid_symbol(id, 20)
+        })
+    }
+}
+
+fn validate_declaration(
+    version: u32,
+    commands: &[ExtensionCommand],
+    manifest: &PackageManifest,
+    valid_id: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    if version != 1 || commands.is_empty() || commands.len() > 8 {
+        return Err("扩展命令需要使用版本 1，且须包含 1 至 8 个命令。".into());
+    }
+    let mut ids = BTreeSet::new();
+    for command in commands {
+        if !valid_id(&command.id)
+            || !ids.insert(&command.id)
+            || !valid_text(&command.label, 80)
+            || !valid_text(&command.description, 512)
+            || !custom_views::matcher_path(&command.entry)
+            || !command.parameters.is_valid()
+        {
+            return Err("扩展命令的 ID、入口或参数无效。".into());
+        }
+        if command.side_effect == SideEffect::ClipboardWriteText
+            && !manifest.has_capability(Capability::ClipboardWriteText)
+        {
+            return Err("剪贴板命令需要扩展声明 clipboard.writeText 能力。".into());
+        }
+    }
+    Ok(())
 }
 
 impl Parameters {
@@ -207,6 +230,10 @@ fn valid_symbol(value: &str, limit: usize) -> bool {
             .all(|byte| byte.is_ascii_alphabetic() || byte.is_ascii_digit() || byte == b'_')
 }
 
+fn valid_command_id(id: &str) -> bool {
+    valid_symbol(id, 32) && !id.bytes().any(|byte| byte.is_ascii_uppercase())
+}
+
 fn valid_text(value: &str, limit: usize) -> bool {
     !value.trim().is_empty()
         && value.chars().count() <= limit
@@ -214,13 +241,16 @@ fn valid_text(value: &str, limit: usize) -> bool {
 }
 
 fn tool_name(extension: &str, id: &str) -> String {
+    const MAX_TOOL_NAME: usize = 64;
+    const HASH_LENGTH: usize = 12;
+    let prefix_length = (MAX_TOOL_NAME - "ext_".len() - 2 - id.len() - HASH_LENGTH).min(22);
     let prefix = extension
         .chars()
-        .take(22)
+        .take(prefix_length)
         .map(|ch| if matches!(ch, '.' | '-') { '_' } else { ch })
         .collect::<String>();
     let hash = format!("{:x}", Sha256::digest(extension.as_bytes()));
-    format!("ext_{prefix}_{id}_{}", &hash[..12])
+    format!("ext_{prefix}_{id}_{}", &hash[..HASH_LENGTH])
 }
 
 #[derive(Serialize)]
@@ -233,31 +263,38 @@ struct Descriptor {
     side_effect: &'static str,
 }
 
-struct RegisteredTool {
+struct RegisteredCommand {
     id: String,
     extension: String,
     assets: PathBuf,
     name: String,
-    tool: Tool,
+    command: ExtensionCommand,
+    legacy_agent_entry: bool,
 }
 
-fn registry(app: &AppHandle) -> Result<Vec<RegisteredTool>, String> {
+fn registry(app: &AppHandle) -> Result<Vec<RegisteredCommand>, String> {
     let enablement = read_enablement(app)?;
     let mut result = Vec::new();
     for (assets, mut manifest) in packages::installed_manifests(app)? {
-        if !enabled(&enablement, &manifest.id) || !manifest.has_capability(Capability::AgentTools) {
+        if !enabled(&enablement, &manifest.id) {
             continue;
         }
-        if let Some(declaration) = manifest.agent_tools.take() {
-            for tool in declaration.tools {
-                result.push(RegisteredTool {
-                    id: manifest.id.clone(),
-                    extension: manifest.title.clone(),
-                    assets: assets.clone(),
-                    name: tool_name(&manifest.id, &tool.id),
-                    tool,
-                });
-            }
+        let (commands, legacy_agent_entry) = if let Some(declaration) = manifest.commands.take() {
+            (declaration.commands, false)
+        } else if let Some(declaration) = manifest.agent_tools.take() {
+            (declaration.tools, true)
+        } else {
+            continue;
+        };
+        for command in commands {
+            result.push(RegisteredCommand {
+                id: manifest.id.clone(),
+                extension: manifest.title.clone(),
+                assets: assets.clone(),
+                name: tool_name(&manifest.id, &command.id),
+                command,
+                legacy_agent_entry,
+            });
         }
     }
     Ok(result)
@@ -273,9 +310,11 @@ struct Call {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SandboxInput<'a> {
     source: &'a str,
     arguments: &'a Value,
+    legacy_agent_entry: bool,
 }
 
 #[derive(Deserialize)]
@@ -350,18 +389,17 @@ pub(crate) fn dispatch_with_effect(
     if cancelled() {
         return Err(STOPPED.into());
     }
-    let store = app.state::<ExtensionStore>();
-    let guard = store.0.lock().map_err(friendly)?;
-    let registered = registry(app)?;
     if method == "tool.list" {
-        let tools = registered
+        let store = app.state::<ExtensionStore>();
+        let _guard = store.0.lock().map_err(friendly)?;
+        let tools = registry(app)?
             .into_iter()
             .map(|entry| Descriptor {
                 name: entry.name,
-                label: entry.tool.label,
-                description: entry.tool.description,
-                parameters: entry.tool.parameters,
-                side_effect: match entry.tool.side_effect {
+                label: entry.command.label,
+                description: entry.command.description,
+                parameters: entry.command.parameters,
+                side_effect: match entry.command.side_effect {
                     SideEffect::None => "read",
                     SideEffect::ClipboardWriteText => "write",
                 },
@@ -373,18 +411,72 @@ pub(crate) fn dispatch_with_effect(
         return Err("未知的 Agent 工具操作。".into());
     }
     let call: Call = serde_json::from_value(args).map_err(friendly)?;
-    let entry = registered
+    let parent = app.get_webview_window("launcher").ok_or("主窗口不可用。")?;
+    execute_command(
+        &parent,
+        &call.arguments,
+        |entry| entry.name == call.name,
+        cancelled,
+        commit,
+    )
+}
+
+#[tauri::command]
+pub async fn extension_run_command(
+    window: WebviewWindow,
+    extension_id: String,
+    command_id: String,
+    arguments: Value,
+) -> Result<Value, String> {
+    if !custom_views::allowed_window(window.label()) {
+        return Err("当前窗口无法运行扩展命令。".into());
+    }
+    if !packages::valid_id(&extension_id) || !valid_command_id(&command_id) {
+        return Err("扩展命令标识无效。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_command(
+            &window,
+            &arguments,
+            |entry| {
+                !entry.legacy_agent_entry
+                    && entry.id == extension_id
+                    && entry.command.id == command_id
+            },
+            || false,
+            |action| action(),
+        )
+    })
+    .await
+    .map_err(friendly)?
+}
+
+fn execute_command(
+    parent: &WebviewWindow,
+    arguments: &Value,
+    matches_command: impl FnMut(&RegisteredCommand) -> bool,
+    cancelled: impl Fn() -> bool,
+    commit: impl FnOnce(&dyn Fn() -> Result<(), String>) -> Result<(), String>,
+) -> Result<Value, String> {
+    let app = parent.app_handle();
+    let store = app.state::<ExtensionStore>();
+    let guard = store.0.lock().map_err(friendly)?;
+    let entry = registry(app)?
         .into_iter()
-        .find(|entry| entry.name == call.name)
-        .ok_or("扩展工具已停用、已移除或未授权。")?;
-    entry.tool.parameters.validate_arguments(&call.arguments)?;
-    let source = custom_views::read_agent_tool(&entry.assets, &entry.tool.entry)?;
+        .find(matches_command)
+        .ok_or("扩展命令已停用、已移除或未授权。")?;
+    entry.command.parameters.validate_arguments(arguments)?;
+    let source = if entry.id == hosts::ID {
+        custom_views::read_hosts_command(&entry.command.entry)?
+    } else {
+        custom_views::read_command(&entry.assets, &entry.command.entry)?
+    };
     drop(guard);
 
     let runner = app
         .path()
         .resolve(
-            "raycast-runtime/agent-tool-runner.mjs",
+            "raycast-runtime/extension-command-runner.mjs",
             BaseDirectory::Resource,
         )
         .map_err(friendly)?;
@@ -396,11 +488,12 @@ pub(crate) fn dispatch_with_effect(
         &runner,
         SandboxInput {
             source: &source,
-            arguments: &call.arguments,
+            arguments,
+            legacy_agent_entry: entry.legacy_agent_entry,
         },
         &cancelled,
     )?;
-    result.validate(entry.tool.side_effect)?;
+    result.validate(entry.command.side_effect)?;
 
     {
         let _guard = store.0.lock().map_err(friendly)?;
@@ -410,14 +503,17 @@ pub(crate) fn dispatch_with_effect(
         return Err(STOPPED.into());
     }
     if let Some(text) = &result.clipboard_text {
-        confirm_clipboard(app, &entry, text, &cancelled, commit)?;
+        confirm_clipboard(parent, &entry, text, &cancelled, commit)?;
     }
     serde_json::to_value(result).map_err(friendly)
 }
 
-fn check_installation(app: &AppHandle, called: &RegisteredTool) -> Result<(), String> {
+fn check_installation(app: &AppHandle, called: &RegisteredCommand) -> Result<(), String> {
     let installed = registry(app)?.into_iter().any(|current| {
-        current.id == called.id && current.assets == called.assets && current.tool == called.tool
+        current.id == called.id
+            && current.assets == called.assets
+            && current.command == called.command
+            && current.legacy_agent_entry == called.legacy_agent_entry
     });
     installed
         .then_some(())
@@ -434,7 +530,7 @@ fn run_sandbox(
         return Err(STOPPED.into());
     }
     let input = serde_json::to_vec(&input).map_err(friendly)?;
-    let mut command = Command::new(node);
+    let mut command = ProcessCommand::new(node);
     command
         .env_clear()
         .args(["--permission", "--max-old-space-size=64"])
@@ -496,8 +592,8 @@ fn run_sandbox(
 }
 
 fn confirm_clipboard(
-    app: &AppHandle,
-    entry: &RegisteredTool,
+    parent: &WebviewWindow,
+    entry: &RegisteredCommand,
     text: &str,
     cancelled: &impl Fn() -> bool,
     commit: impl FnOnce(&dyn Fn() -> Result<(), String>) -> Result<(), String>,
@@ -505,7 +601,7 @@ fn confirm_clipboard(
     if cancelled() {
         return Err(STOPPED.into());
     }
-    let parent = app.get_webview_window("launcher").ok_or("主窗口不可用。")?;
+    let app = parent.app_handle();
     let dialogs = app.state::<super::files::FileSaveState>();
     let slot = super::files::window_slot(parent.label()).ok_or("主窗口不可用。")?;
     let _dialog = dialogs.begin(slot)?;
@@ -517,7 +613,7 @@ fn confirm_clipboard(
             entry.extension, text
         ))
         .title("允许写入剪贴板？")
-        .parent(&parent)
+        .parent(parent)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "写入".into(),
             "取消".into(),
@@ -547,6 +643,21 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn accepts_sdk_command_ids_and_keeps_provider_names_within_the_limit() {
+        let id = "calculate_".to_owned() + &"a".repeat(22);
+        assert!(valid_command_id(&id));
+        assert!(!valid_command_id(&(id.clone() + "a")));
+        assert!(!valid_command_id("calculateValue"));
+        assert!(valid_command_id("calculate_2"));
+        let name = tool_name("keyline.example-long-extension", &id);
+        assert_eq!(name.len(), 64);
+        assert!(name.contains(&id));
+        assert_ne!(name, tool_name("keyline.example-long-example", &id));
+        assert!(tool_name("keyline.json-viewer", "transform_json")
+            .starts_with("ext_keyline_json_viewer_transform_json_"));
+    }
 
     #[test]
     fn only_passes_arguments_declared_by_the_validated_schema() {

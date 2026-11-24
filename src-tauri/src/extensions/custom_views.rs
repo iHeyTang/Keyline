@@ -17,7 +17,7 @@ const MATCHER_FRAME_PATH: &str = "/__matcher__/runner.html";
 const BUNDLE_PREFIX: &str = "view-";
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_MATCHER_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_AGENT_TOOL_BYTES: u64 = 128 * 1024;
+const MAX_COMMAND_BYTES: u64 = 128 * 1024;
 const MAX_BUNDLE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ENTRIES: usize = 256;
 const MAX_DEPTH: usize = 8;
@@ -223,12 +223,21 @@ pub(super) fn read_matcher(directory: &Path, path: &str) -> Result<String, Strin
     String::from_utf8(bytes).map_err(|_| "扩展匹配器需要使用 UTF-8 编码。".into())
 }
 
-pub(super) fn read_agent_tool(directory: &Path, path: &str) -> Result<String, String> {
+pub(super) fn read_command(directory: &Path, path: &str) -> Result<String, String> {
     if !matcher_path(path) {
-        return Err("扩展 Agent 工具需要有效的 JavaScript 文件路径。".into());
+        return Err("扩展命令需要有效的 JavaScript 文件路径。".into());
     }
-    let bytes = read_asset(directory, path, MAX_AGENT_TOOL_BYTES)?;
-    String::from_utf8(bytes).map_err(|_| "扩展 Agent 工具需要使用 UTF-8 编码。".into())
+    let bytes = read_asset(directory, path, MAX_COMMAND_BYTES)?;
+    String::from_utf8(bytes).map_err(|_| "扩展命令需要使用 UTF-8 编码。".into())
+}
+
+pub(super) fn read_hosts_command(path: &str) -> Result<String, String> {
+    let bytes = hosts::asset(path)
+        .filter(|bytes| matcher_path(path) && bytes.len() as u64 <= MAX_COMMAND_BYTES)
+        .ok_or("找不到有效的 Hosts 扩展命令。")?;
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|_| "扩展命令需要使用 UTF-8 编码。".into())
 }
 
 fn protocol_address(uri: &Uri) -> bool {

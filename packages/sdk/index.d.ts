@@ -5,6 +5,15 @@ export type Appearance = "light" | "dark";
 export type JsonValue = null | boolean | number | string
   | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 
+export type CommandArguments = Readonly<Record<string, string | number | boolean>>;
+
+export interface CommandResult<Output extends JsonValue = JsonValue> {
+  readonly output: Output;
+  readonly artifacts?: readonly { name: string; mimeType: string; text: string }[];
+}
+
+export type CommandHandler<Args extends CommandArguments = CommandArguments> = (args: Args) => CommandResult;
+
 export interface ContextElement {
   readonly kind: string;
   readonly role: string;
@@ -174,6 +183,9 @@ export interface HomebrewPackageChange {
 
 export interface KeylineClient {
   ready(): Promise<Launch>;
+  readonly commands: {
+    run<Output extends JsonValue = JsonValue>(commandId: string, args?: CommandArguments): Promise<CommandResult<Output>>;
+  };
   readonly clipboard: {
     writeText(text: string, options?: ClipboardWriteOptions): Promise<void>;
     writeImage(image: Blob, options?: ClipboardWriteOptions): Promise<void>;

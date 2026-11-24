@@ -7,7 +7,7 @@ import { MemoryStore, type MemoryChange } from "./memory.ts";
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText,
-  type Artifact, type Checkpoint, type ConversationMessage, type Memory, type Run,
+  type Artifact, type Checkpoint, type ConversationMessage, type ExtensionHandoff, type Memory, type Run,
   type RunStatus, type Send, type Snapshot, type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 
@@ -471,6 +471,8 @@ export class AgentStore {
       ORDER BY seq`);
     const getMessages = this.db.prepare(`SELECT id, run_id AS runId, role, text, attachments, created_at AS createdAt
       FROM messages WHERE run_id = ? ORDER BY rowid`);
+    const getExtensions = this.db.prepare(`SELECT DISTINCT payload FROM events
+      WHERE run_id = ? AND kind = 'extension_handoff' ORDER BY seq LIMIT 8`);
     const messages: ConversationMessage[] = [];
     const runs = rows.slice(0, pageSize).reverse().map(({ error, ...run }) => {
       const inputs = new Set<string>();
@@ -490,7 +492,9 @@ export class AgentStore {
       const thinking = run.status === "running" ? activity
         : activity.filter(({ detail }) => detail?.trim() && detail !== error);
       const artifacts = this.runArtifacts(run.id).filter(({ id }) => !inputs.has(id));
-      return { ...run, ...(error ? { error } : {}), ...(thinking.length ? { thinking } : {}), tools, artifacts };
+      const extensions = getExtensions.all(run.id).map(({ payload }) => unpack<ExtensionHandoff>(String(payload)));
+      return { ...run, ...(error ? { error } : {}), ...(thinking.length ? { thinking } : {}), tools, artifacts,
+        ...(extensions.length ? { extensions } : {}) };
     });
     return { messages, runs, memory: this.listMemory(), hasEarlier };
   }

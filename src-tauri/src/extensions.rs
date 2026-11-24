@@ -21,8 +21,9 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::{ai, raycast, system_clipboard};
 
-pub(crate) mod agent_tools;
+pub(crate) mod commands;
 pub(crate) mod custom_views;
+pub(crate) mod agent_plugins;
 pub(crate) mod files;
 pub(crate) mod hosts;
 pub(crate) mod icons;

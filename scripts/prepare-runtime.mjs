@@ -86,7 +86,7 @@ const compiled = await Promise.all([
   }),
   build({
     ...runtimeBuildOptions,
-    entryPoints: { "agent-runner": "packages/agent/index.ts", "agent-tool-runner": "runtime/agent-tool-runner.mjs" },
+    entryPoints: { "agent-runner": "packages/agent/index.ts", "extension-command-runner": "runtime/extension-command-runner.mjs" },
     format: "esm",
     outExtension: { ".js": ".mjs" },
     banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
@@ -97,6 +97,7 @@ for (const output of compiled.flatMap((result) => result.outputFiles)) {
   writeFileSync(temporary, output.contents);
   renameSync(temporary, output.path);
 }
+rmSync(path.join(resources, "agent-tool-runner.mjs"), { force: true });
 
 const packages = new Set(["node_modules/tinyld"]);
 for (const input of compiled.flatMap((result) => Object.keys(result.metafile.inputs))) {

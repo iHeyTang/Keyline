@@ -103,7 +103,7 @@ Agent 使用一条持续对话。当前任务保留本轮对话和工具结果�
 
 启用新版 JSON 查看器后，Agent 可以调用原有解析逻辑整理 JSON，并把生成的文件留在对话里。已有安装可通过「扩展管理」重新导入新版 JSON 查看器构建目录。
 
-扩展可在 schema 2 清单中声明 `agent.tools` 能力和可选的 `agentTools`（`version: 1`）。每个工具声明 ID、名称、描述、脚本入口、参数 schema 和副作用。脚本提供 `globalThis.keylineAgentTool(args)`，可返回 `output` 和文本产物 `artifacts: [{ name, mimeType, text }]`。脚本在隔离进程执行。声明 `clipboard.writeText` 副作用时还需声明同名扩展能力，宿主在实际写入前会展示内容并征得确认。
+扩展页面和 Agent 共用 Keyline 的扩展命令。扩展在 schema 2 清单中声明 `commands`，页面通过 `keyline.commands.run` 执行，Agent 自动加载已启用插件的命令。Agent 也能复用普通匹配器返回的结果，或把输入交给需要交互的插件页面。协议见 [Keyline SDK](packages/sdk/README.md#扩展命令)。
 
 ## JSON 查看器
 

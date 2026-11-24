@@ -14,11 +14,13 @@ async function readInput() {
   }
   const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   if (typeof input.source !== "string" || !input.arguments || Array.isArray(input.arguments)
-    || typeof input.arguments !== "object") throw new TypeError("Invalid input");
+    || typeof input.arguments !== "object" || typeof input.legacyAgentEntry !== "boolean") {
+    throw new TypeError("Invalid input");
+  }
   return input;
 }
 
-function evaluate(quickjs, { source, arguments: args }) {
+function evaluate(quickjs, { source, arguments: args, legacyAgentEntry }) {
   const runtime = quickjs.newRuntime();
   runtime.setMemoryLimit(32 * 1024 * 1024);
   runtime.setMaxStackSize(512 * 1024);
@@ -36,14 +38,14 @@ function evaluate(quickjs, { source, arguments: args }) {
       const parse = JSON.parse;
       const stringify = JSON.stringify;
       return (tool, value) => stringify(tool(parse(value)));
-    })()`, "keyline-agent-api.js")));
-    const loaded = vm.unwrapResult(vm.evalCode(source, "extension-tool.js", { type: "global" }));
+    })()`, "keyline-command-api.js")));
+    const loaded = vm.unwrapResult(vm.evalCode(source, "extension-command.js", { type: "global" }));
     loaded.dispose();
-    const tool = keep(vm.getProp(vm.global, "keylineAgentTool"));
-    if (vm.typeof(tool) !== "function") throw new TypeError("Missing tool function");
+    const command = keep(vm.getProp(vm.global, legacyAgentEntry ? "keylineAgentTool" : "keylineCommand"));
+    if (vm.typeof(command) !== "function") throw new TypeError("Missing command function");
     const input = keep(vm.newString(JSON.stringify(args)));
-    const output = keep(vm.unwrapResult(vm.callFunction(invoke, vm.undefined, tool, input)));
-    if (vm.typeof(output) !== "string") throw new TypeError("Invalid tool result");
+    const output = keep(vm.unwrapResult(vm.callFunction(invoke, vm.undefined, command, input)));
+    if (vm.typeof(output) !== "string") throw new TypeError("Invalid command result");
     return vm.getString(output);
   } finally {
     for (const handle of handles.reverse()) handle.dispose();
@@ -58,10 +60,10 @@ try {
   const output = evaluate(quickjs, input);
   const envelope = '{"result":' + output + "}";
   if (Buffer.byteLength(envelope) > outputLimit) {
-    process.stdout.write(JSON.stringify({ error: "扩展工具输出过大。" }));
+    process.stdout.write(JSON.stringify({ error: "扩展命令输出过大。" }));
   } else {
     process.stdout.write(envelope);
   }
 } catch {
-  process.stdout.write(JSON.stringify({ error: "扩展工具无法完成执行。" }));
+  process.stdout.write(JSON.stringify({ error: "扩展命令无法完成执行。" }));
 }

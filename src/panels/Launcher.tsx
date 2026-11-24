@@ -2,6 +2,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayout
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ActionCapsule, Button, Menu } from "../../packages/ui/index.js";
+import type { ExtensionHandoff } from "../../packages/agent/protocol.ts";
 import { getClipboardImage } from "../shared/clipboard-image";
 import { createCommandUse, keepCommandOrder, launcherPreferenceScopes, rankCommands, useCommandPreferences,
   type CommandUse } from "../shared/command-preferences";
@@ -12,7 +13,7 @@ import { applicationCommand, executeRaycastCommand, menuCommandId as rowId, rayc
   type Application, type MenuCommand as Result, type PackageViewCommand } from "../extensions/commands";
 import { ExtensionActionMenu } from "../extensions/ExtensionActionMenu";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
-import { loadRegisteredExtensions, matchCommands, restorePackageView, searchMatcherCandidates, searchRegisteredActions,
+import { loadRegisteredExtensions, matchCommands, matchExtensionInput, openExtensionWithInput, restorePackageView, searchMatcherCandidates, searchRegisteredActions,
   type MatcherResult, type RegisteredExtension } from "../extensions/registry";
 import { ExtensionView } from "../extensions/raycast/ExtensionView";
 import { closeExtensionSession } from "../extensions/raycast/session";
@@ -33,6 +34,22 @@ type LockedResults = { input: SearchContext; groups: string[]; entries: string[]
 const MAX_SEARCH_IMAGE_BYTES = 16 * 1024 * 1024;
 const TEXT_MATCH_DELAY = 90;
 const RESULT_FEEDBACK_DURATION = 1600;
+
+async function readAgentImage(image: NonNullable<ExtensionHandoff["image"]>) {
+  if (!image.size || image.size > MAX_SEARCH_IMAGE_BYTES) throw new Error("图片尺寸超出扩展输入限制。");
+  const parts: ArrayBuffer[] = [];
+  let offset = 0;
+  while (offset < image.size) {
+    const { base64 } = await invoke<{ base64: string }>("agent_artifact_read", {
+      id: image.id, offset, length: Math.min(256 * 1024, image.size - offset),
+    });
+    const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+    if (!bytes.length || offset + bytes.length > image.size) throw new Error("无法完整读取图片。");
+    parts.push(bytes.buffer);
+    offset += bytes.length;
+  }
+  return new File(parts, image.name, { type: image.mimeType });
+}
 
 function selectionIndex(selection: Selection, count: number, indices: ReadonlyMap<string, number>) {
   const index = selection.resultId === undefined ? undefined : indices.get(selection.resultId);
@@ -184,7 +201,32 @@ export function Launcher() {
   const [registered, setRegistered] = useState<RegisteredExtension[]>([]);
   const [searchMatches, setSearchMatches] = useState<SearchMatches>();
   const [panelActive, setPanelActive] = useState(true);
-  const [registeredView, setRegisteredView] = useState<{ action: PackageViewCommand; state?: JsonValue } | null>(null);
+  const [registeredView, setRegisteredView] = useState<{
+    action: PackageViewCommand; state?: JsonValue; backToAgent?: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    const requests = new Set<AbortController>();
+    const listening = listen<{ id: string; extensionId: string; input: string }>("agent-extension-match", ({ payload }) => {
+      const controller = new AbortController();
+      requests.add(controller);
+      const timeout = setTimeout(() => controller.abort(), 6500);
+      void matchExtensionInput(payload.extensionId, payload.input, controller.signal).then(
+        (result) => invoke("agent_extension_match_reply", { id: payload.id, result }),
+        (error: unknown) => invoke("agent_extension_match_reply", {
+          id: payload.id, error: error instanceof Error ? error.message.slice(0, 240) : "无法匹配此扩展。",
+        }),
+      ).catch(console.error).finally(() => {
+        requests.delete(controller);
+        clearTimeout(timeout);
+      });
+    });
+    return () => {
+      for (const request of requests) request.abort();
+      void listening.then((unlisten) => unlisten());
+    };
+  }, []);
   const [argumentCommand, setArgumentCommand] = useState<ExtensionCommand | null>(null);
   const [lockedResults, setLockedResults] = useState<LockedResults>();
   const [actionsOpen, setActionsOpen] = useState(false);
@@ -727,13 +769,21 @@ export function Launcher() {
     }
   }
 
+  async function openAgentExtension(handoff: ExtensionHandoff) {
+    const [extension] = await loadRegisteredExtensions(handoff.extensionId);
+    if (!extension) throw new Error("扩展已停用或移除。");
+    const image = handoff.image && await readAgentImage(handoff.image);
+    setRegisteredView({ action: openExtensionWithInput(extension, { query: handoff.input, image }), backToAgent: true });
+    setAgentOpen(false);
+  }
+
   if (agentOpen) {
     const back = () => {
       setAgentOpen(false);
       requestAnimationFrame(restoreSearchFocus);
     };
     return <Suspense fallback={<AgentOpening onBack={back} />}>
-      <AgentView draft={agentDraft} onDraftChange={setAgentDraft} onBack={back} />
+      <AgentView draft={agentDraft} onDraftChange={setAgentDraft} onBack={back} onOpenExtension={openAgentExtension} />
     </Suspense>;
   }
 
@@ -742,6 +792,7 @@ export function Launcher() {
     onBack: () => {
       stopDetail();
       setRegisteredView(null);
+      if (registeredView.backToAgent) setAgentOpen(true);
     },
   });
 
