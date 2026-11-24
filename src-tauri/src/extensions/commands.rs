@@ -64,6 +64,12 @@ pub(super) struct ExtensionCommand {
     side_effect: SideEffect,
 }
 
+impl ExtensionCommand {
+    pub(super) fn is_web(&self) -> bool {
+        self.runtime == Runtime::Web
+    }
+}
+
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 enum SideEffect {
     #[serde(rename = "none")]
@@ -637,7 +643,7 @@ fn execute_command(
         return command_services::run(app, &entry.id, service, arguments.clone(), cancelled);
     }
     let path = entry.command.entry.as_deref().ok_or("扩展缺少命令入口。")?;
-    let source = custom_views::read_command(&entry.assets, path)?;
+    let source = custom_views::read_command(&entry.assets, path, entry.command.is_web())?;
     drop(guard);
 
     let result = if entry.command.runtime == Runtime::Web {

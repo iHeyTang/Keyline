@@ -227,11 +227,16 @@ pub(super) fn read_matcher(directory: &Path, path: &str) -> Result<String, Strin
     String::from_utf8(bytes).map_err(|_| "扩展匹配器需要使用 UTF-8 编码。".into())
 }
 
-pub(super) fn read_command(directory: &Path, path: &str) -> Result<String, String> {
+pub(super) fn read_command(directory: &Path, path: &str, web: bool) -> Result<String, String> {
     if !matcher_path(path) {
         return Err("扩展命令需要有效的 JavaScript 文件路径。".into());
     }
-    let bytes = read_asset(directory, path, MAX_COMMAND_BYTES)?;
+    let limit = if web {
+        MAX_MATCHER_BYTES
+    } else {
+        MAX_COMMAND_BYTES
+    };
+    let bytes = read_asset(directory, path, limit)?;
     String::from_utf8(bytes).map_err(|_| "扩展命令需要使用 UTF-8 编码。".into())
 }
 
@@ -348,6 +353,24 @@ pub(crate) fn serve(app: &AppHandle, label: &str, request: Request<Vec<u8>>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_web_command_libraries_without_growing_the_text_sandbox_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let script = "//".to_owned() + &"x".repeat(MAX_COMMAND_BYTES as usize);
+        fs::write(directory.path().join("command.js"), &script).unwrap();
+        assert!(read_command(directory.path(), "command.js", false).is_err());
+        assert_eq!(
+            read_command(directory.path(), "command.js", true).unwrap(),
+            script
+        );
+        fs::write(
+            directory.path().join("command.js"),
+            vec![b'x'; MAX_MATCHER_BYTES as usize + 1],
+        )
+        .unwrap();
+        assert!(read_command(directory.path(), "command.js", true).is_err());
+    }
 
     #[test]
     fn protocol_accepts_only_bundle_asset_paths() {

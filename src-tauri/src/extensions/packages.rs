@@ -364,7 +364,7 @@ fn install_bundle(
     if let Some(declaration) = &manifest.commands {
         for command in &declaration.commands {
             if let Some(entry) = &command.entry {
-                custom_views::read_command(staging.path(), entry)?;
+                custom_views::read_command(staging.path(), entry, command.is_web())?;
             }
         }
     }
