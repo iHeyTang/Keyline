@@ -1,4 +1,6 @@
-use super::{capture_read, friendly, mole_installation, mole_process, MoleMonitorUpdate};
+use super::{
+    capture_read, friendly, mole_installation, mole_process, mole_smc::AppleSmc, MoleMonitorUpdate,
+};
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Read},
@@ -183,6 +185,7 @@ pub(super) fn start(id: String, updates: Channel<MoleMonitorUpdate>) -> Result<(
                 .ok_or_else(|| "请先安装 Mole。".to_owned())
                 .and_then(|(path, _)| {
                     let mut last_processes: Option<Value> = None;
+                    let smc = AppleSmc::open();
                     worker.collect(
                         mole_process(&path, &["status", "--watch", "--interval", "1s"]),
                         |mut data| {
@@ -210,6 +213,9 @@ pub(super) fn start(id: String, updates: Channel<MoleMonitorUpdate>) -> Result<(
                             }
                             if worker.stopped() {
                                 return Ok(());
+                            }
+                            if let Some(rpms) = smc.as_ref().and_then(AppleSmc::fan_rpms) {
+                                data["fan_rpms"] = serde_json::json!(rpms);
                             }
                             updates
                                 .send(MoleMonitorUpdate::Sample { data })

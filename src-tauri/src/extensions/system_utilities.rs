@@ -243,6 +243,7 @@ pub(super) fn run_homebrew(
 #[cfg(target_os = "macos")]
 mod macos {
     pub(super) mod mole_monitor;
+    mod mole_smc;
     mod mole_tasks;
     mod mole_uninstall;
     use std::{
