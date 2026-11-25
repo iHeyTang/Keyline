@@ -2,7 +2,8 @@ import { createContext, useContext, useEffect, useRef, useState, type MouseEvent
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { JsonValue } from "../../packages/sdk/index.js";
-import { Button } from "../../packages/ui/index.js";
+import { Button, Tooltip } from "../../packages/ui/index.js";
+import "../../packages/ui/tooltip.css";
 import type { PinnedExtensionLaunch } from "./pinned-extension";
 
 type CaptureView = () => JsonValue | undefined | Promise<JsonValue | undefined>;
@@ -55,13 +56,15 @@ function OpenInNewWindowButton({ capture }: { capture?: CaptureView }) {
   }
 
   return <div className="pin-extension-window">
-    <Button variant="capsule" iconOnly aria-label="在新窗口打开" title="在新窗口打开"
-      disabled={pending || navigation.disabled} onClick={() => void open()}>
-      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
-        <path d="M7.75 3.25h-4.5A1.25 1.25 0 0 0 2 4.5V12c0 .69.56 1.25 1.25 1.25h9c.69 0 1.25-.56 1.25-1.25V8.75M2 6.5h5.75m4-4.5v4.5M9.5 4.25H14"
-          stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </Button>
+    <Tooltip content="在新窗口打开" renderAnchor={(props) => (
+      <Button {...props} variant="capsule" iconOnly aria-label="在新窗口打开"
+        disabled={pending || navigation.disabled} onClick={() => void open()}>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M7.75 3.25h-4.5A1.25 1.25 0 0 0 2 4.5V12c0 .69.56 1.25 1.25 1.25h9c.69 0 1.25-.56 1.25-1.25V8.75M2 6.5h5.75m4-4.5v4.5M9.5 4.25H14"
+            stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </Button>
+    )} />
     {error && <span className="pin-extension-error error-text" role="alert">{error}</span>}
   </div>;
 }
@@ -105,13 +108,15 @@ function AlwaysOnTopButton() {
   }
 
   return <div className="pin-extension-window">
-    <Button variant="capsule" iconOnly aria-label="始终置顶" aria-pressed={topmost.enabled}
-      title={topmost.enabled ? "取消置顶" : "始终置顶"} disabled={pending} onClick={() => void toggle()}>
-      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
-        <path d="M9 2.5 13.5 7l-2.1.7-2.3 2.3-.1 2-5-5 2-.1 2.3-2.3L9 2.5ZM6.5 9.5l-4 4"
-          stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </Button>
+    <Tooltip content={topmost.enabled ? "取消置顶" : "始终置顶"} renderAnchor={(props) => (
+      <Button {...props} variant="capsule" iconOnly aria-label="始终置顶" aria-pressed={topmost.enabled}
+        disabled={pending} onClick={() => void toggle()}>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M9 2.5 13.5 7l-2.1.7-2.3 2.3-.1 2-5-5 2-.1 2.3-2.3L9 2.5ZM6.5 9.5l-4 4"
+            stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </Button>
+    )} />
     {error && <span className="pin-extension-error error-text" role="alert">{error}</span>}
   </div>;
 }
@@ -128,7 +133,7 @@ interface ExtensionViewHeaderProps {
 
 function movePinnedWindow(event: MouseEvent<HTMLElement>) {
   if (event.button !== 0 || event.defaultPrevented || !(event.target instanceof Element)) return;
-  if (event.target.closest("button")) return;
+  if (event.target.closest("button, [role=tooltip]")) return;
   void getCurrentWindow().startDragging().catch(console.error);
 }
 
