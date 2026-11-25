@@ -301,9 +301,7 @@
 }
 .agent-composer textarea::placeholder { color: var(--glass-secondary); }
 .agent-composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.agent-composer-restart { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
-.agent-composer-restart > button { flex: none; }
-.agent-composer-restart > p { margin: 0; color: var(--glass-secondary); font-size: 12px; line-height: 1.4; }
+.agent-composer-restart { margin-inline-end: auto; }
 .agent-attachments { display: flex; flex-wrap: wrap; gap: 4px; max-height: 64px; overflow: auto; }
 .agent-attachments span {
   display: inline-flex;
