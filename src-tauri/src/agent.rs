@@ -493,20 +493,23 @@ impl Client {
     }
 
     fn handle_host_call(self: &Arc<Self>, id: Value, method: String, args: Value) {
-        let extension_request = matches!(method.as_str(), "extension.list" | "extension.use");
+        let extension_request = matches!(
+            method.as_str(),
+            "extension.list" | "extension.catalog" | "extension.use"
+        );
         if !extension_request && !matches!(method.as_str(), "tool.call" | "tool.list") {
             self.finish_host_call(id, Err("Agent 请求了未知的宿主操作。".into()));
             return;
         }
-        let run_id = args
+        let Some(run_id) = args
             .get("runId")
             .and_then(Value::as_str)
-            .filter(|id| valid_id(id));
-        if (extension_request || method == "tool.call") && run_id.is_none() {
+            .filter(|id| valid_id(id))
+        else {
             self.finish_host_call(id, Err("Agent 工具调用缺少有效的任务 ID。".into()));
             return;
-        }
-        let run_id = run_id.map(str::to_owned);
+        };
+        let run_id = run_id.to_owned();
         if self.tool_count.fetch_add(1, Ordering::AcqRel) >= MAX_TOOL_CALLS {
             self.tool_count.fetch_sub(1, Ordering::AcqRel);
             self.finish_host_call(id, Err("Agent 工具调用过多，请稍后再试。".into()));
@@ -517,19 +520,23 @@ impl Client {
         if thread::Builder::new()
             .name("keyline-agent-tool".into())
             .spawn(move || {
-                let cancelled =
-                    || !client.is_live() || run_id.as_deref().is_some_and(|id| client.stopped(id));
+                let cancelled = || !client.is_live() || client.stopped(&run_id);
                 let result = if cancelled() {
                     Err("Agent 已停止该任务。".into())
                 } else if extension_request {
-                    crate::extensions::agent_plugins::dispatch(&client.app, &method, args, cancelled)
+                    crate::extensions::agent_plugins::dispatch(
+                        &client.app,
+                        &method,
+                        args,
+                        cancelled,
+                    )
                 } else {
                     commands::dispatch_with_effect(
                         &client.app,
                         &method,
                         args,
                         cancelled,
-                        |action| client.commit_effect(run_id.as_deref(), action),
+                        |action| client.commit_effect(Some(&run_id), action),
                     )
                 };
                 client.tool_count.fetch_sub(1, Ordering::AcqRel);
@@ -753,7 +760,6 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
             .iter()
             .map(|attachment| agent.upload(attachment, &mut available))
             .collect::<Result<Vec<_>, _>>()?;
-        let tools = commands::dispatch(&app, "tool.list", json!({}), || false)?;
         let connection = ai::agent_connection(&app)?;
         let response = agent.call(
             &app,
@@ -763,7 +769,6 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
                 "text": request.text,
                 "attachments": attachments,
                 "connection": connection,
-                "tools": tools,
             }),
         )?;
         agent.consume_attachments(&request.attachments);

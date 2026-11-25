@@ -103,7 +103,9 @@ Agent 使用一条持续对话。当前任务保留本轮对话和工具结果�
 
 启用新版 JSON 查看器后，Agent 可以调用原有解析逻辑整理 JSON，并把生成的文件留在对话里。已有安装可通过「扩展管理」重新导入新版 JSON 查看器构建目录。
 
-扩展页面和 Agent 共用 Keyline 的扩展命令。扩展在 schema 2 清单中声明 `commands`，页面通过 `keyline.commands.run` 执行，Agent 自动加载已启用插件的命令。Agent 也能复用普通匹配器返回的结果，或把输入交给需要交互的插件页面。协议见 [Keyline SDK](packages/sdk/README.md#扩展命令)。
+Agent 每轮可直接使用扩展查询、附件读取、记忆检索和查看。开启联网后，搜索和网页读取也可直接使用。需要使用扩展时，Agent 可以先查询已启用的扩展，再按 ID 加载其中一个扩展的命令。用户要求列出所有可用工具时，Agent 提供按扩展分组的完整目录文件。
+
+扩展页面和 Agent 共用 Keyline 的扩展命令。扩展在 schema 2 清单中声明 `commands`，页面通过 `keyline.commands.run` 执行。Agent 也能复用选定扩展的匹配结果，或把输入交给需要交互的插件页面。协议见 [Keyline SDK](packages/sdk/README.md#扩展命令)。
 
 ## JSON 查看器
 

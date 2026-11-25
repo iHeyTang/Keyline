@@ -260,7 +260,7 @@ fn read_installed(directory: &Path, expected: &str) -> Result<PackageManifest, S
     read_installation(directory, expected).map(|(_, manifest)| manifest)
 }
 
-fn read_installation(
+pub(super) fn read_installation(
     directory: &Path,
     expected: &str,
 ) -> Result<(PathBuf, PackageManifest), String> {

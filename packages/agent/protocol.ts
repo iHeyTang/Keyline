@@ -107,7 +107,6 @@ export interface Send {
   text: string;
   attachments?: (string | { name: string; mimeType: string; base64: string })[];
   connection: Connection;
-  tools?: ToolDefinition[];
 }
 
 export interface HostToolResult {

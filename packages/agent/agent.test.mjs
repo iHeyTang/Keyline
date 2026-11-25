@@ -19,6 +19,32 @@ const tool = {
   sideEffect: "read",
   parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"], additionalProperties: false },
 };
+const fixtureExtensionId = "keyline.fixture";
+const commonTools = ["extension_list", "memory_read", "memory_search", "reference_read", "tool_catalog"];
+
+function toolNames(payload) {
+  return (payload.tools ?? []).map(({ function: definition }) => definition.name).sort();
+}
+
+function fixtureExtension(host, tools = [tool]) {
+  return (method, args) => {
+    if (method !== "tool.list") return host(method, args);
+    assert.equal(args.extensionId, fixtureExtensionId);
+    assert.match(args.runId, /^[a-f0-9-]{36}$/);
+    return tools;
+  };
+}
+
+function withDiscovery(calls) {
+  const discovered = new Set();
+  return calls.flatMap((call) => {
+    const args = call.name === "memory_manage" ? { scope: "memory" }
+      : call.name === tool.name ? { scope: "extension", extensionId: fixtureExtensionId } : undefined;
+    if (!args || discovered.has(args.scope)) return [call];
+    discovered.add(args.scope);
+    return [{ name: "tool_catalog", args }, call];
+  });
+}
 
 function deferred() {
   let resolve;
@@ -176,8 +202,10 @@ test("only supplies visible image attachments to commands and saves their binary
     if (sequence === 1) {
       inputId = messages.match(/([a-f0-9-]{36})[^a-f0-9-]*name[^a-f0-9-]*selected\.png/)?.[1];
       assert.ok(inputId);
-      callTool(send, command.name, "resize", { image: inputId });
+      callTool(send, "tool_catalog", "discover-resize", { scope: "extension", extensionId: fixtureExtensionId });
     } else if (sequence === 2) {
+      callTool(send, command.name, "resize", { image: inputId });
+    } else if (sequence === 3) {
       assert.match(messages, /resized.png/);
       assert.doesNotMatch(messages, /iVBORw0KGgoAAAANSUhEUgAAAAE/);
       callTool(send, command.name, "out-of-scope", { image: hidden });
@@ -189,14 +217,14 @@ test("only supplies visible image attachments to commands and saves their binary
     finish();
   });
   const data = dataDirectory(t);
-  const agent = boot(t, data, (method, args) => {
+  const agent = boot(t, data, fixtureExtension((method, args) => {
     calls++;
     assert.equal(method, "tool.call");
     assert.deepEqual(args.attachments, { [inputId]: { name: "selected.png", mimeType: "image/png", base64: png } });
     return { output: { width: 1, height: 1 }, artifacts: [{ name: "resized.png", mimeType: "image/png", base64: png }] };
-  });
+  }, [command]));
   const { runId } = await agent.request("send", {
-    requestId: "resize", text: "调整图片。", connection: model.connection, tools: [command],
+    requestId: "resize", text: "调整图片。", connection: model.connection,
     attachments: [{ name: "selected.png", mimeType: "image/png", base64: png }],
   });
   const snapshot = await agent.wait((state) => done(state, runId));
@@ -211,23 +239,58 @@ test("only supplies visible image attachments to commands and saves their binary
 
 test("discovers ordinary plugins, uses matching values, and persists a view handoff", { timeout: 15_000 }, async (t) => {
   const calculator = { id: "keyline.calculator", title: "计算与换算", matchesInput: true };
-  const editor = { id: "keyline.image-studio", title: "图片工作台", matchesInput: true };
+  const editor = { id: "keyline.image_studio", title: "图片工作台", matchesInput: true };
+  const disabled = "keyline.disabled";
+  const extraTools = {
+    [calculator.id]: { ...tool, name: "ext_test_calculate" },
+    [editor.id]: { ...tool, name: "ext_test_image_edit" },
+  };
   const input = "25*4+10";
   let runId;
   const hostCalls = [];
   const model = await localModel(t, ({ payload, send, finish, sequence }) => {
+    const catalogTools = toolNames(payload);
+    const response = (id) => payload.messages.find(({ tool_call_id }) => tool_call_id === id)?.content;
+    const scoped = ({ id }) => [...commonTools, "extension_use", extraTools[id].name].sort();
     if (sequence === 1) {
-      assert.ok(payload.tools.some(({ function: fn }) => fn.name === "extension_list"));
-      callTool(send, "extension_list", "discover", {});
+      assert.deepEqual(catalogTools, commonTools);
+      assert.deepEqual(hostCalls, []);
+      callTool(send, "extension_list", "discover", { query: "keyline", page: 1 });
     } else if (sequence === 2) {
-      assert.match(payload.messages.find(({ tool_call_id }) => tool_call_id === "discover").content, /keyline.calculator/);
-      callTool(send, "extension_use", "match", { extensionId: calculator.id, operation: "match", input });
+      assert.deepEqual(catalogTools, commonTools);
+      assert.deepEqual(JSON.parse(response("discover")), { items: [calculator], total: 2, nextPage: 2 });
+      callTool(send, "extension_list", "next-page", { query: "keyline", page: 2 });
     } else if (sequence === 3) {
-      assert.match(payload.messages.find(({ tool_call_id }) => tool_call_id === "match").content, /"value":"110"/);
-      callTool(send, "extension_use", "open", { extensionId: editor.id, operation: "open", input: "草稿" });
-    } else {
-      assert.match(payload.messages.find(({ tool_call_id }) => tool_call_id === "open").content, /ready_for_user/);
+      assert.deepEqual(catalogTools, commonTools);
+      assert.deepEqual(JSON.parse(response("next-page")), { items: [editor], total: 2 });
+      callTool(send, "tool_catalog", "load-calc", { scope: "extension", extensionId: calculator.id });
+    } else if (sequence === 4) {
+      assert.deepEqual(catalogTools, scoped(calculator));
+      callTool(send, "extension_use", "match", { operation: "match", input });
+    } else if (sequence === 5) {
+      assert.match(response("match"), /"value":"110"/);
+      callTool(send, "tool_catalog", "load-disabled", { scope: "extension", extensionId: disabled });
+    } else if (sequence === 6) {
+      assert.match(response("load-disabled"), /扩展未启用/);
+      assert.deepEqual(catalogTools, scoped(calculator));
+      callTool(send, "tool_catalog", "load-editor", { scope: "extension", extensionId: editor.id });
+    } else if (sequence === 7) {
+      assert.deepEqual(catalogTools, scoped(editor));
+      const extensionUse = payload.tools.find(({ function: definition }) => definition.name === "extension_use").function;
+      assert.ok(!Object.hasOwn(extensionUse.parameters.properties, "extensionId"));
+      callTool(send, extraTools[calculator.id].name, "inactive-command", { input });
+    } else if (sequence === 8) {
+      assert.deepEqual(catalogTools, scoped(editor));
+      assert.ok(response("inactive-command"));
+      callTool(send, "extension_use", "open", { operation: "open", input: "草稿" });
+    } else if (sequence === 9) {
+      assert.match(response("open"), /ready_for_user/);
       replyText(send, finish, "结果是 110。你可以打开图片工作台继续。");
+      return;
+    } else {
+      assert.equal(sequence, 10);
+      assert.deepEqual(catalogTools, commonTools);
+      replyText(send, finish, "你好。");
       return;
     }
     finish();
@@ -235,26 +298,89 @@ test("discovers ordinary plugins, uses matching values, and persists a view hand
   const data = dataDirectory(t);
   const agent = boot(t, data, (method, args) => {
     hostCalls.push({ method, args });
-    if (method === "extension.list") return [calculator, editor];
+    if (method === "extension.list") return args.page === 1
+      ? { items: [calculator], total: 2, nextPage: 2 } : { items: [editor], total: 2 };
+    if (method === "tool.list") {
+      if (args.extensionId === disabled) throw new Error("扩展未启用。");
+      return [extraTools[args.extensionId]];
+    }
     assert.equal(method, "extension.use");
     if (args.operation === "match") return [{ id: "calculate", title: "110", value: "110" }];
     return { extensionId: editor.id, title: editor.title, input: args.input };
   });
   ({ runId } = await agent.request("send", {
-    requestId: "plugins", text: "算一下 25*4+10，再打开图片工作台。", tools: [], connection: model.connection,
+    requestId: "plugins", text: "算一下 25*4+10，再打开图片工作台。", connection: model.connection,
   }));
   const snapshot = await agent.wait((state) => done(state, runId));
   const handoff = [{ extensionId: editor.id, title: editor.title, input: "草稿" }];
+  assert.equal(snapshot.runs[0].status, "completed", snapshot.runs[0].error);
+  assert.equal(snapshot.runs[0].tools.find(({ id }) => id === "load-disabled").status, "failed");
+  assert.equal(snapshot.runs[0].tools.find(({ id }) => id === "inactive-command").status, "failed");
   assert.deepEqual(snapshot.runs[0].extensions, handoff);
+  const next = await agent.request("send", { requestId: "plugins-reset", text: "你好。", connection: model.connection });
+  const reset = await agent.wait((state) => done(state, next.runId));
+  assert.equal(reset.runs.find(({ id }) => id === next.runId).status, "completed");
   assert.deepEqual(hostCalls, [
-    { method: "extension.list", args: { runId } },
+    { method: "extension.list", args: { runId, query: "keyline", page: 1 } },
+    { method: "extension.list", args: { runId, query: "keyline", page: 2 } },
+    { method: "tool.list", args: { runId, extensionId: calculator.id } },
     { method: "extension.use", args: { runId, extensionId: calculator.id, operation: "match", input } },
+    { method: "tool.list", args: { runId, extensionId: disabled } },
+    { method: "tool.list", args: { runId, extensionId: editor.id } },
     { method: "extension.use", args: { runId, extensionId: editor.id, operation: "open", input: "草稿" } },
   ]);
   await agent.terminate();
   const restored = boot(t, data);
-  assert.deepEqual((await restored.request("snapshot")).runs[0].extensions, handoff);
+  assert.deepEqual((await restored.request("snapshot")).runs.find(({ id }) => id === runId).extensions, handoff);
   await restored.terminate();
+});
+
+test("exports the complete tool catalog without activating extension or memory tools", { timeout: 15_000 }, async (t) => {
+  const extensions = [
+    { id: "keyline.fixture", title: "JSON", matchesInput: true,
+      commands: [{ name: tool.name, label: tool.label, description: tool.description }] },
+    { id: "keyline.viewer", title: "查看器", matchesInput: false, commands: [] },
+  ];
+  const hostCalls = [];
+  const model = await localModel(t, ({ payload, send, finish, sequence }) => {
+    assert.deepEqual(toolNames(payload), commonTools);
+    if (sequence <= 2) {
+      callTool(send, "tool_catalog", `export-${sequence}`, { scope: "all" });
+      finish();
+      return;
+    }
+    const exports = payload.messages.filter(({ tool_call_id }) => tool_call_id?.startsWith("export-"));
+    assert.equal(exports.length, 2);
+    for (const result of exports) {
+      const { artifact, ...summary } = JSON.parse(result.content);
+      assert.deepEqual(summary, { total: 8, builtInCount: 7, extensionCount: 1, enabledExtensions: 2 });
+      assert.equal(artifact.name, "可用工具目录.md");
+      assert.equal(artifact.mimeType, "text/markdown");
+      assert.doesNotMatch(result.content, /ext_test_json|memory_manage/);
+    }
+    replyText(send, finish, "工具目录已附上。");
+  });
+  const agent = boot(t, dataDirectory(t), (method, args) => {
+    hostCalls.push({ method, args });
+    assert.equal(method, "extension.catalog");
+    return extensions;
+  });
+  const { runId } = await agent.request("send", {
+    requestId: "export-tools", text: "列出所有可用工具，并给我完整的工具目录。", connection: model.connection,
+  });
+  const { runs: [run] } = await agent.wait((snapshot) => done(snapshot, runId));
+  assert.equal(run.status, "completed", run.error);
+  assert.equal(run.artifacts.length, 2);
+  const documents = await Promise.all(run.artifacts.map(async ({ id }) =>
+    Buffer.from((await agent.request("artifact_read", { id })).base64, "base64").toString("utf8")));
+  assert.equal(documents[0], documents[1]);
+  assert.match(documents[0], /^# 可用工具目录\n/);
+  for (const name of [...commonTools, "extension_use", "memory_manage", tool.name, "keyline.viewer"]) {
+    assert.ok(documents[0].includes(name), name);
+  }
+  assert.doesNotMatch(documents[0], /web_search|web_read/);
+  assert.deepEqual(hostCalls, Array.from({ length: 2 }, () => ({ method: "extension.catalog", args: { runId } })));
+  await agent.terminate();
 });
 
 test("streams through Pi, isolates attachment references, and persists tool artifacts and send deduplication", { timeout: 15_000 }, async (t) => {
@@ -273,6 +399,8 @@ test("streams through Pi, isolates attachment references, and persists tool arti
       callTool(send, "reference_read", "read-1", { id: firstRef });
     } else if (sequence === 2) {
       assert.match(messages, /Fixture selected file/);
+      callTool(send, "tool_catalog", "discover-json", { scope: "extension", extensionId: fixtureExtensionId });
+    } else if (sequence === 3) {
       callTool(send, tool.name, "format-1", { input: '{"a":1}' });
     } else {
       assert.match(messages, /formatted.json/);
@@ -285,19 +413,19 @@ test("streams through Pi, isolates attachment references, and persists tool arti
   });
   let calls = 0;
   const data = dataDirectory(t);
-  const agent = boot(t, data, (method, args) => {
+  const agent = boot(t, data, fixtureExtension((method, args) => {
     calls++;
     assert.equal(method, "tool.call");
     assert.deepEqual(args.arguments, { input: '{"a":1}' });
     return { output: { valid: true, token: "fixture-private-token" }, artifacts: [
       { name: "formatted.json", mimeType: "application/json", text: '{\n  "a": 1\n}' },
     ] };
-  });
+  }));
   assert.equal((await agent.request("snapshot")).messages.length, 0);
   const { runId } = await agent.request("send", {
     requestId: "draft-1", text: "Format the JSON and check the selected file.",
     attachments: [{ name: "note.txt", mimeType: "text/plain", base64: Buffer.from("Fixture selected file").toString("base64") }],
-    tools: [tool], connection: model.connection,
+    connection: model.connection,
   });
   const starting = await agent.wait((snapshot) => done(snapshot, runId) || snapshot.runs[0]?.draftText === preamble);
   assert.equal(starting.runs[0].phase, "thinking");
@@ -313,20 +441,20 @@ test("streams through Pi, isolates attachment references, and persists tool arti
     snapshot.runs[0]?.draftText === "Formatting");
   assert.equal(streaming.runs[0].status, "running", streaming.runs[0].error);
   assert.ok(streaming.messages.every(({ role }) => role !== "assistant"));
-  assert.deepEqual(streaming.runs[0].tools.map(({ id }) => id), ["read-1", "format-1"]);
+  assert.deepEqual(streaming.runs[0].tools.map(({ id }) => id), ["read-1", "discover-json", "format-1"]);
   resume.resolve();
   const ready = await agent.wait((snapshot) => done(snapshot, runId));
   assert.equal(ready.runs[0].status, "completed", ready.runs[0].error);
   assert.equal(ready.messages[1].text, "Formatting complete.");
   assert.deepEqual(ready.runs[0].tools.map(({ label, status }) => [label, status]),
-    [["读取附件", "completed"], ["格式化 JSON", "completed"]]);
+    [["读取附件", "completed"], ["查询工具目录", "completed"], ["格式化 JSON", "completed"]]);
   assert.equal(ready.runs[0].draftText, undefined);
   assert.equal(ready.runs[0].tools[0].output, "已读取附件内容。");
-  assert.deepEqual(JSON.parse(ready.runs[0].tools[1].input), { input: { a: 1 } });
-  assert.deepEqual(JSON.parse(ready.runs[0].tools[1].output).output, { valid: true, token: "[已隐藏]" });
+  assert.deepEqual(JSON.parse(ready.runs[0].tools[2].input), { input: { a: 1 } });
+  assert.deepEqual(JSON.parse(ready.runs[0].tools[2].output).output, { valid: true, token: "[已隐藏]" });
   const run = ready.runs[0];
   const steps = [...run.thinking, ...run.tools].sort((a, b) => a.order - b.order);
-  assert.deepEqual(steps.map(({ id }) => id), [1, "read-1", 2, "format-1"]);
+  assert.deepEqual(steps.map(({ id }) => id), [1, "read-1", 2, "discover-json", 3, "format-1"]);
   assert.ok(steps.every(({ startedAt, finishedAt }) =>
     startedAt >= run.createdAt && finishedAt >= startedAt && finishedAt <= run.updatedAt));
   assert.ok(run.thinking[0].detail.includes("读取附件"));
@@ -348,7 +476,7 @@ test("streams through Pi, isolates attachment references, and persists tool arti
   assert.deepEqual(history.runs[0].tools, ready.runs[0].tools);
   assert.deepEqual(history.runs[0].thinking, ready.runs[0].thinking);
   assert.equal(calls, 1);
-  assert.equal(model.payloads.length, 3);
+  assert.equal(model.payloads.length, 4);
 });
 
 test("direct answers have no timeline, including conversations saved by older runtimes", { timeout: 15_000 }, async (t) => {
@@ -360,7 +488,7 @@ test("direct answers have no timeline, including conversations saved by older ru
   const data = dataDirectory(t);
   const agent = boot(t, data);
   const { runId } = await agent.request("send", {
-    requestId: "direct-answer", text: "Give a short answer.", tools: [], connection: model.connection,
+    requestId: "direct-answer", text: "Give a short answer.", connection: model.connection,
   });
   const ready = await agent.wait((snapshot) => done(snapshot, runId));
   assert.equal(ready.runs[0].status, "completed", ready.runs[0].error);
@@ -406,13 +534,13 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
   const tools = ["web_search", "web_read"];
   const webRequests = [];
   const model = await localModel(t, ({ payload, send, finish, sequence }) => {
-    const names = (payload.tools ?? []).map(({ function: definition }) => definition.name);
+    const names = toolNames(payload);
     if (sequence === 5) {
-      for (const name of tools) assert.ok(!names.includes(name));
+      assert.deepEqual(names, commonTools);
       send({ role: "assistant", content: "未启用联网。" });
       send({}, "stop");
     } else {
-      for (const name of tools) assert.ok(names.includes(name));
+      assert.deepEqual(names, [...commonTools, ...tools].sort());
       if (sequence === 1) {
         send({
           role: "assistant",
@@ -475,7 +603,7 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
   const agent = boot(t, data, undefined, pathToFileURL(preload).href);
   const connection = { provider: "deepseek", model: "deepseek-flash", apiKey, primaryLanguage: "zh-CN" };
   const { runId } = await agent.request("send", {
-    requestId: "deepseek-search", text: "全国的 GDP 有多少？", tools: [],
+    requestId: "deepseek-search", text: "全国的 GDP 有多少？",
     connection: { ...connection, deepseekWebSearch: true },
   });
   const ready = await agent.wait((snapshot) => done(snapshot, runId));
@@ -520,7 +648,7 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
   assert.deepEqual(webRequests[2].payload, { url });
 
   const disabled = await agent.request("send", {
-    requestId: "deepseek-off", text: "全国的 GDP 有多少？", tools: [], connection,
+    requestId: "deepseek-off", text: "全国的 GDP 有多少？", connection,
   });
   const result = await agent.wait((snapshot) => done(snapshot, disabled.runId));
   const run = result.runs.find(({ id }) => id === disabled.runId);
@@ -562,7 +690,7 @@ test("stops a real provider stream and restores interrupted work without replay"
   });
   const data = dataDirectory(t);
   const agent = boot(t, data);
-  const send = (requestId) => agent.request("send", { requestId, text: "Read", connection: model.connection, tools: [] });
+  const send = (requestId) => agent.request("send", { requestId, text: "Read", connection: model.connection });
   const first = await send("stop");
   const active = (id, snapshot) => snapshot.runs.some((run) => run.id === id && run.draftText === "Partial");
   const streaming = await agent.wait((snapshot) => active(first.runId, snapshot) || done(snapshot, first.runId));
@@ -604,7 +732,7 @@ test("checks every request budget, compacts repeatedly, and invalidates old memo
   const data = dataDirectory(t);
   const agent = boot(t, data);
   const submit = async (requestId, text) => {
-    const { runId } = await agent.request("send", { requestId, text, connection: model.connection, tools: [] });
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection });
     const snapshot = await agent.wait((state) => done(state, runId));
     return snapshot.runs.find(({ id }) => id === runId);
   };
@@ -669,21 +797,22 @@ test("manages layered memory from conversation and retires outdated memory conte
   let agent = boot(t, data);
   async function submit(requestId, text, calls = []) {
     const before = model.payloads.length;
-    nextCalls = calls.map((call, index) => ({ ...call, id: `${requestId}-${index}` }));
-    const { runId } = await agent.request("send", { requestId, text, tools: [], connection: model.connection });
+    const steps = withDiscovery(calls);
+    nextCalls = steps.map((call, index) => ({ ...call, id: `${requestId}-${index}` }));
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection });
     const snapshot = await agent.wait((state) => done(state, runId));
     const run = snapshot.runs.find(({ id }) => id === runId);
     assert.equal(run.status, "completed", run.error);
     const requests = model.payloads.slice(before);
-    assert.equal(requests.length, calls.length + 1);
+    assert.equal(requests.length, steps.length + 1);
     return { run, requests };
   }
   async function save(requestId, text, memory, evidence = text) {
     const result = await submit(requestId, text, [{
       name: manage, args: { operation: "save", ...memory, evidence },
     }]);
-    assert.equal(result.run.tools[0]?.name, manage);
-    assert.equal(result.run.tools[0]?.status, "completed", result.run.tools[0]?.error);
+    assert.equal(result.run.tools.at(-1)?.name, manage);
+    assert.equal(result.run.tools.at(-1)?.status, "completed", result.run.tools.at(-1)?.error);
     return result;
   }
   async function memories() {
@@ -699,9 +828,8 @@ test("manages layered memory from conversation and retires outdated memory conte
 
   // These are ordinary preference statements. The model can save them without a manual UI action.
   const first = await save("save-global", "I prefer concise replies across conversations.", general);
-  for (const builtin of [manage, lookup]) {
-    assert.ok(first.requests[0].tools.some(({ function: declaration }) => declaration.name === builtin));
-  }
+  assert.deepEqual(toolNames(first.requests[0]), commonTools);
+  assert.deepEqual(toolNames(first.requests[1]), [...commonTools, manage].sort());
   await save("save-topic", "For the Workshop topic, I always prefer replies with examples.", topic);
   await save("save-project", "For the Atlas project, I always prefer fixture Atlas style A9.", project);
   assert.deepEqual(await memories(), [general, project, topic].map((row) => ({ ...row, source: "agent" })));
@@ -724,7 +852,7 @@ test("manages layered memory from conversation and retires outdated memory conte
     name: manage, args: { operation: "save", scope: "global", key: "answer language", value: "French only",
       evidence: "The user always asks for answers in French." },
   }]);
-  assert.equal(attempt.run.tools[0]?.status, "failed");
+  assert.equal(attempt.run.tools.at(-1)?.status, "failed");
   assert.equal((await memories()).length, 3);
 
   const updateText = "For Atlas, I now prefer fixture Atlas style B4 for future replies.";
@@ -732,9 +860,9 @@ test("manages layered memory from conversation and retires outdated memory conte
     { name: lookup, args: { scope: project.scope, key } },
     { name: manage, args: { operation: "save", ...revised, evidence: updateText } },
   ]);
-  assert.equal(updated.run.tools[1]?.status, "completed", updated.run.tools[1]?.error);
+  assert.equal(updated.run.tools.at(-1)?.status, "completed", updated.run.tools.at(-1)?.error);
   assert.match(JSON.stringify(updated.requests[1].messages.filter(({ role }) => role === "tool")), /fixture Atlas style A9/);
-  assert.doesNotMatch(JSON.stringify(updated.requests[2]), /fixture Atlas style A9/);
+  assert.doesNotMatch(JSON.stringify(updated.requests.at(-1)), /fixture Atlas style A9/);
   assert.deepEqual(await memories(), [general, revised, topic].map((row) => ({ ...row, source: "agent" })));
   const read = await submit("read-project", "What response format have I saved for Atlas?", [{
     name: lookup, args: { scope: revised.scope, key },
@@ -749,7 +877,7 @@ test("manages layered memory from conversation and retires outdated memory conte
   const forgotten = await submit("forget-project", forgetText, [{
     name: manage, args: { operation: "forget", scope: revised.scope, key, evidence: forgetText },
   }]);
-  assert.equal(forgotten.run.tools[0]?.status, "completed", forgotten.run.tools[0]?.error);
+  assert.equal(forgotten.run.tools.at(-1)?.status, "completed", forgotten.run.tools.at(-1)?.error);
   assert.deepEqual(await memories(), [general, topic].map((row) => ({ ...row, source: "agent" })));
   const after = await submit("after-forget", "What response format applies to Atlas now?");
   assert.deepEqual(injected(after.requests[0]).map(({ value }) => value), [general.value]);
@@ -765,9 +893,11 @@ test("accepts explicit memory changes that refer to preceding dialogue", { timeo
     if (sequence === 2) {
       const guidance = payload.messages.find(({ role }) => role === "system")?.content;
       assert.match(guidance, /Resolve references from the preceding dialogue/);
-      assert.match(guidance, /Use memory_manage immediately when the user explicitly asks/);
+      assert.match(guidance, /load scope memory with tool_catalog and use memory_manage immediately/i);
       assert.ok(payload.messages.some(({ role, content }) => role === "user" && content === namingRequest));
       assert.equal(payload.messages.at(-1)?.content, choice);
+      callTool(send, "tool_catalog", "discover-memory", { scope: "memory" });
+    } else if (sequence === 3) {
       callTool(send, "memory_manage", "confirmed-nickname", {
         operation: "save", kind: "preference", evidence: choice, ...memory,
       });
@@ -779,16 +909,16 @@ test("accepts explicit memory changes that refer to preceding dialogue", { timeo
   });
   const agent = boot(t, dataDirectory(t));
   for (const [requestId, text] of [["naming", namingRequest], ["choice", choice]]) {
-    const { runId } = await agent.request("send", { requestId, text, tools: [], connection: model.connection });
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection });
     const snapshot = await agent.wait((state) => done(state, runId));
     const run = snapshot.runs.find(({ id }) => id === runId);
     assert.equal(run.status, "completed", run.error);
     if (requestId === "choice") {
-      assert.equal(run.tools[0]?.name, "memory_manage");
-      assert.equal(run.tools[0]?.status, "completed", run.tools[0]?.error);
+      assert.equal(run.tools.at(-1)?.name, "memory_manage");
+      assert.equal(run.tools.at(-1)?.status, "completed", run.tools.at(-1)?.error);
     }
   }
-  assert.equal(model.payloads.length, 3);
+  assert.equal(model.payloads.length, 4);
   const saved = await agent.request("memory_list");
   assert.deepEqual(saved.map(({ scope, key, value, source }) => ({ scope, key, value, source })),
     [{ ...memory, source: "agent" }]);
@@ -850,7 +980,7 @@ test("automatically reviews ordinary dialogue for durable preferences and scoped
   let agent = boot(t, data);
   async function submit(index) {
     const { runId } = await agent.request("send", {
-      requestId: `auto-review-${index}`, text: inputs[index][0], tools: [], connection: model.connection,
+      requestId: `auto-review-${index}`, text: inputs[index][0], connection: model.connection,
     });
     const snapshot = await agent.wait((state) => done(state, runId));
     const run = snapshot.runs.find(({ id }) => id === runId);
@@ -942,7 +1072,7 @@ test("ignores unsupported automatic memory proposals and keeps completed replies
   const agent = boot(t, data);
   for (const [index, text] of inputs.entries()) {
     const { runId } = await agent.request("send", {
-      requestId: `review-evidence-${index}`, text, connection: model.connection, tools: [],
+      requestId: `review-evidence-${index}`, text, connection: model.connection,
     });
     const snapshot = await agent.wait((state) => done(state, runId));
     const run = snapshot.runs.find(({ id }) => id === runId);
@@ -986,7 +1116,7 @@ test("stops pending memory review without changing the published answer", { time
   });
   const agent = boot(t, data);
   const run = await agent.request("send", {
-    requestId: "stop-review", text: evidence, connection: model.connection, tools: [],
+    requestId: "stop-review", text: evidence, connection: model.connection,
   });
   await reviewStarted.answer;
   const visible = await agent.request("snapshot");
@@ -1008,13 +1138,18 @@ test("stops pending memory review without changing the published answer", { time
 });
 
 test("compacts repeatedly between tool calls without sending orphaned tool messages", { timeout: 15_000 }, async (t) => {
+  const executions = 10;
   const model = await localModel(t, ({ payload, send, finish, sequence }) => {
     assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 14_336);
     const toolCalls = payload.messages.flatMap((message) => message.tool_calls ?? []).map(({ id }) => id);
     const results = payload.messages.filter(({ role }) => role === "tool").map(({ tool_call_id }) => tool_call_id);
     assert.deepEqual(results, toolCalls);
-    if (sequence <= 7) {
-      callTool(send, tool.name, "format-" + sequence, { input: "fixture".repeat(510) });
+    if (sequence === 1) {
+      callTool(send, "tool_catalog", "discover-json", { scope: "extension", extensionId: fixtureExtensionId });
+    } else if (sequence <= executions + 1) {
+      // Alternate input sizes so the budget admits different sets of older checkpoints.
+      const input = "fixture".repeat(sequence % 2 ? 510 : 180);
+      callTool(send, tool.name, "format-" + (sequence - 1), { input });
     } else {
       send({ role: "assistant", content: "Ready" });
       send({}, "stop");
@@ -1022,21 +1157,21 @@ test("compacts repeatedly between tool calls without sending orphaned tool messa
     finish();
   });
   const data = dataDirectory(t);
-  const agent = boot(t, data, () => ({ output: { fixture: "value".repeat(400) } }));
+  const agent = boot(t, data, fixtureExtension(() => ({ output: { fixture: "value".repeat(400) } })));
   const { runId } = await agent.request("send", {
     requestId: "long-run", text: "Please process the fixtures in order and keep each output.", connection: model.connection,
-    tools: [tool],
   });
   const { runs: [run] } = await agent.wait((snapshot) => done(snapshot, runId));
   assert.equal(run.status, "completed", run.error);
-  assert.equal(run.tools.length, 7);
-  assert.equal(run.artifacts.length, 7);
-  assert.equal(model.payloads.length, 8);
+  assert.equal(run.tools.filter(({ name }) => name === tool.name).length, executions);
+  assert.equal(run.artifacts.length, executions);
+  assert.equal(model.payloads.length, executions + 2);
   assert.ok(model.payloads.some((payload) => JSON.stringify(payload).includes("Background checkpoint")));
   await agent.terminate();
   const db = new DatabaseSync(join(data, "agent.sqlite"), { readOnly: true });
   try {
-    assert.ok(db.prepare("SELECT count(*) AS n FROM events WHERE kind = 'context_compacted'").get().n >= 3);
+    const compacted = db.prepare("SELECT count(*) AS n FROM events WHERE kind = 'context_compacted'").get().n;
+    assert.ok(compacted >= 3, `Expected multiple compacted turns, got ${compacted}`);
   } finally {
     db.close();
   }
@@ -1075,9 +1210,9 @@ test("separates preferences, expiring constraints and grounds causes in the sour
   const data = dataDirectory(t);
   const agent = boot(t, data);
   const submit = async (requestId, text, steps) => {
-    calls = steps;
+    calls = withDiscovery(steps);
     const start = model.payloads.length;
-    const { runId } = await agent.request("send", { requestId, text, connection: model.connection, tools: [] });
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection });
     const snapshot = await agent.wait((state) => done(state, runId));
     const run = snapshot.runs.find(({ id }) => id === runId);
     assert.equal(run.status, "completed", run.error);
@@ -1134,14 +1269,14 @@ test("resumes scoped task progress after restart without restoring a corrected r
     finish();
   });
   const data = dataDirectory(t);
-  const host = () => ({ output: { verified: "the build passed" }, artifacts: [
+  const host = fixtureExtension(() => ({ output: { verified: "the build passed" }, artifacts: [
     { name: "build-result.txt", mimeType: "text/plain", text: "Verified independent build result." },
-  ] });
+  ] }));
   let agent = boot(t, data, host);
   const submit = async (requestId, text, steps = []) => {
-    calls = steps;
+    calls = withDiscovery(steps);
     const start = model.payloads.length;
-    const { runId } = await agent.request("send", { requestId, text, connection: model.connection, tools: [tool] });
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection });
     const snapshot = await agent.wait((state) => done(state, runId));
     const run = snapshot.runs.find(({ id }) => id === runId);
     assert.equal(run.status, "completed", run.error);

@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, Message, Model, Api, UserMessage } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage, type AssistantMessage, type Message, type Model, type Api, type UserMessage } from "@earendil-works/pi-ai";
 import { boundText, type Artifact, type Checkpoint } from "./protocol.ts";
 import type { HistoricalRun } from "./store.ts";
 import type { Episode, MemoryVersion } from "./memory.ts";
@@ -130,7 +130,8 @@ export function buildContext({
   template: AssistantMessage;
   turnCheckpoints: Checkpoint[];
 }) {
-  const system = messages.filter((message) => message.role === "system");
+  const head = getCurrentSystemMessage(messages);
+  const system = head ? [head] : [];
   const current = messages.find((message) => message.role === "user");
   if (!current) throw new Error("缺少本次请求。");
   const turns = groupTurns(messages);

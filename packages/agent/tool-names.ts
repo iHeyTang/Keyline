@@ -8,8 +8,10 @@ export const MEMORY_MANAGE = "memory_manage";
 export const WEB_READ = "web_read";
 export const EXTENSION_LIST = "extension_list";
 export const EXTENSION_USE = "extension_use";
+export const TOOL_CATALOG = "tool_catalog";
 export const BUILTIN_NAMES = new Set([
   REFERENCE_READ, MEMORY_SEARCH, MEMORY_READ, MEMORY_MANAGE, WEB_SEARCH_TOOL_NAME, WEB_READ, EXTENSION_LIST, EXTENSION_USE,
+  TOOL_CATALOG,
 ]);
 
 const legacyNames = new Map([

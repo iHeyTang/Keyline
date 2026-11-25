@@ -94,7 +94,7 @@ SDK 会在 `<html>` 设置 `data-keyline-appearance="light"` 或 `"dark"`，并�
 
 `entry` 是随扩展打包的独立 JavaScript 文件，将同步函数赋给 `globalThis.keylineCommand`。它接收参数对象，返回 `{ output, artifacts? }`。函数在独立的 QuickJS 环境里运行，序列化后的参数最多 64 KiB，结果最多 512 KiB。文本产物使用 `{ name, mimeType, text }`，支持 JSON、纯文本、CSV 和 Markdown。
 
-扩展页面使用 `await keyline.commands.run(id, arguments)` 调用自己的命令。Keyline 会把已启用扩展的命令提供给 Agent，页面和 Agent 通过同一执行器拿到结果。
+扩展页面使用 `await keyline.commands.run(id, arguments)` 调用自己的命令。Agent 可以查询已启用的扩展，并按扩展 ID 加载所需的命令。页面和 Agent 通过同一执行器拿到结果。
 
 `sideEffect: "none"` 适用于计算和本地文本转换。`sideEffect: "clipboard.writeText"` 同时需要已有的 `clipboard.writeText` 能力。函数可在结果中返回 `clipboardText`，宿主展示内容并在用户确认后写入。
 

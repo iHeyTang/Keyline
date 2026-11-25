@@ -68,6 +68,30 @@ impl ExtensionCommand {
     pub(super) fn is_web(&self) -> bool {
         self.runtime == Runtime::Web
     }
+
+    pub(super) fn matches_query(&self, extension_id: &str, query: &str) -> bool {
+        [&self.id, &self.label, &self.description]
+            .iter()
+            .any(|field| field.to_lowercase().contains(query))
+            || tool_name(extension_id, &self.id)
+                .to_lowercase()
+                .contains(query)
+    }
+
+    pub(super) fn metadata(&self, extension_id: &str) -> CommandMetadata<'_> {
+        CommandMetadata {
+            name: tool_name(extension_id, &self.id),
+            label: &self.label,
+            description: &self.description,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct CommandMetadata<'a> {
+    name: String,
+    label: &'a str,
+    description: &'a str,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -349,32 +373,38 @@ struct RegisteredCommand {
     legacy_agent_entry: bool,
 }
 
-fn registry(app: &AppHandle) -> Result<Vec<RegisteredCommand>, String> {
-    let enablement = read_enablement(app)?;
-    let mut result = Vec::new();
-    for (assets, mut manifest) in packages::installed_manifests(app)? {
-        if !enabled(&enablement, &manifest.id) {
-            continue;
-        }
-        let (commands, legacy_agent_entry) = if let Some(declaration) = manifest.commands.take() {
-            (declaration.commands, false)
-        } else if let Some(declaration) = manifest.agent_tools.take() {
-            (declaration.tools, true)
-        } else {
-            continue;
-        };
-        for command in commands {
-            result.push(RegisteredCommand {
-                id: manifest.id.clone(),
-                extension: manifest.title.clone(),
-                assets: assets.clone(),
-                name: tool_name(&manifest.id, &command.id),
-                command,
-                legacy_agent_entry,
-            });
-        }
+pub(super) fn manifest_commands(manifest: &PackageManifest) -> &[ExtensionCommand] {
+    if let Some(declaration) = &manifest.commands {
+        &declaration.commands
+    } else if let Some(declaration) = &manifest.agent_tools {
+        &declaration.tools
+    } else {
+        &[]
     }
-    Ok(result)
+}
+
+fn registry(app: &AppHandle, extension_id: &str) -> Result<Vec<RegisteredCommand>, String> {
+    let enablement = read_enablement(app)?;
+    if !enabled(&enablement, extension_id) {
+        return Ok(Vec::new());
+    }
+    let Some(directory) = packages::installed_location(app, extension_id)? else {
+        return Ok(Vec::new());
+    };
+    let (assets, manifest) = packages::read_installation(&directory, extension_id)?;
+    let legacy_agent_entry = manifest.commands.is_none();
+    Ok(manifest_commands(&manifest)
+        .iter()
+        .cloned()
+        .map(|command| RegisteredCommand {
+            id: manifest.id.clone(),
+            extension: manifest.title.clone(),
+            assets: assets.clone(),
+            name: tool_name(&manifest.id, &command.id),
+            command,
+            legacy_agent_entry,
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -382,10 +412,19 @@ fn registry(app: &AppHandle) -> Result<Vec<RegisteredCommand>, String> {
 struct Call {
     name: String,
     arguments: Value,
-    #[serde(default, rename = "runId")]
-    _run_id: Option<String>,
+    extension_id: String,
+    #[serde(rename = "runId")]
+    _run_id: String,
     #[serde(default)]
     attachments: BTreeMap<String, ImageAttachment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ToolList {
+    extension_id: String,
+    #[serde(rename = "runId")]
+    _run_id: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -531,17 +570,6 @@ fn validate_attachments(
     Ok(())
 }
 
-pub(crate) fn dispatch(
-    app: &AppHandle,
-    method: &str,
-    args: Value,
-    cancelled: impl Fn() -> bool,
-) -> Result<Value, String> {
-    dispatch_with_effect(app, method, args, cancelled, |_| {
-        Err("当前 Agent 会话无法确认系统操作。".into())
-    })
-}
-
 pub(crate) fn dispatch_with_effect(
     app: &AppHandle,
     method: &str,
@@ -553,20 +581,26 @@ pub(crate) fn dispatch_with_effect(
         return Err(STOPPED.into());
     }
     if method == "tool.list" {
+        let request: ToolList = serde_json::from_value(args).map_err(friendly)?;
         let store = app.state::<ExtensionStore>();
         let _guard = store.0.lock().map_err(friendly)?;
-        let tools = registry(app)?
-            .into_iter()
-            .map(|entry| Descriptor {
-                name: entry.name,
-                label: entry.command.label,
-                description: entry.command.description,
-                parameters: entry.command.parameters,
-                side_effect: match entry.command.side_effect {
+        let enablement = read_enablement(app)?;
+        let manifest = packages::get(app, &request.extension_id)?
+            .filter(|manifest| enabled(&enablement, &manifest.id))
+            .ok_or("扩展已停用或移除。")?;
+        let tools = manifest_commands(&manifest)
+            .iter()
+            .cloned()
+            .map(|command| Descriptor {
+                name: tool_name(&manifest.id, &command.id),
+                label: command.label,
+                description: command.description,
+                parameters: command.parameters,
+                side_effect: match command.side_effect {
                     SideEffect::None => "read",
                     SideEffect::ClipboardWriteText | SideEffect::SystemChange => "write",
                 },
-                attachment_arguments: entry.command.attachments,
+                attachment_arguments: command.attachments,
             })
             .collect::<Vec<_>>();
         return serde_json::to_value(tools).map_err(friendly);
@@ -578,6 +612,7 @@ pub(crate) fn dispatch_with_effect(
     let parent = app.get_webview_window("launcher").ok_or("主窗口不可用。")?;
     execute_command(
         &parent,
+        &call.extension_id,
         &call.arguments,
         &call.attachments,
         |entry| entry.name == call.name,
@@ -603,13 +638,10 @@ pub async fn extension_run_command(
     tauri::async_runtime::spawn_blocking(move || {
         execute_command(
             &window,
+            &extension_id,
             &arguments,
             &attachments.unwrap_or_default(),
-            |entry| {
-                !entry.legacy_agent_entry
-                    && entry.id == extension_id
-                    && entry.command.id == command_id
-            },
+            |entry| !entry.legacy_agent_entry && entry.command.id == command_id,
             || false,
             |action| action(),
         )
@@ -620,6 +652,7 @@ pub async fn extension_run_command(
 
 fn execute_command(
     parent: &WebviewWindow,
+    extension_id: &str,
     arguments: &Value,
     attachments: &BTreeMap<String, ImageAttachment>,
     matches_command: impl FnMut(&RegisteredCommand) -> bool,
@@ -629,7 +662,7 @@ fn execute_command(
     let app = parent.app_handle();
     let store = app.state::<ExtensionStore>();
     let guard = store.0.lock().map_err(friendly)?;
-    let entry = registry(app)?
+    let entry = registry(app, extension_id)?
         .into_iter()
         .find(matches_command)
         .ok_or("扩展命令已停用、已移除或未授权。")?;
@@ -694,9 +727,8 @@ fn execute_command(
 }
 
 fn check_installation(app: &AppHandle, called: &RegisteredCommand) -> Result<(), String> {
-    let installed = registry(app)?.into_iter().any(|current| {
-        current.id == called.id
-            && current.assets == called.assets
+    let installed = registry(app, &called.id)?.into_iter().any(|current| {
+        current.assets == called.assets
             && current.command == called.command
             && current.legacy_agent_entry == called.legacy_agent_entry
     });
