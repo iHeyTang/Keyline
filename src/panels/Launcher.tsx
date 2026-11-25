@@ -170,6 +170,7 @@ export function Launcher() {
   const [searchImage, setSearchImage] = useState<File>();
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentDraft, setAgentDraft] = useState<AgentDraft>(emptyAgentDraft);
+  const [agentSearchSubmission, setAgentSearchSubmission] = useState<AgentDraft>();
   const [openView, setOpenView] = useState<OpenView | null>(null);
   const [selection, setSelection] = useState<Selection>({ index: 0 });
   const selectionIntent = useRef(selection);
@@ -361,6 +362,7 @@ export function Launcher() {
       setBusy(false);
       setOpenView(null);
       setAgentOpen(false);
+      setAgentSearchSubmission(undefined);
       setRegisteredView(null);
       setActionsOpen(false);
       setBrandMenuOpen(false);
@@ -663,16 +665,20 @@ export function Launcher() {
     input.current?.focus({ preventScroll: true });
   }
 
-  function openAgent(fromSearch = false) {
+  function openAgent(mode: "open" | "draft" | "send" = "open") {
     if (pending.current) return;
     stopListScroll();
     setActionsOpen(false);
     setBrandMenuOpen(false);
-    if (fromSearch) {
-      const attachment = searchImage && {
+    if (mode !== "open") {
+      const attachments = searchImage ? [{
         id: crypto.randomUUID(), name: searchImage.name, type: searchImage.type, file: searchImage,
-      };
-      setAgentDraft((draft) => addAgentDraftInput(draft, query, attachment ? [attachment] : []));
+      }] : [];
+      if (mode === "send" && (query.trim() || attachments.length)) {
+        setAgentSearchSubmission({ requestId: crypto.randomUUID(), text: query, attachments });
+      } else if (mode === "draft") {
+        setAgentDraft((draft) => addAgentDraftInput(draft, query, attachments));
+      }
     }
     setAgentOpen(true);
   }
@@ -732,7 +738,7 @@ export function Launcher() {
     if (showActions || argumentCommand || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key === "Tab" && event.target === input.current && !pending.current) {
       event.preventDefault();
-      if (!event.repeat) openAgent(true);
+      if (!event.repeat) openAgent("send");
       return;
     }
     if (event.key === "Backspace" && event.target === input.current && searchImage && !query) {
@@ -765,11 +771,20 @@ export function Launcher() {
 
   if (agentOpen) {
     const back = () => {
+      setAgentSearchSubmission(undefined);
       setAgentOpen(false);
       requestAnimationFrame(restoreSearchFocus);
     };
+    const takeSearchSubmission = (submission: AgentDraft) => {
+      setAgentSearchSubmission(undefined);
+      setQuery((current) => current === submission.text ? "" : current);
+      setSearchImage((current) => current === submission.attachments[0]?.file ? undefined : current);
+      resetSearchResults();
+    };
     return <Suspense fallback={<AgentOpening onBack={back} />}>
-      <AgentView draft={agentDraft} onDraftChange={setAgentDraft} onBack={back} onOpenExtension={openAgentExtension} />
+      <AgentView draft={agentDraft} onDraftChange={setAgentDraft}
+        searchSubmission={agentSearchSubmission} onTakeSearchSubmission={takeSearchSubmission}
+        onBack={back} onOpenExtension={openAgentExtension} />
     </Suspense>;
   }
 
@@ -861,7 +876,7 @@ export function Launcher() {
           }}>参数</Button>
         )}
         {!argumentCommand && <Button variant="text" className="launcher-agent-shortcut" aria-keyshortcuts="Tab"
-          disabled={busy} onClick={() => openAgent(true)}>
+          disabled={busy} onClick={() => openAgent("draft")}>
           Agent <ShortcutKeys keys={["Tab"]} aria-hidden />
         </Button>}
         {argumentCommand && <Button variant="text" disabled={busy}

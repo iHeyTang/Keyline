@@ -7,7 +7,7 @@ export const KEYLINE_PRODUCT_SUMMARY = [
 
 export const KEYLINE_PRODUCT_CONTEXT = [
   "Keyline is a desktop workspace. The launcher finds and opens apps, tools, and extensions. Hold the right mouse button to open the Context Panel (随境面板) with actions for the current app or selection.",
-  "You are Keyline's conversational assistant. Start in the launcher with Tab or the Agent button. In the Context Panel, choosing Agent puts the selection into a draft for the user to send.",
+  "You are Keyline's conversational assistant. In the launcher, Tab sends. Click Agent to draft. In the Context Panel, choosing Agent puts the selection into a draft for the user to send.",
   "Carry work through in chat, using verified desktop actions when helpful. Saved preferences carry forward. Keep Keyline's features distinct from actions Agent can perform.",
 ] as const;
 

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
+import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { ExtensionHandoff } from "../../packages/agent/protocol.ts";
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
@@ -516,13 +516,15 @@ function AgentMemory({ entries, active, onRefresh }: {
   </section>;
 }
 
-export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
+export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearchSubmission, onBack, onOpenExtension }: {
   draft: AgentDraft; onDraftChange: DraftUpdate; onBack(): void;
+  searchSubmission?: AgentDraft;
+  onTakeSearchSubmission(submission: AgentDraft): void;
   onOpenExtension(extension: ExtensionHandoff): Promise<void>;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -535,6 +537,8 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
   const pinned = useRef(true);
   const earlierAnchor = useRef<{ height: number; top: number } | undefined>(undefined);
   const changingConversation = useRef(false);
+  const submittedFromSearch = useRef<string | undefined>(undefined);
+  const pending = submitting || Boolean(searchSubmission);
   const active = snapshot?.runs.find((run) => run.status === "running");
   const lastRun = snapshot?.runs.at(-1);
   const canSend = Boolean(snapshot && !pending && !restarting && !active && !picking && (draft.text.trim() || draft.attachments.length));
@@ -658,15 +662,21 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
     }
   }
 
-  async function send(event?: FormEvent) {
+  function send(event?: FormEvent) {
     event?.preventDefault();
-    if (!canSend || changingConversation.current) return;
+    if (canSend) void submit(draft);
+  }
+
+  async function submit(submission: AgentDraft, fromSearch = false) {
+    if (changingConversation.current) return;
     changingConversation.current = true;
-    setPending(true);
+    setSubmitting(true);
     setError("");
+    let accepted = false;
     try {
+      if (active) throw "Agent 正在处理另一条消息。";
       const attachments = [];
-      for (const { contextId, file, name, id, type } of draft.attachments) {
+      for (const { contextId, file, name, id, type } of submission.attachments) {
         if (file) {
           if (file.size > MAX_ATTACHMENT_BYTES) throw new Error("附件超过 16 MB，请缩小后重试。");
           attachments.push({ name, mime: type || "application/octet-stream", base64: toBase64(await file.arrayBuffer()) });
@@ -674,18 +684,34 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
           attachments.push({ contextId, id });
         }
       }
-      await invoke("agent_send", { request: { requestId: draft.requestId, text: draft.text, attachments } });
-      onDraftChange((current) => current === draft ? emptyAgentDraft() : current);
+      await invoke("agent_send", { request: { requestId: submission.requestId, text: submission.text, attachments } });
+      accepted = true;
+      if (!fromSearch) onDraftChange((current) => current === submission ? emptyAgentDraft() : current);
       followLatest();
       await refresh();
     } catch (failure) {
-      setError(displayError(failure));
+      if (fromSearch && !accepted) {
+        onDraftChange((current) => current.text.trim() || current.attachments.length
+          ? addAgentDraftInput(current, submission.text, submission.attachments)
+          : submission);
+        setError(displayError(failure) + " 这条消息已保留在输入框。");
+      } else {
+        setError(displayError(failure));
+      }
     } finally {
       changingConversation.current = false;
-      setPending(false);
+      setSubmitting(false);
       composer.current?.focus();
     }
   }
+
+  const sendFromSearch = useEffectEvent(() => {
+    if (!searchSubmission || submittedFromSearch.current === searchSubmission.requestId) return;
+    submittedFromSearch.current = searchSubmission.requestId;
+    onTakeSearchSubmission(searchSubmission);
+    void submit(searchSubmission, true);
+  });
+  useEffect(() => { sendFromSearch(); }, [searchSubmission]);
 
   async function restart() {
     if (!canRestart || changingConversation.current) return;
