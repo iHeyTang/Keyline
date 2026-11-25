@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
-import { Button, Tooltip } from "../../packages/ui/index.js";
+import { Button } from "../../packages/ui/index.js";
 import type { ExtensionHandoff } from "../../packages/agent/protocol.ts";
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
 import { AgentBrainGlyph, AgentGlyph } from "./AgentGlyph";
@@ -10,7 +10,6 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { addAgentDraftInput, emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { getAgentToolPresentation, type AgentToolCall } from "./agent-tool-presentation";
 import { readAgentImage } from "./agent-image";
-import "../../packages/ui/tooltip.css";
 import "./agent.css";
 
 interface Artifact {
@@ -506,6 +505,7 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [memory, setMemory] = useState(false);
   const [showLatest, setShowLatest] = useState(false);
+  const restartDescriptionId = useId();
   const history = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
@@ -515,8 +515,8 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
   const active = snapshot?.runs.find((run) => run.status === "running");
   const lastRun = snapshot?.runs.at(-1);
   const canSend = Boolean(snapshot && !pending && !restarting && !active && !picking && (draft.text.trim() || draft.attachments.length));
-  const canRestart = Boolean(lastRun && lastRun.restartAfter === undefined
-    && !pending && !active && !restarting && !picking && !loadingEarlier);
+  const hasCurrentMessages = Boolean(lastRun && lastRun.restartAfter === undefined);
+  const canRestart = hasCurrentMessages && !pending && !active && !restarting && !picking && !loadingEarlier;
   const openLink = useCallback((url: string) => {
     void invoke("agent_open_link", { url }).catch((failure) => setError(displayError(failure)));
   }, []);
@@ -714,11 +714,8 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
   }}>
     <ExtensionViewHeader title="Agent" onBack={onBack}>
       <div className="agent-header-actions">
-        {!memory && <Tooltip content="从这里重新开始，之前的对话保留在历史里" renderAnchor={(props) =>
-          <Button {...props} variant="text" disabled={!canRestart} aria-busy={restarting}
-            onClick={() => void restart()}>重新开始</Button>} />}
-        <Button variant="capsule" aria-pressed={memory} disabled={restarting} onClick={() => setMemory(!memory)}>记忆</Button>
-        <Button variant="text" onClick={() => void invoke("show_settings", { page: "ai" }).catch((failure) => setError(displayError(failure)))}>AI 设置</Button>
+        <Button variant="text" aria-pressed={memory} disabled={restarting} onClick={() => setMemory(!memory)}>记忆</Button>
+        <Button variant="text" onClick={() => void invoke("show_settings", { page: "agent" }).catch((failure) => setError(displayError(failure)))}>Agent 设置</Button>
       </div>
     </ExtensionViewHeader>
     {memory ? <AgentMemory entries={snapshot?.memory} active={pending || Boolean(active)} onRefresh={refresh} /> : <>
@@ -811,6 +808,11 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
                 <path d="M15.54 8.2 9 14.75a2.6 2.6 0 0 1-3.68-3.67l6.6-6.6a1.6 1.6 0 1 1 2.27 2.25L8 12.93" />
               </svg>
             </Button>
+            {hasCurrentMessages && <div className="agent-composer-restart">
+              <Button variant="text" type="button" disabled={!canRestart} aria-busy={restarting}
+                aria-describedby={restartDescriptionId} onClick={() => void restart()}>重新开始</Button>
+              <p id={restartDescriptionId}>之前的消息还能往上翻，接下来从这里重新聊。</p>
+            </div>}
             {active
               ? <Button variant="filled" iconOnly disabled={stopping}
                 aria-label={stopping ? "正在停止" : "停止"} title="停止" onClick={() => void stop()}>

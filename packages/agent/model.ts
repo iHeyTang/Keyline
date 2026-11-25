@@ -23,7 +23,7 @@ export function connect(connection: Connection) {
   const { provider, apiKey, model: id } = connection;
   if (typeof id !== "string" || !id.trim() || id.length > 256 ||
       (!apiKey && provider !== "compatible") || (apiKey && (typeof apiKey !== "string" || apiKey.length > 8_192))) {
-    throw new Error("请先在 Keyline 的 AI 设置中配置模型和凭据。");
+    throw new Error("请检查「Agent 设置」里的模型和「AI 服务」里的凭据。");
   }
 
   const unlisted = (api: Api, baseUrl: string): Model<Api> => ({

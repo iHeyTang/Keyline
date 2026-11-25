@@ -1,6 +1,6 @@
-use std::{fs, io, path::Path, sync::Mutex};
+use std::{collections::BTreeMap, fs, io, path::Path, sync::Mutex};
 
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, Url};
 
@@ -10,7 +10,8 @@ const MAX_TEXT: usize = 8_000;
 const LANGUAGES: &[&str] = &[
     "zh-CN", "zh-TW", "en", "ja", "ko", "fr", "de", "es", "it", "pt", "ru",
 ];
-const SETTINGS_ERROR: &str = "无法读取或保存 AI 设置。";
+const SETTINGS_ERROR: &str = "无法读取或保存 AI 服务设置。";
+const AGENT_SETTINGS_ERROR: &str = "无法读取或保存 Agent 设置。";
 const CREDENTIAL_ERROR: &str = "无法访问系统凭据库，请确认已解锁并允许 Keyline 访问。";
 const RUNTIME_ERROR: &str = "无法启动 AI 运行时，请重新安装 Keyline。";
 const RESPONSE_ERROR: &str = "AI 运行时没有返回有效结果。";
@@ -46,6 +47,15 @@ struct Preferences {
     model: String,
     base_url: String,
     primary_language: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAiPreferences {
+    #[serde(flatten)]
+    preferences: Preferences,
+    // Older installations stored the Agent switch here. Keep it available until
+    // the user saves Agent settings for DeepSeek.
     #[serde(default)]
     deepseek_web_search: bool,
 }
@@ -57,20 +67,21 @@ impl Default for Preferences {
             model: "gpt-5.4-mini".into(),
             base_url: String::new(),
             primary_language: "zh-CN".into(),
-            deepseek_web_search: false,
         }
     }
 }
 
+fn normalize_model(model: &str) -> Result<Option<String>, String> {
+    let model = model.trim();
+    if model.len() > 256 || model.chars().any(char::is_control) {
+        return Err("请输入有效的模型名称。".into());
+    }
+    Ok((!model.is_empty()).then(|| model.to_string()))
+}
+
 impl Preferences {
     fn validate(mut self) -> Result<Self, String> {
-        self.model = self.model.trim().to_string();
-        if self.model.is_empty()
-            || self.model.len() > 256
-            || self.model.chars().any(char::is_control)
-        {
-            return Err("请输入有效的模型名称。".into());
-        }
+        self.model = normalize_model(&self.model)?.ok_or("请输入有效的模型名称。")?;
         if !LANGUAGES.contains(&self.primary_language.as_str()) {
             return Err("请选择受支持的主语言。".into());
         }
@@ -129,6 +140,92 @@ pub struct AiSettingsInput {
     api_key: Option<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentGatewayPreferences {
+    model: Option<String>,
+    #[serde(default)]
+    deepseek_web_search: bool,
+}
+
+impl AgentGatewayPreferences {
+    fn validate(mut self, provider: Provider) -> Result<Self, String> {
+        self.model = normalize_model(self.model.as_deref().unwrap_or_default())?;
+        self.deepseek_web_search &= provider == Provider::Deepseek;
+        Ok(self)
+    }
+}
+
+type AgentPreferences = BTreeMap<String, AgentGatewayPreferences>;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSettings {
+    gateway_id: String,
+    provider: Provider,
+    default_model: String,
+    #[serde(flatten)]
+    selection: AgentGatewayPreferences,
+}
+
+impl AgentSettings {
+    fn effective_model(&self) -> &str {
+        self.selection
+            .model
+            .as_deref()
+            .unwrap_or(&self.default_model)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSettingsInput {
+    gateway_id: String,
+    #[serde(flatten)]
+    selection: AgentGatewayPreferences,
+}
+
+fn resolve_agent_settings(
+    shared: &StoredAiPreferences,
+    agent: &AgentPreferences,
+) -> Result<AgentSettings, String> {
+    let preferences = &shared.preferences;
+    let gateway_id = preferences.credential_account();
+    let selection = agent
+        .get(&gateway_id)
+        .cloned()
+        .unwrap_or(AgentGatewayPreferences {
+            model: None,
+            deepseek_web_search: shared.deepseek_web_search,
+        });
+    Ok(AgentSettings {
+        gateway_id,
+        provider: preferences.provider,
+        default_model: preferences.model.clone(),
+        selection: selection.validate(preferences.provider)?,
+    })
+}
+
+fn update_agent_preferences(
+    shared: &StoredAiPreferences,
+    agent: &mut AgentPreferences,
+    input: AgentSettingsInput,
+) -> Result<AgentSettings, String> {
+    let preferences = &shared.preferences;
+    let gateway_id = preferences.credential_account();
+    if input.gateway_id != gateway_id {
+        return Err("AI 服务已更改，请重新读取 Agent 设置。".into());
+    }
+    let selection = input.selection.validate(preferences.provider)?;
+    agent.insert(gateway_id.clone(), selection.clone());
+    Ok(AgentSettings {
+        gateway_id,
+        provider: preferences.provider,
+        default_model: preferences.model.clone(),
+        selection,
+    })
+}
+
 fn credential_service(app: &AppHandle) -> String {
     format!("{}.ai", app.config().identifier)
 }
@@ -141,25 +238,49 @@ fn preferences_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
         .join("ai-settings.json"))
 }
 
-fn read_preferences(path: &Path) -> Result<Preferences, String> {
+fn agent_preferences_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app
+        .path()
+        .app_config_dir()
+        .map_err(|_| AGENT_SETTINGS_ERROR)?
+        .join("agent-settings.json"))
+}
+
+fn read_settings<T: Default + DeserializeOwned>(
+    path: &Path,
+    error_message: &str,
+) -> Result<T, String> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<Preferences>(&bytes)
-            .map_err(|_| SETTINGS_ERROR.to_string())?
-            .validate(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Preferences::default()),
-        Err(_) => Err(SETTINGS_ERROR.into()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| error_message.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(_) => Err(error_message.into()),
     }
 }
 
-fn prepare_preferences(
+fn read_preferences(path: &Path) -> Result<StoredAiPreferences, String> {
+    let mut stored: StoredAiPreferences = read_settings(path, SETTINGS_ERROR)?;
+    stored.preferences = stored.preferences.validate()?;
+    Ok(stored)
+}
+
+fn replace_shared_preferences(path: &Path, preferences: Preferences) -> StoredAiPreferences {
+    let previous: StoredAiPreferences = read_settings(path, SETTINGS_ERROR).unwrap_or_default();
+    StoredAiPreferences {
+        preferences,
+        deepseek_web_search: previous.deepseek_web_search,
+    }
+}
+
+fn prepare_preferences<T: Serialize>(
     path: &Path,
-    settings: &Preferences,
+    settings: &T,
+    error_message: &str,
 ) -> Result<tempfile::NamedTempFile, String> {
-    let directory = path.parent().ok_or(SETTINGS_ERROR)?;
-    fs::create_dir_all(directory).map_err(|_| SETTINGS_ERROR)?;
-    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|_| SETTINGS_ERROR)?;
-    serde_json::to_writer(&mut file, settings).map_err(|_| SETTINGS_ERROR)?;
-    file.as_file().sync_all().map_err(|_| SETTINGS_ERROR)?;
+    let directory = path.parent().ok_or(error_message)?;
+    fs::create_dir_all(directory).map_err(|_| error_message)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|_| error_message)?;
+    serde_json::to_writer(&mut file, settings).map_err(|_| error_message)?;
+    file.as_file().sync_all().map_err(|_| error_message)?;
     Ok(file)
 }
 
@@ -278,14 +399,16 @@ mod credentials {
 
 #[tauri::command]
 pub fn ai_primary_language(app: AppHandle) -> Result<String, String> {
-    Ok(read_preferences(&preferences_path(&app)?)?.primary_language)
+    Ok(read_preferences(&preferences_path(&app)?)?
+        .preferences
+        .primary_language)
 }
 
 #[tauri::command]
 pub async fn ai_settings(app: AppHandle) -> Result<AiSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = SETTINGS_LOCK.lock().map_err(|_| SETTINGS_ERROR)?;
-        let preferences = read_preferences(&preferences_path(&app)?)?;
+        let preferences = read_preferences(&preferences_path(&app)?)?.preferences;
         let has_api_key =
             credentials::get(&credential_service(&app), &preferences.credential_account())?
                 .is_some();
@@ -316,7 +439,8 @@ pub async fn save_ai_settings(
         let service = credential_service(&app_for_save);
         let account = preferences.credential_account();
         let previous_key = credentials::get(&service, &account)?;
-        let prepared = prepare_preferences(&path, &preferences)?;
+        let stored = replace_shared_preferences(&path, preferences);
+        let prepared = prepare_preferences(&path, &stored, SETTINGS_ERROR)?;
         let mut has_api_key = previous_key.is_some();
         if let Some(key) = replacement_key {
             let key = (!key.is_empty()).then_some(key);
@@ -330,7 +454,7 @@ pub async fn save_ai_settings(
             return Err(SETTINGS_ERROR.into());
         }
         Ok::<_, String>(AiSettings {
-            preferences,
+            preferences: stored.preferences,
             has_api_key,
         })
     })
@@ -338,6 +462,38 @@ pub async fn save_ai_settings(
     .map_err(|_| SETTINGS_ERROR)??;
     let _ = app.emit("ai-config-changed", ());
     Ok(saved)
+}
+
+#[tauri::command]
+pub async fn agent_settings(app: AppHandle) -> Result<AgentSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = SETTINGS_LOCK.lock().map_err(|_| AGENT_SETTINGS_ERROR)?;
+        let shared = read_preferences(&preferences_path(&app)?)?;
+        let agent = read_settings(&agent_preferences_path(&app)?, AGENT_SETTINGS_ERROR)?;
+        resolve_agent_settings(&shared, &agent)
+    })
+    .await
+    .map_err(|_| AGENT_SETTINGS_ERROR)?
+}
+
+#[tauri::command]
+pub async fn save_agent_settings(
+    app: AppHandle,
+    settings: AgentSettingsInput,
+) -> Result<AgentSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = SETTINGS_LOCK.lock().map_err(|_| AGENT_SETTINGS_ERROR)?;
+        let shared = read_preferences(&preferences_path(&app)?)?;
+        let path = agent_preferences_path(&app)?;
+        let mut agent = read_settings(&path, AGENT_SETTINGS_ERROR)?;
+        let saved = update_agent_preferences(&shared, &mut agent, settings)?;
+        prepare_preferences(&path, &agent, AGENT_SETTINGS_ERROR)?
+            .persist(path)
+            .map_err(|_| AGENT_SETTINGS_ERROR)?;
+        Ok(saved)
+    })
+    .await
+    .map_err(|_| AGENT_SETTINGS_ERROR)?
 }
 
 #[derive(Serialize)]
@@ -399,7 +555,9 @@ impl TextGenerationConfig {
 
 pub(crate) fn text_generation_config(app: &AppHandle) -> Result<TextGenerationConfig, String> {
     let _guard = SETTINGS_LOCK.lock().map_err(|_| SETTINGS_ERROR)?;
-    read_preferences(&preferences_path(app)?).map(TextGenerationConfig)
+    Ok(TextGenerationConfig(
+        read_preferences(&preferences_path(app)?)?.preferences,
+    ))
 }
 
 #[derive(Serialize)]
@@ -416,23 +574,25 @@ pub(crate) struct AgentConnection {
 fn read_api_key(app: &AppHandle, preferences: &Preferences) -> Result<Option<String>, String> {
     let key = credentials::get(&credential_service(app), &preferences.credential_account())?;
     if key.is_none() && preferences.provider != Provider::Compatible {
-        return Err("请先在 AI 设置中填写 API 密钥。".into());
+        return Err("请先在 AI 服务中填写 API 密钥。".into());
     }
     Ok(key)
 }
 
 pub(crate) fn agent_connection(app: &AppHandle) -> Result<AgentConnection, String> {
     let _guard = SETTINGS_LOCK.lock().map_err(|_| SETTINGS_ERROR)?;
-    let preferences = read_preferences(&preferences_path(app)?)?;
+    let shared = read_preferences(&preferences_path(app)?)?;
+    let agent = read_settings(&agent_preferences_path(app)?, AGENT_SETTINGS_ERROR)?;
+    let settings = resolve_agent_settings(&shared, &agent)?;
+    let preferences = shared.preferences;
     let api_key = read_api_key(app, &preferences)?;
     Ok(AgentConnection {
         provider: preferences.provider,
-        model: preferences.model,
+        model: settings.effective_model().into(),
         base_url: preferences.base_url,
         api_key,
         primary_language: preferences.primary_language,
-        deepseek_web_search: preferences.provider == Provider::Deepseek
-            && preferences.deepseek_web_search,
+        deepseek_web_search: settings.selection.deepseek_web_search,
     })
 }
 
@@ -480,25 +640,176 @@ pub(crate) async fn generate_text_with_config(
 
 #[cfg(test)]
 mod tests {
-    use super::Preferences;
+    use super::*;
 
     #[test]
-    fn deepseek_web_search_is_opt_in_for_existing_preferences() {
-        let mut stored = serde_json::json!({
+    fn legacy_deepseek_search_survives_saving_shared_ai_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ai-settings.json");
+        let mut legacy = serde_json::json!({
             "provider": "deepseek",
             "model": "deepseek-flash",
             "baseUrl": "",
             "primaryLanguage": "zh-CN"
         });
-        let old: Preferences = serde_json::from_value(stored.clone()).unwrap();
-        assert!(!old.deepseek_web_search);
+        let mut agent = AgentPreferences::default();
+        fs::write(&path, legacy.to_string()).unwrap();
+        let shared = read_preferences(&path).unwrap();
+        assert!(
+            !resolve_agent_settings(&shared, &agent)
+                .unwrap()
+                .selection
+                .deepseek_web_search
+        );
 
-        stored["deepseekWebSearch"] = serde_json::json!(true);
-        let enabled: Preferences = serde_json::from_value(stored).unwrap();
-        assert!(enabled.deepseek_web_search);
+        legacy["deepseekWebSearch"] = serde_json::json!(true);
+        fs::write(&path, legacy.to_string()).unwrap();
+        let mut replacement = read_preferences(&path).unwrap().preferences;
+        replacement.primary_language = "en".into();
+        let stored = replace_shared_preferences(&path, replacement);
+        prepare_preferences(&path, &stored, SETTINGS_ERROR)
+            .unwrap()
+            .persist(&path)
+            .unwrap();
+
+        let shared = read_preferences(&path).unwrap();
+        assert_eq!(shared.preferences.primary_language, "en");
+        let inherited = resolve_agent_settings(&shared, &agent).unwrap();
+        assert!(inherited.selection.deepseek_web_search);
+        let input = AgentSettingsInput {
+            gateway_id: inherited.gateway_id,
+            selection: AgentGatewayPreferences {
+                model: None,
+                deepseek_web_search: false,
+            },
+        };
+        update_agent_preferences(&shared, &mut agent, input).unwrap();
+        assert!(
+            !resolve_agent_settings(&shared, &agent)
+                .unwrap()
+                .selection
+                .deepseek_web_search
+        );
+        let ai = AiSettings {
+            preferences: shared.preferences,
+            has_api_key: true,
+        };
+        assert!(serde_json::to_value(ai)
+            .unwrap()
+            .get("deepseekWebSearch")
+            .is_none());
+    }
+
+    #[test]
+    fn model_override_is_scoped_to_the_gateway() {
+        let mut shared = StoredAiPreferences {
+            preferences: Preferences {
+                provider: Provider::Compatible,
+                base_url: "https://gateway.example/v1/".into(),
+                model: "shared-model".into(),
+                ..Preferences::default()
+            }
+            .validate()
+            .unwrap(),
+            deepseek_web_search: false,
+        };
+        let mut agent = AgentPreferences::default();
+        let defaults = resolve_agent_settings(&shared, &agent).unwrap();
+        assert!(defaults.selection.model.is_none());
+        assert_eq!(defaults.effective_model(), "shared-model");
+        let gateway_id = defaults.gateway_id;
+        let input = AgentSettingsInput {
+            gateway_id: gateway_id.clone(),
+            selection: AgentGatewayPreferences {
+                model: Some("  agent-model  ".into()),
+                deepseek_web_search: true,
+            },
+        };
+        let overridden = update_agent_preferences(&shared, &mut agent, input).unwrap();
+        assert_eq!(overridden.effective_model(), "agent-model");
+        assert!(!overridden.selection.deepseek_web_search);
+        assert_eq!(shared.preferences.model, "shared-model");
+
+        shared.preferences.model = "new-default".into();
         assert_eq!(
-            serde_json::to_value(enabled).unwrap()["deepseekWebSearch"],
-            true
+            resolve_agent_settings(&shared, &agent)
+                .unwrap()
+                .effective_model(),
+            "agent-model"
+        );
+        let previous_endpoint = std::mem::replace(
+            &mut shared.preferences.base_url,
+            "https://other.example/v1".into(),
+        );
+        let alternate = resolve_agent_settings(&shared, &agent).unwrap();
+        assert_ne!(alternate.gateway_id, gateway_id);
+        assert_eq!(alternate.effective_model(), "new-default");
+        let stale = AgentSettingsInput {
+            gateway_id: gateway_id.clone(),
+            selection: AgentGatewayPreferences {
+                model: None,
+                deepseek_web_search: false,
+            },
+        };
+        assert!(update_agent_preferences(&shared, &mut agent, stale).is_err());
+        assert_eq!(agent.len(), 1);
+
+        shared.preferences.base_url = previous_endpoint;
+        assert_eq!(
+            resolve_agent_settings(&shared, &agent)
+                .unwrap()
+                .effective_model(),
+            "agent-model"
+        );
+        let clear = AgentSettingsInput {
+            gateway_id,
+            selection: AgentGatewayPreferences {
+                model: Some("   ".into()),
+                deepseek_web_search: false,
+            },
+        };
+        let cleared = update_agent_preferences(&shared, &mut agent, clear).unwrap();
+        assert!(cleared.selection.model.is_none());
+        assert_eq!(cleared.effective_model(), "new-default");
+    }
+
+    #[test]
+    fn invalid_agent_models_do_not_replace_preferences() {
+        let shared = StoredAiPreferences::default();
+        let mut agent = AgentPreferences::default();
+        for model in ["invalid\nmodel".to_string(), "a".repeat(257)] {
+            let input = AgentSettingsInput {
+                gateway_id: shared.preferences.credential_account(),
+                selection: AgentGatewayPreferences {
+                    model: Some(model),
+                    deepseek_web_search: false,
+                },
+            };
+            assert!(update_agent_preferences(&shared, &mut agent, input).is_err());
+            assert!(agent.is_empty());
+        }
+    }
+
+    #[test]
+    fn agent_settings_use_the_frontend_contract() {
+        let shared = StoredAiPreferences::default();
+        let mut agent = AgentPreferences::default();
+        let input = serde_json::from_value(serde_json::json!({
+            "gatewayId": "openai",
+            "model": "agent-model",
+            "deepseekWebSearch": false
+        }))
+        .unwrap();
+        let saved = update_agent_preferences(&shared, &mut agent, input).unwrap();
+        assert_eq!(
+            serde_json::to_value(saved).unwrap(),
+            serde_json::json!({
+                "gatewayId": "openai",
+                "provider": "openai",
+                "defaultModel": shared.preferences.model,
+                "model": "agent-model",
+                "deepseekWebSearch": false
+            })
         );
     }
 }

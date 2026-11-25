@@ -5,7 +5,7 @@ import { Button } from "../../packages/ui/index.js";
 import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import "./preferences.css";
 
-const providers = {
+export const providers = {
   openai: { label: "OpenAI", model: "gpt-5.4-mini" },
   anthropic: { label: "Anthropic", model: "claude-haiku-4-5-20251001" },
   google: { label: "Google", model: "gemini-3.5-flash-lite" },
@@ -13,17 +13,16 @@ const providers = {
   compatible: { label: "OpenAI 兼容服务", model: "" },
 } as const;
 
-type Provider = keyof typeof providers;
+export type Provider = keyof typeof providers;
 interface AiSettings {
   provider: Provider;
   model: string;
   baseUrl: string;
   primaryLanguage: string;
-  deepseekWebSearch: boolean;
   hasApiKey: boolean;
 }
 
-function errorMessage(error: unknown) {
+export function errorMessage(error: unknown) {
   return typeof error === "string" ? error : "操作失败，请重试。";
 }
 
@@ -49,7 +48,6 @@ export function AiPreferences() {
     || form.model.trim() !== saved.model
     || (form.provider === "compatible" && formBaseUrl !== saved.baseUrl)
     || form.primaryLanguage !== saved.primaryLanguage
-    || form.deepseekWebSearch !== saved.deepseekWebSearch
     || draftKey !== undefined
   ));
 
@@ -86,10 +84,10 @@ export function AiPreferences() {
     setBusy(true);
     setError("");
     setSavedMessage("");
-    const { provider, model, baseUrl, primaryLanguage, deepseekWebSearch } = form;
+    const { provider, model, baseUrl, primaryLanguage } = form;
     try {
       const settings = await invoke<AiSettings>("save_ai_settings", {
-        settings: { provider, model, baseUrl, primaryLanguage, deepseekWebSearch, apiKey: draftKey },
+        settings: { provider, model, baseUrl, primaryLanguage, apiKey: draftKey },
       });
       setSaved(settings);
       setForm(settings);
@@ -104,12 +102,12 @@ export function AiPreferences() {
 
   return (
     <section className="settings-page ai-settings-page" aria-labelledby="ai-settings-heading">
-      <SettingsHeading id="ai-settings-heading" title="AI 设置" />
+      <SettingsHeading id="ai-settings-heading" title="AI 服务" />
       {form ? (
         <form className="settings-form" onSubmit={(event) => { void save(event); }}>
           <div className="ai-settings-fields">
             <fieldset disabled={busy}>
-              <SettingsGroup title="服务与模型">
+              <SettingsGroup title="连接">
                 <SettingsRow label="服务商" htmlFor="ai-provider">
                   <SettingsSelect id="ai-provider" value={form.provider} selectedLabel={providers[form.provider].label} onChange={(event) => {
                     const provider = event.target.value as Provider;
@@ -132,7 +130,7 @@ export function AiPreferences() {
                       }} />
                   </SettingsRow>
                 )}
-                <SettingsRow label="模型" htmlFor="ai-model">
+                <SettingsRow label="默认模型" htmlFor="ai-model" description="供 Keyline 的 AI 功能使用。">
                   <SettingsInput id="ai-model" className="settings-control-wide" value={form.model} required spellCheck={false}
                     autoComplete="off" onChange={(event) => { update({ model: event.target.value }); }} />
                 </SettingsRow>
@@ -171,16 +169,6 @@ export function AiPreferences() {
                     </div>
                   )}
                 </SettingsRow>
-                {form.provider === "deepseek" && (
-                  <SettingsRow label="Agent 联网搜索" htmlFor="ai-deepseek-web-search"
-                    description={<span id="ai-deepseek-web-description">
-                      Agent 可将搜索词或公开网页地址发给 DeepSeek，沿用此 API 密钥并按调用计费。
-                    </span>}>
-                    <SettingsSwitch id="ai-deepseek-web-search" aria-describedby="ai-deepseek-web-description"
-                      checked={form.deepseekWebSearch}
-                      onChange={(event) => { update({ deepseekWebSearch: event.target.checked }); }} />
-                  </SettingsRow>
-                )}
               </SettingsGroup>
               <SettingsGroup title="语言">
                 <SettingsRow label="主语言" htmlFor="ai-language">

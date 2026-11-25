@@ -276,7 +276,7 @@ export class AgentEngine {
         validation(upload?.mimeType, "文件类型", 128);
       }
     }
-    if (!request.connection) throw new Error("请先在 Keyline 的 AI 设置中配置模型。");
+    if (!request.connection) throw new Error("请先在「AI 服务」中配置连接。");
     const api = connect(request.connection);
     const submission = this.store.begin(request, text);
     const active: ActiveRun = { id: submission.id, assistantId: submission.assistantId, phase: "thinking", stopRequested: false };

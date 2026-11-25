@@ -1004,6 +1004,8 @@ pub fn run() {
             ai::ai_settings,
             ai::ai_primary_language,
             ai::save_ai_settings,
+            ai::agent_settings,
+            ai::save_agent_settings,
             agent::agent_snapshot,
             agent::agent_restart,
             agent::agent_tool_output,

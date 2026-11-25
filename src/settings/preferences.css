@@ -42,6 +42,14 @@
 
 .ai-settings-key-status { color: var(--settings-muted); font-size: 12px; white-space: nowrap; }
 
+.agent-settings-gateway {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px 8px;
+}
+
+.agent-settings-model-description { overflow-wrap: anywhere; }
+
 .context-settings-status, .shortcut-settings-gesture {
   color: var(--settings-muted);
   font-size: 12px;

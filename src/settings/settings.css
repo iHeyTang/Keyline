@@ -98,6 +98,7 @@
 
 .settings-navigation-mark[data-page="context"] { background: #356f91; }
 .settings-navigation-mark[data-page="ai"] { background: #755783; }
+.settings-navigation-mark[data-page="agent"] { background: #396e61; }
 .settings-navigation .settings-navigation-mark svg { color: inherit; }
 
 .settings-content {

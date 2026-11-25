@@ -9,7 +9,7 @@ const MAX_URL_LENGTH = 8_192;
 const SEARCH_RESULTS = 5;
 const MODEL_SEARCH_RESULT_BYTES = 4_096;
 const WEB_ERRORS: Partial<Record<number, string>> = {
-  401: "请检查 AI 设置中的 DeepSeek API 密钥。",
+  401: "请检查「AI 服务」中的 DeepSeek API 密钥。",
   402: "DeepSeek 账户余额不足。",
   403: "DeepSeek 无法访问这个网页。",
   404: "未能读取网页正文。",
