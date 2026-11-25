@@ -27,6 +27,15 @@ export function requestsRevision(text: string) {
   return REVISION_REQUEST_ZH.test(request) || REVISION_REQUEST_EN.test(request);
 }
 
+export function isReviewFraming(text: string): boolean {
+  const request = text.trim();
+  // A review clause can refer to an earlier reply, while a named object may introduce separate work.
+  const match = request.match(REVISION_REQUEST_ZH) ?? request.match(REVISION_REQUEST_EN);
+  if (match?.index !== 0) return false;
+  const reference = request.slice(match[0].length).trim();
+  return /^(?:的(?:记录|回答|回复|说法)|(?:这个|那个|上一个|刚才的|前面的|之前的|上次的|原来的)(?:问题|记录|回答|回复|说法|结果)|(?:the |my |your |this |that |previous |earlier )*(?:question|answer|reply|response|result|attempt))?$/iu.test(reference);
+}
+
 export function classifyFollowUp(
   requestText: string,
   attachments: Artifact[],

@@ -1,5 +1,5 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { requestsRevision } from "./follow-up.ts";
+import { isReviewFraming } from "./follow-up.ts";
 import { boundText, type Artifact } from "./protocol.ts";
 import { EXTENSION_LIST, EXTENSION_USE, TOOL_CATALOG } from "./tool-names.ts";
 
@@ -30,7 +30,7 @@ export function capabilityEvidenceScope(text: string): CapabilityEvidenceScope |
   const normalized = text.normalize("NFKC").trim().replace(/[?!。！]+$/u, "");
   const clauses = normalized.split(/[\n。！？!?，,]/u).map((clause) => clause.trim());
   // A standalone status question may follow review wording, but must not consume a separate task.
-  const question = clauses.slice(0, -1).every(requestsRevision) ? clauses.at(-1)! : normalized;
+  const question = clauses.slice(0, -1).every(isReviewFraming) ? clauses.at(-1)! : normalized;
   const asksForInventory = [
     /^(?:(?:请)?(?:列出|列一下|看看|查一下)|给我看)\s*(?:当前|本机|Keyline\s*)?(?:所有|全部)?(?:启用的|已启用的|可用的|已安装的)?(?:插件|扩展)(?:列表|清单)?$/iu,
     /^(?:你(?:现在|目前)?(?:能|可以)(?:调用|使用|用|调)|(?:当前|现在|本机)?有)(?:哪些|什么)(?:可用的)?(?:插件|扩展)[吗呢]?$/u,
