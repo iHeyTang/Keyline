@@ -1,4 +1,4 @@
-use super::{friendly, mole_installation, mole_process, MoleMonitorUpdate};
+use super::{capture_read, friendly, mole_installation, mole_process, MoleMonitorUpdate};
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Read},
@@ -9,6 +9,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
+    time::Duration,
 };
 use tauri::ipc::Channel;
 
@@ -97,6 +98,76 @@ fn terminate(child: &mut Child) {
     }
 }
 
+fn process_field(line: &str) -> Option<(&str, &str)> {
+    line.trim_start().split_once(char::is_whitespace)
+}
+
+fn process_reading(line: &str) -> Option<Value> {
+    let (pid, line) = process_field(line)?;
+    let (cpu, line) = process_field(line)?;
+    let (rss, name) = process_field(line)?;
+    let pid = pid.parse::<u32>().ok()?;
+    let cpu = cpu.parse::<f64>().ok()?;
+    let memory_bytes = rss.parse::<u64>().ok()?.checked_mul(1024)?;
+    let name = name.trim();
+    (cpu.is_finite() && cpu >= 0.0 && !name.is_empty()).then(|| {
+        serde_json::json!({ "pid": pid, "name": name, "cpu": cpu, "memory_bytes": memory_bytes })
+    })
+}
+
+fn sample_processes(monitor: &Monitor) -> Option<Vec<Value>> {
+    // Mole's status stream exposes only a short list of top processes.
+    let mut command = Command::new("/bin/ps");
+    command
+        .args(["-A", "-ww", "-r", "-o", "pid=,pcpu=,rss=,ucomm="])
+        .env("LC_ALL", "C");
+    let captured = capture_read(
+        command,
+        1024 * 1024,
+        Duration::from_millis(500),
+        &|| monitor.stopped(),
+        "进程采样超时。",
+    )
+    .ok()?;
+    (captured.code == 0 && !captured.truncated).then(|| {
+        captured
+            .stdout
+            .lines()
+            .filter_map(process_reading)
+            .collect()
+    })
+}
+
+fn gpu_utilization(output: &str) -> Option<f64> {
+    output
+        .match_indices("\"Device Utilization %\"=")
+        .filter_map(|(index, key)| {
+            output[index + key.len()..]
+                .split(|character: char| !character.is_ascii_digit())
+                .next()?
+                .parse::<f64>()
+                .ok()
+                .filter(|value| *value <= 100.0)
+        })
+        .reduce(f64::max)
+}
+
+fn sample_gpu(monitor: &Monitor) -> Option<f64> {
+    let mut command = Command::new("/usr/sbin/ioreg");
+    command.args(["-r", "-c", "IOAccelerator", "-d", "1", "-w", "0"]);
+    let captured = capture_read(
+        command,
+        1024 * 1024,
+        Duration::from_millis(300),
+        &|| monitor.stopped(),
+        "GPU 采样超时。",
+    )
+    .ok()?;
+    (captured.code == 0 && !captured.truncated)
+        .then(|| gpu_utilization(&captured.stdout))
+        .flatten()
+}
+
 pub(super) fn start(id: String, updates: Channel<MoleMonitorUpdate>) -> Result<(), String> {
     let monitor = Arc::new(Monitor {
         id,
@@ -111,9 +182,35 @@ pub(super) fn start(id: String, updates: Channel<MoleMonitorUpdate>) -> Result<(
             let result = mole_installation()
                 .ok_or_else(|| "请先安装 Mole。".to_owned())
                 .and_then(|(path, _)| {
+                    let mut last_processes: Option<Value> = None;
                     worker.collect(
                         mole_process(&path, &["status", "--watch", "--interval", "1s"]),
-                        |data| {
+                        |mut data| {
+                            let has_mole_gpu_usage = data["gpu"].as_array().is_some_and(|gpus| {
+                                gpus.iter().any(|gpu| {
+                                    gpu["usage"].as_f64().is_some_and(|usage| usage >= 0.0)
+                                })
+                            });
+                            let (processes, gpu_usage) = thread::scope(|scope| {
+                                let gpu = (!has_mole_gpu_usage)
+                                    .then(|| scope.spawn(|| sample_gpu(&worker)));
+                                let processes = sample_processes(&worker);
+                                (processes, gpu.and_then(|task| task.join().ok().flatten()))
+                            });
+                            if let Some(usage) = gpu_usage {
+                                data["gpu_usage"] = Value::from(usage);
+                            }
+                            if let Some(processes) = processes {
+                                last_processes = Some(Value::Array(processes));
+                            } else if last_processes.is_some() {
+                                data["processes_stale"] = Value::Bool(true);
+                            }
+                            if let Some(processes) = &last_processes {
+                                data["processes"] = processes.clone();
+                            }
+                            if worker.stopped() {
+                                return Ok(());
+                            }
                             updates
                                 .send(MoleMonitorUpdate::Sample { data })
                                 .map_err(friendly)
@@ -157,7 +254,30 @@ pub(in crate::extensions::system_utilities) fn stop(id: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::mpsc, time::Duration};
+    use std::sync::mpsc;
+
+    #[test]
+    fn reads_cpu_and_resident_memory_for_active_and_idle_processes() {
+        let process = process_reading("  123  110.5  2048  Sample App Helper").unwrap();
+        assert_eq!(process["name"], "Sample App Helper");
+        assert_eq!(process["pid"], 123);
+        assert_eq!(process["cpu"], 110.5);
+        assert_eq!(process["memory_bytes"], 2 * 1024 * 1024);
+        assert_eq!(process_reading("124 0.0 16 Idle").unwrap()["cpu"], 0.0);
+        assert!(process_reading("PID %CPU RSS COMMAND").is_none());
+    }
+
+    #[test]
+    fn reads_gpu_device_utilization_without_using_renderer_percent() {
+        assert_eq!(
+            gpu_utilization(
+                r#"{"Device Utilization %"=7,"Renderer Utilization %"=85} {"Device Utilization %"=23}"#
+            ),
+            Some(23.0)
+        );
+        assert_eq!(gpu_utilization(r#"{"Device Utilization %"=0}"#), Some(0.0));
+        assert_eq!(gpu_utilization(r#"{"Renderer Utilization %"=85}"#), None);
+    }
 
     #[test]
     fn delivers_samples_before_exit_and_reaps_the_process_on_stop() {
