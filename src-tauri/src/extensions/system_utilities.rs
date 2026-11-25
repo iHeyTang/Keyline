@@ -1,9 +1,65 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tauri::ipc::Channel;
 use tauri::WebviewWindow;
 
 pub(super) const MOLE_ID: &str = "keyline.mole";
 pub(super) const HOMEBREW_ID: &str = "keyline.homebrew";
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MoleMonitorUpdate {
+    Sample { data: Value },
+    Failed { error: String },
+}
+
+fn check_mole_monitor_scope(
+    window: &WebviewWindow,
+    extension_id: &str,
+    subscription: &str,
+) -> Result<(), String> {
+    if window.label() != "launcher"
+        || extension_id != MOLE_ID
+        || uuid::Uuid::parse_str(subscription).is_err()
+    {
+        return Err("此窗口或扩展无法访问 Mole 监控。".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn extension_mole_monitor_start(
+    window: WebviewWindow,
+    extension_id: String,
+    subscription: String,
+    updates: Channel<MoleMonitorUpdate>,
+) -> Result<(), String> {
+    check_mole_monitor_scope(&window, &extension_id, &subscription)?;
+    #[cfg(target_os = "macos")]
+    return macos::start_monitor(window, subscription, updates);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = updates;
+        Err("Mole 扩展仅支持 macOS。".into())
+    }
+}
+
+#[tauri::command]
+pub fn extension_mole_monitor_stop(
+    window: WebviewWindow,
+    extension_id: String,
+    subscription: String,
+) -> Result<(), String> {
+    check_mole_monitor_scope(&window, &extension_id, &subscription)?;
+    #[cfg(target_os = "macos")]
+    macos::mole_monitor::stop(Some(&subscription));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn shutdown_mole_monitor() {
+    macos::mole_monitor::stop(None);
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
@@ -186,6 +242,7 @@ pub(super) fn run_homebrew(
 
 #[cfg(target_os = "macos")]
 mod macos {
+    pub(super) mod mole_monitor;
     mod mole_tasks;
     mod mole_uninstall;
     use std::{
@@ -210,7 +267,7 @@ mod macos {
 
     use super::{
         BrewAction, BrewInstallation, BrewKind, HomebrewRequest, MoleInspection, MoleMode,
-        MoleRequest, MoleTask, MoleTool, HOMEBREW_ID, MOLE_ID,
+        MoleMonitorUpdate, MoleRequest, MoleTask, MoleTool, HOMEBREW_ID, MOLE_ID,
     };
     use crate::extensions::{check_tool_capability, files, friendly, ToolCapability};
 
@@ -228,6 +285,15 @@ mod macos {
     static BREW_OPERATION: Mutex<()> = Mutex::new(());
     static MOLE_OPERATION: Mutex<()> = Mutex::new(());
     static MOLE_CLEANUP: Mutex<MoleCleanup> = Mutex::new(MoleCleanup::Idle);
+
+    pub(super) fn start_monitor(
+        window: WebviewWindow,
+        subscription: String,
+        updates: tauri::ipc::Channel<MoleMonitorUpdate>,
+    ) -> Result<(), String> {
+        check_tool_capability(window.app_handle(), MOLE_ID, ToolCapability::MoleManage)?;
+        mole_monitor::start(subscription, updates)
+    }
 
     enum MoleCleanup {
         Idle,

@@ -146,6 +146,10 @@ export interface MolePreview {
   };
 }
 
+export type MoleMonitorUpdate =
+  | { readonly kind: "sample"; readonly data: Record<string, unknown> }
+  | { readonly kind: "failed"; readonly error: string };
+
 export type MoleCleanupState =
   | { readonly state: "idle" }
   | { readonly state: "scanning" | "cleaning"; readonly elapsedSeconds: number }
@@ -226,6 +230,7 @@ export interface KeylineClient {
     preview(): Promise<MolePreview>;
     clean(input: { token: string }): Promise<UtilityCommandResult>;
     inspect(input: MoleInspection): Promise<Record<string, unknown>>;
+    watchStatus(listener: (update: MoleMonitorUpdate) => void): () => void;
     chooseFolder(): Promise<string | null>;
     previewOptimization(): Promise<{ readonly code: number; readonly output: string }>;
     open(input: { tool: MoleTool; mode: "preview" | "run" }): Promise<UtilityInstallResult>;

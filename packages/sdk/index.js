@@ -54,6 +54,7 @@ function createClient() {
   const requests = new Map();
   const listeners = new Set();
   const recordListeners = new Set();
+  const moleMonitorListeners = new Map();
   let connection;
   let acceptLaunch;
   let launch;
@@ -132,6 +133,11 @@ function createClient() {
       case "records-changed":
         for (const listener of recordListeners) listener();
         break;
+      case "mole-monitor": {
+        const listener = moleMonitorListeners.get(message.id);
+        if (listener && isRecord(message.update)) listener(message.update);
+        break;
+      }
       case "appearance":
         if (isAppearance(message.appearance)) applyAppearance(message.appearance);
         break;
@@ -191,6 +197,19 @@ function createClient() {
         reject(error);
       }
     });
+  }
+
+  function watchMoleStatus(listener) {
+    requireLaunch();
+    if (surface !== "body" || typeof listener !== "function") {
+      throw new TypeError("Mole status needs a listener in the extension body.");
+    }
+    const id = ++nextRequestId;
+    moleMonitorListeners.set(id, listener);
+    post("mole-monitor-start", { id });
+    return () => {
+      if (moleMonitorListeners.delete(id)) post("mole-monitor-stop", { id });
+    };
   }
 
   async function writeText(text, options) {
@@ -344,6 +363,7 @@ function createClient() {
       preview: () => request("mole.preview", undefined, MOLE_PREVIEW_TIMEOUT_MS),
       clean: ({ token }) => request("mole.clean", { token }, UTILITY_CHANGE_TIMEOUT_MS),
       inspect: ({ view, path }) => request("mole.inspect", { view, path }, UTILITY_READ_TIMEOUT_MS),
+      watchStatus: watchMoleStatus,
       chooseFolder: () => request("mole.chooseFolder", undefined, UTILITY_INSTALL_TIMEOUT_MS),
       previewOptimization: () => request("mole.previewOptimization", undefined, MOLE_PREVIEW_TIMEOUT_MS),
       open: ({ tool, mode }) => request("mole.open", { tool, mode }, UTILITY_INSTALL_TIMEOUT_MS),

@@ -1028,6 +1028,8 @@ pub fn run() {
             extensions::local_files::extension_local_files,
             extensions::hosts::extension_hosts,
             extensions::system_utilities::extension_mole,
+            extensions::system_utilities::extension_mole_monitor_start,
+            extensions::system_utilities::extension_mole_monitor_stop,
             extensions::system_utilities::extension_homebrew,
             extensions::records::extension_view_record_begin,
             extensions::records::extension_view_record_write,
@@ -1197,6 +1199,10 @@ pub fn run() {
                 }
             }
             (label @ ("launcher" | "context"), WindowEvent::Destroyed) => {
+                #[cfg(target_os = "macos")]
+                if label == "launcher" {
+                    extensions::system_utilities::shutdown_mole_monitor();
+                }
                 raycast::close_window_views(window.app_handle(), label);
             }
             _ => {}
@@ -1206,7 +1212,10 @@ pub fn run() {
         .run(|app, event| match event {
             RunEvent::Exit => {
                 #[cfg(target_os = "macos")]
-                platform::stop_observing_system_colors();
+                {
+                    extensions::system_utilities::shutdown_mole_monitor();
+                    platform::stop_observing_system_colors();
+                }
                 if let Some(window) = app.get_webview_window("launcher") {
                     geometry::observe(&window);
                 }

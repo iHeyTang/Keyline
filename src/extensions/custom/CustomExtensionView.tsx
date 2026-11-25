@@ -7,6 +7,7 @@ import type { DesktopContext } from "../api";
 import type { CustomTool, ToolLayout } from "../installed-types";
 import { useExtensionEscape } from "../useExtensionEscape";
 import { createRecordBridge } from "./record-requests";
+import { createMoleMonitorBridge } from "./mole-monitor";
 import { systemUtilityRequest } from "./system-utility-requests";
 import { commandArguments } from "./web-commands";
 import "./custom-view.css";
@@ -98,12 +99,19 @@ export function CustomExtensionView({
   const captureSequence = useRef(0);
   const recordBridge = useMemo(() => createRecordBridge(extensionId), [extensionId]);
   const [frames] = useState(() => ({ body: createFrame(), toolbar: createFrame() }));
+  const moleMonitor = useMemo(
+    () => createMoleMonitorBridge(frames.body.token, () => body.current?.contentWindow),
+    [frames],
+  );
   const [toolbarSize, setToolbarSize] = useState({ width: 0, height: 32 });
   const [loadError, setLoadError] = useState(false);
   const notifyReady = useEffectEvent(() => onReady?.());
   const notifyUse = useEffectEvent(() => onUse?.());
 
   useEffect(() => recordBridge.dispose, [recordBridge]);
+  useEffect(() => {
+    if (canManageMole && extensionId === "keyline.mole") return moleMonitor.observeVisibility();
+  }, [canManageMole, extensionId, moleMonitor]);
   useEffect(() => () => { capture.current?.finish(undefined, "扩展页面已关闭。"); }, []);
 
   async function captureForLauncher(): Promise<JsonValue | undefined> {
@@ -170,7 +178,12 @@ export function CustomExtensionView({
         return;
       }
       if (!frame.ready) return;
-      if (data.type === "back") {
+      if ((data.type === "mole-monitor-start" || data.type === "mole-monitor-stop")
+          && surface === "body" && canManageMole && extensionId === "keyline.mole"
+          && typeof data.id === "number" && Number.isSafeInteger(data.id) && data.id > 0) {
+        if (data.type === "mole-monitor-start") moleMonitor.start(data.id);
+        else moleMonitor.stop(data.id);
+      } else if (data.type === "back") {
         onBack();
       } else if (data.type === "capture-handler" && surface === "body" && typeof data.available === "boolean") {
         frame.canCapture = data.available;
@@ -359,7 +372,7 @@ export function CustomExtensionView({
     };
   }, [canCopy, canCaptureClipboard, canGenerateText, canWriteImage, canSaveFiles, canUseRecords, canSearchFiles, canManageHosts,
     canManageMole, canManageHomebrew, context, extensionId,
-    frames, input, layout, onBack, primaryLanguage, recordBridge, searchContext, state, tool.toolbar]);
+    frames, input, layout, moleMonitor, onBack, primaryLanguage, recordBridge, searchContext, state, tool.toolbar]);
 
   useExtensionEscape(onBack);
 
