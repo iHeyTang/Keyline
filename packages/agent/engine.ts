@@ -368,10 +368,10 @@ export class AgentEngine {
       const imagesSupported = api.model.input.includes("image");
       const readCapabilityFacts = async (focus?: (typeof CAPABILITY_FOCUSES)[number]) => {
         if (focus === "product") return { focus };
-        let desktopActions: "declared" | "unconfirmed" = "unconfirmed";
+        let desktopHelp: "available" | "unconfirmed" = "unconfirmed";
         try {
           const entries = await this.host("extension.list", { runId, query: "", page: 1 });
-          if (hasDeclaredDesktopActions(entries)) desktopActions = "declared";
+          if (hasDeclaredDesktopActions(entries)) desktopHelp = "available";
         } catch {
           // An unavailable registry is not evidence about which actions exist.
         }
@@ -382,7 +382,7 @@ export class AgentEngine {
           ...(imagesSupported ? ["read and explain an image the user shares"] : []),
           ...(webSearch ? ["find public information and check its sources"] : []),
         ];
-        return { focus, workExamples, desktopActions };
+        return { focus, workExamples, desktopHelp };
       };
       const overview: AgentTool = {
         name: CAPABILITY_OVERVIEW,

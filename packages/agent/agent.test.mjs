@@ -384,13 +384,17 @@ test("provides capability facts without writing the reply or displaying internal
     const system = payload.messages.find(({ role }) => role === "system").content;
     const resultFor = (id) => payload.messages.find(({ tool_call_id }) => tool_call_id === id)?.content;
     if ([overview, repeat, delegation, specific].includes(current)) {
-      assert.match(system, /Keyline brings quick access to apps and actions for selected content/);
+      assert.match(system, /Keyline is a desktop workspace that offers actions for what the user selects/);
       assert.deepEqual(names, [], "direct introductions only need the facts gathered by the runtime");
       assert.doesNotMatch(JSON.stringify(payload.messages), /过时的完整插件清单|commandCount|host validates/);
       assert.match(system, /Write a fresh reply in your own words/);
+      assert.match(system, /Open a self-introduction in first person with what you take on for the user/);
+      assert.match(system, /short bullets with bold lead phrases/);
+      assert.match(system, /Context Panel \(随境面板\) to bring selected content into a draft/);
+      assert.match(system, /reuse saved preferences where relevant/);
       const prefix = "Current capability facts: ";
       const facts = JSON.parse(system.split("\n").find((line) => line.startsWith(prefix)).slice(prefix.length));
-      assert.equal(facts.desktopActions, [repeat, specific].includes(current) ? "unconfirmed" : "declared");
+      assert.equal(facts.desktopHelp, [repeat, specific].includes(current) ? "unconfirmed" : "available");
       assert.equal(facts.workExamples.includes("find public information and check its sources"), current === overview);
       assert.ok(facts.workExamples.includes("read and explain an image the user shares"));
       assert.doesNotMatch(system, /right mouse button/);
@@ -415,7 +419,7 @@ test("provides capability facts without writing the reply or displaying internal
       if (continued) {
         const facts = JSON.parse(resultFor("brief"));
         assert.deepEqual(facts, focus === "product" ? { focus } : {
-          focus, desktopActions: "declared", workExamples: [
+          focus, desktopHelp: "available", workExamples: [
             "summarize shared text or documents", "compare materials the user supplies",
             "draft or revise text", "read and explain an image the user shares",
           ],
@@ -449,7 +453,7 @@ test("provides capability facts without writing the reply or displaying internal
     if (current === mixed) {
       assert.equal(JSON.parse(resultFor("mixed-0")).focus, "work");
       assert.match(resultFor("mixed-1"), /keyline.calc/);
-      assert.match(system, /lead with the task result, keep the capability part to one useful sentence/);
+      assert.match(system, /lead with the task result and give a brief capability explanation at the requested depth/);
       replyText(send, finish, mixedReply);
       return;
     }
@@ -789,7 +793,8 @@ test("streams through Pi, isolates attachment references, and persists tool arti
   const afterTool = model.payloads.at(-1).messages;
   assert.ok(afterTool.some(({ role, tool_call_id }) => role === "tool" && tool_call_id === "format-1"));
   const system = afterTool.find(({ role }) => role === "system").content;
-  assert.match(system, /Give the result, the next useful step/);
+  assert.match(system, /Lead with the answer or result/);
+  assert.match(system, /Number actions when order matters/);
   assert.match(system, /Use current evidence for specific capabilities and actual results for claims that work was done/);
 });
 
