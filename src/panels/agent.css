@@ -302,6 +302,10 @@
 .agent-composer textarea::placeholder { color: var(--glass-secondary); }
 .agent-composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .agent-composer-restart { margin-inline-end: auto; }
+.agent-composer-restart > .keyline-tooltip {
+  max-inline-size: calc(100vw - 16px);
+  white-space: nowrap;
+}
 .agent-attachments { display: flex; flex-wrap: wrap; gap: 4px; max-height: 64px; overflow: auto; }
 .agent-attachments span {
   display: inline-flex;
