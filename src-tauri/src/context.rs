@@ -27,6 +27,9 @@ static CONFIGURED: AtomicBool = AtomicBool::new(true);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static CONFIG_WRITE: Mutex<()> = Mutex::new(());
 
+#[cfg(target_os = "macos")]
+pub(crate) use native::input::{is_passive_menu, resize_passive_menu, set_passive_menu};
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ContextSnapshot {
@@ -327,6 +330,9 @@ pub(crate) fn setup(_app: &AppHandle) -> Result<(), String> {
                 }
             })
             .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        native::start(request, _app.clone())?;
+        #[cfg(target_os = "windows")]
         native::start(request)?;
     }
     Ok(())

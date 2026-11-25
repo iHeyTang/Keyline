@@ -19,6 +19,8 @@ use super::{
 
 #[path = "macos_image.rs"]
 mod image;
+#[path = "macos_input.rs"]
+pub(super) mod input;
 
 type Ref = *mut c_void;
 
@@ -81,6 +83,12 @@ extern "C" {
     fn AXUIElementSetMessagingTimeout(element: Ref, seconds: f32) -> i32;
     fn AXUIElementCopyElementAtPosition(element: Ref, x: f32, y: f32, result: *mut Ref) -> i32;
     fn AXUIElementCopyAttributeValue(element: Ref, attribute: Ref, result: *mut Ref) -> i32;
+    fn AXUIElementCopyParameterizedAttributeValue(
+        element: Ref,
+        attribute: Ref,
+        parameter: Ref,
+        result: *mut Ref,
+    ) -> i32;
     fn AXUIElementCopyAttributeValues(
         element: Ref,
         attribute: Ref,
@@ -89,6 +97,7 @@ extern "C" {
         result: *mut Ref,
     ) -> i32;
     fn AXUIElementGetPid(element: Ref, pid: *mut i32) -> i32;
+    fn AXValueCreate(kind: u32, value: *const c_void) -> Ref;
     fn AXValueGetTypeID() -> usize;
     fn AXValueGetValue(value: Ref, kind: u32, output: Ref) -> u8;
 }
@@ -113,6 +122,11 @@ const WINDOW_ELEMENTS_LIMIT: usize = 24;
 const WINDOW_CHILD_LIMIT: usize = 10;
 const NAME_LIMIT: usize = 256;
 const URL_LIMIT: usize = 2_048;
+const HIT_RETRY_DELAY: Duration = Duration::from_millis(25);
+const AX_CANNOT_COMPLETE: i32 = -25_204;
+const AX_NOT_IMPLEMENTED: i32 = -25_208;
+const AX_NO_VALUE: i32 = -25_212;
+const AX_CF_RANGE: u32 = 4;
 
 struct CfObject(NonNull<c_void>);
 
@@ -136,18 +150,20 @@ struct MouseTap {
     port: Ref,
     gesture: Gesture<CfObject>,
     captures: SyncSender<(Point, Instant)>,
+    app: tauri::AppHandle,
+    menu_keys: input::MenuKeys,
 }
 
 pub(super) fn permissions() -> (bool, bool) {
     unsafe { (AXIsProcessTrusted() != 0, CGPreflightListenEventAccess()) }
 }
 
-pub(super) fn start(captures: SyncSender<(Point, Instant)>) -> Result<(), String> {
+pub(super) fn start(captures: SyncSender<(Point, Instant)>, app: tauri::AppHandle) -> Result<(), String> {
     thread::Builder::new()
         .name("context-mouse".into())
         .spawn(move || loop {
             if unsafe { AXIsProcessTrusted() != 0 } {
-                run_tap(captures.clone());
+                run_tap(captures.clone(), app.clone());
             }
             thread::sleep(Duration::from_secs(1));
         })
@@ -155,18 +171,23 @@ pub(super) fn start(captures: SyncSender<(Point, Instant)>) -> Result<(), String
     Ok(())
 }
 
-fn run_tap(captures: SyncSender<(Point, Instant)>) {
+fn run_tap(captures: SyncSender<(Point, Instant)>, app: tauri::AppHandle) {
     let mut state = MouseTap {
         port: ptr::null_mut(),
         gesture: Gesture::Idle,
         captures,
+        app,
+        menu_keys: input::MenuKeys::default(),
     };
     unsafe {
-        let mask = (1 << RIGHT_DOWN)
+        let mut mask = (1 << RIGHT_DOWN)
             | (1 << RIGHT_UP)
             | (1 << RIGHT_DRAG)
             | (1 << LEFT_DOWN)
             | (1 << OTHER_DOWN);
+        if CGPreflightListenEventAccess() {
+            mask |= (1 << input::KEY_DOWN) | (1 << input::KEY_UP);
+        }
         let Some(port) = CfObject::from_owned(CGEventTapCreate(
             SESSION_TAP,
             HEAD_INSERT,
@@ -212,6 +233,7 @@ extern "C" fn mouse_event(proxy: Ref, kind: u32, event: Ref, state: Ref) -> Ref 
     let state = unsafe { &mut *state.cast::<MouseTap>() };
     if matches!(kind, TAP_DISABLED_BY_TIMEOUT | TAP_DISABLED_BY_USER_INPUT) {
         state.gesture = Gesture::Idle;
+        state.menu_keys.reset();
         if unsafe { AXIsProcessTrusted() != 0 } {
             unsafe { CGEventTapEnable(state.port, true) };
         }
@@ -220,15 +242,20 @@ extern "C" fn mouse_event(proxy: Ref, kind: u32, event: Ref, state: Ref) -> Ref 
     if event.is_null() {
         return event;
     }
+    if matches!(kind, input::KEY_DOWN | input::KEY_UP) {
+        return if state.menu_keys.handle(&state.app, kind, event) { ptr::null_mut() } else { event };
+    }
     let location = unsafe { CGEventGetLocation(event) };
     let point = Point {
         x: location.x,
         y: location.y,
     };
+    let inside_menu = matches!(kind, LEFT_DOWN | RIGHT_DOWN | OTHER_DOWN)
+        && input::mouse_down(&state.app, point);
 
     match kind {
         RIGHT_DOWN
-            if matches!(state.gesture, Gesture::Idle) && CONFIGURED.load(Ordering::Relaxed) =>
+            if !inside_menu && matches!(state.gesture, Gesture::Idle) && CONFIGURED.load(Ordering::Relaxed) =>
         {
             if let Some(down) = CfObject::from_owned(unsafe { CFRetain(event) }) {
                 state.gesture.press(point, down);
@@ -320,6 +347,32 @@ impl AxReader {
         cf_string(value.as_ptr(), limit)
     }
 
+    fn parameterized_string(
+        &self,
+        element: &CfObject,
+        attribute: &CStr,
+        parameter: &CfObject,
+    ) -> Option<String> {
+        if !self.active() {
+            return None;
+        }
+        let name = ax_attribute_name(attribute)?;
+        let mut result = ptr::null_mut();
+        if unsafe {
+            AXUIElementCopyParameterizedAttributeValue(
+                element.as_ptr(),
+                name.as_ptr(),
+                parameter.as_ptr(),
+                &mut result,
+            )
+        } != 0
+        {
+            return None;
+        }
+        let value = CfObject::from_owned(result)?;
+        selected_text(cf_string(value.as_ptr(), SELECTION_LIMIT * 2)?)
+    }
+
     fn element(&self, element: &CfObject, attribute: &CStr) -> Option<CfObject> {
         let value = self.attribute(element, attribute)?;
         (unsafe { CFGetTypeID(value.as_ptr()) == AXUIElementGetTypeID() }).then_some(value)
@@ -381,6 +434,37 @@ impl AxReader {
 
     fn selection(&self, element: &CfObject) -> Option<String> {
         selected_text(self.string(element, c"AXSelectedText", SELECTION_LIMIT * 2)?)
+    }
+
+    fn character_range_selection(&self, element: &CfObject) -> Option<String> {
+        let value = self.attribute(element, c"AXSelectedTextRange")?;
+        let mut range = CfRange {
+            location: 0,
+            length: 0,
+        };
+        if unsafe {
+            CFGetTypeID(value.as_ptr()) != AXValueGetTypeID()
+                || AXValueGetValue(
+                    value.as_ptr(),
+                    AX_CF_RANGE,
+                    ptr::from_mut(&mut range).cast(),
+                ) == 0
+        } || range.location < 0
+            || range.length <= 0
+        {
+            return None;
+        }
+        range.length = range.length.min((SELECTION_LIMIT * 2) as isize);
+        range.location.checked_add(range.length)?;
+        let bounded = CfObject::from_owned(unsafe {
+            AXValueCreate(AX_CF_RANGE, ptr::from_ref(&range).cast())
+        })?;
+        self.parameterized_string(element, c"AXStringForRange", &bounded)
+    }
+
+    fn marker_range_selection(&self, element: &CfObject) -> Option<String> {
+        let range = self.attribute(element, c"AXSelectedTextMarkerRange")?;
+        self.parameterized_string(element, c"AXStringForTextMarkerRange", &range)
     }
 
     fn node(&self, element: CfObject) -> Option<AxNode> {
@@ -465,21 +549,32 @@ fn pid_of(element: &CfObject) -> Option<i32> {
     (unsafe { AXUIElementGetPid(element.as_ptr(), &mut pid) } == 0 && pid > 0).then_some(pid)
 }
 
-fn hit_element(point: Point) -> Option<CfObject> {
+fn hit_element(reader: &AxReader, point: Point) -> Option<CfObject> {
     unsafe {
         let system = CfObject::from_owned(AXUIElementCreateSystemWide())?;
         AXUIElementSetMessagingTimeout(system.as_ptr(), 0.2);
-        let mut result = ptr::null_mut();
-        if AXUIElementCopyElementAtPosition(
-            system.as_ptr(),
-            point.x as f32,
-            point.y as f32,
-            &mut result,
-        ) != 0
-        {
-            return None;
+        let lookup = || {
+            let mut result = ptr::null_mut();
+            let status = AXUIElementCopyElementAtPosition(
+                system.as_ptr(),
+                point.x as f32,
+                point.y as f32,
+                &mut result,
+            );
+            (status, CfObject::from_owned(result))
+        };
+        match lookup() {
+            (0, hit) => hit,
+            (AX_CANNOT_COMPLETE | AX_NOT_IMPLEMENTED | AX_NO_VALUE, _)
+                if reader.deadline.saturating_duration_since(Instant::now()) > HIT_RETRY_DELAY =>
+            {
+                // The first hit can start the app's accessibility tree before it can answer.
+                thread::sleep(HIT_RETRY_DELAY);
+                let (status, hit) = lookup();
+                (status == 0).then_some(hit).flatten()
+            }
+            _ => None,
         }
-        CfObject::from_owned(result)
     }
 }
 
@@ -552,18 +647,82 @@ fn allows_selection(region: &str) -> bool {
     matches!(region, "text" | "document" | "link")
 }
 
-fn focused_selection(reader: &AxReader, window: &CfObject, pid: i32) -> Option<String> {
+fn focused_path(reader: &AxReader, window: &CfObject, pid: i32) -> Option<Vec<AxNode>> {
     let app = CfObject::from_owned(unsafe { AXUIElementCreateApplication(pid) })?;
     let focused = reader.element(&app, c"AXFocusedUIElement")?;
-    let focused_window = reader.element(&focused, c"AXWindow")?;
-    if unsafe { CFEqual(window.as_ptr(), focused_window.as_ptr()) } == 0 {
-        return None;
-    }
+    let reported = reader.element(&focused, c"AXWindow");
     let path = reader.hierarchy(focused, pid);
-    if path.iter().any(|node| reader.secure(node)) {
+    let focused_window = reported.as_ref().or_else(|| {
+        path.iter()
+            .find(|node| node.role == "AXWindow")
+            .map(|node| &node.element)
+    })?;
+    (unsafe { CFEqual(window.as_ptr(), focused_window.as_ptr()) } != 0).then_some(path)
+}
+
+fn captured_text(
+    reader: &AxReader,
+    path: &[AxNode],
+    window: Option<&CfObject>,
+    pid: i32,
+    region: &str,
+    app_id: &str,
+) -> Option<String> {
+    let page_index = path.iter().position(|node| node.role == "AXWebArea");
+    let page = page_index.map(|index| &path[index]);
+    let local = path
+        .iter()
+        .take(page_index.map_or(6, |index| (index + 1).min(6)));
+    let direct = local
+        .clone()
+        .enumerate()
+        .filter(|(depth, node)| *depth == 0 || allows_selection(region_for(&node.role, app_id)))
+        .find_map(|(_, node)| reader.selection(&node.element))
+        .or_else(|| {
+            let index = page_index.filter(|index| *index >= 6)?;
+            reader.selection(&path[index].element)
+        });
+    if let Some(text) = direct {
+        return Some(text);
+    }
+    if !allows_selection(region) && page.is_none() {
         return None;
     }
-    reader.selection(&path.first()?.element)
+
+    let focused = window.and_then(|window| focused_path(reader, window, pid));
+    if focused
+        .as_ref()
+        .is_some_and(|path| path.iter().any(|node| reader.secure(node)))
+    {
+        return None;
+    }
+    let editor = local.clone().find(|node| editable(&node.role));
+    if let Some(text) = editor.and_then(|node| reader.character_range_selection(&node.element)) {
+        return Some(text);
+    }
+    // WebKit can expose a non-editable selection solely as text markers on the hit document.
+    let marker_owner = page
+        .or_else(|| {
+            local
+                .clone()
+                .find(|node| matches!(node.role.as_str(), "AXDocument" | "AXPDFPage"))
+        })
+        .or(editor);
+    if let Some(text) = marker_owner.and_then(|node| reader.marker_range_selection(&node.element)) {
+        return Some(text);
+    }
+
+    let focused = focused?;
+    if let Some(page) = page {
+        let focused_page = focused.iter().find(|node| node.role == "AXWebArea")?;
+        if unsafe { CFEqual(page.element.as_ptr(), focused_page.element.as_ptr()) } == 0 {
+            return None;
+        }
+    }
+    let element = &focused.first()?.element;
+    reader
+        .selection(element)
+        .or_else(|| reader.character_range_selection(element))
 }
 
 fn semantic_role(role: &str, app_id: &str) -> bool {
@@ -684,20 +843,14 @@ fn describe_hit(
     let secure = path.iter().any(|node| reader.secure(node));
     let kind = element_kind(&target.role, &snapshot.app_id);
     if !secure && kind != "image" {
-        snapshot.selected_text = path
-            .iter()
-            .take(6)
-            .enumerate()
-            .filter(|(depth, node)| {
-                *depth == 0 || allows_selection(region_for(&node.role, &snapshot.app_id))
-            })
-            .find_map(|(_, node)| reader.selection(&node.element))
-            .or_else(|| page.and_then(|node| reader.selection(&node.element)))
-            .or_else(|| {
-                (allows_selection(&snapshot.region) || page.is_some())
-                    .then(|| focused_selection(reader, window?, pid))
-                    .flatten()
-            });
+        snapshot.selected_text = captured_text(
+            reader,
+            &path,
+            window,
+            pid,
+            &snapshot.region,
+            &snapshot.app_id,
+        );
     }
     snapshot.target = Some(ContextElement {
         kind: kind.into(),
@@ -744,7 +897,7 @@ pub(super) fn capture(point: Point) -> ContextSnapshot {
         let reader = AxReader {
             deadline: Instant::now() + CAPTURE_BUDGET,
         };
-        let hit = hit_element(point);
+        let hit = hit_element(&reader, point);
         let pid = hit.as_ref().and_then(pid_of);
         let app = match pid {
             Some(pid) => NSRunningApplication::runningApplicationWithProcessIdentifier(pid),

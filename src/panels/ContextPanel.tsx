@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { executeRaycastCommand, menuCommandId, raycastMenuCommand, type PackageCommand, type PackageViewCommand,
   type RaycastMenuCommand } from "../extensions/commands";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
@@ -18,6 +18,8 @@ import { contextPreferenceScopes, createCommandUse, keepCommandOrder, rankComman
 import "./context.css";
 
 const agentChoice = "context-agent";
+
+type MenuKey = "Escape" | "ArrowDown" | "ArrowUp" | "Enter";
 
 function errorMessage(error: unknown) {
   return typeof error === "string" ? error : "操作失败，请重试。";
@@ -42,6 +44,9 @@ export function ContextPanel() {
   const { history, refresh: refreshPreferences, record: recordUse, beginDetail, stopDetail,
     detailReady, currentDetail, recordDetail } = useCommandPreferences();
   const showingDetail = view !== null || registeredView !== null;
+  const onPassiveKey = useEffectEvent(({ contextId, key }: { contextId: string; key: MenuKey }) => {
+    if (!showingDetail && contextId === snapshot?.contextId) handleMenuKey(key);
+  });
 
   useEffect(() => {
     let mounted = true;
@@ -98,13 +103,14 @@ export function ContextPanel() {
         if (isCurrent()) {
           setLoading(false);
           const menu = panel.current;
-          if (menu && !menu.contains(document.activeElement)) menu.focus();
+          if (document.hasFocus() && menu && !menu.contains(document.activeElement)) menu.focus();
         }
       }
     }
     void Promise.all([
       listen("context-opened", () => { void readContext(); }).then(keep),
       listen("context-closed", clear).then(keep),
+      listen<{ contextId: string; key: MenuKey }>("context-menu-key", ({ payload }) => onPassiveKey(payload)).then(keep),
       listen("keyline-extensions-changed", invalidateRegistrations).then(keep),
       listen("ai-config-changed", invalidateRegistrations).then(keep),
     ]).then(() => { if (mounted) return readContext(); }).catch((failure: unknown) => {
@@ -121,7 +127,7 @@ export function ContextPanel() {
   }, [refreshPreferences, stopDetail]);
 
   useEffect(() => {
-    if (!showingDetail) panel.current?.focus();
+    if (!showingDetail && document.hasFocus()) panel.current?.focus();
   }, [showingDetail]);
 
   useLayoutEffect(() => {
@@ -201,11 +207,20 @@ export function ContextPanel() {
   }
 
   function run(command: ExtensionCommand, viewAction?: ViewAction, entry?: RaycastMenuCommand, selection?: CommandUse) {
+    if (!snapshot) return;
     const existingUse = currentDetail();
     void action(async (isCurrent) => {
       const result = await executeRaycastCommand(command, { surface: "context", action: viewAction, openView: view });
       if (viewAction && !result.view?.result.confirmation) recordUse(existingUse);
       else if (!result.view) recordUse(selection);
+      if (result.view && entry && isCurrent()) {
+        try {
+          await invoke("focus_context_detail", { contextId: snapshot.contextId });
+        } catch (failure) {
+          await closeExtensionSession(result.view.session).catch(() => {});
+          throw failure;
+        }
+      }
       if (!isCurrent()) {
         if (result.view) await closeExtensionSession(result.view.session);
         return;
@@ -223,9 +238,9 @@ export function ContextPanel() {
   }
 
   function activate(index: number, deliberate: boolean) {
-    if (pending.current) return;
+    if (pending.current || !snapshot) return;
     const selected = actions[index];
-    if (canAskAgent && index === actions.length && snapshot) {
+    if (canAskAgent && index === actions.length) {
       void action(() => invoke("open_context_in_launcher", {
         contextId: snapshot.contextId, target: { kind: "agent" } satisfies ContextHandoffTarget,
       }));
@@ -241,8 +256,12 @@ export function ContextPanel() {
         if (isCurrent() && text) setFeedback({ id: menuCommandId(selected), text });
       });
     } else if ("open" in selected) {
-      beginDetail(selection);
-      setRegisteredView(selected);
+      void action(async (isCurrent) => {
+        await invoke("focus_context_detail", { contextId: snapshot.contextId });
+        if (!isCurrent()) return;
+        beginDetail(selection);
+        setRegisteredView(selected);
+      });
     } else {
       run(selected.command, undefined, selected, selection);
     }
@@ -272,21 +291,27 @@ export function ContextPanel() {
     });
   }
 
-  function keyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      if (!event.repeat) dismiss();
-    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      if (!count || pending.current) return;
-      event.preventDefault();
+  function handleMenuKey(key: MenuKey, repeat = false) {
+    if (key === "Escape") {
+      if (!repeat) dismiss();
+    } else if (key === "ArrowDown" || key === "ArrowUp") {
+      if (!count || pending.current) return false;
       lockOrder();
-      const step = event.key === "ArrowDown" ? 1 : -1;
+      const step = key === "ArrowDown" ? 1 : -1;
       const next = (active + step + count) % count;
       setActiveId(choices[next]);
-      document.getElementById(`context-action-${next}`)?.focus();
-    } else if (event.key === "Enter" && event.target === panel.current) {
-      event.preventDefault();
-      if (!event.repeat) activate(active, activeId !== undefined);
+      if (document.hasFocus()) document.getElementById(`context-action-${next}`)?.focus();
+    } else if (key === "Enter" && !repeat) {
+      activate(active, activeId !== undefined);
+    }
+    return true;
+  }
+
+  function keyDown(event: KeyboardEvent<HTMLElement>) {
+    const { key } = event;
+    if (key === "Escape" || key === "ArrowDown" || key === "ArrowUp"
+      || (key === "Enter" && event.target === panel.current)) {
+      if (handleMenuKey(key, event.repeat)) event.preventDefault();
     }
   }
 

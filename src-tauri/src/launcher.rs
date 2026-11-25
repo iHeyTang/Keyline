@@ -419,6 +419,13 @@ fn handoff_context(
         if !visible {
             let _ = launcher.hide();
         }
+        #[cfg(target_os = "macos")]
+        if context::is_passive_menu() {
+            let _ = platform::show_context_menu(window);
+        } else {
+            let _ = window.set_focus();
+        }
+        #[cfg(not(target_os = "macos"))]
         let _ = window.set_focus();
         return Err(error);
     }
@@ -469,6 +476,80 @@ fn dismiss_context(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn focus_context_detail(window: WebviewWindow, context_id: String) -> Result<(), String> {
+    if window.label() != "context" {
+        return Err("当前窗口不是随境面板。".into());
+    }
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    let detail = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let focus = || -> Result<(), String> {
+                if !context_is_current(&detail, &context_id) {
+                    return Err("随境操作已关闭。".into());
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    detail
+                        .set_focusable(true)
+                        .map_err(|error| error.to_string())?;
+                    detail.set_focus().map_err(|error| error.to_string())?;
+                    context::set_passive_menu(None);
+                }
+                Ok(())
+            };
+            let _ = send.try_send(focus());
+        })
+        .map_err(|error| error.to_string())?;
+    receive
+        .recv()
+        .await
+        .ok_or_else(|| "无法打开随境操作。".to_owned())?
+}
+
+fn context_is_current(window: &WebviewWindow, id: &str) -> bool {
+    if window
+        .state::<ClosingPanels>()
+        .0
+        .lock()
+        .unwrap()
+        .contains_key("context")
+    {
+        return false;
+    }
+    window
+        .state::<ContextPanel>()
+        .0
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|context| context.id == id && !context.handing_off)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn context_menu_input(app: &AppHandle, context_id: String, key: Option<&'static str>) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("context") else {
+            return;
+        };
+        if !context_is_current(&window, &context_id) {
+            return;
+        }
+        if let Some(key) = key {
+            if context::is_passive_menu() {
+                let _ = window.emit(
+                    "context-menu-key",
+                    serde_json::json!({ "contextId": context_id, "key": key }),
+                );
+            }
+        } else {
+            let _ = close_panel(&window, false);
+        }
+    });
+}
+
+#[tauri::command]
 fn set_context_panel_height(window: WebviewWindow, height: Option<u32>) -> Result<(), String> {
     if window.label() != "context" {
         return Err("随境面板当前未打开。".into());
@@ -508,6 +589,10 @@ fn set_context_panel_height(window: WebviewWindow, height: Option<u32>) -> Resul
                 if let Err(error) = resize_context_panel(&window, point, height) {
                     eprintln!("Could not resize context panel: {error}");
                 }
+                #[cfg(target_os = "macos")]
+                if let Ok(Some(bounds)) = platform::context_menu_bounds(&window) {
+                    context::resize_passive_menu(bounds);
+                }
             }
         })
         .map_err(|error| error.to_string())
@@ -538,6 +623,13 @@ fn open_panel(window: &WebviewWindow, new_session: bool) -> tauri::Result<()> {
         raycast::open_window_views(window.app_handle(), window.label());
     }
     let _ = window.emit_to(window.label(), "panel-motion", "opening");
+    #[cfg(target_os = "macos")]
+    let shown = if window.label() == "context" {
+        platform::show_context_menu(window)
+    } else {
+        window.show().and_then(|()| window.set_focus())
+    };
+    #[cfg(not(target_os = "macos"))]
     let shown = window.show().and_then(|()| window.set_focus());
     if new_session && shown.is_err() {
         raycast::close_window_views(window.app_handle(), window.label());
@@ -590,6 +682,10 @@ pub(crate) fn close_panel(window: &WebviewWindow, restore: bool) -> tauri::Resul
         *window.state::<LauncherSuspended>().0.lock().unwrap() = false;
         window.state::<LauncherContext>().0.lock().unwrap().take();
         geometry::observe(window);
+    }
+    #[cfg(target_os = "macos")]
+    if window.label() == "context" {
+        context::set_passive_menu(None);
     }
     raycast::close_window_views(window.app_handle(), window.label());
 
@@ -699,8 +795,9 @@ fn show_context_window(
         && app
             .get_webview_window("launcher")
             .is_some_and(|launcher| launcher.is_focused().unwrap_or(false));
+    let id = uuid::Uuid::new_v4().to_string();
     *app.state::<ContextPanel>().0.lock().unwrap() = Some(OpenContext {
-        id: uuid::Uuid::new_v4().to_string(),
+        id: id.clone(),
         snapshot,
         previous_focus,
         inherits_launcher_focus,
@@ -711,6 +808,10 @@ fn show_context_window(
     if let Err(error) = open_panel(&window, true) {
         app.state::<ContextPanel>().0.lock().unwrap().take();
         return Err(error);
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(Some(bounds)) = platform::context_menu_bounds(&window) {
+        context::set_passive_menu(Some((id, bounds)));
     }
     window.emit("context-opened", ())
 }
@@ -999,6 +1100,7 @@ pub fn run() {
             pinned::take_pinned_extension,
             pinned::close_pinned_extension,
             dismiss_context,
+            focus_context_detail,
             set_context_panel_height,
             show_settings,
             show_extension_manager,
@@ -1082,6 +1184,7 @@ pub fn run() {
                 .inner_size(context_size.width, context_size.height)
                 .visible(false)
                 .focused(false)
+                .accept_first_mouse(cfg!(target_os = "macos"))
                 .decorations(false)
                 .resizable(false)
                 .always_on_top(true)
@@ -1191,6 +1294,10 @@ pub fn run() {
                 }
             }
             ("context", WindowEvent::Focused(false)) => {
+                #[cfg(target_os = "macos")]
+                if context::is_passive_menu() {
+                    return;
+                }
                 let active = window.app_handle().state::<ContextPanel>();
                 let handing_off = active
                     .0

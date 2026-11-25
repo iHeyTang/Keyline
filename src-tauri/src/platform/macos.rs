@@ -274,6 +274,37 @@ pub fn has_modal_dialog(window: &tauri::WebviewWindow) -> bool {
             .is_some()
 }
 
+pub fn show_context_menu(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let _main_thread = MainThreadMarker::new()
+        .ok_or_else(|| std::io::Error::other("context menu must be shown on the main thread"))?;
+    let pointer = window.ns_window()?;
+    window.set_focusable(false)?;
+    let native = unsafe { &*pointer.cast::<NSWindow>() };
+    // Tauri's show() makes the window key on macOS. Ordering it directly
+    // keeps the source application's focused window and text selection intact.
+    native.orderFrontRegardless();
+    Ok(())
+}
+
+pub fn context_menu_bounds(window: &tauri::WebviewWindow) -> tauri::Result<Option<[f64; 4]>> {
+    let marker = MainThreadMarker::new()
+        .ok_or_else(|| std::io::Error::other("context menu bounds need the main thread"))?;
+    let Some(primary) = NSScreen::screens(marker).firstObject() else {
+        return Ok(None);
+    };
+    let primary_frame = primary.frame();
+    let screen_top = primary_frame.origin.y + primary_frame.size.height;
+    let pointer = window.ns_window()?;
+    let frame = unsafe { &*pointer.cast::<NSWindow>() }.frame();
+    let inset = CONTEXT_SHADOW_INSET;
+    Ok(Some([
+        frame.origin.x + inset,
+        screen_top - frame.origin.y - frame.size.height + inset,
+        frame.origin.x + frame.size.width - inset,
+        screen_top - frame.origin.y - inset,
+    ]))
+}
+
 fn cocoa_top_left(
     marker: MainThreadMarker,
     position: tauri::LogicalPosition<f64>,
