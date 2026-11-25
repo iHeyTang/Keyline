@@ -11,6 +11,8 @@ import { ExtensionManager } from "../settings/ExtensionManager";
 import { Settings } from "../settings/Settings";
 import { LauncherFrame } from "./LauncherFrame";
 import { startWebCommands } from "../extensions/custom/web-commands";
+import { PinnedExtensionView } from "../extensions/PinnedExtensionView";
+import { PINNED_EXTENSION_PREFIX } from "../extensions/pinned-extension";
 
 type PanelPhase = "opening" | "closing";
 
@@ -92,8 +94,9 @@ function watchPanelMotion(root: HTMLElement, label: "context" | "launcher") {
 
 const root = document.getElementById("root")!;
 const label = isTauri() ? getCurrentWindow().label : "launcher";
-document.documentElement.dataset.window = label;
-if (label === "launcher") {
+const pinned = label.startsWith(PINNED_EXTENSION_PREFIX);
+document.documentElement.dataset.window = pinned ? "pinned-extension" : label;
+if (label === "launcher" || pinned) {
   const preventFileNavigation = (event: DragEvent) => {
     if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
   };
@@ -103,15 +106,15 @@ if (label === "launcher") {
 if (isTauri()) {
   if (label === "launcher" || label === "context") {
     watchPanelMotion(root, label);
-    startWebCommands(label);
   }
-  if (label === "settings" || label === "extensions") watchSystemColors(document.documentElement);
-  invoke<string>("desktop_material").then((material) => {
+  if (label === "launcher" || label === "context" || pinned) startWebCommands(label);
+  if (label === "settings" || label === "extensions" || pinned) watchSystemColors(document.documentElement);
+  if (!pinned) void invoke<string>("desktop_material").then((material) => {
     document.documentElement.dataset.material = material;
   }).catch(() => {});
 }
 createRoot(root).render(
-  label === "context" ? <ContextPanel /> : label === "settings" ? <Settings /> :
+  pinned ? <PinnedExtensionView /> : label === "context" ? <ContextPanel /> : label === "settings" ? <Settings /> :
     label === "extensions" ? <ExtensionManager /> :
     isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />,
 );

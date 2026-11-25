@@ -344,6 +344,9 @@ pub async fn extension_choose_folder(
     window: WebviewWindow,
     extension_id: String,
 ) -> Result<Option<LocalPath>, String> {
+    if !super::allows_extension(&window, &extension_id) {
+        return Err("此窗口无法选择目录。".into());
+    }
     let slot = files::window_slot(window.label()).ok_or("此窗口无法选择目录。")?;
     let app = window.app_handle().clone();
     let checked_id = extension_id.clone();
@@ -387,7 +390,7 @@ pub async fn extension_local_files(
     query: Option<String>,
     mode: Option<String>,
 ) -> Result<Value, String> {
-    if files::window_slot(window.label()).is_none() {
+    if !super::allows_extension(&window, &extension_id) {
         return Err("此窗口无法查询本地文件。".into());
     }
     let app = window.app_handle().clone();

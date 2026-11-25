@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-use crate::extensions::{self, custom_views, records, ExtensionStore, ToolCapability};
+use crate::extensions::{self, records, ExtensionStore, ToolCapability};
 
 #[path = "system_clipboard/legacy.rs"]
 mod legacy;
@@ -431,8 +431,8 @@ pub(crate) fn ignore_image_write(app: &AppHandle, id: &str, pixels: &RgbaImage) 
     );
 }
 
-fn capture_window(window: &WebviewWindow) -> Result<(), String> {
-    if custom_views::allowed_window(window.label()) {
+fn capture_window(window: &WebviewWindow, extension_id: &str) -> Result<(), String> {
+    if extensions::allows_extension(window, extension_id) {
         Ok(())
     } else {
         Err("此窗口无法使用剪贴板记录能力。".into())
@@ -444,7 +444,7 @@ pub async fn extension_clipboard_capture_status(
     window: WebviewWindow,
     extension_id: String,
 ) -> Result<bool, String> {
-    capture_window(&window)?;
+    capture_window(&window, &extension_id)?;
     extensions::extension_job(window.app_handle().clone(), move |app| {
         authorized(app, &extension_id)?;
         Ok(load_preferences(app)?
@@ -461,7 +461,7 @@ pub async fn extension_clipboard_set_capture(
     extension_id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    capture_window(&window)?;
+    capture_window(&window, &extension_id)?;
     extensions::extension_job(window.app_handle().clone(), move |app| {
         authorized(app, &extension_id)?;
         let mut preferences = load_preferences(app)?;

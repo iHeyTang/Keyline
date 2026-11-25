@@ -42,8 +42,25 @@ struct Panel {
 #[derive(Default)]
 struct Registry {
     panels: BTreeMap<String, Panel>,
-    workers: BTreeMap<String, WorkerSlot>,
+    workers: BTreeMap<WorkerKey, WorkerSlot>,
     shutting_down: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct WorkerKey {
+    extension: String,
+    pinned_window: Option<String>,
+}
+
+impl WorkerKey {
+    fn new(extension: &str, window: Option<&str>) -> Self {
+        Self {
+            extension: extension.to_owned(),
+            pinned_window: window
+                .filter(|label| crate::launcher::pinned::is_pinned_label(label))
+                .map(str::to_owned),
+        }
+    }
 }
 
 struct WorkerSlot {
@@ -54,20 +71,54 @@ struct WorkerSlot {
 #[derive(Default)]
 pub(super) struct Workers(Mutex<Registry>);
 
-pub(super) type ClosedWorkers = Vec<(String, Arc<Worker>)>;
+pub(super) type ClosedWorkers = Vec<Arc<Worker>>;
 
 impl Registry {
-    fn cancel_where(&self, predicate: impl Fn(&str, &WorkerSlot) -> bool) -> ClosedWorkers {
+    fn cancel_where(&self, predicate: impl Fn(&WorkerKey, &WorkerSlot) -> bool) -> ClosedWorkers {
         self.workers
             .iter()
-            .filter_map(|(id, slot)| {
-                if !predicate(id, slot) {
+            .filter_map(|(key, slot)| {
+                if !predicate(key, slot) {
                     return None;
                 }
                 slot.worker.cancelled.store(true, Ordering::Release);
-                Some((id.clone(), slot.worker.clone()))
+                Some(slot.worker.clone())
             })
             .collect()
+    }
+
+    fn cancel_panel_workers(&self, window: &str) -> ClosedWorkers {
+        self.cancel_where(|_, worker| {
+            worker
+                .session
+                .as_ref()
+                .is_some_and(|session| session.window == window)
+        })
+    }
+
+    fn view_slot(
+        &self,
+        key: &WorkerKey,
+        command: &str,
+        window: &str,
+        token: &str,
+    ) -> Result<&WorkerSlot, String> {
+        let panel = self
+            .panels
+            .get(window)
+            .filter(|panel| panel.open && !panel.closed_sessions.contains(token))
+            .ok_or(EXPIRED_VIEW)?;
+        self.workers
+            .get(key)
+            .filter(|slot| {
+                slot.worker.command == command
+                    && slot.session.as_ref().is_some_and(|session| {
+                        session.window == window
+                            && session.generation == panel.generation
+                            && session.token == token
+                    })
+            })
+            .ok_or_else(|| EXPIRED_VIEW.into())
     }
 }
 
@@ -78,12 +129,13 @@ impl Workers {
         panel.generation = panel.generation.wrapping_add(1);
         panel.open = open;
         panel.closed_sessions.clear();
-        registry.cancel_where(|_, worker| {
-            worker
-                .session
-                .as_ref()
-                .is_some_and(|session| session.window == window)
-        })
+        registry.cancel_panel_workers(window)
+    }
+
+    pub(super) fn destroy_panel(&self, window: &str) -> ClosedWorkers {
+        let mut registry = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        registry.panels.remove(window);
+        registry.cancel_panel_workers(window)
     }
 
     pub(super) fn session(&self, window: &str, token: String) -> Result<Session, String> {
@@ -122,7 +174,7 @@ impl Workers {
         self.0
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .cancel_where(|key, _| key == id)
+            .cancel_where(|key, _| key.extension == id)
     }
 
     pub(super) fn transfer_context_view(
@@ -132,23 +184,9 @@ impl Workers {
         token: &str,
     ) -> Result<ClosedWorkers, String> {
         let mut registry = self.0.lock().map_err(friendly)?;
-        let source = registry
-            .panels
-            .get("context")
-            .filter(|panel| panel.open && !panel.closed_sessions.contains(token))
-            .ok_or(EXPIRED_VIEW)?;
+        let key = WorkerKey::new(id, None);
         let worker = registry
-            .workers
-            .get(id)
-            .filter(|slot| {
-                slot.worker.command == command
-                    && slot.session.as_ref().is_some_and(|session| {
-                        session.window == "context"
-                            && session.generation == source.generation
-                            && session.token == token
-                    })
-            })
-            .ok_or(EXPIRED_VIEW)?
+            .view_slot(&key, command, "context", token)?
             .worker
             .clone();
         let _request = worker.claim()?;
@@ -164,17 +202,64 @@ impl Workers {
             token: token.to_owned(),
             generation: destination.generation,
         };
-        let closed = registry.cancel_where(|_, slot| {
-            slot.session
-                .as_ref()
-                .is_some_and(|session| session.window == "launcher")
-        });
+        let closed = registry.cancel_panel_workers("launcher");
         registry
             .workers
-            .get_mut(id)
+            .get_mut(&key)
             .expect("validated view slot")
             .session = Some(session);
         Ok(closed)
+    }
+
+    pub(super) fn validate_launcher_view(
+        &self,
+        id: &str,
+        command: &str,
+        token: &str,
+    ) -> Result<(), String> {
+        let registry = self.0.lock().map_err(friendly)?;
+        let slot = registry.view_slot(&WorkerKey::new(id, None), command, "launcher", token)?;
+        let _request = slot.worker.claim()?;
+        slot.worker.active()
+    }
+
+    pub(super) fn move_view(
+        &self,
+        id: &str,
+        command: &str,
+        token: &str,
+        source: &str,
+        destination: &str,
+    ) -> Result<(), String> {
+        let mut registry = self.0.lock().map_err(friendly)?;
+        let source_key = WorkerKey::new(id, Some(source));
+        let destination_key = WorkerKey::new(id, Some(destination));
+        let worker = registry
+            .view_slot(&source_key, command, source, token)?
+            .worker
+            .clone();
+        let generation = registry
+            .panels
+            .get(destination)
+            .filter(|panel| panel.open && !panel.closed_sessions.contains(token))
+            .ok_or(EXPIRED_VIEW)?
+            .generation;
+        if registry.workers.contains_key(&destination_key) {
+            return Err("此扩展正在目标窗口中运行。".into());
+        }
+        let _request = worker.claim()?;
+        worker.active()?;
+        let mut slot = registry
+            .workers
+            .remove(&source_key)
+            .expect("validated view slot");
+        slot.session = Some(Session {
+            window: destination.into(),
+            token: token.into(),
+            generation,
+        });
+        registry.workers.insert(destination_key, slot);
+        Ok(())
     }
 
     pub(super) fn validate_claim(
@@ -186,7 +271,10 @@ impl Workers {
         let registry = self.0.lock().map_err(friendly)?;
         registry
             .workers
-            .get(id)
+            .get(&WorkerKey::new(
+                id,
+                session.map(|item| item.window.as_str()),
+            ))
             .filter(|slot| Arc::ptr_eq(&slot.worker, worker) && slot.session.as_ref() == session)
             .ok_or(EXPIRED_VIEW)?;
         worker.active()
@@ -206,6 +294,7 @@ impl Workers {
         action: bool,
     ) -> Result<Arc<Worker>, String> {
         let mut registry = self.0.lock().map_err(friendly)?;
+        let key = WorkerKey::new(id, session.as_ref().map(|item| item.window.as_str()));
         let existing = loop {
             if registry.shutting_down {
                 return Err("Keyline 正在退出。".into());
@@ -220,12 +309,12 @@ impl Workers {
                     return Err(EXPIRED_VIEW.into());
                 }
             }
-            match registry.workers.get(id) {
+            match registry.workers.get(&key) {
                 Some(slot) if slot.worker.cancelled.load(Ordering::Acquire) => {
                     // Reap an older process before a new reservation for the same ID.
                     let worker = slot.worker.clone();
                     drop(registry);
-                    self.release(id, &worker);
+                    self.release(&worker);
                     registry = self.0.lock().map_err(friendly)?;
                 }
                 existing => break existing,
@@ -247,7 +336,7 @@ impl Workers {
             process: Mutex::new(None),
         });
         registry.workers.insert(
-            id.to_owned(),
+            key,
             WorkerSlot {
                 worker: worker.clone(),
                 session,
@@ -256,7 +345,7 @@ impl Workers {
         Ok(worker)
     }
 
-    pub(super) fn release(&self, id: &str, worker: &Arc<Worker>) {
+    pub(super) fn release(&self, worker: &Arc<Worker>) {
         worker.cancelled.store(true, Ordering::Release);
         // Keep the registry slot until the process is reaped. Arc identity prevents a
         // late close or error from removing a more recent run of the same extension.
@@ -265,18 +354,14 @@ impl Workers {
             drop(process.take());
         }
         let mut registry = self.0.lock().unwrap_or_else(|err| err.into_inner());
-        if registry
+        registry
             .workers
-            .get(id)
-            .is_some_and(|current| Arc::ptr_eq(&current.worker, worker))
-        {
-            registry.workers.remove(id);
-        }
+            .retain(|_, slot| !Arc::ptr_eq(&slot.worker, worker));
     }
 
     pub(super) fn reap(&self, closed: ClosedWorkers) {
-        for (id, worker) in closed {
-            self.release(&id, &worker);
+        for worker in closed {
+            self.release(&worker);
         }
     }
 }
@@ -522,7 +607,7 @@ mod tests {
             .transfer_context_view("uuid", "history", FIRST)
             .unwrap();
         assert_eq!(closed.len(), 1);
-        assert!(Arc::ptr_eq(&closed[0].1, &old_view));
+        assert!(Arc::ptr_eq(&closed[0], &old_view));
         assert!(old_view.active().is_err());
         assert!(workers
             .validate_claim("uuid", &view, Some(&context))
@@ -541,5 +626,57 @@ mod tests {
             .is_ok());
         workers.reap(workers.cancel_session("launcher", FIRST));
         assert!(view.active().is_err());
+    }
+
+    #[test]
+    fn pinned_views_own_their_workers_after_launcher_reopens() {
+        let workers = Workers::default();
+        let pinned = "pinned-extension-11111111-1111-4111-8111-111111111111";
+        workers.set_panel("launcher", true);
+        workers.set_panel(pinned, true);
+        let source = workers.session("launcher", FIRST.into()).unwrap();
+        let view = workers
+            .reserve("uuid", "history", Some(source.clone()), false)
+            .unwrap();
+        workers
+            .validate_launcher_view("uuid", "history", FIRST)
+            .unwrap();
+        let in_flight = view.claim().unwrap();
+        assert!(workers
+            .move_view("uuid", "history", FIRST, "launcher", pinned)
+            .is_err());
+        drop(in_flight);
+        workers
+            .move_view("uuid", "history", FIRST, "launcher", pinned)
+            .unwrap();
+        workers
+            .move_view("uuid", "history", FIRST, pinned, "launcher")
+            .unwrap();
+        workers
+            .move_view("uuid", "history", FIRST, "launcher", pinned)
+            .unwrap();
+        assert!(workers
+            .reserve("uuid", "history", Some(source), true)
+            .is_err());
+        let destination = workers.session(pinned, FIRST.into()).unwrap();
+        let action = workers
+            .reserve("uuid", "history", Some(destination), true)
+            .unwrap();
+        assert!(Arc::ptr_eq(&action, &view));
+
+        workers.reap(workers.cancel_session("launcher", FIRST));
+        workers.reap(workers.set_panel("launcher", false));
+        workers.set_panel("launcher", true);
+        let next = workers.session("launcher", SECOND.into()).unwrap();
+        let next = workers
+            .reserve("uuid", "history", Some(next), false)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&next, &view));
+        assert!(view.active().is_ok());
+
+        workers.reap(workers.destroy_panel(pinned));
+        assert!(view.active().is_err());
+        assert!(workers.session(pinned, FIRST.into()).is_err());
+        assert!(next.active().is_ok());
     }
 }

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ReactElement } from "react";
 import type { JsonValue, ToolLayout } from "../../packages/sdk/index.js";
 import type { Searchable } from "../shared/search";
+import type { PinnedRegisteredLaunch } from "./pinned-extension";
 import { closeExtensionSession, createExtensionSession } from "./raycast/session";
 import type { CommandResult, ExtensionCommand, OpenView, ViewAction } from "./raycast/types";
 
@@ -28,11 +29,12 @@ export interface PackageViewTarget {
 export type PackageViewCommand = MenuEntry & {
   kind: "registered";
   open: PackageViewTarget;
+  pinnedLaunch(state?: JsonValue): Promise<PinnedRegisteredLaunch>;
   render(controls: {
     onBack(): void;
     onReady?(): void;
     onUse?(): void;
-    surface: "context" | "launcher";
+    surface: "context" | "launcher" | "pinned";
     state?: JsonValue;
   }): ReactElement;
 };
@@ -67,7 +69,7 @@ export function menuCommandId(command: MenuCommand) {
 }
 
 export async function executeRaycastCommand(command: ExtensionCommand, options: {
-  surface: "context" | "launcher";
+  surface: "context" | "launcher" | "pinned";
   args?: Record<string, string>;
   action?: ViewAction;
   openView?: OpenView | null;

@@ -18,8 +18,8 @@ fn check_mole_monitor_scope(
     extension_id: &str,
     subscription: &str,
 ) -> Result<(), String> {
-    if window.label() != "launcher"
-        || extension_id != MOLE_ID
+    if extension_id != MOLE_ID
+        || !super::allows_launcher_extension(window, extension_id)
         || uuid::Uuid::parse_str(subscription).is_err()
     {
         return Err("此窗口或扩展无法访问 Mole 监控。".into());
@@ -52,13 +52,18 @@ pub fn extension_mole_monitor_stop(
 ) -> Result<(), String> {
     check_mole_monitor_scope(&window, &extension_id, &subscription)?;
     #[cfg(target_os = "macos")]
-    macos::mole_monitor::stop(Some(&subscription));
+    macos::mole_monitor::stop(window.label(), Some(&subscription));
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) fn shutdown_mole_monitor() {
-    macos::mole_monitor::stop(None);
+    macos::mole_monitor::stop_all();
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn stop_mole_monitor_window(label: &str) {
+    macos::mole_monitor::stop(label, None);
 }
 
 #[derive(Deserialize)]
@@ -190,7 +195,7 @@ pub async fn extension_mole(
     extension_id: String,
     request: MoleRequest,
 ) -> Result<Value, String> {
-    if window.label() != "launcher" || extension_id != MOLE_ID {
+    if extension_id != MOLE_ID || !super::allows_launcher_extension(&window, &extension_id) {
         return Err("此窗口或扩展无法访问 Mole。".into());
     }
     tauri::async_runtime::spawn_blocking(move || run_mole(&window, request, &|| false))
@@ -218,7 +223,7 @@ pub async fn extension_homebrew(
     extension_id: String,
     request: HomebrewRequest,
 ) -> Result<Value, String> {
-    if window.label() != "launcher" || extension_id != HOMEBREW_ID {
+    if extension_id != HOMEBREW_ID || !super::allows_launcher_extension(&window, &extension_id) {
         return Err("此窗口或扩展无法访问 Homebrew。".into());
     }
     tauri::async_runtime::spawn_blocking(move || run_homebrew(&window, request, &|| false))
@@ -293,7 +298,7 @@ mod macos {
         updates: tauri::ipc::Channel<MoleMonitorUpdate>,
     ) -> Result<(), String> {
         check_tool_capability(window.app_handle(), MOLE_ID, ToolCapability::MoleManage)?;
-        mole_monitor::start(subscription, updates)
+        mole_monitor::start(window.label().to_owned(), subscription, updates)
     }
 
     enum MoleCleanup {

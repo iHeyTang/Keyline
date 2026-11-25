@@ -23,7 +23,7 @@ const MAX_BUNDLE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ENTRIES: usize = 256;
 const MAX_DEPTH: usize = 8;
 
-pub(crate) fn allowed_window(label: &str) -> bool {
+pub(super) fn allowed_window(label: &str) -> bool {
     matches!(label, "launcher" | "context")
 }
 
@@ -301,10 +301,15 @@ fn error_response(status: StatusCode) -> Response<Vec<u8>> {
 }
 
 pub(crate) fn serve(app: &AppHandle, label: &str, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
-    if !allowed_window(label) || request.method() != Method::GET {
+    use crate::launcher::pinned;
+
+    if request.method() != Method::GET || (!allowed_window(label) && !pinned::is_pinned_label(label)) {
         return error_response(StatusCode::FORBIDDEN);
     }
     if matcher_frame_address(request.uri()) {
+        if !allowed_window(label) {
+            return error_response(StatusCode::FORBIDDEN);
+        }
         return Response::builder()
             .header("Content-Type", "text/html; charset=utf-8")
             .header("X-Content-Type-Options", "nosniff")
@@ -316,6 +321,9 @@ pub(crate) fn serve(app: &AppHandle, label: &str, request: Request<Vec<u8>>) -> 
     let Some((id, path)) = address(request.uri()) else {
         return error_response(StatusCode::NOT_FOUND);
     };
+    if !allowed_window(label) && !pinned::allows_extension_label(app, label, id) {
+        return error_response(StatusCode::FORBIDDEN);
+    }
     let command_frame = path == COMMAND_FRAME_NAME;
     let asset = (|| -> Result<Vec<u8>, String> {
         let store = app.state::<ExtensionStore>();

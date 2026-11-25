@@ -3,6 +3,7 @@ use super::{
 };
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     io::{BufRead, BufReader, Read},
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
@@ -16,7 +17,7 @@ use std::{
 use tauri::ipc::Channel;
 
 const MAX_SAMPLE_BYTES: u64 = 256 * 1024;
-static ACTIVE: Mutex<Option<Arc<Monitor>>> = Mutex::new(None);
+static ACTIVE: Mutex<BTreeMap<String, Arc<Monitor>>> = Mutex::new(BTreeMap::new());
 
 struct Monitor {
     id: String,
@@ -170,13 +171,18 @@ fn sample_gpu(monitor: &Monitor) -> Option<f64> {
         .flatten()
 }
 
-pub(super) fn start(id: String, updates: Channel<MoleMonitorUpdate>) -> Result<(), String> {
+pub(super) fn start(
+    window: String,
+    id: String,
+    updates: Channel<MoleMonitorUpdate>,
+) -> Result<(), String> {
     let monitor = Arc::new(Monitor {
         id,
         stopped: AtomicBool::new(false),
         child: Mutex::new(None),
     });
     let worker = monitor.clone();
+    let worker_window = window.clone();
     let mut active = ACTIVE.lock().map_err(friendly)?;
     thread::Builder::new()
         .name("mole-monitor".into())
@@ -230,29 +236,37 @@ pub(super) fn start(id: String, updates: Channel<MoleMonitorUpdate>) -> Result<(
             }
             if let Ok(mut active) = ACTIVE.lock() {
                 if active
-                    .as_ref()
+                    .get(&worker_window)
                     .is_some_and(|current| Arc::ptr_eq(current, &worker))
                 {
-                    active.take();
+                    active.remove(&worker_window);
                 }
             }
         })
         .map_err(friendly)?;
-    if let Some(prior) = active.replace(monitor) {
+    if let Some(prior) = active.insert(window, monitor) {
         prior.interrupt();
     }
     Ok(())
 }
 
-pub(in crate::extensions::system_utilities) fn stop(id: Option<&str>) {
+pub(in crate::extensions::system_utilities) fn stop(window: &str, id: Option<&str>) {
     if let Ok(mut active) = ACTIVE.lock() {
         if active
-            .as_ref()
+            .get(window)
             .is_some_and(|monitor| id.is_none_or(|id| id == monitor.id))
         {
-            if let Some(monitor) = active.take() {
+            if let Some(monitor) = active.remove(window) {
                 monitor.interrupt();
             }
+        }
+    }
+}
+
+pub(in crate::extensions::system_utilities) fn stop_all() {
+    if let Ok(mut active) = ACTIVE.lock() {
+        for monitor in std::mem::take(&mut *active).into_values() {
+            monitor.interrupt();
         }
     }
 }

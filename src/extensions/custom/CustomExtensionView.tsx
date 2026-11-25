@@ -25,6 +25,7 @@ interface CustomExtensionViewProps {
   searchContext?: SearchContext;
   primaryLanguage?: string;
   state?: JsonValue;
+  standalone?: boolean;
   canCopy: boolean;
   canWriteImage?: boolean;
   canCaptureClipboard?: boolean;
@@ -84,7 +85,7 @@ function validHostsText(value: unknown): value is string {
 }
 
 export function CustomExtensionView({
-  extensionId, title, tool, input, layout, context, searchContext, primaryLanguage, state,
+  extensionId, title, tool, input, layout, context, searchContext, primaryLanguage, state, standalone,
   canCopy, canWriteImage, canCaptureClipboard, canGenerateText, canSaveFiles, canUseRecords, canSearchFiles,
   canManageHosts, canManageMole, canManageHomebrew,
   onBack, onReady, onUse,
@@ -96,8 +97,8 @@ export function CustomExtensionView({
   const recordBridge = useMemo(() => createRecordBridge(extensionId), [extensionId]);
   const [frame] = useState(createFrame);
   const moleMonitor = useMemo(
-    () => createMoleMonitorBridge(frame.token, () => body.current?.contentWindow),
-    [frame],
+    () => createMoleMonitorBridge(frame.token, () => body.current?.contentWindow, standalone),
+    [frame, standalone],
   );
   const [loadError, setLoadError] = useState(false);
   const notifyReady = useEffectEvent(() => onReady?.());
@@ -347,7 +348,7 @@ export function CustomExtensionView({
 
   return (
     <main className="launcher custom-extension-view">
-      <ExtensionViewHeader title={title} onBack={onBack} captureForLauncher={captureForLauncher} />
+      {!standalone && <ExtensionViewHeader title={title} onBack={onBack} captureForLauncher={captureForLauncher} />}
       {loadError && <p className="custom-extension-error error-text" role="alert">扩展页面加载超时。</p>}
       <iframe ref={body} className="custom-extension-body" title={`${title}内容`}
         sandbox="allow-scripts" referrerPolicy="no-referrer"

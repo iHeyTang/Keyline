@@ -22,6 +22,7 @@ use crate::platform::{self, AppEntry, FocusAnchor};
 use crate::{agent, ai, extensions, node_service::NodeService, raycast, shortcut};
 
 mod geometry;
+pub(crate) mod pinned;
 
 #[cfg(target_os = "macos")]
 const PANEL_OPEN_DURATION: Duration = Duration::from_millis(170);
@@ -947,6 +948,7 @@ pub fn run() {
         .manage(CommandPreferenceStore::default())
         .manage(LauncherContext::default())
         .manage(ClosingPanels::default())
+        .manage(pinned::PinnedExtensions::default())
         .manage(NodeService::default())
         .manage(agent::AgentState::default())
         .manage(extensions::ExtensionStore::default())
@@ -993,6 +995,9 @@ pub fn run() {
             context_image,
             open_context_in_launcher,
             take_context_handoff,
+            pinned::open_pinned_extension,
+            pinned::take_pinned_extension,
+            pinned::close_pinned_extension,
             dismiss_context,
             set_context_panel_height,
             show_settings,
@@ -1204,9 +1209,12 @@ pub fn run() {
             (label @ ("launcher" | "context"), WindowEvent::Destroyed) => {
                 #[cfg(target_os = "macos")]
                 if label == "launcher" {
-                    extensions::system_utilities::shutdown_mole_monitor();
+                    extensions::system_utilities::stop_mole_monitor_window(label);
                 }
                 raycast::close_window_views(window.app_handle(), label);
+            }
+            (label, WindowEvent::Destroyed) if pinned::is_pinned_label(label) => {
+                pinned::destroy(window.app_handle(), label);
             }
             _ => {}
         })

@@ -761,6 +761,42 @@ pub(crate) fn close_window_views(app: &AppHandle, label: &str) {
     reap_after_panel_change(app, closed);
 }
 
+pub(crate) fn destroy_window_views(app: &AppHandle, label: &str) {
+    let closed = app.state::<RaycastWorkers>().0.destroy_panel(label);
+    reap_after_panel_change(app, closed);
+}
+
+pub(crate) fn validate_launcher_view(app: &AppHandle, id: &str, token: &str) -> Result<(), String> {
+    let (extension, command) = id.split_once(':').ok_or("扩展命令无效。")?;
+    app.state::<RaycastWorkers>()
+        .0
+        .validate_launcher_view(extension, command, token)
+}
+
+pub(crate) fn move_launcher_view(
+    app: &AppHandle,
+    id: &str,
+    token: &str,
+    destination: &str,
+) -> Result<(), String> {
+    let (extension, command) = id.split_once(':').ok_or("扩展命令无效。")?;
+    app.state::<RaycastWorkers>()
+        .0
+        .move_view(extension, command, token, "launcher", destination)
+}
+
+pub(crate) fn restore_launcher_view(
+    app: &AppHandle,
+    id: &str,
+    token: &str,
+    source: &str,
+) -> Result<(), String> {
+    let (extension, command) = id.split_once(':').ok_or("扩展命令无效。")?;
+    app.state::<RaycastWorkers>()
+        .0
+        .move_view(extension, command, token, source, "launcher")
+}
+
 pub(crate) fn transfer_context_view(app: &AppHandle, id: &str, token: &str) -> Result<(), String> {
     let (extension, command) = id.split_once(':').ok_or("扩展命令无效。")?;
     let workers = &app.state::<RaycastWorkers>().0;
@@ -794,12 +830,18 @@ pub async fn run_raycast_command(
     action: Option<ViewAction>,
     session: Option<String>,
 ) -> Result<CommandResult, String> {
-    if window.label() != "launcher" {
+    let context = if window.label() == "launcher" {
+        session
+            .as_deref()
+            .and_then(|token| crate::launcher::transferred_context(&window, token))
+    } else if action.is_some()
+        && session.is_some()
+        && crate::launcher::pinned::allows_raycast(&window, &id)
+    {
+        crate::launcher::pinned::raycast_context(&window)
+    } else {
         return Err("扩展命令无法在此窗口运行。".into());
-    }
-    let context = session
-        .as_deref()
-        .and_then(|token| crate::launcher::transferred_context(&window, token));
+    };
     dispatch(window, id, arguments, action, session, context).await
 }
 
@@ -970,7 +1012,7 @@ fn execute_command(
         })
     })();
     if !is_view || outcome.is_err() {
-        workers.release(extension, &worker);
+        workers.release(&worker);
     }
     outcome
 }

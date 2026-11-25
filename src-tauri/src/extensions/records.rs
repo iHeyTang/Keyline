@@ -17,7 +17,7 @@ use tauri::{
 use uuid::Uuid;
 
 use super::{
-    check_tool_capability, custom_views, extension_job, friendly, is_link, packages, read_json,
+    check_tool_capability, extension_job, friendly, is_link, packages, read_json,
     save_json, storage_revision, Storage, ToolCapability,
 };
 
@@ -314,8 +314,8 @@ fn remove_expired_stages(directory: &Path, now: SystemTime) {
     }
 }
 
-fn ensure_panel(window: &WebviewWindow) -> Result<(), String> {
-    if !custom_views::allowed_window(window.label()) {
+fn ensure_panel(window: &WebviewWindow, extension_id: &str) -> Result<(), String> {
+    if !super::allows_extension(window, extension_id) {
         return Err("当前窗口无法访问扩展记录。".into());
     }
     Ok(())
@@ -488,7 +488,7 @@ pub async fn extension_view_record_begin(
     window: WebviewWindow,
     extension_id: String,
 ) -> Result<String, String> {
-    ensure_panel(&window)?;
+    ensure_panel(&window, &extension_id)?;
     record_job(window.app_handle().clone(), extension_id, |records| {
         records.begin()
     })
@@ -500,7 +500,6 @@ pub async fn extension_view_record_write(
     window: WebviewWindow,
     request: Request<'_>,
 ) -> Result<(), String> {
-    ensure_panel(&window)?;
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("扩展记录需要二进制附件内容。".into());
     };
@@ -509,6 +508,7 @@ pub async fn extension_view_record_write(
     }
     let headers = request.headers();
     let extension_id = request_header(headers, "keyline-extension-id", packages::valid_id)?;
+    ensure_panel(&window, &extension_id)?;
     let id = request_header(headers, "keyline-record-id", valid_record_id)?;
     let key = request_header(headers, "keyline-record-key", valid_blob_key)?;
     let bytes = bytes.clone();
@@ -525,7 +525,7 @@ pub async fn extension_view_record_commit(
     record_id: String,
     metadata: Value,
 ) -> Result<(), String> {
-    ensure_panel(&window)?;
+    ensure_panel(&window, &extension_id)?;
     extension_job(window.app_handle().clone(), move |app| {
         authorized_records(app, &extension_id)?.commit(&record_id, metadata)?;
         notify_changed(app, &extension_id);
@@ -540,7 +540,7 @@ pub async fn extension_view_record_abort(
     extension_id: String,
     record_id: String,
 ) -> Result<(), String> {
-    ensure_panel(&window)?;
+    ensure_panel(&window, &extension_id)?;
     record_job(window.app_handle().clone(), extension_id, move |records| {
         records.abort(&record_id)
     })
@@ -552,7 +552,7 @@ pub async fn extension_view_record_list(
     window: WebviewWindow,
     extension_id: String,
 ) -> Result<Vec<Record>, String> {
-    ensure_panel(&window)?;
+    ensure_panel(&window, &extension_id)?;
     extension_job(window.app_handle().clone(), move |app| {
         list_records(app, &extension_id)
     })
@@ -566,7 +566,7 @@ pub async fn extension_view_record_read(
     record_id: String,
     key: String,
 ) -> Result<Response, String> {
-    ensure_panel(&window)?;
+    ensure_panel(&window, &extension_id)?;
     record_job(window.app_handle().clone(), extension_id, move |records| {
         records.read(&record_id, &key).map(Response::new)
     })
@@ -579,7 +579,7 @@ pub async fn extension_view_record_delete(
     extension_id: String,
     record_id: String,
 ) -> Result<(), String> {
-    ensure_panel(&window)?;
+    ensure_panel(&window, &extension_id)?;
     extension_job(window.app_handle().clone(), move |app| {
         delete_record(app, &extension_id, &record_id)
     })

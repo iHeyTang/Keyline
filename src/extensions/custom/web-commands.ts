@@ -72,7 +72,7 @@ async function encodeResult(value: unknown) {
   return { output, artifacts };
 }
 
-export function startWebCommands(label: "launcher" | "context") {
+export function startWebCommands(label: string) {
   const active = new Map<string, () => void>();
   void listen<string>("extension-web-command-end", ({ payload }) => active.get(payload)?.(), { target: label });
   void listen<CommandRequest>("extension-web-command", ({ payload }) => {

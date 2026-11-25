@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::{Manager, WebviewWindow};
 
 use super::{
     friendly,
@@ -163,17 +163,16 @@ struct UninstallTarget {
 }
 
 pub(super) fn run(
-    app: &AppHandle,
+    window: &WebviewWindow,
     extension_id: &str,
     service: &str,
     arguments: Value,
     cancelled: impl Fn() -> bool,
 ) -> Result<Value, String> {
     let service = Service::resolve(extension_id, service)?;
-    super::check_tool_capability(app, extension_id, service.capability())?;
-    let window = app.get_webview_window("launcher").ok_or("主窗口不可用。")?;
-    let brew = |request| system_utilities::run_homebrew(&window, request, &cancelled);
-    let mole = |request| system_utilities::run_mole(&window, request, &cancelled);
+    super::check_tool_capability(window.app_handle(), extension_id, service.capability())?;
+    let brew = |request| system_utilities::run_homebrew(window, request, &cancelled);
+    let mole = |request| system_utilities::run_mole(window, request, &cancelled);
     let brew_installation = |id| select_installation(id, || brew(HomebrewRequest::Status));
 
     let output = match service {

@@ -628,7 +628,7 @@ pub async fn extension_run_command(
     arguments: Value,
     attachments: Option<BTreeMap<String, ImageAttachment>>,
 ) -> Result<Value, String> {
-    if !custom_views::allowed_window(window.label()) {
+    if !super::allows_extension(&window, &extension_id) {
         return Err("当前窗口无法运行扩展命令。".into());
     }
     if !packages::valid_id(&extension_id) || !valid_command_id(&command_id) {
@@ -668,11 +668,11 @@ fn execute_command(
     entry.command.parameters.validate_arguments(arguments)?;
     validate_attachments(&entry.command, arguments, attachments)?;
     if let Some(service) = &entry.command.service {
-        if parent.label() != "launcher" {
+        if !super::allows_launcher_extension(parent, extension_id) {
             return Err("当前窗口无法运行系统工具命令。".into());
         }
         drop(guard);
-        return command_services::run(app, &entry.id, service, arguments.clone(), cancelled);
+        return command_services::run(parent, &entry.id, service, arguments.clone(), cancelled);
     }
     let path = entry.command.entry.as_deref().ok_or("扩展缺少命令入口。")?;
     let source = custom_views::read_command(&entry.assets, path, entry.command.is_web())?;

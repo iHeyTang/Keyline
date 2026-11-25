@@ -4,7 +4,11 @@ import { KEYLINE_CHANNEL, type MoleMonitorUpdate } from "../../../packages/sdk/i
 
 const SAMPLE_TIMEOUT = 10_000;
 
-export function createMoleMonitorBridge(token: string, bodyWindow: () => Window | null | undefined) {
+export function createMoleMonitorBridge(
+  token: string,
+  bodyWindow: () => Window | null | undefined,
+  keepRunningWhenUnfocused = false,
+) {
   type Stream = { id: number; subscription: string; timeout?: number };
   let requested: number | undefined;
   let running: Stream | undefined;
@@ -39,7 +43,7 @@ export function createMoleMonitorBridge(token: string, bodyWindow: () => Window 
   }
 
   function sync() {
-    if (requested === undefined || !focused || document.hidden) {
+    if (requested === undefined || (!keepRunningWhenUnfocused && !focused) || document.hidden) {
       disconnect();
       return;
     }

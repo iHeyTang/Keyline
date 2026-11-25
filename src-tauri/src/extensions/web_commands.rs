@@ -29,6 +29,9 @@ pub(super) fn run(
     let (sender, receiver) = mpsc::sync_channel(1);
     {
         let mut active = pending.0.lock().map_err(friendly)?;
+        if !super::allows_extension(window, extension_id) {
+            return Err("扩展窗口已关闭。".into());
+        }
         if active.len() >= 4 {
             return Err("正在运行的扩展命令过多。".into());
         }
@@ -60,6 +63,12 @@ pub(super) fn run(
             .emit_to(label, "extension-web-command-end", id);
     }
     result
+}
+
+pub(crate) fn close_window_commands(app: &tauri::AppHandle, label: &str) {
+    if let Ok(mut active) = app.state::<PendingCommands>().0.lock() {
+        active.retain(|_, (owner, _)| owner != label);
+    }
 }
 
 #[tauri::command]

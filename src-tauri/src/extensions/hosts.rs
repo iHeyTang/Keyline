@@ -20,7 +20,7 @@ pub async fn extension_hosts(
     extension_id: String,
     request: HostsRequest,
 ) -> Result<Value, String> {
-    if window.label() != "launcher" || extension_id != ID {
+    if extension_id != ID || !super::allows_launcher_extension(&window, &extension_id) {
         return Err("此窗口或扩展无法访问系统 hosts。".into());
     }
     #[cfg(target_os = "macos")]

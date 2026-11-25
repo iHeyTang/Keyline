@@ -13,6 +13,7 @@ import { applicationCommand, executeRaycastCommand, menuCommandId as rowId, rayc
   type Application, type MenuCommand as Result, type PackageViewCommand } from "../extensions/commands";
 import { ExtensionActionMenu } from "../extensions/ExtensionActionMenu";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
+import { PinExtensionNavigation } from "../extensions/ExtensionViewHeader";
 import { loadRegisteredExtensions, matchCommands, matchExtensionInput, openExtensionWithInput, restorePackageView, searchMatcherCandidates, searchRegisteredActions,
   type MatcherResult, type RegisteredExtension } from "../extensions/registry";
 import { ExtensionView } from "../extensions/raycast/ExtensionView";
@@ -772,17 +773,37 @@ export function Launcher() {
     </Suspense>;
   }
 
-  if (registeredView) return registeredView.action.render({
-    surface: "launcher", state: registeredView.state, onReady: detailReady, onUse: recordDetail,
-    onBack: () => {
+  if (registeredView) return <PinExtensionNavigation value={isTauri() ? {
+    launch: (state) => registeredView.action.pinnedLaunch(state === undefined ? registeredView.state : state),
+    onPinned: (state) => {
+      // A body that cannot export its draft keeps the original view available.
+      if (state === undefined) return;
       stopDetail();
       setRegisteredView(null);
-      if (registeredView.backToAgent) setAgentOpen(true);
     },
-  });
+  } : null}>
+    {registeredView.action.render({
+      surface: "launcher", state: registeredView.state, onReady: detailReady, onUse: recordDetail,
+      onBack: () => {
+        stopDetail();
+        setRegisteredView(null);
+        if (registeredView.backToAgent) setAgentOpen(true);
+      },
+    })}
+  </PinExtensionNavigation>;
 
   if (openView) {
-    return <ExtensionView
+    return <PinExtensionNavigation value={isTauri() ? {
+      disabled: busy || Boolean(openView.result.confirmation),
+      launch: () => ({
+        kind: "raycast", command: openView.command, arguments: openView.arguments,
+        sourceSession: openView.session, result: openView.result,
+      }),
+      onPinned: () => {
+        stopDetail();
+        setOpenView(null);
+      },
+    } : null}><ExtensionView
       view={openView}
       busy={busy}
       error={actionError}
@@ -797,7 +818,7 @@ export function Launcher() {
       onCancelConfirmation={() => setOpenView((current) => current && ({
         ...current, result: { ...current.result, confirmation: undefined },
       }))}
-    />;
+    /></PinExtensionNavigation>;
   }
 
   const emptyText = matching ? "正在匹配扩展…" : searchImage

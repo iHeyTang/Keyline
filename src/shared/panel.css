@@ -121,12 +121,12 @@ kbd {
   min-width: 0;
   min-height: 32px;
 }
-.open-in-launcher {
+.open-in-launcher, .pin-extension-window {
   position: relative;
   flex: none;
   align-self: center;
 }
-.open-in-launcher-error {
+.open-in-launcher-error, .pin-extension-error {
   position: absolute;
   z-index: 4;
   inset: calc(100% + 6px) 0 auto auto;

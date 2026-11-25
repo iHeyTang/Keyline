@@ -5,6 +5,7 @@ import type { PackageCommand, PackageViewCommand, PackageViewTarget } from "./co
 import type { InstalledManifest } from "./installed-types";
 import { CustomExtensionView } from "./custom/CustomExtensionView";
 import { runExtensionMatcher } from "./matchers/runner";
+import { decodePinnedInput, encodePinnedLaunch, type PinnedRegisteredLaunch } from "./pinned-extension";
 
 const pathActionLabels: Record<PathMode, string> = {
   open: "打开",
@@ -58,11 +59,15 @@ function openPackage(
   const searchContext = request?.kind === "search" ? request.input : undefined;
   return {
     ...extensionEntry(manifest, request ? `match:${target.id}` : "main", target.title), enterLabel, open: target,
+    pinnedLaunch: (state = target.state) => encodePinnedLaunch({
+      ...target, title, layout: context ? search?.layout ?? target.layout : target.layout, state,
+    }, context, searchContext),
     render: ({ onBack, onReady, onUse, surface, state }) => createElement(CustomExtensionView, {
       key: id, extensionId: id, title: surface === "context" ? target.title : title,
       tool, input: searchContext?.query ?? context?.selectedText ?? undefined,
       layout: context && surface === "launcher" ? search?.layout ?? target.layout : target.layout,
       context, searchContext, onBack, onReady, onUse, primaryLanguage, state: state === undefined ? target.state : state,
+      standalone: surface === "pinned",
       canCopy: capabilities.includes("clipboard.writeText"),
       canWriteImage: capabilities.includes("clipboard.writeImage"),
       canCaptureClipboard: capabilities.includes("clipboard.capture"),
@@ -71,10 +76,15 @@ function openPackage(
       canSearchFiles: capabilities.includes("files.search"),
       canUseRecords: capabilities.includes("records"),
       canManageHosts: id === "keyline.hosts" && capabilities.includes("hosts.manage"),
-      canManageMole: surface === "launcher" && id === "keyline.mole" && capabilities.includes("mole.manage"),
-      canManageHomebrew: surface === "launcher" && id === "keyline.homebrew" && capabilities.includes("homebrew.manage"),
+      canManageMole: surface !== "context" && id === "keyline.mole" && capabilities.includes("mole.manage"),
+      canManageHomebrew: surface !== "context" && id === "keyline.homebrew" && capabilities.includes("homebrew.manage"),
     }),
   };
+}
+
+export function restorePinnedPackageView(extensions: RegisteredExtension[], launch: PinnedRegisteredLaunch) {
+  const extension = extensions.find(({ manifest }) => manifest.id === launch.command.extensionId);
+  if (extension) return openPackage(extension, launch.command, "打开", decodePinnedInput(launch));
 }
 
 export function restorePackageView(extensions: RegisteredExtension[], target: PackageViewTarget, context: DesktopContext) {

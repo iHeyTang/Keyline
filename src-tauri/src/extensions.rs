@@ -19,7 +19,7 @@ use tauri::{
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 
-use crate::{ai, raycast, system_clipboard};
+use crate::{ai, launcher::pinned, raycast, system_clipboard};
 
 pub(crate) mod commands;
 pub(crate) mod custom_views;
@@ -39,6 +39,14 @@ use packages::InstalledPackage;
 const ENABLEMENT_LIMIT: u64 = 512 * 1024;
 pub(crate) const EXTENSIONS_CHANGED: &str = "keyline-extensions-changed";
 pub(crate) const MANAGER_WINDOW_LABEL: &str = "extensions";
+
+pub(crate) fn allows_extension(window: &WebviewWindow, extension_id: &str) -> bool {
+    custom_views::allowed_window(window.label()) || pinned::allows_extension(window, extension_id)
+}
+
+pub(crate) fn allows_launcher_extension(window: &WebviewWindow, extension_id: &str) -> bool {
+    window.label() == "launcher" || pinned::allows_extension(window, extension_id)
+}
 
 #[derive(Default)]
 pub(crate) struct ExtensionStore(pub(crate) Mutex<()>);
@@ -138,6 +146,16 @@ pub(crate) fn read_enablement(app: &AppHandle) -> Result<Enablement, String> {
 
 pub(crate) fn enabled(enablement: &Enablement, id: &str) -> bool {
     enablement.get(id).copied().unwrap_or(true)
+}
+
+pub(crate) fn require_enabled_extension(app: &AppHandle, id: &str) -> Result<String, String> {
+    const UNAVAILABLE: &str = "扩展已停用或移除。";
+    if !enabled(&read_enablement(app)?, id) {
+        return Err(UNAVAILABLE.into());
+    }
+    packages::get(app, id)?
+        .map(|manifest| manifest.title)
+        .ok_or_else(|| UNAVAILABLE.into())
 }
 
 pub(crate) fn check_tool_capability(
@@ -267,12 +285,18 @@ pub(crate) fn import_development_packages(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub async fn installed_keyline_extensions(app: AppHandle) -> Result<Vec<InstalledPackage>, String> {
-    extension_job(app, |app| {
+pub async fn installed_keyline_extensions(
+    window: WebviewWindow,
+) -> Result<Vec<InstalledPackage>, String> {
+    extension_job(window.app_handle().clone(), move |app| {
         let enablement = read_enablement(app)?;
         Ok(packages::installed(app)?
             .into_iter()
             .filter(|package| enabled(&enablement, &package.manifest.id))
+            .filter(|package| {
+                !pinned::is_pinned_label(window.label())
+                    || pinned::allows_extension(&window, &package.manifest.id)
+            })
             .collect())
     })
     .await
@@ -283,7 +307,7 @@ pub async fn extension_matcher_source(
     window: WebviewWindow,
     extension_id: String,
 ) -> Result<Option<String>, String> {
-    if !custom_views::allowed_window(window.label()) {
+    if !allows_extension(&window, &extension_id) {
         return Err("当前窗口无法读取扩展匹配器。".into());
     }
     extension_job(window.app_handle().clone(), move |app| {
@@ -312,7 +336,7 @@ pub async fn extension_view_copy_text(
     prevent_capture: Option<bool>,
 ) -> Result<ExtensionCopyOutcome, String> {
     const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
-    if !custom_views::allowed_window(window.label()) {
+    if !allows_extension(&window, &extension_id) {
         return Err("当前窗口无法调用扩展剪贴板。".into());
     }
     if text.len() > MAX_TEXT_BYTES {
@@ -349,9 +373,6 @@ pub async fn extension_view_copy_image(
     window: WebviewWindow,
     request: Request<'_>,
 ) -> Result<(), String> {
-    if !custom_views::allowed_window(window.label()) {
-        return Err("此窗口无法复制图片。".into());
-    }
     let extension_id = request
         .headers()
         .get("keyline-extension-id")
@@ -359,6 +380,9 @@ pub async fn extension_view_copy_image(
         .filter(|id| packages::valid_id(id))
         .ok_or("图片复制请求缺少有效的扩展 ID。")?
         .to_owned();
+    if !allows_extension(&window, &extension_id) {
+        return Err("此窗口无法复制图片。".into());
+    }
     let prevent_capture = request
         .headers()
         .get("keyline-prevent-capture")
@@ -388,8 +412,8 @@ pub async fn extension_view_copy_image(
     .await
 }
 
-fn check_ai_window(window: &WebviewWindow) -> Result<(), String> {
-    if !custom_views::allowed_window(window.label()) {
+fn check_ai_window(window: &WebviewWindow, extension_id: &str) -> Result<(), String> {
+    if !allows_extension(window, extension_id) {
         return Err("此窗口无法使用扩展的 AI 能力。".into());
     }
     Ok(())
@@ -400,7 +424,7 @@ pub async fn extension_ai_configuration_key(
     window: WebviewWindow,
     extension_id: String,
 ) -> Result<String, String> {
-    check_ai_window(&window)?;
+    check_ai_window(&window, &extension_id)?;
     extension_job(window.app_handle().clone(), move |app| {
         check_tool_capability(app, &extension_id, ToolCapability::AiGenerateText)?;
         Ok(ai::text_generation_config(app)?.cache_signature())
@@ -416,7 +440,7 @@ pub async fn extension_generate_text(
     prompt: String,
     configuration_key: Option<String>,
 ) -> Result<String, String> {
-    check_ai_window(&window)?;
+    check_ai_window(&window, &extension_id)?;
     let app = window.app_handle().clone();
     let config = extension_job(app.clone(), move |app| {
         check_tool_capability(app, &extension_id, ToolCapability::AiGenerateText)?;

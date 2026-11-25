@@ -8,6 +8,7 @@ import "./view.css";
 
 interface Props {
   view: OpenView;
+  pinned?: boolean;
   busy: boolean;
   error: string;
   onBack: () => void;
@@ -31,7 +32,7 @@ function actionKeys(shortcut: ListAction["shortcut"]) {
   return [...shortcut.modifiers.map((modifier) => labels[modifier] ?? modifier), shortcut.key.toUpperCase()];
 }
 
-export function ExtensionView({ view, busy, error, onBack, onAction, onCancelConfirmation }: Props) {
+export function ExtensionView({ view, pinned, busy, error, onBack, onAction, onCancelConfirmation }: Props) {
   const [query, setQuery] = useState("");
   const [selection, setSelection] = useState("");
   const [actionsOpen, setActionsOpen] = useState(false);
@@ -96,7 +97,7 @@ export function ExtensionView({ view, busy, error, onBack, onAction, onCancelCon
 
   return (
     <main className="launcher extension-view" onKeyDown={handleKeys}>
-      <ExtensionViewHeader title={view.command.name} onBack={onBack} backDisabled={busy} />
+      {!pinned && <ExtensionViewHeader title={view.command.name} onBack={onBack} backDisabled={busy} />}
       <div className="view-search">
         <input
           ref={input}
