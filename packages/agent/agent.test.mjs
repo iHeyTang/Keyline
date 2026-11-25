@@ -352,30 +352,31 @@ test("discovers ordinary plugins, uses matching values, and persists a view hand
   await restored.terminate();
 });
 
-test("verifies the current extension inventory before a DeepSeek capability answer, even if the model would reply directly", { timeout: 15_000 }, async (t) => {
+test("supplies a few current task examples unless a DeepSeek request explicitly asks for the plugin inventory", { timeout: 15_000 }, async (t) => {
   const apiKey = "fixture-deepseek-key";
   const oldReply = "JSON 格式化是我唯一的工具，我也不能调用插件。";
   const extensions = [
+    { id: "keyline.ui-only", title: "独立界面", commandCount: 0, matchesInput: false },
     { id: "keyline.calc", title: "计算与换算", commandCount: 1, matchesInput: true },
     { id: "keyline.images", title: "图片工作台", commandCount: 3, matchesInput: false },
     { id: "keyline.translate", title: "翻译", commandCount: 1, matchesInput: true },
+    { id: "keyline.qr", title: "二维码", commandCount: 2, matchesInput: false },
   ];
-  const updated = [extensions[0], { id: "keyline.notes", title: "笔记", commandCount: 2, matchesInput: true }];
-  const evidencePrefix = "Current Keyline extension inventory (verified locally for this reply):\n";
+  const updated = [extensions[1], { id: "keyline.notes", title: "笔记", commandCount: 2, matchesInput: true }];
+  const examplesPrefix = "Current task areas (verified locally for this reply, background only):\n";
+  const inventoryPrefix = "Current Keyline extension inventory (verified locally for this reply):\n";
   const hostCalls = [];
   const lookupsAtModelRequest = [];
   const model = await localModel(t, ({ send, finish, sequence }) => {
     lookupsAtModelRequest.push(hostCalls.length);
-    const answer = sequence === 1 ? oldReply
-      : sequence === 6 ? "暂时无法核实当前启用的扩展。" : "我能使用当前已启用的扩展。";
-    replyText(send, finish, answer);
+    replyText(send, finish, sequence === 1 ? oldReply : "Fixture reply.");
   }, { authorization: `Bearer ${apiKey}` });
   const data = realpathSync(dataDirectory(t));
   const agent = boot(t, data, (method, args) => {
     assert.equal(method, "extension.list");
     hostCalls.push(args);
-    if (hostCalls.length === 3) throw new Error("扩展目录暂时无法读取。");
-    const items = hostCalls.length === 1 ? extensions : updated;
+    if (hostCalls.length === 4) throw new Error("扩展目录暂时无法读取。");
+    const items = hostCalls.length === 2 ? updated : extensions;
     return {
       items: items.map((item) => ({ ...item, keywords: ["catalog-fixture-keyword"] })),
       total: items.length,
@@ -394,28 +395,42 @@ test("verifies the current extension inventory before a DeepSeek capability answ
   const retry = await submit("retry-capabilities", "你别光看前面的记录。就当是重新回答这个问题，你能做什么");
   const normal = await submit("ordinary-translation", "把「你能做什么」翻译成英文。");
   const plainTranslation = await submit("unquoted-translation", "请翻译这句话，你能做什么");
+  const inventory = await submit("explicit-plugin-list", "列出已启用的插件");
   const unavailable = await submit("unavailable-plugin-list", "你能调用我电脑上的其他插件吗？");
-  assert.deepEqual(lookupsAtModelRequest, [0, 1, 2, 2, 2, 3]);
-  assert.deepEqual(hostCalls, [first, retry, unavailable].map(({ id }) => ({ runId: id, query: "", page: 1 })));
+  assert.deepEqual(lookupsAtModelRequest, [0, 1, 2, 2, 2, 3, 4]);
+  assert.deepEqual(hostCalls, [first, retry, inventory, unavailable].map(({ id }) => ({ runId: id, query: "", page: 1 })));
   assert.deepEqual(prior.tools, []);
   assert.deepEqual(normal.tools, []);
   assert.deepEqual(plainTranslation.tools, []);
-  for (const [index, run, items] of [[1, first, extensions], [2, retry, updated]]) {
+  const evidence = (payload, prefix) => payload.messages.find(({ role, content }) =>
+    role === "user" && typeof content === "string" && content.startsWith(prefix));
+  for (const [index, run, prefix, expected] of [
+    [1, first, examplesPrefix, { examples: ["计算与换算", "图片工作台", "翻译"] }],
+    [2, retry, examplesPrefix, { examples: ["计算与换算", "笔记"] }],
+    [5, inventory, inventoryPrefix, { items: extensions, total: extensions.length }],
+  ]) {
     assert.deepEqual(run.tools.map(({ name, status }) => [name, status]), [["extension_list", "completed"]]);
     const payload = model.payloads[index];
     assert.equal(payload.model, "deepseek-flash");
     assert.deepEqual(toolNames(payload), commonTools);
     assert.ok(!payload.messages.some(({ role }) => role === "tool"));
-    const evidence = payload.messages.find(({ role, content }) =>
-      role === "user" && typeof content === "string" && content.startsWith(evidencePrefix));
-    assert.ok(evidence, "inventory should reach the model before any tool call");
-    assert.deepEqual(JSON.parse(evidence.content.slice(evidencePrefix.length)), { items, total: items.length });
+    const current = evidence(payload, prefix);
+    assert.ok(current, "current evidence should reach the model before any tool call");
+    assert.deepEqual(JSON.parse(current.content.slice(prefix.length)), expected);
+    assert.equal(evidence(payload, prefix === examplesPrefix ? inventoryPrefix : examplesPrefix), undefined);
   }
   assert.match(JSON.stringify(model.payloads[1].messages), /JSON 格式化是我唯一的工具/);
-  assert.ok(!model.payloads[3].messages.some(({ content }) =>
-    typeof content === "string" && content.startsWith(evidencePrefix)));
+  const overviewSystem = model.payloads[1].messages.find(({ role }) => role === "system").content;
+  assert.match(overviewSystem, /give a few concrete examples of work you can help with in a short conversational reply/);
+  for (const payload of model.payloads.slice(3, 5)) {
+    assert.equal(evidence(payload, examplesPrefix), undefined);
+    assert.equal(evidence(payload, inventoryPrefix), undefined);
+    const system = payload.messages.find(({ role }) => role === "system").content;
+    assert.match(system, /Lead with the answer or what you got done/);
+    assert.match(system, /Leave tool choice, plugin lookup, and command details out of ordinary replies/);
+  }
   assert.deepEqual(unavailable.tools.map(({ name, status }) => [name, status]), [["extension_list", "failed"]]);
-  assert.match(JSON.stringify(model.payloads[5].messages), /current extension availability could not be verified/);
+  assert.match(JSON.stringify(model.payloads[6].messages), /Use the available built-in capabilities for this overview/);
   await agent.terminate();
 });
 

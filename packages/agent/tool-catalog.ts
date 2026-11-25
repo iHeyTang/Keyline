@@ -24,23 +24,37 @@ type ExtensionOverview = {
   items: { id: string; title: string; commandCount: number; matchesInput: boolean }[];
 };
 
-export function asksForCapabilityOverview(text: string): boolean {
+type CapabilityEvidenceScope = "examples" | "inventory";
+
+export function capabilityEvidenceScope(text: string): CapabilityEvidenceScope | undefined {
   const question = text.normalize("NFKC").trim().replace(/[?!。！]+$/u, "")
     .split(requestsRevision(text) ? /[\n。！？!?，,]/u : /[\n。！？!?]/u).at(-1)?.trim() ?? "";
-  return [
-    /^(?:请问\s*)?你(?:现在|目前|到底|实际|都|还)*(?:能|可以)(?:做|干)(?:些)?(?:什么|啥)(?:事|事情)?[呢吗]?$/u,
-    /^(?:那[，,]?\s*)?(?:你(?:现在|目前|实际|到底)*)?(?:能(?:不能)?|可不可以|可以)(?:调用|使用|用|调)(?:我(?:电脑|桌面端|本机)上?(?:的)?|Keyline\s*(?:的)?)?(?:其他|已安装的|已启用的|哪些|哪几个|什么)*(?:扩展|插件)[吗呢]?$/iu,
-    /^(?:列出|看看|查一下)?\s*(?:当前|本机|Keyline\s*)?(?:启用的|已启用的|可用的)?(?:插件|扩展)(?:列表|有(?:哪些|什么))?$/iu,
-    /^(?:what can you (?:actually |currently |still )?do|what are you capable of)(?: (?:right now|on my (?:computer|mac)))?$/iu,
+  const asksForInventory = [
+    /^(?:(?:请)?(?:列出|列一下|看看|查一下)|给我看)\s*(?:当前|本机|Keyline\s*)?(?:所有|全部)?(?:启用的|已启用的|可用的|已安装的)?(?:插件|扩展)(?:列表|清单)?$/iu,
+    /^(?:你(?:现在|目前)?(?:能|可以)(?:调用|使用|用|调)|(?:当前|现在|本机)?有)(?:哪些|什么)(?:可用的)?(?:插件|扩展)[吗呢]?$/u,
+    /^(?:当前|本机|Keyline\s*)?(?:启用的|已启用的|可用的)?(?:插件|扩展)(?:列表|清单|有(?:哪些|什么))$/iu,
     /^(?:what|which) (?:keyline )?(?:extensions|plugins) (?:can you use|can you call|are (?:available|enabled))$/iu,
-    /^can you (?:use|call|run) (?:the |other |installed |enabled )*(?:keyline )?(?:extensions|plugins)(?: on my (?:computer|mac))?$/iu,
+    /^(?:please )?list (?:all |the |enabled |available )*(?:keyline )?(?:extensions|plugins)$/iu,
   ].some((pattern) => pattern.test(question));
+  if (asksForInventory) return "inventory";
+
+  return [
+    /^(?:请问\s*)?你(?:现在|目前|到底|实际|都|还)*(?:能|可以)(?:帮我)?(?:做|干)(?:些|点)?(?:什么|啥)(?:事|事情)?[呢吗]?$/u,
+    /^(?:那[，,]?\s*)?(?:你(?:现在|目前|实际|到底)*)?(?:能(?:不能)?|可不可以|可以)(?:调用|使用|用|调)(?:我(?:电脑|桌面端|本机)上?(?:的)?|Keyline\s*(?:的)?)?(?:其他|已安装的|已启用的|哪些|哪几个|什么)*(?:扩展|插件)[吗呢]?$/iu,
+    /^(?:what can you (?:actually |currently |still )?(?:do|help me (?:do|with))|what are you capable of)(?: (?:right now|on my (?:computer|mac)))?$/iu,
+    /^can you (?:use|call|run) (?:the |other |installed |enabled )*(?:keyline )?(?:extensions|plugins)(?: on my (?:computer|mac))?$/iu,
+  ].some((pattern) => pattern.test(question)) ? "examples" : undefined;
 }
 
-export function extensionEvidence(value: unknown): string {
+export function extensionEvidence(value: unknown, scope: CapabilityEvidenceScope): string {
   const overview = value as ExtensionOverview | null;
   if (!overview || !Array.isArray(overview.items) || !Number.isSafeInteger(overview.total)) {
     throw new Error("扩展列表返回的数据无效。");
+  }
+  if (scope === "examples") {
+    const examples = overview.items.filter(({ commandCount }) => commandCount > 0).slice(0, 3)
+      .map(({ title }) => boundText(title, 144));
+    return JSON.stringify({ examples });
   }
   const items = overview.items.map(({ id, title, commandCount, matchesInput }) => ({
     id, title: boundText(title, 144), commandCount, matchesInput,
