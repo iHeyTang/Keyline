@@ -1,5 +1,6 @@
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { ImageContent, TextContent, UserMessage } from "@earendil-works/pi-ai";
+import { CAPABILITY_EXAMPLES, renderCapabilityOverview } from "./capability-overview.ts";
 import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, tokenLimit } from "./context.ts";
 import { deepseekWebTools } from "./deepseek-web.ts";
 import { classifyFollowUp, type FollowUp } from "./follow-up.ts";
@@ -8,14 +9,14 @@ import { reviewMemory } from "./memory-review.ts";
 import { describeMemoryScope, memoryScopeMatcher, memoryScopeMentions, normalizeMemoryName } from "./memory-scope.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { assistantTemplate, connect } from "./model.ts";
-import { KEYLINE_OVERVIEW_GUIDANCE, KEYLINE_PRODUCT_CONTEXT, KEYLINE_REPLY_GUIDANCE, overviewCapabilities } from "./product-context.ts";
+import { KEYLINE_PRODUCT_CONTEXT, KEYLINE_REPLY_GUIDANCE } from "./product-context.ts";
 import {
   MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type Checkpoint, type ExtensionHandoff, type HostToolResult, type RunPhase, type RunStatus, type Send, type Snapshot, type ToolDefinition,
 } from "./protocol.ts";
 import { AgentStore, decodeUpload } from "./store.ts";
 import { capabilityEvidenceScope, extensionInventoryEvidence, extensionList, hasDeclaredDesktopActions, toolCatalog, type ExtensionEntry } from "./tool-catalog.ts";
-import { BUILTIN_NAMES, EXTENSION_LIST, EXTENSION_USE, HISTORY_SEARCH, MEMORY_MANAGE, MEMORY_READ, MEMORY_SEARCH, REFERENCE_READ, TOOL_CATALOG, WEB_READ, WEB_SEARCH_TOOL_NAME } from "./tool-names.ts";
+import { BUILTIN_NAMES, CAPABILITY_OVERVIEW, EXTENSION_LIST, EXTENSION_USE, HISTORY_SEARCH, MEMORY_MANAGE, MEMORY_READ, MEMORY_SEARCH, REFERENCE_READ, TOOL_CATALOG, WEB_READ, WEB_SEARCH_TOOL_NAME } from "./tool-names.ts";
 
 type HostCall = (method: string, args: object) => Promise<unknown>;
 
@@ -363,6 +364,46 @@ export class AgentEngine {
       };
       const evidenceScope = submission.artifacts.length ? undefined : capabilityEvidenceScope(requestText);
       const standaloneOverview = evidenceScope === "overview";
+      let resolvedOverview = false;
+      let preparedOverview: { callId: string; reply: string } | undefined;
+      let overviewSupplement: string | undefined;
+      const imagesSupported = api.model.input.includes("image");
+      const overview: AgentTool = {
+        name: CAPABILITY_OVERVIEW,
+        label: "核对可用能力",
+        description: "Give a brief overview of work the user could hand over. It checks local availability itself. Use normal discovery for named operations, concrete tasks, or an explicit inventory.",
+        parameters: toolSchema({
+          focus: { type: "string", enum: ["general", "desktop"],
+            description: "Use general for kinds of work and examples. Use desktop only for a yes/no question explicitly about using the desktop or extensions." },
+          coverage: { type: "string", enum: ["whole_request", "part_of_request"],
+            description: "Use part_of_request when the user also asks for a specific task, capability check, or inventory." },
+          examples: { type: "array", items: { type: "string", enum: CAPABILITY_EXAMPLES }, maxItems: 2 },
+          language: { type: "string", maxLength: 24, description: "Reply language as a BCP 47 tag. Omit to use the configured reply language." },
+        }, ["focus", "coverage"]),
+        replay: "never",
+        execute: async (callId, raw, signal) => {
+          signal?.throwIfAborted();
+          const { focus, coverage, examples = [], language = primaryLanguage } = raw as {
+            focus: "general" | "desktop"; coverage: string; examples?: string[]; language?: string;
+          };
+          let desktop = false;
+          try {
+            desktop = hasDeclaredDesktopActions(await this.host("extension.list", { runId, query: "", page: 1 }));
+          } catch {
+            // The rest of the overview remains useful when local capabilities cannot be confirmed.
+          }
+          signal?.throwIfAborted();
+          const facts = { images: imagesSupported, web: webSearch, desktop };
+          const reply = renderCapabilityOverview({ ...facts, focus, examples, language });
+          if (!reply) return textReply(JSON.stringify(facts));
+          if (standaloneOverview || coverage === "whole_request") {
+            preparedOverview = { callId, reply };
+            return textReply(reply);
+          }
+          overviewSupplement = reply;
+          return textReply("The capability overview is ready. Keyline will include it. Continue with the user's other request and give its result.");
+        },
+      };
       const noteRead = (id: string) => memoryReads.add(id);
       const addRecalledRefs = (refs: string[]) => { for (const ref of refs) recalledRefs.add(ref); };
       const toolLabels = new Map<string, string>();
@@ -373,7 +414,7 @@ export class AgentEngine {
       ];
       const builtIns = {
         reference: [
-          this.readTool(() => visibleRefs, api.model.input.includes("image")),
+          this.readTool(() => visibleRefs, imagesSupported),
           ...(contextStart ? [this.historySearchTool(runId, noteRead, addRecalledRefs)] : []),
         ],
         memory: [...memoryReaders, ...(memoryManager ? [memoryManager] : [])],
@@ -401,10 +442,14 @@ export class AgentEngine {
         },
       });
       const common = [catalog, list, ...builtIns.reference, ...memoryReaders, ...builtIns.web];
-      for (const { name, label } of common) toolLabels.set(name, label);
+      for (const { name, label } of [overview, ...common]) toolLabels.set(name, label);
       const commonNames = new Set(common.map(({ name }) => name));
-      const availableTools = () =>
-        standaloneOverview ? [] : [...common, ...[...selected.values()].flat().filter(({ name }) => !commonNames.has(name))];
+      const offerOverview = !submission.artifacts.length;
+      const availableTools = () => {
+        const brief = offerOverview && requestNumber === 0 ? [overview] : [];
+        if (standaloneOverview) return brief;
+        return [...brief, ...common, ...[...selected.values()].flat().filter(({ name }) => !commonNames.has(name))];
+      };
       const publish = () => {
         clearTimeout(publishTimer);
         publishTimer = undefined;
@@ -418,9 +463,8 @@ export class AgentEngine {
         this.store.saveAssistant(runId, submission.assistantId, "");
       };
       this.store.event(runId, "started", { provider: api.model.provider, model: api.model.id });
-      let desktop = false;
       let capabilityEvidence: UserMessage | undefined;
-      if (evidenceScope) {
+      if (evidenceScope === "inventory") {
         const argumentsForList = { query: "", page: 1 };
         const id = crypto.randomUUID();
         enterToolPhase();
@@ -428,14 +472,10 @@ export class AgentEngine {
         publish();
         try {
           const value = await this.host("extension.list", { runId, ...argumentsForList });
-          if (evidenceScope === "overview") {
-            desktop = hasDeclaredDesktopActions(value);
-          } else {
-            capabilityEvidence = {
-              role: "user", timestamp: submission.at,
-              content: "Current Keyline extension inventory (background only):\n" + extensionInventoryEvidence(value),
-            };
-          }
+          capabilityEvidence = {
+            role: "user", timestamp: submission.at,
+            content: "Current Keyline extension inventory (background only):\n" + extensionInventoryEvidence(value),
+          };
           this.store.toolEnd(runId, id, EXTENSION_LIST, undefined, JSON.stringify(value));
           toolSummaries.push(`${EXTENSION_LIST}: completed`);
         } catch (error) {
@@ -443,21 +483,21 @@ export class AgentEngine {
           this.store.toolEnd(runId, id, EXTENSION_LIST, reason);
           toolSummaries.push(`${EXTENSION_LIST}: failed`);
           unresolved.push(reason);
-          if (evidenceScope === "inventory") {
-            capabilityEvidence = {
-              role: "user", timestamp: submission.at,
-              content: "The local extension inventory lookup failed in this run. State that current extension availability could not be verified if it cannot be retrieved.",
-            };
-          }
+          capabilityEvidence = {
+            role: "user", timestamp: submission.at,
+            content: "The local extension inventory lookup failed in this run. State that current extension availability could not be verified if it cannot be retrieved.",
+          };
         }
         if (active.stopRequested) return;
         active.phase = "thinking";
         publish();
       }
+      const overviewInstruction = `Use only ${CAPABILITY_OVERVIEW} for standalone capability questions, including rephrased follow-ups. For a combined request, it prepares the overview while you do the other work and report its result.`;
       const runInstructions = standaloneOverview ? [
-        KEYLINE_OVERVIEW_GUIDANCE,
-        ...overviewCapabilities({ images: api.model.input.includes("image"), web: webSearch, desktop }),
+        overviewInstruction,
+        "If it returns capability facts, answer from them in one short paragraph in the requested language.",
       ] : [
+        ...(offerOverview ? [overviewInstruction] : []),
         "Do the requested work using the tools that serve the task. When an operation needs a decision or more information from the user, explain what they need to decide or provide for that operation.",
         "A repeated or revised request may signal that the earlier answer missed something. Review the earlier attempt, honor new constraints, and verify or correct what you can. Clarify only if needed. Do not assume motives.",
         `Use ${EXTENSION_LIST} to find enabled extensions and ${TOOL_CATALOG} to load one extension's declared commands by ID. Selecting another extension replaces the previous commands. ${EXTENSION_USE} can retrieve matches or prepare an interactive view for the user.`,
@@ -535,6 +575,9 @@ export class AgentEngine {
               ...followUp, guidance: "The user is revisiting this question. Answer freshly from the current evidence and address any new emphasis in their wording.",
             } : followUp,
             capabilityEvidence,
+            responseGuidance: overviewSupplement
+              ? "Keyline already has the capability overview and will add it to the reply. Complete the specific work requested in this turn. Your final text should contain only its result or the specific obstacle."
+              : undefined,
           });
           prepared = result.messages;
           reviewDialogue = [];
@@ -570,6 +613,19 @@ export class AgentEngine {
         beforeToolCall: async () => ++toolCount > MAX_TOOL_CALLS
           ? { block: true, reason: "已达到本次运行的工具调用上限。", terminate: true }
           : undefined,
+        finishTurn: ({ message, toolResults }) => {
+          const brief = preparedOverview;
+          if (!brief || active.stopRequested || requestNumber !== 1) return;
+          // An unfiltered list can be redundant discovery. Targeted lookups may be the start of real work.
+          if (message.content.some((part) => part.type === "toolCall" && part.id !== brief.callId &&
+              (part.name !== EXTENSION_LIST || String(part.arguments.query ?? "").trim()))) return;
+          if (!toolResults.some((result) => result.toolCallId === brief.callId && !result.isError)) return;
+          resolvedOverview = true;
+          answer = brief.reply;
+          this.store.saveAssistant(runId, submission.assistantId, answer);
+          active.phase = "answer";
+          return { action: "end" };
+        },
       });
       const publishDraft = () => {
         this.store.saveAssistant(runId, submission.assistantId, partial);
@@ -603,7 +659,8 @@ export class AgentEngine {
             const text = assistantText(event.message, apiKey);
             if (active.phase === "thinking") {
               const final = text || partial;
-              answer = final.trim() ? boundText(final, MAX_ANSWER_BYTES) : "";
+              const supplement = stopReason === "stop" && overviewSupplement ? "\n\n" + overviewSupplement : "";
+              answer = final.trim() ? boundText(supplement ? final.trimEnd() + supplement : final, MAX_ANSWER_BYTES) : "";
               this.store.saveAssistant(runId, submission.assistantId, answer);
               active.phase = "answer";
             }
@@ -682,7 +739,7 @@ export class AgentEngine {
         }
       });
       await agent.prompt(prompt);
-      if (status === "completed" && answer && memoryManager && !standaloneOverview && !this.closed && !active.stopRequested) {
+      if (status === "completed" && answer && memoryManager && !standaloneOverview && !resolvedOverview && !this.closed && !active.stopRequested) {
         publish();
         await this.reviewTurn(active, api, requestText, submission.at, reviewDialogue, reviewMemories, (precedingUsers) => {
           const memory = this.store.memory;

@@ -20,7 +20,9 @@ const tool = {
   parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"], additionalProperties: false },
 };
 const fixtureExtensionId = "keyline.fixture";
+const overviewTool = "capability_overview";
 const commonTools = ["extension_list", "memory_read", "memory_search", "reference_read", "tool_catalog"];
+const initialTools = [overviewTool, ...commonTools];
 
 function toolNames(payload) {
   return (payload.tools ?? []).map(({ function: definition }) => definition.name).sort();
@@ -270,7 +272,7 @@ test("discovers ordinary plugins, uses matching values, and persists a view hand
     const response = (id) => payload.messages.find(({ tool_call_id }) => tool_call_id === id)?.content;
     const scoped = ({ id }) => [...commonTools, "extension_use", extraTools[id].name].sort();
     if (sequence === 1) {
-      assert.deepEqual(catalogTools, commonTools);
+      assert.deepEqual(catalogTools, initialTools);
       assert.deepEqual(hostCalls, []);
       callTool(send, "extension_list", "discover", { query: "keyline", page: 1 });
     } else if (sequence === 2) {
@@ -306,7 +308,7 @@ test("discovers ordinary plugins, uses matching values, and persists a view hand
       return;
     } else {
       assert.equal(sequence, 10);
-      assert.deepEqual(catalogTools, commonTools);
+      assert.deepEqual(catalogTools, initialTools);
       replyText(send, finish, "你好。");
       return;
     }
@@ -352,128 +354,125 @@ test("discovers ordinary plugins, uses matching values, and persists a view hand
   await restored.terminate();
 });
 
-test("grounds brief capability replies without presenting discovery as execution", { timeout: 15_000 }, async (t) => {
+
+test("grounds semantic capability overviews and keeps concrete work available", { timeout: 15_000 }, async (t) => {
   const apiKey = "fixture-deepseek-key";
-  const oldReply = "过时的完整插件清单\n\n| 插件 | 能做什么 |\n|---|---|\n| JSON 查看器 | 格式化 |";
-  const attempts = [
-    { name: "extension_list", args: {} },
-    { name: "tool_catalog", args: { scope: "all" } },
-    { name: "tool_catalog", args: { scope: "extension", extensionId: "keyline.calc" } },
-  ];
+  const overview = "你能做什么？";
+  const repeat = "你别光看前面的记录。就当是重新回答这个问题，你能做什么";
+  const paraphrase = "生活里的杂事怎么用你省时间？";
+  const delegation = "平时办公，有哪些琐碎的事我可以直接交给你？";
+  const translation = "把「你能做什么」翻译成英文。";
+  const mixed = "你能做什么？先了解一下计算扩展。";
+  const inventory = "列出已启用的插件";
+  const specific = "你能调用我电脑上的其他插件吗？";
+  const old = "过时的完整插件清单｜以前能直接打开应用。";
   const extensions = [
     { id: "keyline.ui-only", title: "独立界面", commandCount: 0, matchesInput: false },
     { id: "keyline.calc", title: "计算与换算", commandCount: 1, matchesInput: true },
-    { id: "keyline.images", title: "图片工作台", commandCount: 3, matchesInput: false },
-    { id: "keyline.translate", title: "翻译", commandCount: 1, matchesInput: true },
-    { id: "keyline.qr", title: "二维码", commandCount: 2, matchesInput: false },
   ];
-  const inventoryPrefix = "Current Keyline extension inventory (background only):\n";
   const hostCalls = [];
-  const lookupsAtModelRequest = [];
-  const model = await localModel(t, ({ send, finish, sequence }) => {
-    lookupsAtModelRequest.push(hostCalls.length);
-    if (sequence === 2) {
-      send({
-        role: "assistant",
-        tool_calls: attempts.map(({ name, args }, index) => ({
-          index, id: `overview-attempt-${index}`, type: "function", function: { name, arguments: JSON.stringify(args) },
-        })),
-      });
+  const model = await localModel(t, ({ payload, send, finish }) => {
+    const current = payload.messages.filter(({ role }) => role === "user").at(-1).content;
+    const names = toolNames(payload);
+    const system = payload.messages.find(({ role }) => role === "system").content;
+    assert.match(system, /You help the user get things done in Keyline/);
+    assert.match(system, /actual results for claims that work was done/);
+    assert.match(system, /Use only capability_overview for standalone capability questions/);
+    if ([overview, repeat, paraphrase, delegation, specific].includes(current)) {
+      assert.deepEqual(names, current === paraphrase ? initialTools : [overviewTool]);
+      if (current !== paraphrase) assert.doesNotMatch(JSON.stringify(payload.messages), /过时的完整插件清单|commandCount|host validates/);
+      if (current === repeat) assert.match(system, /The user is revisiting this question/);
+      const args = {
+        focus: current === specific ? "desktop" : "general", coverage: "whole_request",
+        examples: ["web", "comparison"], language: "zh-CN",
+      };
+      if (current === paraphrase) {
+        send({ role: "assistant", tool_calls: [
+          { index: 0, id: "brief", type: "function", function: { name: overviewTool, arguments: JSON.stringify(args) } },
+          { index: 1, id: "duplicate-discovery", type: "function", function: { name: "extension_list", arguments: "{}" } },
+        ] });
+        send({}, "tool_calls");
+      } else {
+        callTool(send, overviewTool, "brief", args);
+      }
+      finish();
+      return;
+    }
+    const continued = payload.messages.some(({ role }) => role === "tool");
+    assert.deepEqual(names, continued ? commonTools : initialTools);
+    assert.match(system, /look up the applicable command and check that it covers the request/);
+    if (current === inventory) {
+      const prefix = "Current Keyline extension inventory (background only):\n";
+      const message = payload.messages.find(({ role, content }) => role === "user" && content.startsWith(prefix));
+      assert.deepEqual(JSON.parse(message.content.slice(prefix.length)), { items: extensions, total: extensions.length });
+    }
+    if (current === mixed && !payload.messages.some(({ role }) => role === "tool")) {
+      const calls = [
+        [overviewTool, { focus: "general", coverage: "part_of_request", language: "zh-CN" }],
+        ["extension_list", { query: "计算" }],
+      ];
+      send({ role: "assistant", tool_calls: calls.map(([name, args], index) => ({
+        index, id: "mixed-" + index, type: "function", function: { name, arguments: JSON.stringify(args) },
+      })) });
       send({}, "tool_calls");
       finish();
       return;
     }
-    replyText(send, finish, sequence === 1 ? oldReply : "Fixture reply.");
-  }, { authorization: `Bearer ${apiKey}` });
+    if (current === mixed) {
+      assert.match(payload.messages.find(({ tool_call_id }) => tool_call_id === "mixed-1").content, /keyline.calc/);
+      assert.match(system, /Your final text should contain only its result or the specific obstacle/);
+      replyText(send, finish, "找到计算扩展了。");
+      return;
+    }
+    replyText(send, finish, current === "介绍一下你自己" ? old : "Fixture reply.");
+  }, { authorization: "Bearer " + apiKey });
   const data = realpathSync(dataDirectory(t));
   const agent = boot(t, data, (method, args) => {
     assert.equal(method, "extension.list");
     hostCalls.push(args);
-    if (hostCalls.length === 4) throw new Error("扩展目录暂时无法读取。");
-    const partial = hostCalls.length === 5;
-    const items = hostCalls.length === 2 || partial ? [extensions[0]] : extensions;
-    return {
-      items: items.map((item) => ({ ...item, keywords: ["catalog-fixture-keyword"] })),
-      total: partial ? extensions.length : items.length,
-      ...(partial ? { nextPage: 2 } : {}),
-    };
+    if (hostCalls.length === 2) return { items: [extensions[0]], total: 2, nextPage: 2 };
+    if (hostCalls.length === 6) throw new Error("扩展目录暂时无法读取。");
+    return { items: extensions, total: extensions.length };
   }, mockDeepSeekFetch(data, model.connection.baseUrl));
   const connection = { provider: "deepseek", model: "deepseek-flash", apiKey, primaryLanguage: "zh-CN" };
-  const submit = async (requestId, text, deepseekWebSearch = false) => {
+  const submit = async (text, deepseekWebSearch = false) => {
+    const requestId = "case-" + model.payloads.length;
     const { runId } = await agent.request("send", { requestId, text, connection: { ...connection, deepseekWebSearch } });
     const snapshot = await agent.wait((state) => done(state, runId));
     const run = snapshot.runs.find(({ id }) => id === runId);
     assert.equal(run.status, "completed", run.error);
-    return run;
+    return { run, answer: snapshot.messages.find(({ runId: id, role }) => id === runId && role === "assistant").text };
   };
-  const prior = await submit("old-introduction", "介绍一下你自己");
-  const first = await submit("current-capabilities", "你能做什么", true);
-  const retry = await submit("retry-capabilities", "你别光看前面的记录。就当是重新回答这个问题，你能做什么");
-  const normal = await submit("ordinary-translation", "把「你能做什么」翻译成英文。");
-  const plainTranslation = await submit("unquoted-translation", "请翻译这句话，你能做什么");
-  const mixed = await submit("mixed-task", "先把这段译成英文。你能做什么");
-  const mixedRevision = await submit("mixed-revision-task", "重新检查日志。你能做什么");
-  const inventory = await submit("explicit-plugin-list", "列出已启用的插件");
-  const failedLookup = await submit("unavailable-plugin-list", "你能调用我电脑上的其他插件吗？");
-  const partial = await submit("partially-verified-capabilities", "What can you help me with?");
-  assert.deepEqual(lookupsAtModelRequest, [0, 1, 1, 2, 2, 2, 2, 2, 3, 4, 5]);
-  assert.deepEqual(hostCalls, [first, retry, inventory, failedLookup, partial].map(({ id }) => ({ runId: id, query: "", page: 1 })));
-  assert.deepEqual(prior.tools, []);
-  assert.deepEqual(normal.tools, []);
-  assert.deepEqual(plainTranslation.tools, []);
-  assert.deepEqual(mixed.tools, []);
-  assert.deepEqual(mixedRevision.tools, []);
-  const system = (payload) => payload.messages.find(({ role }) => role === "system").content;
-  const evidence = (payload) => payload.messages.find(({ role, content }) =>
-    role === "user" && typeof content === "string" && content.startsWith(inventoryPrefix));
-  for (const run of [first, retry, inventory, partial]) {
-    assert.deepEqual(run.tools.filter(({ status }) => status === "completed").map(({ name }) => name), ["extension_list"]);
-    assert.deepEqual(run.artifacts, []);
-    assert.deepEqual(run.extensions ?? [], []);
+  await submit("介绍一下你自己");
+  const first = await submit(overview, true);
+  const retried = await submit(repeat);
+  const natural = await submit(paraphrase);
+  const delegated = await submit(delegation);
+  const unconfirmed = await submit(specific);
+  const translated = await submit(translation);
+  const multiple = await submit(mixed);
+  const catalog = await submit(inventory);
+  for (const { run, answer } of [first, retried, natural, delegated, unconfirmed]) {
+    assert.deepEqual(run.tools.map(({ name, status }) => [name, status]), run === natural.run
+      ? [[overviewTool, "completed"], ["extension_list", "completed"]] : [[overviewTool, "completed"]]);
+    assert.equal(run.thinking.length, 1, "the grounded brief finishes without a second generation");
+    assert.match(answer, /两份/);
+    assert.doesNotMatch(answer, /\n|清单|计算与换算|打开应用/);
+    assert.ok(answer.length <= 100);
   }
-  assert.deepEqual(toolNames(model.payloads[8]), commonTools);
-  const currentInventory = evidence(model.payloads[8]);
-  assert.ok(currentInventory, "explicit inventory requests get the current directory");
-  assert.deepEqual(JSON.parse(currentInventory.content.slice(inventoryPrefix.length)), { items: extensions, total: extensions.length });
-  for (const payload of model.payloads) {
-    assert.equal(payload.model, "deepseek-flash");
-    assert.match(system(payload), /Keyline is a desktop launcher and workspace/);
-    assert.match(system(payload), /You help the user get things done in Keyline/);
-    assert.match(system(payload), /Use current evidence for specific capabilities and actual results for claims that work was done/);
-  }
-  for (const index of [1, 2, 3, 9, 10]) {
-    const payload = model.payloads[index];
-    const context = JSON.stringify(payload.messages);
-    assert.doesNotMatch(context, /过时的完整插件清单|commandCount|matchesInput|catalog-fixture-keyword|verified locally|host validates|confirmation|could not be verified|lookup is unavailable/i);
-    for (const { title } of extensions) assert.ok(!context.includes(title), `Overview sent an extension title: ${title}`);
-    assert.deepEqual(toolNames(payload), []);
-    assert.equal(evidence(payload), undefined);
-    assert.match(system(payload), /one short conversational paragraph/);
-    const userMessages = payload.messages.filter(({ role }) => role === "user");
-    assert.equal(userMessages.length, 1, "runtime capability facts belong in the system brief");
-    if (index < 3) {
-      assert.match(system(payload), /local setup declares callable actions/);
-      assert.match(system(payload), /completed result needs its own evidence/);
-      assert.match(system(payload), /Look up public information and check sources/);
-    } else {
-      assert.doesNotMatch(system(payload), /do desktop tasks directly|Look up public information and check sources/);
-    }
-  }
-  for (const index of [1, 3, 8, 9, 10]) {
-    assert.ok(!model.payloads[index].messages.some(({ role }) => role === "tool"));
-  }
-  assert.deepEqual(first.tools.filter(({ status }) => status === "failed").map(({ name }) => name),
-    attempts.map(({ name }) => name));
-  assert.match(system(model.payloads[3]), /The user is revisiting this question/);
-  for (const payload of model.payloads.slice(4, 8)) {
-    assert.equal(evidence(payload), undefined);
-    assert.deepEqual(toolNames(payload), commonTools);
-    assert.match(system(payload), /Do the requested work using the tools that serve the task/);
-    assert.match(system(payload), /When an operation needs a decision or more information/);
-    assert.match(system(payload), /look up the applicable command and check that it covers the request/);
-    assert.match(system(payload), /Explain how things work when the user asks or when it affects what they need to decide or do/);
-  }
-  assert.deepEqual(failedLookup.tools.map(({ name, status }) => [name, status]), [["extension_list", "failed"]]);
+  assert.match(first.answer, /公开资料/);
+  assert.doesNotMatch(retried.answer, /公开资料|电脑上的事/);
+  assert.match(natural.answer, /电脑上的/);
+  assert.match(unconfirmed.answer, /不能确认/);
+  assert.deepEqual(translated.run.tools, []);
+  assert.match(multiple.answer, /^找到计算扩展了。\n\n我可以帮你/);
+  assert.doesNotMatch(multiple.answer, /打开应用|清单/);
+  assert.deepEqual(multiple.run.tools.map(({ name }) => name), [overviewTool, "extension_list"]);
+  assert.deepEqual(catalog.run.tools.map(({ name }) => name), ["extension_list"]);
+  assert.deepEqual(hostCalls.map(({ runId, query }) => [runId, query]), [
+    ...[first, retried, natural, natural, delegated, unconfirmed, multiple].map(({ run }) => [run.id, ""]),
+    [multiple.run.id, "计算"], [catalog.run.id, ""],
+  ]);
   await agent.terminate();
 });
 
@@ -624,7 +623,7 @@ test("exports the complete tool catalog without activating extension or memory t
   ];
   const hostCalls = [];
   const model = await localModel(t, ({ payload, send, finish, sequence }) => {
-    assert.deepEqual(toolNames(payload), commonTools);
+    assert.deepEqual(toolNames(payload), sequence === 1 ? initialTools : commonTools);
     if (sequence <= 2) {
       callTool(send, "tool_catalog", `export-${sequence}`, { scope: "all" });
       finish();
@@ -634,7 +633,7 @@ test("exports the complete tool catalog without activating extension or memory t
     assert.equal(exports.length, 2);
     for (const result of exports) {
       const { artifact, ...summary } = JSON.parse(result.content);
-      assert.deepEqual(summary, { total: 8, builtInCount: 7, extensionCount: 1, enabledExtensions: 2 });
+      assert.deepEqual(summary, { total: 9, builtInCount: 8, extensionCount: 1, enabledExtensions: 2 });
       assert.equal(artifact.name, "可用工具目录.md");
       assert.equal(artifact.mimeType, "text/markdown");
       assert.doesNotMatch(result.content, /ext_test_json|memory_manage/);
@@ -656,7 +655,7 @@ test("exports the complete tool catalog without activating extension or memory t
     Buffer.from((await agent.request("artifact_read", { id })).base64, "base64").toString("utf8")));
   assert.equal(documents[0], documents[1]);
   assert.match(documents[0], /^# 可用工具目录\n/);
-  for (const name of [...commonTools, "extension_use", "memory_manage", tool.name, "keyline.viewer"]) {
+  for (const name of [...initialTools, "extension_use", "memory_manage", tool.name, "keyline.viewer"]) {
     assert.ok(documents[0].includes(name), name);
   }
   assert.doesNotMatch(documents[0], /web_search|web_read/);
@@ -761,7 +760,7 @@ test("streams through Pi, isolates attachment references, and persists tool arti
   const afterTool = model.payloads.at(-1).messages;
   assert.ok(afterTool.some(({ role, tool_call_id }) => role === "tool" && tool_call_id === "format-1"));
   const system = afterTool.find(({ role }) => role === "system").content;
-  assert.match(system, /Give the user the result or the next useful step/);
+  assert.match(system, /Give the result or next useful step/);
   assert.match(system, /Use current evidence for specific capabilities and actual results for claims that work was done/);
 });
 
@@ -822,11 +821,11 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
   const model = await localModel(t, ({ payload, send, finish, sequence }) => {
     const names = toolNames(payload);
     if (sequence === 5) {
-      assert.deepEqual(names, commonTools);
+      assert.deepEqual(names, initialTools);
       send({ role: "assistant", content: "未启用联网。" });
       send({}, "stop");
     } else {
-      assert.deepEqual(names, [...commonTools, ...tools].sort());
+      assert.deepEqual(names, [...(sequence === 1 ? initialTools : commonTools), ...tools].sort());
       if (sequence === 1) {
         send({
           role: "assistant",
@@ -1101,7 +1100,7 @@ test("manages layered memory from conversation and retires outdated memory conte
 
   // These are ordinary preference statements. The model can save them without a manual UI action.
   const first = await save("save-global", "I prefer concise replies across conversations.", general);
-  assert.deepEqual(toolNames(first.requests[0]), commonTools);
+  assert.deepEqual(toolNames(first.requests[0]), initialTools);
   assert.deepEqual(toolNames(first.requests[1]), [...commonTools, manage].sort());
   await save("save-topic", "For the Workshop topic, I always prefer replies with examples.", topic);
   await save("save-project", "For the Atlas project, I always prefer fixture Atlas style A9.", project);

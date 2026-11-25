@@ -130,7 +130,7 @@ function groupTurns(messages: AgentMessage[]) {
 
 export function buildContext({
   messages, limit, history, memories, matchesMemoryScope, template, turnCheckpoints, episodes, ambiguousTask,
-  followUp, capabilityEvidence,
+  followUp, capabilityEvidence, responseGuidance,
 }: {
   messages: AgentMessage[];
   limit: number;
@@ -143,9 +143,11 @@ export function buildContext({
   turnCheckpoints: Checkpoint[];
   followUp?: FollowUp;
   capabilityEvidence?: UserMessage;
+  responseGuidance?: string;
 }) {
   const head = getCurrentSystemMessage(messages);
-  const system = head ? [followUp ? { ...head, content: head.content + "\n\n" + followUp.guidance } : head] : [];
+  const guidance = [followUp?.guidance, responseGuidance].filter(Boolean).join("\n\n");
+  const system = head ? [guidance ? { ...head, content: head.content + "\n\n" + guidance } : head] : [];
   const current = messages.find((message) => message.role === "user");
   if (!current) throw new Error("缺少本次请求。");
   const evidence = capabilityEvidence ? [capabilityEvidence] : [];

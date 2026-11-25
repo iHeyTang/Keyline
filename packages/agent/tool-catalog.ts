@@ -1,7 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { isReviewFraming } from "./follow-up.ts";
 import { boundText, type Artifact } from "./protocol.ts";
-import { EXTENSION_LIST, EXTENSION_USE, TOOL_CATALOG } from "./tool-names.ts";
+import { CAPABILITY_OVERVIEW, EXTENSION_LIST, EXTENSION_USE, TOOL_CATALOG } from "./tool-names.ts";
 
 const GROUPS = [
   { id: "reference", title: "附件、产物与历史", description: "Read a reference or find archived conversation when available." },
@@ -41,9 +41,11 @@ export function capabilityEvidenceScope(text: string): CapabilityEvidenceScope |
   if (asksForInventory) return "inventory";
 
   return [
-    /^(?:请问\s*)?你(?:现在|目前|到底|实际|都|还)*(?:能|可以)(?:帮我)?(?:做|干)(?:些|点)?(?:什么|啥)(?:事|事情)?[呢吗]?$/u,
+    /^(?:请问\s*)?你(?:现在|目前|到底|实际|都|还)*(?:能|可以)(?:帮我)?(?:做|干)(?:些|点)?(?:什么|啥|哪些|哪几类)(?:事|事情|工作|任务)?[呢吗]?$/u,
+    /^(?:(?:平时|平常|日常|工作中|办公时)[^，,。!?\n]{0,10}[，,]\s*)?(?:有)?(?:什么|哪些|哪几?类)[^，,。!?\n]{0,16}(?:能|可以)(?:让)?(?:我)?(?:直接)?(?:交给|托付给)你(?:来?(?:做|处理|办))?[呢吗]?$/u,
     /^(?:那[，,]?\s*)?(?:你(?:现在|目前|实际|到底)*)?(?:能(?:不能)?|可不可以|可以)(?:调用|使用|用|调)(?:我(?:电脑|桌面端|本机)上?(?:的)?|Keyline\s*(?:的)?)?(?:其他|已安装的|已启用的|哪些|哪几个|什么)*(?:扩展|插件)[吗呢]?$/iu,
     /^(?:what can you (?:actually |currently |still )?(?:do|help me (?:do|with))|what are you capable of)(?: (?:right now|on my (?:computer|mac)))?$/iu,
+    /^(?:what|which) (?:kind(?:s)? of )?(?:work|tasks|things) (?:can|could|should) i (?:delegate|hand over|leave) to you$/iu,
     /^can you (?:use|call|run) (?:the |other |installed |enabled )*(?:keyline )?(?:extensions|plugins)(?: on my (?:computer|mac))?$/iu,
   ].some((pattern) => pattern.test(question)) ? "overview" : undefined;
 }
@@ -91,7 +93,7 @@ function listItems(tools: ToolSummary[]) {
 
 function exportCatalog(builtIns: CatalogOptions["builtIns"], extensions: ExtensionEntry[]) {
   const extensionCount = extensions.reduce((total, { commands }) => total + commands.length, 0);
-  const builtInCount = 2 + Number(extensions.length > 0) +
+  const builtInCount = 3 + Number(extensions.length > 0) +
     GROUPS.reduce((total, { id }) => total + builtIns[id].length, 0);
   const sections = [
     "# 可用工具目录",
@@ -99,6 +101,7 @@ function exportCatalog(builtIns: CatalogOptions["builtIns"], extensions: Extensi
     "## 本体",
     `- **工具目录** (${TOOL_CATALOG}) — 查询并加载工具。`,
     `- **查找扩展** (${EXTENSION_LIST}) — 列出或搜索已启用的扩展。`,
+    `- **能力概览** (${CAPABILITY_OVERVIEW}) — 简要介绍目前能帮用户完成的事。`,
     ...(extensions.length ? [`- **使用扩展** (${EXTENSION_USE}) — 打开所选扩展的页面，或读取它的匹配结果。`] : []),
     ...GROUPS.flatMap(({ id, title }) => builtIns[id].length ? [`### ${title}`, ...listItems(builtIns[id])] : []),
     "## 已启用扩展",
