@@ -285,6 +285,22 @@ pub fn show_context_menu(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
+pub fn focus_context_detail(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let marker = MainThreadMarker::new()
+        .ok_or_else(|| std::io::Error::other("context detail must be focused on the main thread"))?;
+    let pointer = window.ns_window()?;
+    let app = NSApplication::sharedApplication(marker);
+    if app.respondsToSelector(sel!(activate)) {
+        app.activate();
+    } else {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+    let native = unsafe { &*pointer.cast::<NSWindow>() };
+    native.makeKeyAndOrderFront(None);
+    Ok(())
+}
+
 pub fn context_menu_bounds(window: &tauri::WebviewWindow) -> tauri::Result<Option<[f64; 4]>> {
     let marker = MainThreadMarker::new()
         .ok_or_else(|| std::io::Error::other("context menu bounds need the main thread"))?;

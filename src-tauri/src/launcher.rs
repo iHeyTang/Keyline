@@ -490,7 +490,7 @@ async fn focus_context_detail(window: WebviewWindow, context_id: String) -> Resu
                 }
                 #[cfg(target_os = "macos")]
                 {
-                    detail.set_focus().map_err(|error| error.to_string())?;
+                    platform::focus_context_detail(&detail).map_err(|error| error.to_string())?;
                     context::set_passive_menu(None);
                 }
                 Ok(())
