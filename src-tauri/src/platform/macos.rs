@@ -51,7 +51,7 @@ impl PanelAppearance {
             }
         } else {
             Self {
-                // Standalone windows use the system shadow outside the resizable frame.
+                // Standalone windows use the full native frame for resizing and sheets.
                 inset: if crate::launcher::pinned::is_pinned_label(label) {
                     0.0
                 } else {
@@ -130,18 +130,28 @@ define_class!(
 );
 
 pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    let appearance = PanelAppearance::new(window.label());
+    let window_label = window.label();
+    let appearance = PanelAppearance::new(window_label);
     let radius = appearance.radius;
     let pointer = window.ns_window()?;
     // The Tauri setup callback runs on the main thread and owns this NSWindow.
     unsafe {
         let window = &*pointer.cast::<NSWindow>();
-        let behavior =
+        let mut behavior =
             window.collectionBehavior() | NSWindowCollectionBehavior::FullScreenAuxiliary;
+        if crate::launcher::pinned::is_pinned_label(window_label) {
+            // Keep a pinned panel in place when Show Desktop moves other windows aside.
+            behavior.remove(
+                NSWindowCollectionBehavior::Managed | NSWindowCollectionBehavior::Transient,
+            );
+            behavior.insert(NSWindowCollectionBehavior::Stationary);
+            window.setHidesOnDeactivate(false);
+        }
         window.setCollectionBehavior(behavior);
         window.setOpaque(false);
         window.setBackgroundColor(Some(&NSColor::clearColor()));
-        window.setHasShadow(appearance.inset == 0.0);
+        // AppKit's shadow also strokes a dark rim around transparent windows.
+        window.setHasShadow(false);
 
         let Some(content) = window.contentView() else {
             return Ok(());

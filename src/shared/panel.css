@@ -123,6 +123,10 @@ kbd {
   min-width: 0;
   min-height: 32px;
 }
+.extension-view-heading > .keyline-button > svg {
+  /* Align the icon with the optical center of the title glyphs. */
+  translate: 0 1px;
+}
 .open-in-launcher, .pin-extension-window {
   position: relative;
   flex: none;
