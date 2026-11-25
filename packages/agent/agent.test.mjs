@@ -361,6 +361,7 @@ test("grounds semantic capability overviews and keeps concrete work available", 
   const repeat = "你别光看前面的记录。就当是重新回答这个问题，你能做什么";
   const paraphrase = "生活里的杂事怎么用你省时间？";
   const delegation = "平时办公，有哪些琐碎的事我可以直接交给你？";
+  const product = "Keyline 是什么？";
   const translation = "把「你能做什么」翻译成英文。";
   const mixed = "你能做什么？先了解一下计算扩展。";
   const inventory = "列出已启用的插件";
@@ -375,15 +376,19 @@ test("grounds semantic capability overviews and keeps concrete work available", 
     const current = payload.messages.filter(({ role }) => role === "user").at(-1).content;
     const names = toolNames(payload);
     const system = payload.messages.find(({ role }) => role === "system").content;
-    assert.match(system, /You help the user get things done in Keyline/);
+    assert.match(system, /The launcher finds and opens apps, tools, and extensions/);
+    assert.match(system, /Context Panel \(随境面板\)/);
+    assert.match(system, /choosing Agent puts the selection into a draft for the user to send/);
     assert.match(system, /actual results for claims that work was done/);
-    assert.match(system, /Use only capability_overview for standalone capability questions/);
+    assert.match(system, /Use capability_overview for brief introductions to Keyline or Agent/);
+    assert.match(system, /Answer specific how-to questions using the product facts/);
     if ([overview, repeat, paraphrase, delegation, specific].includes(current)) {
       assert.deepEqual(names, current === paraphrase ? initialTools : [overviewTool]);
       if (current !== paraphrase) assert.doesNotMatch(JSON.stringify(payload.messages), /过时的完整插件清单|commandCount|host validates/);
       if (current === repeat) assert.match(system, /The user is revisiting this question/);
+      const focus = current === specific ? "desktop" : [paraphrase, delegation].includes(current) ? "work" : "general";
       const args = {
-        focus: current === specific ? "desktop" : "general", coverage: "whole_request",
+        focus, coverage: "whole_request",
         examples: ["web", "comparison"], language: "zh-CN",
       };
       if (current === paraphrase) {
@@ -401,6 +406,11 @@ test("grounds semantic capability overviews and keeps concrete work available", 
     const continued = payload.messages.some(({ role }) => role === "tool");
     assert.deepEqual(names, continued ? commonTools : initialTools);
     assert.match(system, /look up the applicable command and check that it covers the request/);
+    if (current === product) {
+      callTool(send, overviewTool, "product-brief", { focus: "product", coverage: "whole_request", language: "zh-CN" });
+      finish();
+      return;
+    }
     if (current === inventory) {
       const prefix = "Current Keyline extension inventory (background only):\n";
       const message = payload.messages.find(({ role, content }) => role === "user" && content.startsWith(prefix));
@@ -408,7 +418,7 @@ test("grounds semantic capability overviews and keeps concrete work available", 
     }
     if (current === mixed && !payload.messages.some(({ role }) => role === "tool")) {
       const calls = [
-        [overviewTool, { focus: "general", coverage: "part_of_request", language: "zh-CN" }],
+        [overviewTool, { focus: "work", coverage: "part_of_request", language: "zh-CN" }],
         ["extension_list", { query: "计算" }],
       ];
       send({ role: "assistant", tool_calls: calls.map(([name, args], index) => ({
@@ -420,7 +430,7 @@ test("grounds semantic capability overviews and keeps concrete work available", 
     }
     if (current === mixed) {
       assert.match(payload.messages.find(({ tool_call_id }) => tool_call_id === "mixed-1").content, /keyline.calc/);
-      assert.match(system, /Your final text should contain only its result or the specific obstacle/);
+      assert.match(system, /Give only its result or the specific obstacle in your final text/);
       replyText(send, finish, "找到计算扩展了。");
       return;
     }
@@ -448,6 +458,7 @@ test("grounds semantic capability overviews and keeps concrete work available", 
   const retried = await submit(repeat);
   const natural = await submit(paraphrase);
   const delegated = await submit(delegation);
+  const aboutProduct = await submit(product);
   const unconfirmed = await submit(specific);
   const translated = await submit(translation);
   const multiple = await submit(mixed);
@@ -457,13 +468,27 @@ test("grounds semantic capability overviews and keeps concrete work available", 
       ? [[overviewTool, "completed"], ["extension_list", "completed"]] : [[overviewTool, "completed"]]);
     assert.equal(run.thinking.length, 1, "the grounded brief finishes without a second generation");
     assert.match(answer, /两份/);
-    assert.doesNotMatch(answer, /\n|清单|计算与换算|打开应用/);
-    assert.ok(answer.length <= 100);
+    assert.doesNotMatch(answer, /清单|计算与换算|我可以帮你打开应用/);
+    assert.ok(answer.length <= 160);
+  }
+  for (const { answer } of [first, retried]) {
+    const paragraphs = answer.split("\n\n");
+    assert.equal(paragraphs.length, 2);
+    assert.match(paragraphs[0], /Keyline/);
+    assert.match(paragraphs[0], /助手/);
+    assert.match(paragraphs[1], /两份/);
+  }
+  for (const { answer } of [natural, delegated, unconfirmed]) {
+    assert.doesNotMatch(answer, /\n|桌面工作台|对话助手/);
   }
   assert.match(first.answer, /公开资料/);
   assert.doesNotMatch(retried.answer, /公开资料|电脑上的事/);
   assert.match(natural.answer, /电脑上的/);
   assert.match(unconfirmed.answer, /不能确认/);
+  assert.deepEqual(aboutProduct.run.tools.map(({ name }) => name), [overviewTool]);
+  assert.match(aboutProduct.answer, /^Keyline 是/);
+  assert.match(aboutProduct.answer, /打开应用[\s\S]+助手/);
+  assert.doesNotMatch(aboutProduct.answer, /两份|公开资料/);
   assert.deepEqual(translated.run.tools, []);
   assert.match(multiple.answer, /^找到计算扩展了。\n\n我可以帮你/);
   assert.doesNotMatch(multiple.answer, /打开应用|清单/);
@@ -760,7 +785,7 @@ test("streams through Pi, isolates attachment references, and persists tool arti
   const afterTool = model.payloads.at(-1).messages;
   assert.ok(afterTool.some(({ role, tool_call_id }) => role === "tool" && tool_call_id === "format-1"));
   const system = afterTool.find(({ role }) => role === "system").content;
-  assert.match(system, /Give the result or next useful step/);
+  assert.match(system, /Give the result, the next useful step/);
   assert.match(system, /Use current evidence for specific capabilities and actual results for claims that work was done/);
 });
 

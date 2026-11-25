@@ -1,7 +1,10 @@
 export const CAPABILITY_EXAMPLES = ["writing", "comparison", "web", "images"] as const;
+export const CAPABILITY_FOCUSES = ["product", "general", "work", "desktop"] as const;
 type CapabilityExample = (typeof CAPABILITY_EXAMPLES)[number];
 
 interface CapabilityCopy {
+  product: string;
+  agent: string;
   examples: Record<CapabilityExample, string>;
   introduction: (examples: string[]) => string;
   desktop: string;
@@ -11,6 +14,8 @@ interface CapabilityCopy {
 
 const copy = {
   "zh-CN": {
+    product: "Keyline 是一个桌面工作入口，可以快速打开应用，也能从选中的内容接着做事。",
+    agent: "我是 Keyline 的对话助手，你可以把手头的内容交给我，或者直接说想完成什么。",
     examples: {
       writing: "把资料整理成要点或草稿",
       comparison: "找出两份材料的差别",
@@ -23,6 +28,8 @@ const copy = {
     desktopUnconfirmed: "我暂时还不能确认能直接操作这台电脑。",
   },
   "zh-TW": {
+    product: "Keyline 是一個桌面工作入口，可以快速開啟應用程式，也能接著處理選取的內容。",
+    agent: "我是 Keyline 的對話助手，你可以把手上的內容交給我，或直接說想完成什麼。",
     examples: {
       writing: "把資料整理成重點或草稿",
       comparison: "比較兩份資料的差異",
@@ -35,6 +42,8 @@ const copy = {
     desktopUnconfirmed: "我暫時還不能確認能直接操作這台電腦。",
   },
   en: {
+    product: "Keyline gives you one place on your desktop to open apps quickly and keep working with what you’ve selected.",
+    agent: "I’m Keyline’s conversational assistant. You can share what you’re working on or simply tell me what you’d like to get done.",
     examples: {
       writing: "turn your notes into a summary or draft",
       comparison: "find what changed between two versions",
@@ -47,6 +56,8 @@ const copy = {
     desktopUnconfirmed: "I can't confirm that I can work directly on this computer right now.",
   },
   ja: {
+    product: "Keyline ではアプリをすばやく開き、選択した内容をそのまま使って作業できます。",
+    agent: "私は Keyline の対話アシスタントです。作業中の内容を渡すか、やりたいことをそのまま伝えてください。",
     examples: {
       writing: "資料の要約や下書き作り",
       comparison: "2つの資料の見比べ",
@@ -59,6 +70,8 @@ const copy = {
     desktopUnconfirmed: "このパソコンで直接作業できるかは、まだ確認できていません。",
   },
   ko: {
+    product: "Keyline에서는 앱을 빠르게 열고 선택한 내용으로 작업을 이어갈 수 있어요.",
+    agent: "저는 Keyline의 대화형 도우미예요. 작업 중인 내용을 보내 주거나 하고 싶은 일을 말씀해 주세요.",
     examples: {
       writing: "자료 요약이나 초안 작성",
       comparison: "두 자료의 차이 비교",
@@ -71,6 +84,8 @@ const copy = {
     desktopUnconfirmed: "이 컴퓨터에서 직접 작업할 수 있는지는 아직 확인되지 않았어요.",
   },
   fr: {
+    product: "Keyline vous permet d’ouvrir rapidement vos applications et de poursuivre votre travail à partir d’une sélection.",
+    agent: "Je suis l’assistant de conversation de Keyline. Vous pouvez me transmettre ce sur quoi vous travaillez ou me dire ce que vous voulez faire.",
     examples: {
       writing: "résumer vos documents ou préparer un brouillon",
       comparison: "repérer les différences entre deux versions",
@@ -83,6 +98,8 @@ const copy = {
     desktopUnconfirmed: "Je n’ai pas encore pu vérifier si je peux agir directement sur cet ordinateur.",
   },
   de: {
+    product: "Mit Keyline öffnest du schnell Apps und arbeitest mit ausgewählten Inhalten weiter.",
+    agent: "Ich bin der Assistent in Keyline, mit dem du dich unterhalten kannst. Schick mir, woran du gerade arbeitest, oder sag mir direkt, was du erledigen möchtest.",
     examples: {
       writing: "deine Unterlagen zusammenfassen oder einen Entwurf schreiben",
       comparison: "die Unterschiede zwischen zwei Versionen finden",
@@ -95,6 +112,8 @@ const copy = {
     desktopUnconfirmed: "Ich kann gerade nicht bestätigen, ob ich direkt auf diesem Rechner arbeiten kann.",
   },
   es: {
+    product: "Con Keyline puedes abrir aplicaciones rápidamente y seguir trabajando con lo que hayas seleccionado.",
+    agent: "Soy el asistente de conversación de Keyline. Puedes compartir conmigo lo que estás preparando o decirme directamente qué quieres hacer.",
     examples: {
       writing: "resumir tus documentos o preparar un borrador",
       comparison: "encontrar las diferencias entre dos versiones",
@@ -107,6 +126,8 @@ const copy = {
     desktopUnconfirmed: "Por ahora no puedo confirmar si puedo trabajar directamente en este equipo.",
   },
   it: {
+    product: "Keyline ti permette di aprire subito le app e di continuare a lavorare con quello che hai selezionato.",
+    agent: "Sono l’assistente con cui puoi parlare in Keyline. Puoi condividere ciò a cui stai lavorando o dirmi direttamente cosa vuoi fare.",
     examples: {
       writing: "riassumere i tuoi documenti o preparare una bozza",
       comparison: "trovare le differenze tra due versioni",
@@ -119,6 +140,8 @@ const copy = {
     desktopUnconfirmed: "Per ora non posso confermare di poter lavorare direttamente su questo computer.",
   },
   pt: {
+    product: "Com o Keyline, pode abrir aplicações rapidamente e continuar a trabalhar com o que selecionou.",
+    agent: "Sou o assistente de conversa do Keyline. Envie-me aquilo em que está a trabalhar ou diga-me diretamente o que quer fazer.",
     examples: {
       writing: "resumir os seus documentos ou preparar um rascunho",
       comparison: "encontrar as diferenças entre duas versões",
@@ -131,6 +154,8 @@ const copy = {
     desktopUnconfirmed: "Ainda não posso confirmar se consigo trabalhar diretamente neste computador.",
   },
   ru: {
+    product: "В Keyline удобно быстро открывать приложения и продолжать работу с выделенным содержимым.",
+    agent: "Я помощник Keyline, со мной можно общаться в чате. Пришлите мне то, над чем работаете, или просто скажите, чего хотите добиться.",
     examples: {
       writing: "кратко изложить содержание документов или подготовить черновик",
       comparison: "найти различия между двумя версиями",
@@ -161,7 +186,7 @@ export function renderCapabilityOverview({
 }: {
   language?: string;
   examples: readonly string[];
-  focus: "general" | "desktop";
+  focus: (typeof CAPABILITY_FOCUSES)[number];
   images: boolean;
   web: boolean;
   desktop: boolean;
@@ -169,15 +194,21 @@ export function renderCapabilityOverview({
   const locale = overviewLocale(language);
   if (!locale) return undefined;
   const text = copy[locale];
+  const separator = locale === "zh-CN" || locale === "zh-TW" || locale === "ja" ? "" : " ";
+  if (focus === "product") return [text.product, text.agent].join(separator);
   const available = CAPABILITY_EXAMPLES.filter((id) =>
     (id !== "images" || images) && (id !== "web" || web));
   const selected = [...new Set(examples)]
     .filter((example): example is CapabilityExample => available.some((id) => id === example))
-    .slice(0, 2);
+    .slice(0, focus === "desktop" ? 2 : 3);
   if (focus === "desktop" && desktop && !selected.length) return text.desktopReply;
-  const outcomes = selected.length ? selected : ["writing", "comparison"] as const;
+  const fallback: CapabilityExample[] = ["writing", "comparison"];
+  if (focus === "general" && web) fallback.push("web");
+  const outcomes = focus === "desktop" && selected.length ? selected
+    : [...new Set([...selected, ...fallback])].slice(0, Math.max(selected.length, fallback.length));
   const introduction = text.introduction(outcomes.map((id) => text.examples[id]));
   const sentences = focus === "desktop" ? [desktop ? text.desktopReply : text.desktopUnconfirmed, introduction]
     : desktop ? [introduction, text.desktop] : [introduction];
-  return sentences.join(locale === "zh-CN" || locale === "zh-TW" || locale === "ja" ? "" : " ");
+  const practical = sentences.join(separator);
+  return focus === "general" ? [text.agent, text.product].join(separator) + "\n\n" + practical : practical;
 }

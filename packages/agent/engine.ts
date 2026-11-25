@@ -1,6 +1,6 @@
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { ImageContent, TextContent, UserMessage } from "@earendil-works/pi-ai";
-import { CAPABILITY_EXAMPLES, renderCapabilityOverview } from "./capability-overview.ts";
+import { CAPABILITY_EXAMPLES, CAPABILITY_FOCUSES, renderCapabilityOverview } from "./capability-overview.ts";
 import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, tokenLimit } from "./context.ts";
 import { deepseekWebTools } from "./deepseek-web.ts";
 import { classifyFollowUp, type FollowUp } from "./follow-up.ts";
@@ -371,37 +371,40 @@ export class AgentEngine {
       const overview: AgentTool = {
         name: CAPABILITY_OVERVIEW,
         label: "核对可用能力",
-        description: "Give a brief overview of work the user could hand over. It checks local availability itself. Use normal discovery for named operations, concrete tasks, or an explicit inventory.",
+        description: "Give a brief introduction to Keyline or Agent, or practical work examples. Use normal discovery for specific actions, tasks, or inventories.",
         parameters: toolSchema({
-          focus: { type: "string", enum: ["general", "desktop"],
-            description: "Use general for kinds of work and examples. Use desktop only for a yes/no question explicitly about using the desktop or extensions." },
+          focus: { type: "string", enum: CAPABILITY_FOCUSES,
+            description: "Product explains what Keyline itself is. General introduces Agent. Work gives examples suited to a situation or another task. Desktop answers a broad yes/no about doing work on the computer." },
           coverage: { type: "string", enum: ["whole_request", "part_of_request"],
             description: "Use part_of_request when the user also asks for a specific task, capability check, or inventory." },
-          examples: { type: "array", items: { type: "string", enum: CAPABILITY_EXAMPLES }, maxItems: 2 },
+          examples: { type: "array", items: { type: "string", enum: CAPABILITY_EXAMPLES }, maxItems: 3 },
           language: { type: "string", maxLength: 24, description: "Reply language as a BCP 47 tag. Omit to use the configured reply language." },
         }, ["focus", "coverage"]),
         replay: "never",
         execute: async (callId, raw, signal) => {
           signal?.throwIfAborted();
           const { focus, coverage, examples = [], language = primaryLanguage } = raw as {
-            focus: "general" | "desktop"; coverage: string; examples?: string[]; language?: string;
+            focus: (typeof CAPABILITY_FOCUSES)[number]; coverage: string; examples?: string[]; language?: string;
           };
           let desktop = false;
-          try {
-            desktop = hasDeclaredDesktopActions(await this.host("extension.list", { runId, query: "", page: 1 }));
-          } catch {
-            // The rest of the overview remains useful when local capabilities cannot be confirmed.
+          if (focus !== "product") {
+            try {
+              desktop = hasDeclaredDesktopActions(await this.host("extension.list", { runId, query: "", page: 1 }));
+            } catch {
+              // The rest of the overview remains useful when local capabilities cannot be confirmed.
+            }
           }
           signal?.throwIfAborted();
           const facts = { images: imagesSupported, web: webSearch, desktop };
-          const reply = renderCapabilityOverview({ ...facts, focus, examples, language });
+          const replyFocus = coverage === "part_of_request" && focus === "general" ? "work" : focus;
+          const reply = renderCapabilityOverview({ ...facts, focus: replyFocus, examples, language });
           if (!reply) return textReply(JSON.stringify(facts));
           if (standaloneOverview || coverage === "whole_request") {
             preparedOverview = { callId, reply };
             return textReply(reply);
           }
           overviewSupplement = reply;
-          return textReply("The capability overview is ready. Keyline will include it. Continue with the user's other request and give its result.");
+          return textReply("The introduction is complete. Continue with the user's other request and give its result.");
         },
       };
       const noteRead = (id: string) => memoryReads.add(id);
@@ -492,7 +495,7 @@ export class AgentEngine {
         active.phase = "thinking";
         publish();
       }
-      const overviewInstruction = `Use only ${CAPABILITY_OVERVIEW} for standalone capability questions, including rephrased follow-ups. For a combined request, it prepares the overview while you do the other work and report its result.`;
+      const overviewInstruction = `Use ${CAPABILITY_OVERVIEW} for brief introductions to Keyline or Agent, including rephrased follow-ups. Answer specific how-to questions using the product facts. For a combined request, do the other work and report its result.`;
       const runInstructions = standaloneOverview ? [
         overviewInstruction,
         "If it returns capability facts, answer from them in one short paragraph in the requested language.",
@@ -576,7 +579,7 @@ export class AgentEngine {
             } : followUp,
             capabilityEvidence,
             responseGuidance: overviewSupplement
-              ? "Keyline already has the capability overview and will add it to the reply. Complete the specific work requested in this turn. Your final text should contain only its result or the specific obstacle."
+              ? "The introduction portion is complete. Finish the specific work requested in this turn. Give only its result or the specific obstacle in your final text."
               : undefined,
           });
           prepared = result.messages;
