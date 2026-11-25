@@ -278,7 +278,6 @@ pub fn show_context_menu(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     let _main_thread = MainThreadMarker::new()
         .ok_or_else(|| std::io::Error::other("context menu must be shown on the main thread"))?;
     let pointer = window.ns_window()?;
-    window.set_focusable(false)?;
     let native = unsafe { &*pointer.cast::<NSWindow>() };
     // Tauri's show() makes the window key on macOS. Ordering it directly
     // keeps the source application's focused window and text selection intact.
