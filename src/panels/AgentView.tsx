@@ -600,8 +600,8 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   }, []);
 
   useLayoutEffect(() => {
-    if (!memory) composer.current?.focus();
-  }, [memory]);
+    if (!memory && !pending) composer.current?.focus();
+  }, [memory, pending]);
   const fitComposer = useCallback(() => {
     const input = composer.current;
     if (!input) return;
@@ -701,7 +701,6 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     } finally {
       changingConversation.current = false;
       setSubmitting(false);
-      composer.current?.focus();
     }
   }
 
