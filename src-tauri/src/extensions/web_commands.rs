@@ -21,6 +21,7 @@ pub(super) fn run(
     entry: &str,
     arguments: &Value,
     attachments: &Value,
+    background: bool,
     cancelled: &impl Fn() -> bool,
 ) -> Reply {
     let pending = window.state::<PendingCommands>();
@@ -41,7 +42,8 @@ pub(super) fn run(
     let result = window
         .app_handle()
         .emit_to(label, "extension-web-command", json!({
-            "id": id, "extensionId": extension_id, "entry": entry, "arguments": arguments, "attachments": attachments,
+            "id": id, "extensionId": extension_id, "entry": entry,
+            "arguments": arguments, "attachments": attachments, "background": background,
         }))
         .map_err(friendly)
         .and_then(|_| loop {

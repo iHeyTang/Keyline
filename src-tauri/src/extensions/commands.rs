@@ -370,6 +370,7 @@ struct RegisteredCommand {
     name: String,
     command: ExtensionCommand,
     legacy_agent_entry: bool,
+    can_generate_text: bool,
 }
 
 pub(super) fn manifest_commands(manifest: &PackageManifest) -> &[ExtensionCommand] {
@@ -402,6 +403,7 @@ fn registry(app: &AppHandle, extension_id: &str) -> Result<Vec<RegisteredCommand
             name: tool_name(&manifest.id, &command.id),
             command,
             legacy_agent_entry,
+            can_generate_text: manifest.has_capability(Capability::AiGenerateText),
         })
         .collect())
 }
@@ -416,6 +418,30 @@ struct Call {
     _run_id: String,
     #[serde(default)]
     attachments: BTreeMap<String, ImageAttachment>,
+    #[serde(default)]
+    background: bool,
+    #[serde(default)]
+    read_only: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExecutionScope {
+    Interactive,
+    ReadOnly,
+    Background,
+}
+
+impl ExecutionScope {
+    fn validate(self, command: &RegisteredCommand) -> Result<(), String> {
+        let writes = command.command.side_effect != SideEffect::None;
+        match self {
+            Self::ReadOnly if writes => Err("扩展命令已变更，请重新查找后执行。".into()),
+            Self::Background if writes || command.command.is_web() && command.can_generate_text => {
+                Err("这项操作需要在主对话中处理。".into())
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -609,11 +635,17 @@ pub(crate) fn dispatch_with_effect(
     }
     let call: Call = serde_json::from_value(args).map_err(friendly)?;
     let parent = app.get_webview_window("launcher").ok_or("主窗口不可用。")?;
+    let scope = match (call.background, call.read_only) {
+        (true, _) => ExecutionScope::Background,
+        (false, true) => ExecutionScope::ReadOnly,
+        (false, false) => ExecutionScope::Interactive,
+    };
     execute_command(
         &parent,
         &call.extension_id,
         &call.arguments,
         &call.attachments,
+        scope,
         |entry| entry.name == call.name,
         cancelled,
         commit,
@@ -640,6 +672,7 @@ pub async fn extension_run_command(
             &extension_id,
             &arguments,
             &attachments.unwrap_or_default(),
+            ExecutionScope::Interactive,
             |entry| !entry.legacy_agent_entry && entry.command.id == command_id,
             || false,
             |action| action(),
@@ -654,6 +687,7 @@ fn execute_command(
     extension_id: &str,
     arguments: &Value,
     attachments: &BTreeMap<String, ImageAttachment>,
+    scope: ExecutionScope,
     matches_command: impl FnMut(&RegisteredCommand) -> bool,
     cancelled: impl Fn() -> bool,
     commit: impl FnOnce(&dyn Fn() -> Result<(), String>) -> Result<(), String>,
@@ -665,6 +699,7 @@ fn execute_command(
         .into_iter()
         .find(matches_command)
         .ok_or("扩展命令已停用、已移除或未授权。")?;
+    scope.validate(&entry)?;
     entry.command.parameters.validate_arguments(arguments)?;
     validate_attachments(&entry.command, arguments, attachments)?;
     if let Some(service) = &entry.command.service {
@@ -685,6 +720,7 @@ fn execute_command(
             path,
             arguments,
             &json!(attachments),
+            scope == ExecutionScope::Background,
             &cancelled,
         )?;
         serde_json::from_value(reply).map_err(friendly)?
@@ -918,6 +954,37 @@ mod tests {
         }))
         .unwrap();
         assert!(result.validate(SideEffect::None).is_err());
+    }
+
+    #[test]
+    fn rejects_new_write_effects_for_a_discovered_read_command() {
+        let mut entry = RegisteredCommand {
+            id: "keyline.test".into(),
+            extension: "Fixture".into(),
+            assets: PathBuf::new(),
+            name: "fixture".into(),
+            command: serde_json::from_value(json!({
+                "id": "process", "label": "Process", "description": "Process a document",
+                "entry": "command.js", "runtime": "web", "sideEffect": "none",
+                "parameters": {
+                    "type": "object", "properties": {}, "required": [], "additionalProperties": false,
+                },
+            }))
+            .unwrap(),
+            legacy_agent_entry: false,
+            can_generate_text: false,
+        };
+        assert!(ExecutionScope::Background.validate(&entry).is_ok());
+
+        entry.can_generate_text = true;
+        assert!(ExecutionScope::ReadOnly.validate(&entry).is_ok());
+        assert!(ExecutionScope::Background.validate(&entry).is_err());
+
+        entry.command.runtime = Runtime::Sandbox;
+        entry.command.side_effect = SideEffect::ClipboardWriteText;
+        assert!(ExecutionScope::Interactive.validate(&entry).is_ok());
+        assert!(ExecutionScope::ReadOnly.validate(&entry).is_err());
+        assert!(ExecutionScope::Background.validate(&entry).is_err());
     }
 
     #[test]

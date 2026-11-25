@@ -11,9 +11,12 @@ export const EXTENSION_LIST = "extension_list";
 export const EXTENSION_USE = "extension_use";
 export const TOOL_CATALOG = "tool_catalog";
 export const CAPABILITY_OVERVIEW = "capability_overview";
+export const BACKGROUND_TASK_START = "background_task_start";
+export const BACKGROUND_TASK_LOOKUP = "background_task_lookup";
+export const BACKGROUND_TASK_SCHEDULE = "background_task_schedule";
 export const BUILTIN_NAMES = new Set([
   REFERENCE_READ, MEMORY_SEARCH, MEMORY_READ, MEMORY_MANAGE, WEB_SEARCH_TOOL_NAME, WEB_READ, EXTENSION_LIST, EXTENSION_USE,
-  TOOL_CATALOG, HISTORY_SEARCH, CAPABILITY_OVERVIEW,
+  TOOL_CATALOG, HISTORY_SEARCH, CAPABILITY_OVERVIEW, BACKGROUND_TASK_START, BACKGROUND_TASK_LOOKUP, BACKGROUND_TASK_SCHEDULE,
 ]);
 
 const legacyNames = new Map([

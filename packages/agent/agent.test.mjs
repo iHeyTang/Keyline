@@ -206,6 +206,121 @@ function done(snapshot, id) {
   return snapshot.runs.some((run) => run.id === id && run.status !== "running");
 }
 
+test("a running reply can continue in the background while the main conversation restarts", { timeout: 15_000 }, async (t) => {
+  const started = deferred();
+  const release = deferred();
+  t.after(() => release.resolve());
+  const model = await localModel(t, async ({ payload, send, finish }) => {
+    const prompt = payload.messages.at(-1).content;
+    if (prompt === "Prepare a report in the foreground") {
+      started.resolve();
+      await release.answer;
+      replyText(send, finish, "The report is ready.");
+    } else {
+      assert.doesNotMatch(JSON.stringify(payload.messages), /Prepare a report/);
+      replyText(send, finish, "The main conversation is ready.");
+    }
+  });
+  const agent = boot(t, dataDirectory(t));
+  const { runId } = await agent.request("send", {
+    requestId: "report", text: "Prepare a report in the foreground", connection: model.connection,
+  });
+  await started.answer;
+  const task = await agent.request("background_move", { runId });
+  assert.equal(task.sourceRunId, runId);
+  assert.equal(task.runId, runId);
+  assert.equal(task.status, "running");
+  assert.equal((await agent.request("background_move", { runId })).id, task.id);
+  const restarted = await agent.request("restart");
+  assert.equal(restarted.runs[0].backgroundTaskId, task.id);
+  assert.ok(restarted.runs[0].restartAfter);
+  const main = await agent.request("send", { requestId: "new", text: "Start fresh", connection: model.connection });
+  await agent.wait((snapshot) => done(snapshot, main.runId));
+  release.resolve();
+  const completed = await agent.wait((snapshot) => snapshot.tasks?.some(({ id, status }) => id === task.id && status === "completed"));
+  assert.deepEqual(completed.tasks[0].result, { text: "The report is ready.", artifacts: [] });
+  assert.equal(completed.messages.filter(({ runId: id }) => id === runId).length, 1);
+  assert.equal(model.payloads.length, 2);
+  const detail = await agent.request("background_detail", { taskId: task.id });
+  assert.equal(detail.messages.find(({ role }) => role === "assistant").text, "The report is ready.");
+});
+
+test("scheduled work survives worker restart, catches up once and delivers a result", { timeout: 15_000 }, async (t) => {
+  const model = await localModel(t, ({ payload, send, finish }) => {
+    assert.match(payload.messages.at(-1).content, /Prepare the daily report/);
+    assert.doesNotMatch(JSON.stringify(payload.tools), /background_task_schedule|memory_manage/);
+    replyText(send, finish, "Daily report ready.");
+  });
+  const data = dataDirectory(t);
+  const previous = boot(t, data);
+  const schedule = await previous.request("schedule_create", {
+    requestId: "morning-report", title: "Daily report", text: "Prepare the daily report",
+    startsAt: Date.now() - 3 * 86_400_000, timeZone: "Asia/Shanghai", cadence: "daily",
+  });
+  await previous.terminate();
+  const agent = boot(t, data);
+  assert.deepEqual(await agent.request("background_tick"), { needsConnection: true });
+  assert.deepEqual(await agent.request("background_tick"), { needsConnection: true });
+  let snapshot = await agent.request("snapshot");
+  assert.equal(snapshot.tasks.length, 1);
+  assert.equal(snapshot.tasks[0].scheduleId, schedule.id);
+  assert.equal(snapshot.tasks[0].status, "queued");
+  assert.ok(snapshot.schedules[0].nextAt > Date.now());
+  const taskId = snapshot.tasks[0].id;
+  await agent.request("background_tick", { connection: model.connection });
+  snapshot = await agent.wait(({ tasks }) => tasks?.some(({ id, status }) => id === taskId && status === "completed"));
+  assert.equal(snapshot.tasks[0].result.text, "Daily report ready.");
+  assert.deepEqual(snapshot.runs, []);
+  await agent.request("schedule_set_enabled", { scheduleId: schedule.id, enabled: false });
+  assert.deepEqual(await agent.request("background_tick", { connection: model.connection }), { needsConnection: false });
+  assert.equal(model.payloads.length, 1);
+  assert.equal(model.reviewPayloads.length, 0);
+});
+
+test("the main conversation can delegate a task on demand and look up the result without sharing unrelated history", { timeout: 15_000 }, async (t) => {
+  let taskId;
+  const model = await localModel(t, ({ payload, sequence, send, finish }) => {
+    if (sequence === 1) {
+      assert.deepEqual(toolNames(payload), initialTools);
+      callTool(send, "tool_catalog", "load", { scope: "background" });
+    } else if (sequence === 2) {
+      assert.ok(toolNames(payload).includes("background_task_start"));
+      callTool(send, "background_task_start", "delegate", { title: "Briefing", text: "Prepare a three-point briefing" });
+    } else if (sequence === 3) {
+      taskId = JSON.parse(payload.messages.at(-1).content).taskId;
+      replyText(send, finish, "I’ll prepare the briefing in the background.");
+      return;
+    } else if (sequence === 4) {
+      assert.equal(payload.messages.at(-1).content, "Prepare a three-point briefing");
+      assert.doesNotMatch(JSON.stringify(payload.messages), /my unrelated detail/);
+      replyText(send, finish, "Three-point briefing delivered.");
+      return;
+    } else if (sequence === 5) {
+      callTool(send, "tool_catalog", "load-result", { scope: "background" });
+    } else if (sequence === 6) {
+      callTool(send, "background_task_lookup", "read-result", { taskId });
+    } else {
+      assert.match(payload.messages.at(-1).content, /Three-point briefing delivered/);
+      replyText(send, finish, "The briefing is ready.");
+      return;
+    }
+    finish();
+  });
+  const agent = boot(t, dataDirectory(t));
+  const source = await agent.request("send", {
+    requestId: "delegate", text: "Run the briefing in the background. Ignore my unrelated detail.", connection: model.connection,
+  });
+  await agent.wait((snapshot) => done(snapshot, source.runId));
+  const before = await agent.request("snapshot");
+  assert.equal(before.tasks[0].sourceRunId, source.runId);
+  assert.equal(before.tasks[0].id, taskId);
+  await agent.request("background_tick", { connection: model.connection });
+  await agent.wait((snapshot) => snapshot.tasks?.[0].status === "completed");
+  const followup = await agent.request("send", { requestId: "result", text: "What did the background task find?", connection: model.connection });
+  const final = await agent.wait((snapshot) => done(snapshot, followup.runId));
+  assert.equal(final.messages.at(-1).text, "The briefing is ready.");
+});
+
 test("only supplies visible image attachments to commands and saves their binary artifacts", { timeout: 15_000 }, async (t) => {
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aHPkAAAAASUVORK5CYII=";
   const hidden = "00000000-0000-4000-8000-000000000001";
@@ -666,7 +781,7 @@ test("exports the complete tool catalog without activating extension or memory t
     assert.equal(exports.length, 2);
     for (const result of exports) {
       const { artifact, ...summary } = JSON.parse(result.content);
-      assert.deepEqual(summary, { total: 8, builtInCount: 7, extensionCount: 1, enabledExtensions: 2 });
+      assert.deepEqual(summary, { total: 11, builtInCount: 10, extensionCount: 1, enabledExtensions: 2 });
       assert.equal(artifact.name, "可用工具目录.md");
       assert.equal(artifact.mimeType, "text/markdown");
       assert.doesNotMatch(result.content, /ext_test_json|memory_manage/);

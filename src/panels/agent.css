@@ -10,7 +10,7 @@
 
 .agent-conversation { position: relative; display: flex; flex: 1; min-height: 0; }
 
-.agent-history, .agent-memory {
+.agent-history, .agent-memory, .agent-task-center {
   min-width: 0;
   min-height: 0;
   flex: 1;
@@ -303,8 +303,8 @@
   line-height: 1.5;
 }
 .agent-composer textarea::placeholder { color: var(--glass-secondary); }
-.agent-composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.agent-composer-restart { margin-inline-end: auto; }
+.agent-composer-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.agent-composer-submit { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; margin-inline-start: auto; }
 .agent-composer-restart > .keyline-tooltip {
   max-inline-size: calc(100vw - 16px);
   white-space: nowrap;
@@ -350,3 +350,133 @@
   color: var(--glass-secondary);
   font-size: 11px;
 }
+
+.agent-task-center-inner {
+  display: grid;
+  gap: 14px;
+  max-width: var(--agent-column-width);
+  margin: 0 auto;
+  padding: 16px var(--agent-inline) 24px;
+}
+.agent-task-center-inner > .agent-error,
+.agent-task-detail > .agent-error { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.agent-task-nav, .agent-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.agent-schedule-add { margin-inline-start: auto; }
+.agent-task-back, .agent-task-earlier { justify-self: start; }
+.agent-task-empty { margin: 6px 0; color: var(--glass-secondary); font-size: 13px; line-height: 1.65; }
+.agent-task-list { min-width: 0; margin: 0; padding: 0; list-style: none; }
+.agent-task-list > li + li { border-block-start: 1px solid var(--glass-separator); }
+.agent-task-row, .agent-schedule-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 55px;
+  padding: 8px 10px;
+  text-align: start;
+}
+.agent-task-row, .agent-task-reference {
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--glass-label);
+  font: inherit;
+  cursor: pointer;
+}
+.agent-task-row:hover, .agent-task-reference:hover { background: var(--glass-selection); }
+.agent-task-row:focus-visible, .agent-task-reference:focus-visible {
+  border-color: var(--glass-focus-background);
+  background: var(--glass-selection);
+}
+.agent-task-row > svg, .agent-task-reference > svg { flex: none; color: var(--glass-secondary); }
+.agent-task-row-copy { min-width: 0; flex: 1; display: grid; gap: 3px; }
+.agent-task-row-copy strong { font-size: 13px; font-weight: 570; overflow-wrap: anywhere; }
+.agent-schedule-row > .agent-task-actions { justify-content: flex-end; }
+.agent-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  color: var(--glass-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-task-status { flex: none; color: var(--glass-secondary); font-size: 12px; white-space: nowrap; }
+.agent-task-status[data-status="running"] { color: color-mix(in srgb, var(--system-accent) 74%, var(--glass-label)); }
+.agent-task-status[data-status="failed"] { color: var(--system-destructive); }
+.agent-task-detail { display: grid; gap: 12px; min-width: 0; }
+.agent-task-detail-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.agent-task-detail-heading h2, .agent-schedule-editor h3 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
+.agent-task-detail-heading > div { min-width: 0; overflow-wrap: anywhere; }
+.agent-task-description {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--agent-answer-fill);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.agent-schedule-editor {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--glass-separator);
+  border-radius: 12px;
+  background: var(--glass-control);
+}
+.agent-schedule-editor label { color: var(--glass-secondary); font-size: 12px; }
+.agent-schedule-editor :is(input, textarea) {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--glass-separator);
+  border-radius: 7px;
+  padding: 6px 9px;
+  background: transparent;
+  color: var(--glass-label);
+  font: inherit;
+}
+.agent-schedule-editor :is(input, textarea):focus { border-color: var(--glass-focus-background); }
+.agent-schedule-editor textarea { resize: vertical; }
+.agent-schedule-fields { display: flex; flex-wrap: wrap; align-items: start; gap: 10px; }
+.agent-schedule-fields > div { display: grid; gap: 5px; min-width: 0; }
+.agent-schedule-editor p { margin: 0; }
+.agent-schedule-editor .agent-task-actions { justify-content: flex-end; }
+
+.agent-task-reference {
+  display: flex;
+  align-items: baseline;
+  text-align: start;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 9px;
+  border-color: var(--glass-separator);
+  background: var(--glass-control);
+  font-size: 13px;
+}
+.agent-task-reference > span:first-child { display: grid; gap: 1px; min-width: 0; }
+.agent-task-reference strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 560;
+}
+.agent-task-source {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--glass-secondary);
+  font-size: 12px;
+}
+.agent-task-start { align-self: flex-end; max-width: min(84%, 580px); }
+.agent-task-receipt .agent-task-reference { margin-block-end: 9px; }
+.agent-task-receipt .agent-task-reference:last-child { margin-block-end: 0; }
+.agent-task-run-error { margin: 6px 0 0; font-size: 12px; color: var(--glass-secondary); overflow-wrap: anywhere; }

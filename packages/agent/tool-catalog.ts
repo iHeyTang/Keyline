@@ -7,6 +7,7 @@ const GROUPS = [
   { id: "reference", title: "附件、产物与历史", description: "Read a reference or find archived conversation when available." },
   { id: "memory", title: "记忆", description: "Search, inspect, or change Keyline memories and task history." },
   { id: "web", title: "联网", description: "Search public information or read a public web page when enabled." },
+  { id: "background", title: "后台任务", description: "Delegate work, check its result, or set up work the user explicitly asks to schedule." },
 ] as const;
 
 type BuiltInGroup = typeof GROUPS[number]["id"];
@@ -144,11 +145,11 @@ export function toolCatalog(options: CatalogOptions): AgentTool {
   return {
     name: TOOL_CATALOG,
     label: "查询工具目录",
-    description: "Discover additional tools. Use groups to see categories; reference or web to list their built-in tools; memory to access memory management; extension with one extensionId to load its commands. Use all only when the user asks for a complete directory.",
+    description: "Discover additional tools. Use groups to see categories, memory for memory management, background for background tasks, or extension with one extensionId to load its commands. Use all only for a complete directory.",
     parameters: {
       type: "object",
       properties: {
-        scope: { type: "string", enum: ["groups", "reference", "memory", "web", "extension", "all"] },
+        scope: { type: "string", enum: ["groups", "reference", "memory", "web", "background", "extension", "all"] },
         extensionId: { type: "string", maxLength: 100, description: "One exact extension ID, for extension." },
       },
       required: ["scope"], additionalProperties: false,
@@ -181,7 +182,7 @@ export function toolCatalog(options: CatalogOptions): AgentTool {
           enabledExtensions: extensions.length, artifact: options.save(text),
         });
       }
-      if (scope === "reference" || scope === "memory" || scope === "web") {
+      if (scope === "reference" || scope === "memory" || scope === "web" || scope === "background") {
         const tools = builtIns[scope];
         if (!tools.length) return reply({ scope, tools: [], available: false });
         options.activate(scope, tools);

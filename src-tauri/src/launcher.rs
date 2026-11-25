@@ -1133,6 +1133,16 @@ pub fn run() {
             agent::agent_send,
             extensions::agent_plugins::agent_extension_match_reply,
             agent::agent_stop,
+            agent::agent_task_list,
+            agent::agent_task_detail,
+            agent::agent_task_move,
+            agent::agent_task_submit,
+            agent::agent_task_stop,
+            agent::agent_task_retry,
+            agent::agent_schedule_create,
+            agent::agent_schedule_update,
+            agent::agent_schedule_set_enabled,
+            agent::agent_schedule_delete,
             agent::agent_memory_list,
             agent::agent_memory_update,
             agent::agent_memory_delete,
@@ -1379,6 +1389,12 @@ pub fn run() {
                 extensions::import_bundled_packages(app);
                 #[cfg(debug_assertions)]
                 extensions::import_development_packages(app);
+                if let Err(error) = app
+                    .state::<agent::AgentState>()
+                    .start_background_scheduler(app)
+                {
+                    eprintln!("Could not start Agent scheduler: {error}");
+                }
                 if std::env::args_os().any(|arg| arg == "--show") {
                     request_show(app);
                 }

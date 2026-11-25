@@ -64,6 +64,7 @@ export interface Run {
   createdAt: number;
   updatedAt: number;
   restartAfter?: number;
+  backgroundTaskId?: string;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
   artifacts: Artifact[];
@@ -83,6 +84,57 @@ export interface Snapshot {
   runs: Run[];
   memory: Memory[];
   hasEarlier: boolean;
+  tasks?: BackgroundTask[];
+  schedules?: TaskSchedule[];
+  hasEarlierTasks?: boolean;
+  nextTaskCursor?: string;
+}
+
+export interface BackgroundTask {
+  id: string;
+  title: string;
+  text: string;
+  status: RunStatus | "queued";
+  createdAt: number;
+  updatedAt: number;
+  runId?: string;
+  sourceRunId?: string;
+  scheduleId?: string;
+  scheduledAt?: number;
+  finishedAt?: number;
+  error?: string;
+  result?: { text: string; artifacts: Artifact[]; extensions?: ExtensionHandoff[] };
+  previousAttempts?: {
+    runId: string;
+    finishedAt: number;
+    status: Exclude<RunStatus, "running">;
+    error?: string;
+    result?: BackgroundTask["result"];
+  }[];
+}
+
+export interface BackgroundTaskDetail {
+  task: BackgroundTask;
+  run?: Run;
+  messages: ConversationMessage[];
+}
+
+export type TaskScheduleCadence = "once" | "daily" | "weekly";
+
+export interface TaskScheduleInput {
+  title: string;
+  text: string;
+  startsAt: number;
+  timeZone: string;
+  cadence: TaskScheduleCadence;
+}
+
+export interface TaskSchedule extends TaskScheduleInput {
+  id: string;
+  enabled: boolean;
+  nextAt?: number;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface ToolDefinition {

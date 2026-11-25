@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, openSync, closeSync, readSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
 import { makeCheckpoint } from "./context.ts";
 import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.ts";
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText,
-  type Artifact, type Checkpoint, type ConversationMessage, type ExtensionHandoff, type Memory, type Run,
+  type Artifact, type BackgroundTask, type Checkpoint, type ConversationMessage, type ExtensionHandoff, type Memory, type Run,
   type RunStatus, type Send, type Snapshot, type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 
@@ -41,7 +42,7 @@ function unpack<T>(value: string): T {
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const INLINE_SEARCH_OUTPUT_BYTES = 6_144;
-const MODEL_USABLE_RUN = `r.reinject = 1 AND r.status != 'running' AND NOT EXISTS (
+const MODEL_USABLE_RUN = `r.background_task_id IS NULL AND r.reinject = 1 AND r.status != 'running' AND NOT EXISTS (
   SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
   WHERE rv.run_id = r.id AND (mv.version IS NULL OR mv.corrected = 1 OR mv.valid_until <= ?)
 )`;
@@ -51,6 +52,15 @@ const LEGACY_MODEL_STATUS = new Set([
   "本轮分析已停止。",
   "本轮分析未完成。",
 ]);
+
+type RunRow = Omit<Run, "tools" | "artifacts" | "error" | "restartAfter" | "backgroundTaskId"> & {
+  error: string | null;
+  restartAfter: number | null;
+  backgroundTaskId: string | null;
+};
+
+const runColumns = `r.id, r.status, r.error, r.created_at AS createdAt, r.updated_at AS updatedAt,
+  r.background_task_id AS backgroundTaskId, marker.created_at AS restartAfter`;
 
 interface ActivityEvent {
   seq: number;
@@ -96,6 +106,7 @@ function timeline(events: ActivityEvent[]) {
 export class AgentStore {
   private readonly db: DatabaseSync;
   private readonly blobs: string;
+  private readonly background: BackgroundStore;
   readonly memory: MemoryStore;
 
   constructor(directory: string) {
@@ -104,6 +115,7 @@ export class AgentStore {
     mkdirSync(this.blobs, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(directory, "agent.sqlite"));
     this.memory = new MemoryStore(this.db);
+    this.background = new BackgroundStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
@@ -112,7 +124,7 @@ export class AgentStore {
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, assistant_id TEXT NOT NULL,
         status TEXT NOT NULL, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-        reinject INTEGER NOT NULL DEFAULT 1
+        reinject INTEGER NOT NULL DEFAULT 1, background_task_id TEXT, background_only INTEGER NOT NULL DEFAULT 0
       ) STRICT;
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), role TEXT NOT NULL,
@@ -158,6 +170,11 @@ export class AgentStore {
       this.memory.initialize();
       if (!columns.some(({ name }) => name === "input")) this.db.exec("ALTER TABLE tool_executions ADD COLUMN input TEXT");
       if (!columns.some(({ name }) => name === "output")) this.db.exec("ALTER TABLE tool_executions ADD COLUMN output TEXT");
+      const runColumns = this.db.prepare("PRAGMA table_info(runs)").all();
+      if (!runColumns.some(({ name }) => name === "background_task_id")) this.db.exec("ALTER TABLE runs ADD COLUMN background_task_id TEXT");
+      if (!runColumns.some(({ name }) => name === "background_only")) this.db.exec("ALTER TABLE runs ADD COLUMN background_only INTEGER NOT NULL DEFAULT 0");
+      this.db.exec("CREATE INDEX IF NOT EXISTS runs_background_task_idx ON runs(background_task_id)");
+      this.background.initialize();
     });
     this.recover();
   }
@@ -186,10 +203,12 @@ export class AgentStore {
       this.transaction(() => {
         const { id, text, attachments, assistantText } = interrupted;
         const message = "上次运行因进程退出而中断。已有内容已保留。";
+        const at = Date.now();
+        const changed = this.db.prepare(`UPDATE runs SET status = 'interrupted', error = ?, updated_at = ?
+          WHERE id = ? AND status = 'running'`).run(message, at, id);
+        if (changed.changes !== 1) return;
         this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
           .run("执行结果未知。", id);
-        this.db.prepare("UPDATE runs SET status = 'interrupted', error = ?, updated_at = ? WHERE id = ?")
-          .run(message, Date.now(), id);
         const tools = this.db.prepare("SELECT name, status, error FROM tool_executions WHERE run_id = ? ORDER BY rowid")
           .all(id) as unknown as { name: string; status: string; error: string | null }[];
         const unresolved = [message, ...tools.flatMap(({ name, error }) => error ? [`${name}: ${error}`] : [])];
@@ -197,7 +216,7 @@ export class AgentStore {
         this.checkpoint(id, "run", makeCheckpoint(interrupted, text, assistantText ?? "", unresolved, artifacts,
           tools.map(({ name, status }) => `${name}: ${status}`)));
         this.event(id, "interrupted", { error: message });
-        this.memory.enqueue(id);
+        if (!this.background.finishRun(id, "interrupted", at, message)) this.memory.enqueue(id);
       });
     }
     const exists = this.db.prepare("SELECT 1 FROM artifacts WHERE id = ?");
@@ -221,22 +240,27 @@ export class AgentStore {
 
   restart() {
     this.transaction(() => {
-      if (this.db.prepare("SELECT 1 FROM runs WHERE status = 'running' LIMIT 1").get()) {
+      if (this.db.prepare("SELECT 1 FROM runs WHERE status = 'running' AND background_task_id IS NULL LIMIT 1").get()) {
         throw new Error("请等当前回复结束后再重新开始。");
       }
       this.db.prepare(`INSERT OR IGNORE INTO conversation_restarts (after_run_id, created_at)
-        SELECT id, ? FROM runs ORDER BY rowid DESC LIMIT 1`).run(Date.now());
+        SELECT id, ? FROM runs WHERE background_only = 0 ORDER BY rowid DESC LIMIT 1`).run(Date.now());
     });
   }
 
+  private isBackgroundOnly(runId: string) {
+    return this.db.prepare("SELECT background_only FROM runs WHERE id = ?").get(runId)?.background_only === 1;
+  }
+
   contextStart(runId: string): number {
+    if (this.isBackgroundOnly(runId)) return 0;
     const row = this.db.prepare(`SELECT COALESCE(MAX(anchor.rowid), 0) AS boundary
       FROM conversation_restarts marker JOIN runs anchor ON anchor.id = marker.after_run_id
       WHERE anchor.rowid < (SELECT rowid FROM runs WHERE id = ?)`).get(runId);
     return Number(row?.boundary ?? 0);
   }
 
-  begin(request: Send, text: string) {
+  begin(request: Send, text: string, backgroundTaskId?: string) {
     const id = randomUUID();
     const userId = randomUUID();
     const assistantId = randomUUID();
@@ -244,21 +268,12 @@ export class AgentStore {
     const written: string[] = [];
     try {
       const artifacts = this.transaction(() => {
-        this.db.prepare("INSERT INTO runs VALUES (?, ?, ?, ?, 'running', NULL, ?, ?, 1)")
-          .run(id, request.requestId, userId, assistantId, at, at);
-        let bytes = 0;
-        const attachments = (request.attachments ?? []).map((attachment) => {
-          let artifact: Artifact;
-          if (typeof attachment === "string") {
-            artifact = this.artifact(attachment);
-          } else {
-            const binary = decodeUpload(attachment.base64, MAX_UPLOAD_BYTES - bytes);
-            artifact = this.putArtifact(id, attachment.name, attachment.mimeType, binary, written);
-          }
-          bytes += artifact.size;
-          if (bytes > MAX_UPLOAD_BYTES) throw new Error("附件总大小不能超过 16 MB。");
-          return artifact;
-        });
+        this.db.prepare(`INSERT INTO runs
+          (id, request_id, user_id, assistant_id, status, created_at, updated_at, background_task_id, background_only)
+          VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?)`)
+          .run(id, request.requestId, userId, assistantId, at, at, backgroundTaskId ?? null, Number(Boolean(backgroundTaskId)));
+        if (backgroundTaskId) this.background.start(backgroundTaskId, id, at);
+        const attachments = this.saveAttachments(id, request.attachments, written);
         this.db.prepare("INSERT INTO messages VALUES (?, ?, 'user', ?, ?, ?)")
           .run(userId, id, text, JSON.stringify(attachments), at);
         this.event(id, "submitted", { userId, attachments: attachments.map(({ id }) => id) });
@@ -269,6 +284,162 @@ export class AgentStore {
       for (const filename of written) rmSync(filename, { force: true });
       throw error;
     }
+  }
+
+  private saveAttachments(runId: string | null, inputs: Send["attachments"], written: string[]): Artifact[] {
+    let bytes = 0;
+    return (inputs ?? []).map((attachment) => {
+      const artifact = typeof attachment === "string" ? this.artifact(attachment) :
+        this.putArtifact(runId, attachment.name, attachment.mimeType, decodeUpload(attachment.base64, MAX_UPLOAD_BYTES - bytes), written);
+      bytes += artifact.size;
+      if (bytes > MAX_UPLOAD_BYTES) throw new Error("附件总大小不能超过 16 MB。");
+      return artifact;
+    });
+  }
+
+  findBackgroundRequest(requestId: string) {
+    const task = this.background.findRequest(requestId);
+    return task ? this.withTaskResults(task) : undefined;
+  }
+
+  createBackgroundTask(input: Omit<BackgroundTaskInput, "attachments"> & { attachments?: Send["attachments"] }) {
+    const written: string[] = [];
+    try {
+      return this.transaction(() => {
+        const existing = this.findBackgroundRequest(input.requestId);
+        if (existing) return existing;
+        this.background.ensureQueueCapacity();
+        const attachments = this.saveAttachments(null, input.attachments, written).map(({ id }) => id);
+        return this.background.createTask({ ...input, attachments }, Date.now());
+      });
+    } catch (error) {
+      for (const filename of written) rmSync(filename, { force: true });
+      throw error;
+    }
+  }
+
+  moveRunToBackground(runId: string) {
+    return this.transaction(() => {
+      const run = this.db.prepare(`SELECT r.status, r.background_task_id AS taskId, u.text, u.attachments
+        FROM runs r JOIN messages u ON u.id = r.user_id WHERE r.id = ?`).get(runId) as
+        { status: RunStatus; taskId: string | null; text: string; attachments: string } | undefined;
+      if (run?.taskId) return this.withTaskResults(this.background.task(run.taskId));
+      if (!run || run.status !== "running") throw new Error("这条消息已结束，无法移到后台。");
+      const at = Date.now();
+      const title = boundText(run.text.trim().split(/\r?\n/, 1)[0] || "处理附件", 180);
+      const task = this.background.createTask({
+        requestId: `moved:${runId}`, sourceRunId: runId, title, text: run.text,
+        attachments: unpack<Artifact[]>(run.attachments).map(({ id }) => id),
+      }, at);
+      this.db.prepare("UPDATE runs SET background_task_id = ? WHERE id = ?").run(task.id, runId);
+      this.background.start(task.id, runId, at);
+      return this.background.task(task.id);
+    });
+  }
+
+  nextBackgroundTask() {
+    return this.background.nextTask();
+  }
+
+  stopQueuedBackgroundTask(id: string) {
+    this.transaction(() => this.background.finishQueued(id, "stopped", Date.now()));
+  }
+
+  failQueuedBackgroundTask(id: string, error: string) {
+    this.transaction(() => this.background.finishQueued(id, "failed", Date.now(), error));
+  }
+
+  retryBackgroundTask(id: string) {
+    this.transaction(() => this.background.retry(id, Date.now()));
+  }
+
+  recentBackgroundStatuses() {
+    return this.background.recentStatuses().map(({ title, status }) => ({
+      title: CREDENTIAL_IN_MEMORY.test(title) ? "后台任务" : boundText(title, 180),
+      status,
+    }));
+  }
+
+  backgroundSnapshot(beforeTaskId?: string) {
+    const { tasks, ...page } = this.background.taskPage(beforeTaskId);
+    return {
+      ...page,
+      tasks: tasks.map((task) => this.withTaskResults(task, true)),
+      schedules: beforeTaskId ? [] : this.background.schedules(),
+    };
+  }
+
+  backgroundDetail(id: string) {
+    const task = this.withTaskResults(this.background.task(id));
+    if (!task.runId) return { task, messages: [] };
+    const row = this.db.prepare(`SELECT ${runColumns}
+      FROM runs r LEFT JOIN conversation_restarts marker ON marker.after_run_id = r.id
+      WHERE r.id = ?`).get(task.runId) as RunRow | undefined;
+    const { messages, runs } = this.readRuns(row ? [row] : []);
+    return { task, messages, ...(runs[0] ? { run: runs[0] } : {}) };
+  }
+
+  createSchedule(input: ScheduleInput & { requestId: string }) {
+    return this.transaction(() => this.background.createSchedule(input, Date.now()));
+  }
+
+  setScheduleEnabled(id: string, enabled: boolean) {
+    this.transaction(() => this.background.setScheduleEnabled(id, enabled, Date.now()));
+  }
+
+  updateSchedule(id: string, input: ScheduleInput) {
+    return this.transaction(() => this.background.updateSchedule(id, input, Date.now()));
+  }
+
+  deleteSchedule(id: string) {
+    this.transaction(() => this.background.deleteSchedule(id));
+  }
+
+  materializeSchedules(now: number) {
+    return this.background.hasDueSchedule(now) && this.transaction(() => this.background.materializeSchedules(now));
+  }
+
+  private runExtensions(runId: string): ExtensionHandoff[] {
+    return this.db.prepare(`SELECT DISTINCT payload FROM events
+      WHERE run_id = ? AND kind = 'extension_handoff' ORDER BY seq LIMIT 8`).all(runId)
+      .map(({ payload }) => unpack<ExtensionHandoff>(String(payload)));
+  }
+
+  private taskResult(runId: string): BackgroundTask["result"] {
+    const row = this.db.prepare(`SELECT a.text, u.attachments
+      FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
+      WHERE r.id = ?`).get(runId) as { text: string | null; attachments: string } | undefined;
+    if (!row) return undefined;
+    const inputs = new Set(unpack<Artifact[]>(row.attachments).map(({ id }) => id));
+    const artifacts = this.runArtifacts(runId).filter(({ id }) => !inputs.has(id));
+    const extensions = this.runExtensions(runId);
+    if (!row.text && !artifacts.length && !extensions.length) return undefined;
+    return { text: row.text ?? "", artifacts, ...(extensions.length ? { extensions } : {}) };
+  }
+
+  private previewTaskResult(result: BackgroundTask["result"], bytes: number): BackgroundTask["result"] {
+    if (!result || Buffer.byteLength(JSON.stringify(result)) <= bytes) return result;
+    const preview = { text: boundText(result.text, Math.floor(bytes / 12)), artifacts: result.artifacts.slice(0, 12) };
+    // View handoffs contain their original input and must never be partially restored from a preview.
+    return preview;
+  }
+
+  private withTaskResults(task: BackgroundTask, preview = false): BackgroundTask {
+    const fullResult = task.runId && task.finishedAt !== undefined ? this.taskResult(task.runId) : undefined;
+    const result = preview ? this.previewTaskResult(fullResult, 64 * 1024) : fullResult;
+    const prior = this.db.prepare(`SELECT id AS runId, updated_at AS finishedAt, status, error FROM runs
+      WHERE background_task_id = ? AND id != ? AND status != 'running' ORDER BY rowid DESC LIMIT 5`)
+      .all(task.id, task.runId ?? "") as unknown as (Omit<NonNullable<BackgroundTask["previousAttempts"]>[number], "error">
+      & { error: string | null })[];
+    const previousAttempts = prior.reverse().map(({ error, ...attempt }) => {
+      const fullResult = this.taskResult(attempt.runId);
+      const result = preview ? this.previewTaskResult(fullResult, 8 * 1024) : fullResult;
+      return { ...attempt, ...(error ? { error } : {}), ...(result ? { result } : {}) };
+    });
+    return {
+      ...task, ...(preview ? { text: boundText(task.text, 4 * 1024) } : {}),
+      ...(result ? { result } : {}), ...(previousAttempts.length ? { previousAttempts } : {}),
+    };
   }
 
   putArtifact(runId: string | null, name: string, mimeType: string, binary: Buffer, pending?: string[]): Artifact {
@@ -361,12 +532,14 @@ export class AgentStore {
 
   finish(runId: string, status: Exclude<RunStatus, "running">, error?: string) {
     this.transaction(() => {
-      this.db.prepare("UPDATE runs SET status = ?, error = ?, updated_at = ? WHERE id = ?")
-        .run(status, error ?? null, Date.now(), runId);
+      const at = Date.now();
+      const changed = this.db.prepare(`UPDATE runs SET status = ?, error = ?, updated_at = ?
+        WHERE id = ? AND status = 'running'`).run(status, error ?? null, at, runId);
+      if (changed.changes !== 1) return;
       this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
         .run("执行结果未知。", runId);
       this.event(runId, status, { error });
-      this.memory.enqueue(runId);
+      if (!this.background.finishRun(runId, status, at, error)) this.memory.enqueue(runId);
     });
   }
 
@@ -381,12 +554,15 @@ export class AgentStore {
   }
 
   precedingRuns(runId: string, limit: number) {
+    if (this.isBackgroundOnly(runId)) return [];
     return this.db.prepare(`SELECT id FROM runs
-      WHERE rowid > ? AND rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY rowid DESC LIMIT ?`)
+      WHERE background_task_id IS NULL AND rowid > ? AND rowid < (SELECT rowid FROM runs WHERE id = ?)
+      ORDER BY rowid DESC LIMIT ?`)
       .all(this.contextStart(runId), runId, limit).map(({ id }) => String(id));
   }
 
   history(runId: string, limit: number, taskId?: string, includeRecent = true): HistoricalRun[] {
+    if (this.isBackgroundOnly(runId)) return [];
     const rows = this.db.prepare(`
       SELECT r.id, r.status, r.error, r.rowid AS chronology, r.created_at AS createdAt, r.updated_at AS updatedAt,
              r.user_id AS userId, r.assistant_id AS assistantId, u.text AS userText,
@@ -395,7 +571,7 @@ export class AgentStore {
       FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
       LEFT JOIN memory_task_runs tr ON tr.run_id = r.id
       WHERE r.rowid > ? AND r.rowid < (SELECT rowid FROM runs WHERE id = ?) AND ${MODEL_USABLE_RUN}
-        AND (tr.task_id = ? OR (? AND r.rowid IN (SELECT rowid FROM runs ORDER BY rowid DESC LIMIT ?)))
+        AND (tr.task_id = ? OR (? AND r.rowid IN (SELECT rowid FROM runs WHERE background_task_id IS NULL ORDER BY rowid DESC LIMIT ?)))
       ORDER BY (tr.task_id = ?) DESC, r.rowid DESC LIMIT ?
     `).all(this.contextStart(runId), runId, Date.now(), taskId ?? null, Number(includeRecent), limit + 1, taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "inputRefs" | "refs"> & {
       checkpoint: string | null;
@@ -521,13 +697,30 @@ export class AgentStore {
 
   snapshot(beforeRunId?: string): Snapshot {
     const pageSize = 24;
-    const list = this.db.prepare(`SELECT r.id, r.status, r.error, r.created_at AS createdAt, r.updated_at AS updatedAt,
-      marker.created_at AS restartAfter
+    const list = this.db.prepare(`SELECT ${runColumns}
       FROM runs r LEFT JOIN conversation_restarts marker ON marker.after_run_id = r.id
-      WHERE ? IS NULL OR r.rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY r.rowid DESC LIMIT ?`);
-    const rows = list.all(beforeRunId ?? null, beforeRunId ?? null, pageSize + 1) as unknown as
-      (Omit<Run, "tools" | "artifacts" | "error" | "restartAfter"> & { error: string | null; restartAfter: number | null })[];
-    const hasEarlier = rows.length > pageSize;
+      WHERE r.background_only = 0 AND (? IS NULL OR r.rowid < (SELECT rowid FROM runs WHERE id = ?))
+      ORDER BY r.rowid DESC LIMIT ?`);
+    const rows = list.all(beforeRunId ?? null, beforeRunId ?? null, pageSize + 1) as unknown as RunRow[];
+    const page = rows.slice(0, pageSize);
+    const { messages, runs } = this.readRuns(page.reverse(), true);
+    const background = beforeRunId ? undefined : this.backgroundSnapshot();
+    const taskMap = new Map(background?.tasks.map((task) => [task.id, task]));
+    for (const { backgroundTaskId } of page) {
+      if (backgroundTaskId && !taskMap.has(backgroundTaskId)) {
+        taskMap.set(backgroundTaskId, this.withTaskResults(this.background.task(backgroundTaskId), true));
+      }
+    }
+    const tasks = [...taskMap.values()];
+    return {
+      messages, runs, memory: this.listMemory(), hasEarlier: rows.length > pageSize,
+      ...(tasks.length ? { tasks } : {}),
+      ...(background?.schedules.length ? { schedules: background.schedules } : {}),
+      ...(background?.hasEarlierTasks ? { hasEarlierTasks: true, nextTaskCursor: background.nextTaskCursor } : {}),
+    };
+  }
+
+  private readRuns(rows: RunRow[], hideMovedReplies = false) {
     const byRun = this.db.prepare(`WITH calls AS (
       SELECT id, name, label, status, error, input, output, rowid,
         name IN (?, ?) AND length(CAST(output AS BLOB)) > ? AS deferred
@@ -541,17 +734,22 @@ export class AgentStore {
       ORDER BY seq`);
     const getMessages = this.db.prepare(`SELECT id, run_id AS runId, role, text, attachments, created_at AS createdAt
       FROM messages WHERE run_id = ? ORDER BY rowid`);
-    const getExtensions = this.db.prepare(`SELECT DISTINCT payload FROM events
-      WHERE run_id = ? AND kind = 'extension_handoff' ORDER BY seq LIMIT 8`);
     const messages: ConversationMessage[] = [];
-    const runs = rows.slice(0, pageSize).reverse().map(({ error, restartAfter, ...run }) => {
+    const runs = rows.map(({ error, restartAfter, backgroundTaskId, ...run }): Run => {
+      const summary = {
+        ...run, ...(backgroundTaskId ? { backgroundTaskId } : {}), ...(error ? { error } : {}),
+        ...(restartAfter !== null ? { restartAfter } : {}),
+      };
       const inputs = new Set<string>();
+      const hideActivity = hideMovedReplies && Boolean(backgroundTaskId);
       for (const { attachments, ...message } of getMessages.all(run.id) as unknown as
           (Omit<ConversationMessage, "attachments"> & { attachments: string })[]) {
+        if (hideActivity && message.role === "assistant") continue;
         const assets = unpack<Artifact[]>(attachments);
         for (const artifact of assets) inputs.add(artifact.id);
         messages.push({ ...message, attachments: assets });
       }
+      if (hideActivity) return { ...summary, tools: [], artifacts: [] };
       const { thinking: activity, toolTiming } = timeline(activityByRun.all(run.id) as unknown as ActivityEvent[]);
       const tools = (byRun.all(...WEB_SEARCH_HISTORY_NAMES, INLINE_SEARCH_OUTPUT_BYTES, run.id) as unknown as
           (ToolExecution & { deferred: number | null })[])
@@ -562,12 +760,12 @@ export class AgentStore {
       const thinking = run.status === "running" ? activity
         : activity.filter(({ detail }) => detail?.trim() && detail !== error);
       const artifacts = this.runArtifacts(run.id).filter(({ id }) => !inputs.has(id));
-      const extensions = getExtensions.all(run.id).map(({ payload }) => unpack<ExtensionHandoff>(String(payload)));
-      return { ...run, ...(error ? { error } : {}), ...(restartAfter !== null ? { restartAfter } : {}),
+      const extensions = this.runExtensions(run.id);
+      return { ...summary,
         ...(thinking.length ? { thinking } : {}), tools, artifacts,
         ...(extensions.length ? { extensions } : {}) };
     });
-    return { messages, runs, memory: this.listMemory(), hasEarlier };
+    return { messages, runs };
   }
 
   close() {

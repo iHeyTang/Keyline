@@ -15,6 +15,7 @@ interface CommandRequest {
   entry: string;
   arguments: Record<string, unknown>;
   attachments: Record<string, WireImage>;
+  background?: boolean;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -118,6 +119,10 @@ export function startWebCommands(label: string) {
       if (data?.type === "result") void encodeResult(data.value).then((result) => finish({ result }), fail);
       else if (data?.type === "error") fail(data.error);
       else if (data?.type === "ai" && !aiStarted) {
+        if (payload.background) {
+          fail("这项操作需要在主对话中处理。");
+          return;
+        }
         aiStarted = true;
         const request = asRecord(data.request);
         if (!request || typeof request.system !== "string" || request.system.length > 8000 ||
