@@ -211,6 +211,7 @@ pub(super) fn run(
             let rows = mole(MoleRequest::TaskInventory {
                 task: MoleTask::Uninstall,
                 include_icons: Some(false),
+                refresh: None,
             })?;
             app_inventory_page(rows, args)?
         }

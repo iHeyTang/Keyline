@@ -1,8 +1,8 @@
 use super::{
     capture_controlled, capture_read, capture_until, check_tool_capability, configure, confirm,
-    ensure_active, friendly, mole_installation, mole_path, mole_process, mole_version, Captured,
-    MoleTask, ProcessDeadline, ToolCapability, INVENTORY_LIMIT, LOG_LIMIT, MOLE_ID,
-    MOLE_SCAN_TIMEOUT, PREVIEW_TTL,
+    ensure_active, friendly, mole_installation, mole_path, mole_process, mole_uninstall,
+    mole_version, Captured, MoleTask, ProcessDeadline, ToolCapability, INVENTORY_LIMIT, LOG_LIMIT,
+    MOLE_ID, MOLE_SCAN_TIMEOUT, PREVIEW_TTL,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -15,8 +15,10 @@ use std::{
     sync::Mutex,
     time::Instant,
 };
-use tauri::{Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow};
 use uuid::Uuid;
+
+use crate::platform::{self, AppEntry};
 
 static PLAN: Mutex<Option<Plan>> = Mutex::new(None);
 
@@ -24,6 +26,7 @@ struct Plan {
     token: String,
     task: MoleTask,
     target: Option<Target>,
+    uninstall_review: Option<mole_uninstall::ReviewedUninstall>,
     executable: PathBuf,
     version: String,
     created: Instant,
@@ -110,14 +113,19 @@ fn installer_command(
     target: Option<&Path>,
 ) -> Result<Command, String> {
     let path = installer_script(executable)?;
-    let mut command = Command::new("/bin/bash");
-    configure(&mut command);
-    command.env("PATH", mole_path()).env_remove("MOLE_DRY_RUN");
-    command.args(["-c", script, "keyline-mole"]).arg(path);
+    let mut command = source_command(script, &path);
     if let Some(target) = target {
         command.arg(target);
     }
     Ok(command)
+}
+
+pub(super) fn source_command(script: &str, path: &Path) -> Command {
+    let mut command = Command::new("/bin/bash");
+    configure(&mut command);
+    command.env("PATH", mole_path()).env_remove("MOLE_DRY_RUN");
+    command.args(["-c", script, "keyline-mole"]).arg(path);
+    command
 }
 
 fn is_installer(path: &Path) -> bool {
@@ -155,11 +163,47 @@ fn installers(executable: &Path) -> Result<Vec<(PathBuf, Identity)>, String> {
         .collect())
 }
 
+fn application_rows(entries: &[AppEntry], include_icons: bool) -> Value {
+    Value::Array(
+        entries
+            .iter()
+            .filter(|app| !app.target.starts_with("/System"))
+            .map(|app| {
+                let mut row = json!({ "name": app.name, "path": app.target });
+                if include_icons {
+                    row["iconDataUrl"] = json!(app.icon);
+                }
+                row
+            })
+            .collect(),
+    )
+}
+
+fn installer_row(path: &Path, bytes: u64) -> Value {
+    json!({ "name": path.file_name().map(|name| name.to_string_lossy()), "path": path, "bytes": bytes })
+}
+
 pub(super) fn inventory(
+    app: &AppHandle,
     task: MoleTask,
     include_icons: bool,
+    refresh: Option<bool>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
+    if let (MoleTask::Uninstall, Some(refresh)) = (task, refresh) {
+        ensure_active(cancelled)?;
+        let rows = if refresh {
+            let mut entries = platform::list_apps()?;
+            entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
+            application_rows(&entries, include_icons)
+        } else {
+            crate::launcher::read_application_catalog(app, |entries| {
+                application_rows(entries, include_icons)
+            })?
+        };
+        ensure_active(cancelled)?;
+        return Ok(rows);
+    }
     let (executable, _) = mole_installation().ok_or("请先安装 Mole。")?;
     let rows: Vec<_> = match task {
         MoleTask::Uninstall => apps(&executable, cancelled)?.into_iter().map(|app| {
@@ -170,7 +214,7 @@ pub(super) fn inventory(
             row
         }).collect(),
         MoleTask::Installer => installers(&executable)?.into_iter().map(|(path, identity)| {
-            json!({ "name": path.file_name(), "path": path, "bytes": identity.2 })
+            installer_row(&path, identity.2)
         }).collect(),
         _ => return Err("此工具没有可选项目列表。".into()),
     };
@@ -249,18 +293,36 @@ pub(super) fn preview(
 ) -> Result<Value, String> {
     *PLAN.lock().map_err(friendly)? = None;
     let (executable, version) = mole_installation().ok_or("请先安装 Mole。")?;
+    let mut uninstall_review = None;
     let (selected, output) = match (task, target.map(Path::new)) {
         (MoleTask::Uninstall, Some(path)) => {
-            let target = uninstall_target(&executable, path, cancelled)?;
-            let output = uninstall(
-                &executable,
-                target.app_name.as_deref().unwrap(),
-                true,
-                cancelled,
-            )?
-            .require_success("预览卸载")?
-            .log();
-            (Some(target), output)
+            if let Some(script) = mole_uninstall::supported_script(&executable) {
+                let identity = Identity::read(path, true)?;
+                let (output, review) = mole_uninstall::preview(&script, path, cancelled)?;
+                if Identity::read(path, true)? != identity {
+                    return Err("应用在检查时发生变化，请重新打开清单。".into());
+                }
+                uninstall_review = Some(review);
+                (
+                    Some(Target {
+                        path: path.into(),
+                        identity,
+                        app_name: None,
+                    }),
+                    output.log(),
+                )
+            } else {
+                let target = uninstall_target(&executable, path, cancelled)?;
+                let output = uninstall(
+                    &executable,
+                    target.app_name.as_deref().unwrap(),
+                    true,
+                    cancelled,
+                )?
+                .require_success("读取卸载清单")?
+                .log();
+                (Some(target), output)
+            }
         }
         (MoleTask::Installer, Some(path)) => {
             let (_, identity) = installers(&executable)?
@@ -296,15 +358,20 @@ pub(super) fn preview(
         return Err("Mole 未返回预览结果。".into());
     }
     let token = Uuid::new_v4().to_string();
+    let mut response = json!({ "token": token, "output": output });
+    if let Some(review) = &uninstall_review {
+        response["uninstall"] = json!(review.details);
+    }
     *PLAN.lock().map_err(friendly)? = Some(Plan {
-        token: token.clone(),
+        token,
         task,
         target: selected,
+        uninstall_review,
         executable,
         version,
         created: Instant::now(),
     });
-    Ok(json!({ "token": token, "output": output }))
+    Ok(response)
 }
 
 pub(super) fn apply(
@@ -355,16 +422,24 @@ pub(super) fn apply(
     let output = match plan.task {
         MoleTask::Uninstall => {
             let target = plan.target.expect("uninstall target");
-            let latest = uninstall_target(executable, &target.path, cancelled)?;
-            if target.identity != latest.identity || target.app_name != latest.app_name {
-                return Err("应用自预览后发生变化，请重新预览。".into());
-            }
-            let result = uninstall(
-                executable,
-                latest.app_name.as_deref().unwrap(),
-                false,
-                cancelled,
-            )?;
+            let result = if let Some(review) = &plan.uninstall_review {
+                let script = mole_uninstall::supported_script(executable).ok_or(expired)?;
+                if Identity::read(&target.path, true)? != target.identity {
+                    return Err("应用自预览后发生变化，请重新检查此应用。".into());
+                }
+                mole_uninstall::apply(&script, &target.path, review, cancelled)?
+            } else {
+                let latest = uninstall_target(executable, &target.path, cancelled)?;
+                if target.identity != latest.identity || target.app_name != latest.app_name {
+                    return Err("应用自预览后发生变化，请重新预览。".into());
+                }
+                uninstall(
+                    executable,
+                    latest.app_name.as_deref().unwrap(),
+                    false,
+                    cancelled,
+                )?
+            };
             if result.success() && target.path.exists() {
                 return Err(format!(
                     "应用仍在原位置，请查看 Mole 输出。\n{}",
@@ -404,11 +479,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn installer_names_are_strings_in_the_extension_response() {
+        let row = installer_row(Path::new("/tmp/示例安装包.dmg"), 1024);
+        assert_eq!(row["name"], "示例安装包.dmg");
+        assert_eq!(row["path"], "/tmp/示例安装包.dmg");
+        assert_eq!(row["bytes"], 1024);
+    }
+
+    #[test]
     fn uninstall_apply_accepts_only_a_fresh_uninstall_plan() {
         let mut plan = Plan {
             token: "token".into(),
             task: MoleTask::Purge,
             target: None,
+            uninstall_review: None,
             executable: PathBuf::from("fixture"),
             version: "1.0".into(),
             created: Instant::now(),

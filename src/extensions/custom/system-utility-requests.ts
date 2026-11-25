@@ -13,11 +13,14 @@ export function systemUtilityRequest(method: string, args?: Record<string, unkno
       return { operation: "cleanupState" };
     case "mole.taskInventory":
     case "mole.taskPreview": {
-      const { task, target } = args ?? {};
+      const { task, target, refresh } = args ?? {};
       if (typeof task !== "string" || !moleTasks.has(task)) return;
       const usesTarget = task === "uninstall" || task === "installer";
       if (method === "mole.taskInventory") {
-        if (usesTarget) return { operation: "taskInventory", task };
+        if (task === "uninstall" && (refresh === undefined || typeof refresh === "boolean")) {
+          return { operation: "taskInventory", task, refresh: refresh ?? false };
+        }
+        if (task === "installer" && refresh === undefined) return { operation: "taskInventory", task };
         return;
       }
       if (!usesTarget && target === undefined) return { operation: "taskPreview", task };

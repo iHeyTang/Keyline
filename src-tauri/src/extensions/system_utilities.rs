@@ -25,6 +25,7 @@ pub enum MoleRequest {
         task: MoleTask,
         #[serde(rename = "includeIcons")]
         include_icons: Option<bool>,
+        refresh: Option<bool>,
     },
     TaskPreview {
         task: MoleTask,
@@ -186,6 +187,7 @@ pub(super) fn run_homebrew(
 #[cfg(target_os = "macos")]
 mod macos {
     mod mole_tasks;
+    mod mole_uninstall;
     use std::{
         env,
         fs::{self, OpenOptions},
@@ -874,6 +876,7 @@ exit "$status""#
         let _operation = match request {
             MoleRequest::Status
             | MoleRequest::CleanupState
+            | MoleRequest::TaskInventory { task: MoleTask::Uninstall, refresh: Some(_), .. }
             | MoleRequest::Inspect {
                 view: MoleInspection::Monitor | MoleInspection::History,
                 ..
@@ -985,7 +988,8 @@ exit "$status""#
             MoleRequest::TaskInventory {
                 task,
                 include_icons,
-            } => mole_tasks::inventory(task, include_icons.unwrap_or(true), cancelled),
+                refresh,
+            } => mole_tasks::inventory(app, task, include_icons.unwrap_or(true), refresh, cancelled),
             MoleRequest::TaskPreview { task, target } => {
                 mole_tasks::preview(task, target.as_deref(), cancelled)
             }

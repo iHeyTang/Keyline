@@ -337,7 +337,7 @@ function createClient() {
     mole: {
       status: () => request("mole.status", undefined, UTILITY_STATUS_TIMEOUT_MS),
       cleanupState: () => request("mole.cleanupState", undefined, UTILITY_STATUS_TIMEOUT_MS),
-      taskInventory: ({ task }) => request("mole.taskInventory", { task }, MOLE_PREVIEW_TIMEOUT_MS),
+      taskInventory: ({ task, refresh }) => request("mole.taskInventory", { task, refresh }, MOLE_PREVIEW_TIMEOUT_MS),
       taskPreview: ({ task, target }) => request("mole.taskPreview", { task, target }, MOLE_PREVIEW_TIMEOUT_MS),
       taskApply: ({ token }) => request("mole.taskApply", { token }, UTILITY_CHANGE_TIMEOUT_MS),
       install: () => request("mole.install", undefined, UTILITY_INSTALL_TIMEOUT_MS),

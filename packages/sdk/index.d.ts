@@ -139,6 +139,11 @@ export interface MolePreview {
   readonly token: string;
   readonly output: string;
   readonly details?: string;
+  readonly uninstall?: {
+    readonly entries: readonly { readonly path: string; readonly kind: "app" | "related" | "reviewOnly" }[];
+    readonly totalBytes?: number | null;
+    readonly homebrew: boolean;
+  };
 }
 
 export type MoleCleanupState =
@@ -214,7 +219,7 @@ export interface KeylineClient {
   readonly mole: {
     status(): Promise<MoleStatus>;
     cleanupState(): Promise<MoleCleanupState>;
-    taskInventory(input: { task: "uninstall" | "installer" }): Promise<MoleTaskRow[]>;
+    taskInventory(input: { task: "uninstall"; refresh?: boolean } | { task: "installer" }): Promise<MoleTaskRow[]>;
     taskPreview(input: MoleTaskPreview): Promise<MolePreview>;
     taskApply(input: { token: string }): Promise<UtilityCommandResult>;
     install(): Promise<UtilityInstallResult>;
