@@ -1,6 +1,11 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=hosts-helper");
+        let process_energy = "src/extensions/system_utilities/macos/process_energy.c";
+        println!("cargo:rerun-if-changed={process_energy}");
+        cc::Build::new()
+            .file(process_energy)
+            .compile("keyline_process_energy");
         cc::Build::new()
             .files([
                 "hosts-helper/client.m",

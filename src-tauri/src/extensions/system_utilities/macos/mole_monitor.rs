@@ -1,9 +1,10 @@
 use super::{
     capture_read, friendly, mole_installation, mole_process, mole_smc::AppleSmc, MoleMonitorUpdate,
 };
+use serde::Serialize;
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     io::{BufRead, BufReader, Read},
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
@@ -12,7 +13,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::ipc::Channel;
 
@@ -105,20 +106,69 @@ fn process_field(line: &str) -> Option<(&str, &str)> {
     line.trim_start().split_once(char::is_whitespace)
 }
 
-fn process_reading(line: &str) -> Option<Value> {
+#[derive(Serialize)]
+struct ProcessReading<'a> {
+    pid: i32,
+    name: &'a str,
+    cpu: f64,
+    memory_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    energy_mw: Option<f64>,
+}
+
+fn process_reading(line: &str) -> Option<ProcessReading<'_>> {
     let (pid, line) = process_field(line)?;
     let (cpu, line) = process_field(line)?;
     let (rss, name) = process_field(line)?;
-    let pid = pid.parse::<u32>().ok()?;
+    let pid = pid.parse::<i32>().ok()?;
     let cpu = cpu.parse::<f64>().ok()?;
     let memory_bytes = rss.parse::<u64>().ok()?.checked_mul(1024)?;
     let name = name.trim();
-    (cpu.is_finite() && cpu >= 0.0 && !name.is_empty()).then(|| {
-        serde_json::json!({ "pid": pid, "name": name, "cpu": cpu, "memory_bytes": memory_bytes })
+    (pid > 0 && cpu.is_finite() && cpu >= 0.0 && !name.is_empty()).then_some(ProcessReading {
+        pid,
+        name,
+        cpu,
+        memory_bytes,
+        energy_mw: None,
     })
 }
 
-fn sample_processes(monitor: &Monitor) -> Option<Vec<Value>> {
+unsafe extern "C" {
+    fn keyline_read_process_energy(pid: i32, started: *mut u64, nanojoules: *mut u64) -> bool;
+}
+
+#[derive(Debug, Default)]
+struct ProcessEnergyReading {
+    started: u64,
+    nanojoules: u64,
+}
+
+impl ProcessEnergyReading {
+    fn read(pid: i32) -> Option<Self> {
+        let mut reading = Self::default();
+        // Both pointers refer to writable u64 values owned by this call.
+        let ok = unsafe {
+            keyline_read_process_energy(pid, &mut reading.started, &mut reading.nanojoules)
+        };
+        ok.then_some(reading)
+    }
+
+    fn milliwatts_since(&self, previous: &Self, elapsed: Duration) -> Option<f64> {
+        // A reused PID or reset counter has no valid interval.
+        if self.started != previous.started || elapsed.is_zero() {
+            return None;
+        }
+        let delta = self.nanojoules.checked_sub(previous.nanojoules)?;
+        Some(delta as f64 / elapsed.as_secs_f64() / 1_000_000.0)
+    }
+}
+
+struct ProcessEnergySnapshot {
+    at: Instant,
+    readings: HashMap<i32, ProcessEnergyReading>,
+}
+
+fn sample_processes(monitor: &Monitor, prior: &mut Option<ProcessEnergySnapshot>) -> Option<Value> {
     // Mole's status stream exposes only a short list of top processes.
     let mut command = Command::new("/bin/ps");
     command
@@ -132,13 +182,37 @@ fn sample_processes(monitor: &Monitor) -> Option<Vec<Value>> {
         "进程采样超时。",
     )
     .ok()?;
-    (captured.code == 0 && !captured.truncated).then(|| {
-        captured
-            .stdout
-            .lines()
-            .filter_map(process_reading)
-            .collect()
-    })
+    if captured.code != 0 || captured.truncated {
+        return None;
+    }
+    let mut processes: Vec<_> = captured
+        .stdout
+        .lines()
+        .filter_map(process_reading)
+        .collect();
+    let at = Instant::now();
+    let readings: HashMap<_, _> = processes
+        .iter()
+        .filter_map(|process| {
+            ProcessEnergyReading::read(process.pid).map(|reading| (process.pid, reading))
+        })
+        .collect();
+    if let Some(previous) = prior
+        .as_ref()
+        .filter(|_| readings.values().any(|item| item.nanojoules > 0))
+    {
+        let elapsed = at.duration_since(previous.at);
+        for process in &mut processes {
+            if let Some((current, earlier)) = readings
+                .get(&process.pid)
+                .zip(previous.readings.get(&process.pid))
+            {
+                process.energy_mw = current.milliwatts_since(earlier, elapsed);
+            }
+        }
+    }
+    *prior = Some(ProcessEnergySnapshot { at, readings });
+    serde_json::to_value(processes).ok()
 }
 
 fn gpu_utilization(output: &str) -> Option<f64> {
@@ -191,6 +265,7 @@ pub(super) fn start(
                 .ok_or_else(|| "请先安装 Mole。".to_owned())
                 .and_then(|(path, _)| {
                     let mut last_processes: Option<Value> = None;
+                    let mut process_energy = None;
                     let smc = AppleSmc::open();
                     worker.collect(
                         mole_process(&path, &["status", "--watch", "--interval", "1s"]),
@@ -203,14 +278,14 @@ pub(super) fn start(
                             let (processes, gpu_usage) = thread::scope(|scope| {
                                 let gpu = (!has_mole_gpu_usage)
                                     .then(|| scope.spawn(|| sample_gpu(&worker)));
-                                let processes = sample_processes(&worker);
+                                let processes = sample_processes(&worker, &mut process_energy);
                                 (processes, gpu.and_then(|task| task.join().ok().flatten()))
                             });
                             if let Some(usage) = gpu_usage {
                                 data["gpu_usage"] = Value::from(usage);
                             }
                             if let Some(processes) = processes {
-                                last_processes = Some(Value::Array(processes));
+                                last_processes = Some(processes);
                             } else if last_processes.is_some() {
                                 data["processes_stale"] = Value::Bool(true);
                             }
@@ -279,12 +354,38 @@ mod tests {
     #[test]
     fn reads_cpu_and_resident_memory_for_active_and_idle_processes() {
         let process = process_reading("  123  110.5  2048  Sample App Helper").unwrap();
-        assert_eq!(process["name"], "Sample App Helper");
-        assert_eq!(process["pid"], 123);
-        assert_eq!(process["cpu"], 110.5);
-        assert_eq!(process["memory_bytes"], 2 * 1024 * 1024);
-        assert_eq!(process_reading("124 0.0 16 Idle").unwrap()["cpu"], 0.0);
+        assert_eq!(process.name, "Sample App Helper");
+        assert_eq!(process.pid, 123);
+        assert_eq!(process.cpu, 110.5);
+        assert_eq!(process.memory_bytes, 2 * 1024 * 1024);
+        assert_eq!(process_reading("124 0.0 16 Idle").unwrap().cpu, 0.0);
         assert!(process_reading("PID %CPU RSS COMMAND").is_none());
+        assert!(serde_json::to_value(process)
+            .unwrap()
+            .get("energy_mw")
+            .is_none());
+    }
+
+    #[test]
+    fn converts_interval_energy_to_power_for_the_same_process() {
+        let earlier = ProcessEnergyReading {
+            started: 12,
+            nanojoules: 250_000_000,
+        };
+        let later = ProcessEnergyReading {
+            started: 12,
+            nanojoules: 950_000_000,
+        };
+        let reused_pid = ProcessEnergyReading {
+            started: 13,
+            nanojoules: 950_000_000,
+        };
+        let elapsed = Duration::from_secs(2);
+        assert_eq!(later.milliwatts_since(&earlier, elapsed), Some(350.0));
+        assert_eq!(later.milliwatts_since(&later, elapsed), Some(0.0));
+        assert_eq!(reused_pid.milliwatts_since(&earlier, elapsed), None);
+        assert_eq!(earlier.milliwatts_since(&later, elapsed), None);
+        assert_eq!(later.milliwatts_since(&earlier, Duration::ZERO), None);
     }
 
     #[test]
