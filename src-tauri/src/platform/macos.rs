@@ -27,7 +27,9 @@ use objc2_core_graphics::{CGBlendMode, CGContext, CGPath};
 
 use super::{AppEntry, CONTEXT_SHADOW_INSET, LAUNCHER_SHADOW_INSET};
 
+mod dialogs;
 mod system_colors;
+pub(crate) use dialogs::{panel_confirm, run_panel_modal};
 pub use system_colors::{observe_system_colors, read_system_colors, stop_observing_system_colors};
 
 pub type FocusAnchor = i32;
@@ -37,6 +39,34 @@ struct PanelAppearance {
     inset: f64,
     radius: f64,
     ambient_blur: f64,
+}
+
+impl PanelAppearance {
+    fn new(label: &str) -> Self {
+        if label == "context" {
+            Self {
+                inset: CONTEXT_SHADOW_INSET,
+                radius: 20.0,
+                ambient_blur: 15.0,
+            }
+        } else {
+            Self {
+                inset: LAUNCHER_SHADOW_INSET,
+                radius: 28.0,
+                ambient_blur: 27.0,
+            }
+        }
+    }
+
+    fn glass_frame(self, bounds: NSRect) -> NSRect {
+        NSRect::new(
+            NSPoint::new(self.inset, self.inset),
+            NSSize::new(
+                bounds.size.width - 2.0 * self.inset,
+                bounds.size.height - 2.0 * self.inset,
+            ),
+        )
+    }
 }
 
 define_class!(
@@ -95,20 +125,8 @@ define_class!(
 );
 
 pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    let appearance = if window.label() == "context" {
-        PanelAppearance {
-            inset: CONTEXT_SHADOW_INSET,
-            radius: 20.0,
-            ambient_blur: 15.0,
-        }
-    } else {
-        PanelAppearance {
-            inset: LAUNCHER_SHADOW_INSET,
-            radius: 28.0,
-            ambient_blur: 27.0,
-        }
-    };
-    let PanelAppearance { inset, radius, .. } = appearance;
+    let appearance = PanelAppearance::new(window.label());
+    let radius = appearance.radius;
     let pointer = window.ns_window()?;
     // The Tauri setup callback runs on the main thread and owns this NSWindow.
     unsafe {
@@ -126,12 +144,8 @@ pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
         let marker = MainThreadMarker::new().expect("window setup must run on the main thread");
         // Reserve transparent space around the visible glass for its soft shadow.
         let shell_frame = content.bounds();
-        let glass_size = NSSize::new(
-            shell_frame.size.width - inset * 2.0,
-            shell_frame.size.height - inset * 2.0,
-        );
-        let frame = NSRect::new(NSPoint::new(inset, inset), glass_size);
-        content.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), glass_size));
+        let frame = appearance.glass_frame(shell_frame);
+        content.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), frame.size));
 
         let shell = NSView::initWithFrame(NSView::alloc(marker), shell_frame);
         shell.setAutoresizesSubviews(true);

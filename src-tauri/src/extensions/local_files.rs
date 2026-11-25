@@ -9,7 +9,6 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{Manager, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
 
 use super::{
     check_tool_capability, extension_job, files, friendly, packages, read_json, save_json,
@@ -353,13 +352,7 @@ pub async fn extension_choose_folder(
         let app = window.app_handle();
         let state = app.state::<files::FileSaveState>();
         let _dialog = state.begin(slot)?;
-        app.dialog()
-            .file()
-            .set_parent(&window)
-            .set_title("添加文件搜索目录")
-            .blocking_pick_folder()
-            .map(|path| path.into_path().map_err(friendly))
-            .transpose()
+        files::pick_folder(&window, "添加文件搜索目录")
     })
     .await
     .map_err(friendly)??;

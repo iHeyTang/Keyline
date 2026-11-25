@@ -55,7 +55,6 @@ mod native {
     use serde::{Deserialize, Serialize};
     use serde_json::{json, Value};
     use tauri::{AppHandle, Manager, WebviewWindow};
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
     use super::{
         super::{check_tool_capability, files, friendly, ExtensionStore, ToolCapability},
@@ -221,19 +220,7 @@ mod native {
                 check_tool_capability(app, ID, ToolCapability::HostsManage)?;
                 require_write_authorization()?;
             }
-            let dialogs = app.state::<files::FileSaveState>();
-            let slot = files::window_slot(window.label()).ok_or("主窗口不可用。")?;
-            let _dialog = dialogs.begin(slot)?;
-            let confirmed = app
-                .dialog()
-                .message(description)
-                .title(title)
-                .parent(window)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    button.into(),
-                    "取消".into(),
-                ))
-                .blocking_show();
+            let confirmed = files::confirm(window, title, description, button)?;
             if !confirmed {
                 return Err("已取消系统 Hosts 操作。".into());
             }

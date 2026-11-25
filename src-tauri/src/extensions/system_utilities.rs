@@ -262,7 +262,6 @@ mod macos {
 
     use serde_json::{json, Value};
     use tauri::{Manager, WebviewWindow};
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
     use uuid::Uuid;
 
     use super::{
@@ -270,6 +269,7 @@ mod macos {
         MoleMonitorUpdate, MoleRequest, MoleTask, MoleTool, HOMEBREW_ID, MOLE_ID,
     };
     use crate::extensions::{check_tool_capability, files, friendly, ToolCapability};
+    use files::confirm;
 
     const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";
     const LOG_LIMIT: usize = 1024 * 1024;
@@ -612,28 +612,6 @@ mod macos {
     fn accessible_file(path: &Path) -> bool {
         fs::metadata(path)
             .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-    }
-
-    fn confirm(
-        window: &WebviewWindow,
-        title: &str,
-        description: &str,
-        button: &str,
-    ) -> Result<bool, String> {
-        let app = window.app_handle();
-        let dialogs = app.state::<files::FileSaveState>();
-        let slot = files::window_slot(window.label()).ok_or("主窗口不可用。")?;
-        let _dialog = dialogs.begin(slot)?;
-        Ok(app
-            .dialog()
-            .message(description)
-            .title(title)
-            .parent(window)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                button.into(),
-                "取消".into(),
-            ))
-            .blocking_show())
     }
 
     fn terminal_script(body: &str) -> Result<(), String> {
@@ -1033,14 +1011,7 @@ exit "$status""#
                 let dialogs = app.state::<files::FileSaveState>();
                 let slot = files::window_slot(window.label()).ok_or("主窗口不可用。")?;
                 let _dialog = dialogs.begin(slot)?;
-                let chosen = app
-                    .dialog()
-                    .file()
-                    .set_title("选择要分析的目录")
-                    .set_parent(window)
-                    .blocking_pick_folder()
-                    .map(|path| path.into_path().map_err(friendly))
-                    .transpose()?;
+                let chosen = files::pick_folder(window, "选择要分析的目录")?;
                 Ok(json!(chosen))
             }
             MoleRequest::PreviewOptimization => {

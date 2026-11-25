@@ -17,7 +17,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{path::BaseDirectory, AppHandle, Manager, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use super::{
     command_services, custom_views, enabled, friendly,
@@ -819,36 +818,28 @@ fn confirm_clipboard(
         return Err(STOPPED.into());
     }
     let app = parent.app_handle();
-    let dialogs = app.state::<super::files::FileSaveState>();
-    let slot = super::files::window_slot(parent.label()).ok_or("主窗口不可用。")?;
-    let _dialog = dialogs.begin(slot)?;
-    let (sender, answer) = mpsc::sync_channel(1);
     // The clipboard operation is brokered by the host and only receives confirmed text.
-    app.dialog()
-        .message(format!(
+    let answer = super::files::show_confirmation(
+        parent,
+        "允许写入剪贴板？",
+        format!(
             "{} 请求将以下文字写入剪贴板。\n\n{}",
             entry.extension, text
-        ))
-        .title("允许写入剪贴板？")
-        .parent(parent)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "写入".into(),
-            "取消".into(),
-        ))
-        .show(move |allowed| {
-            let _ = sender.send(allowed);
-        });
+        ),
+        "写入",
+    )?;
     while !cancelled() {
         match answer.recv_timeout(POLL_INTERVAL) {
-            Ok(true) => {
+            Ok(Ok(true)) => {
                 let store = app.state::<ExtensionStore>();
                 let _guard = store.0.lock().map_err(friendly)?;
                 check_installation(app, entry)?;
                 return commit(&|| app.clipboard().write_text(text).map_err(friendly));
             }
-            Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Ok(Ok(false)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err("用户取消了剪贴板操作。".into());
             }
+            Ok(Err(error)) => return Err(error),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }

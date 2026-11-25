@@ -1,7 +1,10 @@
 use std::{
     io::Write,
-    path::Path,
-    sync::atomic::{AtomicU8, Ordering},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        mpsc, Arc,
+    },
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -10,7 +13,8 @@ use tauri::{
     ipc::{InvokeBody, Request},
     AppHandle, Manager, State, WebviewWindow,
 };
-use tauri_plugin_dialog::DialogExt;
+#[cfg(target_os = "windows")]
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use super::{check_tool_capability, extension_job, friendly, ToolCapability};
 
@@ -20,7 +24,7 @@ const MAX_NAME_BYTES: usize = 240;
 const WRITE_ERROR: &str = "无法写入所选文件。";
 
 #[derive(Default)]
-pub(crate) struct FileSaveState(AtomicU8);
+pub(crate) struct FileSaveState(Arc<AtomicU8>);
 
 pub(crate) fn window_slot(label: &str) -> Option<u8> {
     match label {
@@ -31,17 +35,17 @@ pub(crate) fn window_slot(label: &str) -> Option<u8> {
 }
 
 impl FileSaveState {
-    pub(crate) fn begin(&self, slot: u8) -> Result<SaveDialog<'_>, String> {
+    pub(crate) fn begin(&self, slot: u8) -> Result<SaveDialog, String> {
         self.0
             .compare_exchange(0, slot, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| "已有文件正在保存。")?;
-        Ok(SaveDialog(&self.0))
+            .map_err(|_| "请先关闭已打开的系统对话框。")?;
+        Ok(SaveDialog(self.0.clone()))
     }
 }
 
-pub(crate) struct SaveDialog<'a>(&'a AtomicU8);
+pub(crate) struct SaveDialog(Arc<AtomicU8>);
 
-impl Drop for SaveDialog<'_> {
+impl Drop for SaveDialog {
     fn drop(&mut self) {
         self.0.store(0, Ordering::Release);
     }
@@ -50,6 +54,113 @@ impl Drop for SaveDialog<'_> {
 pub(crate) fn has_open_dialog(app: &AppHandle, label: &str) -> bool {
     window_slot(label)
         .is_some_and(|slot| app.state::<FileSaveState>().0.load(Ordering::Acquire) == slot)
+}
+
+pub(crate) fn pick_files(window: &WebviewWindow, title: &'static str) -> Result<Vec<PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::run_panel_modal(window, move || {
+        rfd::FileDialog::new()
+            .set_title(title)
+            .set_can_create_directories(true)
+            .pick_files()
+            .unwrap_or_default()
+    });
+    #[cfg(target_os = "windows")]
+    return window
+        .app_handle()
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title(title)
+        .blocking_pick_files()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|file| file.into_path().map_err(|_| "附件必须是本地文件。".into()))
+        .collect();
+}
+
+pub(crate) fn pick_folder(
+    window: &WebviewWindow,
+    title: &'static str,
+) -> Result<Option<PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::run_panel_modal(window, move || {
+        rfd::FileDialog::new().set_title(title).pick_folder()
+    });
+    #[cfg(target_os = "windows")]
+    return window
+        .app_handle()
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title(title)
+        .blocking_pick_folder()
+        .map(|file| file.into_path().map_err(friendly))
+        .transpose();
+}
+
+pub(crate) fn save_file(
+    window: &WebviewWindow,
+    title: &'static str,
+    name: String,
+) -> Result<Option<PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::run_panel_modal(window, move || {
+        rfd::FileDialog::new()
+            .set_title(title)
+            .set_file_name(name)
+            .set_can_create_directories(true)
+            .save_file()
+    });
+    #[cfg(target_os = "windows")]
+    return window
+        .app_handle()
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title(title)
+        .set_file_name(name)
+        .blocking_save_file()
+        .map(|file| file.into_path().map_err(friendly))
+        .transpose();
+}
+
+pub(crate) fn show_confirmation(
+    window: &WebviewWindow,
+    title: impl Into<String>,
+    message: impl Into<String>,
+    button: &str,
+) -> Result<mpsc::Receiver<Result<bool, String>>, String> {
+    let app = window.app_handle();
+    let slot = window_slot(window.label()).ok_or("主窗口不可用。")?;
+    let dialog = app.state::<FileSaveState>().begin(slot)?;
+    let (sender, answer) = mpsc::sync_channel(1);
+    let done = move |response| {
+        // Keep the slot reserved until the native dialog closes, even if its caller stops waiting.
+        drop(dialog);
+        let _ = sender.send(response);
+    };
+    #[cfg(target_os = "macos")]
+    crate::platform::panel_confirm(window, title.into(), message.into(), button.into(), done)?;
+    #[cfg(target_os = "windows")]
+    app.dialog()
+        .message(message.into())
+        .title(title.into())
+        .parent(window)
+        .buttons(MessageDialogButtons::OkCancelCustom(button.into(), "取消".into()))
+        .show(move |allowed| done(Ok(allowed)));
+    Ok(answer)
+}
+
+pub(crate) fn confirm(
+    window: &WebviewWindow,
+    title: &str,
+    message: impl Into<String>,
+    button: &str,
+) -> Result<bool, String> {
+    show_confirmation(window, title, message, button)?
+        .recv()
+        .map_err(friendly)?
 }
 
 fn suggested_name(headers: &HeaderMap) -> Result<String, String> {
@@ -152,22 +263,12 @@ pub async fn extension_view_save_file(
     })
     .await?;
     let _dialog = state.begin(slot)?;
-    let dialog_app = app.clone();
-    let selected = tauri::async_runtime::spawn_blocking(move || {
-        dialog_app
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_title("保存文件")
-            .set_file_name(name)
-            .blocking_save_file()
-    })
-    .await
-    .map_err(friendly)?;
-    let Some(selected) = selected else {
+    let selected = tauri::async_runtime::spawn_blocking(move || save_file(&window, "保存文件", name))
+        .await
+        .map_err(friendly)??;
+    let Some(path) = selected else {
         return Ok(false);
     };
-    let path = selected.into_path().map_err(|_| WRITE_ERROR)?;
     let bytes = bytes.clone();
     extension_job(app, move |app| {
         check_tool_capability(app, &extension_id, ToolCapability::FilesSave)?;

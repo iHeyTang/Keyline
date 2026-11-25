@@ -19,7 +19,6 @@ use crossbeam_channel::{bounded, select_biased, RecvTimeoutError, Sender};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{path::BaseDirectory, AppHandle, Emitter, Manager, State, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
 
 use crate::{
     ai,
@@ -700,24 +699,17 @@ pub(crate) async fn agent_pick_files(
     }
     let slot = files::window_slot(window.label()).ok_or("当前窗口无法选择附件。")?;
     let _dialog = state.begin(slot)?;
-    let selected_app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(selected) = selected_app
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_title("添加 Agent 附件")
-            .blocking_pick_files()
-        else {
+        let selected = files::pick_files(&window, "添加 Agent 附件")?;
+        if selected.is_empty() {
             return Ok(Vec::new());
-        };
+        }
         if selected.len() > limit {
             return Err(format!("还可以添加 {limit} 个附件。"));
         }
         let mut paths = std::collections::HashSet::new();
         let mut attachments = Vec::new();
-        for file in selected {
-            let path = file.into_path().map_err(|_| "附件必须是本地文件。")?;
+        for path in selected {
             let Some(file) = ContextFile::open(&path) else {
                 return Err("无法添加所选文件。请选择不超过 10 MB 的本地文件。".into());
             };
@@ -888,23 +880,15 @@ pub(crate) async fn agent_artifact_save(
     }
     let slot = files::window_slot(window.label()).ok_or("当前窗口无法保存文件。")?;
     let _dialog = state.begin(slot)?;
-    let destination_app = app.clone();
     let name = files::sanitize_name(&artifact.name);
     let destination = tauri::async_runtime::spawn_blocking(move || {
-        destination_app
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_title("保存 Agent 产物")
-            .set_file_name(name)
-            .blocking_save_file()
+        files::save_file(&window, "保存 Agent 产物", name)
     })
     .await
-    .map_err(|_| "无法打开文件保存对话框。")?;
-    let Some(destination) = destination else {
+    .map_err(|_| "无法打开文件保存对话框。")??;
+    let Some(path) = destination else {
         return Ok(false);
     };
-    let path = destination.into_path().map_err(|_| "无法打开所选文件。")?;
     tauri::async_runtime::spawn_blocking(move || {
         let agent = app.state::<AgentState>();
         let mut bytes = Vec::with_capacity(artifact.size);

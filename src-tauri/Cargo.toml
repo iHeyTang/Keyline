@@ -29,6 +29,7 @@ block2 = "0.6"
 libc = "0.2"
 image = { version = "=0.25.10", default-features = false, features = ["tiff"] }
 security-framework = "3.7"
+rfd = { version = "=0.17.2", default-features = false }
 objc2 = "0.6"
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "objc2-core-graphics"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColor", "CGContext", "CGPath", "CGGeometry"] }
