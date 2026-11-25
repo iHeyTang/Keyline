@@ -1,6 +1,6 @@
 # @keyline/sdk
 
-Keyline 扩展页面通过这个包获取启动参数、同步正文与工具栏、写入系统剪贴板、导出文件和保存扩展记录。SDK 可以在任意浏览器框架中使用。
+Keyline 扩展页面通过这个包获取启动参数、写入系统剪贴板、导出文件和保存扩展记录。SDK 可以在任意浏览器框架中使用。
 
 ```ts
 import { keyline } from "@keyline/sdk";
@@ -20,13 +20,12 @@ export async function copyResult(result: string) {
 - `records.subscribe(listener)` 在本扩展记录变更时调用监听函数，监听函数可以重新加载 `records.list()`。返回值用来取消订阅。
 - `files.save(name, data)` 需要在清单中声明 `files.save`。传入建议文件名和最大 96 MiB 的 `Blob`，由用户通过系统窗口选择保存位置。保存成功返回 `true`，取消返回 `false`，写入失败时抛错。
 - `ai.generateText({ system, prompt })` 使用 Keyline 配置的模型生成文本。`ai.getConfigurationKey()` 返回当前模型配置的标识，可用于区分本地缓存。生成时可传入 `configurationKey`，以便在配置变更时重新获取标识。这两个方法都需要声明 `ai.generateText`。
-- `messages.send(value)` 与 `messages.subscribe(listener)` 在同次打开的正文和工具栏之间交换 JSON 数据。订阅可以先注册。发送前需等待 `ready()`。
 - `navigation.back()` 返回 Keyline 的上一层。页面可通过取消 `Escape` 的默认行为，先关闭自己的浮层。
 - `navigation.onCapture(handler)` 在正文中注册状态采集函数。用户从随境面板打开主面板时，Keyline 等待函数返回最多 512 KiB 的 JSON 状态，主面板通过 `ready()` 的 `state` 接收。原始选区继续通过 `context` 传递。该方法返回注销函数。
 
-## 自绘视图的工具栏
+## 自绘视图
 
-扩展清单的 `tool.entry` 加载正文，`tool.toolbar` 可指向同一扩展包内另一个 HTML 页面。Keyline 负责渲染标题与导航，并按工具栏内容尺寸分配右侧空间。在两个页面中分别调用 `ready()`，通过返回的 `surface` 区分 `body` 和 `toolbar`。工具栏可以通过 `messages.send({ type: "showExamples" })` 通知正文切换内容，正文使用 `messages.subscribe` 接收消息。需要用户直接点击触发的文件选择器放在接收点击的页面。
+扩展清单的 `tool.entry` 加载正文。把扩展的操作控件放在正文中，并在页面里调用 `ready()` 连接 Keyline。Keyline 提供标题和导航。旧清单中的 `tool.toolbar` 会被忽略，正文仍可打开。
 
 ## 扩展记录
 
@@ -86,7 +85,7 @@ registerMatcher((request) => {
 
 主搜索框提供 `SearchContext`，包含文字和可选的图片 `File`。随境菜单提供 `DesktopContext`。宿主能获取当前图片时，`selectedImage` 提供对应的 `File`。用户打开匹配项后，通过 `keyline.ready()` 获取 `launch.input`、`launch.searchContext` 或 `launch.context`。
 
-SDK 会在 `<html>` 设置 `data-keyline-appearance="light"` 或 `"dark"`，并随宿主外观更新。工具栏按内容和 `body` 外边距报告宽高，宿主据此分配空间。将工具栏控件放在正常文档流中，尺寸由内容决定。
+SDK 会在 `<html>` 设置 `data-keyline-appearance="light"` 或 `"dark"`，并随宿主外观更新。
 
 ## 扩展命令
 

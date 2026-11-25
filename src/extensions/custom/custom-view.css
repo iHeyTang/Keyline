@@ -1,20 +1,9 @@
-.custom-extension-view .extension-view-accessories:has(.custom-extension-toolbar) {
-  flex: 0 1 auto;
-  align-self: center;
-}
-
-.custom-extension-toolbar,
 .custom-extension-body {
   display: block;
   width: 100%;
   min-width: 0;
   border: 0;
   background: transparent;
-}
-
-.custom-extension-toolbar { max-width: 100%; }
-
-.custom-extension-body {
   flex: 1;
   min-height: 0;
   height: 0;

@@ -129,7 +129,7 @@ kbd {
 .open-in-launcher-error {
   position: absolute;
   z-index: 4;
-  inset: calc(100% + 6px) 0 auto auto;
+  inset: calc(100% + 6px) auto auto 0;
   width: max-content;
   max-width: 240px;
   border-radius: 8px;
@@ -159,5 +159,4 @@ kbd {
   min-height: 32px;
   max-width: 60%;
 }
-.extension-view-accessory-label { color: var(--glass-secondary); font-size: 11px; }
 .error-text { color: var(--system-destructive); font-size: 13px; }

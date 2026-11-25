@@ -46,10 +46,10 @@ export function ExtensionViewHeader({ title, onBack, backRef, backDisabled, chil
             <path d="M13 8H3m4-4L3 8l4 4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </Button>
+        <OpenInLauncherButton capture={captureForLauncher} />
         <h1 className="extension-view-title" title={title}>{title}</h1>
       </div>
       {children && <div className="extension-view-accessories">{children}</div>}
-      <OpenInLauncherButton capture={captureForLauncher} />
     </header>
   );
 }

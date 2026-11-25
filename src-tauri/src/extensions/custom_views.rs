@@ -97,7 +97,6 @@ pub(super) fn stage_bundle(
     source: &Path,
     directory: &Path,
     entry: &str,
-    toolbar: Option<&str>,
 ) -> Result<tempfile::TempDir, String> {
     let staging = new_bundle(directory)?;
     let mut snapshot = Snapshot {
@@ -105,10 +104,8 @@ pub(super) fn stage_bundle(
         bytes: 0,
     };
     snapshot.copy_directory(source, staging.path(), "")?;
-    for page in std::iter::once(entry).chain(toolbar) {
-        if !html_path(page) || !staging.path().join(page).is_file() {
-            return Err(format!("找不到扩展页面 {page}。"));
-        }
+    if !html_path(entry) || !staging.path().join(entry).is_file() {
+        return Err(format!("找不到扩展页面 {entry}。"));
     }
     Ok(staging)
 }
@@ -436,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn stages_only_valid_assets_and_checks_entry_pages() {
+    fn stages_only_valid_assets_and_checks_the_entry_page() {
         let source = tempfile::tempdir().unwrap();
         let destination = tempfile::tempdir().unwrap();
         fs::write(source.path().join("index.html"), "<p>extension</p>").unwrap();
@@ -445,19 +442,13 @@ mod tests {
             "private manifest",
         )
         .unwrap();
-        assert!(stage_bundle(
-            source.path(),
-            destination.path(),
-            "index.html",
-            Some("toolbar.html")
-        )
-        .is_err());
-        let staged = stage_bundle(source.path(), destination.path(), "index.html", None).unwrap();
+        assert!(stage_bundle(source.path(), destination.path(), "missing.html").is_err());
+        let staged = stage_bundle(source.path(), destination.path(), "index.html").unwrap();
         assert!(!staged.path().join("keyline-extension.json").exists());
         assert!(bundle_name(
             staged.path().file_name().unwrap().to_str().unwrap()
         ));
         fs::write(source.path().join("forbidden.exe"), "other data").unwrap();
-        assert!(stage_bundle(source.path(), destination.path(), "index.html", None).is_err());
+        assert!(stage_bundle(source.path(), destination.path(), "index.html").is_err());
     }
 }

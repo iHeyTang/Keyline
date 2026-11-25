@@ -1,6 +1,6 @@
 export const KEYLINE_CHANNEL: "keyline-extension-v1";
 
-export type ExtensionSurface = "body" | "toolbar";
+export type ExtensionSurface = "body";
 export type Appearance = "light" | "dark";
 export type JsonValue = null | boolean | number | string
   | readonly JsonValue[] | { readonly [key: string]: JsonValue };
@@ -90,7 +90,7 @@ export interface LaunchData {
 }
 
 export interface Launch extends LaunchData {
-  /** This page's slot in the extension view, set by Keyline. */
+  /** The extension body as identified by Keyline. */
   readonly surface: ExtensionSurface;
 }
 
@@ -247,11 +247,6 @@ export interface KeylineClient {
     read(id: string, key: string): Promise<ArrayBuffer>;
     delete(id: string): Promise<void>;
     subscribe(listener: () => void): () => void;
-  };
-  /** Exchanges JSON values with the other slot in the same open extension view. */
-  readonly messages: {
-    send(value: JsonValue): void;
-    subscribe(listener: (value: JsonValue) => void): () => void;
   };
   readonly navigation: {
     back(): void;

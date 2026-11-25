@@ -26,7 +26,7 @@ Keyline 扩展可在清单的 `icon` 字段填入包根目录里的 PNG 文件�
 
 ### 自绘扩展
 
-使用 `schemaVersion: 2`，在清单里填写 `"tool": { "type": "custom", "entry": "index.html", "toolbar": "toolbar.html" }`。Keyline 渲染标题栏的返回按钮、标题和随境面板中的「在主面板打开」。扩展以 `entry` 渲染正文，以可选的 `toolbar` 渲染右侧操作区。工具栏按内容尺寸布局，主面板标题栏的空白可用于拖动窗口。
+使用 `schemaVersion: 2`，在清单里填写 `"tool": { "type": "custom", "entry": "index.html" }`。Keyline 渲染返回按钮、标题和随境面板左侧的「在主面板打开」。扩展通过 `entry` 渲染正文和自己的操作控件。主面板标题栏的空白可用于拖动窗口。
 
 把 HTML、外部脚本、样式和本地资源放进同一个 `dist/` 目录，通过「导入扩展」安装。同 ID 可重新导入更新。正文和工具栏各自在隔离框架中加载扩展包内资源。两者通过 `keyline.messages` 交换 JSON 数据，例如点击工具栏按钮后在正文切换视图。文件选择器放在实际接收点击的页面中。
 

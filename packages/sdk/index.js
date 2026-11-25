@@ -50,9 +50,8 @@ function createClient() {
   const params = new URLSearchParams(frame?.location.hash.slice(1));
   const token = params.get("token");
   const surface = params.get("surface");
-  const available = Boolean(frame && token && (surface === "body" || surface === "toolbar"));
+  const available = Boolean(frame && token && surface === "body");
   const requests = new Map();
-  const listeners = new Set();
   const recordListeners = new Set();
   const moleMonitorListeners = new Map();
   let connection;
@@ -71,39 +70,6 @@ function createClient() {
 
   function applyAppearance(appearance) {
     frame.document.documentElement.dataset.keylineAppearance = appearance;
-  }
-
-  function watchToolbar() {
-    const body = frame.document.body;
-    if (!body) {
-      frame.document.addEventListener("DOMContentLoaded", watchToolbar, { once: true });
-      return;
-    }
-
-    // An intrinsic root keeps automatic body margins independent of the host viewport.
-    frame.document.documentElement.style.width = "max-content";
-    body.style.width = "max-content";
-    body.style.minWidth = "0";
-    body.style.maxWidth = "none";
-
-    let previousWidth;
-    let previousHeight;
-    const report = () => {
-      const style = frame.getComputedStyle(body);
-      const bounds = body.getBoundingClientRect();
-      const margin = (value) => Number.parseFloat(value) || 0;
-      const width = bounds.width ? Math.max(0, Math.ceil(bounds.width + margin(style.marginLeft) + margin(style.marginRight))) : 0;
-      const height = bounds.height ? Math.max(0, Math.ceil(bounds.height + margin(style.marginTop) + margin(style.marginBottom))) : 0;
-      if (width === previousWidth && height === previousHeight) return;
-      previousWidth = width;
-      previousHeight = height;
-      post("resize", { width, height });
-    };
-    if (typeof frame.ResizeObserver === "function") new frame.ResizeObserver(report).observe(body, { box: "border-box" });
-    if (typeof frame.MutationObserver === "function") {
-      new frame.MutationObserver(report).observe(body, { attributes: true, attributeFilter: ["class", "style", "hidden"] });
-    }
-    report();
   }
 
   function handleMessage(event) {
@@ -127,9 +93,6 @@ function createClient() {
         else request.reject(new Error(typeof message.error === "string" ? message.error : "Keyline rejected the request."));
         break;
       }
-      case "message":
-        if ("value" in message) for (const listener of listeners) listener(message.value);
-        break;
       case "records-changed":
         for (const listener of recordListeners) listener();
         break;
@@ -142,7 +105,7 @@ function createClient() {
         if (isAppearance(message.appearance)) applyAppearance(message.appearance);
         break;
       case "capture": {
-        if (surface !== "body" || !Number.isSafeInteger(message.id)) break;
+        if (!Number.isSafeInteger(message.id)) break;
         const id = message.id;
         Promise.resolve().then(() => captureHandler?.()).then(
           (value) => post("capture-response", { id, ok: true, value }),
@@ -171,7 +134,6 @@ function createClient() {
         acceptLaunch = undefined;
         launch = Object.freeze({ ...data, surface });
         applyAppearance(launch.appearance);
-        if (surface === "toolbar") watchToolbar();
         if (captureHandler) post("capture-handler", { available: true });
         resolve(launch);
       };
@@ -201,7 +163,7 @@ function createClient() {
 
   function watchMoleStatus(listener) {
     requireLaunch();
-    if (surface !== "body" || typeof listener !== "function") {
+    if (typeof listener !== "function") {
       throw new TypeError("Mole status needs a listener in the extension body.");
     }
     const id = ++nextRequestId;
@@ -390,23 +352,13 @@ function createClient() {
         return () => { recordListeners.delete(listener); };
       },
     },
-    messages: {
-      send(value) {
-        requireLaunch();
-        post("message", { value });
-      },
-      subscribe(listener) {
-        listeners.add(listener);
-        return () => { listeners.delete(listener); };
-      },
-    },
     navigation: {
       back() {
         requireLaunch();
         post("back");
       },
       onCapture(handler) {
-        if (typeof handler !== "function" || surface === "toolbar") {
+        if (typeof handler !== "function") {
           throw new TypeError("navigation.onCapture requires a state handler in the body view.");
         }
         captureHandler = handler;

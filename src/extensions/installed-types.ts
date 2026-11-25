@@ -4,7 +4,6 @@ export type { ToolLayout } from "../../packages/sdk/index.js";
 export interface CustomTool {
   type: "custom";
   entry: string;
-  toolbar?: string | null;
 }
 
 export interface InstalledSearchContribution {

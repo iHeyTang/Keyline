@@ -103,8 +103,9 @@ enum Layout {
 enum Tool {
     Custom {
         entry: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        toolbar: Option<String>,
+        // Older packages and install records may still declare a title toolbar.
+        #[serde(rename = "toolbar", skip_serializing)]
+        _legacy_toolbar: Option<String>,
     },
 }
 
@@ -190,13 +191,9 @@ impl PackageManifest {
         if let Some(declaration) = &self.agent_tools {
             declaration.validate(self)?;
         }
-        let Tool::Custom { entry, toolbar } = &self.tool;
-        if !custom_views::html_path(entry)
-            || toolbar
-                .as_ref()
-                .is_some_and(|path| !custom_views::html_path(path))
-        {
-            return Err("扩展需要有效的 HTML 正文入口与可选的标题栏入口。".into());
+        let Tool::Custom { entry, .. } = &self.tool;
+        if !custom_views::html_path(entry) {
+            return Err("扩展需要有效的 HTML 正文入口。".into());
         }
         Ok(())
     }
@@ -353,8 +350,8 @@ fn install_bundle(
     source: &Path,
     manifest: PackageManifest,
 ) -> Result<(), String> {
-    let Tool::Custom { entry, toolbar } = &manifest.tool;
-    let staging = custom_views::stage_bundle(source, directory, entry, toolbar.as_deref())?;
+    let Tool::Custom { entry, .. } = &manifest.tool;
+    let staging = custom_views::stage_bundle(source, directory, entry)?;
     if let Some(icon) = &manifest.icon {
         icons::read_png(staging.path(), icon)?;
     }
@@ -456,7 +453,7 @@ mod tests {
             "keywords": ["tool"],
             "capabilities": ["clipboard.writeText"],
             "search": { "layout": "comparison", "enterLabel": "Run" },
-            "tool": { "type": "custom", "entry": "index.html", "toolbar": "toolbar.html" },
+            "tool": { "type": "custom", "entry": "index.html" },
         })
     }
 
@@ -495,7 +492,6 @@ mod tests {
         matcher.as_object_mut().unwrap().remove("search");
         assert!(validate(matcher.clone()).is_err());
         matcher["matcher"] = json!("assets/matcher.js");
-        matcher["tool"].as_object_mut().unwrap().remove("toolbar");
         let parsed = validate(matcher.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), matcher);
     }
@@ -541,10 +537,6 @@ mod tests {
             ("matcher", json!("assets/%2ematcher.js")),
             ("matcher", json!("assets/matcher.html")),
             ("tool", json!({"type": "custom", "entry": "../index.html"})),
-            (
-                "tool",
-                json!({"type": "custom", "entry": "index.html", "toolbar": "toolbar.js"}),
-            ),
             ("capabilities", json!(["clipboard.history"])),
             ("capabilities", json!(["hosts.manage"])),
             ("capabilities", json!(["mole.manage"])),
@@ -599,7 +591,6 @@ mod tests {
         value["title"] = json!("Hosts");
         value["capabilities"] = json!(["hosts.manage", "records"]);
         fs::write(source.path().join("index.html"), "Hosts original").unwrap();
-        fs::write(source.path().join("toolbar.html"), "Toolbar").unwrap();
         install_at(root.path(), source.path(), validate(value.clone()).unwrap()).unwrap();
         let location = package_directory(root.path(), hosts::ID);
         let record = location.join(".records/saved-plan");
@@ -683,31 +674,38 @@ mod tests {
         let mut package = manifest();
         package["matcher"] = json!("matcher.js");
         let install = || {
+            let mut legacy = package.clone();
+            legacy["tool"]["toolbar"] = json!("toolbar.html");
             install_at(
                 root.path(),
                 source.path(),
-                validate(package.clone()).unwrap(),
+                validate(legacy).unwrap(),
             )
         };
         let entry = source.path().join("index.html");
-        let toolbar = source.path().join("toolbar.html");
         let matcher = source.path().join("matcher.js");
         fs::write(&entry, "first").unwrap();
-        fs::write(&toolbar, "toolbar").unwrap();
         fs::write(&matcher, "registerMatcher(() => []);").unwrap();
         install().unwrap();
         let (first, installed) = read_installation(&destination, "keyline.tool").unwrap();
         assert_eq!(serde_json::to_value(installed).unwrap(), package);
 
-        fs::write(&entry, "updated").unwrap();
-        fs::remove_file(&toolbar).unwrap();
+        let install_record = destination.join(BUNDLE_INSTALL_NAME);
+        let mut record: Value = read_json(&install_record, BUNDLE_INSTALL_LIMIT).unwrap();
+        record["manifest"]["tool"]["toolbar"] = json!("toolbar.html");
+        save_json(&install_record, &record, BUNDLE_INSTALL_LIMIT).unwrap();
+        let (active, legacy_installed) = read_installation(&destination, "keyline.tool").unwrap();
+        assert_eq!(active, first);
+        assert_eq!(serde_json::to_value(legacy_installed).unwrap(), package);
+
+        fs::remove_file(&entry).unwrap();
         assert!(install().is_err());
         assert_eq!(
             read_installation(&destination, "keyline.tool").unwrap().0,
             first
         );
 
-        fs::write(&toolbar, "toolbar").unwrap();
+        fs::write(&entry, "updated").unwrap();
         fs::write(&matcher, [0xff]).unwrap();
         assert!(install().is_err());
         assert_eq!(
