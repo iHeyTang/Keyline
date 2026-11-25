@@ -4,7 +4,7 @@ import { boundText, type Artifact } from "./protocol.ts";
 import { EXTENSION_LIST, EXTENSION_USE, TOOL_CATALOG } from "./tool-names.ts";
 
 const GROUPS = [
-  { id: "reference", title: "附件与产物", description: "Read a selected document, image, or saved artifact." },
+  { id: "reference", title: "附件、产物与历史", description: "Read a reference or find archived conversation when available." },
   { id: "memory", title: "记忆", description: "Search, inspect, or change Keyline memories and task history." },
   { id: "web", title: "联网", description: "Search public information or read a public web page when enabled." },
 ] as const;

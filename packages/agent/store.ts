@@ -3,7 +3,7 @@ import { mkdirSync, openSync, closeSync, readSync, readdirSync, rmSync, writeFil
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { makeCheckpoint } from "./context.ts";
-import { MemoryStore, type MemoryChange } from "./memory.ts";
+import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.ts";
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText,
@@ -13,6 +13,15 @@ import {
 
 interface ArtifactRecord extends Artifact {
   runId: string | null;
+}
+
+interface ArchivedTurn {
+  runId: string;
+  createdAt: number;
+  status: RunStatus;
+  request: string;
+  reply?: string;
+  refs: Artifact[];
 }
 
 export interface HistoricalRun extends Omit<Run, "tools" | "artifacts" | "thinking" | "phase" | "draftText"> {
@@ -32,6 +41,10 @@ function unpack<T>(value: string): T {
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const INLINE_SEARCH_OUTPUT_BYTES = 6_144;
+const MODEL_USABLE_RUN = `r.reinject = 1 AND r.status != 'running' AND NOT EXISTS (
+  SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
+  WHERE rv.run_id = r.id AND (mv.version IS NULL OR mv.corrected = 1 OR mv.valid_until <= ?)
+)`;
 const LEGACY_MODEL_STATUS = new Set([
   "整理了本轮的回答。",
   "本轮未生成答复正文。",
@@ -104,6 +117,9 @@ export class AgentStore {
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), role TEXT NOT NULL,
         text TEXT NOT NULL, attachments TEXT NOT NULL, created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS conversation_restarts (
+        after_run_id TEXT PRIMARY KEY REFERENCES runs(id), created_at INTEGER NOT NULL
       ) STRICT;
       CREATE TABLE IF NOT EXISTS artifacts (
         id TEXT PRIMARY KEY, run_id TEXT REFERENCES runs(id), name TEXT NOT NULL,
@@ -201,6 +217,23 @@ export class AgentStore {
 
   findRequest(requestId: string): string | undefined {
     return (this.db.prepare("SELECT id FROM runs WHERE request_id = ?").get(requestId) as { id: string } | undefined)?.id;
+  }
+
+  restart() {
+    this.transaction(() => {
+      if (this.db.prepare("SELECT 1 FROM runs WHERE status = 'running' LIMIT 1").get()) {
+        throw new Error("请等当前回复结束后再重新开始。");
+      }
+      this.db.prepare(`INSERT OR IGNORE INTO conversation_restarts (after_run_id, created_at)
+        SELECT id, ? FROM runs ORDER BY rowid DESC LIMIT 1`).run(Date.now());
+    });
+  }
+
+  contextStart(runId: string): number {
+    const row = this.db.prepare(`SELECT COALESCE(MAX(anchor.rowid), 0) AS boundary
+      FROM conversation_restarts marker JOIN runs anchor ON anchor.id = marker.after_run_id
+      WHERE anchor.rowid < (SELECT rowid FROM runs WHERE id = ?)`).get(runId);
+    return Number(row?.boundary ?? 0);
   }
 
   begin(request: Send, text: string) {
@@ -349,8 +382,8 @@ export class AgentStore {
 
   precedingRuns(runId: string, limit: number) {
     return this.db.prepare(`SELECT id FROM runs
-      WHERE rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY rowid DESC LIMIT ?`)
-      .all(runId, limit).map(({ id }) => String(id));
+      WHERE rowid > ? AND rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY rowid DESC LIMIT ?`)
+      .all(this.contextStart(runId), runId, limit).map(({ id }) => String(id));
   }
 
   history(runId: string, limit: number, taskId?: string, includeRecent = true): HistoricalRun[] {
@@ -361,12 +394,10 @@ export class AgentStore {
              (SELECT payload FROM checkpoints WHERE run_id = r.id AND kind = 'run' ORDER BY seq DESC LIMIT 1) AS checkpoint
       FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
       LEFT JOIN memory_task_runs tr ON tr.run_id = r.id
-      WHERE r.id != ? AND r.reinject = 1 AND r.status != 'running'
+      WHERE r.rowid > ? AND r.rowid < (SELECT rowid FROM runs WHERE id = ?) AND ${MODEL_USABLE_RUN}
         AND (tr.task_id = ? OR (? AND r.rowid IN (SELECT rowid FROM runs ORDER BY rowid DESC LIMIT ?)))
-        AND NOT EXISTS (SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
-          WHERE rv.run_id = r.id AND (mv.version IS NULL OR mv.corrected = 1 OR mv.valid_until <= ?))
       ORDER BY (tr.task_id = ?) DESC, r.rowid DESC LIMIT ?
-    `).all(runId, taskId ?? null, Number(includeRecent), limit + 1, Date.now(), taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "inputRefs" | "refs"> & {
+    `).all(this.contextStart(runId), runId, Date.now(), taskId ?? null, Number(includeRecent), limit + 1, taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "inputRefs" | "refs"> & {
       checkpoint: string | null;
       attachments: string; chronology: number;
     })[];
@@ -385,6 +416,40 @@ export class AgentStore {
         ])],
       };
     });
+  }
+
+  searchArchivedHistory(runId: string, query: string): ArchivedTurn[] {
+    const boundary = this.contextStart(runId);
+    if (!boundary) return [];
+    const term = query.trim().toLowerCase();
+    const rows = this.db.prepare(`
+      SELECT r.id AS runId, r.created_at AS createdAt, r.status, u.text AS request,
+        a.text AS reply, u.attachments
+      FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
+      WHERE r.rowid <= ? AND ${MODEL_USABLE_RUN}
+        AND (instr(lower(u.text), ?) > 0 OR instr(lower(a.text), ?) > 0
+          OR EXISTS (SELECT 1 FROM json_each(u.attachments) f WHERE instr(lower(json_extract(f.value, '$.name')), ?) > 0)
+          OR EXISTS (SELECT 1 FROM artifacts f WHERE f.run_id = r.id AND instr(lower(f.name), ?) > 0))
+      ORDER BY r.rowid DESC LIMIT 12
+    `).all(boundary, Date.now(), term, term, term, term) as unknown as
+      (Omit<ArchivedTurn, "refs" | "reply"> & { reply: string | null; attachments: string })[];
+    const excerpt = (text: string, bytes: number) => {
+      const match = text.toLowerCase().indexOf(term);
+      const start = Math.max(0, match - 96);
+      return boundText((start ? "…" : "") + text.slice(start), bytes);
+    };
+    return rows.filter(({ request, reply }) => !CREDENTIAL_IN_MEMORY.test(request) && !CREDENTIAL_IN_MEMORY.test(reply ?? ""))
+      .slice(0, 3).map(({ attachments, request, reply, ...run }) => {
+        const refs = [...unpack<Artifact[]>(attachments), ...this.runArtifacts(run.runId)];
+        // Include a matching file even when the turn produced many artifacts.
+        const matchingRefs = refs.filter(({ name }) => name.toLowerCase().includes(term));
+        return {
+          ...run,
+          request: excerpt(request, 360),
+          ...(reply ? { reply: excerpt(reply, 900) } : {}),
+          refs: [...new Map([...matchingRefs, ...refs].map((ref) => [ref.id, ref])).values()].slice(0, 4),
+        };
+      });
   }
 
   listMemory(): Memory[] {
@@ -456,10 +521,12 @@ export class AgentStore {
 
   snapshot(beforeRunId?: string): Snapshot {
     const pageSize = 24;
-    const list = this.db.prepare(`SELECT id, status, error, created_at AS createdAt, updated_at AS updatedAt
-      FROM runs WHERE ? IS NULL OR rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY rowid DESC LIMIT ?`);
+    const list = this.db.prepare(`SELECT r.id, r.status, r.error, r.created_at AS createdAt, r.updated_at AS updatedAt,
+      marker.created_at AS restartAfter
+      FROM runs r LEFT JOIN conversation_restarts marker ON marker.after_run_id = r.id
+      WHERE ? IS NULL OR r.rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY r.rowid DESC LIMIT ?`);
     const rows = list.all(beforeRunId ?? null, beforeRunId ?? null, pageSize + 1) as unknown as
-      (Omit<Run, "tools" | "artifacts"> & { error: string | null })[];
+      (Omit<Run, "tools" | "artifacts" | "error" | "restartAfter"> & { error: string | null; restartAfter: number | null })[];
     const hasEarlier = rows.length > pageSize;
     const byRun = this.db.prepare(`WITH calls AS (
       SELECT id, name, label, status, error, input, output, rowid,
@@ -477,7 +544,7 @@ export class AgentStore {
     const getExtensions = this.db.prepare(`SELECT DISTINCT payload FROM events
       WHERE run_id = ? AND kind = 'extension_handoff' ORDER BY seq LIMIT 8`);
     const messages: ConversationMessage[] = [];
-    const runs = rows.slice(0, pageSize).reverse().map(({ error, ...run }) => {
+    const runs = rows.slice(0, pageSize).reverse().map(({ error, restartAfter, ...run }) => {
       const inputs = new Set<string>();
       for (const { attachments, ...message } of getMessages.all(run.id) as unknown as
           (Omit<ConversationMessage, "attachments"> & { attachments: string })[]) {
@@ -496,7 +563,8 @@ export class AgentStore {
         : activity.filter(({ detail }) => detail?.trim() && detail !== error);
       const artifacts = this.runArtifacts(run.id).filter(({ id }) => !inputs.has(id));
       const extensions = getExtensions.all(run.id).map(({ payload }) => unpack<ExtensionHandoff>(String(payload)));
-      return { ...run, ...(error ? { error } : {}), ...(thinking.length ? { thinking } : {}), tools, artifacts,
+      return { ...run, ...(error ? { error } : {}), ...(restartAfter !== null ? { restartAfter } : {}),
+        ...(thinking.length ? { thinking } : {}), tools, artifacts,
         ...(extensions.length ? { extensions } : {}) };
     });
     return { messages, runs, memory: this.listMemory(), hasEarlier };

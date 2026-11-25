@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
-import { Button } from "../../packages/ui/index.js";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { ExtensionHandoff } from "../../packages/agent/protocol.ts";
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
 import { AgentBrainGlyph, AgentGlyph } from "./AgentGlyph";
@@ -10,6 +10,7 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { addAgentDraftInput, emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { getAgentToolPresentation, type AgentToolCall } from "./agent-tool-presentation";
 import { readAgentImage } from "./agent-image";
+import "../../packages/ui/tooltip.css";
 import "./agent.css";
 
 interface Artifact {
@@ -43,6 +44,7 @@ interface Run {
   error?: string;
   createdAt?: number;
   updatedAt?: number;
+  restartAfter?: number;
   thinking?: ThinkingStep[];
   tools?: AgentToolCall[];
   artifacts?: Artifact[];
@@ -68,6 +70,7 @@ type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
 const MAX_PREVIEW_BYTES = 65_536;
+const restartTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 function displayError(error: unknown) {
   return typeof error === "string" ? error : error instanceof Error ? error.message : "操作失败，请重试。";
@@ -497,6 +500,7 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [picking, setPicking] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -507,9 +511,12 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
   const composing = useRef(false);
   const pinned = useRef(true);
   const earlierAnchor = useRef<{ height: number; top: number } | undefined>(undefined);
-  const sending = useRef(false);
+  const changingConversation = useRef(false);
   const active = snapshot?.runs.find((run) => run.status === "running");
-  const canSend = Boolean(snapshot && !pending && !active && !picking && (draft.text.trim() || draft.attachments.length));
+  const lastRun = snapshot?.runs.at(-1);
+  const canSend = Boolean(snapshot && !pending && !restarting && !active && !picking && (draft.text.trim() || draft.attachments.length));
+  const canRestart = Boolean(lastRun && lastRun.restartAfter === undefined
+    && !pending && !active && !restarting && !picking && !loadingEarlier);
   const openLink = useCallback((url: string) => {
     void invoke("agent_open_link", { url }).catch((failure) => setError(displayError(failure)));
   }, []);
@@ -521,7 +528,7 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
 
   async function loadEarlier() {
     const beforeRunId = snapshot?.runs[0]?.id;
-    if (!beforeRunId || loadingEarlier) return;
+    if (!beforeRunId || loadingEarlier || restarting) return;
     setLoadingEarlier(true);
     setError("");
     try {
@@ -630,8 +637,8 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
 
   async function send(event?: FormEvent) {
     event?.preventDefault();
-    if (!canSend || sending.current) return;
-    sending.current = true;
+    if (!canSend || changingConversation.current) return;
+    changingConversation.current = true;
     setPending(true);
     setError("");
     try {
@@ -651,9 +658,27 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
     } catch (failure) {
       setError(displayError(failure));
     } finally {
-      sending.current = false;
+      changingConversation.current = false;
       setPending(false);
       composer.current?.focus();
+    }
+  }
+
+  async function restart() {
+    if (!canRestart || changingConversation.current) return;
+    changingConversation.current = true;
+    setRestarting(true);
+    setError("");
+    try {
+      const latest = await invoke<Snapshot>("agent_restart");
+      followLatest();
+      setSnapshot((previous) => acceptLatest(previous, latest));
+      composer.current?.focus({ preventScroll: true });
+    } catch (failure) {
+      setError(displayError(failure));
+    } finally {
+      changingConversation.current = false;
+      setRestarting(false);
     }
   }
 
@@ -689,7 +714,10 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
   }}>
     <ExtensionViewHeader title="Agent" onBack={onBack}>
       <div className="agent-header-actions">
-        <Button variant="capsule" aria-pressed={memory} onClick={() => setMemory(!memory)}>记忆</Button>
+        {!memory && <Tooltip content="从这里重新开始，之前的对话保留在历史里" renderAnchor={(props) =>
+          <Button {...props} variant="text" disabled={!canRestart} aria-busy={restarting}
+            onClick={() => void restart()}>重新开始</Button>} />}
+        <Button variant="capsule" aria-pressed={memory} disabled={restarting} onClick={() => setMemory(!memory)}>记忆</Button>
         <Button variant="text" onClick={() => void invoke("show_settings", { page: "ai" }).catch((failure) => setError(displayError(failure)))}>AI 设置</Button>
       </div>
     </ExtensionViewHeader>
@@ -701,7 +729,7 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
           setShowLatest(!pinned.current);
         }}>
           <div className="agent-history-inner">
-            {snapshot?.hasEarlier && <Button variant="text" className="agent-earlier" disabled={loadingEarlier}
+            {snapshot?.hasEarlier && <Button variant="text" className="agent-earlier" disabled={loadingEarlier || restarting}
               onClick={() => void loadEarlier()}>{loadingEarlier ? "正在读取…" : "查看更早的消息"}</Button>}
             {turns.size === 0 && (!snapshot && !error ? <AgentLoading label="正在读取对话…" /> : <div className="agent-empty">
               <AgentGlyph size={26} />
@@ -714,16 +742,25 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
             </div>)}
             {[...turns].map(([runId, { prompts, replies }]) => {
               const run = runs.get(runId);
-              return <div className="agent-turn" key={runId}>
-                {prompts.map((message) => <AgentConversationMessage key={message.id} message={message}
-                  incomplete={false} onOpenLink={openLink} />)}
-                <div className="agent-reply">
-                  {run && <AgentRunProgress run={run} onOpenLink={openLink} />}
-                  {replies.map((message) => <AgentConversationMessage key={message.id} message={message}
-                    incomplete={Boolean(run && run.status !== "completed" && run.phase !== "answer")} onOpenLink={openLink} />)}
-                  {run && <AgentRunOutcome run={run} onOpenExtension={onOpenExtension} />}
+              const boundary = run?.restartAfter === undefined ? undefined : new Date(run.restartAfter);
+              return <Fragment key={runId}>
+                <div className="agent-turn">
+                  {prompts.map((message) => <AgentConversationMessage key={message.id} message={message}
+                    incomplete={false} onOpenLink={openLink} />)}
+                  <div className="agent-reply">
+                    {run && <AgentRunProgress run={run} onOpenLink={openLink} />}
+                    {replies.map((message) => <AgentConversationMessage key={message.id} message={message}
+                      incomplete={Boolean(run && run.status !== "completed" && run.phase !== "answer")} onOpenLink={openLink} />)}
+                    {run && <AgentRunOutcome run={run} onOpenExtension={onOpenExtension} />}
+                  </div>
                 </div>
-              </div>;
+                {boundary && <div className="agent-restart-divider" role="separator"
+                  aria-label={`重新开始 · ${boundary.toLocaleString("zh-CN")}`}>
+                  <span>重新开始 · <time dateTime={boundary.toISOString()} title={boundary.toLocaleString("zh-CN")}>
+                    {restartTime.format(boundary)}
+                  </time></span>
+                </div>}
+              </Fragment>;
             })}
           </div>
         </div>

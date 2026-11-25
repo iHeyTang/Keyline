@@ -83,6 +83,8 @@ function textTerms(text: string): string[] {
 }
 
 const CONTINUATION = /^(?:继续|接着|接上|continue\b|resume\b|keep going\b)/i;
+const TASK_IN_SEGMENT = `(? = 0 OR EXISTS (SELECT 1 FROM memory_task_runs tr JOIN runs r ON r.id = tr.run_id
+  WHERE tr.task_id = t.id AND r.rowid > ?))`;
 
 export class MemoryStore {
   constructor(private readonly db: DatabaseSync) {}
@@ -257,9 +259,10 @@ export class MemoryStore {
     return { status: previous ? "updated" : "saved", previous, record };
   }
 
-  scopes() {
+  scopes(afterRowId = 0) {
     return this.db.prepare(`SELECT scope FROM memory_items WHERE forgotten = 0 AND scope_id NOT LIKE 'task:%'
-      UNION SELECT scope FROM memory_tasks WHERE scope != 'global'`).all().map(({ scope }) => String(scope));
+      UNION SELECT t.scope FROM memory_tasks t WHERE t.scope != 'global' AND ${TASK_IN_SEGMENT}`)
+      .all(afterRowId, afterRowId).map(({ scope }) => String(scope));
   }
 
   aliases() {
@@ -280,7 +283,9 @@ export class MemoryStore {
       JOIN memory_tasks t ON t.id = tr.task_id WHERE tr.run_id = ?`).get(runId) as unknown as Task | undefined;
   }
 
-  resolveTask(request: string, scopes: string[], aliases: ReturnType<MemoryStore["aliases"]>, scope: string): Task & { ambiguous?: boolean } {
+  resolveTask(
+    request: string, scopes: string[], aliases: ReturnType<MemoryStore["aliases"]>, scope: string, afterRowId = 0,
+  ): Task & { ambiguous?: boolean } {
     const explicitScope = scopes.filter((candidate) => memoryScopeMentions(request, candidate, aliases));
     const isContinuation = CONTINUATION.test(request.trim());
     const { id: scopeId, name } = describeMemoryScope(scope);
@@ -288,16 +293,18 @@ export class MemoryStore {
     let query = normalizeMemoryName(request);
     for (const label of names) if (label) query = query.replaceAll(label, " ");
     if (isContinuation || explicitScope.length === 1) {
-      const matches = this.searchEpisodes(query, (candidate) => candidate === scope);
+      const matches = this.searchEpisodes(query, (candidate) => candidate === scope, afterRowId);
       const taskIds = [...new Set(matches.map(({ taskId }) => taskId))];
       if (taskIds.length === 1) return { id: taskIds[0]!, scope };
     }
     let ambiguous = false;
     if (isContinuation) {
-      const recent = this.db.prepare("SELECT id, scope FROM memory_tasks WHERE scope = ? ORDER BY updated_at DESC LIMIT 2")
-        .all(scope) as unknown as Task[];
+      const recent = this.db.prepare(`SELECT t.id, t.scope FROM memory_tasks t
+        WHERE t.scope = ? AND ${TASK_IN_SEGMENT} ORDER BY t.updated_at DESC LIMIT 2`)
+        .all(scope, afterRowId, afterRowId) as unknown as Task[];
       const hasOtherScopes = scope === "global" &&
-        this.db.prepare("SELECT 1 FROM memory_tasks WHERE scope != 'global' LIMIT 1").get() !== undefined;
+        this.db.prepare(`SELECT 1 FROM memory_tasks t WHERE t.scope != 'global' AND ${TASK_IN_SEGMENT} LIMIT 1`)
+          .get(afterRowId, afterRowId) !== undefined;
       if (!hasOtherScopes && recent.length === 1) return recent[0]!;
       ambiguous = recent.length > 1 || hasOtherScopes;
     }
@@ -370,12 +377,13 @@ export class MemoryStore {
     return { ...result, title: reinject && !CREDENTIAL_IN_MEMORY.test(result.title) ? boundText(result.title.split(/\n/)[0]!, 180) : "此前的任务", tools, refs };
   }
 
-  taskEpisodes(id: string) {
-    return this.db.prepare("SELECT run_id AS runId FROM memory_episodes WHERE task_id = ? ORDER BY rowid DESC LIMIT 3")
-      .all(id).flatMap(({ runId }) => this.episode(String(runId)) ?? []);
+  taskEpisodes(id: string, afterRowId = 0) {
+    return this.db.prepare(`SELECT e.run_id AS runId FROM memory_episodes e JOIN runs r ON r.id = e.run_id
+      WHERE e.task_id = ? AND r.rowid > ? ORDER BY e.rowid DESC LIMIT 3`)
+      .all(id, afterRowId).flatMap(({ runId }) => this.episode(String(runId)) ?? []);
   }
 
-  searchEpisodes(query: string, matchesScope: (scope: string) => boolean) {
+  searchEpisodes(query: string, matchesScope: (scope: string) => boolean, afterRowId = 0) {
     const text = query.trim().replace(CONTINUATION, "").trim();
     const terms = textTerms(text).filter((term) => term.length >= 3 &&
       !/^(?:the|and|for|please|previous|last|yesterday|that|task|project|what|happened)$/.test(term));
@@ -383,7 +391,8 @@ export class MemoryStore {
     const expression = terms.map((term) => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
     const rows = this.db.prepare(`SELECT f.run_id AS runId, t.scope FROM memory_episode_index f
       JOIN memory_episodes e ON e.run_id = f.run_id JOIN memory_tasks t ON t.id = e.task_id
-      WHERE memory_episode_index MATCH ? ORDER BY rank LIMIT 80`).all(expression);
+      JOIN runs r ON r.id = e.run_id WHERE memory_episode_index MATCH ? AND r.rowid > ? ORDER BY rank LIMIT 80`)
+      .all(expression, afterRowId);
     return rows.filter(({ scope }) => matchesScope(String(scope))).slice(0, 8)
       .flatMap(({ runId }) => this.episode(String(runId)) ?? []);
   }

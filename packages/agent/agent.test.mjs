@@ -521,6 +521,100 @@ test("places repeated or revised requests in review context without treating a d
   await agent.terminate();
 });
 
+test("restarts the same conversation with fresh context and looks up preserved history on request", { timeout: 15_000 }, async (t) => {
+  const oldQuestion = "Please inspect the orchid handoff.";
+  const oldReply = "Archived handoff result: pending budget review.";
+  const fileName = "orchid-handoff.txt";
+  const fileText = "Orchid allocation: 713";
+  const preference = "Keep everyday replies concise.";
+  const started = deferred();
+  const release = deferred();
+  let original;
+  const model = await localModel(t, async ({ payload, send, finish, sequence }) => {
+    const context = JSON.stringify(payload.messages);
+    assert.ok(context.includes(preference));
+    if (sequence === 1) {
+      started.resolve();
+      await release.answer;
+      replyText(send, finish, oldReply);
+      return;
+    }
+    assert.ok(toolNames(payload).includes("history_search"));
+    if ([2, 3, 6].includes(sequence)) {
+      assert.ok(!context.includes(oldQuestion));
+      assert.ok(!context.includes(oldReply));
+      assert.ok(!context.includes(fileName));
+      assert.ok(!context.includes(fileText));
+    }
+    if (sequence === 2) {
+      replyText(send, finish, "Ready for the current task.");
+      return;
+    }
+    if (sequence === 3) {
+      callTool(send, "history_search", "find-archived", { query: "orchid handoff" });
+    } else if (sequence === 4) {
+      const result = payload.messages.find(({ tool_call_id }) => tool_call_id === "find-archived");
+      const { turns } = JSON.parse(result.content);
+      assert.equal(turns.length, 1);
+      const [match] = turns;
+      assert.equal(match.runId, original.runId);
+      assert.equal(match.reply, oldReply);
+      assert.equal(match.refs[0].name, fileName);
+      callTool(send, "reference_read", "read-archived-file", { id: match.refs[0].id });
+    } else if (sequence === 5) {
+      assert.ok(context.includes(fileText));
+      replyText(send, finish, "I found the archived file.");
+      return;
+    } else {
+      assert.equal(sequence, 6);
+      replyText(send, finish, "Another fresh start.");
+      return;
+    }
+    finish();
+  });
+  const data = dataDirectory(t);
+  let agent = boot(t, data);
+  assert.deepEqual((await agent.request("restart")).runs, []);
+  await agent.request("memory_update", { scope: "global", key: "Response preference", value: preference });
+  const submit = (requestId, text, attachments) =>
+    agent.request("send", { requestId, text, attachments, connection: model.connection });
+  original = await submit("archive-original", oldQuestion, [{
+    name: fileName, mimeType: "text/plain", base64: Buffer.from(fileText).toString("base64"),
+  }]);
+  await started.answer;
+  await assert.rejects(agent.request("restart"), /当前回复/);
+  release.resolve();
+  await agent.wait((state) => done(state, original.runId));
+  const restarted = await agent.request("restart");
+  const marker = restarted.runs[0].restartAfter;
+  assert.ok(Number.isFinite(marker));
+  assert.equal(restarted.messages.at(-1).text, oldReply);
+  assert.equal((await agent.request("restart")).runs[0].restartAfter, marker);
+
+  await agent.terminate();
+  agent = boot(t, data);
+  assert.equal((await agent.request("snapshot")).runs[0].restartAfter, marker);
+  const fresh = await submit("archive-fresh", "Continue the orchid handoff.");
+  const freshSnapshot = await agent.wait((state) => done(state, fresh.runId));
+  assert.equal(freshSnapshot.runs.at(-1).status, "completed", freshSnapshot.runs.at(-1).error);
+  assert.equal(freshSnapshot.runs.at(-1).restartAfter, undefined);
+  const earlier = await agent.request("snapshot", { beforeRunId: fresh.runId });
+  assert.deepEqual(earlier.runs.map(({ id, restartAfter }) => [id, restartAfter]), [[original.runId, marker]]);
+  assert.equal(earlier.messages[0].attachments[0].name, fileName);
+
+  const recall = await submit("archive-recall", "Find the archived orchid handoff and read the file.");
+  const recalled = await agent.wait((state) => done(state, recall.runId));
+  assert.equal(recalled.runs.at(-1).status, "completed", recalled.runs.at(-1).error);
+  assert.deepEqual(recalled.runs.at(-1).tools.map(({ name }) => name), ["history_search", "reference_read"]);
+  const second = await agent.request("restart");
+  assert.deepEqual(second.runs.filter(({ restartAfter }) => restartAfter !== undefined).map(({ id }) => id),
+    [original.runId, recall.runId]);
+  const later = await submit("archive-second-fresh", "Make a standalone note.");
+  const final = await agent.wait((state) => done(state, later.runId));
+  assert.equal(final.runs.at(-1).status, "completed", final.runs.at(-1).error);
+  await agent.terminate();
+});
+
 test("exports the complete tool catalog without activating extension or memory tools", { timeout: 15_000 }, async (t) => {
   const extensions = [
     { id: "keyline.fixture", title: "JSON", matchesInput: true,

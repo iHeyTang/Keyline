@@ -63,6 +63,7 @@ export interface Run {
   draftText?: string;
   createdAt: number;
   updatedAt: number;
+  restartAfter?: number;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
   artifacts: Artifact[];

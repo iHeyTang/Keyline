@@ -50,6 +50,20 @@
 .agent-empty h2 { margin: 0 0 3px; color: var(--glass-label); font-size: 16px; font-weight: 570; }
 .agent-empty p { margin: 0; }
 .agent-turn { display: flex; flex-direction: column; min-width: 0; }
+.agent-restart-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--glass-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.agent-restart-divider::before, .agent-restart-divider::after {
+  content: "";
+  flex: 1;
+  border-block-start: 1px solid var(--glass-separator);
+}
 .agent-reply { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .agent-message[data-role="user"] + .agent-reply:not(:empty) { margin-block-start: 16px; }
 .agent-message { min-width: 0; max-width: 100%; font-size: 14px; line-height: 1.68; }

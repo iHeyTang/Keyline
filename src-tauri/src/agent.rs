@@ -648,6 +648,21 @@ pub(crate) async fn agent_snapshot(window: WebviewWindow, before_run_id: Option<
 }
 
 #[tauri::command]
+pub(crate) async fn agent_restart(window: WebviewWindow) -> Reply {
+    let app = launcher_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let agent = app.state::<AgentState>();
+        let _submission = agent
+            .submitting
+            .try_lock()
+            .map_err(|_| "Agent 正在提交消息，请稍后重试。")?;
+        agent.call(&app, "restart", json!({}))
+    })
+    .await
+    .map_err(|_| WORKER_ERROR)?
+}
+
+#[tauri::command]
 pub(crate) async fn agent_tool_output(
     window: WebviewWindow,
     run_id: String,
