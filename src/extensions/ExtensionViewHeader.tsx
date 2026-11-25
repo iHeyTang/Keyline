@@ -24,7 +24,7 @@ export const PinnedWindowTopmost = createContext<{
   setEnabled(enabled: boolean): void;
 } | null>(null);
 
-function PinExtensionButton({ capture }: { capture?: CaptureView }) {
+function OpenInNewWindowButton({ capture }: { capture?: CaptureView }) {
   const navigation = useContext(PinExtensionNavigation);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -35,7 +35,7 @@ function PinExtensionButton({ capture }: { capture?: CaptureView }) {
   }, []);
   if (!navigation) return null;
 
-  async function pin() {
+  async function open() {
     if (!navigation || pending || navigation.disabled) return;
     setPending(true);
     setError("");
@@ -55,10 +55,10 @@ function PinExtensionButton({ capture }: { capture?: CaptureView }) {
   }
 
   return <div className="pin-extension-window">
-    <Button variant="capsule" iconOnly aria-label="固定到独立窗口" title="固定到独立窗口"
-      disabled={pending || navigation.disabled} onClick={() => void pin()}>
+    <Button variant="capsule" iconOnly aria-label="在新窗口打开" title="在新窗口打开"
+      disabled={pending || navigation.disabled} onClick={() => void open()}>
       <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
-        <path d="M9 2.5 13.5 7l-2.1.7-2.3 2.3-.1 2-5-5 2-.1 2.3-2.3L9 2.5ZM6.5 9.5l-4 4"
+        <path d="M7.75 3.25h-4.5A1.25 1.25 0 0 0 2 4.5V12c0 .69.56 1.25 1.25 1.25h9c.69 0 1.25-.56 1.25-1.25V8.75M2 6.5h5.75m4-4.5v4.5M9.5 4.25H14"
           stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </Button>
@@ -108,8 +108,8 @@ function AlwaysOnTopButton() {
     <Button variant="capsule" iconOnly aria-label="始终置顶" aria-pressed={topmost.enabled}
       title={topmost.enabled ? "取消置顶" : "始终置顶"} disabled={pending} onClick={() => void toggle()}>
       <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
-        <path d="M3.25 3.5h9.5M8 12.5v-6m-3 3 3-3 3 3"
-          stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M9 2.5 13.5 7l-2.1.7-2.3 2.3-.1 2-5-5 2-.1 2.3-2.3L9 2.5ZM6.5 9.5l-4 4"
+          stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </Button>
     {error && <span className="pin-extension-error error-text" role="alert">{error}</span>}
@@ -150,7 +150,7 @@ export function ExtensionViewHeader({ title, onBack, backRef, backDisabled, pinn
       </div>
       {children && <div className="extension-view-accessories">{children}</div>}
       <OpenInLauncherButton capture={captureForLauncher} />
-      <PinExtensionButton capture={captureForLauncher} />
+      <OpenInNewWindowButton capture={captureForLauncher} />
       {pinned && <AlwaysOnTopButton />}
     </header>
   );
