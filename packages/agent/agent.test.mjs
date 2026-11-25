@@ -421,13 +421,14 @@ test("supplies a few current task examples unless a DeepSeek request explicitly 
   }
   assert.match(JSON.stringify(model.payloads[1].messages), /JSON 格式化是我唯一的工具/);
   const overviewSystem = model.payloads[1].messages.find(({ role }) => role === "system").content;
-  assert.match(overviewSystem, /give a few concrete examples of work you can help with in a short conversational reply/);
+  assert.match(overviewSystem, /Introduce capabilities through a few concrete, supported tasks/);
   for (const payload of model.payloads.slice(3, 5)) {
     assert.equal(evidence(payload, examplesPrefix), undefined);
     assert.equal(evidence(payload, inventoryPrefix), undefined);
     const system = payload.messages.find(({ role }) => role === "system").content;
-    assert.match(system, /Lead with the answer or what you got done/);
-    assert.match(system, /Leave tool choice, plugin lookup, and command details out of ordinary replies/);
+    assert.match(system, /Speak plainly in terms of the user's goal/);
+    assert.match(system, /Lead with the answer, the outcome, or what is blocking it/);
+    assert.match(system, /Share implementation details when they answer the user's question or affect the result or the user's next step/);
   }
   assert.deepEqual(unavailable.tools.map(({ name, status }) => [name, status]), [["extension_list", "failed"]]);
   assert.match(JSON.stringify(model.payloads[6].messages), /Use the available built-in capabilities for this overview/);
@@ -621,6 +622,11 @@ test("streams through Pi, isolates attachment references, and persists tool arti
   assert.deepEqual(history.runs[0].thinking, ready.runs[0].thinking);
   assert.equal(calls, 1);
   assert.equal(model.payloads.length, 4);
+  const afterTool = model.payloads.at(-1).messages;
+  assert.ok(afterTool.some(({ role, tool_call_id }) => role === "tool" && tool_call_id === "format-1"));
+  const system = afterTool.find(({ role }) => role === "system").content;
+  assert.match(system, /Lead with the answer, the outcome, or what is blocking it/);
+  assert.match(system, /Share implementation details when they answer the user's question or affect the result or the user's next step/);
 });
 
 test("direct answers have no timeline, including conversations saved by older runtimes", { timeout: 15_000 }, async (t) => {
