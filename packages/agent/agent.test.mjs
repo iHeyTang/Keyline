@@ -352,7 +352,7 @@ test("discovers ordinary plugins, uses matching values, and persists a view hand
   await restored.terminate();
 });
 
-test("grounds DeepSeek replies in Keyline product context and keeps overviews at the level of availability", { timeout: 15_000 }, async (t) => {
+test("grounds brief capability replies without presenting discovery as execution", { timeout: 15_000 }, async (t) => {
   const apiKey = "fixture-deepseek-key";
   const oldReply = "过时的完整插件清单\n\n| 插件 | 能做什么 |\n|---|---|\n| JSON 查看器 | 格式化 |";
   const attempts = [
@@ -367,8 +367,7 @@ test("grounds DeepSeek replies in Keyline product context and keeps overviews at
     { id: "keyline.translate", title: "翻译", commandCount: 1, matchesInput: true },
     { id: "keyline.qr", title: "二维码", commandCount: 2, matchesInput: false },
   ];
-  const overviewPrefix = "Current Keyline availability (verified locally for this reply, background only):\n";
-  const inventoryPrefix = "Current Keyline extension inventory (verified locally for this reply):\n";
+  const inventoryPrefix = "Current Keyline extension inventory (background only):\n";
   const hostCalls = [];
   const lookupsAtModelRequest = [];
   const model = await localModel(t, ({ send, finish, sequence }) => {
@@ -400,15 +399,15 @@ test("grounds DeepSeek replies in Keyline product context and keeps overviews at
     };
   }, mockDeepSeekFetch(data, model.connection.baseUrl));
   const connection = { provider: "deepseek", model: "deepseek-flash", apiKey, primaryLanguage: "zh-CN" };
-  const submit = async (requestId, text) => {
-    const { runId } = await agent.request("send", { requestId, text, connection });
+  const submit = async (requestId, text, deepseekWebSearch = false) => {
+    const { runId } = await agent.request("send", { requestId, text, connection: { ...connection, deepseekWebSearch } });
     const snapshot = await agent.wait((state) => done(state, runId));
     const run = snapshot.runs.find(({ id }) => id === runId);
     assert.equal(run.status, "completed", run.error);
     return run;
   };
   const prior = await submit("old-introduction", "介绍一下你自己");
-  const first = await submit("current-capabilities", "你能做什么");
+  const first = await submit("current-capabilities", "你能做什么", true);
   const retry = await submit("retry-capabilities", "你别光看前面的记录。就当是重新回答这个问题，你能做什么");
   const normal = await submit("ordinary-translation", "把「你能做什么」翻译成英文。");
   const plainTranslation = await submit("unquoted-translation", "请翻译这句话，你能做什么");
@@ -424,55 +423,57 @@ test("grounds DeepSeek replies in Keyline product context and keeps overviews at
   assert.deepEqual(plainTranslation.tools, []);
   assert.deepEqual(mixed.tools, []);
   assert.deepEqual(mixedRevision.tools, []);
-  const evidence = (payload, prefix) => payload.messages.find(({ role, content }) =>
-    role === "user" && typeof content === "string" && content.startsWith(prefix));
-  for (const [index, run, prefix, expected] of [
-    [1, first, overviewPrefix, { desktopActions: "available" }],
-    [3, retry, overviewPrefix, { desktopActions: "unavailable" }],
-    [8, inventory, inventoryPrefix, { items: extensions, total: extensions.length }],
-    [10, partial, overviewPrefix, { desktopActions: "unverified" }],
-  ]) {
+  const system = (payload) => payload.messages.find(({ role }) => role === "system").content;
+  const evidence = (payload) => payload.messages.find(({ role, content }) =>
+    role === "user" && typeof content === "string" && content.startsWith(inventoryPrefix));
+  for (const run of [first, retry, inventory, partial]) {
     assert.deepEqual(run.tools.filter(({ status }) => status === "completed").map(({ name }) => name), ["extension_list"]);
     assert.deepEqual(run.artifacts, []);
     assert.deepEqual(run.extensions ?? [], []);
-    const payload = model.payloads[index];
-    assert.equal(payload.model, "deepseek-flash");
-    assert.deepEqual(toolNames(payload), prefix === inventoryPrefix ? commonTools : []);
-    assert.ok(!payload.messages.some(({ role }) => role === "tool"));
-    const current = evidence(payload, prefix);
-    assert.ok(current, "current evidence should reach the model before any tool call");
-    assert.deepEqual(JSON.parse(current.content.slice(prefix.length)), expected);
-    assert.equal(evidence(payload, prefix === overviewPrefix ? inventoryPrefix : overviewPrefix), undefined);
   }
+  assert.deepEqual(toolNames(model.payloads[8]), commonTools);
+  const currentInventory = evidence(model.payloads[8]);
+  assert.ok(currentInventory, "explicit inventory requests get the current directory");
+  assert.deepEqual(JSON.parse(currentInventory.content.slice(inventoryPrefix.length)), { items: extensions, total: extensions.length });
   for (const payload of model.payloads) {
-    const system = payload.messages.find(({ role }) => role === "system").content;
-    assert.match(system, /Keyline is a desktop launcher and workspace\./);
-    assert.match(system, /Keyline Agent is the conversational way to work in Keyline\./);
+    assert.equal(payload.model, "deepseek-flash");
+    assert.match(system(payload), /Keyline is a desktop launcher and workspace/);
+    assert.match(system(payload), /You help the user get things done in Keyline/);
+    assert.match(system(payload), /Use current evidence for specific capabilities and actual results for claims that work was done/);
   }
   for (const index of [1, 2, 3, 9, 10]) {
     const payload = model.payloads[index];
     const context = JSON.stringify(payload.messages);
-    assert.doesNotMatch(context, /过时的完整插件清单|commandCount|matchesInput|catalog-fixture-keyword/);
+    assert.doesNotMatch(context, /过时的完整插件清单|commandCount|matchesInput|catalog-fixture-keyword|verified locally|host validates|confirmation|could not be verified|lookup is unavailable/i);
     for (const { title } of extensions) assert.ok(!context.includes(title), `Overview sent an extension title: ${title}`);
     assert.deepEqual(toolNames(payload), []);
+    assert.equal(evidence(payload), undefined);
+    assert.match(system(payload), /one short conversational paragraph/);
+    const userMessages = payload.messages.filter(({ role }) => role === "user");
+    assert.equal(userMessages.length, 1, "runtime capability facts belong in the system brief");
+    if (index < 3) {
+      assert.match(system(payload), /local setup declares callable actions/);
+      assert.match(system(payload), /completed result needs its own evidence/);
+      assert.match(system(payload), /Look up public information and check sources/);
+    } else {
+      assert.doesNotMatch(system(payload), /do desktop tasks directly|Look up public information and check sources/);
+    }
+  }
+  for (const index of [1, 3, 8, 9, 10]) {
+    assert.ok(!model.payloads[index].messages.some(({ role }) => role === "tool"));
   }
   assert.deepEqual(first.tools.filter(({ status }) => status === "failed").map(({ name }) => name),
     attempts.map(({ name }) => name));
-  const overviewSystem = model.payloads[1].messages.find(({ role }) => role === "system").content;
-  assert.match(overviewSystem, /Give a short product-level overview/);
-  assert.match(overviewSystem, /carry out supported desktop work/);
-  assert.match(model.payloads[3].messages.find(({ role }) => role === "system").content, /The user is revisiting this question/);
+  assert.match(system(model.payloads[3]), /The user is revisiting this question/);
   for (const payload of model.payloads.slice(4, 8)) {
-    assert.equal(evidence(payload, overviewPrefix), undefined);
-    assert.equal(evidence(payload, inventoryPrefix), undefined);
+    assert.equal(evidence(payload), undefined);
     assert.deepEqual(toolNames(payload), commonTools);
-    const system = payload.messages.find(({ role }) => role === "system").content;
-    assert.match(system, /Speak plainly in terms of the user's goal/);
-    assert.match(system, /Lead with the answer, the outcome, or what is blocking it/);
-    assert.match(system, /Share implementation details when they answer the user's question or affect the result or the user's next step/);
+    assert.match(system(payload), /Do the requested work using the tools that serve the task/);
+    assert.match(system(payload), /When an operation needs a decision or more information/);
+    assert.match(system(payload), /look up the applicable command and check that it covers the request/);
+    assert.match(system(payload), /Explain how things work when the user asks or when it affects what they need to decide or do/);
   }
   assert.deepEqual(failedLookup.tools.map(({ name, status }) => [name, status]), [["extension_list", "failed"]]);
-  assert.match(JSON.stringify(model.payloads[9].messages), /Desktop action availability could not be verified/);
   await agent.terminate();
 });
 
@@ -760,8 +761,8 @@ test("streams through Pi, isolates attachment references, and persists tool arti
   const afterTool = model.payloads.at(-1).messages;
   assert.ok(afterTool.some(({ role, tool_call_id }) => role === "tool" && tool_call_id === "format-1"));
   const system = afterTool.find(({ role }) => role === "system").content;
-  assert.match(system, /Lead with the answer, the outcome, or what is blocking it/);
-  assert.match(system, /Share implementation details when they answer the user's question or affect the result or the user's next step/);
+  assert.match(system, /Give the user the result or the next useful step/);
+  assert.match(system, /Use current evidence for specific capabilities and actual results for claims that work was done/);
 });
 
 test("direct answers have no timeline, including conversations saved by older runtimes", { timeout: 15_000 }, async (t) => {

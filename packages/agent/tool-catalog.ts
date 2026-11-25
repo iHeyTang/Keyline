@@ -48,16 +48,20 @@ export function capabilityEvidenceScope(text: string): CapabilityEvidenceScope |
   ].some((pattern) => pattern.test(question)) ? "overview" : undefined;
 }
 
-export function extensionEvidence(value: unknown, scope: CapabilityEvidenceScope): string {
+function readExtensionOverview(value: unknown): ExtensionOverview {
   const overview = value as ExtensionOverview | null;
   if (!overview || !Array.isArray(overview.items) || !Number.isSafeInteger(overview.total)) {
     throw new Error("扩展列表返回的数据无效。");
   }
-  if (scope === "overview") {
-    const desktopActions = overview.items.some(({ commandCount }) => commandCount > 0)
-      ? "available" : overview.nextPage ? "unverified" : "unavailable";
-    return JSON.stringify({ desktopActions });
-  }
+  return overview;
+}
+
+export function hasDeclaredDesktopActions(value: unknown): boolean {
+  return readExtensionOverview(value).items.some(({ commandCount }) => commandCount > 0);
+}
+
+export function extensionInventoryEvidence(value: unknown): string {
+  const overview = readExtensionOverview(value);
   const items = overview.items.map(({ id, title, commandCount, matchesInput }) => ({
     id, title: boundText(title, 144), commandCount, matchesInput,
   }));
