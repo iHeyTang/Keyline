@@ -15,6 +15,8 @@ use super::{enabled, friendly, is_link, packages, read_enablement, ExtensionStor
 pub(crate) const SCHEME: &str = "keyline-view";
 const MATCHER_FRAME_PATH: &str = "/__matcher__/runner.html";
 const COMMAND_FRAME_NAME: &str = "__command__.html";
+const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
+const TEXT_SELECTION_STYLE: &str = include_str!("../../../src/shared/text-selection.css");
 const BUNDLE_PREFIX: &str = "view-";
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_MATCHER_BYTES: u64 = 2 * 1024 * 1024;
@@ -59,7 +61,7 @@ fn safe_path(path: &str) -> bool {
 pub(super) fn html_path(path: &str) -> bool {
     safe_path(path)
         && !path.eq_ignore_ascii_case(COMMAND_FRAME_NAME)
-        && content_type(path) == Some("text/html; charset=utf-8")
+        && content_type(path) == Some(HTML_CONTENT_TYPE)
 }
 
 pub(super) fn matcher_path(path: &str) -> bool {
@@ -69,7 +71,7 @@ pub(super) fn matcher_path(path: &str) -> bool {
 fn content_type(path: &str) -> Option<&'static str> {
     let (_, extension) = path.rsplit_once('.')?;
     Some(match extension.to_ascii_lowercase().as_str() {
-        "html" => "text/html; charset=utf-8",
+        "html" => HTML_CONTENT_TYPE,
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "json" | "map" => "application/json",
@@ -300,10 +302,36 @@ fn error_response(status: StatusCode) -> Response<Vec<u8>> {
         .expect("static response headers")
 }
 
+fn with_view_text_selection(id: &str, mut html: Vec<u8>) -> Vec<u8> {
+    // A trailing style is parsed even after </html>. Preserve the original
+    // doctype and markup, including scripts and styles supplied by the view.
+    html.extend_from_slice(b"\n<style>\n");
+    html.extend_from_slice(TEXT_SELECTION_STYLE.as_bytes());
+    // Keep copyable output in already-installed bundles. Some of their
+    // unprefixed user-select declarations have no effect in WKWebView.
+    let existing_output = match id {
+        "keyline.diff" => Some(".diff-table .cell"),
+        "keyline.json-viewer" => Some("#tree-output"),
+        "keyline.mole" => Some(".mole-uninstall-files code"),
+        "keyline.snippets" => Some(".note-text"),
+        "keyline.translation" => Some("#translation-output"),
+        _ => None,
+    };
+    if let Some(selector) = existing_output {
+        html.extend_from_slice(b"@layer keyline-text-selection { :where(");
+        html.extend_from_slice(selector.as_bytes());
+        html.extend_from_slice(b") { -webkit-user-select: text; user-select: text; } }");
+    }
+    html.extend_from_slice(b"\n</style>");
+    html
+}
+
 pub(crate) fn serve(app: &AppHandle, label: &str, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     use crate::launcher::pinned;
 
-    if request.method() != Method::GET || (!allowed_window(label) && !pinned::is_pinned_label(label)) {
+    if request.method() != Method::GET
+        || (!allowed_window(label) && !pinned::is_pinned_label(label))
+    {
         return error_response(StatusCode::FORBIDDEN);
     }
     if matcher_frame_address(request.uri()) {
@@ -325,6 +353,7 @@ pub(crate) fn serve(app: &AppHandle, label: &str, request: Request<Vec<u8>>) -> 
         return error_response(StatusCode::FORBIDDEN);
     }
     let command_frame = path == COMMAND_FRAME_NAME;
+    let mime = content_type(path).expect("validated asset type");
     let asset = (|| -> Result<Vec<u8>, String> {
         let store = app.state::<ExtensionStore>();
         let _guard = store.0.lock().map_err(friendly)?;
@@ -335,15 +364,16 @@ pub(crate) fn serve(app: &AppHandle, label: &str, request: Request<Vec<u8>>) -> 
         if command_frame {
             return Ok(include_bytes!("command_frame.html").to_vec());
         }
-        read_asset(&directory, path, MAX_FILE_BYTES)
+        let bytes = read_asset(&directory, path, MAX_FILE_BYTES)?;
+        if mime == HTML_CONTENT_TYPE {
+            return Ok(with_view_text_selection(id, bytes));
+        }
+        Ok(bytes)
     })();
 
     match asset {
         Ok(bytes) => Response::builder()
-            .header(
-                "Content-Type",
-                content_type(path).expect("validated asset type"),
-            )
+            .header("Content-Type", mime)
             .header("Content-Security-Policy", content_policy(id, command_frame))
             .header("Access-Control-Allow-Origin", "null")
             .header("X-Content-Type-Options", "nosniff")
@@ -358,6 +388,29 @@ pub(crate) fn serve(app: &AppHandle, label: &str, request: Request<Vec<u8>>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adds_selection_defaults_without_rewriting_the_extension_document() {
+        let original =
+            b"<!doctype html><html lang=\"zh-CN\"><head></head><body>Plugin</body></html>";
+        let rendered = with_view_text_selection("keyline.test", original.to_vec());
+        assert!(rendered.starts_with(original));
+        let appended = std::str::from_utf8(&rendered[original.len()..]).unwrap();
+        assert!(appended.starts_with("\n<style>\n"));
+        assert!(appended.contains("[data-keyline-selectable]"));
+        assert!(!appended.contains(".diff-table .cell"));
+        assert!(appended.ends_with("</style>"));
+        for (id, selector) in [
+            ("keyline.diff", ".diff-table .cell"),
+            ("keyline.json-viewer", "#tree-output"),
+            ("keyline.mole", ".mole-uninstall-files code"),
+            ("keyline.snippets", ".note-text"),
+            ("keyline.translation", "#translation-output"),
+        ] {
+            let page = String::from_utf8(with_view_text_selection(id, original.to_vec())).unwrap();
+            assert!(page.contains(&format!(":where({selector}) {{ -webkit-user-select: text")));
+        }
+    }
 
     #[test]
     fn accepts_web_command_libraries_without_growing_the_text_sandbox_limit() {

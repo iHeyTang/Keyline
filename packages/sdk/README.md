@@ -27,6 +27,8 @@ export async function copyResult(result: string) {
 
 扩展清单的 `tool.entry` 加载正文。把扩展的操作控件放在正文中，并在页面里调用 `ready()` 连接 Keyline。Keyline 提供标题和导航。旧清单中的 `tool.toolbar` 会被忽略，正文仍可打开。
 
+Keyline 的扩展页面默认关闭界面文本选择。输入框、可编辑内容和预格式化内容可以选中。其他需要复制的正文或结果可在容器上加 `data-keyline-selectable`。
+
 ## 扩展记录
 
 从 SDK 0.3.0 起，自定义视图可以在扩展清单的 `capabilities` 中声明 `records`，使用 Keyline 管理的扩展私有记录。

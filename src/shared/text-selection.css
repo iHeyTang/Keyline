@@ -1,0 +1,12 @@
+@layer keyline-text-selection {
+  :where(html, button, summary, [role="button"], [role="menuitem"], [role="tab"]) {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  :where(input, textarea, pre, [contenteditable=""], [contenteditable="true" i],
+    [contenteditable="plaintext-only" i], [data-keyline-selectable]) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}
