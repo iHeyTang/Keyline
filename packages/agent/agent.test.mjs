@@ -355,7 +355,8 @@ test("discovers ordinary plugins, uses matching values, and persists a view hand
 });
 
 
-test("grounds semantic capability overviews and keeps concrete work available", { timeout: 15_000 }, async (t) => {
+
+test("provides capability facts without writing the reply or displaying internal preparation", { timeout: 15_000 }, async (t) => {
   const apiKey = "fixture-deepseek-key";
   const overview = "你能做什么？";
   const repeat = "你别光看前面的记录。就当是重新回答这个问题，你能做什么";
@@ -371,44 +372,61 @@ test("grounds semantic capability overviews and keeps concrete work available", 
     { id: "keyline.ui-only", title: "独立界面", commandCount: 0, matchesInput: false },
     { id: "keyline.calc", title: "计算与换算", commandCount: 1, matchesInput: true },
   ];
+  const firstReply = "我是 Keyline 的对话助手。可以帮你理顺会议记录，也可以查资料并核对出处。";
+  const restartedReply = "把一份资料交给我，我能帮你提炼要点或写成草稿。你也可以让我查证公开信息。";
+  const mixedReply = "我找到了计算扩展。你也可以把一份长材料交给我整理成要点。";
   const hostCalls = [];
+  let introductions = 0;
+  let restartedConversation = false;
   const model = await localModel(t, ({ payload, send, finish }) => {
     const current = payload.messages.filter(({ role }) => role === "user").at(-1).content;
     const names = toolNames(payload);
     const system = payload.messages.find(({ role }) => role === "system").content;
-    assert.match(system, /The launcher finds and opens apps, tools, and extensions/);
-    assert.match(system, /Context Panel \(随境面板\)/);
-    assert.match(system, /choosing Agent puts the selection into a draft for the user to send/);
-    assert.match(system, /actual results for claims that work was done/);
-    assert.match(system, /Use capability_overview for brief introductions to Keyline or Agent/);
-    assert.match(system, /Answer specific how-to questions using the product facts/);
-    if ([overview, repeat, paraphrase, delegation, specific].includes(current)) {
-      assert.deepEqual(names, current === paraphrase ? initialTools : [overviewTool]);
-      if (current !== paraphrase) assert.doesNotMatch(JSON.stringify(payload.messages), /过时的完整插件清单|commandCount|host validates/);
+    const resultFor = (id) => payload.messages.find(({ tool_call_id }) => tool_call_id === id)?.content;
+    if ([overview, repeat, delegation, specific].includes(current)) {
+      assert.match(system, /Keyline brings quick access to apps and actions for selected content/);
+      assert.deepEqual(names, [], "direct introductions only need the facts gathered by the runtime");
+      assert.doesNotMatch(JSON.stringify(payload.messages), /过时的完整插件清单|commandCount|host validates/);
+      assert.match(system, /Write a fresh reply in your own words/);
+      const prefix = "Current capability facts: ";
+      const facts = JSON.parse(system.split("\n").find((line) => line.startsWith(prefix)).slice(prefix.length));
+      assert.equal(facts.desktopActions, [repeat, specific].includes(current) ? "unconfirmed" : "declared");
+      assert.equal(facts.workExamples.includes("find public information and check its sources"), current === overview);
+      assert.ok(facts.workExamples.includes("read and explain an image the user shares"));
+      assert.doesNotMatch(system, /right mouse button/);
       if (current === repeat) assert.match(system, /The user is revisiting this question/);
-      const focus = current === specific ? "desktop" : [paraphrase, delegation].includes(current) ? "work" : "general";
-      const args = {
-        focus, coverage: "whole_request",
-        examples: ["web", "comparison"], language: "zh-CN",
-      };
-      if (current === paraphrase) {
-        send({ role: "assistant", tool_calls: [
-          { index: 0, id: "brief", type: "function", function: { name: overviewTool, arguments: JSON.stringify(args) } },
-          { index: 1, id: "duplicate-discovery", type: "function", function: { name: "extension_list", arguments: "{}" } },
-        ] });
-        send({}, "tool_calls");
+      if (current === overview) {
+        assert.doesNotMatch(JSON.stringify(payload.messages), /理顺会议记录/);
+        replyText(send, finish, ++introductions === 1 ? firstReply : restartedReply);
       } else {
-        callTool(send, overviewTool, "brief", args);
+        replyText(send, finish, current === specific ? "我目前没法确认有哪些桌面操作可用。" : "可以把杂乱的资料交给我整理。");
       }
-      finish();
       return;
     }
     const continued = payload.messages.some(({ role }) => role === "tool");
-    assert.deepEqual(names, continued ? commonTools : initialTools);
+    const historyTool = restartedConversation ? ["history_search"] : [];
+    assert.deepEqual(names, [...(continued ? commonTools : initialTools), ...historyTool].sort());
+    assert.match(system, /The launcher finds and opens apps, tools, and extensions/);
+    assert.match(system, /Context Panel \(随境面板\)/);
+    assert.match(system, /choosing Agent puts the selection into a draft for the user to send/);
     assert.match(system, /look up the applicable command and check that it covers the request/);
-    if (current === product) {
-      callTool(send, overviewTool, "product-brief", { focus: "product", coverage: "whole_request", language: "zh-CN" });
-      finish();
+    if ([product, paraphrase].includes(current)) {
+      const focus = current === product ? "product" : "work";
+      if (continued) {
+        const facts = JSON.parse(resultFor("brief"));
+        assert.deepEqual(facts, focus === "product" ? { focus } : {
+          focus, desktopActions: "declared", workExamples: [
+            "summarize shared text or documents", "compare materials the user supplies",
+            "draft or revise text", "read and explain an image the user shares",
+          ],
+        });
+        assert.match(system, /Write a fresh reply in your own words/);
+        replyText(send, finish, focus === "product" ? "Keyline 是一个桌面工作台，可以打开应用或接手选中的文字。"
+          : "可以把一堆杂乱的笔记发给我，我会帮你挑出待办。");
+      } else {
+        callTool(send, overviewTool, "brief", { focus, coverage: "whole_request" });
+        finish();
+      }
       return;
     }
     if (current === inventory) {
@@ -416,9 +434,9 @@ test("grounds semantic capability overviews and keeps concrete work available", 
       const message = payload.messages.find(({ role, content }) => role === "user" && content.startsWith(prefix));
       assert.deepEqual(JSON.parse(message.content.slice(prefix.length)), { items: extensions, total: extensions.length });
     }
-    if (current === mixed && !payload.messages.some(({ role }) => role === "tool")) {
+    if (current === mixed && !continued) {
       const calls = [
-        [overviewTool, { focus: "work", coverage: "part_of_request", language: "zh-CN" }],
+        [overviewTool, { focus: "work", coverage: "part_of_request" }],
         ["extension_list", { query: "计算" }],
       ];
       send({ role: "assistant", tool_calls: calls.map(([name, args], index) => ({
@@ -429,9 +447,10 @@ test("grounds semantic capability overviews and keeps concrete work available", 
       return;
     }
     if (current === mixed) {
-      assert.match(payload.messages.find(({ tool_call_id }) => tool_call_id === "mixed-1").content, /keyline.calc/);
-      assert.match(system, /Give only its result or the specific obstacle in your final text/);
-      replyText(send, finish, "找到计算扩展了。");
+      assert.equal(JSON.parse(resultFor("mixed-0")).focus, "work");
+      assert.match(resultFor("mixed-1"), /keyline.calc/);
+      assert.match(system, /lead with the task result, keep the capability part to one useful sentence/);
+      replyText(send, finish, mixedReply);
       return;
     }
     replyText(send, finish, current === "介绍一下你自己" ? old : "Fixture reply.");
@@ -456,6 +475,9 @@ test("grounds semantic capability overviews and keeps concrete work available", 
   await submit("介绍一下你自己");
   const first = await submit(overview, true);
   const retried = await submit(repeat);
+  await agent.request("restart");
+  restartedConversation = true;
+  const restarted = await submit(overview, true);
   const natural = await submit(paraphrase);
   const delegated = await submit(delegation);
   const aboutProduct = await submit(product);
@@ -463,39 +485,21 @@ test("grounds semantic capability overviews and keeps concrete work available", 
   const translated = await submit(translation);
   const multiple = await submit(mixed);
   const catalog = await submit(inventory);
-  for (const { run, answer } of [first, retried, natural, delegated, unconfirmed]) {
-    assert.deepEqual(run.tools.map(({ name, status }) => [name, status]), run === natural.run
-      ? [[overviewTool, "completed"], ["extension_list", "completed"]] : [[overviewTool, "completed"]]);
-    assert.equal(run.thinking.length, 1, "the grounded brief finishes without a second generation");
-    assert.match(answer, /两份/);
-    assert.doesNotMatch(answer, /清单|计算与换算|我可以帮你打开应用/);
-    assert.ok(answer.length <= 160);
+  for (const { run } of [first, retried, restarted, natural, delegated, aboutProduct, unconfirmed]) {
+    assert.deepEqual(run.tools, []);
+    assert.deepEqual(run.thinking ?? [], []);
   }
-  for (const { answer } of [first, retried]) {
-    const paragraphs = answer.split("\n\n");
-    assert.equal(paragraphs.length, 2);
-    assert.match(paragraphs[0], /Keyline/);
-    assert.match(paragraphs[0], /助手/);
-    assert.match(paragraphs[1], /两份/);
-  }
-  for (const { answer } of [natural, delegated, unconfirmed]) {
-    assert.doesNotMatch(answer, /\n|桌面工作台|对话助手/);
-  }
-  assert.match(first.answer, /公开资料/);
-  assert.doesNotMatch(retried.answer, /公开资料|电脑上的事/);
-  assert.match(natural.answer, /电脑上的/);
-  assert.match(unconfirmed.answer, /不能确认/);
-  assert.deepEqual(aboutProduct.run.tools.map(({ name }) => name), [overviewTool]);
+  assert.equal(first.answer, firstReply);
+  assert.equal(restarted.answer, restartedReply);
   assert.match(aboutProduct.answer, /^Keyline 是/);
-  assert.match(aboutProduct.answer, /打开应用[\s\S]+助手/);
-  assert.doesNotMatch(aboutProduct.answer, /两份|公开资料/);
   assert.deepEqual(translated.run.tools, []);
-  assert.match(multiple.answer, /^找到计算扩展了。\n\n我可以帮你/);
-  assert.doesNotMatch(multiple.answer, /打开应用|清单/);
-  assert.deepEqual(multiple.run.tools.map(({ name }) => name), [overviewTool, "extension_list"]);
+  assert.equal(multiple.answer, mixedReply);
+  assert.deepEqual(multiple.run.tools.map(({ name }) => name), ["extension_list"]);
+  assert.match(multiple.run.thinking[0].detail, /查找扩展/);
+  assert.doesNotMatch(multiple.run.thinking[0].detail, /能力概览/);
   assert.deepEqual(catalog.run.tools.map(({ name }) => name), ["extension_list"]);
   assert.deepEqual(hostCalls.map(({ runId, query }) => [runId, query]), [
-    ...[first, retried, natural, natural, delegated, unconfirmed, multiple].map(({ run }) => [run.id, ""]),
+    ...[first, retried, restarted, natural, delegated, unconfirmed, multiple].map(({ run }) => [run.id, ""]),
     [multiple.run.id, "计算"], [catalog.run.id, ""],
   ]);
   await agent.terminate();
@@ -658,7 +662,7 @@ test("exports the complete tool catalog without activating extension or memory t
     assert.equal(exports.length, 2);
     for (const result of exports) {
       const { artifact, ...summary } = JSON.parse(result.content);
-      assert.deepEqual(summary, { total: 9, builtInCount: 8, extensionCount: 1, enabledExtensions: 2 });
+      assert.deepEqual(summary, { total: 8, builtInCount: 7, extensionCount: 1, enabledExtensions: 2 });
       assert.equal(artifact.name, "可用工具目录.md");
       assert.equal(artifact.mimeType, "text/markdown");
       assert.doesNotMatch(result.content, /ext_test_json|memory_manage/);
@@ -680,10 +684,10 @@ test("exports the complete tool catalog without activating extension or memory t
     Buffer.from((await agent.request("artifact_read", { id })).base64, "base64").toString("utf8")));
   assert.equal(documents[0], documents[1]);
   assert.match(documents[0], /^# 可用工具目录\n/);
-  for (const name of [...initialTools, "extension_use", "memory_manage", tool.name, "keyline.viewer"]) {
+  for (const name of [...commonTools, "extension_use", "memory_manage", tool.name, "keyline.viewer"]) {
     assert.ok(documents[0].includes(name), name);
   }
-  assert.doesNotMatch(documents[0], /web_search|web_read/);
+  assert.doesNotMatch(documents[0], /web_search|web_read|capability_overview/);
   assert.deepEqual(hostCalls, Array.from({ length: 2 }, () => ({ method: "extension.catalog", args: { runId } })));
   await agent.terminate();
 });

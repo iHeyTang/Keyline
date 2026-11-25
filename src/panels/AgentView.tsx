@@ -70,6 +70,8 @@ type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
 const MAX_PREVIEW_BYTES = 65_536;
+const INTERNAL_OVERVIEW_TOOL = "capability_overview";
+const LEGACY_OVERVIEW_LABEL = "核对可用能力";
 const restartTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 function displayError(error: unknown) {
@@ -299,6 +301,21 @@ function elapsedSeconds(start: number, end: number) {
   return Math.max(0, Math.floor((end - start) / 1000));
 }
 
+function visibleThinkingStep(step: ThinkingStep, internalLabels: ReadonlySet<string>): ThinkingStep[] {
+  // Older runs save the tool labels in a generated footer rather than as separate fields.
+  const { detail } = step;
+  if (!detail) return [step];
+  const footer = detail.match(/(?:^|\n\n)准备调用「([^」\n]+(?:」、「[^」\n]+)*)」。$/u);
+  if (!footer) return [step];
+  const labels = footer[1].split("」、「");
+  const visible = labels.filter((label) => !internalLabels.has(label));
+  if (visible.length === labels.length) return [step];
+  if (!visible.length) return [];
+  const preparation = `准备调用「${visible.join("」、「")}」。`;
+  const note = detail.slice(0, footer.index);
+  return [{ ...step, detail: note ? note + "\n\n" + preparation : preparation }];
+}
+
 function AgentRunProgress({ run, onOpenLink }: { run: Run; onOpenLink(url: string): void }) {
   const running = run.status === "running";
   const [now, setNow] = useState(Date.now);
@@ -313,10 +330,17 @@ function AgentRunProgress({ run, onOpenLink }: { run: Run; onOpenLink(url: strin
     ? elapsedSeconds(run.createdAt, end) : undefined;
   const title = seconds === undefined ? "执行过程"
     : <span>用时 <time dateTime={`PT${seconds}S`}>{describeDuration(seconds)}</time></span>;
-  const tools = run.tools ?? [];
-  const thinking = run.thinking ?? [];
-  const phase = run.phase ?? (tools.some(({ status }) => status === "running") ? "tool" : "thinking");
-  const activeThinking = running && phase === "thinking"
+  const recordedTools = run.tools ?? [];
+  const internalLabels = new Set([INTERNAL_OVERVIEW_TOOL, LEGACY_OVERVIEW_LABEL]);
+  const tools = recordedTools.filter(({ name, label }) => {
+    if (name !== INTERNAL_OVERVIEW_TOOL) return true;
+    if (label) internalLabels.add(label);
+    return false;
+  });
+  const thinking = (run.thinking ?? []).flatMap((step) => visibleThinkingStep(step, internalLabels));
+  const phase = run.phase ?? (recordedTools.some(({ status }) => status === "running") ? "tool" : "thinking");
+  const preparing = running && (phase === "thinking" || phase === "tool" && !tools.some(({ status }) => status === "running"));
+  const activeThinking = preparing
     ? thinking.filter(({ finishedAt }) => finishedAt === undefined).at(-1) : undefined;
   const steps = [
     ...thinking.map((step) => ({
@@ -335,9 +359,8 @@ function AgentRunProgress({ run, onOpenLink }: { run: Run; onOpenLink(url: strin
     <summary className="agent-run-summary">{title}<AgentDisclosureChevron /></summary>
     <ol className="agent-timeline" role="list" aria-label="执行过程">
       {steps.map(({ element }) => element)}
-      {running && phase === "thinking" && !activeThinking &&
+      {preparing && !activeThinking &&
         <AgentTimelineStep label="正在思考…" icon={<AgentBrainGlyph />} />}
-      {running && steps.length === 0 && phase === "tool" && <AgentTimelineStep label="调用工具" />}
     </ol>
   </details>;
 }

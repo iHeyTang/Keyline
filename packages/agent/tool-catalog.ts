@@ -1,7 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { isReviewFraming } from "./follow-up.ts";
 import { boundText, type Artifact } from "./protocol.ts";
-import { CAPABILITY_OVERVIEW, EXTENSION_LIST, EXTENSION_USE, TOOL_CATALOG } from "./tool-names.ts";
+import { EXTENSION_LIST, EXTENSION_USE, TOOL_CATALOG } from "./tool-names.ts";
 
 const GROUPS = [
   { id: "reference", title: "附件、产物与历史", description: "Read a reference or find archived conversation when available." },
@@ -93,7 +93,7 @@ function listItems(tools: ToolSummary[]) {
 
 function exportCatalog(builtIns: CatalogOptions["builtIns"], extensions: ExtensionEntry[]) {
   const extensionCount = extensions.reduce((total, { commands }) => total + commands.length, 0);
-  const builtInCount = 3 + Number(extensions.length > 0) +
+  const builtInCount = 2 + Number(extensions.length > 0) +
     GROUPS.reduce((total, { id }) => total + builtIns[id].length, 0);
   const sections = [
     "# 可用工具目录",
@@ -101,7 +101,6 @@ function exportCatalog(builtIns: CatalogOptions["builtIns"], extensions: Extensi
     "## 本体",
     `- **工具目录** (${TOOL_CATALOG}) — 查询并加载工具。`,
     `- **查找扩展** (${EXTENSION_LIST}) — 列出或搜索已启用的扩展。`,
-    `- **能力概览** (${CAPABILITY_OVERVIEW}) — 简要介绍目前能帮用户完成的事。`,
     ...(extensions.length ? [`- **使用扩展** (${EXTENSION_USE}) — 打开所选扩展的页面，或读取它的匹配结果。`] : []),
     ...GROUPS.flatMap(({ id, title }) => builtIns[id].length ? [`### ${title}`, ...listItems(builtIns[id])] : []),
     "## 已启用扩展",

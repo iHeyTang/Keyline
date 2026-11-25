@@ -1,6 +1,5 @@
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { ImageContent, TextContent, UserMessage } from "@earendil-works/pi-ai";
-import { CAPABILITY_EXAMPLES, CAPABILITY_FOCUSES, renderCapabilityOverview } from "./capability-overview.ts";
 import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, tokenLimit } from "./context.ts";
 import { deepseekWebTools } from "./deepseek-web.ts";
 import { classifyFollowUp, type FollowUp } from "./follow-up.ts";
@@ -9,7 +8,7 @@ import { reviewMemory } from "./memory-review.ts";
 import { describeMemoryScope, memoryScopeMatcher, memoryScopeMentions, normalizeMemoryName } from "./memory-scope.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { assistantTemplate, connect } from "./model.ts";
-import { KEYLINE_PRODUCT_CONTEXT, KEYLINE_REPLY_GUIDANCE } from "./product-context.ts";
+import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT, KEYLINE_PRODUCT_SUMMARY, KEYLINE_REPLY_GUIDANCE } from "./product-context.ts";
 import {
   MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type Checkpoint, type ExtensionHandoff, type HostToolResult, type RunPhase, type RunStatus, type Send, type Snapshot, type ToolDefinition,
@@ -364,47 +363,47 @@ export class AgentEngine {
       };
       const evidenceScope = submission.artifacts.length ? undefined : capabilityEvidenceScope(requestText);
       const standaloneOverview = evidenceScope === "overview";
-      let resolvedOverview = false;
-      let preparedOverview: { callId: string; reply: string } | undefined;
-      let overviewSupplement: string | undefined;
+      let overviewCoverage: "whole_request" | "part_of_request" | undefined;
+      let usedPublicTool = false;
       const imagesSupported = api.model.input.includes("image");
+      const readCapabilityFacts = async (focus?: (typeof CAPABILITY_FOCUSES)[number]) => {
+        if (focus === "product") return { focus };
+        let desktopActions: "declared" | "unconfirmed" = "unconfirmed";
+        try {
+          const entries = await this.host("extension.list", { runId, query: "", page: 1 });
+          if (hasDeclaredDesktopActions(entries)) desktopActions = "declared";
+        } catch {
+          // An unavailable registry is not evidence about which actions exist.
+        }
+        const workExamples = [
+          "summarize shared text or documents",
+          "compare materials the user supplies",
+          "draft or revise text",
+          ...(imagesSupported ? ["read and explain an image the user shares"] : []),
+          ...(webSearch ? ["find public information and check its sources"] : []),
+        ];
+        return { focus, workExamples, desktopActions };
+      };
       const overview: AgentTool = {
         name: CAPABILITY_OVERVIEW,
-        label: "核对可用能力",
-        description: "Give a brief introduction to Keyline or Agent, or practical work examples. Use normal discovery for specific actions, tasks, or inventories.",
+        label: "能力概览",
+        description: "Get facts for introducing Keyline or giving broad examples of what Agent can help with. Use discovery for specific operations or inventories.",
         parameters: toolSchema({
           focus: { type: "string", enum: CAPABILITY_FOCUSES,
             description: "Product explains what Keyline itself is. General introduces Agent. Work gives examples suited to a situation or another task. Desktop answers a broad yes/no about doing work on the computer." },
           coverage: { type: "string", enum: ["whole_request", "part_of_request"],
             description: "Use part_of_request when the user also asks for a specific task, capability check, or inventory." },
-          examples: { type: "array", items: { type: "string", enum: CAPABILITY_EXAMPLES }, maxItems: 3 },
-          language: { type: "string", maxLength: 24, description: "Reply language as a BCP 47 tag. Omit to use the configured reply language." },
         }, ["focus", "coverage"]),
         replay: "never",
-        execute: async (callId, raw, signal) => {
+        execute: async (_id, raw, signal) => {
           signal?.throwIfAborted();
-          const { focus, coverage, examples = [], language = primaryLanguage } = raw as {
-            focus: (typeof CAPABILITY_FOCUSES)[number]; coverage: string; examples?: string[]; language?: string;
+          const { focus, coverage } = raw as {
+            focus: (typeof CAPABILITY_FOCUSES)[number]; coverage: typeof overviewCoverage;
           };
-          let desktop = false;
-          if (focus !== "product") {
-            try {
-              desktop = hasDeclaredDesktopActions(await this.host("extension.list", { runId, query: "", page: 1 }));
-            } catch {
-              // The rest of the overview remains useful when local capabilities cannot be confirmed.
-            }
-          }
+          const facts = await readCapabilityFacts(focus);
           signal?.throwIfAborted();
-          const facts = { images: imagesSupported, web: webSearch, desktop };
-          const replyFocus = coverage === "part_of_request" && focus === "general" ? "work" : focus;
-          const reply = renderCapabilityOverview({ ...facts, focus: replyFocus, examples, language });
-          if (!reply) return textReply(JSON.stringify(facts));
-          if (standaloneOverview || coverage === "whole_request") {
-            preparedOverview = { callId, reply };
-            return textReply(reply);
-          }
-          overviewSupplement = reply;
-          return textReply("The introduction is complete. Continue with the user's other request and give its result.");
+          overviewCoverage = coverage;
+          return textReply(JSON.stringify(facts));
         },
       };
       const noteRead = (id: string) => memoryReads.add(id);
@@ -445,12 +444,12 @@ export class AgentEngine {
         },
       });
       const common = [catalog, list, ...builtIns.reference, ...memoryReaders, ...builtIns.web];
-      for (const { name, label } of [overview, ...common]) toolLabels.set(name, label);
+      for (const { name, label } of common) toolLabels.set(name, label);
       const commonNames = new Set(common.map(({ name }) => name));
       const offerOverview = !submission.artifacts.length;
       const availableTools = () => {
+        if (standaloneOverview) return [];
         const brief = offerOverview && requestNumber === 0 ? [overview] : [];
-        if (standaloneOverview) return brief;
         return [...brief, ...common, ...[...selected.values()].flat().filter(({ name }) => !commonNames.has(name))];
       };
       const publish = () => {
@@ -466,6 +465,8 @@ export class AgentEngine {
         this.store.saveAssistant(runId, submission.assistantId, "");
       };
       this.store.event(runId, "started", { provider: api.model.provider, model: api.model.id });
+      const overviewFacts = standaloneOverview ? await readCapabilityFacts() : undefined;
+      if (active.stopRequested) return;
       let capabilityEvidence: UserMessage | undefined;
       if (evidenceScope === "inventory") {
         const argumentsForList = { query: "", page: 1 };
@@ -495,10 +496,10 @@ export class AgentEngine {
         active.phase = "thinking";
         publish();
       }
-      const overviewInstruction = `Use ${CAPABILITY_OVERVIEW} for brief introductions to Keyline or Agent, including rephrased follow-ups. Answer specific how-to questions using the product facts. For a combined request, do the other work and report its result.`;
+      const overviewInstruction = `Use ${CAPABILITY_OVERVIEW} for facts when introducing Keyline or Agent. Answer specific how-to questions from the product facts and do any work also requested.`;
       const runInstructions = standaloneOverview ? [
-        overviewInstruction,
-        "If it returns capability facts, answer from them in one short paragraph in the requested language.",
+        CAPABILITY_REPLY_GUIDANCE,
+        `Current capability facts: ${JSON.stringify(overviewFacts)}`,
       ] : [
         ...(offerOverview ? [overviewInstruction] : []),
         "Do the requested work using the tools that serve the task. When an operation needs a decision or more information from the user, explain what they need to decide or provide for that operation.",
@@ -516,7 +517,7 @@ export class AgentEngine {
       ];
       const systemPrompt = [
         "You are Keyline Agent.",
-        ...KEYLINE_PRODUCT_CONTEXT,
+        ...(standaloneOverview ? KEYLINE_PRODUCT_SUMMARY : KEYLINE_PRODUCT_CONTEXT),
         ...KEYLINE_REPLY_GUIDANCE,
         ...(!standaloneOverview ? [
           "Follow the latest request in one ongoing conversation. A reply, task or restart does not expire a choice. Report a saved memory after a successful write.",
@@ -578,9 +579,7 @@ export class AgentEngine {
               ...followUp, guidance: "The user is revisiting this question. Answer freshly from the current evidence and address any new emphasis in their wording.",
             } : followUp,
             capabilityEvidence,
-            responseGuidance: overviewSupplement
-              ? "The introduction portion is complete. Finish the specific work requested in this turn. Give only its result or the specific obstacle in your final text."
-              : undefined,
+            responseGuidance: overviewCoverage ? CAPABILITY_REPLY_GUIDANCE : undefined,
           });
           prepared = result.messages;
           reviewDialogue = [];
@@ -616,19 +615,6 @@ export class AgentEngine {
         beforeToolCall: async () => ++toolCount > MAX_TOOL_CALLS
           ? { block: true, reason: "已达到本次运行的工具调用上限。", terminate: true }
           : undefined,
-        finishTurn: ({ message, toolResults }) => {
-          const brief = preparedOverview;
-          if (!brief || active.stopRequested || requestNumber !== 1) return;
-          // An unfiltered list can be redundant discovery. Targeted lookups may be the start of real work.
-          if (message.content.some((part) => part.type === "toolCall" && part.id !== brief.callId &&
-              (part.name !== EXTENSION_LIST || String(part.arguments.query ?? "").trim()))) return;
-          if (!toolResults.some((result) => result.toolCallId === brief.callId && !result.isError)) return;
-          resolvedOverview = true;
-          answer = brief.reply;
-          this.store.saveAssistant(runId, submission.assistantId, answer);
-          active.phase = "answer";
-          return { action: "end" };
-        },
       });
       const publishDraft = () => {
         this.store.saveAssistant(runId, submission.assistantId, partial);
@@ -662,8 +648,7 @@ export class AgentEngine {
             const text = assistantText(event.message, apiKey);
             if (active.phase === "thinking") {
               const final = text || partial;
-              const supplement = stopReason === "stop" && overviewSupplement ? "\n\n" + overviewSupplement : "";
-              answer = final.trim() ? boundText(supplement ? final.trimEnd() + supplement : final, MAX_ANSWER_BYTES) : "";
+              answer = final.trim() ? boundText(final, MAX_ANSWER_BYTES) : "";
               this.store.saveAssistant(runId, submission.assistantId, answer);
               active.phase = "answer";
             }
@@ -682,10 +667,11 @@ export class AgentEngine {
               status = "completed";
               failure = undefined;
             }
-            if (status === "completed" && usesTools) {
-              const labels = [...new Set(requestedTools.map((name) => toolLabels.get(name) ?? name))];
+            const publicTools = requestedTools.filter((name) => name !== CAPABILITY_OVERVIEW);
+            if (status === "completed" && publicTools.length) {
+              const labels = [...new Set(publicTools.map((name) => toolLabels.get(name) ?? name))];
               const next = labels.length ? `准备调用${labels.map((label) => `「${label}」`).join("、")}。` : "准备调用工具。";
-              const note = text.trim();
+              const note = publicTools.length === requestedTools.length ? text.trim() : "";
               finishModelRequest(note ? `${note}\n\n${next}` : next);
             } else {
               finishModelRequest();
@@ -695,6 +681,8 @@ export class AgentEngine {
           }
           case "tool_execution_start": {
             enterToolPhase();
+            if (event.toolName === CAPABILITY_OVERVIEW) break;
+            usedPublicTool = true;
             const args = event.toolName === MEMORY_MANAGE ? memoryInputPreview(event.args)
               : event.toolName === MEMORY_SEARCH ? undefined : event.args;
             const input = toolPreview(args, apiKey, 1_200);
@@ -704,6 +692,7 @@ export class AgentEngine {
             break;
           }
           case "tool_execution_end": {
+            if (event.toolName === CAPABILITY_OVERVIEW) break;
             const content: (TextContent | ImageContent)[] = event.result?.content ?? [];
             const reason = event.isError
               ? errorMessage(content.find((item) => item.type === "text")?.text, apiKey)
@@ -723,15 +712,17 @@ export class AgentEngine {
           case "turn_end": {
             const turn = event.message;
             if (turn.role !== "assistant" || !event.toolResults.length) break;
+            const completed = event.toolResults.some(({ toolName }) => toolName === CAPABILITY_OVERVIEW)
+              ? "" : assistantText(turn, apiKey);
             const checkpoint = makeCheckpoint(
-              submission, requestText, assistantText(turn, apiKey),
+              submission, requestText, completed,
               unresolved, this.store.runArtifacts(runId), toolSummaries);
             checkpoint.range = {
               start: `${submission.assistantId}:turn:${requestNumber}`,
               end: `${submission.assistantId}:tool:${event.toolResults.at(-1)?.toolCallId}`,
             };
             for (const result of event.toolResults) {
-              if (memoryReads.has(result.toolCallId) || staleMemoryReads.has(result.toolCallId)) continue;
+              if (result.toolName === CAPABILITY_OVERVIEW || memoryReads.has(result.toolCallId) || staleMemoryReads.has(result.toolCallId)) continue;
               const excerpt = result.content.flatMap((part) => part.type === "text" ? [part.text] : []);
               if (excerpt.length) checkpoint.completed.push(boundText(excerpt.join("\n"), 384));
             }
@@ -742,7 +733,8 @@ export class AgentEngine {
         }
       });
       await agent.prompt(prompt);
-      if (status === "completed" && answer && memoryManager && !standaloneOverview && !resolvedOverview && !this.closed && !active.stopRequested) {
+      const overviewOnly = standaloneOverview || overviewCoverage === "whole_request" && !usedPublicTool;
+      if (status === "completed" && answer && memoryManager && !overviewOnly && !this.closed && !active.stopRequested) {
         publish();
         await this.reviewTurn(active, api, requestText, submission.at, reviewDialogue, reviewMemories, (precedingUsers) => {
           const memory = this.store.memory;
