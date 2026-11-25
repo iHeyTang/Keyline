@@ -811,7 +811,7 @@ export function AgentView({ draft, onDraftChange, onBack, onOpenExtension }: {
             </Button>
             {hasCurrentMessages && (
               <Tooltip className="agent-composer-restart" placement="up"
-                content="之前的消息会保留，往上翻就能看到。之后的回答默认只参考从这里开始的对话，已记住的偏好仍然有效。"
+                content="接下来的回答从这里开始，旧消息和记忆都保留。"
                 renderAnchor={(props) => (
                   <Button {...props} variant="text" disabled={!canRestart} aria-busy={restarting}
                     onClick={() => void restart()}>重新开始</Button>
