@@ -109,7 +109,7 @@ if (isTauri()) {
   }
   if (label === "launcher" || label === "context" || pinned) startWebCommands(label);
   if (label === "settings" || label === "extensions" || pinned) watchSystemColors(document.documentElement);
-  if (!pinned) void invoke<string>("desktop_material").then((material) => {
+  void invoke<string>("desktop_material").then((material) => {
     document.documentElement.dataset.material = material;
   }).catch(() => {});
 }

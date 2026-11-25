@@ -97,7 +97,7 @@ export function ExtensionView({ view, pinned, busy, error, onBack, onAction, onC
 
   return (
     <main className="launcher extension-view" onKeyDown={handleKeys}>
-      {!pinned && <ExtensionViewHeader title={view.command.name} onBack={onBack} backDisabled={busy} />}
+      <ExtensionViewHeader title={view.command.name} onBack={onBack} pinned={pinned} backDisabled={busy && !pinned} />
       <div className="view-search">
         <input
           ref={input}

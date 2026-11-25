@@ -6,7 +6,7 @@ use tauri::{
     AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
-use crate::{context::ContextSnapshot, extensions, raycast};
+use crate::{context::ContextSnapshot, extensions, platform, raycast};
 
 const PREFIX: &str = "pinned-extension-";
 const MAX_LAUNCH_BYTES: usize = 24 * 1024 * 1024;
@@ -170,6 +170,20 @@ pub(super) async fn open_pinned_extension(
         )),
         Scope::Registered(_) => None,
     };
+    #[cfg(target_os = "macos")]
+    let (width, height) = {
+        let size = window
+            .outer_size()
+            .and_then(|size| Ok(size.to_logical::<f64>(window.scale_factor()?)))
+            .map_err(extensions::friendly)?;
+        let gutter = 2.0 * platform::LAUNCHER_SHADOW_INSET;
+        (
+            (size.width - gutter).max(420.0),
+            (size.height - gutter).max(300.0),
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (width, height) = (850.0, 580.0);
     let label = format!("{PREFIX}{}", uuid::Uuid::new_v4());
     let (boot, receive) = channel(1);
     app.state::<PinnedExtensions>()
@@ -189,11 +203,14 @@ pub(super) async fn open_pinned_extension(
 
     let result = WebviewWindowBuilder::new(app, &label, WebviewUrl::default())
         .title(title)
-        .inner_size(850.0, 580.0)
+        .inner_size(width, height)
         .min_inner_size(420.0, 300.0)
         .center()
         .visible(false)
         .focused(false)
+        .decorations(!cfg!(target_os = "macos"))
+        .transparent(cfg!(target_os = "macos"))
+        .accept_first_mouse(cfg!(target_os = "macos"))
         .disable_drag_drop_handler()
         .build();
     let pinned = match result {
@@ -203,7 +220,7 @@ pub(super) async fn open_pinned_extension(
             return Err(extensions::friendly(error));
         }
     };
-    let opened = pinned.show().map_err(extensions::friendly).and_then(|()| {
+    let opened = show_window(&pinned).await.and_then(|()| {
         if let Some((command, session)) = &transfer {
             raycast::move_launcher_view(app, command, session, &label)?;
         }
@@ -226,6 +243,18 @@ pub(super) async fn open_pinned_extension(
         return Err("无法加载固定的扩展窗口。".into());
     }
     Ok(())
+}
+
+async fn show_window(window: &WebviewWindow) -> Result<(), String> {
+    let (send, mut ready) = channel(1);
+    let pinned = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let result = platform::configure_window(&pinned).and_then(|()| pinned.show());
+            let _ = send.try_send(result.map_err(extensions::friendly));
+        })
+        .map_err(extensions::friendly)?;
+    ready.recv().await.ok_or("无法显示固定的扩展窗口。")?
 }
 
 #[tauri::command]

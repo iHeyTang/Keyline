@@ -1,5 +1,6 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode, type Ref } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { JsonValue } from "../../packages/sdk/index.js";
 import { Button } from "../../packages/ui/index.js";
 import type { PinnedExtensionLaunch } from "./pinned-extension";
@@ -82,18 +83,29 @@ interface ExtensionViewHeaderProps {
   onBack: () => void;
   backRef?: Ref<HTMLButtonElement>;
   backDisabled?: boolean;
+  pinned?: boolean;
   children?: ReactNode;
   captureForLauncher?: CaptureView;
 }
 
-export function ExtensionViewHeader({ title, onBack, backRef, backDisabled, children, captureForLauncher }: ExtensionViewHeaderProps) {
+function movePinnedWindow(event: MouseEvent<HTMLElement>) {
+  if (event.button !== 0 || event.defaultPrevented || !(event.target instanceof Element)) return;
+  if (event.target.closest("button")) return;
+  void getCurrentWindow().startDragging().catch(console.error);
+}
+
+export function ExtensionViewHeader({ title, onBack, backRef, backDisabled, pinned, children, captureForLauncher }: ExtensionViewHeaderProps) {
+  if (pinned && !navigator.platform.startsWith("Mac")) return null;
+
   return (
-    <header className="extension-view-header">
+    <header className="extension-view-header" onMouseDown={pinned ? movePinnedWindow : undefined}>
       <div className="extension-view-heading">
-        <Button variant="capsule" iconOnly ref={backRef} aria-label="返回"
+        <Button variant="capsule" iconOnly ref={backRef} aria-label={pinned ? "关闭窗口" : "返回"}
+          title={pinned ? "关闭窗口" : undefined}
           onClick={onBack} disabled={backDisabled}>
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path d="M13 8H3m4-4L3 8l4 4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            <path d={pinned ? "m4.5 4.5 7 7m0-7-7 7" : "M13 8H3m4-4L3 8l4 4"}
+              stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </Button>
         <h1 className="extension-view-title" title={title}>{title}</h1>

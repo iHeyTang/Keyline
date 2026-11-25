@@ -51,7 +51,12 @@ impl PanelAppearance {
             }
         } else {
             Self {
-                inset: LAUNCHER_SHADOW_INSET,
+                // Standalone windows use the system shadow outside the resizable frame.
+                inset: if crate::launcher::pinned::is_pinned_label(label) {
+                    0.0
+                } else {
+                    LAUNCHER_SHADOW_INSET
+                },
                 radius: 28.0,
                 ambient_blur: 27.0,
             }
@@ -136,13 +141,12 @@ pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
         window.setCollectionBehavior(behavior);
         window.setOpaque(false);
         window.setBackgroundColor(Some(&NSColor::clearColor()));
-        window.setHasShadow(false);
+        window.setHasShadow(appearance.inset == 0.0);
 
         let Some(content) = window.contentView() else {
             return Ok(());
         };
         let marker = MainThreadMarker::new().expect("window setup must run on the main thread");
-        // Reserve transparent space around the visible glass for its soft shadow.
         let shell_frame = content.bounds();
         let frame = appearance.glass_frame(shell_frame);
         content.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), frame.size));
@@ -151,12 +155,14 @@ pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
         shell.setAutoresizesSubviews(true);
         let resizing = NSAutoresizingMaskOptions::ViewWidthSizable
             | NSAutoresizingMaskOptions::ViewHeightSizable;
-        let shadow: Retained<PanelShadow> = msg_send![super(PanelShadow::alloc(marker).set_ivars(appearance)), initWithFrame: shell_frame];
-        shadow.setAutoresizingMask(resizing);
-        shadow.setWantsLayer(true);
-        shadow.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::DuringViewResize);
         window.setContentView(Some(&shell));
-        shell.addSubview(&shadow);
+        if appearance.inset > 0.0 {
+            let shadow: Retained<PanelShadow> = msg_send![super(PanelShadow::alloc(marker).set_ivars(appearance)), initWithFrame: shell_frame];
+            shadow.setAutoresizingMask(resizing);
+            shadow.setWantsLayer(true);
+            shadow.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::DuringViewResize);
+            shell.addSubview(&shadow);
+        }
         content.setAutoresizingMask(resizing);
         content.setWantsLayer(true);
         if let Some(layer) = content.layer() {

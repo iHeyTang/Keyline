@@ -1,13 +1,17 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { ExtensionViewHeader } from "./ExtensionViewHeader";
 import { loadRegisteredExtensions, restorePinnedPackageView } from "./registry";
 import { PinnedRaycastView } from "./raycast/PinnedRaycastView";
 import type { PinnedExtensionLaunch } from "./pinned-extension";
-import "./pinned-extension.css";
 
 export function PinnedExtensionView() {
   const [view, setView] = useState<ReactElement>();
   const [error, setError] = useState("");
+  const [title, setTitle] = useState("扩展");
+  const onClose = () => {
+    void invoke("close_pinned_extension").catch(() => setError("无法关闭扩展窗口。"));
+  };
 
   useEffect(() => {
     let active = true;
@@ -15,16 +19,16 @@ export function PinnedExtensionView() {
       if (active) setError(failure instanceof Error ? failure.message
         : typeof failure === "string" ? failure : "无法打开这个扩展。");
     };
-    const onClose = () => { void invoke("close_pinned_extension").catch(showError); };
-
     void (async () => {
       const launch = await invoke<PinnedExtensionLaunch>("take_pinned_extension");
+      if (!active) return;
       if (launch.kind === "raycast") {
-        if (active) setView(<PinnedRaycastView view={{
+        setView(<PinnedRaycastView view={{
           command: launch.command, arguments: launch.arguments, result: launch.result, session: launch.sourceSession,
         }} onClose={onClose} />);
         return;
       }
+      setTitle(launch.command.title);
       const extensions = await loadRegisteredExtensions(launch.command.extensionId);
       const action = restorePinnedPackageView(extensions, launch);
       if (!action) throw new Error("扩展已停用或移除。");
@@ -33,7 +37,10 @@ export function PinnedExtensionView() {
     return () => { active = false; };
   }, []);
 
-  return <div className="pinned-extension-view">
-    {error ? <p className="action-error" role="alert">{error}</p> : view ?? <p className="empty-state" role="status">正在打开扩展…</p>}
-  </div>;
+  if (view && !error) return view;
+  return <main className="launcher">
+    <ExtensionViewHeader title={title} onBack={onClose} pinned />
+    {error ? <p className="action-error" role="alert">{error}</p> :
+      <p className="empty-state" role="status">正在打开扩展…</p>}
+  </main>;
 }

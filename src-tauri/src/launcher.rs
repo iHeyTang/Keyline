@@ -173,6 +173,8 @@ fn desktop_material(window: WebviewWindow) -> &'static str {
         "launcher" | "context" => platform::desktop_material(),
         #[cfg(target_os = "macos")]
         "settings" | extensions::MANAGER_WINDOW_LABEL => platform::desktop_material(),
+        #[cfg(target_os = "macos")]
+        label if pinned::is_pinned_label(label) => platform::desktop_material(),
         _ => "native",
     }
 }
