@@ -24,7 +24,7 @@ type ExtensionOverview = {
   items: { id: string; title: string; commandCount: number; matchesInput: boolean }[];
 };
 
-type CapabilityEvidenceScope = "examples" | "inventory";
+type CapabilityEvidenceScope = "overview" | "inventory";
 
 export function capabilityEvidenceScope(text: string): CapabilityEvidenceScope | undefined {
   const normalized = text.normalize("NFKC").trim().replace(/[?!。！]+$/u, "");
@@ -45,7 +45,7 @@ export function capabilityEvidenceScope(text: string): CapabilityEvidenceScope |
     /^(?:那[，,]?\s*)?(?:你(?:现在|目前|实际|到底)*)?(?:能(?:不能)?|可不可以|可以)(?:调用|使用|用|调)(?:我(?:电脑|桌面端|本机)上?(?:的)?|Keyline\s*(?:的)?)?(?:其他|已安装的|已启用的|哪些|哪几个|什么)*(?:扩展|插件)[吗呢]?$/iu,
     /^(?:what can you (?:actually |currently |still )?(?:do|help me (?:do|with))|what are you capable of)(?: (?:right now|on my (?:computer|mac)))?$/iu,
     /^can you (?:use|call|run) (?:the |other |installed |enabled )*(?:keyline )?(?:extensions|plugins)(?: on my (?:computer|mac))?$/iu,
-  ].some((pattern) => pattern.test(question)) ? "examples" : undefined;
+  ].some((pattern) => pattern.test(question)) ? "overview" : undefined;
 }
 
 export function extensionEvidence(value: unknown, scope: CapabilityEvidenceScope): string {
@@ -53,10 +53,10 @@ export function extensionEvidence(value: unknown, scope: CapabilityEvidenceScope
   if (!overview || !Array.isArray(overview.items) || !Number.isSafeInteger(overview.total)) {
     throw new Error("扩展列表返回的数据无效。");
   }
-  if (scope === "examples") {
-    const examples = overview.items.filter(({ commandCount }) => commandCount > 0).slice(0, 3)
-      .map(({ title }) => boundText(title, 144));
-    return JSON.stringify({ examples });
+  if (scope === "overview") {
+    const desktopActions = overview.items.some(({ commandCount }) => commandCount > 0)
+      ? "available" : overview.nextPage ? "unverified" : "unavailable";
+    return JSON.stringify({ desktopActions });
   }
   const items = overview.items.map(({ id, title, commandCount, matchesInput }) => ({
     id, title: boundText(title, 144), commandCount, matchesInput,
