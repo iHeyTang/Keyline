@@ -27,8 +27,10 @@ type ExtensionOverview = {
 type CapabilityEvidenceScope = "examples" | "inventory";
 
 export function capabilityEvidenceScope(text: string): CapabilityEvidenceScope | undefined {
-  const question = text.normalize("NFKC").trim().replace(/[?!。！]+$/u, "")
-    .split(requestsRevision(text) ? /[\n。！？!?，,]/u : /[\n。！？!?]/u).at(-1)?.trim() ?? "";
+  const normalized = text.normalize("NFKC").trim().replace(/[?!。！]+$/u, "");
+  const clauses = normalized.split(/[\n。！？!?，,]/u).map((clause) => clause.trim());
+  // A standalone status question may follow review wording, but must not consume a separate task.
+  const question = clauses.slice(0, -1).every(requestsRevision) ? clauses.at(-1)! : normalized;
   const asksForInventory = [
     /^(?:(?:请)?(?:列出|列一下|看看|查一下)|给我看)\s*(?:当前|本机|Keyline\s*)?(?:所有|全部)?(?:启用的|已启用的|可用的|已安装的)?(?:插件|扩展)(?:列表|清单)?$/iu,
     /^(?:你(?:现在|目前)?(?:能|可以)(?:调用|使用|用|调)|(?:当前|现在|本机)?有)(?:哪些|什么)(?:可用的)?(?:插件|扩展)[吗呢]?$/u,
@@ -109,7 +111,7 @@ export function extensionList(list: (query: string, page: number) => Promise<unk
   return {
     name: EXTENSION_LIST,
     label: "查找扩展",
-    description: "List or search currently enabled Keyline extensions by name or capability. Call this for a general overview of current capabilities or to find an extension for a task. Results give extension IDs and command counts. Load one extension's commands with tool_catalog when its exact operations are needed.",
+    description: "Find an enabled Keyline extension for the user's task, or look up the current inventory when asked. Results give extension IDs and command counts. Load one extension's commands with tool_catalog when its exact operations are needed.",
     parameters: {
       type: "object",
       properties: {

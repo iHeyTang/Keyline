@@ -352,9 +352,14 @@ test("discovers ordinary plugins, uses matching values, and persists a view hand
   await restored.terminate();
 });
 
-test("supplies a few current task examples unless a DeepSeek request explicitly asks for the plugin inventory", { timeout: 15_000 }, async (t) => {
+test("keeps DeepSeek capability overviews within current task evidence while preserving inventory and task requests", { timeout: 15_000 }, async (t) => {
   const apiKey = "fixture-deepseek-key";
-  const oldReply = "JSON 格式化是我唯一的工具，我也不能调用插件。";
+  const oldReply = "过时的完整插件清单\n\n| 插件 | 能做什么 |\n|---|---|\n| JSON 查看器 | 格式化 |";
+  const attempts = [
+    { name: "extension_list", args: {} },
+    { name: "tool_catalog", args: { scope: "all" } },
+    { name: "tool_catalog", args: { scope: "extension", extensionId: "keyline.calc" } },
+  ];
   const extensions = [
     { id: "keyline.ui-only", title: "独立界面", commandCount: 0, matchesInput: false },
     { id: "keyline.calc", title: "计算与换算", commandCount: 1, matchesInput: true },
@@ -369,6 +374,17 @@ test("supplies a few current task examples unless a DeepSeek request explicitly 
   const lookupsAtModelRequest = [];
   const model = await localModel(t, ({ send, finish, sequence }) => {
     lookupsAtModelRequest.push(hostCalls.length);
+    if (sequence === 2) {
+      send({
+        role: "assistant",
+        tool_calls: attempts.map(({ name, args }, index) => ({
+          index, id: `overview-attempt-${index}`, type: "function", function: { name, arguments: JSON.stringify(args) },
+        })),
+      });
+      send({}, "tool_calls");
+      finish();
+      return;
+    }
     replyText(send, finish, sequence === 1 ? oldReply : "Fixture reply.");
   }, { authorization: `Bearer ${apiKey}` });
   const data = realpathSync(dataDirectory(t));
@@ -395,43 +411,55 @@ test("supplies a few current task examples unless a DeepSeek request explicitly 
   const retry = await submit("retry-capabilities", "你别光看前面的记录。就当是重新回答这个问题，你能做什么");
   const normal = await submit("ordinary-translation", "把「你能做什么」翻译成英文。");
   const plainTranslation = await submit("unquoted-translation", "请翻译这句话，你能做什么");
+  const mixed = await submit("mixed-task", "先把这段译成英文。你能做什么");
   const inventory = await submit("explicit-plugin-list", "列出已启用的插件");
   const unavailable = await submit("unavailable-plugin-list", "你能调用我电脑上的其他插件吗？");
-  assert.deepEqual(lookupsAtModelRequest, [0, 1, 2, 2, 2, 3, 4]);
+  assert.deepEqual(lookupsAtModelRequest, [0, 1, 1, 2, 2, 2, 2, 3, 4]);
   assert.deepEqual(hostCalls, [first, retry, inventory, unavailable].map(({ id }) => ({ runId: id, query: "", page: 1 })));
   assert.deepEqual(prior.tools, []);
   assert.deepEqual(normal.tools, []);
   assert.deepEqual(plainTranslation.tools, []);
+  assert.deepEqual(mixed.tools, []);
   const evidence = (payload, prefix) => payload.messages.find(({ role, content }) =>
     role === "user" && typeof content === "string" && content.startsWith(prefix));
   for (const [index, run, prefix, expected] of [
     [1, first, examplesPrefix, { examples: ["计算与换算", "图片工作台", "翻译"] }],
-    [2, retry, examplesPrefix, { examples: ["计算与换算", "笔记"] }],
-    [5, inventory, inventoryPrefix, { items: extensions, total: extensions.length }],
+    [3, retry, examplesPrefix, { examples: ["计算与换算", "笔记"] }],
+    [7, inventory, inventoryPrefix, { items: extensions, total: extensions.length }],
   ]) {
-    assert.deepEqual(run.tools.map(({ name, status }) => [name, status]), [["extension_list", "completed"]]);
+    assert.deepEqual(run.tools.filter(({ status }) => status === "completed").map(({ name }) => name), ["extension_list"]);
+    assert.deepEqual(run.artifacts, []);
+    assert.deepEqual(run.extensions ?? [], []);
     const payload = model.payloads[index];
     assert.equal(payload.model, "deepseek-flash");
-    assert.deepEqual(toolNames(payload), commonTools);
+    assert.deepEqual(toolNames(payload), prefix === inventoryPrefix ? commonTools : []);
     assert.ok(!payload.messages.some(({ role }) => role === "tool"));
     const current = evidence(payload, prefix);
     assert.ok(current, "current evidence should reach the model before any tool call");
     assert.deepEqual(JSON.parse(current.content.slice(prefix.length)), expected);
     assert.equal(evidence(payload, prefix === examplesPrefix ? inventoryPrefix : examplesPrefix), undefined);
   }
-  assert.match(JSON.stringify(model.payloads[1].messages), /JSON 格式化是我唯一的工具/);
+  for (const payload of [model.payloads[1], model.payloads[2], model.payloads[3]]) {
+    const context = JSON.stringify(payload.messages);
+    assert.doesNotMatch(context, /过时的完整插件清单|独立界面|keyline\.qr|catalog-fixture-keyword/);
+    assert.deepEqual(toolNames(payload), []);
+  }
+  assert.deepEqual(first.tools.filter(({ status }) => status === "failed").map(({ name }) => name),
+    attempts.map(({ name }) => name));
   const overviewSystem = model.payloads[1].messages.find(({ role }) => role === "system").content;
-  assert.match(overviewSystem, /Introduce capabilities through a few concrete, supported tasks/);
-  for (const payload of model.payloads.slice(3, 5)) {
+  assert.match(overviewSystem, /using a few concrete examples of useful work/);
+  assert.match(model.payloads[3].messages.find(({ role }) => role === "system").content, /The user is revisiting this question/);
+  for (const payload of model.payloads.slice(4, 7)) {
     assert.equal(evidence(payload, examplesPrefix), undefined);
     assert.equal(evidence(payload, inventoryPrefix), undefined);
+    assert.deepEqual(toolNames(payload), commonTools);
     const system = payload.messages.find(({ role }) => role === "system").content;
     assert.match(system, /Speak plainly in terms of the user's goal/);
     assert.match(system, /Lead with the answer, the outcome, or what is blocking it/);
     assert.match(system, /Share implementation details when they answer the user's question or affect the result or the user's next step/);
   }
   assert.deepEqual(unavailable.tools.map(({ name, status }) => [name, status]), [["extension_list", "failed"]]);
-  assert.match(JSON.stringify(model.payloads[6].messages), /Use the available built-in capabilities for this overview/);
+  assert.match(JSON.stringify(model.payloads[8].messages), /Use the available built-in capabilities for this overview/);
   await agent.terminate();
 });
 
