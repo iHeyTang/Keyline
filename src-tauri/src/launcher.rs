@@ -492,7 +492,7 @@ async fn focus_context_detail(window: WebviewWindow, context_id: String) -> Resu
                 }
                 #[cfg(target_os = "macos")]
                 {
-                    platform::focus_context_detail(&detail).map_err(|error| error.to_string())?;
+                    platform::focus_interactive_window(&detail).map_err(|error| error.to_string())?;
                     context::set_passive_menu(None);
                 }
                 Ok(())
@@ -623,6 +623,10 @@ fn open_panel(window: &WebviewWindow, new_session: bool) -> tauri::Result<()> {
     }
     let _ = window.emit_to(window.label(), "panel-motion", "opening");
     #[cfg(target_os = "macos")]
+    if window.label() == "launcher" {
+        platform::sync_pinned_window_levels(window.app_handle(), true, false);
+    }
+    #[cfg(target_os = "macos")]
     let shown = if window.label() == "context" {
         platform::show_context_menu(window)
     } else {
@@ -632,6 +636,10 @@ fn open_panel(window: &WebviewWindow, new_session: bool) -> tauri::Result<()> {
     let shown = window.show().and_then(|()| window.set_focus());
     if new_session && shown.is_err() {
         raycast::close_window_views(window.app_handle(), window.label());
+    }
+    #[cfg(target_os = "macos")]
+    if shown.is_err() && window.label() == "launcher" {
+        pinned::sync_window_levels(window.app_handle());
     }
 
     #[cfg(target_os = "macos")]
@@ -663,6 +671,8 @@ fn finish_panel_close(window: &WebviewWindow, started: Instant) -> tauri::Result
     } else {
         window.state::<PreviousFocus>().0.lock().unwrap().take();
         window.hide()?;
+        #[cfg(target_os = "macos")]
+        pinned::sync_window_levels(window.app_handle());
         window.emit("panel-closed", ())
     }
 }
@@ -759,6 +769,8 @@ fn suspend_launcher(window: &WebviewWindow) -> tauri::Result<()> {
         *suspended.0.lock().unwrap() = false;
         return Err(error);
     }
+    #[cfg(target_os = "macos")]
+    platform::sync_pinned_window_levels(window.app_handle(), false, true);
     Ok(())
 }
 
@@ -1098,6 +1110,7 @@ pub fn run() {
             pinned::open_pinned_extension,
             pinned::take_pinned_extension,
             pinned::close_pinned_extension,
+            pinned::set_pinned_always_on_top,
             dismiss_context,
             focus_context_detail,
             set_context_panel_height,
@@ -1257,6 +1270,8 @@ pub fn run() {
             });
             #[cfg(target_os = "macos")]
             platform::observe_system_colors(app.handle());
+            #[cfg(target_os = "macos")]
+            platform::install_pinned_window_shortcut(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| match (window.label(), event) {
@@ -1276,11 +1291,21 @@ pub fn run() {
             (label @ ("launcher" | "context"), WindowEvent::Focused(false))
                 if extensions::files::has_open_dialog(window.app_handle(), label) => {}
             ("launcher", WindowEvent::Focused(false)) => {
-                if let Some(window) = window.app_handle().get_webview_window("launcher") {
-                    if let Err(error) = suspend_launcher(&window) {
-                        eprintln!("Could not hide launcher: {error}");
+                let handle = window.app_handle().clone();
+                // Let the window manager complete the focus handoff before ordering
+                // the old key window out, particularly when a pin becomes key.
+                tauri::async_runtime::spawn_blocking(move || {
+                    let app = handle.clone();
+                    if let Err(error) = handle.run_on_main_thread(move || {
+                        if let Some(window) = app.get_webview_window("launcher") {
+                            if let Err(error) = suspend_launcher(&window) {
+                                eprintln!("Could not hide launcher: {error}");
+                            }
+                        }
+                    }) {
+                        eprintln!("Could not dispatch launcher dismissal: {error}");
                     }
-                }
+                });
             }
             (
                 "launcher",
@@ -1322,6 +1347,10 @@ pub fn run() {
             (label, WindowEvent::Destroyed) if pinned::is_pinned_label(label) => {
                 pinned::destroy(window.app_handle(), label);
             }
+            #[cfg(target_os = "macos")]
+            (label, WindowEvent::Focused(_)) if pinned::is_pinned_label(label) => {
+                pinned::sync_window_levels(window.app_handle());
+            }
             _ => {}
         })
         .build(tauri::generate_context!())
@@ -1332,6 +1361,7 @@ pub fn run() {
                 {
                     extensions::system_utilities::shutdown_mole_monitor();
                     platform::stop_observing_system_colors();
+                    platform::remove_pinned_window_shortcut();
                 }
                 if let Some(window) = app.get_webview_window("launcher") {
                     geometry::observe(&window);

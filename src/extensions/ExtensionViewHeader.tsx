@@ -19,6 +19,11 @@ export const PinExtensionNavigation = createContext<{
   disabled?: boolean;
 } | null>(null);
 
+export const PinnedWindowTopmost = createContext<{
+  enabled: boolean;
+  setEnabled(enabled: boolean): void;
+} | null>(null);
+
 function PinExtensionButton({ capture }: { capture?: CaptureView }) {
   const navigation = useContext(PinExtensionNavigation);
   const [pending, setPending] = useState(false);
@@ -78,6 +83,39 @@ function OpenInLauncherButton({ capture }: { capture?: CaptureView }) {
   );
 }
 
+function AlwaysOnTopButton() {
+  const topmost = useContext(PinnedWindowTopmost);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  if (!topmost) return null;
+
+  async function toggle() {
+    if (!topmost || pending) return;
+    setPending(true);
+    setError("");
+    try {
+      const enabled = !topmost.enabled;
+      await invoke("set_pinned_always_on_top", { enabled });
+      topmost.setEnabled(enabled);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "无法切换置顶。");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <div className="pin-extension-window">
+    <Button variant="capsule" iconOnly aria-label="始终置顶" aria-pressed={topmost.enabled}
+      title={topmost.enabled ? "取消置顶" : "始终置顶"} disabled={pending} onClick={() => void toggle()}>
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+        <path d="M3.25 3.5h9.5M8 12.5v-6m-3 3 3-3 3 3"
+          stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </Button>
+    {error && <span className="pin-extension-error error-text" role="alert">{error}</span>}
+  </div>;
+}
+
 interface ExtensionViewHeaderProps {
   title: string;
   onBack: () => void;
@@ -113,6 +151,7 @@ export function ExtensionViewHeader({ title, onBack, backRef, backDisabled, pinn
       {children && <div className="extension-view-accessories">{children}</div>}
       <OpenInLauncherButton capture={captureForLauncher} />
       <PinExtensionButton capture={captureForLauncher} />
+      {pinned && <AlwaysOnTopButton />}
     </header>
   );
 }

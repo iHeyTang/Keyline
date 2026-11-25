@@ -18,6 +18,7 @@ pub(super) struct PinnedExtensions(Mutex<HashMap<String, PinnedExtension>>);
 struct PinnedExtension {
     scope: Scope,
     boot: Option<Receiver<Value>>,
+    always_on_top: bool,
 }
 
 enum Scope {
@@ -30,6 +31,28 @@ enum Scope {
 
 pub(crate) fn is_pinned_label(label: &str) -> bool {
     label.starts_with(PREFIX)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn window_preferences(app: &AppHandle) -> Vec<(String, bool)> {
+    app.state::<PinnedExtensions>()
+        .0
+        .lock()
+        .map(|windows| {
+            windows
+                .iter()
+                .map(|(label, entry)| (label.clone(), entry.always_on_top))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_window_levels(app: &AppHandle) {
+    let launcher_open = app
+        .get_webview_window("launcher")
+        .is_some_and(|launcher| launcher.is_visible().unwrap_or(false));
+    platform::sync_pinned_window_levels(app, launcher_open, false);
 }
 
 fn inspect_scope<T>(app: &AppHandle, label: &str, inspect: impl FnOnce(&Scope) -> T) -> Option<T> {
@@ -195,6 +218,7 @@ pub(super) async fn open_pinned_extension(
             PinnedExtension {
                 scope,
                 boot: Some(receive),
+                always_on_top: false,
             },
         );
     if transfer.is_some() {
@@ -231,6 +255,14 @@ pub(super) async fn open_pinned_extension(
         let _ = pinned.destroy();
         return Err(error);
     }
+    #[cfg(target_os = "macos")]
+    {
+        let target = pinned.clone();
+        let _ = pinned.run_on_main_thread(move || {
+            let _ = platform::focus_interactive_window(&target);
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
     let _ = pinned.set_focus();
     // The boot command may arrive as soon as the WebView is created. Publish
     // only after the native window and any transferred worker are available.
@@ -251,10 +283,45 @@ async fn show_window(window: &WebviewWindow) -> Result<(), String> {
     window
         .run_on_main_thread(move || {
             let result = platform::configure_window(&pinned).and_then(|()| pinned.show());
+            #[cfg(target_os = "macos")]
+            if result.is_ok() {
+                sync_window_levels(pinned.app_handle());
+            }
             let _ = send.try_send(result.map_err(extensions::friendly));
         })
         .map_err(extensions::friendly)?;
     ready.recv().await.ok_or("无法显示固定的扩展窗口。")?
+}
+
+#[tauri::command]
+pub(super) async fn set_pinned_always_on_top(
+    window: WebviewWindow,
+    enabled: bool,
+) -> Result<(), String> {
+    let (send, mut ready) = channel(1);
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let update = || -> Result<(), String> {
+                let state = target.state::<PinnedExtensions>();
+                let mut windows = state.0.lock().map_err(extensions::friendly)?;
+                let entry = windows
+                    .get_mut(target.label())
+                    .ok_or("此窗口不是固定的扩展窗口。")?;
+                #[cfg(not(target_os = "macos"))]
+                target
+                    .set_always_on_top(enabled)
+                    .map_err(extensions::friendly)?;
+                entry.always_on_top = enabled;
+                drop(windows);
+                #[cfg(target_os = "macos")]
+                sync_window_levels(target.app_handle());
+                Ok(())
+            };
+            let _ = send.try_send(update());
+        })
+        .map_err(extensions::friendly)?;
+    ready.recv().await.ok_or("无法更新窗口置顶状态。")?
 }
 
 #[tauri::command]
@@ -294,5 +361,7 @@ pub(super) fn destroy(app: &AppHandle, label: &str) {
         extensions::web_commands::close_window_commands(app, label);
         #[cfg(target_os = "macos")]
         extensions::system_utilities::stop_mole_monitor_window(label);
+        #[cfg(target_os = "macos")]
+        sync_window_levels(app);
     }
 }

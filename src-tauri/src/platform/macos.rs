@@ -8,15 +8,15 @@ use objc2::{
     define_class, msg_send,
     rc::{autoreleasepool, Retained},
     runtime::AnyClass,
-    sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
+    sel, AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSApplication,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSApplication, NSBackingStoreType,
     NSApplicationActivationOptions, NSAutoresizingMaskOptions, NSBitmapImageFileType,
     NSBitmapImageRep, NSColor, NSEvent, NSGlassEffectView, NSGlassEffectViewStyle,
     NSGraphicsContext, NSRunningApplication, NSScreen, NSView, NSViewLayerContentsRedrawPolicy,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindow, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWorkspace,
+    NSWindow, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSBundle, NSDataBase64EncodingOptions, NSDictionary, NSFileManager, NSObjectProtocol, NSPoint,
@@ -28,8 +28,10 @@ use objc2_core_graphics::{CGBlendMode, CGContext, CGPath};
 use super::{AppEntry, CONTEXT_SHADOW_INSET, LAUNCHER_SHADOW_INSET};
 
 mod dialogs;
+mod pinned_windows;
 mod system_colors;
 pub(crate) use dialogs::{panel_confirm, run_panel_modal};
+pub(crate) use pinned_windows::{install_pinned_window_shortcut, remove_pinned_window_shortcut, sync_pinned_window_levels};
 pub use system_colors::{observe_system_colors, read_system_colors, stop_observing_system_colors};
 
 pub type FocusAnchor = i32;
@@ -129,6 +131,43 @@ define_class!(
     }
 );
 
+fn panel_shadow_window(window: &NSWindow) -> Option<Retained<NSWindow>> {
+    window.childWindows()?.iter().find(|child| {
+        child.contentView().is_some_and(|view| view.isKindOfClass(PanelShadow::class()))
+    })
+}
+
+fn attach_panel_shadow(
+    window: &NSWindow,
+    marker: MainThreadMarker,
+    appearance: PanelAppearance,
+    bounds: NSRect,
+) {
+    // Keep actual shadow pixels out of the panel's mouse-down hit region.
+    unsafe {
+        let shadow: Retained<PanelShadow> = msg_send![super(PanelShadow::alloc(marker).set_ivars(appearance)), initWithFrame: bounds];
+        shadow.setWantsLayer(true);
+        shadow.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::DuringViewResize);
+        let child = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(marker),
+            window.frame(),
+            NSWindowStyleMask::Borderless,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        child.setReleasedWhenClosed(false);
+        child.setOpaque(false);
+        child.setBackgroundColor(Some(&NSColor::clearColor()));
+        child.setHasShadow(false);
+        child.setIgnoresMouseEvents(true);
+        child.setExcludedFromWindowsMenu(true);
+        child.setLevel(window.level());
+        child.setCollectionBehavior(window.collectionBehavior() | NSWindowCollectionBehavior::IgnoresCycle);
+        child.setContentView(Some(&shadow));
+        window.addChildWindow_ordered(&child, NSWindowOrderingMode::Below);
+    }
+}
+
 pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     let window_label = window.label();
     let appearance = PanelAppearance::new(window_label);
@@ -167,11 +206,7 @@ pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
             | NSAutoresizingMaskOptions::ViewHeightSizable;
         window.setContentView(Some(&shell));
         if appearance.inset > 0.0 {
-            let shadow: Retained<PanelShadow> = msg_send![super(PanelShadow::alloc(marker).set_ivars(appearance)), initWithFrame: shell_frame];
-            shadow.setAutoresizingMask(resizing);
-            shadow.setWantsLayer(true);
-            shadow.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::DuringViewResize);
-            shell.addSubview(&shadow);
+            attach_panel_shadow(window, marker, appearance, shell_frame);
         }
         content.setAutoresizingMask(resizing);
         content.setWantsLayer(true);
@@ -301,9 +336,9 @@ pub fn show_context_menu(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn focus_context_detail(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+pub fn focus_interactive_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     let marker = MainThreadMarker::new()
-        .ok_or_else(|| std::io::Error::other("context detail must be focused on the main thread"))?;
+        .ok_or_else(|| std::io::Error::other("window must be focused on the main thread"))?;
     let pointer = window.ns_window()?;
     let app = NSApplication::sharedApplication(marker);
     if app.respondsToSelector(sel!(activate)) {
@@ -366,12 +401,8 @@ pub fn set_panel_frame(
     );
     if window.frame() != frame {
         window.setFrame_display(frame, false);
-        // configure_window installs the shadow as the shell's first child.
-        if let Some(shadow) = window
-            .contentView()
-            .and_then(|shell| shell.subviews().firstObject())
-        {
-            shadow.setNeedsDisplay(true);
+        if let Some(shadow) = panel_shadow_window(window) {
+            shadow.setFrame_display(frame, true);
         }
     }
     Ok(())
@@ -384,6 +415,9 @@ pub fn set_panel_opacity(window: &tauri::WebviewWindow, opacity: f64) -> tauri::
     // A direct assignment establishes the opacity before ordering the window on screen.
     let window = unsafe { &*pointer.cast::<NSWindow>() };
     window.setAlphaValue(opacity);
+    if let Some(shadow) = panel_shadow_window(window) {
+        shadow.setAlphaValue(opacity);
+    }
     Ok(())
 }
 
@@ -400,6 +434,9 @@ pub fn animate_panel_opacity(
     NSAnimationContext::beginGrouping();
     NSAnimationContext::currentContext().setDuration(duration.as_secs_f64());
     window.animator().setAlphaValue(opacity);
+    if let Some(shadow) = panel_shadow_window(window) {
+        shadow.animator().setAlphaValue(opacity);
+    }
     NSAnimationContext::endGrouping();
     Ok(())
 }

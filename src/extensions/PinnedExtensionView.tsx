@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ExtensionViewHeader } from "./ExtensionViewHeader";
+import { ExtensionViewHeader, PinnedWindowTopmost } from "./ExtensionViewHeader";
 import { loadRegisteredExtensions, restorePinnedPackageView } from "./registry";
 import { PinnedRaycastView } from "./raycast/PinnedRaycastView";
 import type { PinnedExtensionLaunch } from "./pinned-extension";
@@ -9,6 +9,7 @@ export function PinnedExtensionView() {
   const [view, setView] = useState<ReactElement>();
   const [error, setError] = useState("");
   const [title, setTitle] = useState("扩展");
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const onClose = () => {
     void invoke("close_pinned_extension").catch(() => setError("无法关闭扩展窗口。"));
   };
@@ -37,7 +38,9 @@ export function PinnedExtensionView() {
     return () => { active = false; };
   }, []);
 
-  if (view && !error) return view;
+  if (view && !error) return <PinnedWindowTopmost.Provider value={{ enabled: alwaysOnTop, setEnabled: setAlwaysOnTop }}>
+    {view}
+  </PinnedWindowTopmost.Provider>;
   return <main className="launcher">
     <ExtensionViewHeader title={title} onBack={onClose} pinned />
     {error ? <p className="action-error" role="alert">{error}</p> :

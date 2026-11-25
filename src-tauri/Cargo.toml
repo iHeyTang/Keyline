@@ -33,7 +33,7 @@ rfd = { version = "=0.17.2", default-features = false }
 objc2 = "0.6"
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "objc2-core-graphics"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColor", "CGContext", "CGPath", "CGGeometry"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAccessibility", "NSAnimation", "NSAnimationContext", "NSAppearance", "NSApplication", "NSResponder", "NSRunningApplication", "NSScreen", "NSWindow", "NSWorkspace", "NSGlassEffectView", "NSVisualEffectView", "NSColor", "NSColorSpace", "NSView", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSGraphicsContext", "NSPasteboard", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "libc"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAccessibility", "NSAnimation", "NSAnimationContext", "NSAppearance", "NSApplication", "NSApplicationScripting", "NSResponder", "NSRunningApplication", "NSScreen", "NSWindow", "NSWorkspace", "NSGlassEffectView", "NSVisualEffectView", "NSColor", "NSColorSpace", "NSView", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSGraphicsContext", "NSPasteboard", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "libc"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSFileManager", "NSString", "NSDictionary", "NSData", "NSNotification", "NSOperation"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
