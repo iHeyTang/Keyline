@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemMessage, type AssistantMessage, type Message, type Model, type Api, type UserMessage } from "@earendil-works/pi-ai";
+import type { FollowUp } from "./follow-up.ts";
 import { boundText, type Artifact, type Checkpoint } from "./protocol.ts";
 import type { HistoricalRun } from "./store.ts";
 import type { Episode, MemoryVersion } from "./memory.ts";
@@ -75,6 +76,16 @@ function checkpointMessage(checkpoint: Checkpoint, timestamp: number): UserMessa
     JSON.stringify(checkpoint), timestamp);
 }
 
+function quotedAttempt(entry: HistoricalRun, timestamp: number, checkpoint?: Checkpoint): UserMessage {
+  const record = checkpoint ? { checkpoint } : {
+    request: entry.userText,
+    reply: entry.assistantText,
+    status: entry.status,
+    attachments: entry.refs.map(({ id, name, mimeType, size }) => ({ id, name, mimeType, size })),
+  };
+  return user("Quoted prior attempt for review (background only).\n" + JSON.stringify(record), timestamp);
+}
+
 export function makeCheckpoint(
   ids: { userId: string; assistantId: string },
   request: string,
@@ -119,6 +130,7 @@ function groupTurns(messages: AgentMessage[]) {
 
 export function buildContext({
   messages, limit, history, memories, matchesMemoryScope, template, turnCheckpoints, episodes, ambiguousTask,
+  followUp, capabilityEvidence,
 }: {
   messages: AgentMessage[];
   limit: number;
@@ -129,14 +141,17 @@ export function buildContext({
   matchesMemoryScope: (scope: string) => boolean;
   template: AssistantMessage;
   turnCheckpoints: Checkpoint[];
+  followUp?: FollowUp;
+  capabilityEvidence?: UserMessage;
 }) {
   const head = getCurrentSystemMessage(messages);
-  const system = head ? [head] : [];
+  const system = head ? [followUp ? { ...head, content: head.content + "\n\n" + followUp.guidance } : head] : [];
   const current = messages.find((message) => message.role === "user");
   if (!current) throw new Error("缺少本次请求。");
+  const evidence = capabilityEvidence ? [capabilityEvidence] : [];
   const turns = groupTurns(messages);
   const latest = turns.pop() ?? [];
-  let remaining = limit - ENVELOPE_RESERVE - [...system, current, ...latest]
+  let remaining = limit - ENVELOPE_RESERVE - [...system, ...evidence, current, ...latest]
     .reduce((size, message) => size + measureMessage(message), 0);
   if (remaining < 0) throw new Error(BUDGET_ERROR);
 
@@ -199,7 +214,8 @@ export function buildContext({
   const firstCheckpoint = history.findIndex(({ checkpoint }) => checkpoint !== null);
   for (let index = history.length - 1; index >= 0; index--) {
     const entry = history[index];
-    const full: AgentMessage[] = [
+    const quoted = followUp?.runIds.has(entry.id);
+    const full: AgentMessage[] = quoted ? [quotedAttempt(entry, entry.updatedAt)] : [
       user(entry.userText + attachmentText(entry.refs), entry.createdAt),
       ...(entry.assistantText ? [historicalText(template, entry.assistantText, entry.updatedAt)] : []),
     ];
@@ -214,8 +230,10 @@ export function buildContext({
       for (const artifact of entry.refs) refs.add(artifact.id);
       continue;
     }
-    if (!entry.checkpoint || !choose([checkpointMessage(entry.checkpoint, entry.createdAt)])) continue;
-    older.unshift([checkpointMessage(entry.checkpoint, entry.createdAt)]);
+    if (!entry.checkpoint) continue;
+    const background = quoted ? quotedAttempt(entry, entry.createdAt, entry.checkpoint) : checkpointMessage(entry.checkpoint, entry.createdAt);
+    if (!choose([background])) continue;
+    older.unshift([background]);
     compacted.push(entry.checkpoint);
     includedHistory.push(entry);
     for (const id of entry.checkpoint.refs) refs.add(id);
@@ -223,7 +241,7 @@ export function buildContext({
 
   return {
     messages: [
-      ...system, ...older.flat(), ...episodeMessages, ...memoryMessages, ...currentCheckpoints, current, ...recentTurns.flat(), ...latest,
+      ...system, ...older.flat(), ...episodeMessages, ...memoryMessages, ...currentCheckpoints, ...evidence, current, ...recentTurns.flat(), ...latest,
     ] as Message[],
     usedMemories,
     includedHistory: includedHistory.map(({ id }) => id),

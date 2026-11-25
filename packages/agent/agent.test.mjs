@@ -115,6 +115,23 @@ function dataDirectory(t) {
   return data;
 }
 
+function mockDeepSeekFetch(data, baseUrl) {
+  const preload = join(data, "mock-deepseek.mjs");
+  const localOrigin = new URL(baseUrl).origin;
+  writeFileSync(preload, `
+    const fetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (url.origin !== "https://api.deepseek.com") throw new Error("Unexpected network origin: " + url.origin);
+      return fetch(${JSON.stringify(localOrigin)} + url.pathname, {
+        method: request.method, headers: request.headers, body: await request.text(), signal: request.signal,
+      });
+    };
+  `);
+  return pathToFileURL(preload).href;
+}
+
 function boot(t, data, host = () => { throw new Error("Unexpected host RPC"); }, preload) {
   const child = spawn(node, [
     "--permission", `--allow-fs-read=${dirname(runner)}`, `--allow-fs-read=${data}`,
@@ -335,49 +352,115 @@ test("discovers ordinary plugins, uses matching values, and persists a view hand
   await restored.terminate();
 });
 
-test("guides capability answers from active extensions despite conflicting chat history", { timeout: 15_000 }, async (t) => {
+test("verifies the current extension inventory before a DeepSeek capability answer, even if the model would reply directly", { timeout: 15_000 }, async (t) => {
+  const apiKey = "fixture-deepseek-key";
   const oldReply = "JSON 格式化是我唯一的工具，我也不能调用插件。";
   const extensions = [
-    { id: "keyline.calc", title: "计算与换算", commandCount: 1 },
-    { id: "keyline.images", title: "图片工作台", commandCount: 3 },
-    { id: "keyline.translate", title: "翻译", commandCount: 1 },
+    { id: "keyline.calc", title: "计算与换算", commandCount: 1, matchesInput: true },
+    { id: "keyline.images", title: "图片工作台", commandCount: 3, matchesInput: false },
+    { id: "keyline.translate", title: "翻译", commandCount: 1, matchesInput: true },
   ];
+  const updated = [extensions[0], { id: "keyline.notes", title: "笔记", commandCount: 2, matchesInput: true }];
+  const evidencePrefix = "Current Keyline extension inventory (verified locally for this reply):\n";
   const hostCalls = [];
-  const model = await localModel(t, ({ payload, send, finish, sequence }) => {
-    assert.deepEqual(toolNames(payload), commonTools);
-    if (sequence === 1) {
-      replyText(send, finish, oldReply);
-    } else if (sequence === 2) {
-      assert.ok(payload.messages.some(({ role, content }) => role === "assistant" && content === oldReply));
-      const guidance = payload.messages.find(({ role }) => role === "system")?.content;
-      assert.match(guidance, /For a general question about what you can do[^.]*call extension_list before answering/);
-      assert.match(guidance, /Previous capability descriptions[^.]*do not establish current capabilities/);
-      assert.deepEqual(hostCalls, []);
-      callTool(send, "extension_list", "discover-capabilities", {});
-      finish();
-    } else {
-      assert.equal(sequence, 3);
-      const result = payload.messages.find(({ tool_call_id }) => tool_call_id === "discover-capabilities");
-      assert.deepEqual(JSON.parse(result.content), { items: extensions, total: extensions.length });
-      replyText(send, finish, "我可以整理信息和读取附件，还能使用已启用扩展做计算与换算、处理图片、翻译。");
-    }
-  });
-  const agent = boot(t, dataDirectory(t), (method, args) => {
+  const lookupsAtModelRequest = [];
+  const model = await localModel(t, ({ send, finish, sequence }) => {
+    lookupsAtModelRequest.push(hostCalls.length);
+    const answer = sequence === 1 ? oldReply
+      : sequence === 6 ? "暂时无法核实当前启用的扩展。" : "我能使用当前已启用的扩展。";
+    replyText(send, finish, answer);
+  }, { authorization: `Bearer ${apiKey}` });
+  const data = realpathSync(dataDirectory(t));
+  const agent = boot(t, data, (method, args) => {
     assert.equal(method, "extension.list");
     hostCalls.push(args);
-    return { items: extensions, total: extensions.length };
-  });
-  const send = async (requestId, text) => {
-    const { runId } = await agent.request("send", { requestId, text, connection: model.connection });
+    if (hostCalls.length === 3) throw new Error("扩展目录暂时无法读取。");
+    const items = hostCalls.length === 1 ? extensions : updated;
+    return {
+      items: items.map((item) => ({ ...item, keywords: ["catalog-fixture-keyword"] })),
+      total: items.length,
+    };
+  }, mockDeepSeekFetch(data, model.connection.baseUrl));
+  const connection = { provider: "deepseek", model: "deepseek-flash", apiKey, primaryLanguage: "zh-CN" };
+  const submit = async (requestId, text) => {
+    const { runId } = await agent.request("send", { requestId, text, connection });
     const snapshot = await agent.wait((state) => done(state, runId));
     const run = snapshot.runs.find(({ id }) => id === runId);
     assert.equal(run.status, "completed", run.error);
-    return { runId, reply: snapshot.messages.at(-1).text };
+    return run;
   };
-  assert.equal((await send("old-introduction", "介绍一下你自己")).reply, oldReply);
-  const { runId, reply } = await send("current-capabilities", "你能做什么");
-  assert.deepEqual(hostCalls, [{ runId, query: "", page: 1 }]);
-  assert.match(reply, /计算与换算、处理图片、翻译/);
+  const prior = await submit("old-introduction", "介绍一下你自己");
+  const first = await submit("current-capabilities", "你能做什么");
+  const retry = await submit("retry-capabilities", "你别光看前面的记录。就当是重新回答这个问题，你能做什么");
+  const normal = await submit("ordinary-translation", "把「你能做什么」翻译成英文。");
+  const plainTranslation = await submit("unquoted-translation", "请翻译这句话，你能做什么");
+  const unavailable = await submit("unavailable-plugin-list", "你能调用我电脑上的其他插件吗？");
+  assert.deepEqual(lookupsAtModelRequest, [0, 1, 2, 2, 2, 3]);
+  assert.deepEqual(hostCalls, [first, retry, unavailable].map(({ id }) => ({ runId: id, query: "", page: 1 })));
+  assert.deepEqual(prior.tools, []);
+  assert.deepEqual(normal.tools, []);
+  assert.deepEqual(plainTranslation.tools, []);
+  for (const [index, run, items] of [[1, first, extensions], [2, retry, updated]]) {
+    assert.deepEqual(run.tools.map(({ name, status }) => [name, status]), [["extension_list", "completed"]]);
+    const payload = model.payloads[index];
+    assert.equal(payload.model, "deepseek-flash");
+    assert.deepEqual(toolNames(payload), commonTools);
+    assert.ok(!payload.messages.some(({ role }) => role === "tool"));
+    const evidence = payload.messages.find(({ role, content }) =>
+      role === "user" && typeof content === "string" && content.startsWith(evidencePrefix));
+    assert.ok(evidence, "inventory should reach the model before any tool call");
+    assert.deepEqual(JSON.parse(evidence.content.slice(evidencePrefix.length)), { items, total: items.length });
+  }
+  assert.match(JSON.stringify(model.payloads[1].messages), /JSON 格式化是我唯一的工具/);
+  assert.ok(!model.payloads[3].messages.some(({ content }) =>
+    typeof content === "string" && content.startsWith(evidencePrefix)));
+  assert.deepEqual(unavailable.tools.map(({ name, status }) => [name, status]), [["extension_list", "failed"]]);
+  assert.match(JSON.stringify(model.payloads[5].messages), /current extension availability could not be verified/);
+  await agent.terminate();
+});
+
+test("places repeated or revised requests in review context without treating a different file or version as the same request", { timeout: 15_000 }, async (t) => {
+  const quotePrefix = "Quoted prior attempt for review (background only).\n";
+  const model = await localModel(t, ({ send, finish, sequence }) =>
+    replyText(send, finish, `Fixture answer ${sequence}.`));
+  const agent = boot(t, dataDirectory(t));
+  const submit = async (requestId, text, attachments) => {
+    const { runId } = await agent.request("send", { requestId, text, attachments, connection: model.connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    return model.payloads.at(-1).messages;
+  };
+  const system = (messages) => messages.find(({ role }) => role === "system").content;
+  const attempts = (messages) => messages.flatMap(({ role, content }) =>
+    role === "user" && typeof content === "string" && content.startsWith(quotePrefix)
+      ? [JSON.parse(content.slice(quotePrefix.length))] : []);
+  const release = "Which release is the package on?";
+  await submit("first-release-question", release);
+  const repeat = await submit("repeat-release-question", "WHICH release is the package on ？");
+  assert.match(system(repeat), /same request and attachments appeared in 1 recent turn/i);
+  assert.ok(attempts(repeat).some(({ request, reply }) => request === release && reply === "Fixture answer 1."));
+  assert.ok(!repeat.some(({ role, content }) => role === "assistant" && content === "Fixture answer 1."));
+  const again = await submit("repeated-release-question", release);
+  assert.match(system(again), /same request and attachments appeared in 2 recent turn/i);
+  assert.deepEqual(attempts(again).map(({ reply }) => reply), ["Fixture answer 1.", "Fixture answer 2."]);
+  const revision = await submit("verify-release", "Check again. Is that still the installed version?");
+  assert.match(system(revision), /latest wording contains a request to revisit or verify an answer/i);
+  assert.ok(attempts(revision).some(({ reply }) => reply === "Fixture answer 3."));
+  assert.ok(!revision.some(({ role, content }) => role === "assistant" && content === "Fixture answer 3."));
+
+  const upload = (version) => [{
+    name: "manifest.txt", mimeType: "text/plain", base64: Buffer.from(`version=${version}`).toString("base64"),
+  }];
+  const fileQuestion = "Which release does this manifest require?";
+  await submit("original-manifest", fileQuestion, upload("1.2"));
+  const otherFile = await submit("changed-manifest", fileQuestion, upload("1.3"));
+  assert.doesNotMatch(system(otherFile), /same request and attachments appeared/i);
+  assert.deepEqual(attempts(otherFile), []);
+  await submit("first-version", "Why does release 1.2 fail?");
+  const otherVersion = await submit("other-version", "Why does release 1.3 fail?");
+  assert.doesNotMatch(system(otherVersion), /same request and attachments appeared/i);
+  assert.deepEqual(attempts(otherVersion), []);
   await agent.terminate();
 });
 
@@ -633,20 +716,7 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
     },
   });
   const data = realpathSync(dataDirectory(t));
-  const preload = join(data, "mock-deepseek.mjs");
-  const localOrigin = new URL(model.connection.baseUrl).origin;
-  writeFileSync(preload, `
-    const fetch = globalThis.fetch;
-    globalThis.fetch = async (input, init) => {
-      const request = new Request(input, init);
-      const url = new URL(request.url);
-      if (url.origin !== "https://api.deepseek.com") throw new Error("Unexpected network origin: " + url.origin);
-      return fetch(${JSON.stringify(localOrigin)} + url.pathname, {
-        method: request.method, headers: request.headers, body: await request.text(), signal: request.signal,
-      });
-    };
-  `);
-  const agent = boot(t, data, undefined, pathToFileURL(preload).href);
+  const agent = boot(t, data, undefined, mockDeepSeekFetch(data, model.connection.baseUrl));
   const connection = { provider: "deepseek", model: "deepseek-flash", apiKey, primaryLanguage: "zh-CN" };
   const { runId } = await agent.request("send", {
     requestId: "deepseek-search", text: "全国的 GDP 有多少？",
@@ -996,8 +1066,8 @@ test("automatically reviews ordinary dialogue for durable preferences and scoped
     assert.equal(payload.messages.at(-1)?.content, inputs[sequence - 1]?.[0]);
     if (sequence === 2) {
       const guidance = payload.messages.find(({ role }) => role === "system")?.content;
-      assert.match(guidance, /Keyline has one ongoing conversation/);
-      assert.match(guidance, /Do not invent session-only limits/);
+      assert.match(guidance, /one ongoing conversation/);
+      assert.match(guidance, /A reply, task or restart does not expire a choice/);
     }
     replyText(send, finish, inputs[sequence - 1][1]);
   }, {

@@ -21,6 +21,7 @@ export interface HistoricalRun extends Omit<Run, "tools" | "artifacts" | "thinki
   userText: string;
   assistantText: string | null;
   checkpoint: Checkpoint | null;
+  inputRefs: Artifact[];
   refs: Artifact[];
   memoryScopes: string[];
 }
@@ -365,16 +366,18 @@ export class AgentStore {
         AND NOT EXISTS (SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
           WHERE rv.run_id = r.id AND (mv.version IS NULL OR mv.corrected = 1 OR mv.valid_until <= ?))
       ORDER BY (tr.task_id = ?) DESC, r.rowid DESC LIMIT ?
-    `).all(runId, taskId ?? null, Number(includeRecent), limit + 1, Date.now(), taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "refs"> & {
+    `).all(runId, taskId ?? null, Number(includeRecent), limit + 1, Date.now(), taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "inputRefs" | "refs"> & {
       checkpoint: string | null;
       attachments: string; chronology: number;
     })[];
     const scopes = this.db.prepare("SELECT DISTINCT scope FROM run_memory WHERE run_id = ?");
     return rows.sort((left, right) => left.chronology - right.chronology).map(({ checkpoint, attachments, chronology: _chronology, ...row }) => {
-      const artifacts = [...unpack<Artifact[]>(attachments), ...this.runArtifacts(row.id)];
+      const inputRefs = unpack<Artifact[]>(attachments);
+      const artifacts = [...inputRefs, ...this.runArtifacts(row.id)];
       return {
         ...row,
         checkpoint: checkpoint ? unpack<Checkpoint>(checkpoint) : null,
+        inputRefs,
         refs: [...new Map(artifacts.map((artifact) => [artifact.id, artifact])).values()],
         memoryScopes: [...new Set([
           ...(scopes.all(row.id) as { scope: string }[]).map(({ scope }) => scope),
