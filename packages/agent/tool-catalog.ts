@@ -64,7 +64,7 @@ export function extensionList(list: (query: string, page: number) => Promise<unk
   return {
     name: EXTENSION_LIST,
     label: "查找扩展",
-    description: "List or search enabled Keyline extensions by name or capability. Results give extension IDs and command counts. Load one extension's commands with tool_catalog once selected.",
+    description: "List or search currently enabled Keyline extensions by name or capability. Call this for a general overview of current capabilities or to find an extension for a task. Results give extension IDs and command counts. Load one extension's commands with tool_catalog when its exact operations are needed.",
     parameters: {
       type: "object",
       properties: {

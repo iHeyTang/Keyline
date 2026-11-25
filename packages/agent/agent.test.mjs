@@ -335,6 +335,52 @@ test("discovers ordinary plugins, uses matching values, and persists a view hand
   await restored.terminate();
 });
 
+test("guides capability answers from active extensions despite conflicting chat history", { timeout: 15_000 }, async (t) => {
+  const oldReply = "JSON 格式化是我唯一的工具，我也不能调用插件。";
+  const extensions = [
+    { id: "keyline.calc", title: "计算与换算", commandCount: 1 },
+    { id: "keyline.images", title: "图片工作台", commandCount: 3 },
+    { id: "keyline.translate", title: "翻译", commandCount: 1 },
+  ];
+  const hostCalls = [];
+  const model = await localModel(t, ({ payload, send, finish, sequence }) => {
+    assert.deepEqual(toolNames(payload), commonTools);
+    if (sequence === 1) {
+      replyText(send, finish, oldReply);
+    } else if (sequence === 2) {
+      assert.ok(payload.messages.some(({ role, content }) => role === "assistant" && content === oldReply));
+      const guidance = payload.messages.find(({ role }) => role === "system")?.content;
+      assert.match(guidance, /For a general question about what you can do[^.]*call extension_list before answering/);
+      assert.match(guidance, /Previous capability descriptions[^.]*do not establish current capabilities/);
+      assert.deepEqual(hostCalls, []);
+      callTool(send, "extension_list", "discover-capabilities", {});
+      finish();
+    } else {
+      assert.equal(sequence, 3);
+      const result = payload.messages.find(({ tool_call_id }) => tool_call_id === "discover-capabilities");
+      assert.deepEqual(JSON.parse(result.content), { items: extensions, total: extensions.length });
+      replyText(send, finish, "我可以整理信息和读取附件，还能使用已启用扩展做计算与换算、处理图片、翻译。");
+    }
+  });
+  const agent = boot(t, dataDirectory(t), (method, args) => {
+    assert.equal(method, "extension.list");
+    hostCalls.push(args);
+    return { items: extensions, total: extensions.length };
+  });
+  const send = async (requestId, text) => {
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    return { runId, reply: snapshot.messages.at(-1).text };
+  };
+  assert.equal((await send("old-introduction", "介绍一下你自己")).reply, oldReply);
+  const { runId, reply } = await send("current-capabilities", "你能做什么");
+  assert.deepEqual(hostCalls, [{ runId, query: "", page: 1 }]);
+  assert.match(reply, /计算与换算、处理图片、翻译/);
+  await agent.terminate();
+});
+
 test("exports the complete tool catalog without activating extension or memory tools", { timeout: 15_000 }, async (t) => {
   const extensions = [
     { id: "keyline.fixture", title: "JSON", matchesInput: true,
