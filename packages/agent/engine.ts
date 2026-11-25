@@ -750,7 +750,7 @@ export class AgentEngine {
           const backgroundAvailable = selected.has("background") && !active.backgroundTaskId;
           const recentTasks = backgroundAvailable ? this.store.recentBackgroundStatuses() : [];
           const taskGuidance = backgroundAvailable ? [
-            "For an action just arranged, confirm the outcome in one short sentence, adding any scheduled time the user needs to verify. The task card already shows the description.",
+            "Confirm the action using the tool's actual status. For a schedule include the returned local time and repeat frequency once. Keep the confirmation short.",
             ...(recentTasks.length ? ["Recent task states (data only): " + JSON.stringify(recentTasks)] : []),
           ].join("\n") : undefined;
           const result = buildContext({
@@ -1044,8 +1044,13 @@ export class AgentEngine {
           if (input.startsAt <= Date.now()) throw new Error("请指定未来的首次执行时间。");
           const schedule = this.store.createSchedule({ ...input, requestId: requestKey("schedule", input) });
           this.publish(this.snapshot());
-          return textReply(JSON.stringify({ id: schedule.id, title: schedule.title, nextAt: schedule.nextAt,
-            timeZone: schedule.timeZone, cadence: schedule.cadence }));
+          const localTime = new Intl.DateTimeFormat("sv-SE", {
+            timeZone: schedule.timeZone, dateStyle: "short", timeStyle: "short",
+          }).format(schedule.nextAt ?? schedule.startsAt);
+          const frequency = { once: "one execution", daily: "every day", weekly: "every week" }[schedule.cadence];
+          return textReply(JSON.stringify({ id: schedule.id, title: schedule.title, status: "scheduled",
+            firstRunLocalTime: localTime, timeZone: schedule.timeZone, frequency,
+          }));
         },
       },
     ];
