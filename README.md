@@ -137,7 +137,7 @@ Keyline 扩展用一份 `keyline-extension.json` 声明可用入口、能力和�
 
 扩展视图的标题栏由 Keyline 绘制左侧的返回按钮和标题。工具视图可在右侧提供页面操作、选择器或状态，正文使用各自的布局。
 
-扩展用 `matcher` 注册一个回调，接收主面板的 `SearchContext` 或随境面板的 `DesktopContext`。Keyline 并行调度和取消过期查询，呈现命令标题、提供者和回车动作。随境结果页打开到主面板时，宿主移交同一份输入和页面捕获的状态。接口见 [Keyline SDK](packages/sdk/README.md)。
+扩展用 `matcher` 注册一个回调，接收主面板的 `SearchContext` 或随境面板的 `DesktopContext`。Keyline 并行调度和取消过期查询，显示命令标题和提供者。主面板底部还会提示回车将执行的动作。随境结果页打开到主面板时，宿主移交同一份输入和页面捕获的状态。接口见 [Keyline SDK](packages/sdk/README.md)。
 
 运行 `node examples/text-count/build.mjs`，导入 [文字统计示例](examples/text-count) 的 `dist/`，即可在主面板输入 `stats hello` 查看统计。选中文字时可以在随境打开同一个结果页，填备注并保存，然后用右上角按钮移交到主面板。
 
