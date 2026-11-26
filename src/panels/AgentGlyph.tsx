@@ -16,16 +16,17 @@ export function AgentBrainGlyph() {
 }
 
 export function AgentQuoteGlyph() {
-  return <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
-    stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M6.3 4.2C4.2 4.7 3 6.2 3 8.2v2.2h3.5V7H3.3m9.2-2.8C10.4 4.7 9.2 6.2 9.2 8.2v2.2h3.5V7H9.5" />
+  const mark = "M6.73 4.34a.55.55 0 0 1-.4.66c-1.08.27-1.85.88-2.24 1.74h1.36c.83 0 1.5.67 1.5 1.5V9.8c0 .83-.67 1.5-1.5 1.5H3.9c-.83 0-1.5-.67-1.5-1.5V8.56c0-2.43 1.43-4.02 3.67-4.62a.55.55 0 0 1 .66.4Z";
+  return <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+    <path d={mark} />
+    <path d={mark} transform="translate(6.65 0)" />
   </svg>;
 }
 
 export function AgentTopicGlyph({ create }: { create: boolean }) {
-  return <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
-    stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M3.3 2.8h9.4c.8 0 1.5.7 1.5 1.5v5c0 .8-.7 1.5-1.5 1.5H7.3L4 13.2v-2.4h-.7c-.8 0-1.5-.7-1.5-1.5v-5c0-.8.7-1.5 1.5-1.5Z" />
-    <path d={create ? "M8 4.9v3.8M6.1 6.8h3.8" : "M5.2 5.6h5.6M5.2 8h3.7"} />
+  return <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"
+    stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6 3h4a3.5 3.5 0 0 1 3.5 3.5v.8a3.5 3.5 0 0 1-3.5 3.5H7.15l-2.75 2v-2.24A3.5 3.5 0 0 1 2.5 7.3v-.8A3.5 3.5 0 0 1 6 3Z" />
+    <path d={create ? "M8 5.4v3M6.5 6.9h3" : "M6 5.8h4M6 8h2.7"} />
   </svg>;
 }
