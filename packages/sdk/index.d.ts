@@ -212,6 +212,7 @@ export interface KeylineClient {
     search(query: string): Promise<LocalPath[]>;
     open(path: string, mode?: PathMode): Promise<void>;
   };
+  readonly screen: { pickColor(): Promise<string | null> };
   readonly files: { save(name: string, data: Blob): Promise<boolean> };
   readonly hosts: {
     status(): Promise<HostsStatus>;

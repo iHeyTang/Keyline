@@ -1,6 +1,6 @@
 {
   "name": "@keyline/sdk",
-  "version": "0.12.2",
+  "version": "0.13.0",
   "description": "Framework-neutral SDK for Keyline extension views",
   "type": "module",
   "types": "./index.d.ts",

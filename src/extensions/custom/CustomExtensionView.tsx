@@ -30,6 +30,7 @@ interface CustomExtensionViewProps {
   canWriteImage?: boolean;
   canCaptureClipboard?: boolean;
   canGenerateText?: boolean;
+  canPickColor: boolean;
   canSaveFiles: boolean;
   canUseRecords: boolean;
   canSearchFiles: boolean;
@@ -86,7 +87,7 @@ function validHostsText(value: unknown): value is string {
 
 export function CustomExtensionView({
   extensionId, title, tool, input, layout, context, searchContext, primaryLanguage, state, standalone,
-  canCopy, canWriteImage, canCaptureClipboard, canGenerateText, canSaveFiles, canUseRecords, canSearchFiles,
+  canCopy, canWriteImage, canCaptureClipboard, canGenerateText, canPickColor, canSaveFiles, canUseRecords, canSearchFiles,
   canManageHosts, canManageMole, canManageHomebrew,
   onBack, onReady, onUse,
 }: CustomExtensionViewProps) {
@@ -259,6 +260,15 @@ export function CustomExtensionView({
           void invoke<string>("extension_ai_configuration_key", { extensionId }).then(
             (value) => send({ type: "response", id, ok: true, value }),
             (error: unknown) => fail(error, "无法读取 AI 配置版本。"),
+          );
+        } else if (data.method === "screen.pickColor" && canPickColor) {
+          void invoke<string | null>("extension_view_pick_color", { extensionId }).then(
+            (value) => {
+              if (frameWindow() !== event.source) return;
+              if (value) markUsed();
+              send({ type: "response", id, ok: true, value });
+            },
+            (error: unknown) => fail(error, "无法从屏幕取色。"),
           );
         } else if (data.method === "files.save" && canSaveFiles && record(args)
             && typeof args.name === "string" && args.name.length <= MAX_EXPORT_NAME_LENGTH

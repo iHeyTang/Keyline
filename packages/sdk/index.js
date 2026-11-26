@@ -307,6 +307,15 @@ function createClient() {
     },
     clipboard: { writeText, writeImage, captureStatus, setCaptureEnabled },
     ai: { generateText, getConfigurationKey },
+    screen: {
+      async pickColor() {
+        const value = await request("screen.pickColor");
+        if (value !== null && (typeof value !== "string" || !/^#[a-f0-9]{6}$/i.test(value))) {
+          throw new Error("Keyline returned an invalid screen color.");
+        }
+        return value;
+      },
+    },
     files: { save },
     hosts: {
       status: () => request("hosts.status", undefined, HOSTS_TIMEOUT_MS),

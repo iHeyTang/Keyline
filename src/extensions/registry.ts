@@ -72,6 +72,7 @@ function openPackage(
       canWriteImage: capabilities.includes("clipboard.writeImage"),
       canCaptureClipboard: capabilities.includes("clipboard.capture"),
       canGenerateText: capabilities.includes("ai.generateText"),
+      canPickColor: capabilities.includes("screen.pickColor"),
       canSaveFiles: capabilities.includes("files.save"),
       canSearchFiles: capabilities.includes("files.search"),
       canUseRecords: capabilities.includes("records"),
