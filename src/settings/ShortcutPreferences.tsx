@@ -259,7 +259,7 @@ export function ShortcutPreferences() {
       ) : loadError ? (
         <Button variant="text" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>重新读取</Button>
       ) : <p className="settings-note" role="status">正在读取快捷键…</p>}
-      {(loadError || error) && <p className="settings-error" role="alert">{loadError || error}</p>}
+      {(loadError || error) && <p className="settings-error keyline-error-text" role="alert">{loadError || error}</p>}
     </section>
   );
 }

@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { Button } from "../../packages/ui/index.js";
 import "./extension-actions.css";
 
 export function ExtensionConfirmation({ title, message, confirmLabel, busy, onConfirm, onCancel }: {
@@ -14,7 +15,7 @@ export function ExtensionConfirmation({ title, message, confirmLabel, busy, onCo
 
   return (
     <div className="extension-confirmation-backdrop">
-      <section className="extension-confirmation" role="alertdialog" aria-modal="true" aria-labelledby={titleId}
+      <section className="extension-confirmation keyline-dialog-surface" role="alertdialog" aria-modal="true" aria-labelledby={titleId}
         aria-describedby={message ? messageId : undefined} onKeyDown={(event) => {
           if (event.key !== "Tab") return;
           const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
@@ -27,8 +28,8 @@ export function ExtensionConfirmation({ title, message, confirmLabel, busy, onCo
         <h2 id={titleId}>{title}</h2>
         {message && <p id={messageId}>{message}</p>}
         <div className="extension-confirmation-actions">
-          <button type="button" autoFocus disabled={busy} onClick={onCancel}>取消</button>
-          <button type="button" className="extension-confirmation-destructive" disabled={busy} onClick={onConfirm}>{confirmLabel}</button>
+          <Button variant="text" autoFocus disabled={busy} onClick={onCancel}>取消</Button>
+          <Button variant="filled" data-destructive disabled={busy} onClick={onConfirm}>{confirmLabel}</Button>
         </div>
       </section>
     </div>

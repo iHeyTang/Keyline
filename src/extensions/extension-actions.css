@@ -20,10 +20,10 @@
   flex: 1;
   min-width: 0;
   color: var(--glass-secondary);
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
   overflow-wrap: anywhere;
 }
-.extension-action-status [role="alert"] { color: var(--system-destructive); }
+.extension-action-status [role="alert"] { color: var(--keyline-status-error); }
 .extension-action-controls { position: relative; min-width: 0; max-width: 100%; margin-inline-start: auto; }
 
 .extension-action-rail > .keyline-button { min-width: 0; }
@@ -55,32 +55,18 @@
   display: grid;
   place-items: center;
   padding: 24px;
-  background: var(--glass-dim);
+  background: var(--keyline-surface-scrim);
 }
 .extension-confirmation {
   width: min(100%, 360px);
   padding: 20px;
-  border-radius: 16px;
-  background: var(--glass-popover);
-  box-shadow: 0 8px 28px rgb(0 0 0 / 12%);
 }
-.extension-confirmation h2 { margin: 0; color: var(--glass-label); font-size: 16px; }
+.extension-confirmation h2 { margin: 0; color: var(--glass-label); font-size: var(--keyline-font-size-title); }
 .extension-confirmation p {
   margin: 8px 0 0;
   color: var(--glass-secondary);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--keyline-font-size-label);
+  line-height: var(--keyline-line-height-reading);
   overflow-wrap: anywhere;
 }
 .extension-confirmation-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-.extension-confirmation-actions button {
-  padding: 6px 12px;
-  border: 0;
-  border-radius: 7px;
-  background: var(--glass-control);
-  color: var(--glass-label);
-  font-size: 12px;
-}
-.extension-confirmation-actions button:not(:disabled) { cursor: pointer; }
-.extension-confirmation-actions button:is(:hover, :focus-visible):not(:disabled) { background: var(--glass-selection); }
-.extension-confirmation-actions .extension-confirmation-destructive { color: var(--system-destructive); }

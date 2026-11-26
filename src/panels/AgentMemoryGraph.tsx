@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MultiDirectedGraph } from "graphology";
 import Sigma from "sigma";
-import { Button, CapsuleSelect, Tooltip } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, TextField, Tooltip } from "../../packages/ui/index.js";
 import { describeMemoryScope, normalizeMemoryName } from "../../packages/agent/memory-scope";
 import type { MemoryGraph, MemoryGraphLink, MemoryGraphNode, MemoryGraphVersion } from "../../packages/agent/protocol";
 import { AgentLoading } from "./AgentLoading";
@@ -376,7 +376,7 @@ export default function AgentMemoryGraph({ revision, active, onRefresh, onOpenMe
         {actionError && <p className="memory-graph-sidebar-error" role="alert">{actionError}</p>}
         <div className="memory-graph-browse" hidden={showingDetails}>
           {data.nodes.length > 1 && <div className="memory-graph-controls">
-            <input type="search" aria-label="搜索记忆" placeholder="搜索记忆…" value={query}
+            <TextField type="search" aria-label="搜索记忆" placeholder="搜索记忆…" value={query}
               onChange={(event) => { setQuery(event.target.value); changeFilter(); }} />
             <CapsuleSelect variant="compact" aria-label="记忆范围" value={scope}
               selectedLabel={scopes.find(({ name }) => name === scope)?.label ?? "全部范围"} onChange={(event) => {

@@ -43,7 +43,7 @@ export function PinnedExtensionView() {
   </PinnedWindowTopmost.Provider>;
   return <main className="launcher">
     <ExtensionViewHeader title={title} onBack={onClose} pinned />
-    {error ? <p className="action-error" role="alert">{error}</p> :
+    {error ? <p className="action-error keyline-error-text" role="alert">{error}</p> :
       <p className="empty-state" role="status">正在打开扩展…</p>}
   </main>;
 }

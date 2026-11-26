@@ -21,12 +21,12 @@
   padding: 6px 8px;
   border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
   border-radius: var(--keyline-radius-control);
-  background: var(--glass-popover, var(--keyline-popover-background-default));
-  color: var(--glass-label, var(--keyline-popover-text-default));
+  background: var(--keyline-surface-popover);
+  color: var(--keyline-text-primary);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
-  box-shadow: 0 3px 10px rgb(0 0 0 / 10%);
-  font-size: 11px;
+  box-shadow: var(--keyline-shadow-tooltip);
+  font-size: var(--keyline-font-size-caption);
   line-height: 1.4;
   overflow-wrap: anywhere;
   white-space: normal;

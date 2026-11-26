@@ -65,7 +65,7 @@ function OpenInNewWindowButton({ capture }: { capture?: CaptureView }) {
         </svg>
       </Button>
     )} />
-    {error && <span className="pin-extension-error error-text" role="alert">{error}</span>}
+    {error && <span className="pin-extension-error keyline-popover-surface keyline-error-text" role="alert">{error}</span>}
   </div>;
 }
 
@@ -81,7 +81,7 @@ function OpenInLauncherButton({ capture }: { capture?: CaptureView }) {
             stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </Button>
-      {navigation.error && <span className="open-in-launcher-error error-text" role="alert">{navigation.error}</span>}
+      {navigation.error && <span className="open-in-launcher-error keyline-popover-surface keyline-error-text" role="alert">{navigation.error}</span>}
     </div>
   );
 }
@@ -117,7 +117,7 @@ function AlwaysOnTopButton() {
         </svg>
       </Button>
     )} />
-    {error && <span className="pin-extension-error error-text" role="alert">{error}</span>}
+    {error && <span className="pin-extension-error keyline-popover-surface keyline-error-text" role="alert">{error}</span>}
   </div>;
 }
 

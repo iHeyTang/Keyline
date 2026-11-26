@@ -11,7 +11,7 @@
 .context-panel-heading {
   padding: 3px 9px 1px;
   color: var(--glass-secondary);
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
   line-height: 20px;
 }
 .context-actions {
@@ -29,10 +29,10 @@
   min-height: 36px;
   background: transparent;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--keyline-radius-control);
   padding: 6px 9px;
   color: var(--glass-label);
-  font-size: 13px;
+  font-size: var(--keyline-font-size-body);
   text-align: left;
   cursor: pointer;
 }
@@ -51,7 +51,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
   color: var(--glass-secondary);
 }
 .context-empty {
@@ -61,6 +61,6 @@
   margin: 0;
   padding: 0 9px;
   color: var(--glass-secondary);
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
 }
-.context-message { margin: 0; padding: 0 9px 3px; font-size: 12px; overflow-wrap: anywhere; }
+.context-message { margin: 0; padding: 0 9px 3px; font-size: var(--keyline-font-size-label); overflow-wrap: anywhere; }

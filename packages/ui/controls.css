@@ -1,0 +1,55 @@
+@import "./tokens.css";
+
+/* Native controls and their React wrappers share these materials and focus states. */
+.keyline-input {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  border: 1px solid var(--keyline-surface-border);
+  border-radius: var(--keyline-radius-control);
+  background: var(--keyline-surface-input);
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-sans);
+  font-size: var(--keyline-font-size-body);
+}
+.keyline-input:focus-visible, .keyline-input:focus-within {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: -1px;
+}
+.keyline-input > :where(input, textarea) {
+  min-inline-size: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+.keyline-input::placeholder, .keyline-input > :where(input, textarea)::placeholder {
+  color: var(--keyline-text-secondary);
+}
+
+.keyline-editor-surface {
+  border: 1px solid var(--keyline-surface-border);
+  border-radius: var(--keyline-radius-surface);
+  background: var(--keyline-surface-editor);
+}
+
+.keyline-popover-surface, .keyline-popover {
+  border-radius: var(--keyline-popover-radius, var(--keyline-radius-overlay));
+  background: var(--keyline-popover-background, var(--keyline-surface-popover));
+  color: var(--keyline-popover-text, var(--keyline-text-primary));
+  -webkit-backdrop-filter: blur(20px) saturate(135%);
+  backdrop-filter: blur(20px) saturate(135%);
+  box-shadow: var(--keyline-popover-shadow, var(--keyline-shadow-popover));
+}
+
+.keyline-dialog-surface, .keyline-modal {
+  border: 1px solid var(--keyline-surface-border);
+  border-radius: var(--keyline-radius-overlay);
+  background: var(--keyline-modal-surface, var(--keyline-surface-dialog));
+  color: var(--keyline-text-primary);
+}
+:is(.keyline-dialog-surface, .keyline-modal)::backdrop {
+  background: var(--keyline-modal-scrim, var(--keyline-surface-scrim));
+}
+
+.keyline-error-text { color: var(--keyline-status-error); }

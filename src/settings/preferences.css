@@ -40,7 +40,7 @@
   min-width: 0;
 }
 
-.ai-settings-key-status { color: var(--settings-muted); font-size: 12px; white-space: nowrap; }
+.ai-settings-key-status { color: var(--settings-muted); font-size: var(--keyline-font-size-label); white-space: nowrap; }
 
 .agent-settings-gateway {
   flex-wrap: wrap;
@@ -52,7 +52,7 @@
 
 .context-settings-status, .shortcut-settings-gesture {
   color: var(--settings-muted);
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
 }
 
 .context-settings-status[data-active="true"] {
@@ -66,7 +66,7 @@
 
 .shortcut-settings-page .keyline-ui-shortcut-keys {
   --keyline-keycap-height: 22px;
-  --keyline-keycap-font-size: 12px;
+  --keyline-keycap-font-size: var(--keyline-font-size-label);
   flex-wrap: wrap;
   justify-content: flex-end;
 }
@@ -87,7 +87,7 @@
 
 .shortcut-settings-editor .settings-select {
   flex: 0 1 auto;
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
 }
 
 @container settings-content (max-width: 460px) {

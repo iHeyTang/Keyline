@@ -140,7 +140,7 @@ export function AgentPreferences({ onOpenAi }: { onOpenAi: () => void }) {
       ) : error ? (
         <Button variant="text" onClick={load}>重新读取</Button>
       ) : <p className="settings-note" role="status">正在读取设置…</p>}
-      {error && <p className="settings-error" role="alert">{error}</p>}
+      {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
     </section>
   );
 }

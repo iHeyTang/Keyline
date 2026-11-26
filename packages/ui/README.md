@@ -15,15 +15,16 @@
 
 正文与辅助文字使用 `--keyline-text-primary` 和 `--keyline-text-secondary`。编辑区边线及平铺区域的分隔线使用 `--keyline-surface-border`。表面填色自带透明度，文字、光标及图片仍以自身的颜色绘制。
 
-```css
-@import "@keyline/ui/tokens.css";
+优先使用已经封装的组件。React 页面可直接使用 `TextField`、`Card`、`Button`、`Popover` 和 `Modal`。原生 HTML 导入 `@keyline/ui/controls.css` 后可使用同一套外观。
 
-.editor-frame {
-  border: 1px solid var(--keyline-surface-border);
-  border-radius: var(--keyline-radius-surface);
-  background: var(--keyline-surface-editor);
-}
-```
+| 控件 | 原生 HTML 样式 |
+| --- | --- |
+| 输入框、带图标的搜索栏 | `keyline-input`，可以放在输入元素或包住输入的标签上 |
+| 多行编辑区容器 | `keyline-editor-surface` |
+| 弹出面板、系统对话框 | `keyline-popover-surface`、`keyline-dialog-surface` |
+| 错误提示、删除操作 | `keyline-error-text`、`keyline-button[data-destructive]` |
+
+文字使用 `--keyline-font-sans` 或 `--keyline-font-mono`；字号从 `--keyline-font-size-micro` 到 `--keyline-font-size-heading`。常规和长文行高分别使用 `--keyline-line-height-body` 和 `--keyline-line-height-reading`。自绘交互使用 `--keyline-state-hover`、`--keyline-state-selected`、`--keyline-state-focus` 和 `--keyline-focus-ring`。语义色入口为 `--keyline-status-error`、`--keyline-status-destructive`、`--keyline-status-warning` 和 `--keyline-status-success`。
 
 公共材质只在 `packages/ui/tokens.css` 调整。显式的 `data-keyline-appearance` 决定明暗外观，单独预览时跟随系统。插件负责布局、内边距和内容专用颜色，例如差异标记、图片画布或二维码留白。
 

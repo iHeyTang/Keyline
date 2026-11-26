@@ -6,9 +6,9 @@
   --keyline-capsule-glint: rgb(255 255 255 / 48%);
   --keyline-capsule-tint: rgb(255 255 255 / 23%);
   --keyline-capsule-shadow: inset 0 1px 0 rgb(255 255 255 / 39%), 0 3px 12px rgb(20 25 36 / 10%);
-  --keyline-capsule-hover: rgb(255 255 255 / 35%);
+  --keyline-capsule-hover: var(--keyline-state-hover);
   --keyline-capsule-selected: var(--keyline-state-selected);
-  --keyline-capsule-focus: rgb(36 38 43 / 15%);
+  --keyline-capsule-focus: var(--keyline-state-focus);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -17,8 +17,6 @@
     --keyline-capsule-glint: rgb(255 255 255 / 11%);
     --keyline-capsule-tint: rgb(32 33 40 / 36%);
     --keyline-capsule-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), 0 3px 12px rgb(0 0 0 / 25%);
-    --keyline-capsule-hover: rgb(255 255 255 / 6%);
-    --keyline-capsule-focus: rgb(242 242 245 / 20%);
   }
 }
 
@@ -27,16 +25,14 @@
   --keyline-capsule-glint: rgb(255 255 255 / 11%);
   --keyline-capsule-tint: rgb(32 33 40 / 36%);
   --keyline-capsule-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), 0 3px 12px rgb(0 0 0 / 25%);
-  --keyline-capsule-hover: rgb(255 255 255 / 6%);
-  --keyline-capsule-focus: rgb(242 242 245 / 20%);
 }
 
 :root {
   --keyline-ui-label: var(--keyline-text-primary);
   --keyline-ui-secondary: var(--keyline-text-secondary);
   --keyline-ui-control: var(--keyline-surface-control);
-  --keyline-ui-hover: var(--keyline-state-selected);
-  --keyline-ui-font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --keyline-ui-hover: var(--keyline-state-hover);
+  --keyline-ui-font: var(--keyline-font-sans);
 }
 
 :root[data-keyline-appearance="dark"] {
@@ -68,7 +64,7 @@
   color: var(--keyline-capsule-label);
   color-scheme: var(--keyline-capsule-scheme);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
   line-height: normal;
   white-space: nowrap;
   cursor: pointer;
@@ -119,4 +115,13 @@
 :is(.keyline-button, .keyline-select):where(:disabled) {
   opacity: .4;
   cursor: default;
+}
+
+.keyline-button[data-destructive] {
+  color: var(--keyline-status-destructive);
+}
+.keyline-button[data-destructive][data-variant="filled"] {
+  --keyline-button-fill: color-mix(in srgb, var(--keyline-status-destructive) 10%, transparent);
+  --keyline-button-hover-fill: color-mix(in srgb, var(--keyline-status-destructive) 16%, transparent);
+  --keyline-button-pressed-fill: color-mix(in srgb, var(--keyline-status-destructive) 22%, transparent);
 }

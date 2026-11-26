@@ -92,8 +92,8 @@ export function AgentComposer({ draft, onDraftChange, composer, label, placehold
       event.preventDefault();
       addFiles(Array.from(event.dataTransfer.files));
     }}>
-    {(error || notice) && <p className="agent-composer-notice agent-error" role="alert">{error || notice}</p>}
-    <div className="agent-composer-box">
+    {(error || notice) && <p className="agent-composer-notice keyline-error-text" role="alert">{error || notice}</p>}
+    <div className="agent-composer-box keyline-editor-surface">
       {recipient && <div className="agent-composer-recipient" title={recipient}><AgentTopicGlyph create={false} />
         <span>回复{recipient === "新话题" ? "新话题" : `「${recipient}」`}</span>
       </div>}

@@ -3,7 +3,7 @@
   max-block-size: min(240px, 36vh);
   padding-inline: 10px;
   overflow: auto;
-  border-radius: 8px;
+  border-radius: var(--keyline-radius-control);
   background: var(--agent-code-fill);
   scrollbar-width: thin;
   scrollbar-color: var(--agent-scroll-thumb) transparent;
@@ -16,7 +16,7 @@
 .agent-tool-text {
   margin: 0;
   color: var(--glass-label);
-  font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: var(--keyline-font-size-caption)/1.5 var(--keyline-font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -33,7 +33,7 @@
   gap: 8px;
   min-width: 0;
   padding: 9px 12px;
-  border-radius: 8px;
+  border-radius: var(--keyline-radius-control);
   background: var(--agent-answer-fill);
   overflow-wrap: anywhere;
 }
@@ -94,7 +94,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 2px 8px;
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
 }
 
 .agent-search-results p {

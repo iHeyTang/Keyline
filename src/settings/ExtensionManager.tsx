@@ -2,9 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
-import { Button } from "../../packages/ui/index.js";
+import { Button, Modal } from "../../packages/ui/index.js";
 import { SettingsGroup, SettingsHeading, SettingsSwitch } from "./controls";
 import { ManagementWindow } from "./ManagementWindow";
+import "../../packages/ui/modal.css";
 import "./extension-manager.css";
 
 type ExtensionInfo = {
@@ -74,7 +75,6 @@ export function ExtensionManager() {
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [confirmation, setConfirmation] = useState<Confirmation>();
-  const dialog = useRef<HTMLDialogElement>(null);
   const refreshVersion = useRef(0);
   const dataVersion = useRef(0);
 
@@ -134,11 +134,6 @@ export function ExtensionManager() {
       window.removeEventListener("focus", update);
     };
   }, [refresh]);
-
-  useEffect(() => {
-    if (confirmation) dialog.current?.showModal();
-    else dialog.current?.close();
-  }, [confirmation]);
 
   const selected = inventory.find(({ id }) => id === selectedId);
   const data = detail?.id === selectedId ? detail.data : undefined;
@@ -240,7 +235,7 @@ export function ExtensionManager() {
                   </Button>
                 )}
               </div>
-              {dataError ? <p className="extension-manager-error" role="alert">{dataError}</p>
+              {dataError ? <p className="extension-manager-error keyline-error-text" role="alert">{dataError}</p>
                 : !data ? <p className="extension-manager-empty">正在读取数据…</p>
                 : !entries.length && (
                   <p className="extension-manager-empty">这个扩展还没有保存数据。</p>
@@ -275,32 +270,26 @@ export function ExtensionManager() {
             )}
           </article>
         )}
-        {error && <p className="extension-manager-error" role="alert">{error}</p>}
+        {error && <p className="extension-manager-error keyline-error-text" role="alert">{error}</p>}
         {status && <p className="extension-manager-status" role="status">{status}</p>}
-        <dialog ref={dialog} className="extension-manager-confirmation" aria-labelledby="extension-confirmation-heading"
-          onCancel={(event) => { event.preventDefault(); setConfirmation(undefined); }}
-          onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
-          {confirmation && (
-            <>
-              <h2 id="extension-confirmation-heading">
-                {confirmation.type === "uninstall" ? "卸载扩展？" : confirmation.key === undefined ? "清空扩展数据？" : "删除此项数据？"}
-              </h2>
-              <p>
-                {confirmation.type === "uninstall"
-                  ? `「${confirmation.title}」的源码将从 Keyline 移除，已有数据会保留。`
-                  : confirmation.key === undefined
-                    ? `「${confirmation.title}」保存的所有数据将永久删除。`
-                    : `「${confirmation.key || "空键名"}」及其内容将永久删除。`}
-              </p>
-              <div>
-                <Button variant="text" autoFocus onClick={() => setConfirmation(undefined)}>取消</Button>
-                <Button variant="capsule" onClick={confirmOperation}>
-                  {confirmation.type === "uninstall" ? "卸载" : "删除"}
-                </Button>
-              </div>
-            </>
-          )}
-        </dialog>
+        {confirmation && (
+          <Modal open size="compact"
+            title={confirmation.type === "uninstall" ? "卸载扩展？" : confirmation.key === undefined ? "清空扩展数据？" : "删除此项数据？"}
+            description={confirmation.type === "uninstall"
+              ? `「${confirmation.title}」的源码将从 Keyline 移除，已有数据会保留。`
+              : confirmation.key === undefined
+                ? `「${confirmation.title}」保存的所有数据将永久删除。`
+                : `「${confirmation.key || "空键名"}」及其内容将永久删除。`}
+            onCancel={() => setConfirmation(undefined)}
+            onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
+            actions={<>
+              <Button variant="text" autoFocus onClick={() => setConfirmation(undefined)}>取消</Button>
+              <Button variant="filled" data-destructive onClick={confirmOperation}>
+                {confirmation.type === "uninstall" ? "卸载" : "删除"}
+              </Button>
+            </>}
+          />
+        )}
       </section>
     </ManagementWindow>
   );

@@ -40,14 +40,14 @@
   place-items: center;
   inline-size: 31px;
   block-size: 34px;
-  border-radius: 7px;
+  border-radius: var(--keyline-radius-control);
   color: var(--agent-file-ink);
   background: color-mix(in srgb, var(--agent-file-ink) 7%, transparent);
 }
 .agent-file-meta { display: grid; flex: 1; gap: 3px; min-width: 0; }
-.agent-file-meta strong { font-size: 13px; font-weight: 590; line-height: 1.4; overflow-wrap: anywhere; }
+.agent-file-meta strong { font-size: var(--keyline-font-size-body); font-weight: 590; line-height: 1.4; overflow-wrap: anywhere; }
 .agent-file-card .agent-file-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-file-meta small { color: var(--glass-secondary); font-size: 11px; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.agent-file-meta small { color: var(--glass-secondary); font-size: var(--keyline-font-size-caption); line-height: 1.4; font-variant-numeric: tabular-nums; }
 .agent-file-card .keyline-button { color: var(--glass-secondary); }
 .agent-file-card .keyline-button:is(:hover, :focus-visible) { color: var(--glass-label); }
 
@@ -58,7 +58,7 @@
   padding: 14px 16px;
   border-block-end: 1px solid var(--glass-separator);
 }
-.agent-file-header .agent-file-meta strong { font-size: 14px; }
+.agent-file-header .agent-file-meta strong { font-size: var(--keyline-font-size-reading); }
 .agent-file-header .keyline-button { flex: none; padding-inline: 10px; gap: 5px; }
 
 .agent-file-content {
@@ -96,20 +96,20 @@
   color: var(--glass-label);
   background: var(--agent-file-paper);
 }
-.agent-file-document .agent-markdown { font-size: 13px; line-height: 1.78; }
-.agent-file-document .agent-markdown h1 { font-size: 20px; line-height: 1.36; margin-block-end: 14px; }
+.agent-file-document .agent-markdown { font-size: var(--keyline-font-size-body); line-height: 1.78; }
+.agent-file-document .agent-markdown h1 { font-size: var(--keyline-font-size-heading); line-height: 1.36; margin-block-end: 14px; }
 .agent-file-document .agent-markdown :is(h2, h3) { margin-block-start: 20px; }
 .agent-file-document .agent-markdown > :first-child { margin-block-start: 0; }
 .agent-file-document > pre {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: 12px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: var(--keyline-font-size-label)/1.7 var(--keyline-font-mono);
   user-select: text;
   -webkit-user-select: text;
 }
-.agent-file-document > pre[data-plain-text] { font: inherit; font-size: 13px; line-height: 1.78; }
-.agent-file-content > p, .agent-file-notice { color: var(--glass-secondary); font-size: 12px; line-height: 1.55; }
+.agent-file-document > pre[data-plain-text] { font: inherit; font-size: var(--keyline-font-size-body); line-height: 1.78; }
+.agent-file-content > p, .agent-file-notice { color: var(--glass-secondary); font-size: var(--keyline-font-size-label); line-height: 1.55; }
 .agent-file-content > p { margin: 4px 2px; }
 .agent-file-document > .agent-file-notice {
   margin: 18px 0 0;
@@ -121,7 +121,7 @@
   flex: 0 0 100%;
   margin: 0;
   color: var(--system-destructive);
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
   overflow-wrap: anywhere;
 }
 .agent-file-card > .agent-file-save-error { padding: 0 10px 8px; }

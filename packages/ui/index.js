@@ -11,6 +11,10 @@ function classNames(base, className) {
   return className ? `${base} ${className}` : base;
 }
 
+export const TextField = forwardRef(function TextField({ className, ...props }, ref) {
+  return createElement("input", { ...props, ref, className: classNames("keyline-input", className) });
+});
+
 export const Button = forwardRef(function Button({
   className, type = "button", variant = "capsule", iconOnly, size, ...props
 }, ref) {

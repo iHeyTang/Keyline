@@ -6,19 +6,62 @@
     --keyline-radius-surface: 18px;
     --keyline-radius-pill: 999px;
 
+    --keyline-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --keyline-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --keyline-font-size-micro: 10px;
+    --keyline-font-size-caption: 11px;
+    --keyline-font-size-label: 12px;
+    --keyline-font-size-body: 13px;
+    --keyline-font-size-reading: 14px;
+    --keyline-font-size-subtitle: 15px;
+    --keyline-font-size-title: 16px;
+    --keyline-font-size-heading: 20px;
+    --keyline-line-height-body: 1.45;
+    --keyline-line-height-reading: 1.6;
+
     --keyline-text-primary: #24262b;
     --keyline-text-secondary: #686a70;
     --keyline-surface-editor: rgb(255 255 255 / 38%);
+    --keyline-surface-control: rgb(255 255 255 / 34%);
+    --keyline-surface-popover: rgb(244 244 246 / 94%);
+    --keyline-surface-dialog: #f7f7f8;
+    --keyline-surface-scrim: rgb(14 14 17 / 12%);
+    --keyline-surface-canvas: #fcfcfc;
+    --keyline-surface-sidebar: #f1f1f1;
+    --keyline-state-selected: rgb(40 44 52 / 8%);
+    --keyline-state-hover: rgb(40 44 52 / 6%);
+    --keyline-state-focus: rgb(36 38 43 / 15%);
+    --keyline-focus-ring: #2868ac;
+    --keyline-accent: var(--desktop-accent, #007aff);
+    --keyline-status-error: #a52e42;
+    --keyline-status-destructive: #b12f2d;
+    --keyline-status-success: #237348;
+    --keyline-status-warning: #80520f;
+    --keyline-shadow-popover: inset 0 1px 0 rgb(255 255 255 / 35%), 0 8px 25px rgb(18 23 35 / 15%);
     --keyline-surface-card: color-mix(in srgb, var(--keyline-surface-editor) 75%, transparent);
     --keyline-surface-border: color-mix(in srgb, var(--keyline-text-primary) 9%, transparent);
-    --keyline-surface-control: rgb(255 255 255 / 34%);
-    --keyline-state-selected: rgb(40 44 52 / 8%);
+    --keyline-surface-input: var(--keyline-surface-control);
+    --keyline-shadow-tooltip: 0 3px 10px rgb(0 0 0 / 10%);
 
     --keyline-dark-text-primary: #f2f2f5;
     --keyline-dark-text-secondary: #a4a4ac;
     --keyline-dark-surface-editor: rgb(12 12 15 / 19%);
     --keyline-dark-surface-control: rgb(255 255 255 / 8%);
+    --keyline-dark-surface-popover: rgb(43 43 48 / 96%);
+    --keyline-dark-surface-dialog: #26262b;
+    --keyline-dark-surface-scrim: rgb(0 0 0 / 24%);
+    --keyline-dark-surface-canvas: #1d1d20;
+    --keyline-dark-surface-sidebar: #262629;
     --keyline-dark-state-selected: rgb(255 255 255 / 12%);
+    --keyline-dark-state-hover: rgb(255 255 255 / 8%);
+    --keyline-dark-state-focus: rgb(242 242 245 / 20%);
+    --keyline-dark-focus-ring: #91beff;
+    --keyline-dark-accent: var(--desktop-accent, #64a9ff);
+    --keyline-dark-status-error: #ff9ca3;
+    --keyline-dark-status-destructive: #ff8984;
+    --keyline-dark-status-success: #8ed4aa;
+    --keyline-dark-status-warning: #ecc380;
+    --keyline-dark-shadow-popover: inset 0 1px 0 rgb(255 255 255 / 15%), 0 8px 25px rgb(0 0 0 / 31%);
   }
 
   @media (prefers-color-scheme: dark) {
@@ -27,7 +70,21 @@
       --keyline-text-secondary: var(--keyline-dark-text-secondary);
       --keyline-surface-editor: var(--keyline-dark-surface-editor);
       --keyline-surface-control: var(--keyline-dark-surface-control);
+      --keyline-surface-popover: var(--keyline-dark-surface-popover);
+      --keyline-surface-dialog: var(--keyline-dark-surface-dialog);
+      --keyline-surface-scrim: var(--keyline-dark-surface-scrim);
+      --keyline-surface-canvas: var(--keyline-dark-surface-canvas);
+      --keyline-surface-sidebar: var(--keyline-dark-surface-sidebar);
       --keyline-state-selected: var(--keyline-dark-state-selected);
+      --keyline-state-hover: var(--keyline-dark-state-hover);
+      --keyline-state-focus: var(--keyline-dark-state-focus);
+      --keyline-focus-ring: var(--keyline-dark-focus-ring);
+      --keyline-accent: var(--keyline-dark-accent);
+      --keyline-status-error: var(--keyline-dark-status-error);
+      --keyline-status-destructive: var(--keyline-dark-status-destructive);
+      --keyline-status-success: var(--keyline-dark-status-success);
+      --keyline-status-warning: var(--keyline-dark-status-warning);
+      --keyline-shadow-popover: var(--keyline-dark-shadow-popover);
     }
   }
 
@@ -36,6 +93,20 @@
     --keyline-text-secondary: var(--keyline-dark-text-secondary);
     --keyline-surface-editor: var(--keyline-dark-surface-editor);
     --keyline-surface-control: var(--keyline-dark-surface-control);
+    --keyline-surface-popover: var(--keyline-dark-surface-popover);
+    --keyline-surface-dialog: var(--keyline-dark-surface-dialog);
+    --keyline-surface-scrim: var(--keyline-dark-surface-scrim);
+    --keyline-surface-canvas: var(--keyline-dark-surface-canvas);
+    --keyline-surface-sidebar: var(--keyline-dark-surface-sidebar);
     --keyline-state-selected: var(--keyline-dark-state-selected);
+    --keyline-state-hover: var(--keyline-dark-state-hover);
+    --keyline-state-focus: var(--keyline-dark-state-focus);
+    --keyline-focus-ring: var(--keyline-dark-focus-ring);
+    --keyline-accent: var(--keyline-dark-accent);
+    --keyline-status-error: var(--keyline-dark-status-error);
+    --keyline-status-destructive: var(--keyline-dark-status-destructive);
+    --keyline-status-success: var(--keyline-dark-status-success);
+    --keyline-status-warning: var(--keyline-dark-status-warning);
+    --keyline-shadow-popover: var(--keyline-dark-shadow-popover);
   }
 }
