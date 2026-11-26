@@ -13,6 +13,7 @@ import { getAgentToolPresentation, type AgentToolCall } from "./agent-tool-prese
 import { AgentArtifactCard, AgentArtifactPreview, type AgentArtifactFile as Artifact } from "./AgentArtifactPreview";
 import { AgentComposer, MAX_ATTACHMENT_BYTES, type DraftUpdate } from "./AgentComposer";
 import { AgentWorkbench, WorkbenchIcon, useWorkbenchLayout } from "./AgentWorkbench";
+import "../../packages/ui/disclosure.css";
 import "../../packages/ui/tooltip.css";
 import "./agent.css";
 
@@ -131,10 +132,7 @@ function toBase64(buffer: ArrayBuffer) {
 const endedStatuses = { running: "", completed: "", failed: "运行失败", stopped: "已停止", interrupted: "上次运行已中断" };
 
 function AgentDisclosureChevron() {
-  return <svg className="agent-disclosure-chevron" aria-hidden="true" width="12" height="12"
-    viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-    <path d="m4.5 2.75 3.25 3.25-3.25 3.25" />
-  </svg>;
+  return <span className="keyline-disclosure-chevron agent-disclosure-chevron" aria-hidden="true" />;
 }
 
 function AgentTimelineStep({ label, icon, title, onToggle, children }: {

@@ -300,14 +300,12 @@
 }
 .agent-thought-toggle:hover { background: var(--glass-selection); }
 .agent-thought-toggle:focus-visible { background: var(--glass-focus-background); }
-.agent-thought-toggle[aria-expanded="true"] > .agent-disclosure-chevron { transform: rotate(90deg); }
 
 .agent-disclosure > summary { cursor: pointer; list-style: none; }
 .agent-disclosure > summary::-webkit-details-marker { display: none; }
 .agent-disclosure > summary:hover { background: var(--glass-selection); }
 .agent-disclosure > summary:focus-visible { background: var(--glass-focus-background); }
 .agent-disclosure-chevron { flex: none; color: var(--glass-secondary); }
-.agent-disclosure[open] > summary > .agent-disclosure-chevron { transform: rotate(90deg); }
 .agent-step-previews {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
