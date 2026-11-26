@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import { Button, Tooltip } from "../../packages/ui/index.js";
+import { Button, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import { AgentTopicGlyph } from "./AgentGlyph";
 import "./agent-workbench.css";
 
@@ -108,17 +108,17 @@ export function AgentWorkbench({ layout, id, tab, onTab, detailTitle, detailMeta
               </Button>} />
             <h2 title={detailTitle} tabIndex={-1}>{detailTitle}</h2>
             {detailMeta && <span className="agent-workbench-detail-meta">{detailMeta}</span>}
-          </> : <nav aria-label="工作台视图" className="agent-workbench-tabs">
-            <button type="button" aria-pressed={tab === "tasks"} onClick={() => onTab("tasks")}>
+          </> : <SegmentedCapsule aria-label="工作台视图">
+            <Button variant="capsule" aria-pressed={tab === "tasks"} onClick={() => onTab("tasks")}>
               <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"
                 stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
                 <path d="m2 4.5 1.25 1.25L5.75 3M8 4.5h5.5M2 10.5l1.25 1.25 2.5-2.75M8 10.5h5.5" />
               </svg>任务
-            </button>
-            <button type="button" aria-pressed={tab === "topics"} onClick={() => onTab("topics")}>
+            </Button>
+            <Button variant="capsule" aria-pressed={tab === "topics"} onClick={() => onTab("topics")}>
               <AgentTopicGlyph create={false} />话题
-            </button>
-          </nav>}
+            </Button>
+          </SegmentedCapsule>}
         </header>
         {children}
       </div>
