@@ -4,7 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef,
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { BackgroundTask, BackgroundTaskDetail, ExtensionHandoff, MessageReference, SendReceipt, TaskSchedule } from "../../packages/agent/protocol.ts";
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
-import { AgentBrainGlyph, AgentGlyph } from "./AgentGlyph";
+import { AgentBrainGlyph, AgentGlyph, AgentQuoteGlyph, AgentTopicGlyph } from "./AgentGlyph";
 import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown, agentInternalLink } from "./AgentMarkdown";
 import { AgentTasks, AgentTaskStatus, TaskArrow } from "./AgentTasks";
@@ -485,13 +485,13 @@ function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenMes
   </div>;
 }
 
-function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessage, onQuote, onTopic, topicLink, focused, referenceable = true }: {
+function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessage, onQuote, topicAction, topicLink, focused, referenceable = true }: {
   message: Message;
   incomplete: boolean;
   onOpenLink(url: string): void;
   onOpenMessage(id: string): void;
   onQuote?(message: Message): void;
-  onTopic?(message: Message): void;
+  topicAction?: { label: "创建话题" | "回复话题"; onClick(): void };
   topicLink?: ReactNode;
   focused?: boolean;
   referenceable?: boolean;
@@ -499,7 +499,7 @@ function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessa
   const assistant = message.role === "assistant";
   const { replyTo } = message;
   const hasContent = Boolean(message.text || message.attachments?.length);
-  const canReference = referenceable && hasContent && (onQuote || onTopic);
+  const canReference = referenceable && hasContent && (onQuote || topicAction);
   return <article className="agent-message" data-role={message.role} aria-label={assistant ? "Agent" : "你"}
     data-message-id={message.id} data-message-highlight={focused || undefined} tabIndex={-1}>
     {assistant && <AgentGlyph size={18} />}
@@ -514,8 +514,14 @@ function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessa
     </div>
     {topicLink}
     {canReference && <div className="agent-message-actions" role="group" aria-label="消息操作">
-      {onQuote && <Button variant="text" size="small" onClick={() => onQuote(message)}>引用</Button>}
-      {onTopic && <Button variant="text" size="small" onClick={() => onTopic(message)}>围绕这条继续</Button>}
+      {onQuote && <Tooltip content="引用" placement="up" renderAnchor={(props) =>
+        <Button {...props} variant="text" size="small" iconOnly aria-label="引用" onClick={() => onQuote(message)}>
+          <AgentQuoteGlyph />
+        </Button>} />}
+      {topicAction && <Tooltip content={topicAction.label} placement="up" renderAnchor={(props) =>
+        <Button {...props} variant="text" size="small" iconOnly aria-label={topicAction.label} onClick={topicAction.onClick}>
+          <AgentTopicGlyph create={topicAction.label === "创建话题"} />
+        </Button>} />}
     </div>}
   </article>;
 }
@@ -1096,16 +1102,16 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     onOpenLink: openLink,
     onOpenMessage: (id: string) => void openMessage(id),
     onQuote: pending ? undefined : quoteMessage,
-    onTopic: pending || restarting ? undefined : (message: Message) => {
-      const topic = topicsByMessage.get(message.id);
-      if (topic) openTopic(topic.id);
-      else showTopic({ kind: "draft", anchor: message });
-    },
   };
-  function renderMainMessage(message: Message, incomplete: boolean, referenceable = true) {
+  function renderMainMessage(message: Message, run: Run, incomplete: boolean, referenceable = true) {
     const topic = topicsByMessage.get(message.id);
+    const associatedTask = run.taskId ? tasksById.get(run.taskId) : undefined;
+    const existingTopic = topic ?? ((associatedTask?.topicReplyCount ?? 0) > 0 ? associatedTask : undefined);
     return <AgentConversationMessage key={message.id} message={message} incomplete={incomplete}
       {...mainMessageActions} focused={jumpTarget?.id === message.id} referenceable={referenceable}
+      topicAction={pending || restarting ? undefined : existingTopic
+        ? { label: "回复话题", onClick: () => openTopic(existingTopic.id) }
+        : { label: "创建话题", onClick: () => showTopic({ kind: "draft", anchor: message }) }}
       topicLink={topic && <Button variant="text" size="small" className="agent-topic-link"
         onClick={() => openTopic(topic.id)}>{topic.topicReplyCount} 条话题回复</Button>} />;
   }
@@ -1127,13 +1133,13 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     if (prompts.length) timeline.push({ key: runId, at: start, content: <>
       {showTaskLink && <Button variant="text" size="small" className="agent-turn-task"
         onClick={() => openTasks(taskId)} title={taskLabel}><span>{taskLabel}</span></Button>}
-      {prompts.map((message) => renderMainMessage(message, false))}
+      {prompts.map((message) => renderMainMessage(message, run, false))}
     </> });
     if (!run.topicId && !run.backgroundTaskId && (replies.length || prompts.length)) {
       const replyAt = replies.at(-1)?.createdAt ?? run.updatedAt ?? start;
       timeline.push({ key: `${runId}-reply`, at: replyAt, content: <div className="agent-reply">
         <AgentRunProgress run={run} onOpenLink={openLink} />
-        {replies.map((message) => renderMainMessage(message, run.status !== "completed" && run.phase !== "answer", run.status !== "running"))}
+        {replies.map((message) => renderMainMessage(message, run, run.status !== "completed" && run.phase !== "answer", run.status !== "running"))}
         <AgentRunOutcome run={run} onOpenExtension={onOpenExtension} />
       </div> });
     }
@@ -1190,7 +1196,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     event.preventDefault();
     back();
   }}>
-    <ExtensionViewHeader title={draftAnchor ? "回复这条消息" : openedTopicId ? topicTitle || "话题" : "Agent"} onBack={back}>
+    <ExtensionViewHeader title={draftAnchor ? "创建话题" : openedTopicId ? topicTitle || "话题" : "Agent"} onBack={back}>
       <div className="agent-header-actions">
         <Button variant="text" aria-pressed={section === "tasks"} disabled={restarting}
           onClick={() => section === "tasks" ? setSection("conversation") : openTasks()}>任务</Button>

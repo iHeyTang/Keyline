@@ -304,7 +304,7 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
           onClick={() => void loadEarlier()}>{pending ? "正在读取…" : "更早的任务"}</Button>}
       {section === "topics" && <>
         {topics.length === 0
-          ? <p className="agent-task-empty">还没有话题。在消息下选择「围绕这条继续」，发出第一条回复就能开启话题。</p>
+          ? <p className="agent-task-empty">还没有话题。在消息下选择「创建话题」，发出第一条回复就能开启话题。</p>
           : <ul className="agent-task-list">
             {topics.map((topic) => <li key={topic.id}>
               <button type="button" className="agent-task-row" onClick={() => onOpenTopic(topic.id)}>

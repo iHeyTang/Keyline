@@ -80,12 +80,11 @@
   opacity: 0;
   pointer-events: none;
 }
-.agent-message-actions > .keyline-button {
-  min-height: 24px;
-  padding-inline: 6px;
+.agent-message-actions .keyline-button {
+  --keyline-button-icon-size: 24px;
   color: var(--glass-secondary);
 }
-.agent-message-actions > .keyline-button:is(:hover, :focus-visible) { color: var(--glass-label); }
+.agent-message-actions .keyline-button:is(:hover, :focus-visible) { color: var(--glass-label); }
 .agent-message:is(:hover, :focus-within) .agent-message-actions {
   opacity: 1;
   pointer-events: auto;
