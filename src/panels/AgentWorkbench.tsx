@@ -90,7 +90,10 @@ export function AgentWorkbench({ layout, id, tab, onTab, detailTitle, detailMeta
     {!layout.compact && <div className="agent-workbench-divider" role="separator" aria-label="调整工作台宽度"
       aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={layout.maxWidth} aria-valuenow={layout.width} tabIndex={0}
       onPointerDown={(event) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || !event.isPrimary) return;
+        // Resizing owns this gesture, including when the pointer crosses selectable text.
+        event.preventDefault();
+        event.currentTarget.focus({ preventScroll: true });
         setResizing(true);
         dragStart.current = { x: event.clientX, width: layout.width };
         event.currentTarget.setPointerCapture(event.pointerId);

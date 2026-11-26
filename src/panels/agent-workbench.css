@@ -111,11 +111,23 @@
   cursor: col-resize;
   touch-action: none;
 }
-.agent-workbench-divider:is(:hover,:focus-visible,:active)::after {
+/* Keep the hit area generous; draw only on the straight part of the glass edge. */
+.agent-workbench-frame::after {
   position: absolute;
-  inset: 0 3px;
+  inset-block: var(--launcher-corner-radius);
+  inset-inline-start: 0;
+  width: 1px;
   content: "";
-  background: var(--system-accent);
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--system-accent) 40% 60%, transparent);
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.agent-workbench-divider:is(:hover, :focus-visible, :active) + .agent-workbench-frame::after,
+.agent-workbench[data-resizing] > .agent-workbench-frame::after { opacity: 1; }
+.agent-workspace:has(.agent-workbench-divider:active) .agent-main-chat * {
+  -webkit-user-select: none;
+  user-select: none;
 }
 .agent-workbench .agent-message[data-role="assistant"] { grid-template-columns: 17px minmax(0,1fr); column-gap: 6px; }
 .agent-workbench .agent-history-inner { gap: 16px; padding-block: 16px; }
@@ -151,6 +163,7 @@
 .agent-workspace[data-compact=true] .agent-workbench-frame { inset-inline: 14px; width: auto; }
 @media (prefers-reduced-motion: reduce) {
   .agent-workspace { --workbench-motion: 0s; }
+  .agent-workbench-frame::after { transition: none; }
 }
 .agent-workbench-toggle { gap: 6px; }
 .agent-topic-source {
