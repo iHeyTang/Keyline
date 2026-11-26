@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Button, Tooltip } from "../../packages/ui/index.js";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Button, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import type { BackgroundTask, BackgroundTaskDetail, ExtensionHandoff, MessageReference, SendReceipt, TaskSchedule } from "../../packages/agent/protocol.ts";
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
 import { AgentBrainGlyph, AgentGlyph, AgentQuoteGlyph, AgentTopicGlyph } from "./AgentGlyph";
@@ -456,12 +456,15 @@ const memoryGroups = [
   { kind: "project", label: "项目" },
   { kind: "task", label: "任务" },
 ] as const;
+const AgentMemoryGraph = lazy(() => import("./AgentMemoryGraph"));
 
-function AgentMemory({ entries, active, onRefresh }: {
+function AgentMemory({ entries, active, onRefresh, onOpenMessage }: {
   entries: Memory[] | undefined;
   active: boolean;
   onRefresh(): Promise<void>;
+  onOpenMessage(id: string): void;
 }) {
+  const [view, setView] = useState<"list" | "graph">("list");
   const [fallback, setFallback] = useState<{ entries?: Memory[]; error?: string }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -515,9 +518,19 @@ function AgentMemory({ entries, active, onRefresh }: {
     groups[kind].push({ entry, scopeLabel: prefix?.[2].trim() || scope });
   }
 
-  return <section className="agent-memory" aria-labelledby="agent-memory-title">
+  return <section className="agent-memory" data-view={view} aria-labelledby="agent-memory-title">
     <div className="agent-memory-inner">
-      <h2 id="agent-memory-title">记忆</h2>
+      <div className="agent-memory-heading">
+        <h2 id="agent-memory-title">记忆</h2>
+        <SegmentedCapsule aria-label="记忆视图">
+          <Button variant="capsule" aria-pressed={view === "list"} onClick={() => setView("list")}>列表</Button>
+          <Button variant="capsule" aria-pressed={view === "graph"} onClick={() => setView("graph")}>关系图</Button>
+        </SegmentedCapsule>
+      </div>
+      {view === "graph" ? <Suspense fallback={<AgentLoading label="正在打开关系图…" />}>
+        <AgentMemoryGraph revision={JSON.stringify(saved?.map(({ scope, key, updatedAt }) => [scope, key, updatedAt])) ?? ""}
+          onOpenMessage={onOpenMessage} />
+      </Suspense> : <>
       <p>Agent 会保存长期偏好、约定和任务限制。你可以在对话中请它更新或忘记。</p>
       {statusError && <div className="agent-error" role="alert">{statusError}</div>}
       {saved === undefined && !statusError && <p role="status">正在读取记忆…</p>}
@@ -543,6 +556,7 @@ function AgentMemory({ entries, active, onRefresh }: {
             </article>;
           })}
         </section>)}
+      </>}
     </div>
   </section>;
 }
@@ -1211,7 +1225,8 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
           </Button>} />
       </div>
     </ExtensionViewHeader>
-    {memoryOpen && <AgentMemory entries={snapshot?.memory} active={pending || Boolean(active)} onRefresh={refresh} />}
+    {memoryOpen && <AgentMemory entries={snapshot?.memory} active={pending || Boolean(active)} onRefresh={refresh}
+      onOpenMessage={(id) => void openMessage(id)} />}
     <div className="agent-workspace" data-compact={layout.compact} ref={layout.container} hidden={memoryOpen}>
       <div className="agent-main-chat" inert={layout.compact && layout.open}>
         <div className="agent-conversation">

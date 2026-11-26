@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { describeMemoryScope, memoryScopeMentions, normalizeMemoryName } from "./memory-scope.ts";
-import { boundText, type Memory } from "./protocol.ts";
+import { boundText, type Memory, type MemoryGraph, type MemoryGraphLink, type MemoryGraphVersion } from "./protocol.ts";
 import { BUILTIN_NAMES, canonicalToolName } from "./tool-names.ts";
 
 export const CREDENTIAL_IN_MEMORY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\b(?:Bearer\s+|sk-(?:proj-)?|ghp_|github_pat_|xox[baprs]-)[a-z0-9_.-]{16,}/i;
@@ -157,6 +157,38 @@ export class MemoryStore {
 
   list() {
     return this.current().map(asMemory);
+  }
+
+  graph(at = Date.now()): MemoryGraph {
+    const graphNodes = `
+      SELECT i.id, i.scope, i.key, v.version,
+        (v.valid_from IS NULL OR v.valid_from <= ?1) AND (v.valid_until IS NULL OR v.valid_until > ?1) AS active
+      FROM memory_items i JOIN memory_versions v ON v.version = COALESCE(
+        (SELECT version FROM memory_versions
+          WHERE item_id = i.id AND corrected = 0 AND (valid_from IS NULL OR valid_from <= ?1)
+            AND (valid_until IS NULL OR valid_until > ?1) ORDER BY version DESC LIMIT 1),
+        (SELECT version FROM memory_versions WHERE item_id = i.id AND corrected = 0 ORDER BY version DESC LIMIT 1))
+      WHERE i.forgotten = 0`;
+    const rows = this.db.prepare(graphNodes).all({ 1: at }) as unknown as
+      (Omit<MemoryGraph["nodes"][number], "active"> & { active: number })[];
+    const links = this.db.prepare(`
+      WITH nodes AS (${graphNodes})
+      SELECT source.id AS source, target.id AS target, relation.kind,
+        relation.version AS sourceVersion, relation.target_version AS targetVersion
+      FROM nodes source JOIN memory_relations relation ON relation.version = source.version
+      JOIN memory_versions version ON version.version = relation.target_version AND version.corrected = 0
+      JOIN memory_items target ON target.id = version.item_id AND target.forgotten = 0
+      WHERE relation.kind IN ('caused_by', 'depends_on')
+    `).all({ 1: at }) as unknown as MemoryGraphLink[];
+    return { nodes: rows.map(({ active, ...row }) => ({ ...row, active: active === 1 })), links };
+  }
+
+  graphVersions(id: string, version?: number): MemoryGraphVersion[] {
+    const timeline = this.timeline(id);
+    if (version === undefined || timeline.some((entry) => entry.version === version)) return timeline;
+    const referenced = this.db.prepare(`SELECT ${versionFields} FROM memory_items i JOIN memory_versions v ON v.item_id = i.id
+      WHERE i.id = ? AND i.forgotten = 0 AND v.version = ?`).get(id, version) as unknown as MemoryVersion | undefined;
+    return referenced ? [...timeline, referenced].sort((a, b) => b.version - a.version) : timeline;
   }
 
   timeline(id: string) {

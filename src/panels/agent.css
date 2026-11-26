@@ -402,6 +402,15 @@
 .agent-memory-inner { display: grid; gap: 12px; max-width: var(--agent-column-width); margin: 0 auto; padding: 16px var(--agent-inline); }
 .agent-memory-inner h2, .agent-memory-group h3 { margin: 0; font-weight: 550; }
 .agent-memory-inner h2 { font-size: 15px; }
+.agent-memory-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.agent-memory[data-view="graph"] > .agent-memory-inner {
+  display: flex;
+  flex-direction: column;
+  max-width: none;
+  min-height: 100%;
+  height: 100%;
+  box-sizing: border-box;
+}
 .agent-memory-inner > p { margin: 0; color: var(--glass-secondary); font-size: 12px; }
 .agent-memory-group { min-width: 0; margin-top: 4px; }
 .agent-memory-group h3 { padding-block: 5px; color: var(--glass-secondary); font-size: 12px; }

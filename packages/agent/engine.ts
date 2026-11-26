@@ -364,6 +364,14 @@ export class AgentEngine {
       }
       case "memory_list":
         return this.store.listMemory();
+      case "memory_graph":
+        return this.store.memory.graph();
+      case "memory_graph_versions": {
+        const id = validation(args.id, "记忆标识", 64);
+        const version = args.version as number | undefined;
+        if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) throw new Error("记忆版本无效。");
+        return this.store.memory.graphVersions(id, version);
+      }
       case "memory_update": {
         const scope = memoryIdentifier(args.scope, "范围");
         const key = memoryIdentifier(args.key, "名称");

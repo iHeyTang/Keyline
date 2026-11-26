@@ -1146,6 +1146,8 @@ pub fn run() {
             agent::agent_schedule_set_enabled,
             agent::agent_schedule_delete,
             agent::agent_memory_list,
+            agent::agent_memory_graph,
+            agent::agent_memory_graph_versions,
             agent::agent_memory_update,
             agent::agent_memory_delete,
             agent::agent_artifact_read,

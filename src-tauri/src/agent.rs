@@ -1147,6 +1147,28 @@ pub(crate) async fn agent_memory_list(window: WebviewWindow) -> Reply {
 }
 
 #[tauri::command]
+pub(crate) async fn agent_memory_graph(window: WebviewWindow) -> Reply {
+    invoke(launcher_only(&window)?, "memory_graph", json!({})).await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_memory_graph_versions(
+    window: WebviewWindow,
+    id: String,
+    version: Option<u64>,
+) -> Reply {
+    let app = launcher_only(&window)?;
+    if !valid_id(&id) {
+        return Err("记忆标识无效。".into());
+    }
+    let mut args = json!({ "id": id });
+    if let Some(version) = version {
+        args["version"] = json!(version);
+    }
+    invoke(app, "memory_graph_versions", args).await
+}
+
+#[tauri::command]
 pub(crate) async fn agent_memory_update(
     window: WebviewWindow,
     scope: String,

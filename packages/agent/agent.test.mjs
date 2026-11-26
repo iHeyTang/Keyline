@@ -2373,7 +2373,26 @@ test("separates preferences, expiring constraints and grounds causes in the sour
   assert.equal(historical.validUntil, Date.parse("2025-01-01"));
   assert.equal(historical.causes[0].value, "fitness goal");
   assert.equal(historical.causes[0].version, goalRecord.version);
+  await agent.request("memory_update", { scope: "global", key: "fitness", value: "updated fitness goal" });
+  const graph = await agent.request("memory_graph");
+  const sugarNode = graph.nodes.find(({ id }) => id === why.id);
+  const goalNode = graph.nodes.find(({ id }) => id === goalRecord.id);
+  assert.equal(sugarNode.active, false);
+  assert.equal(goalNode.active, true);
+  assert.notEqual(goalNode.version, goalRecord.version);
+  assert.deepEqual(graph.links, [{
+    source: why.id, target: goalRecord.id, kind: "caused_by",
+    sourceVersion: why.version, targetVersion: goalRecord.version,
+  }]);
+  for (let index = 0; index < 12; index++) {
+    await agent.request("memory_update", { scope: "global", key: "fitness", value: `fitness revision ${index}` });
+  }
+  const versions = await agent.request("memory_graph_versions", { id: goalRecord.id, version: goalRecord.version });
+  assert.equal(versions.find(({ version }) => version === goalRecord.version).value, "fitness goal");
   await agent.request("memory_delete", { scope: "global", key: "fitness" });
+  const forgotten = await agent.request("memory_graph");
+  assert.ok(!forgotten.nodes.some(({ id }) => id === goalRecord.id));
+  assert.deepEqual(forgotten.links, []);
   const [afterForget] = toolResult(await submit("past-without-cause", "What was the sugar constraint in 2024?", inspect({
     id: why.id, view: "why", at: "2024-06-01",
   })));

@@ -88,6 +88,36 @@ export interface Memory {
   updatedAt: number;
 }
 
+export interface MemoryGraphNode {
+  id: string;
+  scope: string;
+  key: string;
+  version: number;
+  active: boolean;
+}
+
+export interface MemoryGraphLink {
+  source: string;
+  target: string;
+  sourceVersion: number;
+  targetVersion: number;
+  kind: "caused_by" | "depends_on";
+}
+
+export interface MemoryGraph {
+  nodes: MemoryGraphNode[];
+  links: MemoryGraphLink[];
+}
+
+export interface MemoryGraphVersion extends Memory {
+  version: number;
+  validFrom: number | null;
+  validUntil: number | null;
+  corrected: number;
+  messageId: string | null;
+  quote: string | null;
+}
+
 export interface Snapshot {
   messages: ConversationMessage[];
   runs: Run[];
