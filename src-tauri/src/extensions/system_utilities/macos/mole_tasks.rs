@@ -406,6 +406,11 @@ pub(super) fn preview(
     if let Some(review) = &uninstall_review {
         response["uninstall"] = json!(review.details);
     }
+    if task == MoleTask::Installer {
+        if let Some(target) = &selected {
+            response["installer"] = installer_row(&target.path, target.identity.2);
+        }
+    }
     *PLAN.lock().map_err(friendly)? = Some(Plan {
         token,
         task,

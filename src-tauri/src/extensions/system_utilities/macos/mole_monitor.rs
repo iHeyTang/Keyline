@@ -4,9 +4,12 @@ use super::{
 use serde::Serialize;
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
+    ffi::{CStr, OsStr},
     io::{BufRead, BufReader, Read},
-    os::unix::process::CommandExt,
+    os::unix::{ffi::OsStrExt, process::CommandExt},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -109,7 +112,7 @@ fn process_field(line: &str) -> Option<(&str, &str)> {
 #[derive(Serialize)]
 struct ProcessReading<'a> {
     pid: i32,
-    name: &'a str,
+    name: Cow<'a, str>,
     cpu: f64,
     memory_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,11 +129,24 @@ fn process_reading(line: &str) -> Option<ProcessReading<'_>> {
     let name = name.trim();
     (pid > 0 && cpu.is_finite() && cpu >= 0.0 && !name.is_empty()).then_some(ProcessReading {
         pid,
-        name,
+        name: Cow::Borrowed(name),
         cpu,
         memory_bytes,
         energy_mw: None,
     })
+}
+
+fn executable_name(pid: i32) -> Option<String> {
+    let mut buffer = [0; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // proc_pidpath writes the executable path to this buffer. It can fail when
+    // the process exits or its path isn't accessible to the current user.
+    let length =
+        unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    if length <= 0 {
+        return None;
+    }
+    let path = OsStr::from_bytes(CStr::from_bytes_until_nul(&buffer).ok()?.to_bytes());
+    Some(Path::new(path).file_name()?.to_str()?.to_owned())
 }
 
 unsafe extern "C" {
@@ -190,6 +206,11 @@ fn sample_processes(monitor: &Monitor, prior: &mut Option<ProcessEnergySnapshot>
         .lines()
         .filter_map(process_reading)
         .collect();
+    for process in &mut processes {
+        if let Some(name) = executable_name(process.pid) {
+            process.name = Cow::Owned(name);
+        }
+    }
     let at = Instant::now();
     let readings: HashMap<_, _> = processes
         .iter()
@@ -364,6 +385,16 @@ mod tests {
             .unwrap()
             .get("energy_mw")
             .is_none());
+    }
+
+    #[test]
+    fn resolves_executable_names_without_command_line_arguments() {
+        let executable = std::env::current_exe().unwrap();
+        assert_eq!(
+            executable_name(std::process::id() as i32).as_deref(),
+            executable.file_name().and_then(OsStr::to_str)
+        );
+        assert!(executable_name(i32::MAX).is_none());
     }
 
     #[test]
