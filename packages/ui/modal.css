@@ -26,7 +26,7 @@
   padding: 16px;
   overflow: auto;
   border: 1px solid color-mix(in srgb, var(--keyline-capsule-label) 9%, transparent);
-  border-radius: 13px;
+  border-radius: var(--keyline-radius-overlay);
   background: var(--keyline-modal-surface);
   color: var(--keyline-capsule-label);
   color-scheme: var(--keyline-capsule-scheme);

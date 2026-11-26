@@ -2,6 +2,33 @@
 
 可选的 Keyline 组件和样式。使用 React 组件时，页面项目需要安装 React 18 或 19。
 
+## 插件设计变量（Design tokens）
+
+自定义页面按用途使用下列 CSS 变量。宿主会把当前版本的 `tokens.css` 提供给每个插件页面。独立预览或兼容旧宿主时，在插件样式入口导入 `@keyline/ui/tokens.css` 即可。公共卡片、列表和按钮样式已包含这些默认值。
+
+| 用途 | 圆角 | 底色 |
+| --- | --- | --- |
+| 内容卡片、分组容器 | `--keyline-radius-surface` | `--keyline-surface-card` |
+| 编辑区、需要突出的一层 | `--keyline-radius-surface` | `--keyline-surface-editor` |
+| 菜单和对话框 | `--keyline-radius-overlay` | 使用对应浮层组件的底色 |
+| 小控件、胶囊按钮 | `--keyline-radius-control`、`--keyline-radius-pill` | `--keyline-surface-control`；选中态使用 `--keyline-state-selected` |
+
+正文与辅助文字使用 `--keyline-text-primary` 和 `--keyline-text-secondary`。编辑区边线及平铺区域的分隔线使用 `--keyline-surface-border`。表面填色自带透明度，文字、光标及图片仍以自身的颜色绘制。
+
+```css
+@import "@keyline/ui/tokens.css";
+
+.editor-frame {
+  border: 1px solid var(--keyline-surface-border);
+  border-radius: var(--keyline-radius-surface);
+  background: var(--keyline-surface-editor);
+}
+```
+
+公共材质只在 `packages/ui/tokens.css` 调整。显式的 `data-keyline-appearance` 决定明暗外观，单独预览时跟随系统。插件负责布局、内边距和内容专用颜色，例如差异标记、图片画布或二维码留白。
+
+## 引入组件
+
 ```tsx
 import { Button, ShortcutKeys, Toolbar } from "@keyline/ui";
 import "@keyline/ui/styles.css";

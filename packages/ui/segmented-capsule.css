@@ -7,7 +7,7 @@
   inset: 0 auto auto 0;
   width: var(--keyline-capsule-indicator-width);
   height: var(--keyline-capsule-indicator-height);
-  border-radius: 999px;
+  border-radius: var(--keyline-radius-pill);
   background: var(--keyline-capsule-selected);
   transform: translate(var(--keyline-capsule-indicator-x), var(--keyline-capsule-indicator-y));
   pointer-events: none;
