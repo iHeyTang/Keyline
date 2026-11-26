@@ -407,7 +407,7 @@ function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenMes
   </div>;
 }
 
-function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessage, onQuote, topicAction, topicLink, focused, referenceable = true }: {
+function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessage, onQuote, topicAction, topicLink, referenceable = true }: {
   message: Message;
   incomplete: boolean;
   onOpenLink(url: string): void;
@@ -415,7 +415,6 @@ function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessa
   onQuote?(message: Message): void;
   topicAction?: { label: "创建话题" | "回复话题"; onClick(): void };
   topicLink?: ReactNode;
-  focused?: boolean;
   referenceable?: boolean;
 }) {
   const assistant = message.role === "assistant";
@@ -423,7 +422,7 @@ function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessa
   const hasContent = Boolean(message.text || message.attachments?.length);
   const canReference = referenceable && hasContent && (onQuote || topicAction);
   return <article className="agent-message" data-role={message.role} aria-label={assistant ? "Agent" : "你"}
-    data-message-id={message.id} data-message-highlight={focused || undefined} tabIndex={-1}>
+    data-message-id={message.id} tabIndex={-1}>
     {assistant && <AgentGlyph size={18} />}
     <div className="agent-message-body">
       {replyTo && <AgentMessageQuote reference={replyTo} onOpenMessage={onOpenMessage} />}
@@ -472,7 +471,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [archive, setArchive] = useState<Snapshot>();
-  const [jumpTarget, setJumpTarget] = useState<{ id: string; selection: number }>();
+  const [jumpMessageId, setJumpMessageId] = useState<string>();
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -509,7 +508,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   const earlierAnchor = useRef<{ height: number; top: number } | undefined>(undefined);
   const changingConversation = useRef(false);
   const anchorRequest = useRef(0);
-  const scrolledSelection = useRef<number | undefined>(undefined);
+  const messageHighlight = useRef<Animation | undefined>(undefined);
   const submittedFromSearch = useRef<string | undefined>(undefined);
   const pending = submitting || Boolean(searchSubmission);
   const active = snapshot?.activeTopicRun ?? snapshot?.runs.find((run) => run.status === "running" && !run.backgroundTaskId);
@@ -561,7 +560,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   const showTopic = useCallback((topic: TopicView, replace = false) => {
     ++anchorRequest.current;
     setSentRunId(undefined);
-    setJumpTarget(undefined);
+    setJumpMessageId(undefined);
     setError("");
     setTopicError("");
     topicPinned.current = true;
@@ -584,7 +583,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
         if (window?.anchorTopicId) {
           openTopic(window.anchorTopicId);
           topicPinned.current = false;
-          setJumpTarget({ id, selection });
+          setJumpMessageId(id);
           return;
         }
         if (window && !window.messages.some((message) => message.id === id)) throw new Error("找不到这条消息。");
@@ -594,7 +593,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
       setShowLatest(true);
       setMemoryOpen(false);
       if (layout.compact) showWorkbench(false);
-      setJumpTarget({ id, selection });
+      setJumpMessageId(id);
     } catch (failure) {
       if (selection === anchorRequest.current) setError(displayError(failure));
     }
@@ -749,7 +748,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   function followLatest() {
     ++anchorRequest.current;
     setArchive(undefined);
-    setJumpTarget(undefined);
+    setJumpMessageId(undefined);
     pinned.current = true;
     setShowLatest(false);
     const area = history.current;
@@ -774,18 +773,33 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     else if (pinned.current) area.scrollTop = area.scrollHeight;
   }, [visibleHistory, layout.open, memoryOpen]);
 
-  const jumpInTopic = Boolean(jumpTarget && discussion?.messages.some(({ id }) => id === jumpTarget.id));
+  const jumpInTopic = Boolean(jumpMessageId && discussion?.messages.some(({ id }) => id === jumpMessageId));
   useLayoutEffect(() => {
-    if (!jumpTarget || scrolledSelection.current === jumpTarget.selection) return;
+    if (!jumpMessageId) return;
     const area = jumpInTopic ? topicHistory.current : history.current;
-    const target = area?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(jumpTarget.id)}"]`);
+    const target = area?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(jumpMessageId)}"]`);
     if (!area || !target || !area.clientHeight || target.closest("[inert]")) return;
-    scrolledSelection.current = jumpTarget.selection;
     target.focus({ preventScroll: true });
     const rect = target.getBoundingClientRect();
     const spaceAbove = Math.max(0, (area.clientHeight - rect.height) / 2);
     area.scrollTop += rect.top - area.getBoundingClientRect().top - spaceAbove;
-  }, [jumpTarget, jumpInTopic, layout.open, memoryOpen]);
+    setJumpMessageId(undefined);
+
+    messageHighlight.current?.cancel();
+    const body = target.querySelector<HTMLElement>(":scope > .agent-message-body");
+    if (!body) return;
+    const tint = "var(--agent-message-arrival-fill)";
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const highlight = body.animate([
+      { backgroundColor: tint },
+      { backgroundColor: tint, offset: 0.4, easing: reducedMotion ? "steps(1, end)" : "ease-out" },
+      { backgroundColor: "var(--agent-message-fill, transparent)" },
+    ], 1500);
+    messageHighlight.current = highlight;
+    highlight.onfinish = () => {
+      if (messageHighlight.current === highlight) messageHighlight.current = undefined;
+    };
+  }, [jumpMessageId, jumpInTopic, layout.open, memoryOpen]);
 
   async function submit(submission: AgentDraft, fromSearch = false, topic?: TopicView) {
     function preserveSearchSubmission(failure: unknown) {
@@ -962,7 +976,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     const associatedTask = run.taskId ? tasksById.get(run.taskId) : undefined;
     const existingTopic = topic ?? ((associatedTask?.topicReplyCount ?? 0) > 0 ? associatedTask : undefined);
     return <AgentConversationMessage key={message.id} message={message} incomplete={incomplete}
-      {...mainMessageActions} focused={jumpTarget?.id === message.id} referenceable={referenceable}
+      {...mainMessageActions} referenceable={referenceable}
       topicAction={pending || restarting ? undefined : existingTopic
         ? { label: "回复话题", onClick: () => openTopic(existingTopic.id) }
         : { label: "创建话题", onClick: () => showTopic({ kind: "draft", anchor: message }) }}
@@ -1061,7 +1075,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
       if (origin?.openedFromChat) showWorkbench(false);
       requestAnimationFrame(() => { if (origin?.element?.isConnected) origin.element.focus({ preventScroll: true }); });
     } else if (trail.length > 1) {
-      setJumpTarget(undefined);
+      setJumpMessageId(undefined);
       setTopicError("");
       setTrail((previous) => previous.slice(0, -1));
     } else toggleWorkbench();
@@ -1197,7 +1211,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
                     const render = (message: Message) => <AgentConversationMessage key={message.id} message={message}
                       incomplete={message.role === "assistant" && run.status !== "completed" && run.phase !== "answer"}
                       onOpenLink={openLink} onOpenMessage={(id) => void openMessage(id)}
-                      onQuote={pending ? undefined : (selected) => quoteMessage(selected, true)} focused={jumpTarget?.id === message.id}
+                      onQuote={pending ? undefined : (selected) => quoteMessage(selected, true)}
                       referenceable={message.role === "user" || run.status !== "running"} />;
                     return <div className="agent-turn" key={run.id}>
                       {prompts.map(render)}

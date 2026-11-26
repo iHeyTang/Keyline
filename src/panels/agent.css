@@ -69,11 +69,12 @@
 .agent-reply { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .agent-message[data-role="user"] + .agent-reply:not(:empty) { margin-block-start: 16px; }
 .agent-message { position: relative; min-width: 0; max-width: 100%; font-size: var(--keyline-font-size-reading); line-height: 1.68; }
-.agent-message[data-message-highlight] {
+.agent-message-body {
+  --agent-message-arrival-fill: color-mix(in srgb, var(--system-accent) 15%, var(--agent-message-fill, transparent));
+  min-width: 0;
+  max-width: 100%;
   border-radius: var(--keyline-radius-control);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--system-accent) 28%, transparent);
 }
-.agent-message-body { min-width: 0; max-width: 100%; }
 .agent-message-actions {
   display: flex;
   flex-wrap: wrap;
@@ -87,7 +88,7 @@
   color: var(--glass-secondary);
 }
 .agent-message-actions .keyline-button:is(:hover, :focus-visible) { color: var(--glass-label); }
-.agent-message:is(:hover, :focus-within) .agent-message-actions {
+.agent-message:is(:hover, :focus-within:not(:focus)) .agent-message-actions {
   opacity: 1;
   pointer-events: auto;
 }
@@ -131,9 +132,10 @@
   max-width: min(84%, 580px);
 }
 .agent-message[data-role="user"] > .agent-message-body {
+  --agent-message-fill: var(--agent-answer-fill);
   padding: 8px 12px;
   border-radius: 13px 13px 5px 13px;
-  background: var(--agent-answer-fill);
+  background: var(--agent-message-fill);
 }
 .agent-message[data-role="user"] > .agent-message-actions { justify-content: flex-end; }
 .agent-user-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
