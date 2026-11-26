@@ -59,18 +59,11 @@
   color: var(--settings-positive);
 }
 
-.shortcut-settings-page .shortcut-keys {
+.shortcut-settings-page .keyline-ui-shortcut-keys {
+  --keyline-keycap-height: 22px;
+  --keyline-keycap-font-size: 12px;
   flex-wrap: wrap;
   justify-content: flex-end;
-}
-
-.shortcut-settings-page .shortcut-keys kbd {
-  block-size: 22px;
-  min-inline-size: 22px;
-  padding-inline: 5px;
-  border-color: var(--settings-separator);
-  background: var(--settings-control);
-  color: var(--settings-ink);
 }
 
 .shortcut-settings-current, .shortcut-settings-editor {

@@ -18,6 +18,8 @@ export function ResultTools({ onCopy }: { onCopy: () => void }) {
 
 `ShortcutKeys` 负责显示快捷键。快捷键组合和执行行为由页面定义。
 
+原生页面可以引入 `@keyline/ui/shortcut-keys.css`，用 `<kbd class="keyline-keycap">K</kbd>` 显示单键。回车键用 `<kbd class="keyline-keycap" data-key="return"><span>回车</span></kbd>`，屏幕阅读器可以读到键名。
+
 ## 按钮
 
 `Button` 接受原生按钮属性和 `ref`。默认使用 `capsule`，可按操作的层级选择其他样式。

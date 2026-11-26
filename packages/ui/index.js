@@ -121,5 +121,13 @@ export function ShortcutKeys({ className, keys, ...props }) {
   return createElement("span", {
     ...props,
     className: classNames("keyline-ui-shortcut-keys", className),
-  }, keys.map((key, index) => createElement("kbd", { key: `${index}-${key}` }, key)));
+  }, keys.map((key, index) => {
+    const label = key === "↵" || key === "⏎" ? "Return" : key;
+    const isReturn = /^(?:enter|return)$/i.test(label);
+    return createElement("kbd", {
+      key: `${index}-${key}`,
+      className: "keyline-keycap",
+      "data-key": isReturn ? "return" : undefined,
+    }, isReturn ? createElement("span", null, label) : label);
+  }));
 }
