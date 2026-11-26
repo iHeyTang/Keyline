@@ -73,6 +73,7 @@ export interface Run {
   restartAfter?: number;
   backgroundTaskId?: string;
   taskId?: string;
+  topicId?: string;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
   artifacts: Artifact[];
@@ -96,6 +97,9 @@ export interface Snapshot {
   schedules?: TaskSchedule[];
   hasEarlierTasks?: boolean;
   nextTaskCursor?: string;
+  activeTopicRun?: Run;
+  latestTopicReply?: { runId: string; taskId: string };
+  anchorTopicId?: string;
 }
 
 export interface BackgroundTask {
@@ -109,6 +113,9 @@ export interface BackgroundTask {
   sourceRunId?: string;
   sourceMessageId?: string;
   mode?: "foreground";
+  discussionOnly?: true;
+  topicId?: string;
+  topicReplyCount?: number;
   scheduleId?: string;
   scheduledAt?: number;
   finishedAt?: number;
@@ -128,6 +135,12 @@ export interface BackgroundTaskDetail {
   run?: Run;
   messages: ConversationMessage[];
   relatedMessages?: ConversationMessage[];
+  discussion?: {
+    anchor?: ConversationMessage;
+    runs: Run[];
+    messages: ConversationMessage[];
+    tasks?: BackgroundTask[];
+  };
 }
 
 export type TaskScheduleCadence = "once" | "daily" | "weekly";

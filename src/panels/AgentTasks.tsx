@@ -185,7 +185,7 @@ function ScheduleEditor({ schedule, pending, onSave, onCancel }: {
   </form>;
 }
 
-export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onRefresh, renderRun, onLoadEarlier, onContinue, onOpenMessage }: {
+export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onRefresh, renderRun, onLoadEarlier, onContinue, onOpenTopic, onOpenMessage }: {
   tasks: BackgroundTask[];
   schedules: TaskSchedule[];
   selectedTaskId?: string;
@@ -194,9 +194,10 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
   renderRun(detail: BackgroundTaskDetail): ReactNode;
   onLoadEarlier?: () => Promise<void>;
   onContinue(task: BackgroundTask): void;
+  onOpenTopic(id: string): void;
   onOpenMessage(id: string): void;
 }) {
-  const [section, setSection] = useState<"tasks" | "schedules">("tasks");
+  const [section, setSection] = useState<"tasks" | "schedules" | "topics">("tasks");
   const [editing, setEditing] = useState<TaskSchedule | "new">();
   const [deleting, setDeleting] = useState<TaskSchedule>();
   const [pending, setPending] = useState(false);
@@ -204,7 +205,9 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
   const requestId = useRef<string | undefined>(undefined);
   const busy = useRef(false);
   const selectedTask = tasks.find(({ id }) => id === selectedTaskId);
-  const newest = [...tasks].sort((a, b) => b.updatedAt - a.updatedAt);
+  const newest = tasks.filter((task) => !task.discussionOnly).sort((a, b) => b.updatedAt - a.updatedAt);
+  const topics = tasks.filter((task) => task.discussionOnly || (task.topicReplyCount ?? 0) > 0)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
   const inProgress = (task: BackgroundTask) => task.status === "running" || task.mode !== "foreground" && task.status === "queued";
   const groups = [
     { label: "进行中", tasks: newest.filter(inProgress) },
@@ -261,6 +264,8 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
           disabled={pending} onClick={() => show("tasks")}>全部任务</Button>
         <Button variant={section === "schedules" ? "capsule" : "text"} aria-pressed={section === "schedules"}
           disabled={pending} onClick={() => show("schedules")}>定时任务</Button>
+        <Button variant={section === "topics" ? "capsule" : "text"} aria-pressed={section === "topics"}
+          disabled={pending} onClick={() => show("topics")}>话题</Button>
         {section === "schedules" && !editing && <Button variant="text" className="agent-schedule-add"
           disabled={pending} onClick={() => openEditor("new")}>新建</Button>}
       </nav>
@@ -273,7 +278,7 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
             change={(command) => change(command, { taskId: selectedTaskId })} />
         </>
         : newest.length === 0
-          ? <p className="agent-task-empty">还没有任务。可以围绕一条消息继续做事，Agent 安排的后台任务也会显示在这里。</p>
+          ? <p className="agent-task-empty">还没有任务。Agent 开始处理的工作会显示在这里。</p>
           : <>
             {groups.map((group) => group.tasks.length > 0 && <section className="agent-task-group" key={group.label}>
               <h3>{group.label}</h3>
@@ -283,7 +288,7 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
                   <span className="agent-task-row-copy">
                     <strong>{task.title}</strong>
                     <span className="agent-task-meta">
-                      <span>{task.mode === "foreground" ? "对话" : task.scheduleId ? "定时触发" : "后台处理"}</span>
+                      <span>{task.mode === "foreground" ? "前台处理" : task.scheduleId ? "定时触发" : "后台处理"}</span>
                       <time dateTime={new Date(task.updatedAt).toISOString()}>{taskTime(task.updatedAt)}</time>
                     </span>
                   </span>
@@ -293,9 +298,27 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
               </li>)}
               </ul>
             </section>)}
-            {onLoadEarlier && <Button variant="text" className="agent-task-earlier" disabled={pending}
-              onClick={() => void loadEarlier()}>{pending ? "正在读取…" : "更早的任务"}</Button>}
           </>)}
+      {section === "tasks" && !selectedTaskId && onLoadEarlier &&
+        <Button variant="text" className="agent-task-earlier" disabled={pending}
+          onClick={() => void loadEarlier()}>{pending ? "正在读取…" : "更早的任务"}</Button>}
+      {section === "topics" && <>
+        {topics.length === 0
+          ? <p className="agent-task-empty">还没有话题。可以在消息下选择「围绕这条继续」。</p>
+          : <ul className="agent-task-list">
+            {topics.map((topic) => <li key={topic.id}>
+              <button type="button" className="agent-task-row" onClick={() => onOpenTopic(topic.id)}>
+                <span className="agent-task-row-copy">
+                  <strong>{topic.title}</strong>
+                  <span className="agent-task-meta">{topic.topicReplyCount ?? 0} 条话题回复</span>
+                </span>
+                <TaskArrow />
+              </button>
+            </li>)}
+          </ul>}
+        {onLoadEarlier && <Button variant="text" className="agent-task-earlier" disabled={pending}
+          onClick={() => void loadEarlier()}>{pending ? "正在读取…" : "查看更多"}</Button>}
+      </>}
       {section === "schedules" && (editing
         ? <ScheduleEditor key={editing === "new" ? "new" : editing.id} pending={pending}
           schedule={editing === "new" ? undefined : editing}

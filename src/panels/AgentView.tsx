@@ -50,6 +50,7 @@ interface Run {
   restartAfter?: number;
   backgroundTaskId?: string;
   taskId?: string;
+  topicId?: string;
   thinking?: ThinkingStep[];
   tools?: AgentToolCall[];
   artifacts?: Artifact[];
@@ -65,6 +66,9 @@ interface Snapshot {
   schedules?: TaskSchedule[];
   hasEarlierTasks?: boolean;
   nextTaskCursor?: string;
+  activeTopicRun?: Run;
+  latestTopicReply?: { runId: string; taskId: string };
+  anchorTopicId?: string;
 }
 
 interface Memory {
@@ -108,6 +112,19 @@ function mergeTaskPages(earlier: BackgroundTask[] = [], later: BackgroundTask[] 
   const tasks = new Map(earlier.map((task) => [task.id, task]));
   for (const task of later) tasks.set(task.id, task);
   return [...tasks.values()];
+}
+
+function groupMessages(messages: readonly Message[] = []) {
+  const turns = new Map<string, { prompts: Message[]; replies: Message[] }>();
+  for (const message of messages) {
+    let turn = turns.get(message.runId);
+    if (!turn) {
+      turn = { prompts: [], replies: [] };
+      turns.set(message.runId, turn);
+    }
+    (message.role === "user" ? turn.prompts : turn.replies).push(message);
+  }
+  return turns;
 }
 
 function toBase64(buffer: ArrayBuffer) {
@@ -467,13 +484,14 @@ function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenMes
   </div>;
 }
 
-function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessage, onQuote, onTopic, focused, referenceable = true }: {
+function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessage, onQuote, onTopic, topicLink, focused, referenceable = true }: {
   message: Message;
   incomplete: boolean;
   onOpenLink(url: string): void;
   onOpenMessage(id: string): void;
   onQuote?(message: Message): void;
   onTopic?(message: Message): void;
+  topicLink?: ReactNode;
   focused?: boolean;
   referenceable?: boolean;
 }) {
@@ -493,6 +511,7 @@ function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessa
         {message.attachments?.map((attachment) => <span key={attachment.id}><b>{attachment.name}</b></span>)}
       </div>}
     </div>
+    {topicLink}
     {canReference && <div className="agent-message-actions" role="group" aria-label="消息操作">
       {onQuote && <Button variant="text" size="small" onClick={() => onQuote(message)}>引用</Button>}
       {onTopic && <Button variant="text" size="small" onClick={() => onTopic(message)}>围绕这条继续</Button>}
@@ -597,7 +616,7 @@ function AgentMemory({ entries, active, onRefresh }: {
   </section>;
 }
 
-export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearchSubmission, onBack, onOpenExtension }: {
+export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, searchSubmission, onTakeSearchSubmission, onBack, onOpenExtension }: {
   draft: AgentDraft; onDraftChange: DraftUpdate; onBack(): void;
   searchSubmission?: AgentDraft;
   onTakeSearchSubmission(submission: AgentDraft): void;
@@ -612,12 +631,22 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   const [stopping, setStopping] = useState(false);
   const [picking, setPicking] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const [section, setSection] = useState<"conversation" | "memory" | "tasks">("conversation");
+  const [section, setSection] = useState<"conversation" | "memory" | "tasks" | "topic">("conversation");
+  const [topicId, setTopicId] = useState<string>();
+  const [topicDetail, setTopicDetail] = useState<BackgroundTaskDetail>();
+  const [topicError, setTopicError] = useState("");
+  const [topicLoad, setTopicLoad] = useState(0);
+  const [showTopicLatest, setShowTopicLatest] = useState(false);
+  const [sentRunId, setSentRunId] = useState<string>();
+  const [topicDrafts, setTopicDrafts] = useState<Record<string, AgentDraft>>({});
+  const [blankTopicDraft] = useState(emptyAgentDraft);
   const [selectedTaskId, setSelectedTaskId] = useState<string>();
   const [taskPageCursor, setTaskPageCursor] = useState<string | null>();
   const [moving, setMoving] = useState(false);
   const [showLatest, setShowLatest] = useState(false);
   const history = useRef<HTMLDivElement>(null);
+  const topicHistory = useRef<HTMLDivElement>(null);
+  const topicPinned = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const pinned = useRef(true);
@@ -628,11 +657,25 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   const creatingTopic = useRef(false);
   const submittedFromSearch = useRef<string | undefined>(undefined);
   const pending = submitting || Boolean(searchSubmission);
-  const active = snapshot?.runs.find((run) => run.status === "running" && !run.backgroundTaskId);
+  const active = snapshot?.activeTopicRun ?? snapshot?.runs.find((run) => run.status === "running" && !run.backgroundTaskId);
+  const runningTopicId = active?.topicId;
   const visibleHistory = archive ?? snapshot;
+  const openedTopicId = section === "topic" ? topicId : undefined;
+  const discussion = topicDetail?.task.id === openedTopicId ? topicDetail?.discussion : undefined;
+  const topicAnchor = discussion?.anchor;
+  const topicSummary = snapshot?.tasks?.find(({ id }) => id === openedTopicId);
+  const topicTitle = topicSummary?.title ?? (topicDetail?.task.id === openedTopicId ? topicDetail?.task.title : undefined);
+  const activeTopic = openedTopicId !== undefined && snapshot?.activeTopicRun?.topicId === openedTopicId;
+  const draft = openedTopicId ? topicDrafts[openedTopicId] ?? blankTopicDraft : mainDraft;
+  const onDraftChange: DraftUpdate = openedTopicId ? (update) => {
+    setTopicDrafts((current) => ({
+      ...current,
+      [openedTopicId]: typeof update === "function" ? update(current[openedTopicId] ?? blankTopicDraft) : update,
+    }));
+  } : onMainDraftChange;
   const historyWindows = useRef({ latest: snapshot, visible: visibleHistory });
   const lastRun = snapshot?.runs.at(-1);
-  const canSend = Boolean(snapshot && !pending && !restarting && !moving && !active && !picking
+  const canSend = Boolean(snapshot && (!openedTopicId || discussion) && !pending && !restarting && !moving && !active && !picking
     && (draft.text.trim() || draft.attachments.length));
   const hasCurrentMessages = Boolean(lastRun && lastRun.restartAfter === undefined);
   const canRestart = hasCurrentMessages && !pending && !active && !restarting && !moving && !picking && !loadingEarlier;
@@ -640,29 +683,54 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     historyWindows.current = { latest: snapshot, visible: visibleHistory };
   }, [snapshot, visibleHistory]);
 
+  const openTopic = useCallback((id: string) => {
+    ++anchorRequest.current;
+    if (history.current) {
+      const { scrollHeight, scrollTop, clientHeight } = history.current;
+      historyTop.current = scrollTop;
+      pinned.current = scrollHeight - scrollTop - clientHeight < 52;
+    }
+    setSentRunId(undefined);
+    setJumpTarget(undefined);
+    setError("");
+    setTopicError("");
+    topicPinned.current = true;
+    setShowTopicLatest(false);
+    setTopicId(id);
+    setSection("topic");
+  }, []);
+
   const openMessage = useCallback(async (id: string) => {
     const selection = ++anchorRequest.current;
     setError("");
-    setSection("conversation");
+    setSentRunId(undefined);
     try {
       const { latest, visible } = historyWindows.current;
       if (!visible?.messages.some((message) => message.id === id)) {
         const window = latest?.messages.some((message) => message.id === id)
           ? undefined : await invoke<Snapshot>("agent_history_anchor", { messageId: id });
         if (selection !== anchorRequest.current) return;
+        if (window?.anchorTopicId) {
+          openTopic(window.anchorTopicId);
+          topicPinned.current = false;
+          setJumpTarget({ id, selection });
+          return;
+        }
         if (window && !window.messages.some((message) => message.id === id)) throw new Error("找不到这条消息。");
         setArchive(window);
       }
       pinned.current = false;
       setShowLatest(true);
+      setSection("conversation");
       setJumpTarget({ id, selection });
     } catch (failure) {
       if (selection === anchorRequest.current) setError(displayError(failure));
     }
-  }, []);
+  }, [openTopic]);
 
   const openTasks = useCallback((id?: string) => {
     ++anchorRequest.current;
+    setSentRunId(undefined);
     setSelectedTaskId(id);
     setSection("tasks");
   }, []);
@@ -670,14 +738,52 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   const openLink = useCallback((url: string) => {
     const target = agentInternalLink(url);
     if (target?.kind === "message") void openMessage(target.id);
-    else if (target?.kind === "task") openTasks(target.id);
+    else if (target?.kind === "task") {
+      const { latest, visible } = historyWindows.current;
+      const task = latest?.tasks?.find(({ id }) => id === target.id) ?? visible?.tasks?.find(({ id }) => id === target.id);
+      if (task?.mode === "foreground" || task?.topicReplyCount !== undefined) openTopic(target.id);
+      else openTasks(target.id);
+    }
     else if (/^https?:\/\//i.test(url)) void invoke("agent_open_link", { url }).catch((failure) => setError(displayError(failure)));
-  }, [openMessage, openTasks]);
+  }, [openMessage, openTasks, openTopic]);
 
   async function refresh() {
     const latest = await invoke<Snapshot>("agent_snapshot");
     setSnapshot((previous) => acceptLatest(previous, latest));
   }
+
+  useEffect(() => {
+    if (!sentRunId || snapshot?.latestTopicReply?.runId !== sentRunId) return;
+    if (section === "conversation") openTopic(snapshot.latestTopicReply.taskId);
+    else setSentRunId(undefined);
+  }, [sentRunId, snapshot?.latestTopicReply, section, openTopic]);
+
+  useEffect(() => {
+    if (!openedTopicId) return;
+    let mounted = true;
+    let loading = false;
+    async function load() {
+      if (loading) return;
+      loading = true;
+      try {
+        const detail = await invoke<BackgroundTaskDetail>("agent_task_detail", { taskId: openedTopicId });
+        if (!mounted) return;
+        if (!detail.discussion) throw new Error("找不到这段话题讨论。");
+        setTopicDetail(detail);
+        setTopicError("");
+      } catch (failure) {
+        if (mounted) setTopicError(displayError(failure));
+      } finally {
+        loading = false;
+      }
+    }
+    void load();
+    const poll = activeTopic ? window.setInterval(() => void load(), 850) : undefined;
+    return () => {
+      mounted = false;
+      window.clearInterval(poll);
+    };
+  }, [openedTopicId, activeTopic, topicSummary?.topicReplyCount, topicSummary?.updatedAt, topicLoad]);
 
   async function loadEarlier() {
     const beforeRunId = visibleHistory?.runs[0]?.id;
@@ -722,6 +828,7 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
       if (!mounted) return;
       setError(payload);
       setSnapshot((previous) => previous && ({ ...previous,
+        activeTopicRun: undefined,
         runs: previous.runs.map((run) => run.status === "running" ? { ...run, status: "interrupted" } : run),
       }));
     });
@@ -736,8 +843,8 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   }, []);
 
   useLayoutEffect(() => {
-    if (section === "conversation" && !pending) composer.current?.focus();
-  }, [section, pending]);
+    if ((section === "conversation" || section === "topic") && !pending) composer.current?.focus({ preventScroll: true });
+  }, [section, openedTopicId, pending]);
   useLayoutEffect(() => {
     if (section === "conversation" && history.current && !pinned.current) history.current.scrollTop = historyTop.current;
   }, [section]);
@@ -746,10 +853,10 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     if (!input) return;
     input.style.height = "auto";
     input.style.height = `${input.scrollHeight}px`;
-    const area = history.current;
-    if (area && pinned.current) area.scrollTop = area.scrollHeight;
+    const area = topicHistory.current ?? history.current;
+    if (area && (topicHistory.current ? topicPinned.current : pinned.current)) area.scrollTop = area.scrollHeight;
   }, []);
-  useLayoutEffect(fitComposer, [draft.text, draft.attachments.length, draft.replyTo, draft.task, section, fitComposer]);
+  useLayoutEffect(fitComposer, [draft.text, draft.attachments.length, draft.replyTo, draft.task, section, openedTopicId, fitComposer]);
   useEffect(() => {
     window.addEventListener("resize", fitComposer);
     return () => window.removeEventListener("resize", fitComposer);
@@ -766,6 +873,11 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   }
 
   useLayoutEffect(() => {
+    const area = topicHistory.current;
+    if (area && topicPinned.current) area.scrollTop = area.scrollHeight;
+  }, [discussion]);
+
+  useLayoutEffect(() => {
     const area = history.current;
     const anchor = earlierAnchor.current;
     earlierAnchor.current = undefined;
@@ -774,12 +886,15 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     else if (pinned.current) area.scrollTop = area.scrollHeight;
   }, [visibleHistory, section]);
 
+  const jumpInTopic = Boolean(jumpTarget && discussion?.messages.some(({ id }) => id === jumpTarget.id));
   useLayoutEffect(() => {
-    if (section !== "conversation" || !jumpTarget) return;
-    const target = history.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(jumpTarget.id)}"]`);
+    if (!jumpTarget) return;
+    if (section === "topic" && !jumpInTopic) return;
+    const area = section === "topic" ? topicHistory.current : history.current;
+    const target = area?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(jumpTarget.id)}"]`);
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center" });
-  }, [jumpTarget, section]);
+  }, [jumpTarget, section, jumpInTopic]);
 
   function addFiles(files: File[]) {
     if (!files.length || pending || picking) return;
@@ -813,12 +928,12 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
 
   function send(event?: FormEvent) {
     event?.preventDefault();
-    if (canSend) void submit(draft);
+    if (canSend) void submit(draft, false, openedTopicId);
   }
 
-  async function submit(submission: AgentDraft, fromSearch = false) {
+  async function submit(submission: AgentDraft, fromSearch = false, threadId?: string) {
     function preserveSearchSubmission(failure: unknown) {
-      onDraftChange((current) => current.text.trim() || current.attachments.length || current.replyTo || current.task
+      onMainDraftChange((current) => current.text.trim() || current.attachments.length || current.replyTo || current.task
         ? addAgentDraftInput(current, submission.text, submission.attachments)
         : submission);
       setError(displayError(failure) + " 这条消息已保留在输入框。");
@@ -828,6 +943,7 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
       return;
     }
     changingConversation.current = true;
+    const navigation = anchorRequest.current;
     setSubmitting(true);
     setError("");
     let accepted = false;
@@ -842,13 +958,19 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
           attachments.push({ contextId, id });
         }
       }
-      await invoke("agent_send", {
+      const result = await invoke<{ runId?: string }>("agent_send", {
         request: { requestId: submission.requestId, text: submission.text, attachments,
-          replyTo: submission.replyTo?.id, taskId: submission.task?.id },
+          replyTo: submission.replyTo?.id, taskId: threadId ?? submission.task?.id },
       });
       accepted = true;
       if (!fromSearch) onDraftChange((current) => current === submission ? emptyAgentDraft() : current);
-      followLatest();
+      if (threadId) {
+        topicPinned.current = true;
+        setTopicLoad((current) => current + 1);
+      } else if (anchorRequest.current === navigation) {
+        followLatest();
+        setSentRunId(result?.runId);
+      }
       await refresh();
     } catch (failure) {
       if (fromSearch && !accepted) {
@@ -865,6 +987,7 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   const sendFromSearch = useEffectEvent(() => {
     if (!searchSubmission || submittedFromSearch.current === searchSubmission.requestId) return;
     submittedFromSearch.current = searchSubmission.requestId;
+    setSection("conversation");
     onTakeSearchSubmission(searchSubmission);
     void submit(searchSubmission, true);
   });
@@ -919,7 +1042,11 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   }
 
   function stageTask(task: BackgroundTask) {
-    onDraftChange((current) => ({ ...current, task: { id: task.id, title: task.title }, requestId: crypto.randomUUID() }));
+    if (task.mode === "foreground" || task.topicReplyCount !== undefined) {
+      openTopic(task.id);
+      return;
+    }
+    onMainDraftChange((current) => ({ ...current, task: { id: task.id, title: task.title }, requestId: crypto.randomUUID() }));
     setSection("conversation");
     composer.current?.focus({ preventScroll: true });
   }
@@ -934,13 +1061,14 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   }
 
   async function createTopic(message: Message) {
-    if (creatingTopic.current) return;
+    if (creatingTopic.current || restarting) return;
     creatingTopic.current = true;
+    const navigation = anchorRequest.current;
     setError("");
     try {
       const task = await invoke<BackgroundTask>("agent_task_create_topic", { messageId: message.id });
       setSnapshot((current) => current && ({ ...current, tasks: mergeTaskPages(current.tasks, [task]) }));
-      stageTask(task);
+      if (navigation === anchorRequest.current) stageTask(task);
     } catch (failure) {
       setError(displayError(failure));
     } finally {
@@ -960,18 +1088,15 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     </div>;
   }
 
-  const runs = new Map(visibleHistory?.runs.map((run) => [run.id, run]));
   const tasks = mergeTaskPages(archive?.tasks, snapshot?.tasks);
   const tasksById = new Map(tasks.map((task) => [task.id, task]));
   const messagesById = new Map(visibleHistory?.messages.map((message) => [message.id, message]));
-  const turns = new Map<string, { prompts: Message[]; replies: Message[] }>();
-  for (const message of visibleHistory?.messages ?? []) {
-    let turn = turns.get(message.runId);
-    if (!turn) {
-      turn = { prompts: [], replies: [] };
-      turns.set(message.runId, turn);
+  const turns = groupMessages(visibleHistory?.messages);
+  const topicsByMessage = new Map<string, BackgroundTask>();
+  for (const task of tasks) {
+    if (task.sourceMessageId && (task.discussionOnly || (task.topicReplyCount ?? 0) > 0)) {
+      topicsByMessage.set(task.sourceMessageId, task);
     }
-    (message.role === "user" ? turn.prompts : turn.replies).push(message);
   }
   const mainMessageActions = {
     onOpenLink: openLink,
@@ -979,30 +1104,39 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     onQuote: pending ? undefined : quoteMessage,
     onTopic: pending ? undefined : (message: Message) => void createTopic(message),
   };
+  function renderMainMessage(message: Message, incomplete: boolean, referenceable = true) {
+    const topic = topicsByMessage.get(message.id);
+    return <AgentConversationMessage key={message.id} message={message} incomplete={incomplete}
+      {...mainMessageActions} focused={jumpTarget?.id === message.id} referenceable={referenceable}
+      topicLink={topic && <Button variant="text" size="small" className="agent-topic-link"
+        onClick={() => openTopic(topic.id)}>{topic.topicReplyCount ?? 0} 条话题回复</Button>} />;
+  }
+  const topicTurns = groupMessages(discussion?.messages);
+  const topicTasks = mergeTaskPages(discussion?.tasks, snapshot?.tasks?.filter(({ topicId }) => topicId === openedTopicId))
+    .filter(({ topicId }) => openedTopicId && topicId === openedTopicId);
   const timeline: { key: string; at: number; content: ReactNode }[] = [];
-  for (const [runId, { prompts, replies }] of turns) {
-    const run = runs.get(runId);
-    const start = run?.createdAt ?? prompts[0]?.createdAt ?? 0;
-    const task = run?.taskId ? tasksById.get(run.taskId) : undefined;
-    const taskKind = run?.backgroundTaskId || (task && task.mode !== "foreground") ? "任务" : "话题";
+  for (const run of visibleHistory?.runs ?? []) {
+    const runId = run.id;
+    const { prompts, replies } = run.topicId ? { prompts: [], replies: [] } : turns.get(runId) ?? { prompts: [], replies: [] };
+    const start = run.createdAt ?? prompts[0]?.createdAt ?? 0;
+    const taskId = run.backgroundTaskId ?? run.taskId;
+    const task = taskId ? tasksById.get(taskId) : undefined;
+    const showTaskLink = taskId && !run.topicId && (run.backgroundTaskId || (task && task.mode !== "foreground"));
     const taskTitle = task?.title.trim();
     const taskLabel = taskTitle && !prompts.some(({ text }) => text.trim() === taskTitle)
-      ? `${taskKind} · ${taskTitle}`
-      : `查看${taskKind}`;
-    timeline.push({ key: runId, at: start, content: <>
-      {run?.taskId && <Button variant="text" size="small" className="agent-turn-task"
-        onClick={() => openTasks(run.taskId)} title={taskLabel}><span>{taskLabel}</span></Button>}
-      {prompts.map((message) => <AgentConversationMessage key={message.id} message={message}
-        incomplete={false} {...mainMessageActions} focused={jumpTarget?.id === message.id} />)}
+      ? `任务 · ${taskTitle}`
+      : "查看任务";
+    if (prompts.length) timeline.push({ key: runId, at: start, content: <>
+      {showTaskLink && <Button variant="text" size="small" className="agent-turn-task"
+        onClick={() => openTasks(taskId)} title={taskLabel}><span>{taskLabel}</span></Button>}
+      {prompts.map((message) => renderMainMessage(message, false))}
     </> });
-    if (!run?.backgroundTaskId) {
-      const replyAt = replies.at(-1)?.createdAt ?? run?.updatedAt ?? start;
+    if (!run.topicId && !run.backgroundTaskId && (replies.length || prompts.length)) {
+      const replyAt = replies.at(-1)?.createdAt ?? run.updatedAt ?? start;
       timeline.push({ key: `${runId}-reply`, at: replyAt, content: <div className="agent-reply">
-        {run && <AgentRunProgress run={run} onOpenLink={openLink} />}
-        {replies.map((message) => <AgentConversationMessage key={message.id} message={message}
-          incomplete={Boolean(run && run.status !== "completed" && run.phase !== "answer")}
-          {...mainMessageActions} focused={jumpTarget?.id === message.id} referenceable={run?.status !== "running"} />)}
-        {run && <AgentRunOutcome run={run} onOpenExtension={onOpenExtension} />}
+        <AgentRunProgress run={run} onOpenLink={openLink} />
+        {replies.map((message) => renderMainMessage(message, run.status !== "completed" && run.phase !== "answer", run.status !== "running"))}
+        <AgentRunOutcome run={run} onOpenExtension={onOpenExtension} />
       </div> });
     }
     if (run?.restartAfter !== undefined) {
@@ -1017,7 +1151,7 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   }
   const earliest = visibleHistory?.hasEarlier ? visibleHistory.runs[0]?.createdAt ?? 0 : 0;
   for (const task of (archive ? archive.tasks ?? [] : tasks)) {
-    if (task.mode === "foreground") continue;
+    if (task.mode === "foreground" || task.topicId) continue;
     if (task.createdAt >= earliest) timeline.push({
       key: task.id, at: task.createdAt, content: <button type="button" className="agent-task-reference agent-task-start"
         onClick={() => openTasks(task.id)}>
@@ -1044,6 +1178,8 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   timeline.sort((a, b) => a.at - b.at);
 
   function back() {
+    ++anchorRequest.current;
+    setSentRunId(undefined);
     if (section === "tasks" && selectedTaskId) setSelectedTaskId(undefined);
     else if (section !== "conversation") setSection("conversation");
     else if (archive) followLatest();
@@ -1056,21 +1192,70 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     event.preventDefault();
     back();
   }}>
-    <ExtensionViewHeader title="Agent" onBack={back}>
+    <ExtensionViewHeader title={openedTopicId ? topicTitle || "话题" : "Agent"} onBack={back}>
       <div className="agent-header-actions">
         <Button variant="text" aria-pressed={section === "tasks"} disabled={restarting}
           onClick={() => section === "tasks" ? setSection("conversation") : openTasks()}>任务</Button>
-        <Button variant="text" aria-pressed={section === "memory"} disabled={restarting}
-          onClick={() => setSection(section === "memory" ? "conversation" : "memory")}>记忆</Button>
+        <Button variant="text" aria-pressed={section === "memory"} disabled={restarting} onClick={() => {
+          ++anchorRequest.current;
+          setSentRunId(undefined);
+          setSection(section === "memory" ? "conversation" : "memory");
+        }}>记忆</Button>
         <Button variant="text" onClick={() => void invoke("show_settings", { page: "agent" }).catch((failure) => setError(displayError(failure)))}>Agent 设置</Button>
       </div>
     </ExtensionViewHeader>
     {section === "tasks" ? <AgentTasks tasks={tasks} schedules={snapshot?.schedules ?? []}
       selectedTaskId={selectedTaskId} onSelectTask={setSelectedTaskId} onRefresh={refresh} renderRun={renderTaskRun}
-      onContinue={stageTask} onOpenMessage={(id) => void openMessage(id)}
+      onContinue={stageTask} onOpenTopic={openTopic} onOpenMessage={(id) => void openMessage(id)}
       onLoadEarlier={beforeTaskId ? loadEarlierTasks : undefined} />
       : section === "memory" ? <AgentMemory entries={snapshot?.memory} active={pending || Boolean(active)} onRefresh={refresh} /> : <>
-      <div className="agent-conversation">
+      {openedTopicId ? <div className="agent-conversation">
+        <div key={openedTopicId} className="agent-history" ref={topicHistory} role="region" aria-label="话题讨论" tabIndex={0}
+          onScroll={(event) => {
+            const area = event.currentTarget;
+            topicPinned.current = area.scrollHeight - area.scrollTop - area.clientHeight < 52;
+            setShowTopicLatest(!topicPinned.current);
+          }}>
+          <div className="agent-history-inner">
+            {topicAnchor && <div className="agent-topic-origin" data-role={topicAnchor.role}>
+              <AgentConversationMessage message={topicAnchor} incomplete={false}
+                onOpenLink={openLink} onOpenMessage={(id) => void openMessage(id)} />
+              <Button variant="text" size="small" onClick={() => void openMessage(topicAnchor.id)}>查看原消息</Button>
+            </div>}
+            {topicError && <div className="agent-topic-error" role="alert">
+              {topicError} <Button variant="text" onClick={() => setTopicLoad((current) => current + 1)}>重试</Button>
+            </div>}
+            {!discussion && !topicError && <AgentLoading label="正在读取话题…" />}
+            {discussion?.runs.map((run) => {
+              const { prompts, replies } = topicTurns.get(run.id) ?? { prompts: [], replies: [] };
+              const render = (message: Message) => <AgentConversationMessage key={message.id} message={message}
+                incomplete={message.role === "assistant" && run.status !== "completed" && run.phase !== "answer"}
+                onOpenLink={openLink} onOpenMessage={(id) => void openMessage(id)}
+                onQuote={pending ? undefined : quoteMessage} focused={jumpTarget?.id === message.id}
+                referenceable={message.role === "user" || run.status !== "running"} />;
+              return <div className="agent-turn" key={run.id}>
+                {prompts.map(render)}
+                <div className="agent-reply">
+                  <AgentRunProgress run={run} onOpenLink={openLink} />
+                  {replies.filter(({ text, attachments }) => text || attachments?.length).map(render)}
+                  <AgentRunOutcome run={run} onOpenExtension={onOpenExtension} />
+                  {topicTasks.filter(({ sourceRunId }) => sourceRunId === run.id).map((task) =>
+                    <button key={task.id} type="button" className="agent-task-reference agent-topic-task" onClick={() => openTasks(task.id)}>
+                      <span><span className="agent-task-source">后台任务</span><strong>{task.title}</strong></span>
+                      <AgentTaskStatus status={task.status} />
+                      <TaskArrow />
+                    </button>)}
+                </div>
+              </div>;
+            })}
+          </div>
+        </div>
+        {showTopicLatest && <Button variant="glass" size="small" className="agent-latest" onClick={() => {
+          topicPinned.current = true;
+          setShowTopicLatest(false);
+          if (topicHistory.current) topicHistory.current.scrollTop = topicHistory.current.scrollHeight;
+        }}>回到最新回复</Button>}
+      </div> : <div className="agent-conversation">
         <div className="agent-history" ref={history} role="region" aria-label="对话记录" tabIndex={0} onScroll={(event) => {
           const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
           historyTop.current = scrollTop;
@@ -1101,7 +1286,7 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
             <path d="M8 3.25v9.5m-4-4 4 4 4-4" />
           </svg>
         </Button>}
-      </div>
+      </div>}
       <form className="agent-composer" onSubmit={(event) => void send(event)}
         onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
         onDrop={(event) => {
@@ -1135,7 +1320,8 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
                   attachments: current.attachments.filter((item) => item.id !== attachment.id) }))}>×</Button>
             </span>)}
           </div>
-          <textarea aria-label="消息" ref={composer} rows={1} value={draft.text} disabled={pending} placeholder="输入消息…"
+          <textarea aria-label={openedTopicId ? "话题回复" : "消息"} ref={composer} rows={1} value={draft.text} disabled={pending}
+            placeholder={openedTopicId ? "回复话题…" : "输入消息…"}
             onChange={(event) => {
               const text = event.target.value;
               onDraftChange((current) => ({ ...current, text, requestId: crypto.randomUUID() }));
@@ -1157,7 +1343,7 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
                 <path d="M15.54 8.2 9 14.75a2.6 2.6 0 0 1-3.68-3.67l6.6-6.6a1.6 1.6 0 1 1 2.27 2.25L8 12.93" />
               </svg>
             </Button>
-            {hasCurrentMessages && (
+            {!openedTopicId && hasCurrentMessages && (
               <Tooltip className="agent-composer-restart" placement="up"
                 content="接下来的回答从这里开始，旧消息和记忆都保留。"
                 renderAnchor={(props) => (
@@ -1166,9 +1352,11 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
                 )} />
             )}
             <div className="agent-composer-submit">
-              {active && <Button variant="text" disabled={moving || stopping || submitting} aria-busy={moving}
+              {runningTopicId && !activeTopic && <Button variant="text"
+                onClick={() => openTopic(runningTopicId)}>查看正在回复的话题</Button>}
+              {active && (openedTopicId ? activeTopic : !runningTopicId) && <Button variant="text" disabled={moving || stopping || submitting} aria-busy={moving}
                 onClick={() => void moveToBackground()}>在后台继续</Button>}
-              {active
+              {active && (openedTopicId ? activeTopic : !runningTopicId)
                 ? <Button variant="filled" iconOnly disabled={stopping || moving}
                   aria-label={stopping ? "正在停止" : "停止"} title="停止" onClick={() => void stop()}>
                   <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">

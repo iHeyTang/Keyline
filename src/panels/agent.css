@@ -118,6 +118,19 @@
 .agent-message-quote span, .agent-draft-reference-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-turn-task { align-self: flex-end; max-width: min(84%, 580px); margin-block-end: 3px; }
 .agent-turn-task > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-topic-link { justify-self: start; margin-block-start: 3px; }
+.agent-message[data-role="user"] > .agent-topic-link { justify-self: end; }
+.agent-message[data-role="assistant"] > .agent-topic-link { grid-column: 2; }
+.agent-topic-origin {
+  display: grid;
+  gap: 3px;
+  padding-block-end: 12px;
+  border-block-end: 1px solid var(--glass-separator);
+}
+.agent-topic-origin > .keyline-button,
+.agent-topic-task { justify-self: start; }
+.agent-topic-origin[data-role="user"] > .keyline-button { justify-self: end; }
+.agent-topic-error { display: flex; align-items: center; gap: 6px; font-size: 13px; overflow-wrap: anywhere; }
 .agent-message[data-role="user"] {
   align-self: flex-end;
   display: grid;

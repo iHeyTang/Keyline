@@ -16,8 +16,10 @@ interface WorkRun {
   error?: string | null;
 }
 
-type TaskRow = Omit<BackgroundTask, "mode" | "runId" | "sourceRunId" | "sourceMessageId" | "scheduleId" | "scheduledAt" | "finishedAt" | "error"> & {
+type TaskRow = Omit<BackgroundTask, "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" | "scheduleId" | "scheduledAt" | "finishedAt" | "error"> & {
   mode: "foreground" | null;
+  discussionOnly: number;
+  topicId: string | null;
   sourceMessageId: string | null;
   runId: string | null;
   sourceRunId: string | null;
@@ -34,15 +36,19 @@ type ScheduleRow = Omit<TaskSchedule, "enabled" | "nextAt"> & {
 
 const taskColumns = `id, title, text, status, run_id AS runId, source_run_id AS sourceRunId,
   mode, COALESCE(source_message_id, (SELECT user_id FROM runs WHERE id = background_tasks.source_run_id)) AS sourceMessageId,
+  (mode = 'foreground' AND substr(request_id, 1, 6) = 'topic:') AS discussionOnly,
+  (SELECT topic_id FROM runs WHERE id = background_tasks.source_run_id) AS topicId,
   schedule_id AS scheduleId, scheduled_at AS scheduledAt, error, finished_at AS finishedAt,
   created_at AS createdAt, updated_at AS updatedAt`;
 const scheduleColumns = `id, title, text, starts_at AS startsAt, time_zone AS timeZone, cadence, enabled,
   next_at AS nextAt, created_at AS createdAt, updated_at AS updatedAt`;
 
-function taskFromRow({ mode, runId, sourceRunId, sourceMessageId, scheduleId, scheduledAt, finishedAt, error, ...task }: TaskRow): BackgroundTask {
+function taskFromRow({ mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId, scheduleId, scheduledAt, finishedAt, error, ...task }: TaskRow): BackgroundTask {
   return {
     ...task,
     ...(mode ? { mode } : {}),
+    ...(discussionOnly ? { discussionOnly: true } : {}),
+    ...(topicId ? { topicId } : {}),
     ...(sourceMessageId ? { sourceMessageId } : {}),
     ...(runId ? { runId } : {}),
     ...(sourceRunId ? { sourceRunId } : {}),
@@ -186,7 +192,9 @@ export class BackgroundStore {
   }
 
   continueForegroundTask(id: string, runId: string, at: number) {
-    this.db.prepare(`UPDATE background_tasks SET run_id = ?, status = 'running', error = NULL,
+    this.db.prepare(`UPDATE background_tasks
+      SET source_run_id = COALESCE(source_run_id, (SELECT run_id FROM messages WHERE id = source_message_id), run_id),
+      run_id = ?, status = 'running', error = NULL,
       finished_at = NULL, updated_at = ? WHERE id = ? AND mode = 'foreground'
       AND status NOT IN ('running', 'queued')`).run(runId, at, id);
     return this.task(id);
@@ -220,6 +228,12 @@ export class BackgroundStore {
   fromSourceRun(runId: string) {
     return (this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
       WHERE source_run_id = ? ORDER BY rowid DESC LIMIT 4`).all(runId) as unknown as TaskRow[]).map(taskFromRow);
+  }
+
+  fromTopic(topicId: string) {
+    return (this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE mode IS NULL AND source_run_id IN (SELECT id FROM runs WHERE topic_id = ?)
+      ORDER BY rowid`).all(topicId) as unknown as TaskRow[]).map(taskFromRow);
   }
 
   nextTask() {

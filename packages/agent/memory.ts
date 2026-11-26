@@ -83,8 +83,8 @@ function textTerms(text: string): string[] {
 }
 
 const CONTINUATION = /^(?:继续|接着|接上|continue\b|resume\b|keep going\b)/i;
-const TASK_IN_SEGMENT = `(? = 0 OR EXISTS (SELECT 1 FROM memory_task_runs tr JOIN runs r ON r.id = tr.run_id
-  WHERE tr.task_id = t.id AND r.rowid > ?))`;
+const TASK_IN_SEGMENT = `EXISTS (SELECT 1 FROM memory_task_runs tr JOIN runs r ON r.id = tr.run_id
+  WHERE tr.task_id = t.id AND r.topic_id IS NULL AND r.rowid > ?)`;
 
 export class MemoryStore {
   constructor(private readonly db: DatabaseSync) {}
@@ -262,7 +262,7 @@ export class MemoryStore {
   scopes(afterRowId = 0) {
     return this.db.prepare(`SELECT scope FROM memory_items WHERE forgotten = 0 AND scope_id NOT LIKE 'task:%'
       UNION SELECT t.scope FROM memory_tasks t WHERE t.scope != 'global' AND ${TASK_IN_SEGMENT}`)
-      .all(afterRowId, afterRowId).map(({ scope }) => String(scope));
+      .all(afterRowId).map(({ scope }) => String(scope));
   }
 
   aliases() {
@@ -301,10 +301,10 @@ export class MemoryStore {
     if (isContinuation) {
       const recent = this.db.prepare(`SELECT t.id, t.scope FROM memory_tasks t
         WHERE t.scope = ? AND ${TASK_IN_SEGMENT} ORDER BY t.updated_at DESC LIMIT 2`)
-        .all(scope, afterRowId, afterRowId) as unknown as Task[];
+        .all(scope, afterRowId) as unknown as Task[];
       const hasOtherScopes = scope === "global" &&
         this.db.prepare(`SELECT 1 FROM memory_tasks t WHERE t.scope != 'global' AND ${TASK_IN_SEGMENT} LIMIT 1`)
-          .get(afterRowId, afterRowId) !== undefined;
+          .get(afterRowId) !== undefined;
       if (!hasOtherScopes && recent.length === 1) return recent[0]!;
       ambiguous = recent.length > 1 || hasOtherScopes;
     }
@@ -337,8 +337,14 @@ export class MemoryStore {
   }
 
   drainOne() {
-    const pending = this.db.prepare("SELECT run_id AS runId FROM memory_jobs ORDER BY rowid LIMIT 1").get() as { runId: string } | undefined;
+    const pending = this.db.prepare(`SELECT job.run_id AS runId, r.topic_id AS topicId
+      FROM memory_jobs job JOIN runs r ON r.id = job.run_id ORDER BY job.rowid LIMIT 1`)
+      .get() as { runId: string; topicId: string | null } | undefined;
     if (!pending) return false;
+    if (pending.topicId) {
+      this.db.prepare("DELETE FROM memory_jobs WHERE run_id = ?").run(pending.runId);
+      return true;
+    }
     let task = this.taskForRun(pending.runId);
     if (!task) {
       const scopes = this.db.prepare("SELECT scope FROM run_memory WHERE run_id = ? AND scope != 'global'").all(pending.runId)
@@ -366,7 +372,8 @@ export class MemoryStore {
         SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
         WHERE rv.run_id = r.id AND (mv.version IS NULL OR mv.corrected = 1 OR mv.valid_until <= ?)
       ) AS reinject FROM memory_episodes e JOIN memory_tasks t ON t.id = e.task_id
-      JOIN runs r ON r.id = e.run_id JOIN messages m ON m.id = r.user_id WHERE e.run_id = ?`).get(Date.now(), runId) as unknown as (Omit<Episode, "tools" | "refs"> & { reinject: number }) | undefined;
+      JOIN runs r ON r.id = e.run_id JOIN messages m ON m.id = r.user_id
+      WHERE e.run_id = ? AND r.topic_id IS NULL`).get(Date.now(), runId) as unknown as (Omit<Episode, "tools" | "refs"> & { reinject: number }) | undefined;
     if (!row) return undefined;
     const tools = (this.db.prepare(`SELECT id, name, status FROM tool_executions WHERE run_id = ? AND status != 'running'
       ORDER BY rowid LIMIT 12`).all(runId) as unknown as Episode["tools"])
@@ -379,7 +386,7 @@ export class MemoryStore {
 
   taskEpisodes(id: string, afterRowId = 0) {
     return this.db.prepare(`SELECT e.run_id AS runId FROM memory_episodes e JOIN runs r ON r.id = e.run_id
-      WHERE e.task_id = ? AND r.rowid > ? ORDER BY e.rowid DESC LIMIT 3`)
+      WHERE e.task_id = ? AND r.topic_id IS NULL AND r.rowid > ? ORDER BY e.rowid DESC LIMIT 3`)
       .all(id, afterRowId).flatMap(({ runId }) => this.episode(String(runId)) ?? []);
   }
 
@@ -391,7 +398,7 @@ export class MemoryStore {
     const expression = terms.map((term) => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
     const rows = this.db.prepare(`SELECT f.run_id AS runId, t.scope FROM memory_episode_index f
       JOIN memory_episodes e ON e.run_id = f.run_id JOIN memory_tasks t ON t.id = e.task_id
-      JOIN runs r ON r.id = e.run_id WHERE memory_episode_index MATCH ? AND r.rowid > ? ORDER BY rank LIMIT 80`)
+      JOIN runs r ON r.id = e.run_id WHERE memory_episode_index MATCH ? AND r.topic_id IS NULL AND r.rowid > ? ORDER BY rank LIMIT 80`)
       .all(expression, afterRowId);
     return rows.filter(({ scope }) => matchesScope(String(scope))).slice(0, 8)
       .flatMap(({ runId }) => this.episode(String(runId)) ?? []);

@@ -216,6 +216,19 @@ function done(snapshot, id) {
   return snapshot.runs.some((run) => run.id === id && run.status !== "running");
 }
 
+async function finishedTopicReply(agent, runId, taskId) {
+  const snapshot = await agent.wait((state) => state.latestTopicReply?.runId === runId &&
+    state.activeTopicRun?.id !== runId);
+  assert.deepEqual(snapshot.latestTopicReply, { runId, taskId });
+  assert.ok(!snapshot.runs.some(({ id }) => id === runId), "Topic replies belong to the discussion.");
+  assert.ok(!snapshot.messages.some((message) => message.runId === runId), "Topic messages stay out of the main conversation.");
+  const { discussion } = await agent.request("background_detail", { taskId });
+  const run = discussion.runs.find(({ id }) => id === runId);
+  assert.equal(run?.status, "completed", run?.error);
+  assert.equal(run.topicId, taskId);
+  return { snapshot, discussion, run };
+}
+
 test("a running reply can continue in the background while the main conversation restarts", { timeout: 15_000 }, async (t) => {
   const started = deferred();
   const release = deferred();
@@ -397,7 +410,7 @@ test("splits an immediate question from a separate report without rereading its 
   assert.match(result.messages.at(-1).text, /Fiscal year/);
 });
 
-test("quotes and topic follow-ups resolve their original messages across a restart", { timeout: 15_000 }, async (t) => {
+test("topic anchors and quoted follow-ups survive restart and legacy storage migration", { timeout: 15_000 }, async (t) => {
   let sourceId;
   const model = await localModel(t, ({ payload, sequence, send, finish }) => {
     if (sequence > 1) {
@@ -409,7 +422,8 @@ test("quotes and topic follow-ups resolve their original messages across a resta
       replyText(send, finish, "May handover target: 14 June.");
     }
   });
-  const agent = boot(t, dataDirectory(t));
+  const data = dataDirectory(t);
+  let agent = boot(t, data);
   const original = await agent.request("send", {
     requestId: "original", text: "Write down the May handover target of 14 June.", connection: model.connection,
   });
@@ -417,60 +431,110 @@ test("quotes and topic follow-ups resolve their original messages across a resta
   const source = before.messages.find(({ role }) => role === "assistant");
   sourceId = source.id;
   const topic = await agent.request("topic_create", { messageId: sourceId, title: "May handover" });
+  const empty = await agent.request("background_detail", { taskId: topic.id });
+  assert.equal(empty.discussion.anchor.id, sourceId);
+  assert.deepEqual(empty.discussion.messages, []);
+  assert.equal(empty.task.topicReplyCount ?? 0, 0);
   await agent.request("restart");
   const anchor = await agent.request("history_anchor", { messageId: sourceId });
   assert.ok(anchor.messages.some(({ id }) => id === sourceId));
+  assert.equal(anchor.anchorTopicId, undefined);
   const next = await agent.request("send", {
     requestId: "follow-up", text: "Confirm the date mentioned there.",
     taskId: topic.id, replyTo: sourceId, connection: model.connection,
   });
-  const after = await agent.wait((snapshot) => done(snapshot, next.runId));
-  const quoted = after.messages.find(({ runId, role }) => runId === next.runId && role === "user");
+  const { snapshot, discussion } = await finishedTopicReply(agent, next.runId, topic.id);
+  const quoted = discussion.messages.find(({ runId, role }) => runId === next.runId && role === "user");
   assert.equal(quoted.replyTo.id, sourceId);
-  assert.equal(after.runs.find(({ id }) => id === next.runId).taskId, topic.id);
-  const detail = await agent.request("background_detail", { taskId: topic.id });
-  assert.ok(detail.messages.some(({ id }) => id === quoted.id));
-  assert.ok(detail.relatedMessages.some(({ id }) => id === sourceId));
+  assert.equal(snapshot.tasks.find(({ id }) => id === topic.id).topicReplyCount, 2);
+  assert.equal(discussion.anchor.id, sourceId);
+  assert.deepEqual(discussion.messages.map(({ role }) => role), ["user", "assistant"]);
+  const childAnchor = await agent.request("history_anchor", { messageId: quoted.id });
+  assert.equal(childAnchor.anchorTopicId, topic.id);
+  assert.ok(!childAnchor.messages.some(({ id }) => id === quoted.id));
+  await agent.terminate();
+
+  // The previous schema stored both the original run and its linked follow-ups in the main stream.
+  const db = new DatabaseSync(join(data, "agent.sqlite"));
+  try {
+    db.exec("DROP INDEX runs_topic_idx; ALTER TABLE runs DROP COLUMN topic_id");
+  } finally {
+    db.close();
+  }
+  agent = boot(t, data);
+  const migrated = await agent.request("snapshot");
+  assert.ok(migrated.messages.some(({ id }) => id === sourceId));
+  assert.ok(!migrated.runs.some(({ id }) => id === next.runId));
+  const migratedTopic = await agent.request("background_detail", { taskId: topic.id });
+  assert.equal(migratedTopic.discussion.anchor.id, sourceId);
+  assert.deepEqual(migratedTopic.discussion.messages.map(({ id }) => id), discussion.messages.map(({ id }) => id));
 });
 
-test("ordinary follow-ups stay with the matched topic across restarts", { timeout: 15_000 }, async (t) => {
+test("topic discussions keep continuations private and put read-only recall in the main conversation", { timeout: 15_000 }, async (t) => {
   const warehouse = { title: "Nimbus warehouse handover", detail: "The new carton counts are reconciled." };
   const vendor = { title: "Nimbus vendor handover", detail: "The revised supplier roster is pending." };
   const followUp = "Is the version with the carton quantities ready to send to the distribution team?";
   const continued = "Could we send it Friday instead?";
+  const continuationDetail = "The KEYLINE-THREAD-ONLY note is ready to send.";
   const compare = "Compare the Nimbus warehouse handover and vendor handover.";
   const ambiguous = "Has the Nimbus handover been approved?";
   const unknown = "How far along is the Nimbus customs handover?";
   const unrelated = "Why does cardboard get weaker in humid air?";
   const explicit = "Has it been approved?";
+  const recall = "What did we last record about the Nimbus warehouse handover?";
+  const evidencePrefix = "Verified topic lookup (stored records only):\n";
   const data = dataDirectory(t);
   const matchedRequests = [];
   const replies = new Map([
     [warehouse.title, warehouse.detail],
     [vendor.title, vendor.detail],
-    [followUp, "Yes. The reconciled counts are ready to send."],
+    [followUp, continuationDetail],
     [continued, "Friday works if the distribution team confirms receipt."],
     [compare, "The carton-count work is ready, and the supplier roster is pending."],
     [ambiguous, "Do you mean the warehouse handover or the vendor handover?"],
     [unknown, "I couldn’t identify a customs handover."],
     [unrelated, "Humidity softens the cellulose fibres."],
     [explicit, vendor.detail],
+    [recall, "The counts were reconciled. In the latest discussion we said Friday works if distribution confirms receipt."],
   ]);
   const model = await localModel(t, ({ payload, send, finish }) => {
     const input = payload.messages.filter(({ role }) => role === "user").at(-1).content;
     const reply = replies.get(input);
     assert.ok(reply, `Unexpected turn: ${input}`);
+    const context = JSON.stringify(payload.messages);
     if (input === followUp || input === continued) {
-      const context = JSON.stringify(payload.messages);
       assert.match(context, /The new carton counts are reconciled/);
       assert.doesNotMatch(context, /The revised supplier roster is pending/);
     }
-    if (input === explicit) assert.match(JSON.stringify(payload.messages), /The revised supplier roster is pending/);
+    if (input === continued) assert.ok(context.includes(continuationDetail), "A continuation should see its own prior reply.");
+    if (input === unrelated || input === explicit) {
+      assert.ok(!context.includes(continuationDetail), "An unrelated turn must not receive another topic's discussion.");
+      assert.ok(!context.includes(followUp) && !context.includes(continued));
+    }
+    if (input === explicit) assert.match(context, /The revised supplier roster is pending/);
+    if (input === recall) {
+      assert.deepEqual(toolNames(payload), []);
+      const evidence = payload.messages.find(({ role, content }) => role === "user" && content.startsWith(evidencePrefix));
+      assert.ok(evidence);
+      const { items } = JSON.parse(evidence.content.slice(evidencePrefix.length));
+      assert.equal(items.length, 1);
+      const [{ lookup, record }] = items;
+      assert.equal(lookup, "found");
+      assert.equal(record.result.text, warehouse.detail);
+      assert.equal(record.discussion.reply.text, replies.get(continued));
+      assert.match(record.discussion.reply.link, /^keyline:\/\/message\//);
+      assert.doesNotMatch(context, /The revised supplier roster is pending/);
+    }
     replyText(send, finish, reply);
   }, {
     topic({ payload, send, finish }) {
       const { request, candidates, recent } = JSON.parse(payload.messages.at(-1).content);
       matchedRequests.push(request);
+      if (request === continued || request === unrelated) {
+        const resolverContext = JSON.stringify({ candidates, recent });
+        assert.ok(!resolverContext.includes(continuationDetail) && !resolverContext.includes(followUp),
+          "Routing may identify a recent topic without reading its discussion.");
+      }
       let match = { kind: "none" };
       if (request === followUp || request === continued) {
         const candidate = candidates.find(({ title }) => title === warehouse.title);
@@ -488,6 +552,10 @@ test("ordinary follow-ups stay with the matched topic across restarts", { timeou
             label: title, taskId: candidates.find((candidate) => candidate.title === title)?.id,
           })),
         };
+      } else if (request === recall) {
+        const candidate = candidates.find(({ title }) => title === warehouse.title);
+        assert.ok(candidate);
+        match = { kind: "recall", items: [{ label: candidate.title, taskId: candidate.id }] };
       } else if (request === unknown) {
         match = { kind: "match", taskId: "01234567-89ab-4cde-8fab-0123456789ab" };
       }
@@ -495,8 +563,9 @@ test("ordinary follow-ups stay with the matched topic across restarts", { timeou
     },
   });
   let agent = boot(t, data);
-  const submit = async (requestId, text, taskId) => {
+  const submit = async (requestId, text, { taskId, expectedTopicId = taskId } = {}) => {
     const { runId } = await agent.request("send", { requestId, text, taskId, connection: model.connection });
+    if (expectedTopicId) return finishedTopicReply(agent, runId, expectedTopicId);
     const snapshot = await agent.wait((state) => done(state, runId));
     const run = snapshot.runs.find(({ id }) => id === runId);
     assert.equal(run.status, "completed", run.error);
@@ -513,33 +582,43 @@ test("ordinary follow-ups stay with the matched topic across restarts", { timeou
   await agent.terminate();
   agent = boot(t, data);
 
-  const automatic = await submit("ordinary-follow-up", followUp);
-  assert.equal(automatic.run.taskId, warehouseTopic.id);
-  const next = await submit("same-topic-follow-up", continued);
-  assert.equal(next.run.taskId, warehouseTopic.id);
+  const automatic = await submit("ordinary-follow-up", followUp, { expectedTopicId: warehouseTopic.id });
+  const next = await submit("same-topic-follow-up", continued, { expectedTopicId: warehouseTopic.id });
+  assert.equal(next.snapshot.tasks.find(({ id }) => id === warehouseTopic.id).topicReplyCount, 4);
   const details = await agent.request("background_detail", { taskId: warehouseTopic.id });
   assert.equal(details.task.result.text, warehouse.detail);
-  assert.ok([...details.messages, ...(details.relatedMessages ?? [])].some(({ runId, text }) =>
-    runId === automatic.run.id && text === followUp));
-  for (const [id, text] of [["unrelated", unrelated], ["ambiguous", ambiguous], ["comparison", compare], ["unknown-topic", unknown]]) {
+  assert.deepEqual(details.discussion.runs.map(({ id }) => id), [automatic.run.id, next.run.id]);
+  assert.deepEqual(details.discussion.messages.map(({ text }) => text),
+    [followUp, continuationDetail, continued, replies.get(continued)]);
+  for (const [id, text] of [["unrelated", unrelated], ["recall", recall], ["ambiguous", ambiguous],
+    ["comparison", compare], ["unknown-topic", unknown]]) {
     const { snapshot, run } = await submit(id, text);
     assert.equal(run.taskId, undefined, text);
     assert.equal(snapshot.messages.find(({ runId, role }) => runId === run.id && role === "assistant").text, replies.get(text));
   }
   assert.ok(matchedRequests.includes(followUp));
+  assert.ok(matchedRequests.includes(recall));
   assert.ok(matchedRequests.includes(ambiguous));
   assert.ok(matchedRequests.includes(compare), "The resolver should map the named items separately.");
   assert.ok(matchedRequests.includes(unknown));
 
   const beforeExplicit = matchedRequests.length;
-  const chosen = await submit("explicit-topic", explicit, vendorTopic.id);
+  const chosen = await submit("explicit-topic", explicit, { taskId: vendorTopic.id });
   assert.equal(matchedRequests.length, beforeExplicit);
-  assert.equal(chosen.run.taskId, vendorTopic.id);
   assert.deepEqual(chosen.snapshot.tasks.map(({ id }) => id).sort(), [warehouseTopic.id, vendorTopic.id].sort());
   await agent.terminate();
+  const db = new DatabaseSync(join(data, "agent.sqlite"), { readOnly: true });
+  try {
+    assert.ok(db.prepare("SELECT payload FROM checkpoints WHERE run_id = ? AND kind = 'run'")
+      .get(automatic.run.id).payload.includes(continuationDetail), "The private reply must have a saved checkpoint to isolate.");
+  } finally {
+    db.close();
+  }
   agent = boot(t, data);
   const persisted = await agent.request("snapshot");
-  assert.equal(persisted.runs.find(({ id }) => id === automatic.run.id).taskId, warehouseTopic.id);
+  assert.ok(!persisted.runs.some(({ id }) => id === automatic.run.id));
+  const persistedTopic = await agent.request("background_detail", { taskId: warehouseTopic.id });
+  assert.deepEqual(persistedTopic.discussion.runs.map(({ id }) => id), [automatic.run.id, next.run.id]);
   await agent.terminate();
 });
 
@@ -665,8 +744,10 @@ test("topic comparisons use each stored record and leave an unavailable item unv
     item.sourceId = source.id;
     item.runId = run.id;
   }
-  const stale = await submit("unverified-chat", staleQuestion);
-  assert.equal(stale.run.taskId, warehouse.id);
+  const { runId: stale } = await agent.request("send", {
+    requestId: "unverified-chat", text: staleQuestion, connection: model.connection,
+  });
+  await finishedTopicReply(agent, stale, warehouse.id);
   for (const [id, request, expected] of [
     ["two-records", both, `${recordReply(warehouse)}\n${recordReply(supplier)}`],
     ["one-record-missing", partial, `${recordReply(warehouse)}\n${missingReply}`],
@@ -691,6 +772,116 @@ test("topic comparisons use each stored record and leave an unavailable item unv
   const rechecked = await submit("recheck-originals", recheck);
   assert.equal(rechecked.run.taskId, undefined);
   await agent.terminate();
+});
+
+test("moving a topic reply to the background keeps its result with the discussion", { timeout: 15_000 }, async (t) => {
+  const started = deferred();
+  const release = deferred();
+  t.after(() => release.resolve());
+  const source = "Track the Orion rollout.";
+  const taskRequest = "Prepare the KEYLINE-ORION-PRIVATE rollout report.";
+  const result = "The Orion rollout report is ready.";
+  const followUp = "Does the report still need work?";
+  const model = await localModel(t, async ({ payload, send, finish }) => {
+    const input = payload.messages.at(-1).content;
+    if (input === taskRequest) {
+      started.resolve();
+      await release.answer;
+      replyText(send, finish, result);
+    } else if (input === source) {
+      replyText(send, finish, "The rollout dates are confirmed.");
+    } else if (input === followUp) {
+      assert.ok(JSON.stringify(payload.messages).includes(result), "The thread can continue from its completed background result.");
+      replyText(send, finish, "The report is complete.");
+    } else {
+      assert.doesNotMatch(JSON.stringify(payload.messages), /KEYLINE-ORION-PRIVATE/);
+      replyText(send, finish, "You can keep chatting.");
+    }
+  });
+  const agent = boot(t, dataDirectory(t));
+  const { runId: first } = await agent.request("send", {
+    requestId: "topic-root", text: source, connection: model.connection,
+  });
+  const original = await agent.wait((state) => done(state, first));
+  const anchor = original.messages.find(({ runId, role }) => runId === first && role === "user");
+  const topic = await agent.request("topic_create", { messageId: anchor.id, title: "Orion rollout" });
+  const { runId: threaded } = await agent.request("send", {
+    requestId: "orion-report", taskId: topic.id, text: taskRequest, connection: model.connection,
+  });
+  await started.answer;
+  const task = await agent.request("background_move", { runId: threaded });
+  assert.notEqual(task.id, topic.id);
+  assert.equal(task.sourceRunId, threaded);
+  assert.equal(task.topicId, topic.id);
+  const { runId: unrelated } = await agent.request("send", {
+    requestId: "orion-main", text: "Can I keep chatting here?", connection: model.connection,
+  });
+  await agent.wait((state) => done(state, unrelated));
+  release.resolve();
+  const completed = await agent.wait((state) => state.tasks?.some(({ id, status }) => id === task.id && status === "completed"));
+  assert.equal(completed.tasks.find(({ id }) => id === task.id).result.text, result);
+  assert.ok(!completed.messages.some(({ runId }) => runId === threaded));
+  const { discussion } = await agent.request("background_detail", { taskId: topic.id });
+  assert.equal(discussion.anchor.id, anchor.id);
+  assert.equal(discussion.runs.find(({ id }) => id === threaded).backgroundTaskId, task.id);
+  assert.deepEqual(discussion.tasks.map(({ id, topicId, status }) => ({ id, topicId, status })),
+    [{ id: task.id, topicId: topic.id, status: "completed" }]);
+  assert.deepEqual(discussion.messages.map(({ text }) => text), [taskRequest, result]);
+  await agent.request("restart");
+  const { runId } = await agent.request("send", {
+    requestId: "orion-followup", taskId: topic.id, text: followUp, connection: model.connection,
+  });
+  await finishedTopicReply(agent, runId, topic.id);
+});
+
+test("a main message can keep its own discussion before or after its work moves to the background", { timeout: 15_000 }, async (t) => {
+  const cases = [
+    { name: "Early", text: "Prepare the draft migration plan.", discussionBeforeMove: true, started: deferred(), release: deferred() },
+    { name: "Late", text: "Prepare the production migration plan.", discussionBeforeMove: false, started: deferred(), release: deferred() },
+  ];
+  t.after(() => cases.forEach(({ release }) => release.resolve()));
+  const model = await localModel(t, async ({ payload, send, finish }) => {
+    const input = payload.messages.at(-1).content;
+    const active = cases.find(({ text }) => text === input);
+    if (active) {
+      active.started.resolve();
+      await active.release.answer;
+      replyText(send, finish, `${active.name} plan completed.`);
+    } else {
+      replyText(send, finish, "We can continue the discussion here.");
+    }
+  });
+  const agent = boot(t, dataDirectory(t));
+  for (const { name, text, discussionBeforeMove, started, release } of cases) {
+    const { runId } = await agent.request("send", { requestId: name, text, connection: model.connection });
+    await started.answer;
+    const pending = await agent.request("snapshot");
+    const anchor = pending.messages.find((message) => message.runId === runId && message.role === "user");
+    assert.ok(anchor);
+    const createTopic = () => agent.request("topic_create", { messageId: anchor.id, title: `${name} migration discussion` });
+    const existing = discussionBeforeMove ? await createTopic() : undefined;
+    const task = await agent.request("background_move", { runId });
+    assert.equal(task.sourceMessageId, anchor.id);
+    release.resolve();
+    await agent.wait((state) => state.tasks?.some(({ id, status }) => id === task.id && status === "completed"));
+    const topic = await createTopic();
+    if (existing) assert.equal(topic.id, existing.id);
+    assert.equal(topic.discussionOnly, true);
+    assert.notEqual(topic.id, task.id);
+    const work = await agent.request("background_detail", { taskId: task.id });
+    assert.equal(work.task.result.text, `${name} plan completed.`);
+    assert.equal(work.discussion, undefined);
+    const details = await agent.request("background_detail", { taskId: topic.id });
+    assert.equal(details.discussion.anchor.id, anchor.id);
+    const main = await agent.request("history_anchor", { messageId: anchor.id });
+    const root = main.runs.find(({ id }) => id === runId);
+    assert.equal(root.taskId, topic.id);
+    assert.equal(root.backgroundTaskId, task.id);
+    const reply = await agent.request("send", {
+      requestId: `${name}-reply`, taskId: topic.id, text: "What should we discuss next?", connection: model.connection,
+    });
+    await finishedTopicReply(agent, reply.runId, topic.id);
+  }
 });
 
 test("the main conversation can delegate a task on demand and look up the result without sharing unrelated history", { timeout: 15_000 }, async (t) => {
