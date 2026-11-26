@@ -92,6 +92,7 @@ export interface MemoryGraphNode {
   id: string;
   scope: string;
   key: string;
+  title: string;
   version: number;
   active: boolean;
 }

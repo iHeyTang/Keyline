@@ -6,6 +6,7 @@
   --memory-graph-label: #262d3b;
   --memory-graph-edge: #778196;
   --memory-graph-highlight: #1b5fc8;
+  --memory-graph-surface: #f4f6f9;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -24,6 +25,7 @@
     --memory-graph-label: #e2e9f4;
     --memory-graph-edge: #77859d;
     --memory-graph-highlight: #84b6ff;
+    --memory-graph-surface: #242730;
   }
 }
 
@@ -38,13 +40,13 @@
   min-height: 28px;
   padding: 4px 8px;
   border: 1px solid var(--glass-separator);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--glass-control);
   color: var(--glass-label);
   font: inherit;
   font-size: 12px;
 }
-.memory-graph-controls input[type="search"] { flex: 1 1 160px; }
+.memory-graph-controls input[type="search"] { flex: 0 1 248px; }
 .memory-graph-current {
   display: inline-flex;
   align-items: center;
@@ -60,10 +62,47 @@
   overflow: hidden;
   border: 1px solid var(--glass-separator);
   border-radius: 12px;
-  background: var(--glass-control);
+  background: color-mix(in srgb, var(--memory-graph-surface) 92%, transparent);
 }
+.memory-graph-body[data-sparse] { border-color: transparent; background: transparent; }
 .memory-graph-plot { position: relative; flex: 1; min-width: 0; min-height: 0; }
 .memory-graph-canvas { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
+.memory-graph-single {
+  flex: 1;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  min-height: 160px;
+  min-width: 0;
+  padding: 24px;
+}
+.memory-graph-lone-node {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  max-width: min(100%, 34ch);
+  min-width: 116px;
+  padding: 14px 18px;
+  border: 1px solid var(--glass-separator);
+  border-radius: 12px;
+  background: var(--glass-control);
+  color: var(--glass-label);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.memory-graph-lone-node:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  background-color: var(--glass-selection);
+}
+.memory-graph-lone-node strong { font-size: 15px; line-height: 1.45; font-weight: 575; }
+.memory-graph-lone-node small, .memory-graph-single-caption { color: var(--glass-secondary); font-size: 11px; }
+.memory-graph-lone-dot {
+  width: 12px;
+  height: 12px;
+  margin-bottom: 4px;
+  border-radius: 50%;
+  background: var(--memory-graph-scope);
+}
 .memory-graph-zoom {
   position: absolute;
   inset-inline-start: 10px;
@@ -97,6 +136,7 @@
   overflow-wrap: anywhere;
   font-size: 12px;
 }
+.memory-graph-body[data-sparse] .memory-graph-details { border: 1px solid var(--glass-separator); border-radius: 12px; }
 .memory-graph-detail-close { position: absolute; inset-inline-end: 8px; inset-block-start: 8px; }
 .memory-graph-detail-title { padding-inline-end: 26px; }
 .memory-graph-detail-title h3 { margin-block: 3px 10px; font-size: 14px; font-weight: 580; }
@@ -126,10 +166,10 @@
   border-radius: 50%;
   background: var(--memory-graph-scope);
 }
-.memory-graph-footer [data-scope="global"] { --memory-graph-scope: var(--memory-graph-global); }
-.memory-graph-footer [data-scope="topic"] { --memory-graph-scope: var(--memory-graph-topic); }
-.memory-graph-footer [data-scope="project"] { --memory-graph-scope: var(--memory-graph-project); }
-.memory-graph-footer [data-scope="task"] { --memory-graph-scope: var(--memory-graph-task); }
+.memory-graph [data-scope="global"] { --memory-graph-scope: var(--memory-graph-global); }
+.memory-graph [data-scope="topic"] { --memory-graph-scope: var(--memory-graph-topic); }
+.memory-graph [data-scope="project"] { --memory-graph-scope: var(--memory-graph-project); }
+.memory-graph [data-scope="task"] { --memory-graph-scope: var(--memory-graph-task); }
 
 @container (max-width: 460px) {
   .memory-graph-body { flex-direction: column; }

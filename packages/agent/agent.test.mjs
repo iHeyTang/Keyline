@@ -2378,6 +2378,7 @@ test("separates preferences, expiring constraints and grounds causes in the sour
   const sugarNode = graph.nodes.find(({ id }) => id === why.id);
   const goalNode = graph.nodes.find(({ id }) => id === goalRecord.id);
   assert.equal(sugarNode.active, false);
+  assert.equal(sugarNode.title, "limit sugar");
   assert.equal(goalNode.active, true);
   assert.notEqual(goalNode.version, goalRecord.version);
   assert.deepEqual(graph.links, [{

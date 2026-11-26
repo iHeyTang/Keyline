@@ -79,7 +79,7 @@ function MemoryMap({ data, visible, selection, onSelect }: {
       const y = radius * Math.sin(index * angle);
       positions[index * 2] = x;
       positions[index * 2 + 1] = y;
-      graph.addNode(node.id, { x, y, label: node.key, scope: scopeInfo(node.scope).name, size: node.active ? 3.4 : 2.5 });
+      graph.addNode(node.id, { x, y, label: node.title, scope: scopeInfo(node.scope).name, size: node.active ? 3.5 : 2.6 });
     });
     const pairs: number[] = [];
     for (const link of data.links) {
@@ -102,20 +102,26 @@ function MemoryMap({ data, visible, selection, onSelect }: {
           enableCameraRotation: false,
           hideLabelsOnMove: true,
           hideEdgesOnMove: dense,
+          itemSizesReference: "screen",
+          zoomToSizeRatioFunction: (ratio) => Math.max(0.6, Math.sqrt(ratio)),
           labelDensity: 0.5,
           labelRenderedSizeThreshold: 6,
           stagePadding: 28,
         },
-        nodeReducer: (id, _display, { scope, size }) => {
+        nodeReducer: (id, _display, { scope, size }, { isHovered }) => {
           const { visible, selection, emphasized } = appearance.current;
           if (!visible.has(id)) return { visibility: "hidden" };
           const selected = selection?.type === "node" && selection.id === id;
+          const dimmed = emphasized && !emphasized.has(id) && !isHovered;
           return {
-            color: selected ? highlightColor : nodeColors[scope],
-            size: selected ? size + 2 : size,
-            opacity: !emphasized || emphasized.has(id) ? 1 : 0.22,
+            color: selected || isHovered ? highlightColor : nodeColors[scope],
+            size: selected || isHovered ? size + 1 : size,
+            opacity: dimmed ? 0.22 : 1,
             labelColor,
-            labelVisibility: selected ? "visible" : emphasized && !emphasized.has(id) ? "hidden" : "auto",
+            labelPosition: "below",
+            labelSize: 12,
+            backdropVisibility: "hidden",
+            labelVisibility: dimmed ? "hidden" : selected || isHovered || visible.size <= 12 ? "visible" : "auto",
           };
         },
         edgeReducer: (id, _display, { source, target }) => {
@@ -124,7 +130,7 @@ function MemoryMap({ data, visible, selection, onSelect }: {
           const selected = selection?.type === "link" && selection.id === id;
           const related = !emphasized || emphasized.has(source) && emphasized.has(target);
           return { color: selected ? highlightColor : edgeColor, opacity: selected ? 1 : related ? (dense ? 0.40 : 0.72) : 0.12,
-            size: selected ? 2.4 : 0.7 };
+            size: selected ? 1.6 : 0.55 };
         },
       });
     } catch {
@@ -221,7 +227,7 @@ function NodeDetails({ node, version, onOpenMessage }: {
   }, [node.id, requested]);
   const current = state?.versions?.find(({ version }) => version === currentVersion);
   return <>
-    <div className="memory-graph-detail-title"><small>{scopeInfo(node.scope).title}</small><h3>{node.key}</h3></div>
+    <div className="memory-graph-detail-title"><small>{scopeInfo(node.scope).title}</small><h3>{node.title}</h3></div>
     {state?.error && <p role="alert">{state.error}</p>}
     {!state && <AgentLoading label="正在读取记忆…" />}
     {state?.versions && !current && <p>找不到这个版本。</p>}
@@ -234,7 +240,7 @@ function NodeDetails({ node, version, onOpenMessage }: {
         </select>
       </label>}
       {current.corrected !== 0 && <small>已更正的版本</small>}
-      <p className="memory-graph-value">{current.value}</p>
+      {current.value.trim() !== node.title && <p className="memory-graph-value">{current.value}</p>}
       {(current.validFrom !== null || current.validUntil !== null) && <dl>
         {current.validFrom !== null && <><dt>生效</dt><dd>{new Date(current.validFrom).toLocaleString("zh-CN")}</dd></>}
         {current.validUntil !== null && <><dt>结束</dt><dd>{new Date(current.validUntil).toLocaleString("zh-CN")}</dd></>}
@@ -256,14 +262,15 @@ export default function AgentMemoryGraph({ revision, onOpenMessage }: { revision
   const [onlyCurrent, setOnlyCurrent] = useState(false);
   const [selection, setSelection] = useState<Selection>();
   const term = normalizeMemoryName(useDeferredValue(query));
-  const { nodes, visible, matches, linkCount } = useMemo(() => {
+  const single = data?.nodes.length === 1 ? data.nodes[0] : undefined;
+  const { nodes, visible, matches, linkCount, shownScopes } = useMemo(() => {
     const nodes = new Map(data?.nodes.map((node) => [node.id, node]));
-    const eligible = (data?.nodes ?? []).filter((node) => (!onlyCurrent || node.active)
+    const eligible = (data?.nodes ?? []).filter((node) => single || (!onlyCurrent || node.active)
       && (scope === "all" || scopeInfo(node.scope).name === scope));
-    const matches = !term ? eligible : eligible.filter((node) =>
-      normalizeMemoryName(`${node.key} ${scopeInfo(node.scope).title}`).includes(term));
+    const matches = single || !term ? eligible : eligible.filter((node) =>
+      normalizeMemoryName(`${node.title} ${node.key} ${scopeInfo(node.scope).title}`).includes(term));
     const visible = new Set(matches.map(({ id }) => id));
-    if (term && visible.size) {
+    if (!single && term && visible.size) {
       const matchIds = new Set(visible);
       const eligibleIds = new Set(eligible.map(({ id }) => id));
       for (const { source, target } of data?.links ?? []) {
@@ -272,8 +279,9 @@ export default function AgentMemoryGraph({ revision, onOpenMessage }: { revision
       }
     }
     const linkCount = data?.links.filter(({ source, target }) => visible.has(source) && visible.has(target)).length ?? 0;
-    return { nodes, visible, matches, linkCount };
-  }, [data, onlyCurrent, scope, term]);
+    const shownScopes = new Set([...visible].map((id) => scopeInfo(nodes.get(id)!.scope).name));
+    return { nodes, visible, matches, linkCount, shownScopes };
+  }, [data, onlyCurrent, scope, single, term]);
   const pickedNode = selection?.type === "node" ? nodes.get(selection.id) : undefined;
   const pickedLink = selection?.type === "link" ? data?.links.find((link) => linkKey(link) === selection.id) : undefined;
   const selectedVersion = selection?.type === "node" ? selection.version : undefined;
@@ -296,8 +304,8 @@ export default function AgentMemoryGraph({ revision, onOpenMessage }: { revision
   if (!data.nodes.length) return <p className="memory-graph-empty">还没有保存的记忆。</p>;
 
   return <div className="memory-graph">
-    <div className="memory-graph-controls">
-      <input type="search" aria-label="搜索记忆名称或范围" placeholder="搜索记忆名称或范围…" value={query}
+    {!single && <div className="memory-graph-controls">
+      <input type="search" aria-label="搜索记忆" placeholder="搜索记忆…" value={query}
         onChange={(event) => { setQuery(event.target.value); setSelection(undefined); }} />
       <select aria-label="记忆范围" value={scope} onChange={(event) => {
         setScope(event.target.value as "all" | ScopeKind);
@@ -308,11 +316,19 @@ export default function AgentMemoryGraph({ revision, onOpenMessage }: { revision
       </select>
       <label className="memory-graph-current"><input type="checkbox" checked={onlyCurrent}
         onChange={(event) => { setOnlyCurrent(event.target.checked); setSelection(undefined); }} />仅当前有效</label>
-    </div>
-    <div className="memory-graph-body">
-      <MemoryMap data={data} visible={visible} selection={selection} onSelect={setSelection} />
+    </div>}
+    <div className="memory-graph-body" data-sparse={single ? "" : undefined}>
+      {single ? <div className="memory-graph-single">
+        <button type="button" className="memory-graph-lone-node" data-scope={scopeInfo(single.scope).name}
+          aria-pressed={pickedNode?.id === single.id} onClick={() => setSelection({ type: "node", id: single.id })}>
+          <span className="memory-graph-lone-dot" aria-hidden="true" />
+          <strong>{single.title}</strong>
+          <small>{scopeInfo(single.scope).title}</small>
+        </button>
+        <span className="memory-graph-single-caption">暂无关联</span>
+      </div> : <MemoryMap data={data} visible={visible} selection={selection} onSelect={setSelection} />}
       {visible.size === 0 && <p className="memory-graph-empty-overlay">没有匹配的记忆。</p>}
-      {(pickedNode || pickedLink || term && visible.size > 0) && <aside className="memory-graph-details" aria-label="记忆详情">
+      {(pickedNode || pickedLink || !single && term && visible.size > 0) && <aside className="memory-graph-details" aria-label="记忆详情">
         {(pickedNode || pickedLink) && <Button className="memory-graph-detail-close" variant="text" size="small" iconOnly
           title="关闭详情" aria-label="关闭详情" onClick={() => setSelection(undefined)}>×</Button>}
         {pickedNode ? <>
@@ -325,7 +341,7 @@ export default function AgentMemoryGraph({ revision, onOpenMessage }: { revision
               const label = fromNode ? relationLabels[link.kind] : link.kind === "caused_by" ? "导致" : "被依赖";
               const id = linkKey(link);
               return <li key={id}><Button variant="text" onClick={() => setSelection({ type: "link", id })}>
-                <small>{label}</small> {neighbor?.key}
+                <small>{label}</small> {neighbor?.title}
               </Button></li>;
             })}
             {relatedLinks.length > detailLinkLimit && <li><small>显示前 {detailLinkLimit} 条，共 {relatedLinks.length} 条关系</small></li>}
@@ -336,25 +352,25 @@ export default function AgentMemoryGraph({ revision, onOpenMessage }: { revision
             <div className="memory-graph-endpoints">
               <Button variant="text" onClick={() => setSelection({
                 type: "node", id: pickedLink.source, version: pickedLink.sourceVersion,
-              })}>{nodes.get(pickedLink.source)?.key}</Button>
+              })}>{nodes.get(pickedLink.source)?.title}</Button>
               <span>{pickedLink.kind === "caused_by" ? "由下列记忆导致" : "依赖下列记忆"}</span>
               <Button variant="text" onClick={() => setSelection({
                 type: "node", id: pickedLink.target, version: pickedLink.targetVersion,
-              })}>{nodes.get(pickedLink.target)?.key}</Button>
+              })}>{nodes.get(pickedLink.target)?.title}</Button>
             </div>
           </> : <ul className="memory-graph-results" aria-label="匹配的记忆">
             {matches.slice(0, resultLimit).map((node) => <li key={node.id}>
-              <Button variant="text" onClick={() => setSelection({ type: "node", id: node.id })}>{node.key}</Button>
+              <Button variant="text" onClick={() => setSelection({ type: "node", id: node.id })}>{node.title}</Button>
             </li>)}
             {matches.length > resultLimit && <li><small>显示前 {resultLimit} 条，共 {matches.length} 条匹配</small></li>}
           </ul>}
       </aside>}
     </div>
-    <footer className="memory-graph-footer">
-      <span>{visible.size} 条记忆 · {linkCount} 条关系</span>
-      <ul aria-label="记忆范围图例">
-        {scopes.map(({ name, label }) => <li key={name} data-scope={name}>{label}</li>)}
-      </ul>
-    </footer>
+    {!single && <footer className="memory-graph-footer">
+      <span>{visible.size} 条记忆 · {linkCount ? `${linkCount} 条关系` : "暂无关系"}</span>
+      {shownScopes.size > 1 && <ul aria-label="记忆范围图例">
+        {scopes.filter(({ name }) => shownScopes.has(name)).map(({ name, label }) => <li key={name} data-scope={name}>{label}</li>)}
+      </ul>}
+    </footer>}
   </div>;
 }

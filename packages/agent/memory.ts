@@ -161,7 +161,7 @@ export class MemoryStore {
 
   graph(at = Date.now()): MemoryGraph {
     const graphNodes = `
-      SELECT i.id, i.scope, i.key, v.version,
+      SELECT i.id, i.scope, i.key, v.version, substr(trim(v.value), 1, 120) AS value,
         (v.valid_from IS NULL OR v.valid_from <= ?1) AND (v.valid_until IS NULL OR v.valid_until > ?1) AS active
       FROM memory_items i JOIN memory_versions v ON v.version = COALESCE(
         (SELECT version FROM memory_versions
@@ -170,7 +170,7 @@ export class MemoryStore {
         (SELECT version FROM memory_versions WHERE item_id = i.id AND corrected = 0 ORDER BY version DESC LIMIT 1))
       WHERE i.forgotten = 0`;
     const rows = this.db.prepare(graphNodes).all({ 1: at }) as unknown as
-      (Omit<MemoryGraph["nodes"][number], "active"> & { active: number })[];
+      (Omit<MemoryGraph["nodes"][number], "active" | "title"> & { active: number; value: string })[];
     const links = this.db.prepare(`
       WITH nodes AS (${graphNodes})
       SELECT source.id AS source, target.id AS target, relation.kind,
@@ -180,7 +180,12 @@ export class MemoryStore {
       JOIN memory_items target ON target.id = version.item_id AND target.forgotten = 0
       WHERE relation.kind IN ('caused_by', 'depends_on')
     `).all({ 1: at }) as unknown as MemoryGraphLink[];
-    return { nodes: rows.map(({ active, ...row }) => ({ ...row, active: active === 1 })), links };
+    return {
+      nodes: rows.map(({ active, value, ...row }) => ({
+        ...row, title: boundText(value.trim().replace(/\s+/g, " ") || row.key, 150), active: active === 1,
+      })),
+      links,
+    };
   }
 
   graphVersions(id: string, version?: number): MemoryGraphVersion[] {
