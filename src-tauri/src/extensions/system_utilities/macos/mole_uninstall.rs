@@ -55,6 +55,22 @@ pub(super) fn supported_script(executable: &Path) -> Option<PathBuf> {
     })
 }
 
+pub(super) fn reviewed_executable(executable: &Path) -> Option<PathBuf> {
+    if supported_script(executable).is_some() {
+        return Some(executable.to_owned());
+    }
+
+    // New Mole releases reserve uninstall confirmation for Terminal. Homebrew
+    // can retain the release whose preview and apply protocol Keyline reviewed.
+    let resolved = executable.canonicalize().ok()?;
+    let cellar = resolved.parent()?.parent()?.parent()?;
+    if !cellar.ends_with("Cellar/mole") {
+        return None;
+    }
+    let compatible = cellar.join("1.54.0/bin/mo");
+    supported_script(&compatible).map(|_| compatible)
+}
+
 fn source_matches(path: &Path, expected: &str) -> bool {
     fs::read(path).is_ok_and(|source| format!("{:x}", Sha256::digest(source)) == expected)
 }

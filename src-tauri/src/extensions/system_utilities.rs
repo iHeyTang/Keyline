@@ -332,6 +332,7 @@ mod macos {
     struct Preview {
         token: String,
         executable: PathBuf,
+        version: String,
         created: Instant,
         output: String,
         details: Option<String>,
@@ -871,7 +872,7 @@ exit "$status""#
     }
 
     fn scan_mole(cancelled: &dyn Fn() -> bool) -> Result<Preview, String> {
-        let (path, _) = mole_installation().ok_or("请先安装 Mole。")?;
+        let (path, version) = mole_installation().ok_or("请先安装 Mole。")?;
         let started = SystemTime::now();
         let output = capture_read(
             mole_process(&path, &["clean", "--dry-run"]),
@@ -889,6 +890,7 @@ exit "$status""#
         Ok(Preview {
             token: Uuid::new_v4().to_string(),
             executable: path,
+            version,
             created: Instant::now(),
             output,
             details,
@@ -965,15 +967,19 @@ exit "$status""#
             MoleRequest::Preview => run_mole_scan(&MOLE_CLEANUP, || scan_mole(cancelled)),
             MoleRequest::Clean { token } => {
                 let expired = "清理预览已失效，请重新扫描。";
-                let (path, created) = match &*MOLE_CLEANUP.lock().map_err(friendly)? {
+                let (path, version, created) = match &*MOLE_CLEANUP.lock().map_err(friendly)? {
                     MoleCleanup::Preview(preview)
                         if preview.token == token && preview.is_current() =>
                     {
-                        (preview.executable.clone(), preview.created)
+                        (
+                            preview.executable.clone(),
+                            preview.version.clone(),
+                            preview.created,
+                        )
                     }
                     _ => return Err(expired.into()),
                 };
-                if mole_version(&path).is_none() {
+                if mole_version(&path).as_deref() != Some(version.as_str()) {
                     return Err(expired.into());
                 }
                 if !confirm(
@@ -985,7 +991,9 @@ exit "$status""#
                     return Ok(json!({ "cancelled": true }));
                 }
                 check_tool_capability(app, MOLE_ID, ToolCapability::MoleManage)?;
-                if created.elapsed() >= PREVIEW_TTL {
+                if created.elapsed() >= PREVIEW_TTL
+                    || mole_version(&path).as_deref() != Some(version.as_str())
+                {
                     return Err(expired.into());
                 }
                 ensure_active(cancelled)?;
@@ -1458,6 +1466,7 @@ exit "$status""#
                         Ok(Preview {
                             token: "same-preview".into(),
                             executable: "/opt/homebrew/bin/mo".into(),
+                            version: "1.73.0".into(),
                             created: Instant::now(),
                             output: "Potential space: 2 MB".into(),
                             details: Some("candidate list".into()),
@@ -1502,6 +1511,7 @@ exit "$status""#
                 Ok(Preview {
                     token: "retry".into(),
                     executable: "/opt/homebrew/bin/mo".into(),
+                    version: "1.73.0".into(),
                     created: Instant::now(),
                     output: "retry output".into(),
                     details: None,

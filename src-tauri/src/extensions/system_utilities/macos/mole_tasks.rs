@@ -336,7 +336,17 @@ pub(super) fn preview(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
     *PLAN.lock().map_err(friendly)? = None;
-    let (executable, version) = mole_installation().ok_or("请先安装 Mole。")?;
+    let (mut executable, mut version) = mole_installation().ok_or("请先安装 Mole。")?;
+    if task == MoleTask::Uninstall {
+        if let Some(reviewed) = mole_uninstall::reviewed_executable(&executable) {
+            if reviewed != executable {
+                let reviewed_version =
+                    mole_version(&reviewed).ok_or("兼容的 Mole 卸载程序已变化，请重新预览。")?;
+                executable = reviewed;
+                version = reviewed_version;
+            }
+        }
+    }
     let mut uninstall_review = None;
     let (selected, output) = match (task, target.map(Path::new)) {
         (MoleTask::Uninstall, Some(path)) => {
