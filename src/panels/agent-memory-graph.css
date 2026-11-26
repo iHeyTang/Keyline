@@ -120,10 +120,6 @@
   min-width: 0;
   min-height: 0;
 }
-.memory-graph-sidebar-heading:has(button) h2 {
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
 .memory-graph-browse { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .memory-graph-browse[hidden] { display: none; }
 .memory-graph-browse .memory-graph-controls { padding: 6px 14px 8px; }
@@ -171,31 +167,94 @@
 .memory-graph-sidebar-error { color: var(--system-destructive); overflow-wrap: anywhere; font-size: var(--keyline-font-size-label); }
 .memory-graph-list-more { margin: 6px 8px; }
 .memory-graph-details {
-  padding: 6px 14px 14px;
+  padding: var(--keyline-space-10) var(--keyline-space-16) var(--keyline-space-16);
   overflow-wrap: anywhere;
   font-size: var(--keyline-font-size-label);
 }
-.memory-graph-detail-scope {
-  margin: 0 0 8px;
+.memory-graph-detail-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--keyline-space-4) var(--keyline-space-12);
   color: var(--glass-secondary);
   font-size: var(--keyline-font-size-caption);
 }
-.memory-graph-details small, .memory-graph-details dt { color: var(--glass-secondary); }
-.memory-graph-details dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 8px; }
-.memory-graph-details dd { margin: 0; }
-.memory-graph-value, .memory-graph-details blockquote { white-space: pre-wrap; line-height: 1.62; }
-.memory-graph-details blockquote {
-  margin: 8px 0;
-  padding-inline-start: 8px;
-  border-inline-start: 2px solid var(--glass-separator);
-  color: var(--glass-secondary);
+.memory-graph-detail-scope {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--keyline-space-6);
 }
-.memory-graph-version { display: grid; justify-items: start; gap: 3px; color: var(--glass-secondary); }
-.memory-graph-forget { margin-block-start: 10px; color: var(--system-destructive); }
+.memory-graph-detail-scope::before {
+  content: "";
+  flex: none;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: var(--memory-graph-scope);
+}
+.memory-graph-value {
+  margin: var(--keyline-space-8) 0 var(--keyline-space-12);
+  color: var(--glass-label);
+  font-size: var(--keyline-font-size-reading);
+  font-weight: 500;
+  line-height: var(--keyline-line-height-reading);
+  white-space: pre-wrap;
+}
+.memory-graph-version-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--keyline-space-4) var(--keyline-space-8);
+  margin: 0;
+  line-height: var(--keyline-line-height-body);
+  font-variant-numeric: tabular-nums;
+}
+.memory-graph-version-meta dd { min-inline-size: 0; margin: 0; }
+.memory-graph-detail-group {
+  margin: var(--keyline-space-16) 0 0;
+  padding-block-start: var(--keyline-space-8);
+  border-block-start: 1px solid var(--glass-separator);
+}
+.memory-graph-detail-group > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-inline-end: calc(-1 * var(--keyline-space-6));
+}
+.memory-graph-detail-group h3 {
+  margin: 0;
+  color: var(--glass-secondary);
+  font-size: var(--keyline-font-size-label);
+  font-weight: 550;
+}
+.memory-graph-detail-group blockquote {
+  margin: var(--keyline-space-6) 0 0;
+  padding-inline-start: var(--keyline-space-8);
+  border-inline-start: 1px solid var(--glass-separator);
+  color: var(--glass-secondary);
+  line-height: var(--keyline-line-height-reading);
+  white-space: pre-wrap;
+}
+.agent-task-row.memory-graph-relation {
+  justify-content: space-between;
+  min-height: 40px;
+  padding: var(--keyline-space-6);
+}
+.memory-graph-relation > span { display: grid; min-width: 0; gap: var(--keyline-space-2); }
+.memory-graph-relation strong { font-weight: 550; }
+.memory-graph-details small { color: var(--glass-secondary); }
+.memory-graph-detail-actions {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  margin-inline: var(--keyline-space-16);
+  padding-block: var(--keyline-space-6) var(--keyline-space-8);
+  border-block-start: 1px solid var(--glass-separator);
+}
+.memory-graph-detail-actions .memory-graph-forget:not(:hover, :focus-visible, :active) { color: var(--glass-secondary); }
 .memory-graph-endpoints { display: grid; gap: 4px; justify-items: start; }
 .memory-graph-endpoints span { padding-inline: 8px; color: var(--glass-secondary); }
 .memory-graph-results, .memory-graph-footer ul { list-style: none; margin: 0; padding: 0; }
-.memory-graph-details .memory-graph-results > li + li { border-block-start: 1px solid var(--glass-separator); }
 .memory-graph-details .keyline-button { white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .memory-graph-footer {
   justify-content: space-between;
