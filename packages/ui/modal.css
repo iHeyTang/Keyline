@@ -1,21 +1,5 @@
 @import "./button.css";
-
-:root {
-  --keyline-modal-surface: #f7f7f8;
-  --keyline-modal-scrim: rgb(14 14 17 / 12%);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-keyline-appearance]) {
-    --keyline-modal-surface: #26262b;
-    --keyline-modal-scrim: rgb(0 0 0 / 24%);
-  }
-}
-
-:root[data-keyline-appearance="dark"] {
-  --keyline-modal-surface: #26262b;
-  --keyline-modal-scrim: rgb(0 0 0 / 24%);
-}
+@import "./controls.css";
 
 .keyline-modal {
   --keyline-modal-width: 500px;
@@ -25,22 +9,17 @@
   margin: auto;
   padding: 16px;
   overflow: auto;
-  border: 1px solid color-mix(in srgb, var(--keyline-capsule-label) 9%, transparent);
-  border-radius: var(--keyline-radius-overlay);
-  background: var(--keyline-modal-surface);
-  color: var(--keyline-capsule-label);
   color-scheme: var(--keyline-capsule-scheme);
 }
 
 .keyline-modal[data-size="compact"] { --keyline-modal-width: 306px; }
-.keyline-modal::backdrop { background: var(--keyline-modal-scrim); }
 .keyline-modal[open] { display: grid; gap: 12px; }
 .keyline-modal-heading, .keyline-modal-body { min-inline-size: 0; overflow-wrap: anywhere; }
-.keyline-modal-title { margin: 0; font-size: 15px; font-weight: 630; line-height: 1.35; }
+.keyline-modal-title { margin: 0; font-size: var(--keyline-font-size-subtitle); font-weight: 630; line-height: 1.35; }
 .keyline-modal-description {
   margin: 4px 0 0;
-  color: color-mix(in srgb, var(--keyline-capsule-label) 70%, transparent);
-  font-size: 12px;
-  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+  font-size: var(--keyline-font-size-label);
+  line-height: var(--keyline-line-height-body);
 }
 .keyline-modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }

@@ -1,26 +1,24 @@
+@import "../../packages/ui/card.css";
+
 :root:is([data-window="settings"], [data-window="extensions"]) {
   --settings-sidebar-width: 200px;
-  --settings-canvas: #fcfcfc;
-  --settings-sidebar: #f1f1f1;
-  --settings-surface: #f7f7f7;
-  --settings-control: #f0f0f0;
-  --settings-ink: #222224;
-  --settings-muted: #717173;
-  --settings-accent: var(--desktop-accent, #007aff);
+  --settings-canvas: var(--keyline-surface-canvas);
+  --settings-sidebar: var(--keyline-surface-sidebar);
+  --keyline-card-fill: color-mix(in srgb, var(--keyline-text-primary) 4%, var(--keyline-surface-canvas));
+  --settings-ink: var(--keyline-text-primary);
+  --settings-muted: var(--keyline-text-secondary);
+  --settings-accent: var(--keyline-accent);
   --settings-accent-ink: var(--desktop-selection-text, #174b86);
   --settings-selected: var(--desktop-selection, #dfedfc);
   --settings-selected-feedback: color-mix(in srgb, var(--settings-selected), var(--desktop-selection-shade, var(--settings-ink)) 12%);
-  --settings-hover: #e9e9eb;
-  --settings-separator: rgb(0 0 0 / 5%);
-  --settings-control-border: rgb(0 0 0 / 6%);
-  --settings-menu-indicator: rgb(0 0 0 / 9%);
-  --settings-danger: #a52e42;
-  --settings-positive: #267251;
+  --settings-hover: var(--keyline-state-hover);
+  --settings-separator: var(--keyline-surface-border);
+  --settings-menu-indicator: var(--keyline-state-selected);
+  --settings-positive: var(--keyline-status-success);
   --settings-switch-off: #dcdcdc;
-  --settings-radius: 12px;
-  --settings-control-radius: 7px;
+  --settings-radius: var(--keyline-radius-surface);
+  --settings-control-radius: var(--keyline-radius-control);
   --settings-control-height: 26px;
-  --glass-focus-background: var(--settings-hover);
 
   background: var(--settings-canvas);
   color: var(--settings-ink);
@@ -32,8 +30,8 @@
   gap: 24px;
   height: 100%;
   padding: 14px 0 14px 14px;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: var(--keyline-font-size-body);
+  line-height: var(--keyline-line-height-body);
 }
 
 .settings-navigation {
@@ -147,7 +145,7 @@
 }
 
 :root[data-window="settings"] .settings-heading h1 {
-  font-size: 16px;
+  font-size: var(--keyline-font-size-title);
   font-weight: 630;
   letter-spacing: -.015em;
 }
@@ -157,7 +155,7 @@
   margin: 3px 0 0;
   overflow-wrap: anywhere;
   color: var(--settings-muted);
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
 }
 
 .settings-heading-actions, .settings-inline-controls, .settings-form-actions {
@@ -173,15 +171,13 @@
 .settings-inline-controls > :not(.settings-control) { flex-shrink: 0; }
 
 .settings-group {
-  min-width: 0;
-  border-radius: var(--settings-radius);
-  background: var(--settings-surface);
+  --keyline-card-padding: 0;
 }
 
 .settings-section > h2 {
   margin: 0 0 6px 2px;
   color: var(--settings-muted);
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
   font-weight: 610;
 }
 
@@ -202,10 +198,10 @@
 .settings-row-copy, .settings-row-control { min-width: 0; }
 .settings-row-label { display: block; font-weight: 500; }
 .settings-row-description, .settings-note, .settings-error {
-  font-size: 12px;
-  color: var(--settings-muted);
+  font-size: var(--keyline-font-size-label);
   line-height: 1.5;
 }
+.settings-row-description, .settings-note { color: var(--settings-muted); }
 .settings-row-description { margin-top: 2px; }
 .settings-row-control {
   display: flex;
@@ -214,28 +210,15 @@
   gap: 8px;
 }
 .settings-note, .settings-error { margin: 0; }
-.settings-error { margin-top: 12px; color: var(--settings-danger); }
-.settings-saved { color: var(--settings-positive); font-size: 12px; }
+.settings-error { margin-top: 12px; }
+.settings-saved { color: var(--settings-positive); font-size: var(--keyline-font-size-label); }
 .settings-control-wide { width: 100%; min-width: 0; }
 
 .settings-control {
   min-height: var(--settings-control-height);
-  border: 1px solid var(--settings-control-border);
-  border-radius: 999px;
-  background-color: var(--settings-control);
-  color: var(--settings-ink);
-  font: inherit;
-  line-height: 1.3;
-  transition: background-color 140ms ease, border-color 140ms ease;
-}
-
-.settings-control {
   width: 100%;
-  min-width: 0;
   padding: 3px 8px;
 }
-.settings-control:focus-visible:not(:disabled) { background-color: var(--settings-hover); }
-.settings-control::placeholder { color: var(--settings-muted); opacity: 1; }
 
 .settings-select {
   --keyline-capsule-select-label: var(--settings-ink);
@@ -254,7 +237,7 @@
   height: 17px;
   margin: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--keyline-radius-pill);
   vertical-align: middle;
   background-color: var(--settings-switch-fill);
   appearance: none;
@@ -266,7 +249,7 @@
   width: 21px;
   height: 13px;
   margin: 2px;
-  border-radius: 999px;
+  border-radius: var(--keyline-radius-pill);
   background: #fff;
   box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
   content: "";
@@ -332,21 +315,8 @@
 
 @media (prefers-color-scheme: dark) {
   :root:is([data-window="settings"], [data-window="extensions"]) {
-    --settings-canvas: #202020;
-    --settings-sidebar: #282828;
-    --settings-surface: #2c2c2c;
-    --settings-control: #383838;
-    --settings-ink: #f0f0f1;
-    --settings-muted: #b4b4b7;
-    --settings-accent: var(--desktop-accent, #5ba4ff);
     --settings-accent-ink: var(--desktop-selection-text, #c3d4ff);
     --settings-selected: var(--desktop-selection, #303f60);
-    --settings-hover: #363638;
-    --settings-separator: rgb(255 255 255 / 9%);
-    --settings-control-border: rgb(255 255 255 / 8%);
-    --settings-menu-indicator: rgb(255 255 255 / 13%);
-    --settings-danger: #ffabb6;
-    --settings-positive: #8ed4aa;
     --settings-switch-off: #5e5e61;
   }
 }

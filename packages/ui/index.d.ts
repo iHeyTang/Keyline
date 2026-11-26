@@ -1,6 +1,6 @@
 import type {
   ButtonHTMLAttributes, DialogHTMLAttributes, ForwardRefExoticComponent, HTMLAttributes,
-  KeyboardEventHandler, MouseEventHandler, ReactElement, ReactNode, Ref, RefAttributes, RefObject, SelectHTMLAttributes,
+  InputHTMLAttributes, KeyboardEventHandler, MouseEventHandler, ReactElement, ReactNode, Ref, RefAttributes, RefObject, SelectHTMLAttributes,
 } from "react";
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -17,6 +17,7 @@ export interface CardProps extends HTMLAttributes<HTMLDivElement> {
   layer?: "base" | "raised";
 }
 
+export const TextField: ForwardRefExoticComponent<InputHTMLAttributes<HTMLInputElement> & RefAttributes<HTMLInputElement>>;
 export const Button: ForwardRefExoticComponent<ButtonProps & RefAttributes<HTMLButtonElement>>;
 
 export interface ModalProps extends Omit<DialogHTMLAttributes<HTMLDialogElement>, "open" | "title" | "onCancel"> {

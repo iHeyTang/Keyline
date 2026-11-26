@@ -98,14 +98,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--keyline-font-size-body);
   font-weight: 600;
 }
 .agent-workbench-detail-meta {
   margin-inline-start: auto;
   flex: none;
   color: var(--glass-secondary);
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
   font-variant-numeric: tabular-nums;
 }
 .agent-workbench-divider {
@@ -143,7 +143,7 @@
   gap: 5px;
   padding: 4px 6px 0;
   color: var(--glass-secondary);
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
 }
 .agent-composer-recipient svg { flex: none; width: 12px; height: 12px; }
 .agent-composer-recipient span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -176,7 +176,7 @@
   padding-inline-start: 10px;
   color: var(--glass-secondary);
 }
-.agent-topic-source > div { display: flex; align-items: center; gap: 8px; font-size: 11px; }
+.agent-topic-source > div { display: flex; align-items: center; gap: 8px; font-size: var(--keyline-font-size-caption); }
 .agent-topic-source .keyline-button { margin-inline-start: auto; }
 .agent-topic-source p {
   display: -webkit-box;
@@ -185,6 +185,6 @@
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--keyline-font-size-body);
   line-height: 1.55;
 }

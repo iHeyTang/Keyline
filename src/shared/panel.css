@@ -1,21 +1,21 @@
+@import "../../packages/ui/controls.css";
 @import "./text-selection.css";
 
 :root {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--keyline-font-sans);
   color-scheme: light dark;
-  --glass-label: #24262b;
-  --glass-secondary: #686a70;
-  --glass-separator: rgb(40 44 52 / 9%);
-  --glass-hover: rgb(255 255 255 / 35%);
-  --glass-selection: rgb(40 44 52 / 8%);
-  --glass-focus-background: rgb(36 38 43 / 15%);
-  --glass-control: rgb(255 255 255 / 34%);
-  --glass-popover: rgb(244 244 246 / 94%);
-  --glass-dim: rgb(234 235 238 / 65%);
+  --glass-label: var(--keyline-text-primary);
+  --glass-secondary: var(--keyline-text-secondary);
+  --glass-separator: var(--keyline-surface-border);
+  --glass-hover: var(--keyline-state-hover);
+  --glass-selection: var(--keyline-state-selected);
+  --glass-focus-background: var(--keyline-state-focus);
+  --glass-control: var(--keyline-surface-control);
+
   --desktop-fallback: #ededf0;
-  --system-accent: #007aff;
-  --system-positive: #237e4a;
-  --system-destructive: #c5342f;
+  --system-accent: var(--keyline-accent);
+  --system-positive: var(--keyline-status-success);
+  --system-destructive: var(--keyline-status-destructive);
   background: var(--desktop-fallback);
   color: var(--glass-label);
   font-synthesis: none;
@@ -27,19 +27,8 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --glass-label: #f2f2f5;
-    --glass-secondary: #a4a4ac;
-    --glass-separator: rgb(255 255 255 / 9%);
-    --glass-hover: rgb(255 255 255 / 6%);
-    --glass-selection: rgb(255 255 255 / 12%);
-    --glass-focus-background: rgb(242 242 245 / 20%);
-    --glass-control: rgb(255 255 255 / 8%);
-    --glass-popover: rgb(43 43 48 / 96%);
-    --glass-dim: rgb(20 20 24 / 64%);
+
     --desktop-fallback: #28282d;
-    --system-accent: #64a9ff;
-    --system-positive: #8ed4aa;
-    --system-destructive: #ff8984;
   }
 }
 
@@ -93,21 +82,20 @@ button:where(:not(.keyline-button)):disabled { cursor: default; opacity: .4; }
   border-radius: 23%;
   object-fit: contain;
 }
-.empty-state { padding: 34px 14px; color: var(--glass-secondary); font-size: 13px; }
+.empty-state { padding: 34px 14px; color: var(--glass-secondary); font-size: var(--keyline-font-size-body); }
 
 kbd {
   display: inline-block;
   min-width: 16px;
   padding: 0 3px;
   color: var(--glass-secondary);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 11px;
+  font-family: var(--keyline-font-sans);
+  font-size: var(--keyline-font-size-caption);
   line-height: 18px;
   text-align: center;
 }
-.action-message, .action-error { padding: 8px 29px; font-size: 12px; overflow-wrap: anywhere; }
+.action-message, .action-error { padding: 8px 29px; font-size: var(--keyline-font-size-label); overflow-wrap: anywhere; }
 .action-message { color: var(--system-positive); }
-.action-error { color: var(--system-destructive); }
 
 .extension-view-header {
   flex: none;
@@ -139,9 +127,8 @@ kbd {
   inset: calc(100% + 6px) 0 auto auto;
   width: max-content;
   max-width: 240px;
-  border-radius: 8px;
   padding: 6px 9px;
-  background: var(--glass-popover);
+  font-size: var(--keyline-font-size-body);
   overflow-wrap: anywhere;
 }
 .extension-view-title {
@@ -149,7 +136,7 @@ kbd {
   margin: 0;
   overflow: hidden;
   color: var(--glass-label);
-  font-size: 15px;
+  font-size: var(--keyline-font-size-subtitle);
   font-weight: 600;
   line-height: 1.25;
   letter-spacing: -.25px;
@@ -166,4 +153,3 @@ kbd {
   min-height: 32px;
   max-width: 60%;
 }
-.error-text { color: var(--system-destructive); font-size: 13px; }

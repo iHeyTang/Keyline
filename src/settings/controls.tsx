@@ -1,5 +1,5 @@
 import type { InputHTMLAttributes, ReactNode } from "react";
-import { CapsuleSelect, type CapsuleSelectProps } from "../../packages/ui/index.js";
+import { Card, CapsuleSelect, TextField, type CapsuleSelectProps } from "../../packages/ui/index.js";
 
 export function SettingsHeading({ id, title, description, actions }: {
   id?: string;
@@ -23,7 +23,7 @@ export function SettingsGroup({ title, children, className = "" }: {
   children: ReactNode;
   className?: string;
 }) {
-  const surface = <div className={`settings-group ${className}`}>{children}</div>;
+  const surface = <Card className={`settings-group ${className}`}>{children}</Card>;
   if (!title) return surface;
   return (
     <section className="settings-section">
@@ -54,7 +54,7 @@ export function SettingsRow({ label, htmlFor, description, children, className =
 }
 
 export function SettingsInput({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={`settings-control ${className}`} />;
+  return <TextField {...props} className={`settings-control ${className}`} />;
 }
 
 export function SettingsSelect({ className = "", ...props }: Omit<CapsuleSelectProps, "variant">) {

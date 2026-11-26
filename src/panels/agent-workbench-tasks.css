@@ -27,14 +27,14 @@
 .agent-index-empty { padding-inline: 6px; text-align: center; }
 .agent-index-empty h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--keyline-font-size-reading);
   line-height: 1.5;
   font-weight: 550;
 }
 .agent-index-empty p {
   margin: 5px auto 0;
   color: var(--glass-secondary);
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
   line-height: 1.65;
   text-wrap: balance;
 }
@@ -46,7 +46,7 @@
 
 .agent-workbench-tasks .agent-task-nav h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--keyline-font-size-body);
   font-weight: 570;
 }
 
@@ -85,7 +85,7 @@
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  line-height: 1.45;
+  line-height: var(--keyline-line-height-body);
   font-weight: 550;
 }
 
@@ -97,7 +97,7 @@
 .agent-workbench-tasks .agent-row-time,
 .agent-workbench-tasks .agent-index-row .agent-task-meta,
 .agent-workbench-tasks .agent-index-row .agent-task-status {
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
 }
 
 .agent-row-time {
@@ -166,8 +166,8 @@
   min-height: 34px;
   padding: 4px 7px;
   border: 0;
-  border-radius: 7px;
-  font-size: 12px;
+  border-radius: var(--keyline-radius-control);
+  font-size: var(--keyline-font-size-label);
   text-align: start;
   background: transparent;
   color: var(--glass-secondary);

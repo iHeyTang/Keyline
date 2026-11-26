@@ -34,27 +34,17 @@
   flex-wrap: wrap;
   gap: 8px 12px;
 }
-.memory-graph-controls { font-size: 12px; }
+.memory-graph-controls { font-size: var(--keyline-font-size-label); }
 .memory-graph-controls input[type="search"] {
   flex: 1 0 100%;
-  min-width: 0;
   min-height: 30px;
   padding: 4px 10px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--glass-control);
-  color: var(--glass-label);
-  font: inherit;
-  font-size: 12px;
-}
-.memory-graph-controls input[type="search"]:focus-visible {
-  outline: 1px solid var(--glass-focus-background);
 }
 .memory-graph-current {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
   color: var(--glass-secondary);
 }
 .memory-graph-body {
@@ -111,10 +101,10 @@
   display: flex;
   gap: 2px;
   border: 1px solid var(--glass-separator);
-  border-radius: 999px;
+  border-radius: var(--keyline-radius-pill);
   background: var(--glass-control);
 }
-.memory-graph-empty { margin: auto; text-align: center; color: var(--glass-secondary); font-size: 13px; }
+.memory-graph-empty { margin: auto; text-align: center; color: var(--glass-secondary); font-size: var(--keyline-font-size-body); }
 .memory-graph-notice {
   position: absolute;
   max-width: calc(100% - 24px);
@@ -123,7 +113,7 @@
   inset-block-start: 12px;
   pointer-events: none;
   color: var(--glass-secondary);
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
 }
 .memory-graph-sidebar {
   flex: 0 0 clamp(212px, 30%, 320px);
@@ -169,26 +159,26 @@
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  font-size: 13px;
+  font-size: var(--keyline-font-size-body);
   font-weight: 550;
-  line-height: 1.45;
+  line-height: var(--keyline-line-height-body);
 }
 .memory-graph-item small, .memory-graph-list-empty, .memory-graph-version-meta {
   color: var(--glass-secondary);
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
 }
 .memory-graph-list-empty, .memory-graph-sidebar-error { margin: 10px 8px; }
-.memory-graph-sidebar-error { color: var(--system-destructive); overflow-wrap: anywhere; font-size: 12px; }
+.memory-graph-sidebar-error { color: var(--system-destructive); overflow-wrap: anywhere; font-size: var(--keyline-font-size-label); }
 .memory-graph-list-more { margin: 6px 8px; }
 .memory-graph-details {
   padding: 6px 14px 14px;
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
 }
 .memory-graph-detail-scope {
   margin: 0 0 8px;
   color: var(--glass-secondary);
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
 }
 .memory-graph-details small, .memory-graph-details dt { color: var(--glass-secondary); }
 .memory-graph-details dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 8px; }
@@ -211,7 +201,7 @@
   justify-content: space-between;
   padding: 7px 10px;
   border-block-start: 1px solid var(--glass-separator);
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
   color: var(--glass-secondary);
 }
 .memory-graph-footer ul { display: flex; flex-wrap: wrap; gap: 6px 12px; }

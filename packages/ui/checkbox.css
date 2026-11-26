@@ -65,7 +65,7 @@
 }
 
 .keyline-checkbox:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--keyline-capsule-label) 62%, transparent);
+  outline: 2px solid var(--keyline-focus-ring);
   outline-offset: 2px;
 }
 

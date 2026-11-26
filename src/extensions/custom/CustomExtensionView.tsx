@@ -349,7 +349,7 @@ export function CustomExtensionView({
   return (
     <main className="launcher custom-extension-view">
       <ExtensionViewHeader title={title} onBack={onBack} pinned={standalone} captureForLauncher={captureForLauncher} />
-      {loadError && <p className="custom-extension-error error-text" role="alert">扩展页面加载超时。</p>}
+      {loadError && <p className="custom-extension-error keyline-error-text" role="alert">扩展页面加载超时。</p>}
       <iframe ref={body} className="custom-extension-body" title={`${title}内容`}
         sandbox="allow-scripts" referrerPolicy="no-referrer"
         src={urlFor(extensionId, tool.entry, frame.token)} />

@@ -14,7 +14,7 @@
   min-height: 0;
   padding: 16px;
   color: var(--glass-secondary);
-  font-size: 13px;
+  font-size: var(--keyline-font-size-body);
   text-align: center;
 }
 

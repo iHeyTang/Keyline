@@ -37,7 +37,7 @@
   width: 30px;
   height: 30px;
   flex: none;
-  border-radius: 8px;
+  border-radius: var(--keyline-radius-control);
   background: var(--settings-hover);
   color: var(--settings-muted);
 }
@@ -67,13 +67,13 @@
 }
 
 .extension-manager-label strong {
-  font-size: 13px;
+  font-size: var(--keyline-font-size-body);
   font-weight: 560;
 }
 
 .extension-manager-label small {
   color: var(--settings-muted);
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
 }
 
 .extension-manager-list button[aria-current="page"] small { color: inherit; }
@@ -97,19 +97,12 @@
   gap: 10px;
 }
 
-.extension-manager-confirmation h2,
 .extension-manager-data h2 {
   margin: 0;
 }
 
-.extension-manager-confirmation h2 {
-  font-size: 16px;
-  font-weight: 640;
-  line-height: 1.3;
-}
-
 .extension-manager-data h2 {
-  font-size: 13px;
+  font-size: var(--keyline-font-size-body);
   font-weight: 610;
 }
 
@@ -122,15 +115,14 @@
 
 .extension-manager-data-header small {
   color: var(--settings-muted);
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
 }
 
 .extension-manager-empty,
 .extension-manager-status,
 .extension-manager-error {
   margin: 9px 0 0;
-  color: var(--settings-muted);
-  font-size: 12px;
+  font-size: var(--keyline-font-size-label);
   line-height: 1.5;
 }
 
@@ -138,9 +130,7 @@
   margin: 0;
 }
 
-.extension-manager-error {
-  color: var(--settings-danger);
-}
+.extension-manager-empty, .extension-manager-status { color: var(--settings-muted); }
 
 .extension-manager-data-item {
   border-top: 1px solid var(--settings-separator);
@@ -169,12 +159,12 @@
   min-height: var(--settings-control-height);
   padding: 5px 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--keyline-radius-control);
   background: transparent;
   color: var(--settings-ink);
   text-align: left;
-  font-family: ui-monospace, monospace;
-  font-size: 11px;
+  font-family: var(--keyline-font-mono);
+  font-size: var(--keyline-font-size-caption);
   cursor: pointer;
 }
 
@@ -182,7 +172,7 @@
 
 .extension-manager-disclosure {
   color: var(--settings-muted);
-  font-family: system-ui, sans-serif;
+  font-family: var(--keyline-font-sans);
 }
 
 .extension-manager-data-item pre {
@@ -190,10 +180,10 @@
   margin: 0 0 8px;
   padding: 8px;
   overflow: auto;
-  border-radius: 7px;
+  border-radius: var(--keyline-radius-control);
   color: var(--settings-ink);
   background: var(--settings-hover);
-  font: 11px/1.55 ui-monospace, monospace;
+  font: var(--keyline-font-size-caption)/1.55 var(--keyline-font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
@@ -205,34 +195,6 @@
 
 .extension-manager-operations {
   display: flex;
-  justify-content: flex-end;
-}
-
-.extension-manager-confirmation {
-  width: min(340px, calc(100% - 30px));
-  padding: 19px;
-  border: 1px solid var(--settings-separator);
-  border-radius: var(--settings-radius);
-  background: var(--settings-surface);
-  color: var(--settings-ink);
-  box-shadow: 0 10px 36px rgb(0 0 0 / 15%);
-}
-
-.extension-manager-confirmation::backdrop {
-  background: rgb(0 0 0 / 22%);
-}
-
-.extension-manager-confirmation p {
-  margin: 8px 0 16px;
-  color: var(--settings-muted);
-  font-size: 13px;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-
-.extension-manager-confirmation > div {
-  display: flex;
-  gap: 8px;
   justify-content: flex-end;
 }
 

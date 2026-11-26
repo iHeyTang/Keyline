@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { BackgroundTask, BackgroundTaskDetail, TaskSchedule, TaskScheduleInput } from "../../packages/agent/protocol.ts";
-import { Button, CapsuleSelect, ConfirmModal } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, ConfirmModal, TextField } from "../../packages/ui/index.js";
 import { AgentLoading } from "./AgentLoading";
 import { AgentTopicGlyph } from "./AgentGlyph";
 import "../../packages/ui/modal.css";
@@ -111,7 +111,7 @@ function TaskDetailView({ taskId, task: knownTask, change, renderRun, onContinue
     try { await change(command); }
     finally { setPending(false); }
   }
-  if (!task) return error ? <p className="agent-error" role="alert">{error}</p> : <AgentLoading label="正在读取任务…" />;
+  if (!task) return error ? <p className="keyline-error-text" role="alert">{error}</p> : <AgentLoading label="正在读取任务…" />;
   const canStop = task.mode !== "foreground" && (status === "queued" || status === "running");
   const canRetry = task.mode !== "foreground" && (status === "failed" || status === "interrupted" || status === "stopped");
   const description = detail?.task.text ?? task.text;
@@ -138,7 +138,7 @@ function TaskDetailView({ taskId, task: knownTask, change, renderRun, onContinue
       {canRetry && <Button variant="text" size="small" disabled={pending}
         onClick={() => void action("agent_task_retry")}>重试任务</Button>}
     </div>
-    {error && <p className="agent-error" role="alert">{error}</p>}
+    {error && <p className="keyline-error-text" role="alert">{error}</p>}
     {detail?.run?.id && detail.run.id === runId && renderRun(detail)}
     {!detail && !error && runId && <AgentLoading label="正在读取任务…" />}
     {related.length > 0 && <section className="agent-task-related" aria-label="相关对话">
@@ -184,18 +184,18 @@ function ScheduleEditor({ schedule, pending, onSave, onCancel }: {
     onSave({ title: title.trim(), text: text.trim(), startsAt, timeZone: selectedTimeZone, cadence });
   }
 
-  return <form className="agent-schedule-editor" onSubmit={submit}>
+  return <form className="agent-schedule-editor keyline-editor-surface" onSubmit={submit}>
     <h3>{schedule ? "编辑定时任务" : "新建定时任务"}</h3>
     <label htmlFor={formId + "-title"}>任务名称</label>
-    <input id={formId + "-title"} value={title} required maxLength={100} disabled={pending}
+    <TextField id={formId + "-title"} value={title} required maxLength={100} disabled={pending}
       autoFocus placeholder="例如，整理本周资料" onChange={(event) => setTitle(event.target.value)} />
     <label htmlFor={formId + "-text"}>要做什么</label>
-    <textarea id={formId + "-text"} value={text} required rows={4} disabled={pending}
+    <textarea className="keyline-input" id={formId + "-text"} value={text} required rows={4} disabled={pending}
       placeholder="写下希望 Agent 到时完成的事…" onChange={(event) => setText(event.target.value)} />
     <div className="agent-schedule-fields">
       <div>
         <label htmlFor={formId + "-starts"}>开始时间</label>
-        <input id={formId + "-starts"} type="datetime-local" value={starts} required disabled={pending}
+        <TextField id={formId + "-starts"} type="datetime-local" value={starts} required disabled={pending}
           onChange={(event) => setStarts(event.target.value)} />
       </div>
       <div>
@@ -309,7 +309,7 @@ export function AgentTasks({ section, tasks, schedules, selectedTaskId, onSelect
         {schedules.length > 0 && <Button variant="capsule" size="small" className="agent-schedule-add"
           disabled={pending} onClick={() => openEditor("new")}>新建</Button>}
       </nav>}
-      {error && !deleting && <p className="agent-error" role="alert">{error}</p>}
+      {error && !deleting && <p className="keyline-error-text" role="alert">{error}</p>}
       {view === "detail" && selectedTaskId && <TaskDetailView key={selectedTaskId} taskId={selectedTaskId} task={selectedTask} renderRun={renderRun}
           onContinue={onContinue} onOpenMessage={onOpenMessage}
           change={(command) => change(command, { taskId: selectedTaskId })} />}
@@ -414,7 +414,7 @@ export function AgentTasks({ section, tasks, schedules, selectedTaskId, onSelect
         onConfirm={() => {
           if (deleting) void change("agent_schedule_delete", { scheduleId: deleting.id }, () => setDeleting(undefined));
         }}>
-        {deleting && error && <p className="agent-error" role="alert">{error}</p>}
+        {deleting && error && <p className="keyline-error-text" role="alert">{error}</p>}
     </ConfirmModal>
   </section>;
 }

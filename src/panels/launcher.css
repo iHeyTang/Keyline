@@ -42,7 +42,7 @@
   align-items: center;
   margin: 0 4px;
   padding: 12px 12px 9px;
-  font-size: 11px;
+  font-size: var(--keyline-font-size-caption);
   font-weight: 500;
   color: var(--glass-secondary);
 }
@@ -79,7 +79,7 @@
   display: grid;
   place-items: center;
   color: var(--glass-secondary);
-  font-size: 15px;
+  font-size: var(--keyline-font-size-subtitle);
   font-weight: 600;
 }
 .app-icon img { width: 34px; height: 34px; object-fit: contain; }
@@ -89,7 +89,7 @@
 .app-name {
   flex: 1;
   min-width: 0;
-  font-size: 14px;
+  font-size: var(--keyline-font-size-reading);
   font-weight: 500;
   letter-spacing: -.1px;
 }
@@ -99,8 +99,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.app-name-detail { color: var(--glass-secondary); font-size: 11px; font-weight: 400; line-height: 1.25; }
-.app-location { max-width: 42%; color: var(--glass-secondary); font-size: 11px; }
+.app-name-detail { color: var(--glass-secondary); font-size: var(--keyline-font-size-caption); font-weight: 400; line-height: 1.25; }
+.app-location { max-width: 42%; color: var(--glass-secondary); font-size: var(--keyline-font-size-caption); }
 .app-location[data-feedback="success"] { color: var(--system-positive); }
 .launcher-result-announcement {
   position: absolute;
@@ -120,14 +120,10 @@
   gap: 15px;
   align-content: start;
 }
-.command-arguments label { display: grid; gap: 7px; font-size: 12px; color: var(--glass-secondary); }
+.command-arguments label { display: grid; gap: 7px; font-size: var(--keyline-font-size-label); color: var(--glass-secondary); }
 .command-arguments input {
   width: 100%;
   padding: 10px 12px;
-  border: 1px solid var(--glass-separator);
-  border-radius: 9px;
-  background: var(--glass-control);
-  color: var(--glass-label);
 }
 .command-arguments button { justify-self: end; }
 

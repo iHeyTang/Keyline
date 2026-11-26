@@ -335,7 +335,7 @@ function AgentExtensionLink({ extension, onOpen }: {
       <span className="agent-artifact-name">{extension.title}</span>
       <Button variant="capsule" disabled={pending} onClick={() => void open()}>{pending ? "正在打开…" : "打开"}</Button>
     </div>
-    {error && <div className="agent-error" role="alert">{error}</div>}
+    {error && <div className="keyline-error-text" role="alert">{error}</div>}
   </>;
 }
 
@@ -360,7 +360,7 @@ function AgentRunOutcome({ run, onOpenArtifact, onOpenExtension }: {
   const status = run.status === "running" ? "" : run.error || endedStatuses[run.status];
   return <>
     <AgentOutputs artifacts={run.artifacts} extensions={run.extensions} onOpenArtifact={onOpenArtifact} onOpenExtension={onOpenExtension} />
-    {status && <div className={`agent-run-outcome ${run.status === "failed" ? "agent-error" : ""}`} role="status">{status}</div>}
+    {status && <div className={`agent-run-outcome ${run.status === "failed" ? "keyline-error-text" : ""}`} role="status">{status}</div>}
   </>;
 }
 

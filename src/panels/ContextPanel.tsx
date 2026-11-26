@@ -411,7 +411,7 @@ export function ContextPanel() {
         </button>}
         {!count && <p className="context-empty" role="status">{loading ? "正在读取当前位置…" : "当前位置没有可用操作。"}</p>}
       </div>
-      {error && <p className="context-message error-text" role="alert">{error}</p>}
+      {error && <p className="context-message keyline-error-text" role="alert">{error}</p>}
     </main>
   );
 }

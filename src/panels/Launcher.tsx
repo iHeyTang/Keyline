@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { ActionCapsule, Button, Menu } from "../../packages/ui/index.js";
+import { ActionCapsule, Button, Menu, TextField } from "../../packages/ui/index.js";
 import type { ExtensionHandoff } from "../../packages/agent/protocol.ts";
 import { getClipboardImage } from "../shared/clipboard-image";
 import { createCommandUse, keepCommandOrder, launcherPreferenceScopes, rankCommands, useCommandPreferences,
@@ -893,7 +893,7 @@ export function Launcher() {
           {argumentCommand.arguments.map((arg, index) => (
             <label key={arg.name}>
               <span>{arg.name}{arg.required ? "" : " (可选)"}</span>
-              <input name={arg.name} placeholder={arg.placeholder} required={arg.required} autoFocus={index === 0} autoComplete="off" />
+              <TextField name={arg.name} placeholder={arg.placeholder} required={arg.required} autoFocus={index === 0} autoComplete="off" />
             </label>
           ))}
           <Button variant="filled" type="submit" disabled={busy}>运行命令</Button>
@@ -927,7 +927,7 @@ export function Launcher() {
 
       <span className="launcher-result-announcement" role="status">{visibleFeedback?.text}</span>
       {(actionError || !shortcutReady) && (
-        <div className="action-error" role="status">
+        <div className="action-error keyline-error-text" role="status">
           {actionError || "全局快捷键不可用，可从菜单栏或托盘打开。"}
         </div>
       )}

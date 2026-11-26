@@ -11,14 +11,14 @@
   caret-color: var(--system-accent);
 }
 .view-search input::placeholder { color: var(--glass-secondary); opacity: .82; }
-.view-search > span { font-size: 11px; color: var(--glass-secondary); white-space: nowrap; }
+.view-search > span { font-size: var(--keyline-font-size-caption); color: var(--glass-secondary); white-space: nowrap; }
 .history-list { padding-top: 10px; }
 .history-row { min-height: 65px; }
 .history-content { min-width: 0; display: grid; gap: 7px; padding: 10px 0; }
 .history-value {
-  font-family: "SFMono-Regular", ui-monospace, Consolas, monospace;
-  font-size: 13px; letter-spacing: -.1px;
+  font-family: var(--keyline-font-mono);
+  font-size: var(--keyline-font-size-body); letter-spacing: -.1px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.history-metadata { display: flex; gap: 15px; color: var(--glass-secondary); font-size: 10px; }
+.history-metadata { display: flex; gap: 15px; color: var(--glass-secondary); font-size: var(--keyline-font-size-micro); }
 

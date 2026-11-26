@@ -34,7 +34,7 @@
   background: var(--selection-list-item-fill);
   color: var(--keyline-selection-list-label, var(--keyline-capsule-label));
   font: inherit;
-  font-size: var(--keyline-selection-list-item-size, 13px);
+  font-size: var(--keyline-selection-list-item-size, var(--keyline-font-size-body));
   text-align: start;
   overflow-wrap: anywhere;
   cursor: pointer;
@@ -52,6 +52,6 @@
   text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
 }
 .keyline-selection-list-item:not(:disabled, [aria-pressed="true"]):hover {
-  background: var(--keyline-selection-list-hover, color-mix(in srgb, var(--keyline-capsule-selected) 40%, transparent));
+  background: var(--keyline-selection-list-hover, var(--keyline-state-hover));
 }
 
