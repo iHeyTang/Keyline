@@ -962,7 +962,7 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
 
   const runs = new Map(visibleHistory?.runs.map((run) => [run.id, run]));
   const tasks = mergeTaskPages(archive?.tasks, snapshot?.tasks);
-  const taskTitles = new Map(tasks.map(({ id, title }) => [id, title]));
+  const tasksById = new Map(tasks.map((task) => [task.id, task]));
   const messagesById = new Map(visibleHistory?.messages.map((message) => [message.id, message]));
   const turns = new Map<string, { prompts: Message[]; replies: Message[] }>();
   for (const message of visibleHistory?.messages ?? []) {
@@ -983,9 +983,15 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   for (const [runId, { prompts, replies }] of turns) {
     const run = runs.get(runId);
     const start = run?.createdAt ?? prompts[0]?.createdAt ?? 0;
+    const task = run?.taskId ? tasksById.get(run.taskId) : undefined;
+    const taskKind = run?.backgroundTaskId || (task && task.mode !== "foreground") ? "任务" : "话题";
+    const taskTitle = task?.title.trim();
+    const taskLabel = taskTitle && !prompts.some(({ text }) => text.trim() === taskTitle)
+      ? `${taskKind} · ${taskTitle}`
+      : `查看${taskKind}`;
     timeline.push({ key: runId, at: start, content: <>
       {run?.taskId && <Button variant="text" size="small" className="agent-turn-task"
-        onClick={() => openTasks(run.taskId)}>{taskTitles.get(run.taskId) ?? "查看任务"}</Button>}
+        onClick={() => openTasks(run.taskId)} title={taskLabel}><span>{taskLabel}</span></Button>}
       {prompts.map((message) => <AgentConversationMessage key={message.id} message={message}
         incomplete={false} {...mainMessageActions} focused={jumpTarget?.id === message.id} />)}
     </> });

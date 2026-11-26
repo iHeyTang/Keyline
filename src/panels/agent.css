@@ -117,6 +117,7 @@
 .agent-message-quote strong, .agent-draft-reference-link strong { flex: none; font-weight: 560; }
 .agent-message-quote span, .agent-draft-reference-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-turn-task { align-self: flex-end; max-width: min(84%, 580px); margin-block-end: 3px; }
+.agent-turn-task > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-message[data-role="user"] {
   align-self: flex-end;
   display: grid;
