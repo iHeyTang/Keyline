@@ -60,6 +60,7 @@ extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
     fn CGEventTapCreate(
         tap: u32,
         place: u32,
@@ -887,12 +888,18 @@ fn describe_hit(
             });
         }
     }
-    if !secure && demand.contains(&SelectedImage) {
-        snapshot.selected_image =
-            image::capture(reader, &path, window, &snapshot.app_id, pid, point);
-    }
-    if !secure && demand.contains(&SelectedFiles) && snapshot.app_id == "com.apple.finder" {
-        snapshot.selected_files = image::finder_files(reader, &path, window, pid);
+    if !secure && snapshot.app_id == "com.apple.finder" {
+        if demand.contains(&SelectedImage) || demand.contains(&SelectedFiles) {
+            let hit_path = image::finder_hit_path(reader, &path, window);
+            if demand.contains(&SelectedImage) {
+                snapshot.selected_image = hit_path.as_deref().and_then(image::file_image);
+            }
+            if demand.contains(&SelectedFiles) {
+                snapshot.selected_files = image::finder_files(reader, &path, window, pid, hit_path);
+            }
+        }
+    } else if !secure && demand.contains(&SelectedImage) {
+        snapshot.selected_image = image::capture(reader, &path, window, &snapshot.app_id, pid, point);
     }
     if demand.contains(&Window) || demand.contains(&WindowElements) {
         snapshot.window = window.map(|window| ContextWindow {
@@ -910,12 +917,17 @@ fn describe_hit(
     }
 }
 
-pub(super) fn pointer_color(point: Point) -> Option<String> {
+pub(super) fn request_screen_capture_access() -> bool {
+    unsafe { CGRequestScreenCaptureAccess() }
+}
+
+pub(super) fn pointer_color(point: Point) -> super::ColorSample {
     extern "C" {
         fn keyline_pointer_color(x: f64, y: f64) -> i32;
     }
     let color = unsafe { keyline_pointer_color(point.x, point.y) };
-    (color >= 0).then(|| format!("#{color:06X}"))
+    if color == -2 { return Err(super::PermissionRequired); }
+    Ok((color >= 0).then(|| format!("#{color:06X}")))
 }
 
 pub(super) fn capture(point: Point, demand: &ContextDemand) -> ContextSnapshot {

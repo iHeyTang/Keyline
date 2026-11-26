@@ -3,7 +3,9 @@ import type { ContextField, DesktopContext } from "../../packages/sdk/index.js";
 // Construct a fresh object so extra host fields can never ride along in matcher or view input.
 export function extensionContext(context: DesktopContext, fields: readonly ContextField[] = []): DesktopContext {
   const has = (field: ContextField) => fields.includes(field);
+  const missing = context.missingPermissions?.filter(has);
   return {
+    ...(missing?.length && { missingPermissions: missing }),
     appId: has("application") ? context.appId : "",
     appName: has("application") ? context.appName : "",
     role: has("location") ? context.role : "",

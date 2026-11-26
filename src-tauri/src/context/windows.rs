@@ -692,23 +692,23 @@ fn explorer_files(
     .unwrap_or_default()
 }
 
-pub(super) fn pointer_color(point: Point) -> Option<String> {
+pub(super) fn pointer_color(point: Point) -> super::ColorSample {
     use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
     unsafe {
         let dc = GetDC(ptr::null_mut());
         if dc.is_null() {
-            return None;
+            return Ok(None);
         }
         let color = GetPixel(dc, point.x as i32, point.y as i32);
         ReleaseDC(ptr::null_mut(), dc);
-        (color != u32::MAX).then(|| {
+        Ok((color != u32::MAX).then(|| {
             format!(
                 "#{:02X}{:02X}{:02X}",
                 color & 255,
                 color >> 8 & 255,
                 color >> 16 & 255
             )
-        })
+        }))
     }
 }
 

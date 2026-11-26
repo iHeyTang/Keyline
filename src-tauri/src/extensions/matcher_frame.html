@@ -42,6 +42,9 @@
           enterLabel: typeof item.enterLabel === "string" ? item.enterLabel.slice(0, 48) : undefined,
           swatch: typeof item.swatch === "string" && /^#[0-9a-f]{6}$/i.test(item.swatch) ? item.swatch : undefined,
         };
+        if (action?.kind === "requestContextAccess" && action.input === "pointerColor") {
+          return [{ ...command, action: { kind: "requestContextAccess", input: "pointerColor" } }];
+        }
         if (action?.kind === "open" && [undefined, "result", "comparison"].includes(action.layout)) {
           return [{ ...command, action: { kind: "open", layout: action.layout, state: payload(action.state) } }];
         }
