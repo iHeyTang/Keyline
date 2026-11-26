@@ -44,8 +44,3 @@
   line-height: 1.45;
 }
 .keyline-modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
-.keyline-modal-actions > .keyline-button:focus-visible {
-  background-color: var(--keyline-button-fill);
-  outline: 1px solid color-mix(in srgb, var(--keyline-capsule-label) 50%, transparent);
-  outline-offset: 1px;
-}
