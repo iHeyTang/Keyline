@@ -19,6 +19,26 @@
   padding: 16px 12px 22px;
 }
 
+.agent-workbench-tasks .agent-task-center-inner:has(> .agent-index-empty:only-child) {
+  min-height: 100%;
+  align-content: center;
+  padding-block-end: clamp(32px, 9vh, 72px);
+}
+.agent-index-empty { padding-inline: 6px; text-align: center; }
+.agent-index-empty h3 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 550;
+}
+.agent-index-empty p {
+  margin: 5px auto 0;
+  color: var(--glass-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+  text-wrap: balance;
+}
+
 .agent-workbench-tasks .agent-task-nav {
   flex-wrap: nowrap;
   gap: 4px;
@@ -135,7 +155,6 @@
 
 .agent-schedule-entry {
   flex: none;
-  border-block-start: 1px solid var(--glass-separator);
   padding: 6px 12px;
 }
 
@@ -151,10 +170,10 @@
   font-size: 12px;
   text-align: start;
   background: transparent;
-  color: var(--glass-label);
+  color: var(--glass-secondary);
   cursor: pointer;
 }
 
 .agent-schedule-entry svg { color: var(--glass-secondary); }
 .agent-schedule-entry svg:last-child { margin-inline-start: auto; }
-.agent-schedule-entry > button:is(:hover, :focus-visible) { background: var(--glass-selection); }
+.agent-schedule-entry > button:is(:hover, :focus-visible) { background: var(--glass-selection); color: var(--glass-label); }

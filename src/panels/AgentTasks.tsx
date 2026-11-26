@@ -247,6 +247,7 @@ export function AgentTasks({ section, tasks, schedules, selectedTaskId, onSelect
   const newest = tasks.filter((task) => !task.discussionOnly).sort((a, b) => b.updatedAt - a.updatedAt);
   const topics = tasks.filter((task) => (task.topicReplyCount ?? 0) > 0)
     .sort((a, b) => b.updatedAt - a.updatedAt);
+  const emptyIndex = (view === "tasks" && newest.length === 0) || (view === "topics" && topics.length === 0);
   const inProgress = (task: BackgroundTask) => task.status === "running" || task.mode !== "foreground" && task.status === "queued";
   const groups = [
     { label: "进行中", tasks: newest.filter(inProgress) },
@@ -312,39 +313,36 @@ export function AgentTasks({ section, tasks, schedules, selectedTaskId, onSelect
       {view === "detail" && selectedTaskId && <TaskDetailView key={selectedTaskId} taskId={selectedTaskId} task={selectedTask} renderRun={renderRun}
           onContinue={onContinue} onOpenMessage={onOpenMessage}
           change={(command) => change(command, { taskId: selectedTaskId })} />}
-      {view === "tasks" && (newest.length === 0
-          ? <p className="agent-task-empty">{onLoadEarlier
-            ? "最近的记录里没有任务。"
-            : "还没有任务。交给 Agent 处理的工作会出现在这里。"}</p>
-          : <>
-            {groups.map((group) => group.tasks.length > 0 && <section className="agent-task-group" key={group.label}>
-              <h3>{group.label}</h3>
-              <ul className="agent-task-list">
-              {group.tasks.map((task) => <li key={task.id}>
-                <button type="button" className="agent-task-row agent-index-row" onClick={() => onSelectTask(task.id)}>
-                  <TaskStateGlyph status={task.status} />
-                  <span className="agent-task-row-copy">
-                    <strong>{task.title}</strong>
-                    <span className="agent-task-meta">
-                      <AgentTaskStatus status={task.status} mode={task.mode} />
-                      <span>{task.mode === "foreground" ? "前台处理" : task.scheduleId ? "定时触发" : "后台处理"}</span>
-                    </span>
-                  </span>
-                  <ActivityTime at={task.updatedAt} />
-                </button>
-              </li>)}
-              </ul>
-            </section>)}
-          </>)}
+      {emptyIndex && (onLoadEarlier
+        ? <p className="agent-task-empty">最近的记录里没有{view === "tasks" ? "任务" : "话题"}。</p>
+        : <div className="agent-index-empty">
+          <h3>{view === "tasks" ? "还没有任务" : "还没有话题"}</h3>
+          <p>{view === "tasks" ? "交给 Agent 的任务，可以在这里查看进展。"
+            : "在消息下创建话题，回复后就能在这里接着聊。"}</p>
+        </div>)}
+      {view === "tasks" && groups.map((group) => group.tasks.length > 0 && <section className="agent-task-group" key={group.label}>
+        <h3>{group.label}</h3>
+        <ul className="agent-task-list">
+        {group.tasks.map((task) => <li key={task.id}>
+          <button type="button" className="agent-task-row agent-index-row" onClick={() => onSelectTask(task.id)}>
+            <TaskStateGlyph status={task.status} />
+            <span className="agent-task-row-copy">
+              <strong>{task.title}</strong>
+              <span className="agent-task-meta">
+                <AgentTaskStatus status={task.status} mode={task.mode} />
+                <span>{task.mode === "foreground" ? "前台处理" : task.scheduleId ? "定时触发" : "后台处理"}</span>
+              </span>
+            </span>
+            <ActivityTime at={task.updatedAt} />
+          </button>
+        </li>)}
+        </ul>
+      </section>)}
       {view === "tasks" && onLoadEarlier &&
         <Button variant="text" className="agent-task-earlier" disabled={pending}
           onClick={() => void loadEarlier()}>{pending ? "正在读取…" : "更早的任务"}</Button>}
       {view === "topics" && <>
-        {topics.length === 0
-          ? <p className="agent-task-empty">{onLoadEarlier
-            ? "最近的记录里没有话题。"
-            : "还没有话题。从消息下方创建话题，发出第一条回复后就会显示在这里。"}</p>
-          : <ul className="agent-task-list">
+        {topics.length > 0 && <ul className="agent-task-list">
             {topics.map((topic) => <li key={topic.id}>
               <button type="button" className="agent-task-row agent-index-row" onClick={() => onOpenTopic(topic.id)}>
                 <AgentTopicGlyph create={false} />
