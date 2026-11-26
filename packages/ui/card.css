@@ -9,6 +9,7 @@
   box-sizing: border-box;
   min-inline-size: 0;
   padding: var(--keyline-card-padding, var(--keyline-space-14));
+  border: 1px solid var(--keyline-surface-border);
   border-radius: var(--keyline-card-radius, var(--keyline-radius-surface));
   background-color: var(--keyline-card-fill);
 }
