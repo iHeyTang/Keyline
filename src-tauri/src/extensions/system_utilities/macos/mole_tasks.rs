@@ -75,9 +75,18 @@ struct App {
     source: String,
 }
 
-fn apps(executable: &Path, cancelled: &dyn Fn() -> bool) -> Result<Vec<App>, String> {
+#[derive(Deserialize)]
+struct UninstallCandidate {
+    name: String,
+    path: PathBuf,
+}
+
+fn read_apps<T: serde::de::DeserializeOwned>(
+    command: Command,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<T>, String> {
     let output = capture_read(
-        mole_process(executable, &["uninstall", "--list"]),
+        command,
         INVENTORY_LIMIT,
         MOLE_SCAN_TIMEOUT,
         cancelled,
@@ -87,24 +96,42 @@ fn apps(executable: &Path, cancelled: &dyn Fn() -> bool) -> Result<Vec<App>, Str
     serde_json::from_str(&output.stdout).map_err(|_| "当前 Mole 未返回可用的应用列表。".into())
 }
 
-fn installer_script(executable: &Path) -> Result<PathBuf, String> {
+fn find_mole_script(
+    executable: &Path,
+    name: &str,
+    can_source: impl Fn(&str) -> bool,
+) -> Result<Option<PathBuf>, String> {
     let real = executable.canonicalize().map_err(friendly)?;
     let root = real
         .parent()
         .and_then(Path::parent)
         .ok_or("Mole 路径无效。")?;
-    [
-        root.join("libexec/bin/installer.sh"),
-        root.join("bin/installer.sh"),
+    Ok([
+        root.join("libexec/bin").join(name),
+        root.join("bin").join(name),
     ]
     .into_iter()
-    .find(|path| {
-        fs::read_to_string(path).is_ok_and(|body| {
-            body.contains("scan_all_installers()")
-                && body.contains("if [[ \"${MOLE_TEST_MODE:-0}\" != \"1\" ]]; then")
-        })
-    })
-    .ok_or("当前 Mole 安装不支持图形化安装包扫描。".into())
+    .find(|path| fs::read_to_string(path).is_ok_and(|body| can_source(&body))))
+}
+
+fn target_inventory_command(executable: &Path) -> Command {
+    let script = find_mole_script(executable, "uninstall.sh", |body| {
+        body.contains("uninstall_list_apps()")
+            && body
+                .lines()
+                .any(|line| line.trim() == r#"[[ "${BASH_SOURCE[0]}" != "$0" ]] || main "$@""#)
+    });
+    // Target validation uses only names and paths. Mole resolves the selected app's
+    // Homebrew source later, during its targeted preview and execution.
+    let mut command = match script.ok().flatten() {
+        Some(script) => source_command(
+            r#"source "$1" && { get_brew_cask_name() { return 1; }; uninstall_list_apps; }"#,
+            &script,
+        ),
+        None => mole_process(executable, &["uninstall", "--list"]),
+    };
+    command.env("MO_NO_OPLOG", "1");
+    command
 }
 
 fn installer_command(
@@ -112,7 +139,11 @@ fn installer_command(
     script: &str,
     target: Option<&Path>,
 ) -> Result<Command, String> {
-    let path = installer_script(executable)?;
+    let path = find_mole_script(executable, "installer.sh", |body| {
+        body.contains("scan_all_installers()")
+            && body.contains(r#"if [[ "${MOLE_TEST_MODE:-0}" != "1" ]]; then"#)
+    })?
+    .ok_or("当前 Mole 安装不支持图形化安装包扫描。")?;
     let mut command = source_command(script, &path);
     if let Some(target) = target {
         command.arg(target);
@@ -206,16 +237,28 @@ pub(super) fn inventory(
     }
     let (executable, _) = mole_installation().ok_or("请先安装 Mole。")?;
     let rows: Vec<_> = match task {
-        MoleTask::Uninstall => apps(&executable, cancelled)?.into_iter().map(|app| {
-            let mut row = json!({ "name": app.name, "path": app.path, "size": app.size, "source": app.source });
-            if include_icons {
-                row["iconDataUrl"] = json!(crate::platform::application_icon(&app.path));
-            }
-            row
-        }).collect(),
-        MoleTask::Installer => installers(&executable)?.into_iter().map(|(path, identity)| {
-            installer_row(&path, identity.2)
-        }).collect(),
+        MoleTask::Uninstall => {
+            let command = mole_process(&executable, &["uninstall", "--list"]);
+            read_apps::<App>(command, cancelled)?
+                .into_iter()
+                .map(|app| {
+                    let mut row = json!({
+                        "name": app.name,
+                        "path": app.path,
+                        "size": app.size,
+                        "source": app.source,
+                    });
+                    if include_icons {
+                        row["iconDataUrl"] = json!(crate::platform::application_icon(&app.path));
+                    }
+                    row
+                })
+                .collect()
+        }
+        MoleTask::Installer => installers(&executable)?
+            .into_iter()
+            .map(|(path, identity)| installer_row(&path, identity.2))
+            .collect(),
         _ => return Err("此工具没有可选项目列表。".into()),
     };
     Ok(json!(rows))
@@ -226,7 +269,8 @@ fn uninstall_target(
     path: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Target, String> {
-    let inventory = apps(executable, cancelled)?;
+    let inventory =
+        read_apps::<UninstallCandidate>(target_inventory_command(executable), cancelled)?;
     let app = inventory
         .iter()
         .find(|app| app.path == path)
@@ -484,6 +528,61 @@ mod tests {
         assert_eq!(row["name"], "示例安装包.dmg");
         assert_eq!(row["path"], "/tmp/示例安装包.dmg");
         assert_eq!(row["bytes"], 1024);
+    }
+
+    #[test]
+    fn uninstall_target_uses_guarded_helper_or_cli_without_inventory_metadata() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let bin = root.join("bin");
+        let app = root.join("Example.app");
+        fs::create_dir(&bin).unwrap();
+        fs::create_dir(&app).unwrap();
+        let executable = bin.join("mo");
+        fs::write(
+            &executable,
+            r#"#!/bin/sh
+[ "$1" = "uninstall" ] && [ "$2" = "--list" ] && cat "$(dirname "$0")/cli.json"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        for (file, name) in [("fast.json", "Example"), ("cli.json", "example-cli")] {
+            fs::write(
+                bin.join(file),
+                json!([{"name":name,"path":app}]).to_string(),
+            )
+            .unwrap();
+        }
+        let script = bin.join("uninstall.sh");
+        fs::write(&script, r#"get_brew_cask_name() { return 0; }
+uninstall_list_apps() {
+    [[ "$MO_NO_OPLOG" == 1 ]] && ! get_brew_cask_name && cat "$(dirname "${BASH_SOURCE[0]}")/fast.json"
+}
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || main "$@"
+"#).unwrap();
+        let target = || {
+            uninstall_target(&executable, &app, &|| false)
+                .unwrap()
+                .app_name
+                .unwrap()
+        };
+        assert_eq!(target(), "Example");
+        assert!(uninstall_target(&executable, &app, &|| true).is_err());
+
+        fs::write(&script, "uninstall_list_apps() { exit 1; }").unwrap();
+        assert_eq!(target(), "example-cli");
+        fs::write(
+            bin.join("cli.json"),
+            json!([
+                {"name":"Example","path":app}, {"name":"Example","path":"/Applications/Other.app"}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        assert!(uninstall_target(&executable, &app, &|| false).is_err());
     }
 
     #[test]
