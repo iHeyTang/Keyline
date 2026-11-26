@@ -83,6 +83,7 @@ export function startWebCommands(label: string) {
     const origin = navigator.platform.startsWith("Win") ? "http://keyline-view.localhost" : "keyline-view://localhost";
     let finished = false;
     let aiStarted = false;
+    let recordsStarted = false;
     const dispose = () => {
       finished = true;
       active.delete(id);
@@ -111,14 +112,20 @@ export function startWebCommands(label: string) {
         const files = Object.fromEntries(Object.entries(attachments).map(([ref, file]) => [
           ref, new File([Uint8Array.from(atob(file.base64), (character) => character.charCodeAt(0))], file.name, { type: file.mimeType }),
         ]));
-        frame.contentWindow?.postMessage({ type: "run", entry, args, files, primaryLanguage }, "*", [channel.port2]);
+        frame.contentWindow?.postMessage({ type: "run", entry, args, files, primaryLanguage, extensionId }, "*", [channel.port2]);
       }).catch(fail);
     }, { once: true });
     channel.port1.onmessage = ({ data }) => {
       if (finished) return;
       if (data?.type === "result") void encodeResult(data.value).then((result) => finish({ result }), fail);
       else if (data?.type === "error") fail(data.error);
-      else if (data?.type === "ai" && !aiStarted) {
+      else if (data?.type === "records" && !recordsStarted) {
+        recordsStarted = true;
+        void invoke("extension_view_record_list", { extensionId }).then(
+          value => { if (!finished) channel.port1.postMessage({ type: "records-result", ok: true, value }); },
+          error => { if (!finished) channel.port1.postMessage({ type: "records-result", ok: false, error: String(error).slice(0, 240) }); },
+        );
+      } else if (data?.type === "ai" && !aiStarted) {
         if (payload.background) {
           fail("这项操作需要在主对话中处理。");
           return;

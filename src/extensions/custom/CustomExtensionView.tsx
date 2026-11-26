@@ -26,6 +26,7 @@ interface CustomExtensionViewProps {
   primaryLanguage?: string;
   state?: JsonValue;
   standalone?: boolean;
+  canOpenAgent: boolean;
   canCopy: boolean;
   canWriteImage?: boolean;
   canCaptureClipboard?: boolean;
@@ -40,6 +41,7 @@ interface CustomExtensionViewProps {
   onBack: () => void;
   onReady?: () => void;
   onUse?: () => void;
+  onSaveViewState?: (state: JsonValue) => void;
 }
 
 const MAX_CAPTURE_BYTES = 512 * 1024;
@@ -87,9 +89,9 @@ function validHostsText(value: unknown): value is string {
 
 export function CustomExtensionView({
   extensionId, title, tool, input, layout, context, searchContext, primaryLanguage, state, standalone,
-  canCopy, canWriteImage, canCaptureClipboard, canGenerateText, canPickColor, canSaveFiles, canUseRecords, canSearchFiles,
+  canOpenAgent, canCopy, canWriteImage, canCaptureClipboard, canGenerateText, canPickColor, canSaveFiles, canUseRecords, canSearchFiles,
   canManageHosts, canManageMole, canManageHomebrew,
-  onBack, onReady, onUse,
+  onBack, onReady, onUse, onSaveViewState,
 }: CustomExtensionViewProps) {
   const body = useRef<HTMLIFrameElement>(null);
   const saving = useRef(false);
@@ -104,6 +106,11 @@ export function CustomExtensionView({
   const [loadError, setLoadError] = useState(false);
   const notifyReady = useEffectEvent(() => onReady?.());
   const notifyUse = useEffectEvent(() => onUse?.());
+  const saveReturnState = useEffectEvent(async () => {
+    if (!onSaveViewState) return;
+    const captured = await captureForLauncher();
+    if (captured !== undefined) onSaveViewState(captured);
+  });
 
   useEffect(() => recordBridge.dispose, [recordBridge]);
   useEffect(() => {
@@ -212,6 +219,16 @@ export function CustomExtensionView({
             (error: unknown) => {
               if (frameWindow() === event.source) fail(error, "扩展命令执行失败。");
             },
+          );
+        } else if (data.method === "agent.open" && canOpenAgent && record(args)
+            && typeof args.prompt === "string" && args.prompt.length <= 2000
+            && typeof args.label === "string" && args.label.length <= 120 && captureValue(args.context) !== undefined) {
+          void saveReturnState().then(() => {
+            if (frameWindow() !== event.source) throw "扩展页面已关闭。";
+            return invoke("extension_open_agent", { extensionId, prompt: args.prompt, label: args.label, context: args.context });
+          }).then(
+            () => send({ type: "response", id, ok: true }),
+            (error: unknown) => fail(error, "无法打开 Agent。"),
           );
         } else if (data.method === "clipboard.writeText" && canCopy && record(args)
             && typeof args.text === "string" && args.text.length <= MAX_CLIPBOARD_LENGTH) {
@@ -364,7 +381,7 @@ export function CustomExtensionView({
       window.removeEventListener("message", onMessage);
       theme.removeEventListener("change", onTheme);
     };
-  }, [canCopy, canCaptureClipboard, canGenerateText, canWriteImage, canSaveFiles, canUseRecords, canSearchFiles, canManageHosts,
+  }, [canOpenAgent, canCopy, canCaptureClipboard, canGenerateText, canWriteImage, canSaveFiles, canUseRecords, canSearchFiles, canManageHosts,
     canManageMole, canManageHomebrew, context, extensionId,
     frame, input, layout, moleMonitor, onBack, primaryLanguage, recordBridge, searchContext, state]);
 

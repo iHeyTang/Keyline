@@ -60,6 +60,8 @@ pub struct InstalledPackage {
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Capability {
+    #[serde(rename = "agent.open")]
+    AgentOpen,
     #[serde(rename = "agent.tools")]
     AgentTools,
     #[serde(rename = "ai.generateText")]

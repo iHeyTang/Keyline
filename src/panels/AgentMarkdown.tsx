@@ -12,8 +12,15 @@ interface AgentMarkdownProps {
 const internalLink = /^keyline:\/\/(message|task)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$/u;
 
 export function agentInternalLink(href: string) {
+  const record = /^keyline:\/\/extension\/([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)\/record\/([^/?#\s]+)$/u.exec(href);
+  if (record && record[1].length <= 100 && record[2].length <= 3072) {
+    try {
+      const id = decodeURIComponent(record[2]);
+      if (id.length && id.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(id)) return { kind: "record" as const, id, extensionId: record[1] };
+    } catch { return undefined; }
+  }
   const match = href.match(internalLink);
-  return match?.[0] === href ? { kind: match[1], id: match[2].toLowerCase() } : undefined;
+  return match?.[0] === href ? { kind: match[1] as "task" | "message", id: match[2].toLowerCase() } : undefined;
 }
 
 function externalUrl(href: string): string | undefined {
@@ -37,7 +44,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
           aria-describedby={description === "footnote-label" ? footnoteLabelId : description}>{children}</a>;
       }
       const internal = agentInternalLink(href);
-      const title = internal ? internal.kind === "task" ? "查看任务" : "查看原消息" : href;
+      const title = internal ? { task: "查看任务", message: "查看原消息", record: "查看原记录" }[internal.kind] : href;
       return <button type="button" role="link" className="agent-markdown-link" title={title}
         onClick={() => onOpenLink(href)}>{children}</button>;
     },

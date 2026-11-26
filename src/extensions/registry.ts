@@ -62,12 +62,13 @@ function openPackage(
     pinnedLaunch: (state = target.state) => encodePinnedLaunch({
       ...target, title, layout: context ? search?.layout ?? target.layout : target.layout, state,
     }, context, searchContext),
-    render: ({ onBack, onReady, onUse, surface, state }) => createElement(CustomExtensionView, {
+    render: ({ onBack, onReady, onUse, onSaveViewState, surface, state }) => createElement(CustomExtensionView, {
       key: id, extensionId: id, title: surface === "context" ? target.title : title,
       tool, input: searchContext?.query ?? context?.selectedText ?? undefined,
       layout: context && surface === "launcher" ? search?.layout ?? target.layout : target.layout,
       context, searchContext, onBack, onReady, onUse, primaryLanguage, state: state === undefined ? target.state : state,
-      standalone: surface === "pinned",
+      standalone: surface === "pinned", onSaveViewState,
+      canOpenAgent: capabilities.includes("agent.open"),
       canCopy: capabilities.includes("clipboard.writeText"),
       canWriteImage: capabilities.includes("clipboard.writeImage"),
       canCaptureClipboard: capabilities.includes("clipboard.capture"),

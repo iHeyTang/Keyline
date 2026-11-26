@@ -90,6 +90,12 @@ registerMatcher((request) => {
 
 SDK 会在 `<html>` 设置 `data-keyline-appearance="light"` 或 `"dark"`，并随宿主外观更新。
 
+## 从插件打开 Agent
+
+在清单声明 `agent.open` 后，插件页面可在用户点击时调用 `await keyline.agent.open({ prompt, label, context })`。宿主在主窗口打开可编辑的 Agent 草稿，把 `context`（最多 32 KiB 的 JSON）和真实扩展 ID 作为范围附件带过去，用户发送后 Agent 才开始处理。用 `label` 描述用户所选内容，`context` 可以包含只读命令名和筛选条件或已保存的范围 ID。
+
+声明 `records` 的 Web 扩展命令可通过 `await host.records.list()` 读取本扩展的记录，用 `host.records.link(stableId)` 为结果生成原文链接。点击链接会打开对应的已启用扩展，并在 `keyline.ready()` 的 `state` 中传入 `{ kind: "record", id: stableId }`。请使用业务对象的稳定 ID，并在记录已删除时提示用户。
+
 ## 扩展命令
 
 扩展在版本 2 清单中声明可选的 `commands: { version: 1, commands: [...] }`。每项包含 `id`、`label`、`description`、`entry`、`parameters` 和 `sideEffect`。参数采用单层 JSON Schema 对象，支持字符串、整数、数值和布尔值。声明 `required` 和 `additionalProperties: false`。
