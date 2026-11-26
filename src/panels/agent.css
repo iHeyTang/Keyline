@@ -160,7 +160,7 @@
 .agent-markdown .task-list-item { list-style: none; }
 .agent-markdown input[type="checkbox"] { margin-inline: -1.25em .38em; accent-color: var(--system-accent); }
 .agent-markdown strong { font-weight: 620; }
-.agent-markdown :where(h1, h2, h3, h4, h5, h6) { margin: 16px 0 7px; font-size: var(--keyline-font-size-reading); font-weight: 600; line-height: 1.35; }
+.agent-markdown :where(h1, h2, h3, h4, h5, h6) { margin: 16px 0 7px; font-size: var(--keyline-font-size-reading); font-weight: var(--keyline-font-weight-semibold); line-height: 1.35; }
 .agent-markdown h1 { font-size: var(--keyline-font-size-heading); }
 .agent-markdown h2 { font-size: 17px; }
 .agent-markdown h3 { font-size: var(--keyline-font-size-subtitle); }
@@ -212,7 +212,7 @@
 }
 .agent-markdown-table table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: var(--keyline-font-size-body); }
 .agent-markdown-table :is(th, td) { padding: 6px 10px; max-width: 26ch; vertical-align: top; }
-.agent-markdown-table th { background: var(--agent-answer-fill); font-weight: 600; text-align: start; }
+.agent-markdown-table th { background: var(--agent-answer-fill); font-weight: var(--keyline-font-weight-semibold); text-align: start; }
 .agent-markdown-table td { border-top: 1px solid var(--glass-separator); }
 .agent-markdown :is(pre, .agent-markdown-table) { scrollbar-width: thin; scrollbar-color: var(--agent-scroll-thumb) transparent; }
 .agent-markdown :is(pre, .agent-markdown-table)::-webkit-scrollbar { height: 7px; }
@@ -377,7 +377,7 @@
   color: var(--glass-secondary);
   font-size: var(--keyline-font-size-caption);
 }
-.agent-attachments b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.agent-attachments b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--keyline-font-weight-regular); }
 .agent-composer-notice { margin: 0 0 5px; font-size: var(--keyline-font-size-label); line-height: 1.4; overflow-wrap: anywhere; }
 .agent-draft-references {
   display: grid;
@@ -464,7 +464,7 @@
 .agent-task-status[data-status="failed"] { color: var(--keyline-status-error); }
 .agent-task-detail { display: grid; gap: 12px; min-width: 0; }
 .agent-task-detail-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.agent-task-detail-heading h2, .agent-schedule-editor h3 { margin: 0 0 4px; font-size: var(--keyline-font-size-title); font-weight: 600; }
+.agent-task-detail-heading h2, .agent-schedule-editor h3 { margin: 0 0 4px; font-size: var(--keyline-font-size-title); font-weight: var(--keyline-font-weight-semibold); }
 .agent-task-detail-heading > div { min-width: 0; overflow-wrap: anywhere; }
 .agent-task-detail-heading .agent-task-actions { flex: 0 0 auto; }
 .agent-task-description {

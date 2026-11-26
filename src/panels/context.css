@@ -5,8 +5,8 @@
 .launcher.context-panel {
   height: auto;
   max-height: 240px;
-  gap: 6px;
-  padding: 8px;
+  gap: var(--keyline-space-6);
+  padding: var(--keyline-space-8);
 }
 .context-panel-heading {
   padding: 3px 9px 1px;
@@ -30,7 +30,7 @@
   background: transparent;
   border: 0;
   border-radius: var(--keyline-radius-control);
-  padding: 6px 9px;
+  padding: var(--keyline-space-6) 9px;
   color: var(--glass-label);
   font-size: var(--keyline-font-size-body);
   text-align: left;

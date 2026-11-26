@@ -24,7 +24,7 @@
   inline-size: var(--keyline-popover-width, min(240px, calc(100vw - 40px)));
   max-block-size: var(--keyline-popover-max-height, min(280px, 60vh));
   overflow: auto;
-  padding: var(--keyline-popover-padding, 6px);
+  padding: var(--keyline-popover-padding, var(--keyline-space-6));
   transform-origin: var(--keyline-popover-origin-x) var(--keyline-popover-origin-y);
   transform: translateY(var(--keyline-popover-closed-y)) scale(.98);
   visibility: hidden;

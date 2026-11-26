@@ -1,6 +1,8 @@
 import type { InputHTMLAttributes, ReactNode } from "react";
 import { Card, CapsuleSelect, TextField, type CapsuleSelectProps } from "../../packages/ui/index.js";
 
+export { Switch as SettingsSwitch } from "../../packages/ui/index.js";
+
 export function SettingsHeading({ id, title, description, actions }: {
   id?: string;
   title: string;
@@ -59,10 +61,4 @@ export function SettingsInput({ className = "", ...props }: InputHTMLAttributes<
 
 export function SettingsSelect({ className = "", ...props }: Omit<CapsuleSelectProps, "variant">) {
   return <CapsuleSelect {...props} variant="compact" className={`settings-select ${className}`} />;
-}
-
-export function SettingsSwitch({ className = "", ...props }:
-  Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "role">
-) {
-  return <input {...props} className={`settings-switch ${className}`} type="checkbox" role="switch" />;
 }

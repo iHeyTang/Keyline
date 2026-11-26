@@ -57,7 +57,7 @@ button:where(:not(.keyline-button)):disabled { cursor: default; opacity: .4; }
 .app-list {
   flex: 1;
   min-height: 0;
-  padding: 0 14px 10px;
+  padding: 0 var(--keyline-space-14) var(--keyline-space-10);
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--glass-separator) transparent;
@@ -65,7 +65,7 @@ button:where(:not(.keyline-button)):disabled { cursor: default; opacity: .4; }
 .app-row {
   display: flex;
   align-items: center;
-  padding: 0 14px;
+  padding: 0 var(--keyline-space-14);
   gap: 13px;
   min-height: 50px;
   border-radius: 13px;
@@ -82,7 +82,7 @@ button:where(:not(.keyline-button)):disabled { cursor: default; opacity: .4; }
   border-radius: 23%;
   object-fit: contain;
 }
-.empty-state { padding: 34px 14px; color: var(--glass-secondary); font-size: var(--keyline-font-size-body); }
+.empty-state { padding: 34px var(--keyline-space-14); color: var(--glass-secondary); font-size: var(--keyline-font-size-body); }
 
 kbd {
   display: inline-block;
@@ -94,21 +94,21 @@ kbd {
   line-height: 18px;
   text-align: center;
 }
-.action-message, .action-error { padding: 8px 29px; font-size: var(--keyline-font-size-label); overflow-wrap: anywhere; }
+.action-message, .action-error { padding: var(--keyline-space-8) 29px; font-size: var(--keyline-font-size-label); overflow-wrap: anywhere; }
 .action-message { color: var(--system-positive); }
 
 .extension-view-header {
   flex: none;
   display: flex;
   align-items: flex-start;
-  gap: 12px;
-  padding: 18px 24px 13px;
+  gap: var(--keyline-space-12);
+  padding: 18px var(--keyline-space-24) 13px;
 }
 .extension-view-heading {
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--keyline-space-10);
   min-width: 0;
   min-height: 32px;
 }
@@ -127,7 +127,7 @@ kbd {
   inset: calc(100% + 6px) 0 auto auto;
   width: max-content;
   max-width: 240px;
-  padding: 6px 9px;
+  padding: var(--keyline-space-6) 9px;
   font-size: var(--keyline-font-size-body);
   overflow-wrap: anywhere;
 }
@@ -137,7 +137,7 @@ kbd {
   overflow: hidden;
   color: var(--glass-label);
   font-size: var(--keyline-font-size-subtitle);
-  font-weight: 600;
+  font-weight: var(--keyline-font-weight-semibold);
   line-height: 1.25;
   letter-spacing: -.25px;
   text-overflow: ellipsis;
@@ -148,7 +148,7 @@ kbd {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: var(--keyline-space-10);
   min-width: 0;
   min-height: 32px;
   max-width: 60%;

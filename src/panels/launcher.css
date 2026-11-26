@@ -15,7 +15,7 @@
   color: var(--glass-label);
   caret-color: var(--system-accent);
   font-size: 25px;
-  font-weight: 400;
+  font-weight: var(--keyline-font-weight-regular);
   letter-spacing: -.55px;
 }
 .search-field input::placeholder { color: var(--glass-secondary); opacity: .86; }
@@ -43,7 +43,7 @@
   margin: 0 4px;
   padding: 12px 12px 9px;
   font-size: var(--keyline-font-size-caption);
-  font-weight: 500;
+  font-weight: var(--keyline-font-weight-medium);
   color: var(--glass-secondary);
 }
 
@@ -80,7 +80,7 @@
   place-items: center;
   color: var(--glass-secondary);
   font-size: var(--keyline-font-size-subtitle);
-  font-weight: 600;
+  font-weight: var(--keyline-font-weight-semibold);
 }
 .app-icon img { width: 34px; height: 34px; object-fit: contain; }
 .app-icon .extension-artwork { width: 29px; height: 29px; }
@@ -90,7 +90,7 @@
   flex: 1;
   min-width: 0;
   font-size: var(--keyline-font-size-reading);
-  font-weight: 500;
+  font-weight: var(--keyline-font-weight-medium);
   letter-spacing: -.1px;
 }
 .app-name-text, .app-name-detail, .app-location {
@@ -99,7 +99,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.app-name-detail { color: var(--glass-secondary); font-size: var(--keyline-font-size-caption); font-weight: 400; line-height: 1.25; }
+.app-name-detail { color: var(--glass-secondary); font-size: var(--keyline-font-size-caption); font-weight: var(--keyline-font-weight-regular); line-height: 1.25; }
 .app-location { max-width: 42%; color: var(--glass-secondary); font-size: var(--keyline-font-size-caption); }
 .app-location[data-feedback="success"] { color: var(--system-positive); }
 .launcher-result-announcement {
@@ -110,7 +110,7 @@
   overflow: hidden;
 }
 
-.command-title { flex: 1; font-size: 21px; font-weight: 500; letter-spacing: -.4px; }
+.command-title { flex: 1; font-size: 21px; font-weight: var(--keyline-font-weight-medium); letter-spacing: -.4px; }
 .command-arguments {
   flex: 1;
   min-height: 0;

@@ -1,3 +1,5 @@
+@import "./tokens.css";
+
 .keyline-ui-shortcut-keys {
   display: inline-flex;
   flex: none;
@@ -22,7 +24,7 @@
       var(--keyline-keycap-light-x, 74%) 0 / 170% 4px no-repeat,
     color-mix(in srgb, var(--keyline-keycap-ink) 2%, transparent);
   color: color-mix(in srgb, var(--keyline-keycap-ink) 88%, transparent);
-  font: 400 var(--keyline-keycap-font-size, 11px)/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: var(--keyline-font-weight-regular) var(--keyline-keycap-font-size, var(--keyline-font-size-caption))/1 var(--keyline-font-sans);
   white-space: nowrap;
   vertical-align: middle;
 }

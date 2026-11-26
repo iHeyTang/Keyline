@@ -53,3 +53,67 @@
 }
 
 .keyline-error-text { color: var(--keyline-status-error); }
+
+.keyline-switch {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  flex: none;
+  inline-size: 36px;
+  block-size: 17px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--keyline-radius-pill);
+  background: var(--keyline-switch-track);
+  vertical-align: middle;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.keyline-switch::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 21px;
+  block-size: 13px;
+  border-radius: inherit;
+  background: white;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+  transition: transform 140ms ease;
+}
+
+.keyline-switch:checked { background: var(--keyline-accent); }
+.keyline-switch:checked::before { transform: translateX(11px); }
+.keyline-switch:checked:dir(rtl)::before { transform: translateX(-11px); }
+.keyline-switch:disabled { opacity: .56; cursor: default; }
+
+.keyline-switch:focus-visible {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .keyline-switch, .keyline-switch::before { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .keyline-switch {
+    forced-color-adjust: none;
+    background: Canvas;
+    box-shadow: inset 0 0 0 1px ButtonText;
+  }
+  .keyline-switch::before { background: ButtonText; box-shadow: none; }
+  .keyline-switch:checked { background: Highlight; box-shadow: none; }
+  .keyline-switch:checked::before { background: HighlightText; }
+  .keyline-switch:disabled {
+    opacity: 1;
+    background: Canvas;
+    box-shadow: inset 0 0 0 1px GrayText;
+  }
+  .keyline-switch:disabled::before { background: GrayText; }
+  .keyline-switch:focus-visible { outline-color: Highlight; }
+}

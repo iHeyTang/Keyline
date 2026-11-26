@@ -17,6 +17,8 @@ export interface CardProps extends HTMLAttributes<HTMLDivElement> {
   layer?: "base" | "raised";
 }
 
+export type SwitchProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "role">;
+export const Switch: ForwardRefExoticComponent<SwitchProps & RefAttributes<HTMLInputElement>>;
 export const TextField: ForwardRefExoticComponent<InputHTMLAttributes<HTMLInputElement> & RefAttributes<HTMLInputElement>>;
 export const Button: ForwardRefExoticComponent<ButtonProps & RefAttributes<HTMLButtonElement>>;
 

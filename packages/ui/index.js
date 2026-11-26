@@ -15,6 +15,12 @@ export const TextField = forwardRef(function TextField({ className, ...props }, 
   return createElement("input", { ...props, ref, className: classNames("keyline-input", className) });
 });
 
+export const Switch = forwardRef(function Switch({ className, ...props }, ref) {
+  return createElement("input", {
+    ...props, ref, type: "checkbox", role: "switch", className: classNames("keyline-switch", className),
+  });
+});
+
 export const Button = forwardRef(function Button({
   className, type = "button", variant = "capsule", iconOnly, size, ...props
 }, ref) {

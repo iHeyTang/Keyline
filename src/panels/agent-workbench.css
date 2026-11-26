@@ -99,7 +99,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--keyline-font-size-body);
-  font-weight: 600;
+  font-weight: var(--keyline-font-weight-semibold);
 }
 .agent-workbench-detail-meta {
   margin-inline-start: auto;

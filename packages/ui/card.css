@@ -8,7 +8,7 @@
 .keyline-card {
   box-sizing: border-box;
   min-inline-size: 0;
-  padding: var(--keyline-card-padding, 14px);
+  padding: var(--keyline-card-padding, var(--keyline-space-14));
   border-radius: var(--keyline-card-radius, var(--keyline-radius-surface));
   background-color: var(--keyline-card-fill);
 }

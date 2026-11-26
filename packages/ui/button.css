@@ -43,7 +43,7 @@
   display: flex;
   align-items: center;
   box-sizing: border-box;
-  gap: 2px;
+  gap: var(--keyline-space-2);
   padding: 3px;
 }
 
@@ -55,9 +55,9 @@
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
-  gap: 6px;
+  gap: var(--keyline-space-6);
   min-height: 27px;
-  padding: 4px 10px;
+  padding: var(--keyline-space-4) var(--keyline-space-10);
   border: 0;
   border-radius: var(--keyline-radius-pill);
   background-color: var(--keyline-button-fill);
@@ -71,7 +71,7 @@
 }
 
 .keyline-button:where([data-variant="text"]) {
-  padding-inline: 8px;
+  padding-inline: var(--keyline-space-8);
   color: color-mix(in srgb, var(--keyline-capsule-label) 76%, transparent);
 }
 
