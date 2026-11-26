@@ -46,7 +46,7 @@
 .agent-workbench-frame {
   /* Leave the shadow outside the clipped glass and clear of the workspace edges. */
   position: absolute;
-  inset-block: 12px 16px;
+  inset-block: 4px 16px;
   inset-inline-start: 0;
   width: calc(var(--workbench-width) - 16px);
   border-radius: var(--launcher-corner-radius);
@@ -148,7 +148,7 @@
   transition-property: transform, opacity, visibility;
 }
 .agent-workspace[data-compact=true] > .agent-workbench[data-open="true"] { transform: translateX(0); }
-.agent-workspace[data-compact=true] .agent-workbench-frame { inset: 12px 14px 16px; width: auto; }
+.agent-workspace[data-compact=true] .agent-workbench-frame { inset-inline: 14px; width: auto; }
 @media (prefers-reduced-motion: reduce) {
   .agent-workspace { --workbench-motion: 0s; }
 }
