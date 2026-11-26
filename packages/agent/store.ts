@@ -94,6 +94,28 @@ interface TaskRun {
   attachments: string;
 }
 
+interface ComparisonMessage {
+  role: ConversationMessage["role"];
+  text: string;
+  link: string;
+  createdAt: number;
+}
+
+export interface TaskComparisonRecord {
+  id: string;
+  title: string;
+  link: string;
+  status: BackgroundTask["status"];
+  updatedAt: number;
+  finishedAt?: number;
+  error?: string;
+  objective?: string;
+  source?: ComparisonMessage;
+  latestRequest?: ComparisonMessage;
+  progress?: { operation: string; status: ToolExecution["status"] };
+  result?: { text?: string; link: string; artifactCount?: number; artifacts?: Artifact[] };
+}
+
 interface ActivityEvent {
   seq: number;
   kind: "model_request" | "model_finished" | "thinking_finished" | "tool_started" | "tool_finished";
@@ -390,6 +412,12 @@ export class AgentStore {
     });
   }
 
+  clearDiscussionLink(runId: string) {
+    this.db.prepare(`UPDATE runs SET foreground_task_id = NULL WHERE id = ? AND status = 'running'
+      AND foreground_task_id IS NOT NULL AND background_task_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM background_tasks WHERE run_id = runs.id)`).run(runId);
+  }
+
   trackForegroundTask(runId: string, title: string) {
     return this.transaction(() => {
       const run = this.taskRun(runId);
@@ -516,6 +544,74 @@ export class AgentStore {
     const { task, messages, relatedMessages } = this.backgroundDetail(taskId);
     return { task, messages: [...relatedMessages ?? [], ...messages.map((message) => this.withMessageArtifacts(message))]
       .sort((left, right) => left.createdAt - right.createdAt).slice(-16) };
+  }
+
+  comparisonRecord(taskId: string, currentRunId: string, limit = 2_200): TaskComparisonRecord | undefined {
+    const task = this.background.findTask(taskId);
+    if (!task) return undefined;
+    const link = `keyline://task/${task.id}`;
+    const at = Date.now();
+    const rows = this.db.prepare(`
+      SELECT m.id, m.role, m.text, m.created_at AS createdAt, r.id AS runId,
+        r.background_only AS backgroundOnly, r.background_task_id AS backgroundTaskId,
+        (${REINJECTABLE_RUN}) AS resultReadable
+      FROM runs r JOIN messages m ON m.run_id = r.id
+      WHERE r.id != ? AND (m.id = ? OR (r.id = ? AND m.id IN (r.user_id, r.assistant_id)))
+    `).all(at, currentRunId, task.sourceMessageId ?? null, task.runId ?? null) as unknown as (
+      Omit<ComparisonMessage, "link"> & {
+        id: string; runId: string; backgroundOnly: number; backgroundTaskId: string | null; resultReadable: number;
+      }
+    )[];
+
+    // Leave room for the identifiers, status and navigable source/result links when comparing
+    // several records in a small context budget.
+    const compact = limit < 1_000;
+    const textBudget = Math.max(60, limit - 410);
+    const excerpt = (text: string | undefined, max: number, share: number) =>
+      text?.trim() && !CREDENTIAL_IN_MEMORY.test(text)
+        ? boundText(text.trim(), Math.min(max, Math.floor(textBudget * share))) : undefined;
+    const messageLink = (row: typeof rows[number]) => row.backgroundOnly || (row.backgroundTaskId && row.role === "assistant")
+      ? link : `keyline://message/${row.id}`;
+    const asMessage = (row: typeof rows[number] | undefined, max: number, share: number): ComparisonMessage | undefined => {
+      // A direct lookup can cite the selected task's original user statement even when
+      // memory changes exclude this turn from automatic context. Derived replies still need validity.
+      if (!row || (row.role === "assistant" && !row.resultReadable)) return undefined;
+      const text = excerpt(row.text, max, share);
+      return text ? { role: row.role, text, link: messageLink(row), createdAt: row.createdAt } : undefined;
+    };
+
+    const sourceRow = rows.find(({ id }) => id === task.sourceMessageId);
+    const ownerRequest = rows.find(({ role, runId }) => role === "user" && runId === task.runId);
+    const source = asMessage(sourceRow, 360, .24);
+    const latestRequest = !compact && ownerRequest?.id !== sourceRow?.id ? asMessage(ownerRequest, 240, .12) : undefined;
+    const objective = !task.sourceMessageId ? excerpt(task.text, 360, .24) : undefined;
+    const error = excerpt(task.error, 140, .12);
+    // Only the current owning attempt contributes an outcome. A discussion reply can be linked to
+    // the same topic without becoming a recorded task result.
+    const ownerReply = rows.find(({ role, runId, resultReadable }) => role === "assistant" && runId === task.runId && resultReadable);
+    const resultText = task.finishedAt === undefined ? undefined : excerpt(ownerReply?.text, 760, .48);
+    const outputArtifacts = task.status === "completed" && ownerRequest?.resultReadable
+      ? this.taskResult(ownerRequest.runId)?.artifacts
+      : undefined;
+    const artifact = !compact ? outputArtifacts?.find(({ name }) => !CREDENTIAL_IN_MEMORY.test(name)) : undefined;
+    const artifacts = artifact ? [{ ...artifact, name: boundText(artifact.name, 96) }] : undefined;
+    const step = task.status === "running" && ownerRequest ? this.db.prepare(`
+      SELECT COALESCE(label, name) AS label, status FROM tool_executions
+      WHERE run_id = ? ORDER BY rowid DESC LIMIT 1
+    `).get(ownerRequest.runId) as { label: string; status: ToolExecution["status"] } | undefined : undefined;
+    const operation = excerpt(step?.label, 110, .28);
+    return {
+      id: task.id, title: excerpt(task.title, 140, .12) ?? "任务", link,
+      status: task.status, updatedAt: task.updatedAt, finishedAt: task.finishedAt,
+      error, objective, source, latestRequest,
+      ...(step && operation ? { progress: { operation, status: step.status } } : {}),
+      ...(resultText || outputArtifacts?.length ? {
+        result: {
+          text: resultText, link: ownerReply ? messageLink(ownerReply) : link,
+          artifactCount: outputArtifacts?.length, artifacts,
+        },
+      } : {}),
+    };
   }
 
   searchWork(query: string) {

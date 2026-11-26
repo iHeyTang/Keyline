@@ -150,9 +150,14 @@ export class BackgroundStore {
   }
 
   task(id: string) {
+    const task = this.findTask(id);
+    if (!task) throw new Error("找不到这项后台任务。");
+    return task;
+  }
+
+  findTask(id: string) {
     const row = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks WHERE id = ?`).get(id) as TaskRow | undefined;
-    if (!row) throw new Error("找不到这项后台任务。");
-    return taskFromRow(row);
+    return row ? taskFromRow(row) : undefined;
   }
 
   findRequest(requestId: string) {

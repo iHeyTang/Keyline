@@ -481,6 +481,13 @@ test("ordinary follow-ups stay with the matched topic across restarts", { timeou
         assert.ok(candidates.some(({ title }) => title === warehouse.title));
         assert.ok(candidates.some(({ title }) => title === vendor.title));
         match = { kind: "ambiguous" };
+      } else if (request === compare) {
+        match = {
+          kind: "compare",
+          items: [warehouse, vendor].map(({ title }) => ({
+            label: title, taskId: candidates.find((candidate) => candidate.title === title)?.id,
+          })),
+        };
       } else if (request === unknown) {
         match = { kind: "match", taskId: "01234567-89ab-4cde-8fab-0123456789ab" };
       }
@@ -521,7 +528,7 @@ test("ordinary follow-ups stay with the matched topic across restarts", { timeou
   }
   assert.ok(matchedRequests.includes(followUp));
   assert.ok(matchedRequests.includes(ambiguous));
-  assert.ok(!matchedRequests.includes(compare), "A turn naming two distinct topics should not pick one.");
+  assert.ok(matchedRequests.includes(compare), "The resolver should map the named items separately.");
   assert.ok(matchedRequests.includes(unknown));
 
   const beforeExplicit = matchedRequests.length;
@@ -533,6 +540,156 @@ test("ordinary follow-ups stay with the matched topic across restarts", { timeou
   agent = boot(t, data);
   const persisted = await agent.request("snapshot");
   assert.equal(persisted.runs.find(({ id }) => id === automatic.run.id).taskId, warehouseTopic.id);
+  await agent.terminate();
+});
+
+test("topic comparisons use each stored record and leave an unavailable item unverified", { timeout: 15_000 }, async (t) => {
+  const warehouse = {
+    label: "Seaborne warehouse handover",
+    original: "The warehouse handover must include the batch ledger marked ZW-17.",
+    result: "The ZW-17 batch ledger has been reconciled.",
+  };
+  const supplier = {
+    label: "Seaborne supplier handover",
+    original: "The supplier handover requires the counterparty forms marked QF-32.",
+    result: "The QF-32 forms are awaiting sign-off.",
+  };
+  const missing = { label: "Seaborne customs handover" };
+  const staleQuestion = "Someone in chat claimed an update about the Seaborne warehouse handover.";
+  const staleClaim = "UNVERIFIED CHAT CLAIM: All three handovers were signed off on Tuesday.";
+  const both = `Compare the progress of the ${warehouse.label} and the ${supplier.label}.`;
+  const partial = `Compare the progress of the ${warehouse.label} and the ${missing.label}.`;
+  const onDemand = `How do the ${warehouse.label} and the ${missing.label} stand relative to each other?`;
+  const draftNotices = `Draft separate notices for the ${warehouse.label} and the ${supplier.label}.`;
+  const recheck = `Recheck the original records for the ${warehouse.label} and the ${supplier.label} side by side.`;
+  const recordReply = ({ label, id, result }) => `[${label}](keyline://task/${id}): ${result}`;
+  const missingReply = `${missing.label}: no task record was found; progress could not be verified.`;
+  const evidencePrefix = "Verified topic lookup (stored records only):\n";
+
+  const model = await localModel(t, ({ payload, send, finish }) => {
+    const request = payload.messages.filter(({ role }) => role === "user").at(-1).content;
+    if (request === warehouse.original || request === supplier.original) {
+      replyText(send, finish, request === warehouse.original ? warehouse.result : supplier.result);
+      return;
+    }
+    if (request === staleQuestion) {
+      replyText(send, finish, staleClaim);
+      return;
+    }
+    if (request === draftNotices) {
+      assert.ok(toolNames(payload).includes("tool_catalog"), "Naming two topics alone should not force comparison mode.");
+      replyText(send, finish, "Here are two draft notices.");
+      return;
+    }
+    const readsBoth = request === both || request === recheck;
+    assert.ok(readsBoth || request === partial || request === onDemand);
+    const evidence = payload.messages.find(({ role, content }) => role === "user" && content.startsWith(evidencePrefix));
+    if (request === onDemand && !evidence) {
+      if (!toolNames(payload).includes("background_task_lookup")) {
+        callTool(send, "tool_catalog", "open-task-lookup", { scope: "background" });
+      } else {
+        callTool(send, "background_task_lookup", "compare-stored-task-records", {
+          topics: [
+            { label: warehouse.label, taskId: warehouse.id },
+            { label: missing.label, taskId: "01234567-89ab-4cde-8fab-0123456789ab" },
+          ],
+        });
+      }
+      finish();
+      return;
+    }
+    assert.deepEqual(toolNames(payload), [], `The answer to "${request}" must use records already checked by the runner.`);
+    assert.ok(evidence, "The runner must supply evidence separately from the conversation.");
+    const { items } = JSON.parse(evidence.content.slice(evidencePrefix.length));
+    assert.deepEqual(items.map(({ label }) => label),
+      [warehouse.label, readsBoth ? supplier.label : missing.label]);
+    for (const [index, expected] of (readsBoth ? [warehouse, supplier] : [warehouse]).entries()) {
+      const { lookup, record } = items[index];
+      assert.equal(lookup, "found");
+      assert.equal(record.id, expected.id);
+      assert.equal(record.title, expected.label);
+      assert.equal(record.link, `keyline://task/${expected.id}`);
+      assert.equal(record.status, "completed");
+      assert.equal(record.source?.text, expected.original);
+      assert.equal(record.source?.link, `keyline://message/${expected.sourceId}`);
+      assert.equal(record.result?.text, request === recheck && index === 0 ? undefined : expected.result);
+    }
+    const context = JSON.stringify(payload.messages);
+    assert.ok(!context.includes(staleQuestion) && !context.includes(staleClaim), "Unverified chat cannot be used as evidence.");
+    if (request === recheck) {
+      assert.ok(!context.includes(warehouse.result), "The invalidated generated outcome must stay out of the answer context.");
+      replyText(send, finish, `Original warehouse request found; outcome unavailable.\n${recordReply(supplier)}`);
+    } else if (request === both) {
+      replyText(send, finish, `${recordReply(warehouse)}\n${recordReply(supplier)}`);
+    } else {
+      assert.equal(items[1].lookup, "not_found", "The unmatched item must be identified separately.");
+      assert.equal(items[1].record, undefined);
+      assert.ok(!context.includes(supplier.result), "A different topic cannot substitute for a missing record.");
+      replyText(send, finish, `${recordReply(warehouse)}\n${missingReply}`);
+    }
+  }, {
+    topic({ payload, send, finish }) {
+      const { request, candidates } = JSON.parse(payload.messages.at(-1).content);
+      let resolution = { kind: "none" };
+      if (request === staleQuestion) {
+        resolution = { kind: "match", taskId: warehouse.id };
+      } else if (request === both || request === partial || request === recheck) {
+        const readsBoth = request === both || request === recheck;
+        assert.ok(candidates.some(({ id }) => id === warehouse.id));
+        if (readsBoth) assert.ok(candidates.some(({ id }) => id === supplier.id));
+        resolution = {
+          kind: "compare",
+          items: [
+            { label: warehouse.label, taskId: warehouse.id },
+            readsBoth ? { label: supplier.label, taskId: supplier.id } : { label: missing.label },
+          ],
+        };
+      }
+      replyText(send, finish, JSON.stringify(resolution));
+    },
+  });
+  const data = dataDirectory(t);
+  let agent = boot(t, data);
+  const submit = async (requestId, text) => {
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    return { snapshot, run };
+  };
+  for (const item of [warehouse, supplier]) {
+    const { snapshot, run } = await submit(item.label, item.original);
+    const source = snapshot.messages.find(({ runId, role }) => runId === run.id && role === "user");
+    const task = await agent.request("topic_create", { title: item.label, messageId: source.id });
+    item.id = task.id;
+    item.sourceId = source.id;
+    item.runId = run.id;
+  }
+  const stale = await submit("unverified-chat", staleQuestion);
+  assert.equal(stale.run.taskId, warehouse.id);
+  for (const [id, request, expected] of [
+    ["two-records", both, `${recordReply(warehouse)}\n${recordReply(supplier)}`],
+    ["one-record-missing", partial, `${recordReply(warehouse)}\n${missingReply}`],
+    ["compare-on-demand", onDemand, `${recordReply(warehouse)}\n${missingReply}`],
+  ]) {
+    const { snapshot, run } = await submit(id, request);
+    assert.equal(run.taskId, undefined);
+    assert.equal(snapshot.messages.find(({ runId, role }) => runId === run.id && role === "assistant").text, expected);
+    assert.deepEqual(snapshot.tasks.map(({ id }) => id).sort(), [warehouse.id, supplier.id].sort());
+  }
+  const notices = await submit("separate-notices", draftNotices);
+  assert.equal(notices.run.taskId, undefined);
+  await agent.terminate();
+
+  const db = new DatabaseSync(join(data, "agent.sqlite"));
+  try {
+    assert.equal(db.prepare("UPDATE runs SET reinject = 0 WHERE id = ?").run(warehouse.runId).changes, 1);
+  } finally {
+    db.close();
+  }
+  agent = boot(t, data);
+  const rechecked = await submit("recheck-originals", recheck);
+  assert.equal(rechecked.run.taskId, undefined);
   await agent.terminate();
 });
 
