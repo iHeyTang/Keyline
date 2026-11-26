@@ -12,6 +12,8 @@ use std::{
 
 mod demand;
 pub(crate) use demand::{ContextDemand, ContextField};
+struct PermissionRequired;
+type ColorSample = Result<Option<String>, PermissionRequired>;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, PhysicalPosition};
@@ -46,6 +48,8 @@ pub(crate) struct ContextSnapshot {
     pub(crate) selected_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pointer_color: Option<String>,
+    #[serde(default, skip_serializing_if = "ContextDemand::is_empty")]
+    pub(crate) missing_permissions: ContextDemand,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) window: Option<ContextWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,11 +186,8 @@ impl ContextFile {
 
 impl ContextImage {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    fn from_bytes(name: Option<String>, bytes: Vec<u8>) -> Option<Self> {
-        if bytes.len() > MAX_IMAGE_BYTES {
-            return None;
-        }
-        let (mime, extension) = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    fn format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+        Some(if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             ("image/png", "png")
         } else if bytes.starts_with(b"\xff\xd8\xff") {
             ("image/jpeg", "jpg")
@@ -208,7 +209,15 @@ impl ContextImage {
             }
         } else {
             return None;
-        };
+        })
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn from_bytes(name: Option<String>, bytes: Vec<u8>) -> Option<Self> {
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return None;
+        }
+        let (mime, extension) = Self::format(&bytes)?;
         let name = name
             .map(|name| {
                 name.chars()
@@ -416,11 +425,16 @@ fn persist_gesture_preference(app: &AppHandle, name: &str, value: &[u8]) -> Resu
 }
 
 #[tauri::command]
-pub(crate) fn open_context_permissions() -> Result<(), String> {
+pub(crate) fn open_context_permissions(input: Option<ContextField>) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = input;
     #[cfg(target_os = "macos")]
     {
         let (accessibility, input_monitoring) = native::permissions();
-        let pane = if accessibility && !input_monitoring {
+        let pane = if input == Some(ContextField::PointerColor) {
+            if native::request_screen_capture_access() { return Ok(()); }
+            "Privacy_ScreenCapture"
+        } else if accessibility && !input_monitoring {
             "Privacy_ListenEvent"
         } else {
             "Privacy_Accessibility"

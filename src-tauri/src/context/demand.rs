@@ -39,12 +39,9 @@ const MENU_RANKING: &[ContextField] = &[
 pub(super) fn capture_plan(
     fields: &ContextDemand,
     desktop: impl FnOnce() -> super::ContextSnapshot,
-    color: impl FnOnce() -> Option<String>,
+    color: impl FnOnce() -> super::ColorSample,
 ) -> super::ContextSnapshot {
-    let pointer_color = fields
-        .contains(&ContextField::PointerColor)
-        .then(color)
-        .flatten();
+    let pointer_color = fields.contains(&ContextField::PointerColor).then(color);
     let mut snapshot = if fields
         .iter()
         .any(|field| *field != ContextField::PointerColor)
@@ -53,7 +50,15 @@ pub(super) fn capture_plan(
     } else {
         super::ContextSnapshot::default()
     };
-    snapshot.pointer_color = pointer_color;
+    match pointer_color {
+        Some(Ok(value)) => snapshot.pointer_color = value,
+        Some(Err(_)) => {
+            snapshot
+                .missing_permissions
+                .insert(ContextField::PointerColor);
+        }
+        None => {}
+    }
     snapshot
 }
 
@@ -77,7 +82,7 @@ mod tests {
         let reads = Cell::new(0);
         let sample = || {
             reads.set(reads.get() + 1);
-            Some("#123456".to_owned())
+            Ok(Some("#123456".to_owned()))
         };
         let unused_desktop = || panic!("unrequested desktop capture");
         assert!(capture_plan(&fields, unused_desktop, sample)
@@ -96,9 +101,14 @@ mod tests {
             Some("#123456")
         );
         assert_eq!(reads.get(), 1);
+        assert!(capture_plan(&fields, Default::default, || Err(
+            super::super::PermissionRequired
+        ))
+        .missing_permissions
+        .contains(&ContextField::PointerColor));
         fields.clear();
         fields.insert(ContextField::PointerColor);
-        assert!(capture_plan(&fields, unused_desktop, || None)
+        assert!(capture_plan(&fields, unused_desktop, || Ok(None))
             .pointer_color
             .is_none());
     }
