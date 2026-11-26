@@ -67,6 +67,7 @@ export function AgentWorkbench({ layout, id, tab, onTab, detailTitle, detailMeta
   onBack?(): void;
   children: ReactNode;
 }) {
+  const [resizing, setResizing] = useState(false);
   const dragStart = useRef<{ x: number; width: number } | null>(null);
   function drag(event: PointerEvent<HTMLDivElement>, end: boolean) {
     if (!dragStart.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
@@ -84,16 +85,17 @@ export function AgentWorkbench({ layout, id, tab, onTab, detailTitle, detailMeta
     event.preventDefault();
     layout.resize(values[event.key], true);
   }
-  return <aside className="agent-workbench" id={id} aria-label="工作台" hidden={!layout.open}
+  return <aside className="agent-workbench" id={id} aria-label="工作台" data-open={layout.open} data-resizing={resizing || undefined} inert={!layout.open}
     style={{ "--workbench-width": layout.width + "px" } as CSSProperties}>
     {!layout.compact && <div className="agent-workbench-divider" role="separator" aria-label="调整工作台宽度"
       aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={layout.maxWidth} aria-valuenow={layout.width} tabIndex={0}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
+        setResizing(true);
         dragStart.current = { x: event.clientX, width: layout.width };
         event.currentTarget.setPointerCapture(event.pointerId);
       }} onPointerMove={(event) => drag(event, false)} onPointerUp={(event) => drag(event, true)}
-      onLostPointerCapture={() => { dragStart.current = null; }} onKeyDown={keyResize}
+      onLostPointerCapture={() => { dragStart.current = null; setResizing(false); }} onKeyDown={keyResize}
       onDoubleClick={() => layout.resize(defaultWidth, true)} />}
     <div className="agent-workbench-sheet">
       <header className="agent-workbench-bar">

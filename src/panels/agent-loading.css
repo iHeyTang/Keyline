@@ -3,7 +3,6 @@
 .agent-view > .extension-view-header {
   align-items: center;
   padding: 15px var(--agent-inline) 11px;
-  border-bottom: 1px solid var(--glass-separator);
 }
 
 .agent-loading {

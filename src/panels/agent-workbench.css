@@ -1,4 +1,13 @@
-.agent-workspace { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.agent-workspace {
+  --workbench-motion: 200ms;
+  --workbench-ease: cubic-bezier(.25, .8, .25, 1);
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
 .agent-main-chat, .agent-workbench, .agent-workbench-content {
   display: flex;
   flex-direction: column;
@@ -10,18 +19,47 @@
   --agent-inline: 16px;
   --agent-glyph-space: 23px;
   position: relative;
-  flex: 0 0 var(--workbench-width);
-  padding: 8px 8px 8px 0;
+  flex: none;
+  width: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition: width var(--workbench-motion) var(--workbench-ease),
+    opacity var(--workbench-motion) ease-out, visibility 0s linear var(--workbench-motion);
 }
+.agent-workbench[data-open="true"] {
+  width: var(--workbench-width);
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.agent-workbench[data-resizing] { transition: none; }
 .agent-workbench-sheet {
+  /* Keep the content at its reading width while its column slides in and out. */
+  position: absolute;
+  inset-block: 8px;
+  inset-inline-start: 0;
+  width: calc(var(--workbench-width) - 8px);
   display: flex;
-  flex: 1;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  border: 1px solid var(--glass-separator);
   border-radius: 14px 14px 20px 14px;
-  background: color-mix(in srgb, var(--desktop-fallback) 36%, var(--glass-control));
+  background: color-mix(in srgb, var(--desktop-fallback) 88%, var(--glass-control));
+}
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .agent-workbench-sheet {
+    background: linear-gradient(145deg, color-mix(in srgb, var(--keyline-capsule-glint) 55%, transparent), transparent 62%),
+      var(--keyline-capsule-tint);
+    -webkit-backdrop-filter: blur(22px) saturate(135%);
+    backdrop-filter: blur(22px) saturate(135%);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .agent-workbench-sheet {
+    background: var(--desktop-fallback);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 .agent-workspace [hidden], .agent-workspace[hidden] { display: none; }
 .agent-workbench-bar {
@@ -31,7 +69,6 @@
   gap: 7px;
   min-height: 46px;
   padding: 6px 13px;
-  border-block-end: 1px solid var(--glass-separator);
 }
 .agent-workbench-bar h2 {
   min-width: 0;
@@ -96,8 +133,27 @@
 .agent-composer-recipient svg { flex: none; width: 12px; height: 12px; }
 .agent-composer-recipient span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-workbench .agent-composer-box:focus-within { border-color: color-mix(in srgb, var(--system-accent) 38%, var(--glass-separator)); }
-.agent-workspace[data-compact=true] > .agent-workbench { flex: 1; padding: 0; }
-.agent-workspace[data-compact=true] .agent-workbench-sheet { border: 0; border-radius: 0; background: transparent; }
+/* On compact windows both views occupy the content area below the stationary header. */
+.agent-workspace[data-compact=true] .agent-main-chat {
+  transition: opacity var(--workbench-motion) ease-out, visibility 0s;
+}
+.agent-workspace[data-compact=true] .agent-main-chat[inert] {
+  opacity: 0;
+  visibility: hidden;
+  transition-delay: 0s, var(--workbench-motion);
+}
+.agent-workspace[data-compact=true] > .agent-workbench {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  transform: translateX(24px);
+  transition-property: transform, opacity, visibility;
+}
+.agent-workspace[data-compact=true] > .agent-workbench[data-open="true"] { transform: translateX(0); }
+.agent-workspace[data-compact=true] .agent-workbench-sheet { inset: 0; width: 100%; border-radius: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .agent-workspace { --workbench-motion: 0s; }
+}
 .agent-workbench-toggle { gap: 6px; }
 .agent-topic-source {
   border-inline-start: 2px solid var(--glass-focus-background);

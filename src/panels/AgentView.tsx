@@ -592,6 +592,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   const earlierAnchor = useRef<{ height: number; top: number } | undefined>(undefined);
   const changingConversation = useRef(false);
   const anchorRequest = useRef(0);
+  const scrolledSelection = useRef<number | undefined>(undefined);
   const submittedFromSearch = useRef<string | undefined>(undefined);
   const pending = submitting || Boolean(searchSubmission);
   const active = snapshot?.activeTopicRun ?? snapshot?.runs.find((run) => run.status === "running" && !run.backgroundTaskId);
@@ -858,11 +859,15 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
 
   const jumpInTopic = Boolean(jumpTarget && discussion?.messages.some(({ id }) => id === jumpTarget.id));
   useLayoutEffect(() => {
-    if (!jumpTarget) return;
+    if (!jumpTarget || scrolledSelection.current === jumpTarget.selection) return;
     const area = jumpInTopic ? topicHistory.current : history.current;
     const target = area?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(jumpTarget.id)}"]`);
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: "center" });
+    if (!area || !target || !area.clientHeight || target.closest("[inert]")) return;
+    scrolledSelection.current = jumpTarget.selection;
+    target.focus({ preventScroll: true });
+    const rect = target.getBoundingClientRect();
+    const spaceAbove = Math.max(0, (area.clientHeight - rect.height) / 2);
+    area.scrollTop += rect.top - area.getBoundingClientRect().top - spaceAbove;
   }, [jumpTarget, jumpInTopic, layout.open, memoryOpen]);
 
   async function submit(submission: AgentDraft, fromSearch = false, topic?: TopicView) {
@@ -1200,7 +1205,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
         }}>记忆</Button>
         <Button variant="text" onClick={() => void invoke("show_settings", { page: "agent" }).catch((failure) => setError(displayError(failure)))}>Agent 设置</Button>
         <Tooltip content={layout.open && !memoryOpen ? "收起工作台" : "展开工作台"} renderAnchor={(props) =>
-          <Button {...props} ref={workbenchToggle} className="agent-workbench-toggle" variant={layout.open && !memoryOpen ? "capsule" : "text"}
+          <Button {...props} ref={workbenchToggle} className="agent-workbench-toggle" variant="text"
             aria-label="工作台" aria-expanded={layout.open && !memoryOpen} aria-controls={workbenchId} onClick={toggleWorkbench}>
             <WorkbenchIcon />工作台
           </Button>} />
@@ -1208,7 +1213,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     </ExtensionViewHeader>
     {memoryOpen && <AgentMemory entries={snapshot?.memory} active={pending || Boolean(active)} onRefresh={refresh} />}
     <div className="agent-workspace" data-compact={layout.compact} ref={layout.container} hidden={memoryOpen}>
-      <div className="agent-main-chat" hidden={layout.compact && layout.open}>
+      <div className="agent-main-chat" inert={layout.compact && layout.open}>
         <div className="agent-conversation">
           <div className="agent-history" ref={history} role="region" aria-label="对话记录" tabIndex={0} onScroll={(event) => {
             const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
@@ -1308,7 +1313,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
             onContinue={stageTask} onOpenTopic={openTopic} onOpenMessage={(id) => void openMessage(id)}
             onLoadEarlier={beforeTaskId ? loadEarlierTasks : undefined} />}
         </div>
-        {artifact && layout.open && <AgentArtifactPreview key={artifact.id} artifact={artifact} onOpenLink={openLink} />}
+        {artifact && <AgentArtifactPreview key={artifact.id} artifact={artifact} onOpenLink={openLink} />}
       </AgentWorkbench>
     </div>
   </main>;
