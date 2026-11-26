@@ -9,8 +9,7 @@
   --memory-graph-surface: #f4f6f9;
   display: flex;
   flex: 1;
-  flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
   min-height: 0;
   container-type: inline-size;
@@ -35,18 +34,22 @@
   flex-wrap: wrap;
   gap: 8px 12px;
 }
-.memory-graph-controls :is(input[type="search"], select), .memory-graph-version select {
+.memory-graph-controls { font-size: 12px; }
+.memory-graph-controls input[type="search"] {
+  flex: 1 0 100%;
   min-width: 0;
-  min-height: 28px;
-  padding: 4px 8px;
-  border: 1px solid var(--glass-separator);
-  border-radius: 8px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
   background: var(--glass-control);
   color: var(--glass-label);
   font: inherit;
   font-size: 12px;
 }
-.memory-graph-controls input[type="search"] { flex: 0 1 248px; }
+.memory-graph-controls input[type="search"]:focus-visible {
+  outline: 1px solid var(--glass-focus-background);
+}
 .memory-graph-current {
   display: inline-flex;
   align-items: center;
@@ -57,8 +60,10 @@
 .memory-graph-body {
   position: relative;
   display: flex;
-  flex: 1;
-  min-height: 230px;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
   border: 1px solid var(--glass-separator);
   border-radius: 12px;
@@ -110,7 +115,7 @@
   background: var(--glass-control);
 }
 .memory-graph-empty { margin: auto; text-align: center; color: var(--glass-secondary); font-size: 13px; }
-.memory-graph-empty-overlay, .memory-graph-notice {
+.memory-graph-notice {
   position: absolute;
   max-width: calc(100% - 24px);
   margin: 0;
@@ -120,22 +125,71 @@
   color: var(--glass-secondary);
   font-size: 12px;
 }
-.memory-graph-details {
-  position: relative;
-  flex: 0 1 248px;
-  width: 36%;
-  padding: 14px;
+.memory-graph-sidebar {
+  flex: 0 0 clamp(212px, 30%, 320px);
+  min-width: 0;
+  min-height: 0;
+}
+.memory-graph-sidebar-heading:has(button) h2 {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.memory-graph-browse { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.memory-graph-browse[hidden] { display: none; }
+.memory-graph-browse .memory-graph-controls { padding: 6px 14px 8px; }
+.memory-graph-list, .memory-graph-details {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
-  border-inline-start: 1px solid var(--glass-separator);
-  background: var(--glass-control);
   scrollbar-width: thin;
+}
+.memory-graph-list { padding: 2px 10px 12px; }
+.agent-task-row.memory-graph-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 9px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 8px 7px;
+}
+.memory-graph-item > svg { margin-block-start: 2px; }
+.memory-graph-item-dot {
+  justify-self: center;
+  width: 7px;
+  height: 7px;
+  margin-block-start: 6px;
+  border-radius: 50%;
+  background: var(--memory-graph-scope);
+}
+.memory-graph-item-text { display: grid; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
+.memory-graph-item strong {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.45;
+}
+.memory-graph-item small, .memory-graph-list-empty, .memory-graph-version-meta {
+  color: var(--glass-secondary);
+  font-size: 11px;
+}
+.memory-graph-list-empty, .memory-graph-sidebar-error { margin: 10px 8px; }
+.memory-graph-sidebar-error { color: var(--system-destructive); overflow-wrap: anywhere; font-size: 12px; }
+.memory-graph-list-more { margin: 6px 8px; }
+.memory-graph-details {
+  padding: 6px 14px 14px;
   overflow-wrap: anywhere;
   font-size: 12px;
 }
-.memory-graph-body[data-sparse] .memory-graph-details { border: 1px solid var(--glass-separator); border-radius: 12px; }
-.memory-graph-detail-close { position: absolute; inset-inline-end: 8px; inset-block-start: 8px; }
-.memory-graph-detail-title { padding-inline-end: 26px; }
-.memory-graph-detail-title h3 { margin-block: 3px 10px; font-size: 14px; font-weight: 580; }
+.memory-graph-detail-scope {
+  margin: 0 0 8px;
+  color: var(--glass-secondary);
+  font-size: 11px;
+}
 .memory-graph-details small, .memory-graph-details dt { color: var(--glass-secondary); }
 .memory-graph-details dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 8px; }
 .memory-graph-details dd { margin: 0; }
@@ -146,13 +200,20 @@
   border-inline-start: 2px solid var(--glass-separator);
   color: var(--glass-secondary);
 }
-.memory-graph-version { display: grid; gap: 3px; color: var(--glass-secondary); }
+.memory-graph-version { display: grid; justify-items: start; gap: 3px; color: var(--glass-secondary); }
+.memory-graph-forget { margin-block-start: 10px; color: var(--system-destructive); }
 .memory-graph-endpoints { display: grid; gap: 4px; justify-items: start; }
 .memory-graph-endpoints span { padding-inline: 8px; color: var(--glass-secondary); }
 .memory-graph-results, .memory-graph-footer ul { list-style: none; margin: 0; padding: 0; }
-.memory-graph-results > li + li { border-block-start: 1px solid var(--glass-separator); }
+.memory-graph-details .memory-graph-results > li + li { border-block-start: 1px solid var(--glass-separator); }
 .memory-graph-details .keyline-button { white-space: normal; overflow-wrap: anywhere; text-align: start; }
-.memory-graph-footer { justify-content: space-between; font-size: 11px; color: var(--glass-secondary); }
+.memory-graph-footer {
+  justify-content: space-between;
+  padding: 7px 10px;
+  border-block-start: 1px solid var(--glass-separator);
+  font-size: 11px;
+  color: var(--glass-secondary);
+}
 .memory-graph-footer ul { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .memory-graph-footer li { display: flex; align-items: center; gap: 5px; }
 .memory-graph-footer li::before {
@@ -168,7 +229,5 @@
 .memory-graph [data-scope="task"] { --memory-graph-scope: var(--memory-graph-task); }
 
 @container (max-width: 460px) {
-  .memory-graph-body { flex-direction: column; }
-  .memory-graph-plot { min-height: 180px; }
-  .memory-graph-details { flex: 0 1 148px; width: auto; border-inline-start: 0; border-block-start: 1px solid var(--glass-separator); }
+  .memory-graph-sidebar { flex-basis: 44%; }
 }

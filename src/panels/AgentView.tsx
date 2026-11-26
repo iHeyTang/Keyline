@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Button, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { BackgroundTask, BackgroundTaskDetail, ExtensionHandoff, MessageReference, SendReceipt, TaskSchedule } from "../../packages/agent/protocol.ts";
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
 import { AgentBrainGlyph, AgentGlyph, AgentQuoteGlyph, AgentTopicGlyph } from "./AgentGlyph";
@@ -448,12 +448,6 @@ function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessa
   </article>;
 }
 
-const memoryGroups = [
-  { kind: "global", label: "全局" },
-  { kind: "topic", label: "主题" },
-  { kind: "project", label: "项目" },
-  { kind: "task", label: "任务" },
-] as const;
 const AgentMemoryGraph = lazy(() => import("./AgentMemoryGraph"));
 
 function AgentMemory({ entries, active, onRefresh, onOpenMessage }: {
@@ -462,100 +456,11 @@ function AgentMemory({ entries, active, onRefresh, onOpenMessage }: {
   onRefresh(): Promise<void>;
   onOpenMessage(id: string): void;
 }) {
-  const [view, setView] = useState<"list" | "graph">("list");
-  const [fallback, setFallback] = useState<{ entries?: Memory[]; error?: string }>();
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (entries !== undefined) return;
-    let mounted = true;
-    void invoke<Memory[]>("agent_memory_list").then((result) => {
-      if (mounted) setFallback({ entries: result });
-    }).catch((failure) => {
-      if (mounted) setFallback({ error: displayError(failure) });
-    });
-    return () => { mounted = false; };
-  }, [entries]);
-
-  async function forget(entry: Memory) {
-    if (pending || active) return;
-    setPending(true);
-    setError("");
-    try {
-      await invoke("agent_memory_delete", { scope: entry.scope, key: entry.key });
-      if (entries === undefined) {
-        setFallback({ entries: await invoke<Memory[]>("agent_memory_list") });
-      } else {
-        await onRefresh();
-      }
-    } catch (failure) {
-      setError(displayError(failure));
-    } finally {
-      setPending(false);
-    }
-  }
-
-  const saved = entries ?? fallback?.entries;
-  const statusError = error || (entries === undefined && fallback?.error);
-  const groups: Record<(typeof memoryGroups)[number]["kind"], { entry: Memory; scopeLabel?: string }[]> = {
-    global: [], topic: [], project: [], task: [],
-  };
-  for (const entry of saved ?? []) {
-    const scope = entry.scope.trim();
-    if (scope.toLowerCase() === "global") {
-      groups.global.push({ entry });
-      continue;
-    }
-    if (/^task:/i.test(scope)) {
-      groups.task.push({ entry });
-      continue;
-    }
-    const prefix = /^(topic|project):(.+)$/i.exec(scope);
-    const kind = prefix?.[1].toLowerCase() === "project" ? "project" : "topic";
-    groups[kind].push({ entry, scopeLabel: prefix?.[2].trim() || scope });
-  }
-
-  return <section className="agent-memory" data-view={view} aria-labelledby="agent-memory-title">
-    <div className="agent-memory-inner">
-      <div className="agent-memory-heading">
-        <h2 id="agent-memory-title">记忆</h2>
-        <SegmentedCapsule aria-label="记忆视图">
-          <Button variant="capsule" aria-pressed={view === "list"} onClick={() => setView("list")}>列表</Button>
-          <Button variant="capsule" aria-pressed={view === "graph"} onClick={() => setView("graph")}>关系图</Button>
-        </SegmentedCapsule>
-      </div>
-      {view === "graph" ? <Suspense fallback={<AgentLoading label="正在打开关系图…" />}>
-        <AgentMemoryGraph revision={JSON.stringify(saved?.map(({ scope, key, updatedAt }) => [scope, key, updatedAt])) ?? ""}
-          onOpenMessage={onOpenMessage} />
-      </Suspense> : <>
-      <p>Agent 会保存长期偏好、约定和任务限制。你可以在对话中请它更新或忘记。</p>
-      {statusError && <div className="agent-error" role="alert">{statusError}</div>}
-      {saved === undefined && !statusError && <p role="status">正在读取记忆…</p>}
-      {saved?.length === 0 && <p role="status">还没有保存的记忆。</p>}
-      {memoryGroups.map(({ kind, label }) => groups[kind].length > 0 &&
-        <section className="agent-memory-group" key={kind} aria-labelledby={`agent-memory-${kind}`}>
-          <h3 id={`agent-memory-${kind}`}>{label}</h3>
-          {groups[kind].map(({ entry, scopeLabel }) => {
-            const updatedAt = new Date(entry.updatedAt);
-            const source = entry.source === "agent" ? "Agent 保存" : entry.source === "user" ? "手动保存" : "";
-            return <article className="agent-memory-entry" key={JSON.stringify([entry.scope, entry.key])}>
-              <h4>{entry.key}</h4>
-              <p>{entry.value}</p>
-              <div>
-                <div className="agent-memory-meta">
-                  {scopeLabel && <span>{scopeLabel}</span>}
-                  {source && <span>{source}</span>}
-                  <time dateTime={updatedAt.toISOString()}>{updatedAt.toLocaleString()}</time>
-                </div>
-                <Button variant="text" disabled={pending || active} aria-label={`忘记${scopeLabel ? ` ${scopeLabel} 的` : ""} ${entry.key}`}
-                  onClick={() => void forget(entry)}>忘记</Button>
-              </div>
-            </article>;
-          })}
-        </section>)}
-      </>}
-    </div>
+  const revision = JSON.stringify(entries?.map(({ scope, key, updatedAt }) => [scope, key, updatedAt])) ?? "";
+  return <section className="agent-memory" aria-label="记忆">
+    <Suspense fallback={<AgentLoading label="正在读取记忆…" />}>
+      <AgentMemoryGraph revision={revision} active={active} onRefresh={onRefresh} onOpenMessage={onOpenMessage} />
+    </Suspense>
   </section>;
 }
 

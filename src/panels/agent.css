@@ -146,7 +146,7 @@
 .agent-message[data-role="assistant"] > svg { margin-top: 3px; color: var(--glass-secondary); opacity: .85; }
 .agent-message[data-role="assistant"] > .agent-message-actions { grid-column: 2; }
 .agent-markdown { min-width: 0; overflow-wrap: anywhere; }
-.agent-user-text, .agent-markdown, .agent-thought-detail, .agent-memory-entry p {
+.agent-user-text, .agent-markdown, .agent-thought-detail {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -399,40 +399,7 @@
 }
 .agent-draft-reference-link { border: 0; padding: 0; background: transparent; }
 
-.agent-memory-inner { display: grid; gap: 12px; max-width: var(--agent-column-width); margin: 0 auto; padding: 16px var(--agent-inline); }
-.agent-memory-inner h2, .agent-memory-group h3 { margin: 0; font-weight: 550; }
-.agent-memory-inner h2 { font-size: 15px; }
-.agent-memory-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.agent-memory[data-view="graph"] > .agent-memory-inner {
-  display: flex;
-  flex-direction: column;
-  max-width: none;
-  min-height: 100%;
-  height: 100%;
-  box-sizing: border-box;
-}
-.agent-memory-inner > p { margin: 0; color: var(--glass-secondary); font-size: 12px; }
-.agent-memory-group { min-width: 0; margin-top: 4px; }
-.agent-memory-group h3 { padding-block: 5px; color: var(--glass-secondary); font-size: 12px; }
-.agent-memory-entry {
-  display: grid;
-  gap: 5px;
-  padding-block: 9px;
-  overflow-wrap: anywhere;
-}
-.agent-memory-entry + .agent-memory-entry { border-top: 1px solid var(--glass-separator); }
-.agent-memory-entry h4, .agent-memory-entry p { margin: 0; font-size: 13px; }
-.agent-memory-entry h4 { font-weight: 530; }
-.agent-memory-entry p { white-space: pre-wrap; }
-.agent-memory-entry > div { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
-.agent-memory-meta {
-  min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 8px;
-  color: var(--glass-secondary);
-  font-size: 11px;
-}
+.agent-memory { display: flex; overflow: hidden; padding: 12px var(--agent-inline) 16px; }
 
 .agent-task-center-inner {
   display: grid;

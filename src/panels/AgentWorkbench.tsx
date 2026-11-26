@@ -57,6 +57,23 @@ export function WorkbenchIcon() {
   </svg>;
 }
 
+export function WorkbenchPanel({ children }: { children: ReactNode }) {
+  return <div className="agent-workbench-frame">
+    <div className="agent-workbench-sheet">{children}</div>
+  </div>;
+}
+
+export function WorkbenchBackButton({ label, onClick }: {
+  label: string;
+  onClick(): void;
+}) {
+  return <Tooltip content="返回" renderAnchor={(props) =>
+    <Button {...props} variant="text" size="small" iconOnly aria-label={label} onClick={onClick}>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"
+        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3.5-4.5 4.5 4.5 4.5" /></svg>
+    </Button>} />;
+}
+
 export function AgentWorkbench({ layout, id, tab, onTab, detailTitle, detailMeta, onBack, children }: {
   layout: ReturnType<typeof useWorkbenchLayout>;
   id: string;
@@ -100,31 +117,25 @@ export function AgentWorkbench({ layout, id, tab, onTab, detailTitle, detailMeta
       }} onPointerMove={(event) => drag(event, false)} onPointerUp={(event) => drag(event, true)}
       onLostPointerCapture={() => { dragStart.current = null; setResizing(false); }} onKeyDown={keyResize}
       onDoubleClick={() => layout.resize(defaultWidth, true)} />}
-    <div className="agent-workbench-frame">
-      <div className="agent-workbench-sheet">
-        <header className="agent-workbench-bar">
-          {onBack ? <>
-            <Tooltip content="返回" renderAnchor={(props) =>
-              <Button {...props} variant="text" size="small" iconOnly aria-label="返回工作台上一级" onClick={onBack}>
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"
-                  strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3.5-4.5 4.5 4.5 4.5" /></svg>
-              </Button>} />
-            <h2 title={detailTitle} tabIndex={-1}>{detailTitle}</h2>
-            {detailMeta && <span className="agent-workbench-detail-meta">{detailMeta}</span>}
-          </> : <SegmentedCapsule aria-label="工作台视图">
-            <Button variant="capsule" aria-pressed={tab === "tasks"} onClick={() => onTab("tasks")}>
-              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"
-                stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-                <path d="m2 4.5 1.25 1.25L5.75 3M8 4.5h5.5M2 10.5l1.25 1.25 2.5-2.75M8 10.5h5.5" />
-              </svg>任务
-            </Button>
-            <Button variant="capsule" aria-pressed={tab === "topics"} onClick={() => onTab("topics")}>
-              <AgentTopicGlyph create={false} />话题
-            </Button>
-          </SegmentedCapsule>}
-        </header>
-        {children}
-      </div>
-    </div>
+    <WorkbenchPanel>
+      <header className="agent-workbench-bar">
+        {onBack ? <>
+          <WorkbenchBackButton label="返回工作台上一级" onClick={onBack} />
+          <h2 title={detailTitle} tabIndex={-1}>{detailTitle}</h2>
+          {detailMeta && <span className="agent-workbench-detail-meta">{detailMeta}</span>}
+        </> : <SegmentedCapsule aria-label="工作台视图">
+          <Button variant="capsule" aria-pressed={tab === "tasks"} onClick={() => onTab("tasks")}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"
+              stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m2 4.5 1.25 1.25L5.75 3M8 4.5h5.5M2 10.5l1.25 1.25 2.5-2.75M8 10.5h5.5" />
+            </svg>任务
+          </Button>
+          <Button variant="capsule" aria-pressed={tab === "topics"} onClick={() => onTab("topics")}>
+            <AgentTopicGlyph create={false} />话题
+          </Button>
+        </SegmentedCapsule>}
+      </header>
+      {children}
+    </WorkbenchPanel>
   </aside>;
 }
