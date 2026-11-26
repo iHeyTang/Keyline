@@ -411,12 +411,11 @@ export function Launcher() {
         receiving = true;
         pending.current = true;
         setBusy(true);
-        const [context, registrations] = await Promise.all([
-          readContextSelection(snapshot),
-          loadRegisteredExtensions(),
-        ]);
+        const registrations = await loadRegisteredExtensions(target.command.extensionId);
+        const needsImage = registrations.some(({ manifest }) => manifest.contextInputs?.includes("selectedImage"));
+        const context = await readContextSelection(snapshot, needsImage);
         if (!isCurrent()) return;
-        if (snapshot.selectedImage && !context.selectedImage) throw "无法读取随境图片。";
+        if (needsImage && snapshot.selectedImage && !context.selectedImage) throw "无法读取随境图片。";
         setQuery(context.selectedText ?? "");
         setSearchImage(context.selectedImage);
         const action = restorePackageView(registrations, target.command, context);

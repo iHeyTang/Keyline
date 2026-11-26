@@ -55,8 +55,8 @@ use windows_sys::Win32::{
 };
 
 use super::{
-    selected_text, ContextElement, ContextFile, ContextPage, ContextSnapshot, ContextWindow,
-    Gesture, Point, CONFIGURED, INSTALLED, SELECTION_LIMIT,
+    selected_text, ContextDemand, ContextElement, ContextField, ContextFile, ContextPage,
+    ContextSnapshot, ContextWindow, Gesture, Point, CONFIGURED, INSTALLED, SELECTION_LIMIT,
 };
 
 #[link(name = "kernel32")]
@@ -692,7 +692,28 @@ fn explorer_files(
     .unwrap_or_default()
 }
 
-pub(super) fn capture(point: Point) -> ContextSnapshot {
+pub(super) fn pointer_color(point: Point) -> Option<String> {
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    unsafe {
+        let dc = GetDC(ptr::null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let color = GetPixel(dc, point.x as i32, point.y as i32);
+        ReleaseDC(ptr::null_mut(), dc);
+        (color != u32::MAX).then(|| {
+            format!(
+                "#{:02X}{:02X}{:02X}",
+                color & 255,
+                color >> 8 & 255,
+                color >> 16 & 255
+            )
+        })
+    }
+}
+
+pub(super) fn capture(point: Point, demand: &ContextDemand) -> ContextSnapshot {
+    use ContextField::*;
     let deadline = Instant::now() + ENRICHMENT_BUDGET;
     let point = POINT {
         x: point.x as i32,
@@ -702,14 +723,22 @@ pub(super) fn capture(point: Point) -> ContextSnapshot {
     let window_pid = window_pid(window);
     let mut snapshot = ContextSnapshot {
         region: "app".into(),
-        window: window_context(window),
+        window: if demand.contains(&Window) {
+            window_context(window)
+        } else {
+            demand
+                .contains(&WindowElements)
+                .then(ContextWindow::default)
+        },
         ..ContextSnapshot::default()
     };
     if let Some((name, id)) = app_identity(window_pid) {
         snapshot.app_name = name;
         snapshot.app_id = id;
     }
-    let browser = browser_app(&snapshot.app_id);
+    if demand.iter().all(|field| matches!(field, Application | Window | PointerColor)) {
+        return snapshot;
+    }
 
     let Some(_com) = Com::enter() else {
         return snapshot;
@@ -738,6 +767,7 @@ pub(super) fn capture(point: Point) -> ContextSnapshot {
                 snapshot.app_id = id;
             }
         }
+        let browser = browser_app(&snapshot.app_id);
         let control = hit.CurrentControlType().unwrap_or_default();
         let (role, region) = ui_role(control, &snapshot.app_id);
         snapshot.role = if role.is_empty() {
@@ -753,8 +783,13 @@ pub(super) fn capture(point: Point) -> ContextSnapshot {
         if password == Some(true) {
             return snapshot;
         }
-        snapshot.selected_text = ui_selection(&hit);
-        if snapshot.selected_text.is_none() && matches!(region, "text" | "document" | "link") {
+        if demand.contains(&SelectedText) {
+            snapshot.selected_text = ui_selection(&hit);
+        }
+        if demand.contains(&SelectedText)
+            && snapshot.selected_text.is_none()
+            && matches!(region, "text" | "document" | "link")
+        {
             let parent = uia
                 .RawViewWalker()
                 .and_then(|walker| walker.GetParentElement(&hit))
@@ -786,53 +821,68 @@ pub(super) fn capture(point: Point) -> ContextSnapshot {
                     && options.SetTransactionTimeout(ENRICHMENT_TIMEOUT_MS).is_ok()
             })
         {
-            if snapshot.app_id == "explorer.exe" && !window.is_null() {
+            if demand.contains(&SelectedFiles)
+                && snapshot.app_id == "explorer.exe"
+                && !window.is_null()
+            {
                 snapshot.selected_files = explorer_files(&uia, &hit, window, deadline);
             }
-            if !editable_control(control) {
+            if demand.contains(&Target) && !editable_control(control) {
                 target.name = ui_name(&hit, deadline);
             }
-            if control == UIA_HyperlinkControlTypeId {
+            if demand.contains(&Target) && control == UIA_HyperlinkControlTypeId {
                 target.url = ui_url(&hit, deadline);
             }
-            if let Some(cache) = ui_metadata_cache(&uia) {
-                let window_handle = AutomationWindow(window);
-                let document = if browser && !window.is_null() && Instant::now() < deadline {
-                    browser_document(&uia, &cache, &hit, control, window_handle, deadline)
-                } else {
-                    None
-                };
-                if let Some(element) = &document {
-                    let title = ui_name(element, deadline);
-                    let url = ui_url(element, deadline);
-                    if control == UIA_DocumentControlTypeId {
-                        target.url = url.clone();
+            if demand.contains(&Page)
+                || demand.contains(&WindowElements)
+                || (demand.contains(&Target) && control == UIA_DocumentControlTypeId)
+            {
+                if let Some(cache) = ui_metadata_cache(&uia) {
+                    let window_handle = AutomationWindow(window);
+                    let document = if browser && !window.is_null() && Instant::now() < deadline {
+                        browser_document(&uia, &cache, &hit, control, window_handle, deadline)
+                    } else {
+                        None
+                    };
+                    if let Some(element) = &document {
+                        let title = demand
+                            .contains(&Page)
+                            .then(|| ui_name(element, deadline))
+                            .flatten();
+                        let url = ui_url(element, deadline);
+                        if control == UIA_DocumentControlTypeId {
+                            target.url = url.clone();
+                        }
+                        if demand.contains(&Page) {
+                            snapshot.page = Some(ContextPage { title, url });
+                        }
                     }
-                    snapshot.page = Some(ContextPage { title, url });
-                }
-                if let Some(window) = &mut snapshot.window {
-                    if Instant::now() < deadline {
-                        if let (Ok(walker), Ok(root)) = (
-                            uia.ControlViewWalker(),
-                            document.map_or_else(|| uia.ElementFromHandle(window_handle), Ok),
-                        ) {
-                            let mut outline = WindowOutline {
-                                walker,
-                                cache: &cache,
-                                app_id: &snapshot.app_id,
-                                browser,
-                                deadline,
-                                remaining: OUTLINE_NODE_LIMIT,
-                                elements: Vec::new(),
-                            };
-                            outline.visit_children(&root, 1);
-                            window.elements = outline.elements;
+                    if let Some(window) = &mut snapshot.window {
+                        if demand.contains(&WindowElements) && Instant::now() < deadline {
+                            if let (Ok(walker), Ok(root)) = (
+                                uia.ControlViewWalker(),
+                                document.map_or_else(|| uia.ElementFromHandle(window_handle), Ok),
+                            ) {
+                                let mut outline = WindowOutline {
+                                    walker,
+                                    cache: &cache,
+                                    app_id: &snapshot.app_id,
+                                    browser,
+                                    deadline,
+                                    remaining: OUTLINE_NODE_LIMIT,
+                                    elements: Vec::new(),
+                                };
+                                outline.visit_children(&root, 1);
+                                window.elements = outline.elements;
+                            }
                         }
                     }
                 }
             }
         }
-        snapshot.target = Some(target);
+        if demand.contains(&Location) || demand.contains(&Target) {
+            snapshot.target = Some(target);
+        }
     }
     snapshot
 }

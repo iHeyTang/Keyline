@@ -1,6 +1,13 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=hosts-helper");
+        println!("cargo:rerun-if-changed=src/context/pointer_color.m");
+        cc::Build::new()
+            .file("src/context/pointer_color.m")
+            .flag("-fobjc-arc")
+            .flag("-mmacosx-version-min=13.0")
+            .compile("keyline_pointer_color");
+        println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
         let process_energy = "src/extensions/system_utilities/macos/process_energy.c";
         println!("cargo:rerun-if-changed={process_energy}");
         cc::Build::new()

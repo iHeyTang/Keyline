@@ -10,6 +10,7 @@ interface MenuEntry extends Searchable {
   id: string;
   enterLabel: string;
   iconDataUrl?: string;
+  swatch?: string;
   detail?: string;
   subtitle?: string;
 }

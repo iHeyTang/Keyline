@@ -793,11 +793,13 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     if (!body) return;
     const tint = "var(--agent-message-arrival-fill)";
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const holdMs = 5_000;
+    const duration = holdMs + (reducedMotion ? 0 : 350);
     const highlight = body.animate([
       { backgroundColor: tint },
-      { backgroundColor: tint, offset: 0.4, easing: reducedMotion ? "steps(1, end)" : "ease-out" },
+      { backgroundColor: tint, offset: holdMs / duration, easing: "ease-out" },
       { backgroundColor: "var(--agent-message-fill, transparent)" },
-    ], 1500);
+    ], duration);
     messageHighlight.current = highlight;
     highlight.onfinish = () => {
       if (messageHighlight.current === highlight) messageHighlight.current = undefined;

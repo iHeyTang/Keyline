@@ -4,6 +4,7 @@ import type { DesktopContext, MatchCommand, MatchRequest, PathMode, SearchContex
 import type { PackageCommand, PackageViewCommand, PackageViewTarget } from "./commands";
 import type { InstalledManifest } from "./installed-types";
 import { CustomExtensionView } from "./custom/CustomExtensionView";
+import { extensionContext } from "./context-inputs";
 import { runExtensionMatcher } from "./matchers/runner";
 import { decodePinnedInput, encodePinnedLaunch, type PinnedRegisteredLaunch } from "./pinned-extension";
 
@@ -55,7 +56,7 @@ function openPackage(
   target: PackageViewTarget, enterLabel: string, request?: MatchRequest,
 ): PackageViewCommand {
   const { id, title, tool, search, capabilities } = manifest;
-  const context = request?.kind === "context" ? request.input : undefined;
+  const context = request?.kind === "context" ? extensionContext(request.input, manifest.contextInputs) : undefined;
   const searchContext = request?.kind === "search" ? request.input : undefined;
   return {
     ...extensionEntry(manifest, request ? `match:${target.id}` : "main", target.title), enterLabel, open: target,
@@ -123,15 +124,15 @@ export async function matchExtensionInput(extensionId: string, input: string, si
 function menuCommands(extension: RegisteredExtension, commands: MatchCommand[], request: MatchRequest): PackageCommand[] {
   const { manifest } = extension;
   const { id: extensionId, capabilities, search } = manifest;
-  return commands.flatMap<PackageCommand>(({ id, title, detail, enterLabel, action }) => {
+  return commands.flatMap<PackageCommand>(({ id, title, detail, enterLabel, action, swatch }) => {
     if (action.kind === "open") {
       const layout = action.layout ?? (request.kind === "search" ? search?.layout : undefined) ?? "result";
       return [{
         ...openPackage(extension, { extensionId, id, title, layout, state: action.state }, enterLabel ?? "打开", request),
-        detail,
+        detail, swatch,
       }];
     }
-    const row = { ...extensionEntry(manifest, `match:${id}`, title), detail };
+    const row = { ...extensionEntry(manifest, `match:${id}`, title), detail, swatch };
     if (action.kind === "copy" && capabilities.includes("clipboard.writeText")) {
       return [{
         ...row, enterLabel: enterLabel ?? "复制",
@@ -159,7 +160,8 @@ function menuCommands(extension: RegisteredExtension, commands: MatchCommand[], 
 function match(extension: RegisteredExtension, request: MatchRequest, signal: AbortSignal) {
   const { manifest: { id: extensionId, capabilities }, matcherSource, primaryLanguage } = extension;
   if (!matcherSource) return Promise.resolve([]);
-  return runExtensionMatcher(extensionId, matcherSource, request, {
+  const input = request.kind === "context" ? { ...request, input: extensionContext(request.input, extension.manifest.contextInputs) } : request;
+  return runExtensionMatcher(extensionId, matcherSource, input, {
     primaryLanguage,
     async call(method, query) {
       if (signal.aborted) throw new Error("Match cancelled");

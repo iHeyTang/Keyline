@@ -1,4 +1,4 @@
-import type { ToolLayout } from "../../packages/sdk/index.js";
+import type { ContextField, ToolLayout } from "../../packages/sdk/index.js";
 export type { ToolLayout } from "../../packages/sdk/index.js";
 
 export interface CustomTool {
@@ -19,6 +19,7 @@ export interface InstalledManifest {
   keywords: string[];
   capabilities: ("agent.open" | "agent.tools" | "ai.generateText" | "clipboard.capture" | "clipboard.writeImage" | "clipboard.writeText"
     | "screen.pickColor" | "files.save" | "files.search" | "homebrew.manage" | "hosts.manage" | "mole.manage" | "records")[];
+  contextInputs?: ContextField[];
   matcher?: string | null;
   search?: InstalledSearchContribution | null;
   tool: CustomTool;

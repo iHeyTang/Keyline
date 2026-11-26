@@ -133,7 +133,20 @@ impl ContextRegistration {
             })
     }
 
+    fn inputs(&self) -> crate::context::ContextDemand {
+        use crate::context::ContextField::*;
+        // The Raycast runtime exposes app and hit location for all registered context commands.
+        let mut inputs = [Application, Location].into_iter().collect::<crate::context::ContextDemand>();
+        if self.include_context { inputs.extend([Window, WindowElements, Target, Page]); }
+        if !self.window_title_contains.is_empty() { inputs.insert(Window); }
+        if self.include_selection || self.requires_selection || self.selection_argument.is_some() || !self.selection_contains.is_empty() {
+            inputs.insert(SelectedText);
+        }
+        inputs
+    }
+
     fn launch_context(&self, mut context: ContextSnapshot) -> ContextSnapshot {
+        context.pointer_color = None;
         if !self.include_selection && self.selection_argument.is_none() {
             context.selected_text = None;
         }
@@ -557,6 +570,20 @@ pub async fn context_actions(window: WebviewWindow) -> Result<Vec<ExtensionComma
     let context = crate::launcher::active_context(&window).ok_or("随境面板当前未打开。")?;
     let app = window.app_handle().clone();
     extension_job(app, move |app| available_commands(app, Some(&context))).await
+}
+
+pub(crate) fn add_context_demand(app: &AppHandle, enablement: &Enablement, fields: &mut crate::context::ContextDemand) {
+    let Ok(extensions) = installed_extensions(app) else { return };
+    for (root, manifest) in extensions {
+        if !enabled(enablement, &manifest.name) || !platform_supported(&manifest) { continue; }
+        for command in &manifest.commands {
+            if let Some(registration) = &command.keyline_context {
+                if compatible_entry(&manifest, command, &root.join("src")).is_some() {
+                    fields.extend(registration.inputs());
+                }
+            }
+        }
+    }
 }
 
 fn available_commands(

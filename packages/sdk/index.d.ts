@@ -21,7 +21,13 @@ export interface ContextElement {
   readonly url: string | null;
 }
 
+export type ContextField = "application" | "location" | "window" | "windowElements" | "target" | "page"
+  | "selectedText" | "selectedImage" | "selectedFiles" | "pointerColor";
+
 export interface DesktopContext {
+  /** sRGB #RRGGBB at the original gesture point; absent when sampling is unavailable. */
+  readonly pointerColor?: string;
+  readonly selectedFiles?: readonly { readonly id: string; readonly name: string; readonly type?: string }[];
   readonly appName: string;
   readonly appId: string;
   readonly region: string;
@@ -58,6 +64,8 @@ export type MatchRequest =
   | { readonly kind: "context"; readonly input: DesktopContext };
 
 export interface MatchCommand {
+  /** Optional #RRGGBB swatch in the context menu. */
+  swatch?: string;
   id: string;
   title: string;
   detail?: string;
