@@ -27,6 +27,7 @@ export type ContextField = "application" | "location" | "window" | "windowElemen
 export interface DesktopContext {
   /** sRGB #RRGGBB at the original gesture point; absent when sampling is unavailable. */
   readonly pointerColor?: string;
+  readonly missingPermissions?: readonly ContextField[];
   readonly selectedFiles?: readonly { readonly id: string; readonly name: string; readonly type?: string }[];
   readonly appName: string;
   readonly appId: string;
@@ -71,6 +72,7 @@ export interface MatchCommand {
   detail?: string;
   enterLabel?: string;
   action: { kind: "copy"; text: string; record?: JsonValue }
+    | { kind: "requestContextAccess"; input: "pointerColor" }
     | { kind: "path"; path: string; mode?: PathMode }
     | { kind: "open"; layout?: ToolLayout; state?: JsonValue };
 }
