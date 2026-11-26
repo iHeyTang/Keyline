@@ -1,0 +1,160 @@
+.agent-task-center.agent-workbench-tasks {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.agent-task-index-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.agent-workbench-tasks .agent-task-center-inner {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: none;
+  margin: 0;
+  gap: 18px;
+  padding: 16px 12px 22px;
+}
+
+.agent-workbench-tasks .agent-task-nav {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.agent-workbench-tasks .agent-task-nav h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 570;
+}
+
+.agent-index-back svg { transform: rotate(180deg); }
+
+.agent-workbench-tasks .agent-task-group h3,
+.agent-workbench-tasks .agent-task-related h3 {
+  margin: 0 0 4px;
+  padding-inline: 7px;
+  font-size: 11.5px;
+  font-weight: 570;
+}
+
+.agent-workbench-tasks .agent-task-list > li + li { border: 0; }
+
+.agent-workbench-tasks .agent-task-row,
+.agent-workbench-tasks .agent-schedule-row {
+  min-height: 48px;
+  padding: 8px 7px;
+}
+
+.agent-workbench-tasks .agent-index-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 9px;
+}
+
+.agent-workbench-tasks .agent-index-row > svg { margin-block-start: 2px; }
+.agent-workbench-tasks .agent-state-glyph[data-status="running"] { color: var(--system-accent); }
+.agent-workbench-tasks .agent-state-glyph[data-status="failed"] { color: var(--system-destructive); }
+
+.agent-workbench-tasks .agent-task-row-copy { gap: 2px; }
+.agent-workbench-tasks .agent-task-row-copy strong {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.45;
+  font-weight: 550;
+}
+
+.agent-workbench-tasks .agent-task-meta {
+  gap: 2px 7px;
+  line-height: 1.5;
+}
+
+.agent-workbench-tasks .agent-row-time,
+.agent-workbench-tasks .agent-index-row .agent-task-meta,
+.agent-workbench-tasks .agent-index-row .agent-task-status {
+  font-size: 11px;
+}
+
+.agent-row-time {
+  line-height: 19px;
+  color: var(--glass-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.agent-workbench-tasks .agent-detail-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.agent-workbench-tasks .agent-task-detail {
+  gap: 10px;
+  padding-inline: 4px;
+}
+
+.agent-workbench-tasks .agent-task-detail-heading h2 {
+  margin-bottom: 5px;
+  line-height: 1.4;
+}
+
+.agent-workbench-tasks .agent-task-description {
+  padding: 0;
+  background: none;
+  color: var(--glass-secondary);
+}
+
+.agent-workbench-tasks .agent-task-detail-actions {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--glass-separator);
+}
+
+.agent-workbench-tasks .agent-schedule-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.agent-workbench-tasks .agent-schedule-row + .agent-schedule-row { border-top: 1px solid var(--glass-separator); }
+.agent-workbench-tasks .agent-schedule-row > .agent-task-actions { justify-content: flex-start; }
+.agent-workbench-tasks .agent-schedule-empty { padding-inline: 6px; }
+.agent-workbench-tasks .agent-task-empty { padding-inline: 6px; }
+.agent-workbench-tasks .agent-schedule-empty .agent-task-empty { padding: 0; margin: 0 0 10px; }
+
+.agent-workbench-tasks .agent-schedule-editor {
+  margin-inline: 4px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.agent-workbench-tasks .agent-schedule-fields > div:first-child { flex: 1 1 160px; }
+
+.agent-schedule-entry {
+  flex: none;
+  border-block-start: 1px solid var(--glass-separator);
+  padding: 6px 12px;
+}
+
+.agent-schedule-entry > button {
+  width: 100%;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  min-height: 34px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 12px;
+  text-align: start;
+  background: transparent;
+  color: var(--glass-label);
+  cursor: pointer;
+}
+
+.agent-schedule-entry svg { color: var(--glass-secondary); }
+.agent-schedule-entry svg:last-child { margin-inline-start: auto; }
+.agent-schedule-entry > button:is(:hover, :focus-visible) { background: var(--glass-selection); }
