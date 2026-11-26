@@ -80,3 +80,28 @@ fn css_rgb(color: &NSColor, space: &NSColorSpace) -> Option<String> {
         components.map(|component| (component.clamp(0.0, 1.0) * 255.0).round() as u8);
     Some(format!("#{red:02x}{green:02x}{blue:02x}"))
 }
+
+/// AppKit owns one sampling session across all windows.
+pub(crate) fn sample_screen_color(done: impl FnOnce(Result<Option<String>, String>) + 'static) {
+    thread_local! { static ACTIVE: Cell<bool> = const { Cell::new(false) }; }
+    if ACTIVE.with(|active| active.replace(true)) {
+        done(Err("屏幕取色已在进行中。".into()));
+        return;
+    }
+    let done = RefCell::new(Some(done));
+    let handler = RcBlock::new(move |color: *mut NSColor| {
+        if let Some(done) = done.take() {
+            ACTIVE.with(|active| active.set(false));
+            // AppKit provides a live NSColor during this callback, or nil on Escape.
+            let result = unsafe { color.as_ref() }
+                .map(|color| {
+                    css_rgb(color, &NSColorSpace::sRGBColorSpace())
+                        .ok_or_else(|| "无法将颜色转换为 sRGB。".into())
+                })
+                .transpose();
+            done(result);
+        }
+    });
+    // AppKit retains the sampler and its block until selection or cancellation.
+    unsafe { objc2_app_kit::NSColorSampler::new().showSamplerWithSelectionHandler(&handler) };
+}

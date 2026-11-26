@@ -70,6 +70,8 @@ pub(crate) enum Capability {
     ClipboardWriteImage,
     #[serde(rename = "clipboard.writeText")]
     ClipboardWriteText,
+    #[serde(rename = "screen.pickColor")]
+    ScreenPickColor,
     #[serde(rename = "files.save")]
     FilesSave,
     #[serde(rename = "files.search")]
@@ -558,6 +560,7 @@ mod tests {
             "clipboard.capture",
             "clipboard.writeText",
             "clipboard.writeImage",
+            "screen.pickColor",
             "files.save",
             "files.search",
             "records",
@@ -565,6 +568,7 @@ mod tests {
         let parsed = validate(value).unwrap();
         assert!(parsed.has_capability(Capability::ClipboardCapture));
         assert!(parsed.has_capability(Capability::AiGenerateText));
+        assert!(parsed.has_capability(Capability::ScreenPickColor));
         assert!(parsed.has_capability(Capability::Records));
     }
 

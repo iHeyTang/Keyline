@@ -18,6 +18,7 @@ export async function copyResult(result: string) {
 - `clipboard.writeImage()` 需要声明 `clipboard.writeImage`。传入 `image/png` 类型的 `Blob`，上限为 64 MiB 和 16,777,216 像素。
 - 同时声明 `clipboard.capture` 和 `records` 可在扩展启用期间记录新复制的文本和图片。文本记录为 `{kind:"clipboard.text",text}`，图片记录为 `{kind:"clipboard.image",width,height,bytes}` 并含 `png` 附件。通过 `clipboard.captureStatus()` 读取录制状态，`clipboard.setCaptureEnabled(enabled)` 暂停或恢复。把已有记录复制回系统剪贴板时可传入 `{capture:false}`，避免给本扩展新增记录。
 - `records.subscribe(listener)` 在本扩展记录变更时调用监听函数，监听函数可以重新加载 `records.list()`。返回值用来取消订阅。
+- `screen.pickColor()` 需要声明 `screen.pickColor`。macOS 打开系统取色器，选取后返回 sRGB HEX，取消返回 `null`。
 - `files.save(name, data)` 需要在清单中声明 `files.save`。传入建议文件名和最大 96 MiB 的 `Blob`，由用户通过系统窗口选择保存位置。保存成功返回 `true`，取消返回 `false`，写入失败时抛错。
 - `ai.generateText({ system, prompt })` 使用 Keyline 配置的模型生成文本。`ai.getConfigurationKey()` 返回当前模型配置的标识，可用于区分本地缓存。生成时可传入 `configurationKey`，以便在配置变更时重新获取标识。这两个方法都需要声明 `ai.generateText`。
 - `navigation.back()` 返回 Keyline 的上一层。页面可通过取消 `Escape` 的默认行为，先关闭自己的浮层。

@@ -1162,6 +1162,7 @@ pub fn run() {
             extensions::commands::extension_run_command,
             extensions::web_commands::extension_web_command_reply,
             extensions::files::extension_view_save_file,
+            extensions::screen::extension_view_pick_color,
             extensions::local_files::extension_choose_folder,
             extensions::local_files::extension_local_files,
             extensions::hosts::extension_hosts,

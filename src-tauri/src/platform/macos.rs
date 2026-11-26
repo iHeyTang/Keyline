@@ -32,6 +32,7 @@ mod pinned_windows;
 mod system_colors;
 pub(crate) use dialogs::{panel_confirm, run_panel_modal};
 pub(crate) use pinned_windows::{install_pinned_window_shortcut, remove_pinned_window_shortcut, sync_pinned_window_levels};
+pub(crate) use system_colors::sample_screen_color;
 pub use system_colors::{observe_system_colors, read_system_colors, stop_observing_system_colors};
 
 pub type FocusAnchor = i32;

@@ -25,6 +25,7 @@ pub(crate) mod commands;
 pub(crate) mod custom_views;
 pub(crate) mod agent_plugins;
 pub(crate) mod files;
+pub(crate) mod screen;
 pub(crate) mod hosts;
 pub(crate) mod icons;
 pub(crate) mod local_files;
