@@ -106,7 +106,12 @@ export interface MoleStatus {
   readonly installed: boolean;
   readonly path?: string;
   readonly version?: string;
+  readonly canSlim?: boolean;
 }
+
+export type MoleInspection = { view: "analyze"; path?: string } | { view: "monitor" | "history"; path?: never };
+export type MoleTool = MoleInspection["view"] | "uninstall" | "purge" | "installer" | "optimize" | "slim"
+  | "cleanWhitelist" | "optimizeWhitelist" | "purgePaths" | "touchId" | "completion" | "update" | "remove";
 
 export interface MolePreview {
   readonly token: string;
@@ -179,6 +184,10 @@ export interface KeylineClient {
     install(): Promise<UtilityInstallResult>;
     preview(): Promise<MolePreview>;
     clean(input: { token: string }): Promise<UtilityCommandResult>;
+    inspect(input: MoleInspection): Promise<Record<string, unknown>>;
+    chooseFolder(): Promise<string | null>;
+    previewOptimization(): Promise<{ readonly code: number; readonly output: string }>;
+    open(input: { tool: MoleTool; mode: "preview" | "run" }): Promise<UtilityInstallResult>;
   };
   readonly homebrew: {
     status(): Promise<HomebrewStatus>;

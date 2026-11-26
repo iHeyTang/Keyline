@@ -322,6 +322,10 @@ function createClient() {
       install: () => request("mole.install", undefined, UTILITY_INSTALL_TIMEOUT_MS),
       preview: () => request("mole.preview", undefined, MOLE_PREVIEW_TIMEOUT_MS),
       clean: ({ token }) => request("mole.clean", { token }, UTILITY_CHANGE_TIMEOUT_MS),
+      inspect: ({ view, path }) => request("mole.inspect", { view, path }, UTILITY_READ_TIMEOUT_MS),
+      chooseFolder: () => request("mole.chooseFolder", undefined, UTILITY_INSTALL_TIMEOUT_MS),
+      previewOptimization: () => request("mole.previewOptimization", undefined, MOLE_PREVIEW_TIMEOUT_MS),
+      open: ({ tool, mode }) => request("mole.open", { tool, mode }, UTILITY_INSTALL_TIMEOUT_MS),
     },
     homebrew: {
       status: () => request("homebrew.status", undefined, UTILITY_STATUS_TIMEOUT_MS),
