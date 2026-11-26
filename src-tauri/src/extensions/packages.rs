@@ -38,6 +38,8 @@ pub struct PackageManifest {
     icon: Option<String>,
     pub(super) keywords: Vec<String>,
     capabilities: Vec<Capability>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    context_inputs: crate::context::ContextDemand,
     #[serde(skip_serializing_if = "Option::is_none")]
     matcher: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,6 +120,12 @@ impl PackageManifest {
 
     pub(super) fn has_capability(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
+    }
+
+    pub(super) fn collect_context_inputs(&self, enablement: &super::Enablement, fields: &mut crate::context::ContextDemand) {
+        if self.has_matcher() && super::enabled(enablement, &self.id) {
+            fields.extend(self.context_inputs.iter().copied());
+        }
     }
 
     fn has_legacy_tools(&self) -> bool {
@@ -457,6 +465,25 @@ mod tests {
             "search": { "layout": "comparison", "enterLabel": "Run" },
             "tool": { "type": "custom", "entry": "index.html" },
         })
+    }
+
+    #[test]
+    fn only_enabled_context_consumers_contribute_inputs() {
+        use crate::context::{ContextDemand, ContextField};
+        let mut data = manifest();
+        data["contextInputs"] = json!(["pointerColor", "pointerColor"]);
+        let mut enabled = super::super::Enablement::new();
+        let mut fields = ContextDemand::new();
+        validate(data.clone()).unwrap().collect_context_inputs(&enabled, &mut fields);
+        assert!(fields.is_empty()); // search-only
+        data["matcher"] = json!("matcher.js");
+        let consumer = validate(data).unwrap();
+        enabled.insert(consumer.id.clone(), false);
+        consumer.collect_context_inputs(&enabled, &mut fields);
+        assert!(fields.is_empty());
+        enabled.insert(consumer.id.clone(), true);
+        consumer.collect_context_inputs(&enabled, &mut fields);
+        assert_eq!(fields, [ContextField::PointerColor].into_iter().collect());
     }
 
     fn validate(value: Value) -> Result<PackageManifest, String> {

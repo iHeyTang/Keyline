@@ -96,7 +96,9 @@ export function ContextPanel() {
             (commands) => { if (isCurrent()) setCommands(commands); },
             (failure: unknown) => { if (isCurrent()) setError(errorMessage(failure)); },
           ),
-          Promise.all([registrations, readContextSelection(next)]).then(([extensions, context]) => {
+          registrations.then(async (extensions) => {
+            const includeImage = extensions.some(({ manifest, matcherSource }) => matcherSource && manifest.contextInputs?.includes("selectedImage"));
+            const context = await readContextSelection(next, includeImage);
             if (!isCurrent()) return;
             return matchCommands(extensions, { kind: "context", input: context }, (matches) => {
               if (isCurrent()) setRegisteredActions(contextRegisteredActions(extensions, context, matches));
@@ -396,7 +398,7 @@ export function ContextPanel() {
               onFocus={() => focusChoice(menuCommandId(action))}
               onClick={(event) => activate(index, event.detail > 0 || active >= 0)}>
               <span className="context-action-icon" aria-hidden="true">
-                <ExtensionIcon dataUrl={action.iconDataUrl} />
+                {action.swatch ? <span className="context-color-swatch" style={{ backgroundColor: action.swatch }} /> : <ExtensionIcon dataUrl={action.iconDataUrl} />}
               </span>
               <span className="context-action-title" title={action.detail}>{action.name}</span>
               <small aria-live="polite">{feedback?.id === menuCommandId(action) ? feedback.text : action.location}</small>
