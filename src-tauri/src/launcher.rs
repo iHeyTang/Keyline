@@ -493,7 +493,7 @@ async fn focus_context_detail(window: WebviewWindow, context_id: String) -> Resu
                 #[cfg(target_os = "macos")]
                 {
                     platform::focus_interactive_window(&detail).map_err(|error| error.to_string())?;
-                    context::set_passive_menu(None);
+                    context::set_passive_menu(&detail, None);
                 }
                 Ok(())
             };
@@ -590,7 +590,7 @@ fn set_context_panel_height(window: WebviewWindow, height: Option<u32>) -> Resul
                 }
                 #[cfg(target_os = "macos")]
                 if let Ok(Some(bounds)) = platform::context_menu_bounds(&window) {
-                    context::resize_passive_menu(bounds);
+                    context::resize_passive_menu(window.app_handle(), bounds);
                 }
             }
         })
@@ -694,7 +694,7 @@ pub(crate) fn close_panel(window: &WebviewWindow, restore: bool) -> tauri::Resul
     }
     #[cfg(target_os = "macos")]
     if window.label() == "context" {
-        context::set_passive_menu(None);
+        context::set_passive_menu(window, None);
     }
     raycast::close_window_views(window.app_handle(), window.label());
 
@@ -820,11 +820,12 @@ fn show_context_window(
         app.state::<ContextPanel>().0.lock().unwrap().take();
         return Err(error);
     }
+    window.emit("context-opened", ())?;
     #[cfg(target_os = "macos")]
     if let Ok(Some(bounds)) = platform::context_menu_bounds(&window) {
-        context::set_passive_menu(Some((id, bounds)));
+        context::set_passive_menu(&window, Some((id, bounds)));
     }
-    window.emit("context-opened", ())
+    Ok(())
 }
 
 fn context_size(height: u32) -> LogicalSize<f64> {
@@ -1120,6 +1121,7 @@ pub fn run() {
             context::context_permission_status,
             context::open_context_permissions,
             context::set_context_enabled,
+            context::set_context_hold_duration,
             ai::ai_settings,
             ai::ai_primary_language,
             ai::save_ai_settings,

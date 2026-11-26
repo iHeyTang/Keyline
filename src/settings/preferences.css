@@ -59,6 +59,11 @@
   color: var(--settings-positive);
 }
 
+.settings-control.context-hold-input {
+  width: 74px;
+  font-variant-numeric: tabular-nums;
+}
+
 .shortcut-settings-page .keyline-ui-shortcut-keys {
   --keyline-keycap-height: 22px;
   --keyline-keycap-font-size: 12px;
