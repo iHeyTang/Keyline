@@ -7,7 +7,7 @@ const GROUPS = [
   { id: "reference", title: "附件、产物与历史", description: "Read a reference or find archived conversation when available." },
   { id: "memory", title: "记忆", description: "Search, inspect, or change Keyline memories and task history." },
   { id: "web", title: "联网", description: "Search public information or read a public web page when enabled." },
-  { id: "background", title: "后台任务", description: "Delegate work, check its result, or set up work the user explicitly asks to schedule." },
+  { id: "background", title: "后台任务", description: "Choose how to handle lengthy independent work, check its result, or set up work the user explicitly asks to schedule." },
 ] as const;
 
 type BuiltInGroup = typeof GROUPS[number]["id"];

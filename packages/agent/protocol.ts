@@ -31,6 +31,13 @@ export interface ConversationMessage {
   text: string;
   attachments: Artifact[];
   createdAt: number;
+  replyTo?: MessageReference;
+}
+
+export interface MessageReference {
+  id: string;
+  role: ConversationMessage["role"];
+  excerpt: string;
 }
 
 export interface ToolExecution {
@@ -65,6 +72,7 @@ export interface Run {
   updatedAt: number;
   restartAfter?: number;
   backgroundTaskId?: string;
+  taskId?: string;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
   artifacts: Artifact[];
@@ -99,6 +107,8 @@ export interface BackgroundTask {
   updatedAt: number;
   runId?: string;
   sourceRunId?: string;
+  sourceMessageId?: string;
+  mode?: "foreground";
   scheduleId?: string;
   scheduledAt?: number;
   finishedAt?: number;
@@ -117,6 +127,7 @@ export interface BackgroundTaskDetail {
   task: BackgroundTask;
   run?: Run;
   messages: ConversationMessage[];
+  relatedMessages?: ConversationMessage[];
 }
 
 export type TaskScheduleCadence = "once" | "daily" | "weekly";
@@ -160,6 +171,8 @@ export interface Send {
   text: string;
   attachments?: (string | { name: string; mimeType: string; base64: string })[];
   connection: Connection;
+  replyTo?: string;
+  taskId?: string;
 }
 
 export interface HostToolResult {

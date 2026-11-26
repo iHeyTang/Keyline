@@ -2,11 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
-import type { BackgroundTask, BackgroundTaskDetail, ExtensionHandoff, TaskSchedule } from "../../packages/agent/protocol.ts";
+import type { BackgroundTask, BackgroundTaskDetail, ExtensionHandoff, MessageReference, TaskSchedule } from "../../packages/agent/protocol.ts";
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
 import { AgentBrainGlyph, AgentGlyph } from "./AgentGlyph";
 import { AgentLoading } from "./AgentLoading";
-import { AgentMarkdown } from "./AgentMarkdown";
+import { AgentMarkdown, agentInternalLink } from "./AgentMarkdown";
 import { AgentTasks, AgentTaskStatus, TaskArrow } from "./AgentTasks";
 import { addAgentDraftInput, emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { getAgentToolPresentation, type AgentToolCall } from "./agent-tool-presentation";
@@ -28,6 +28,7 @@ interface Message {
   text: string;
   attachments?: Artifact[];
   createdAt?: number;
+  replyTo?: MessageReference;
 }
 
 interface ThinkingStep {
@@ -48,6 +49,7 @@ interface Run {
   updatedAt?: number;
   restartAfter?: number;
   backgroundTaskId?: string;
+  taskId?: string;
   thinking?: ThinkingStep[];
   tools?: AgentToolCall[];
   artifacts?: Artifact[];
@@ -423,12 +425,24 @@ function AgentRunOutcome({ run, onOpenExtension }: { run: Run; onOpenExtension(e
   </>;
 }
 
-function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenExtension }: {
+function AgentMessageQuote({ reference, onOpenMessage, label }: {
+  reference: MessageReference;
+  onOpenMessage(id: string): void;
+  label?: string;
+}) {
+  return <button className="agent-message-quote" type="button" onClick={() => onOpenMessage(reference.id)}
+    title="查看原消息">
+    <strong>{label ?? (reference.role === "user" ? "你" : "Agent")}</strong><span>{reference.excerpt}</span>
+  </button>;
+}
+
+function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenMessage, onOpenExtension }: {
   task: BackgroundTask;
   attempt: Pick<BackgroundTask, "status" | "error" | "result">;
-  source?: string;
+  source?: MessageReference;
   onOpen(): void;
   onOpenLink(url: string): void;
+  onOpenMessage(id: string): void;
   onOpenExtension(extension: ExtensionHandoff): Promise<void>;
 }) {
   return <div className="agent-reply agent-task-receipt">
@@ -438,11 +452,12 @@ function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenExt
         <button type="button" className="agent-task-reference" onClick={onOpen}>
           <span>
             <strong>{task.title}</strong>
-            {source && source !== task.title && <span className="agent-task-source" title={source}>{source}</span>}
+            {!source && task.text !== task.title && <span className="agent-task-source" title={task.text}>{task.text}</span>}
           </span>
           <AgentTaskStatus status={attempt.status} />
           <TaskArrow />
         </button>
+        {source && <AgentMessageQuote reference={source} onOpenMessage={onOpenMessage} label="原消息" />}
         {attempt.result?.text && <AgentMarkdown text={attempt.result.text}
           incomplete={attempt.status !== "completed"} onOpenLink={onOpenLink} />}
         {attempt.error && <p className="agent-task-run-error" role="status">{attempt.error}</p>}
@@ -452,20 +467,34 @@ function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenExt
   </div>;
 }
 
-function AgentConversationMessage({ message, incomplete, onOpenLink }: {
+function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessage, onQuote, onTopic, focused, referenceable = true }: {
   message: Message;
   incomplete: boolean;
   onOpenLink(url: string): void;
+  onOpenMessage(id: string): void;
+  onQuote?(message: Message): void;
+  onTopic?(message: Message): void;
+  focused?: boolean;
+  referenceable?: boolean;
 }) {
   const assistant = message.role === "assistant";
-  return <article className="agent-message" data-role={message.role} aria-label={assistant ? "Agent" : "你"}>
+  const { replyTo } = message;
+  const hasContent = Boolean(message.text || message.attachments?.length);
+  const canReference = referenceable && hasContent && (onQuote || onTopic);
+  return <article className="agent-message" data-role={message.role} aria-label={assistant ? "Agent" : "你"}
+    data-message-id={message.id} data-message-highlight={focused || undefined} tabIndex={-1}>
     {assistant && <AgentGlyph size={18} />}
     <div>
+      {replyTo && <AgentMessageQuote reference={replyTo} onOpenMessage={onOpenMessage} />}
       {message.text && (assistant
         ? <AgentMarkdown text={message.text} incomplete={incomplete} onOpenLink={onOpenLink} />
         : <p className="agent-user-text">{message.text}</p>)}
       {Boolean(message.attachments?.length) && <div className="agent-attachments">
         {message.attachments?.map((attachment) => <span key={attachment.id}><b>{attachment.name}</b></span>)}
+      </div>}
+      {canReference && <div className="agent-message-actions">
+        {onQuote && <Button variant="text" size="small" onClick={() => onQuote(message)}>引用</Button>}
+        {onTopic && <Button variant="text" size="small" onClick={() => onTopic(message)}>围绕这条继续</Button>}
       </div>}
     </div>
   </article>;
@@ -575,6 +604,8 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   onOpenExtension(extension: ExtensionHandoff): Promise<void>;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [archive, setArchive] = useState<Snapshot>();
+  const [jumpTarget, setJumpTarget] = useState<{ id: string; selection: number }>();
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -593,17 +624,55 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   const historyTop = useRef(0);
   const earlierAnchor = useRef<{ height: number; top: number } | undefined>(undefined);
   const changingConversation = useRef(false);
+  const anchorRequest = useRef(0);
+  const creatingTopic = useRef(false);
   const submittedFromSearch = useRef<string | undefined>(undefined);
   const pending = submitting || Boolean(searchSubmission);
   const active = snapshot?.runs.find((run) => run.status === "running" && !run.backgroundTaskId);
+  const visibleHistory = archive ?? snapshot;
+  const historyWindows = useRef({ latest: snapshot, visible: visibleHistory });
   const lastRun = snapshot?.runs.at(-1);
-  const canSubmit = Boolean(snapshot && !pending && !restarting && !moving && !picking && (draft.text.trim() || draft.attachments.length));
-  const canSend = canSubmit && !active;
+  const canSend = Boolean(snapshot && !pending && !restarting && !moving && !active && !picking
+    && (draft.text.trim() || draft.attachments.length));
   const hasCurrentMessages = Boolean(lastRun && lastRun.restartAfter === undefined);
   const canRestart = hasCurrentMessages && !pending && !active && !restarting && !moving && !picking && !loadingEarlier;
-  const openLink = useCallback((url: string) => {
-    void invoke("agent_open_link", { url }).catch((failure) => setError(displayError(failure)));
+  useLayoutEffect(() => {
+    historyWindows.current = { latest: snapshot, visible: visibleHistory };
+  }, [snapshot, visibleHistory]);
+
+  const openMessage = useCallback(async (id: string) => {
+    const selection = ++anchorRequest.current;
+    setError("");
+    setSection("conversation");
+    try {
+      const { latest, visible } = historyWindows.current;
+      if (!visible?.messages.some((message) => message.id === id)) {
+        const window = latest?.messages.some((message) => message.id === id)
+          ? undefined : await invoke<Snapshot>("agent_history_anchor", { messageId: id });
+        if (selection !== anchorRequest.current) return;
+        if (window && !window.messages.some((message) => message.id === id)) throw new Error("找不到这条消息。");
+        setArchive(window);
+      }
+      pinned.current = false;
+      setShowLatest(true);
+      setJumpTarget({ id, selection });
+    } catch (failure) {
+      if (selection === anchorRequest.current) setError(displayError(failure));
+    }
   }, []);
+
+  const openTasks = useCallback((id?: string) => {
+    ++anchorRequest.current;
+    setSelectedTaskId(id);
+    setSection("tasks");
+  }, []);
+
+  const openLink = useCallback((url: string) => {
+    const target = agentInternalLink(url);
+    if (target?.kind === "message") void openMessage(target.id);
+    else if (target?.kind === "task") openTasks(target.id);
+    else if (/^https?:\/\//i.test(url)) void invoke("agent_open_link", { url }).catch((failure) => setError(displayError(failure)));
+  }, [openMessage, openTasks]);
 
   async function refresh() {
     const latest = await invoke<Snapshot>("agent_snapshot");
@@ -611,14 +680,15 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   }
 
   async function loadEarlier() {
-    const beforeRunId = snapshot?.runs[0]?.id;
+    const beforeRunId = visibleHistory?.runs[0]?.id;
     if (!beforeRunId || loadingEarlier || restarting) return;
     setLoadingEarlier(true);
     setError("");
     try {
       const earlier = await invoke<Snapshot>("agent_snapshot", { beforeRunId });
       if (history.current) earlierAnchor.current = { height: history.current.scrollHeight, top: history.current.scrollTop };
-      setSnapshot((current) => !current || current.runs[0]?.id !== beforeRunId ? current : {
+      const update = archive ? setArchive : setSnapshot;
+      update((current) => !current || current.runs[0]?.id !== beforeRunId ? current : {
         ...current,
         hasEarlier: earlier.hasEarlier,
         runs: [...earlier.runs, ...current.runs],
@@ -679,13 +749,16 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     const area = history.current;
     if (area && pinned.current) area.scrollTop = area.scrollHeight;
   }, []);
-  useLayoutEffect(fitComposer, [draft.text, draft.attachments.length, section, fitComposer]);
+  useLayoutEffect(fitComposer, [draft.text, draft.attachments.length, draft.replyTo, draft.task, section, fitComposer]);
   useEffect(() => {
     window.addEventListener("resize", fitComposer);
     return () => window.removeEventListener("resize", fitComposer);
   }, [fitComposer]);
 
   function followLatest() {
+    ++anchorRequest.current;
+    setArchive(undefined);
+    setJumpTarget(undefined);
     pinned.current = true;
     setShowLatest(false);
     const area = history.current;
@@ -699,7 +772,14 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     if (!area) return;
     if (anchor) area.scrollTop = anchor.top + area.scrollHeight - anchor.height;
     else if (pinned.current) area.scrollTop = area.scrollHeight;
-  }, [snapshot, section]);
+  }, [visibleHistory, section]);
+
+  useLayoutEffect(() => {
+    if (section !== "conversation" || !jumpTarget) return;
+    const target = history.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(jumpTarget.id)}"]`);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+  }, [jumpTarget, section]);
 
   function addFiles(files: File[]) {
     if (!files.length || pending || picking) return;
@@ -736,10 +816,9 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     if (canSend) void submit(draft);
   }
 
-  async function submit(submission: AgentDraft, mode: "chat" | "search" | "background" = "chat") {
-    const fromSearch = mode === "search";
+  async function submit(submission: AgentDraft, fromSearch = false) {
     function preserveSearchSubmission(failure: unknown) {
-      onDraftChange((current) => current.text.trim() || current.attachments.length
+      onDraftChange((current) => current.text.trim() || current.attachments.length || current.replyTo || current.task
         ? addAgentDraftInput(current, submission.text, submission.attachments)
         : submission);
       setError(displayError(failure) + " 这条消息已保留在输入框。");
@@ -753,7 +832,7 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     setError("");
     let accepted = false;
     try {
-      if (active && mode !== "background") throw "Agent 正在处理另一条消息。";
+      if (active) throw "Agent 正在处理另一条消息。";
       const attachments = [];
       for (const { contextId, file, name, id, type } of submission.attachments) {
         if (file) {
@@ -763,8 +842,9 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
           attachments.push({ contextId, id });
         }
       }
-      await invoke(mode === "background" ? "agent_task_submit" : "agent_send", {
-        request: { requestId: submission.requestId, text: submission.text, attachments },
+      await invoke("agent_send", {
+        request: { requestId: submission.requestId, text: submission.text, attachments,
+          replyTo: submission.replyTo?.id, taskId: submission.task?.id },
       });
       accepted = true;
       if (!fromSearch) onDraftChange((current) => current === submission ? emptyAgentDraft() : current);
@@ -786,7 +866,7 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     if (!searchSubmission || submittedFromSearch.current === searchSubmission.requestId) return;
     submittedFromSearch.current = searchSubmission.requestId;
     onTakeSearchSubmission(searchSubmission);
-    void submit(searchSubmission, "search");
+    void submit(searchSubmission, true);
   });
   useEffect(() => { sendFromSearch(); }, [searchSubmission]);
 
@@ -838,9 +918,34 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     }
   }
 
-  function openTasks(id?: string) {
-    setSelectedTaskId(id);
-    setSection("tasks");
+  function stageTask(task: BackgroundTask) {
+    onDraftChange((current) => ({ ...current, task: { id: task.id, title: task.title }, requestId: crypto.randomUUID() }));
+    setSection("conversation");
+    composer.current?.focus({ preventScroll: true });
+  }
+
+  function quoteMessage(message: Message) {
+    const excerpt = message.text.replace(/\s+/g, " ").trim().slice(0, 180)
+      || message.attachments?.map(({ name }) => name).join("、") || "这条消息";
+    onDraftChange((current) => ({ ...current,
+      replyTo: { id: message.id, role: message.role, excerpt }, requestId: crypto.randomUUID(),
+    }));
+    composer.current?.focus({ preventScroll: true });
+  }
+
+  async function createTopic(message: Message) {
+    if (creatingTopic.current) return;
+    creatingTopic.current = true;
+    setError("");
+    try {
+      const task = await invoke<BackgroundTask>("agent_task_create_topic", { messageId: message.id });
+      setSnapshot((current) => current && ({ ...current, tasks: mergeTaskPages(current.tasks, [task]) }));
+      stageTask(task);
+    } catch (failure) {
+      setError(displayError(failure));
+    } finally {
+      creatingTopic.current = false;
+    }
   }
 
   function renderTaskRun({ run, messages }: BackgroundTaskDetail) {
@@ -849,14 +954,18 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     return <div className="agent-reply">
       <AgentRunProgress run={run} onOpenLink={openLink} />
       {replies.map((message) => <AgentConversationMessage key={message.id} message={message}
-        incomplete={run.status !== "completed" && run.phase !== "answer"} onOpenLink={openLink} />)}
+        incomplete={run.status !== "completed" && run.phase !== "answer"} onOpenLink={openLink}
+        onOpenMessage={(id) => void openMessage(id)} />)}
       <AgentRunOutcome run={run} onOpenExtension={onOpenExtension} />
     </div>;
   }
 
-  const runs = new Map(snapshot?.runs.map((run) => [run.id, run]));
+  const runs = new Map(visibleHistory?.runs.map((run) => [run.id, run]));
+  const tasks = mergeTaskPages(archive?.tasks, snapshot?.tasks);
+  const taskTitles = new Map(tasks.map(({ id, title }) => [id, title]));
+  const messagesById = new Map(visibleHistory?.messages.map((message) => [message.id, message]));
   const turns = new Map<string, { prompts: Message[]; replies: Message[] }>();
-  for (const message of snapshot?.messages ?? []) {
+  for (const message of visibleHistory?.messages ?? []) {
     let turn = turns.get(message.runId);
     if (!turn) {
       turn = { prompts: [], replies: [] };
@@ -864,20 +973,29 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     }
     (message.role === "user" ? turn.prompts : turn.replies).push(message);
   }
+  const mainMessageActions = {
+    onOpenLink: openLink,
+    onOpenMessage: (id: string) => void openMessage(id),
+    onQuote: pending ? undefined : quoteMessage,
+    onTopic: pending ? undefined : (message: Message) => void createTopic(message),
+  };
   const timeline: { key: string; at: number; content: ReactNode }[] = [];
   for (const [runId, { prompts, replies }] of turns) {
     const run = runs.get(runId);
     const start = run?.createdAt ?? prompts[0]?.createdAt ?? 0;
     timeline.push({ key: runId, at: start, content: <>
+      {run?.taskId && <Button variant="text" size="small" className="agent-turn-task"
+        onClick={() => openTasks(run.taskId)}>{taskTitles.get(run.taskId) ?? "查看任务"}</Button>}
       {prompts.map((message) => <AgentConversationMessage key={message.id} message={message}
-        incomplete={false} onOpenLink={openLink} />)}
+        incomplete={false} {...mainMessageActions} focused={jumpTarget?.id === message.id} />)}
     </> });
     if (!run?.backgroundTaskId) {
       const replyAt = replies.at(-1)?.createdAt ?? run?.updatedAt ?? start;
       timeline.push({ key: `${runId}-reply`, at: replyAt, content: <div className="agent-reply">
         {run && <AgentRunProgress run={run} onOpenLink={openLink} />}
         {replies.map((message) => <AgentConversationMessage key={message.id} message={message}
-          incomplete={Boolean(run && run.status !== "completed" && run.phase !== "answer")} onOpenLink={openLink} />)}
+          incomplete={Boolean(run && run.status !== "completed" && run.phase !== "answer")}
+          {...mainMessageActions} focused={jumpTarget?.id === message.id} referenceable={run?.status !== "running"} />)}
         {run && <AgentRunOutcome run={run} onOpenExtension={onOpenExtension} />}
       </div> });
     }
@@ -891,8 +1009,9 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
       </div> });
     }
   }
-  const earliest = snapshot?.hasEarlier ? snapshot.runs[0]?.createdAt ?? 0 : 0;
-  for (const task of snapshot?.tasks ?? []) {
+  const earliest = visibleHistory?.hasEarlier ? visibleHistory.runs[0]?.createdAt ?? 0 : 0;
+  for (const task of (archive ? archive.tasks ?? [] : tasks)) {
+    if (task.mode === "foreground") continue;
     if (task.createdAt >= earliest) timeline.push({
       key: task.id, at: task.createdAt, content: <button type="button" className="agent-task-reference agent-task-start"
         onClick={() => openTasks(task.id)}>
@@ -901,14 +1020,18 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
         <TaskArrow />
       </button>,
     });
-    const source = (task.sourceRunId && turns.get(task.sourceRunId)?.prompts[0]?.text) || task.text;
+    const sourceMessage = task.sourceMessageId ? messagesById.get(task.sourceMessageId)
+      : task.sourceRunId ? turns.get(task.sourceRunId)?.prompts[0] : undefined;
+    const sourceId = task.sourceMessageId ?? sourceMessage?.id;
+    const source: MessageReference | undefined = sourceId ? { id: sourceId, role: sourceMessage?.role ?? "user",
+      excerpt: sourceMessage?.text || task.text || task.title } : undefined;
     const attempts = [...(task.previousAttempts ?? []), task];
     for (const attempt of attempts) {
       if (attempt.finishedAt === undefined || attempt.finishedAt < earliest) continue;
       timeline.push({
         key: `${task.id}-${attempt.runId ?? attempt.finishedAt}`, at: attempt.finishedAt,
         content: <AgentTaskReceipt task={task} attempt={attempt} source={source} onOpen={() => openTasks(task.id)}
-          onOpenLink={openLink} onOpenExtension={onOpenExtension} />,
+          onOpenLink={openLink} onOpenMessage={(id) => void openMessage(id)} onOpenExtension={onOpenExtension} />,
       });
     }
   }
@@ -917,6 +1040,7 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
   function back() {
     if (section === "tasks" && selectedTaskId) setSelectedTaskId(undefined);
     else if (section !== "conversation") setSection("conversation");
+    else if (archive) followLatest();
     else onBack();
   }
 
@@ -929,14 +1053,15 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
     <ExtensionViewHeader title="Agent" onBack={back}>
       <div className="agent-header-actions">
         <Button variant="text" aria-pressed={section === "tasks"} disabled={restarting}
-          onClick={() => section === "tasks" ? setSection("conversation") : openTasks()}>后台任务</Button>
+          onClick={() => section === "tasks" ? setSection("conversation") : openTasks()}>任务</Button>
         <Button variant="text" aria-pressed={section === "memory"} disabled={restarting}
           onClick={() => setSection(section === "memory" ? "conversation" : "memory")}>记忆</Button>
         <Button variant="text" onClick={() => void invoke("show_settings", { page: "agent" }).catch((failure) => setError(displayError(failure)))}>Agent 设置</Button>
       </div>
     </ExtensionViewHeader>
-    {section === "tasks" ? <AgentTasks tasks={snapshot?.tasks ?? []} schedules={snapshot?.schedules ?? []}
+    {section === "tasks" ? <AgentTasks tasks={tasks} schedules={snapshot?.schedules ?? []}
       selectedTaskId={selectedTaskId} onSelectTask={setSelectedTaskId} onRefresh={refresh} renderRun={renderTaskRun}
+      onContinue={stageTask} onOpenMessage={(id) => void openMessage(id)}
       onLoadEarlier={beforeTaskId ? loadEarlierTasks : undefined} />
       : section === "memory" ? <AgentMemory entries={snapshot?.memory} active={pending || Boolean(active)} onRefresh={refresh} /> : <>
       <div className="agent-conversation">
@@ -947,7 +1072,7 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
           setShowLatest(!pinned.current);
         }}>
           <div className="agent-history-inner">
-            {snapshot?.hasEarlier && <Button variant="text" className="agent-earlier" disabled={loadingEarlier || restarting}
+            {visibleHistory?.hasEarlier && <Button variant="text" className="agent-earlier" disabled={loadingEarlier || restarting}
               onClick={() => void loadEarlier()}>{loadingEarlier ? "正在读取…" : "查看更早的消息"}</Button>}
             {timeline.length === 0 && (!snapshot && !error ? <AgentLoading label="正在读取对话…" /> : <div className="agent-empty">
               <AgentGlyph size={26} />
@@ -961,7 +1086,9 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
             {timeline.map(({ key, content }) => <div key={key} className="agent-turn">{content}</div>)}
           </div>
         </div>
-        {showLatest && timeline.length > 0 && <Button variant="glass" size="large" iconOnly className="agent-latest"
+        {archive
+          ? <Button variant="glass" size="small" className="agent-latest" onClick={followLatest}>回到最新</Button>
+          : showLatest && timeline.length > 0 && <Button variant="glass" size="large" iconOnly className="agent-latest"
           aria-label="回到底部" title="回到底部" onClick={followLatest}>
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"
             stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
@@ -978,6 +1105,22 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
         }}>
         {error && <p className="agent-composer-notice agent-error" role="alert">{error}</p>}
         <div className="agent-composer-box">
+          {(draft.task || draft.replyTo) && <div className="agent-draft-references">
+            {draft.task && <div className="agent-draft-reference">
+              <button className="agent-draft-reference-link" type="button" onClick={() => openTasks(draft.task?.id)}>
+                <strong>继续任务</strong><span>{draft.task.title}</span>
+              </button>
+              <Button variant="text" size="small" iconOnly disabled={pending} aria-label="移除任务"
+                onClick={() => onDraftChange((current) => ({ ...current, task: undefined, requestId: crypto.randomUUID() }))}>×</Button>
+            </div>}
+            {draft.replyTo && <div className="agent-draft-reference">
+              <button className="agent-draft-reference-link" type="button" onClick={() => draft.replyTo && void openMessage(draft.replyTo.id)}>
+                <strong>引用{draft.replyTo.role === "user" ? "你的消息" : " Agent"}</strong><span>{draft.replyTo.excerpt}</span>
+              </button>
+              <Button variant="text" size="small" iconOnly disabled={pending} aria-label="移除引用"
+                onClick={() => onDraftChange((current) => ({ ...current, replyTo: undefined, requestId: crypto.randomUUID() }))}>×</Button>
+            </div>}
+          </div>}
           <div className="agent-attachments">
             {draft.attachments.map((attachment) => <span key={attachment.id}>
               <b title={attachment.name}>{attachment.name}</b>
@@ -1017,23 +1160,22 @@ export function AgentView({ draft, onDraftChange, searchSubmission, onTakeSearch
                 )} />
             )}
             <div className="agent-composer-submit">
-              {canSubmit && <Button variant="text" onClick={() => void submit(draft, "background")}>在后台处理</Button>}
               {active && <Button variant="text" disabled={moving || stopping || submitting} aria-busy={moving}
                 onClick={() => void moveToBackground()}>在后台继续</Button>}
-            {active
-              ? <Button variant="filled" iconOnly disabled={stopping || moving}
-                aria-label={stopping ? "正在停止" : "停止"} title="停止" onClick={() => void stop()}>
-                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-                  <rect x="4" y="4" width="8" height="8" rx="1.5" />
-                </svg>
-              </Button>
-              : <Button variant="filled" iconOnly type="submit" disabled={!canSend} aria-label="发送"
-                title="回车发送 · Shift+回车换行" aria-keyshortcuts="Enter">
-                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                  strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M8 12.5v-9m-3.5 3.5L8 3.5 11.5 7" />
-                </svg>
-              </Button>}
+              {active
+                ? <Button variant="filled" iconOnly disabled={stopping || moving}
+                  aria-label={stopping ? "正在停止" : "停止"} title="停止" onClick={() => void stop()}>
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                    <rect x="4" y="4" width="8" height="8" rx="1.5" />
+                  </svg>
+                </Button>
+                : <Button variant="filled" iconOnly type="submit" disabled={!canSend} aria-label="发送"
+                  title="回车发送 · Shift+回车换行" aria-keyshortcuts="Enter">
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                    strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M8 12.5v-9m-3.5 3.5L8 3.5 11.5 7" />
+                  </svg>
+                </Button>}
             </div>
           </div>
         </div>

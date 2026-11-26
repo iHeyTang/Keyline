@@ -1,3 +1,5 @@
+import type { MessageReference } from "../../packages/agent/protocol.ts";
+
 export interface AgentDraftAttachment {
   id: string;
   name: string;
@@ -10,6 +12,8 @@ export interface AgentDraft {
   requestId: string;
   text: string;
   attachments: AgentDraftAttachment[];
+  replyTo?: MessageReference;
+  task?: { id: string; title: string };
 }
 
 export function emptyAgentDraft(): AgentDraft {
@@ -24,6 +28,7 @@ export function addAgentDraftInput(draft: AgentDraft, text: string, attachments:
   const hasText = Boolean(text.trim()) && draft.text.trim() !== text.trim();
   if (!hasText && next.length === draft.attachments.length) return draft;
   return {
+    ...draft,
     requestId: crypto.randomUUID(),
     text: hasText ? (draft.text.trim() ? draft.text + "\n\n" + text : text) : draft.text,
     attachments: next,

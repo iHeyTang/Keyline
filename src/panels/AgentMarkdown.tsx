@@ -9,6 +9,13 @@ interface AgentMarkdownProps {
   onOpenLink: (href: string) => void;
 }
 
+const internalLink = /^keyline:\/\/(message|task)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$/u;
+
+export function agentInternalLink(href: string) {
+  const match = href.match(internalLink);
+  return match?.[0] === href ? { kind: match[1], id: match[2].toLowerCase() } : undefined;
+}
+
 function externalUrl(href: string): string | undefined {
   if (!/^https?:\/\//i.test(href)) return undefined;
   try {
@@ -29,7 +36,9 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
         return <a {...attributes} href={href}
           aria-describedby={description === "footnote-label" ? footnoteLabelId : description}>{children}</a>;
       }
-      return <button type="button" role="link" className="agent-markdown-link" title={href}
+      const internal = agentInternalLink(href);
+      const title = internal ? internal.kind === "task" ? "查看任务" : "查看原消息" : href;
+      return <button type="button" role="link" className="agent-markdown-link" title={title}
         onClick={() => onOpenLink(href)}>{children}</button>;
     },
     h2: ({ node: _, id, ...attributes }) =>
@@ -50,9 +59,11 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
         footnoteLabelProperties: {},
         footnoteBackLabel: "返回引用处",
       }}
-      urlTransform={(url, key) => key === "href"
-        ? url.startsWith(`#${footnotePrefix}`) ? url : externalUrl(url)
-        : undefined}
+      urlTransform={(url, key) => {
+        if (key !== "href") return;
+        if (url.startsWith(`#${footnotePrefix}`) || agentInternalLink(url)) return url;
+        return externalUrl(url);
+      }}
       components={components}
     >
       {incomplete ? remend(text, { katex: false, linkMode: "text-only", singleTilde: false }) : text}

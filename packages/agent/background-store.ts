@@ -2,14 +2,23 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { BackgroundTask, RunStatus, TaskSchedule, TaskScheduleInput } from "./protocol.ts";
 
-export type BackgroundTaskInput = Pick<BackgroundTask, "title" | "text" | "sourceRunId"> & {
+export type BackgroundTaskInput = Pick<BackgroundTask, "title" | "text" | "sourceRunId" | "sourceMessageId"> & {
   requestId: string;
   attachments?: string[];
 };
 
 export type ScheduleInput = TaskScheduleInput;
 
-type TaskRow = Omit<BackgroundTask, "runId" | "sourceRunId" | "scheduleId" | "scheduledAt" | "finishedAt" | "error"> & {
+interface WorkRun {
+  id: string;
+  status: RunStatus;
+  updatedAt: number;
+  error?: string | null;
+}
+
+type TaskRow = Omit<BackgroundTask, "mode" | "runId" | "sourceRunId" | "sourceMessageId" | "scheduleId" | "scheduledAt" | "finishedAt" | "error"> & {
+  mode: "foreground" | null;
+  sourceMessageId: string | null;
   runId: string | null;
   sourceRunId: string | null;
   scheduleId: string | null;
@@ -24,14 +33,17 @@ type ScheduleRow = Omit<TaskSchedule, "enabled" | "nextAt"> & {
 };
 
 const taskColumns = `id, title, text, status, run_id AS runId, source_run_id AS sourceRunId,
+  mode, COALESCE(source_message_id, (SELECT user_id FROM runs WHERE id = background_tasks.source_run_id)) AS sourceMessageId,
   schedule_id AS scheduleId, scheduled_at AS scheduledAt, error, finished_at AS finishedAt,
   created_at AS createdAt, updated_at AS updatedAt`;
 const scheduleColumns = `id, title, text, starts_at AS startsAt, time_zone AS timeZone, cadence, enabled,
   next_at AS nextAt, created_at AS createdAt, updated_at AS updatedAt`;
 
-function taskFromRow({ runId, sourceRunId, scheduleId, scheduledAt, finishedAt, error, ...task }: TaskRow): BackgroundTask {
+function taskFromRow({ mode, runId, sourceRunId, sourceMessageId, scheduleId, scheduledAt, finishedAt, error, ...task }: TaskRow): BackgroundTask {
   return {
     ...task,
+    ...(mode ? { mode } : {}),
+    ...(sourceMessageId ? { sourceMessageId } : {}),
     ...(runId ? { runId } : {}),
     ...(sourceRunId ? { sourceRunId } : {}),
     ...(scheduleId ? { scheduleId } : {}),
@@ -123,13 +135,17 @@ export class BackgroundStore {
         id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL, text TEXT NOT NULL,
         attachments TEXT NOT NULL, status TEXT NOT NULL, run_id TEXT REFERENCES runs(id),
         source_run_id TEXT REFERENCES runs(id), schedule_id TEXT, scheduled_at INTEGER,
-        error TEXT, finished_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        error TEXT, finished_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        mode TEXT, source_message_id TEXT
       ) STRICT;
       CREATE INDEX IF NOT EXISTS background_tasks_queue_idx ON background_tasks(status, updated_at);
       CREATE INDEX IF NOT EXISTS background_tasks_run_idx ON background_tasks(run_id);
       CREATE INDEX IF NOT EXISTS background_tasks_updated_idx ON background_tasks(updated_at);
       CREATE INDEX IF NOT EXISTS task_schedules_due_idx ON task_schedules(enabled, next_at);
     `);
+    const columns = this.db.prepare("PRAGMA table_info(background_tasks)").all();
+    if (!columns.some(({ name }) => name === "mode")) this.db.exec("ALTER TABLE background_tasks ADD COLUMN mode TEXT");
+    if (!columns.some(({ name }) => name === "source_message_id")) this.db.exec("ALTER TABLE background_tasks ADD COLUMN source_message_id TEXT");
   }
 
   task(id: string) {
@@ -145,14 +161,53 @@ export class BackgroundStore {
   }
 
   createTask(input: BackgroundTaskInput, at: number, schedule?: { id: string; at: number }) {
-    const { requestId, title, text, sourceRunId, attachments = [] } = input;
+    const { requestId, title, text, sourceRunId, sourceMessageId, attachments = [] } = input;
     this.db.prepare(`INSERT INTO background_tasks
-      (id, request_id, title, text, attachments, status, source_run_id, schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
+      (id, request_id, title, text, attachments, status, source_run_id, source_message_id, schedule_id, scheduled_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(randomUUID(), requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
-        schedule?.id ?? null, schedule?.at ?? null, at, at);
+        sourceMessageId ?? null, schedule?.id ?? null, schedule?.at ?? null, at, at);
     return this.findRequest(requestId)!;
+  }
+
+  createForegroundTask(input: BackgroundTaskInput, run: WorkRun, at: number) {
+    const task = this.createTask(input, at);
+    this.db.prepare(`UPDATE background_tasks
+      SET mode = 'foreground', run_id = ?, status = ?, error = ?, finished_at = ? WHERE id = ?`)
+      .run(run.id, run.status, run.error ?? null, run.status === "running" ? null : run.updatedAt, task.id);
+    return this.task(task.id);
+  }
+
+  continueForegroundTask(id: string, runId: string, at: number) {
+    this.db.prepare(`UPDATE background_tasks SET run_id = ?, status = 'running', error = NULL,
+      finished_at = NULL, updated_at = ? WHERE id = ? AND mode = 'foreground'
+      AND status NOT IN ('running', 'queued')`).run(runId, at, id);
+    return this.task(id);
+  }
+
+  moveForegroundTask(id: string, runId: string, input: { text: string; attachments: string[] }, at: number) {
+    const moved = this.db.prepare(`UPDATE background_tasks
+      SET mode = NULL, run_id = ?, status = 'running', error = NULL, finished_at = NULL,
+        text = ?, attachments = ?, updated_at = ?
+      WHERE id = ? AND mode = 'foreground' AND (run_id = ? OR status NOT IN ('running', 'queued'))`)
+      .run(runId, input.text, JSON.stringify(input.attachments), at, id, runId);
+    return moved.changes === 1 ? this.task(id) : undefined;
+  }
+
+  searchWork(query: string) {
+    const terms = [...new Set([...new Intl.Segmenter(undefined, { granularity: "word" }).segment(query)]
+      .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1).map(({ segment }) => segment.toLowerCase()))].slice(0, 8);
+    const rows = this.db.prepare(`WITH matches AS (
+      SELECT rowid AS chronology, ${taskColumns},
+        5 * (instr(id, ?) = 1) + 4 * (instr(lower(title), lower(?)) > 0) + 2 * (instr(lower(text), lower(?)) > 0)
+        + COALESCE((SELECT SUM(2 * (instr(lower(title), value) > 0) + (instr(lower(text), value) > 0))
+                    FROM json_each(?)), 0) AS relevance
+      FROM background_tasks
+    )
+    SELECT * FROM matches WHERE ? = '' OR relevance > 0 ORDER BY relevance DESC, updatedAt DESC, chronology DESC LIMIT 8`)
+      .all(query, query, query, JSON.stringify(terms), query) as unknown as (TaskRow & { chronology: number; relevance: number })[];
+    return rows.map(({ chronology: _, relevance: _score, ...task }) => taskFromRow(task));
   }
 
   nextTask() {
@@ -193,7 +248,7 @@ export class BackgroundStore {
     this.ensureQueueCapacity();
     const queued = this.db.prepare(`UPDATE background_tasks SET status = 'queued', run_id = NULL,
       error = NULL, finished_at = NULL, updated_at = ?
-      WHERE id = ? AND status IN ('stopped', 'failed', 'interrupted')`).run(at, id);
+      WHERE id = ? AND mode IS NULL AND status IN ('stopped', 'failed', 'interrupted')`).run(at, id);
     if (queued.changes !== 1) throw new Error("只能重试已停止、失败或中断的后台任务。");
   }
 

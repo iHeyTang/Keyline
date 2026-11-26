@@ -87,6 +87,8 @@ pub(crate) struct SendRequest {
     text: String,
     #[serde(default)]
     attachments: Vec<DraftAttachment>,
+    reply_to: Option<String>,
+    task_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -717,6 +719,11 @@ impl SendRequest {
         {
             return Err("Agent 消息内容无效或超出长度限制。".into());
         }
+        if self.reply_to.as_deref().is_some_and(|id| !valid_id(id))
+            || self.task_id.as_deref().is_some_and(|id| !valid_id(id))
+        {
+            return Err("引用的消息或子话题标识无效。".into());
+        }
         Ok(())
     }
 }
@@ -788,6 +795,15 @@ async fn invoke(app: AppHandle, method: &'static str, args: Value) -> Reply {
 pub(crate) async fn agent_snapshot(window: WebviewWindow, before_run_id: Option<String>) -> Reply {
     let args = before_run_id.map_or_else(|| json!({}), |id| json!({"beforeRunId": id}));
     invoke(launcher_only(&window)?, "snapshot", args).await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_history_anchor(window: WebviewWindow, message_id: String) -> Reply {
+    let app = launcher_only(&window)?;
+    if !valid_id(&message_id) {
+        return Err("原消息标识无效。".into());
+    }
+    invoke(app, "history_anchor", json!({ "messageId": message_id })).await
 }
 
 #[tauri::command]
@@ -901,16 +917,19 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
         }
         let attachments = agent.uploads(&request.attachments)?;
         let connection = ai::agent_connection(&app)?;
-        let response = agent.call(
-            &app,
-            "send",
-            json!({
-                "requestId": request.request_id,
-                "text": request.text,
-                "attachments": attachments,
-                "connection": connection,
-            }),
-        )?;
+        let mut args = json!({
+            "requestId": request.request_id,
+            "text": request.text,
+            "attachments": attachments,
+            "connection": connection,
+        });
+        if let Some(reply_to) = request.reply_to {
+            args["replyTo"] = json!(reply_to);
+        }
+        if let Some(task_id) = request.task_id {
+            args["taskId"] = json!(task_id);
+        }
+        let response = agent.call(&app, "send", args)?;
         agent.consume_attachments(&request.attachments);
         Ok(response)
     })
@@ -954,6 +973,26 @@ pub(crate) async fn agent_task_detail(window: WebviewWindow, task_id: String) ->
         return Err("后台任务 ID 无效。".into());
     }
     invoke(app, "background_detail", json!({ "taskId": task_id })).await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_task_create_topic(
+    window: WebviewWindow,
+    message_id: String,
+    title: Option<String>,
+) -> Reply {
+    let app = launcher_only(&window)?;
+    if !valid_id(&message_id) {
+        return Err("原消息标识无效。".into());
+    }
+    if title.as_ref().is_some_and(|title| title.len() > 320) {
+        return Err("子话题标题过长。".into());
+    }
+    let mut args = json!({ "messageId": message_id });
+    if let Some(title) = title {
+        args["title"] = json!(title);
+    }
+    invoke(app, "topic_create", args).await
 }
 
 #[tauri::command]

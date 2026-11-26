@@ -64,7 +64,10 @@ function noMemoryChanges({ send, finish }) {
   replyText(send, finish, '{"changes":[]}');
 }
 
-async function localModel(t, respond, { authorization, webTools, review = noMemoryChanges } = {}) {
+async function localModel(t, respond, {
+  authorization, webTools, review = noMemoryChanges,
+  route = ({ send, finish }) => replyText(send, finish, '{"mode":"chat"}'),
+} = {}) {
   const payloads = [];
   const reviewPayloads = [];
   const server = createServer(async (request, response) => {
@@ -81,8 +84,10 @@ async function localModel(t, respond, { authorization, webTools, review = noMemo
       }
       const isReview = payload.messages?.some(({ role, content }) =>
         role === "system" && typeof content === "string" && content.startsWith("Keyline memory review."));
+      const isRoute = payload.messages?.some(({ role, content }) =>
+        role === "system" && typeof content === "string" && content.startsWith("Keyline task routing."));
       const requests = isReview ? reviewPayloads : payloads;
-      requests.push(payload);
+      if (!isRoute) requests.push(payload);
       response.writeHead(200, {
         "Content-Type": "text/event-stream", Connection: "keep-alive", "Cache-Control": "no-cache",
       });
@@ -91,7 +96,7 @@ async function localModel(t, respond, { authorization, webTools, review = noMemo
         choices: [{ index: 0, delta, finish_reason: finishReason }],
       }) + "\n\n");
       const finish = () => response.end("data: [DONE]\n\n");
-      await (isReview ? review : respond)({ payload, request, response, send, finish, sequence: requests.length });
+      await (isRoute ? route : isReview ? review : respond)({ payload, request, response, send, finish, sequence: requests.length });
     } catch (error) {
       if (!response.headersSent) response.writeHead(500);
       response.end(String(error));
@@ -275,6 +280,152 @@ test("scheduled work survives worker restart, catches up once and delivers a res
   assert.deepEqual(await agent.request("background_tick", { connection: model.connection }), { needsConnection: false });
   assert.equal(model.payloads.length, 1);
   assert.equal(model.reviewPayloads.length, 0);
+});
+
+test("the model can continue a multi-step request in the background without redoing work", { timeout: 15_000 }, async (t) => {
+  const release = deferred();
+  t.after(() => release.resolve());
+  let calls = 0;
+  let comparisonTurns = 0;
+  const model = await localModel(t, async ({ payload, send, finish }) => {
+    if (payload.messages.at(-1).content === "What does FY stand for?") {
+      replyText(send, finish, "Fiscal year.");
+      return;
+    }
+    const sequence = ++comparisonTurns;
+    if (sequence === 1) {
+      assert.deepEqual(toolNames(payload), initialTools);
+      callTool(send, "tool_catalog", "discover-json", { scope: "extension", extensionId: fixtureExtensionId });
+    } else if (sequence === 2) {
+      callTool(send, tool.name, "read-rows", { input: "fixture rows" });
+    } else if (sequence === 3) {
+      callTool(send, "tool_catalog", "discover-background", { scope: "background" });
+    } else if (sequence === 4) {
+      assert.ok(toolNames(payload).includes("background_task_start"));
+      callTool(send, "background_task_start", "transfer", { title: "Compare the reporting periods" });
+    } else if (sequence === 5) {
+      assert.doesNotMatch(JSON.stringify(payload.tools), /background_task_start|ext_fixture_write/);
+      assert.match(JSON.stringify(payload.messages), /prepared comparison rows/);
+      await release.answer;
+      replyText(send, finish, "The annotated comparison is ready.");
+      return;
+    } else throw new Error("Unexpected report model turn");
+    finish();
+  });
+  const agent = boot(t, dataDirectory(t), fixtureExtension((method) => {
+    assert.equal(method, "tool.call");
+    calls++;
+    return { output: "prepared comparison rows" };
+  }, [tool, { ...tool, name: "ext_fixture_write", sideEffect: "write" }]));
+  const { runId } = await agent.request("send", {
+    requestId: "compare",
+    text: "Reconcile the quarterly reports, explain material discrepancies, and prepare an annotated comparison.",
+    connection: model.connection,
+  });
+  const transferred = await agent.wait((snapshot) => snapshot.tasks?.some(({ id, status }) => id && status === "running"));
+  const task = transferred.tasks[0];
+  assert.equal(task.runId, runId);
+  assert.equal(task.title, "Compare the reporting periods");
+  const main = await agent.request("send", {
+    requestId: "fiscal-year", text: "What does FY stand for?", connection: model.connection,
+  });
+  await agent.wait((snapshot) => done(snapshot, main.runId));
+  release.resolve();
+  const completed = await agent.wait((snapshot) => snapshot.tasks?.some(({ id, status }) => id === task.id && status === "completed"));
+  assert.equal(completed.tasks[0].result.text, "The annotated comparison is ready.");
+  assert.equal(calls, 1);
+  assert.equal(completed.tasks.length, 1);
+});
+
+test("routing can automatically transfer lengthy work while preserving the original run", { timeout: 15_000 }, async (t) => {
+  let routed = 0;
+  const model = await localModel(t, ({ payload, send, finish }) => {
+    assert.doesNotMatch(JSON.stringify(payload.tools), /background_task_start/);
+    assert.match(JSON.stringify(payload.messages), /This run is now in the background/);
+    replyText(send, finish, "Comparison ready.");
+  }, {
+    route({ payload, send, finish }) {
+      routed++;
+      const input = JSON.parse(payload.messages.at(-1).content);
+      assert.equal(input.attachmentCount, 3);
+      replyText(send, finish, '{"mode":"background","title":"Compare the summaries"}');
+    },
+  });
+  const agent = boot(t, dataDirectory(t));
+  const { runId } = await agent.request("send", {
+    requestId: "three-files", text: "Reconcile the totals across these summaries and explain the differences.",
+    connection: model.connection,
+    attachments: [1, 2, 3].map((index) => ({
+      name: `summary-${index}.txt`, mimeType: "text/plain", base64: Buffer.from(`Total ${index}`).toString("base64"),
+    })),
+  });
+  const snapshot = await agent.wait(({ tasks }) => tasks?.[0].status === "completed");
+  assert.equal(routed, 1);
+  assert.equal(snapshot.tasks[0].runId, runId);
+  assert.equal(snapshot.tasks[0].result.text, "Comparison ready.");
+  assert.equal(snapshot.messages.filter(({ runId: id }) => id === runId).length, 1);
+});
+
+test("splits an immediate question from a separate report without rereading its files in chat", { timeout: 15_000 }, async (t) => {
+  const immediate = "What does FY stand for?";
+  const background = "Compare all three reports and list their discrepancies with sources.";
+  const model = await localModel(t, ({ payload, send, finish }) => {
+    assert.equal(payload.messages.at(-1).content, immediate);
+    assert.doesNotMatch(JSON.stringify(payload.messages), /summary-1.txt|list their discrepancies/);
+    replyText(send, finish, "Fiscal year. The report comparison is queued.");
+  }, {
+    route({ send, finish }) {
+      replyText(send, finish, JSON.stringify({ mode: "split", title: "Compare the reports", brief: background, immediate }));
+    },
+  });
+  const agent = boot(t, dataDirectory(t));
+  const { runId } = await agent.request("send", {
+    requestId: "split", text: immediate + " " + background, connection: model.connection,
+    attachments: [1, 2, 3].map((index) => ({
+      name: `summary-${index}.txt`, mimeType: "text/plain", base64: Buffer.from(`Total ${index}`).toString("base64"),
+    })),
+  });
+  const result = await agent.wait((snapshot) => done(snapshot, runId));
+  assert.equal(result.runs[0].status, "completed", result.runs[0].error);
+  assert.equal(result.tasks[0].status, "queued");
+  assert.equal(result.tasks[0].text, background);
+  assert.match(result.messages.at(-1).text, /Fiscal year/);
+});
+
+test("quotes and topic follow-ups resolve their original messages across a restart", { timeout: 15_000 }, async (t) => {
+  let sourceId;
+  const model = await localModel(t, ({ payload, sequence, send, finish }) => {
+    if (sequence > 1) {
+      const context = JSON.stringify(payload.messages);
+      assert.match(context, /May handover target: 14 June/);
+      assert.ok(context.includes(`keyline://message/${sourceId}`));
+      replyText(send, finish, `The handover is still 14 June. [Original reply](keyline://message/${sourceId})`);
+    } else {
+      replyText(send, finish, "May handover target: 14 June.");
+    }
+  });
+  const agent = boot(t, dataDirectory(t));
+  const original = await agent.request("send", {
+    requestId: "original", text: "Write down the May handover target of 14 June.", connection: model.connection,
+  });
+  const before = await agent.wait((snapshot) => done(snapshot, original.runId));
+  const source = before.messages.find(({ role }) => role === "assistant");
+  sourceId = source.id;
+  const topic = await agent.request("topic_create", { messageId: sourceId, title: "May handover" });
+  await agent.request("restart");
+  const anchor = await agent.request("history_anchor", { messageId: sourceId });
+  assert.ok(anchor.messages.some(({ id }) => id === sourceId));
+  const next = await agent.request("send", {
+    requestId: "follow-up", text: "Confirm the date mentioned there.",
+    taskId: topic.id, replyTo: sourceId, connection: model.connection,
+  });
+  const after = await agent.wait((snapshot) => done(snapshot, next.runId));
+  const quoted = after.messages.find(({ runId, role }) => runId === next.runId && role === "user");
+  assert.equal(quoted.replyTo.id, sourceId);
+  assert.equal(after.runs.find(({ id }) => id === next.runId).taskId, topic.id);
+  const detail = await agent.request("background_detail", { taskId: topic.id });
+  assert.ok(detail.messages.some(({ id }) => id === quoted.id));
+  assert.ok(detail.relatedMessages.some(({ id }) => id === sourceId));
 });
 
 test("the main conversation can delegate a task on demand and look up the result without sharing unrelated history", { timeout: 15_000 }, async (t) => {
@@ -781,7 +932,7 @@ test("exports the complete tool catalog without activating extension or memory t
     assert.equal(exports.length, 2);
     for (const result of exports) {
       const { artifact, ...summary } = JSON.parse(result.content);
-      assert.deepEqual(summary, { total: 11, builtInCount: 10, extensionCount: 1, enabledExtensions: 2 });
+      assert.deepEqual(summary, { total: 12, builtInCount: 11, extensionCount: 1, enabledExtensions: 2 });
       assert.equal(artifact.name, "可用工具目录.md");
       assert.equal(artifact.mimeType, "text/markdown");
       assert.doesNotMatch(result.content, /ext_test_json|memory_manage/);

@@ -8,7 +8,8 @@ import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.t
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText,
-  type Artifact, type BackgroundTask, type Checkpoint, type ConversationMessage, type ExtensionHandoff, type Memory, type Run,
+  type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
+  type ExtensionHandoff, type Memory, type MessageReference, type Run,
   type RunStatus, type Send, type Snapshot, type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 
@@ -18,6 +19,8 @@ interface ArtifactRecord extends Artifact {
 
 interface ArchivedTurn {
   runId: string;
+  userMessageId: string;
+  replyMessageId?: string;
   createdAt: number;
   status: RunStatus;
   request: string;
@@ -42,6 +45,18 @@ function unpack<T>(value: string): T {
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const INLINE_SEARCH_OUTPUT_BYTES = 6_144;
+const CONVERSATION_PAGE_SIZE = 24;
+
+type MessageRow = Omit<ConversationMessage, "attachments" | "replyTo"> & { attachments: string; replyTo: string | null };
+
+const messageColumns = `m.id, m.run_id AS runId, m.role, m.text, m.attachments, m.created_at AS createdAt, m.reply_to AS replyTo`;
+
+function messageFromRow({ attachments, replyTo, ...message }: MessageRow): ConversationMessage {
+  return { ...message, attachments: unpack<Artifact[]>(attachments),
+    ...(replyTo ? { replyTo: unpack<MessageReference>(replyTo) } : {}),
+  };
+}
+
 const MODEL_USABLE_RUN = `r.background_task_id IS NULL AND r.reinject = 1 AND r.status != 'running' AND NOT EXISTS (
   SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
   WHERE rv.run_id = r.id AND (mv.version IS NULL OR mv.corrected = 1 OR mv.valid_until <= ?)
@@ -53,14 +68,29 @@ const LEGACY_MODEL_STATUS = new Set([
   "本轮分析未完成。",
 ]);
 
-type RunRow = Omit<Run, "tools" | "artifacts" | "error" | "restartAfter" | "backgroundTaskId"> & {
+type RunRow = Omit<Run, "tools" | "artifacts" | "error" | "restartAfter" | "backgroundTaskId" | "taskId"> & {
   error: string | null;
   restartAfter: number | null;
   backgroundTaskId: string | null;
+  taskId: string | null;
 };
 
 const runColumns = `r.id, r.status, r.error, r.created_at AS createdAt, r.updated_at AS updatedAt,
-  r.background_task_id AS backgroundTaskId, marker.created_at AS restartAfter`;
+  r.background_task_id AS backgroundTaskId, COALESCE(r.foreground_task_id, r.background_task_id) AS taskId,
+  marker.created_at AS restartAfter`;
+
+interface TaskRun {
+  id: string;
+  userId: string;
+  backgroundTaskId: string | null;
+  foregroundTaskId: string | null;
+  status: RunStatus;
+  createdAt: number;
+  updatedAt: number;
+  error: string | null;
+  text: string;
+  attachments: string;
+}
 
 interface ActivityEvent {
   seq: number;
@@ -124,11 +154,12 @@ export class AgentStore {
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, assistant_id TEXT NOT NULL,
         status TEXT NOT NULL, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-        reinject INTEGER NOT NULL DEFAULT 1, background_task_id TEXT, background_only INTEGER NOT NULL DEFAULT 0
+        reinject INTEGER NOT NULL DEFAULT 1, background_task_id TEXT, background_only INTEGER NOT NULL DEFAULT 0,
+        foreground_task_id TEXT
       ) STRICT;
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), role TEXT NOT NULL,
-        text TEXT NOT NULL, attachments TEXT NOT NULL, created_at INTEGER NOT NULL
+        text TEXT NOT NULL, attachments TEXT NOT NULL, created_at INTEGER NOT NULL, reply_to TEXT
       ) STRICT;
       CREATE TABLE IF NOT EXISTS conversation_restarts (
         after_run_id TEXT PRIMARY KEY REFERENCES runs(id), created_at INTEGER NOT NULL
@@ -173,7 +204,13 @@ export class AgentStore {
       const runColumns = this.db.prepare("PRAGMA table_info(runs)").all();
       if (!runColumns.some(({ name }) => name === "background_task_id")) this.db.exec("ALTER TABLE runs ADD COLUMN background_task_id TEXT");
       if (!runColumns.some(({ name }) => name === "background_only")) this.db.exec("ALTER TABLE runs ADD COLUMN background_only INTEGER NOT NULL DEFAULT 0");
-      this.db.exec("CREATE INDEX IF NOT EXISTS runs_background_task_idx ON runs(background_task_id)");
+      if (!runColumns.some(({ name }) => name === "foreground_task_id")) this.db.exec("ALTER TABLE runs ADD COLUMN foreground_task_id TEXT");
+      const messageColumns = this.db.prepare("PRAGMA table_info(messages)").all();
+      if (!messageColumns.some(({ name }) => name === "reply_to")) this.db.exec("ALTER TABLE messages ADD COLUMN reply_to TEXT");
+      this.db.exec(`
+        CREATE INDEX IF NOT EXISTS runs_background_task_idx ON runs(background_task_id);
+        CREATE INDEX IF NOT EXISTS runs_foreground_task_idx ON runs(foreground_task_id);
+      `);
       this.background.initialize();
     });
     this.recover();
@@ -204,9 +241,9 @@ export class AgentStore {
         const { id, text, attachments, assistantText } = interrupted;
         const message = "上次运行因进程退出而中断。已有内容已保留。";
         const at = Date.now();
-        const changed = this.db.prepare(`UPDATE runs SET status = 'interrupted', error = ?, updated_at = ?
-          WHERE id = ? AND status = 'running'`).run(message, at, id);
-        if (changed.changes !== 1) return;
+        const run = this.db.prepare(`UPDATE runs SET status = 'interrupted', error = ?, updated_at = ?
+          WHERE id = ? AND status = 'running' RETURNING background_task_id`).get(message, at, id);
+        if (!run) return;
         this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
           .run("执行结果未知。", id);
         const tools = this.db.prepare("SELECT name, status, error FROM tool_executions WHERE run_id = ? ORDER BY rowid")
@@ -216,7 +253,8 @@ export class AgentStore {
         this.checkpoint(id, "run", makeCheckpoint(interrupted, text, assistantText ?? "", unresolved, artifacts,
           tools.map(({ name, status }) => `${name}: ${status}`)));
         this.event(id, "interrupted", { error: message });
-        if (!this.background.finishRun(id, "interrupted", at, message)) this.memory.enqueue(id);
+        this.background.finishRun(id, "interrupted", at, message);
+        if (!run.background_task_id) this.memory.enqueue(id);
       });
     }
     const exists = this.db.prepare("SELECT 1 FROM artifacts WHERE id = ?");
@@ -268,14 +306,22 @@ export class AgentStore {
     const written: string[] = [];
     try {
       const artifacts = this.transaction(() => {
+        const topic = request.taskId === undefined ? undefined : this.workTask(request.taskId);
+        const original = request.replyTo === undefined ? undefined : this.messageReference(request.replyTo);
+        const replyTo = original && JSON.stringify({
+          id: original.id, role: original.role,
+          excerpt: boundText(original.text.trim().replace(/\s+/g, " ") || original.attachments.map(({ name }) => name).join("、"), 480),
+        } satisfies MessageReference);
         this.db.prepare(`INSERT INTO runs
-          (id, request_id, user_id, assistant_id, status, created_at, updated_at, background_task_id, background_only)
-          VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?)`)
-          .run(id, request.requestId, userId, assistantId, at, at, backgroundTaskId ?? null, Number(Boolean(backgroundTaskId)));
+          (id, request_id, user_id, assistant_id, status, created_at, updated_at, background_task_id, background_only, foreground_task_id)
+          VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)`)
+          .run(id, request.requestId, userId, assistantId, at, at, backgroundTaskId ?? null, Number(Boolean(backgroundTaskId)),
+            topic?.id ?? null);
         if (backgroundTaskId) this.background.start(backgroundTaskId, id, at);
+        if (topic?.mode === "foreground") this.background.continueForegroundTask(topic.id, id, at);
         const attachments = this.saveAttachments(id, request.attachments, written);
-        this.db.prepare("INSERT INTO messages VALUES (?, ?, 'user', ?, ?, ?)")
-          .run(userId, id, text, JSON.stringify(attachments), at);
+        this.db.prepare(`INSERT INTO messages (id, run_id, role, text, attachments, created_at, reply_to)
+          VALUES (?, ?, 'user', ?, ?, ?, ?)`).run(userId, id, text, JSON.stringify(attachments), at, replyTo ?? null);
         this.event(id, "submitted", { userId, attachments: attachments.map(({ id }) => id) });
         return attachments;
       });
@@ -318,21 +364,81 @@ export class AgentStore {
     }
   }
 
-  moveRunToBackground(runId: string) {
+  private workTask(taskId: string) {
+    if (typeof taskId !== "string" || !UUID.test(taskId)) throw new Error("任务标识无效。");
+    return this.background.task(taskId);
+  }
+
+  private taskRun(runId: string) {
+    return this.db.prepare(`SELECT r.id, r.user_id AS userId, r.status, r.error, r.created_at AS createdAt,
+      r.updated_at AS updatedAt, r.background_task_id AS backgroundTaskId, r.foreground_task_id AS foregroundTaskId,
+      u.text, u.attachments FROM runs r JOIN messages u ON u.id = r.user_id WHERE r.id = ?`).get(runId) as
+      TaskRun | undefined;
+  }
+
+  linkRunToTask(runId: string, taskId: string) {
     return this.transaction(() => {
-      const run = this.db.prepare(`SELECT r.status, r.background_task_id AS taskId, u.text, u.attachments
-        FROM runs r JOIN messages u ON u.id = r.user_id WHERE r.id = ?`).get(runId) as
-        { status: RunStatus; taskId: string | null; text: string; attachments: string } | undefined;
-      if (run?.taskId) return this.withTaskResults(this.background.task(run.taskId));
+      const task = this.workTask(taskId);
+      const run = this.taskRun(runId);
+      if (!run || run.status !== "running") throw new Error("当前回复已经结束。");
+      const linked = run.foregroundTaskId ?? run.backgroundTaskId;
+      if (linked && linked !== task.id) throw new Error("当前回复已经关联另一项工作。");
+      if (!linked) this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, runId);
+      return task;
+    });
+  }
+
+  trackForegroundTask(runId: string, title: string) {
+    return this.transaction(() => {
+      const run = this.taskRun(runId);
+      if (!run || run.status !== "running") throw new Error("当前回复已经结束。");
+      if (run.backgroundTaskId) return this.background.task(run.backgroundTaskId);
+      const at = Date.now();
+      if (run.foregroundTaskId) return this.background.continueForegroundTask(run.foregroundTaskId, runId, at);
+      const task = this.background.createForegroundTask({
+        requestId: `foreground:${runId}`, title: boundText(title.trim(), 320) || "正在处理",
+        text: run.text, sourceRunId: runId, sourceMessageId: run.userId,
+        attachments: unpack<Artifact[]>(run.attachments).map(({ id }) => id),
+      }, run, at);
+      this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, runId);
+      return task;
+    });
+  }
+
+  createTopic(messageId: string, title?: string) {
+    return this.transaction(() => {
+      const message = this.messageReference(messageId);
+      const run = this.taskRun(message.runId);
+      if (!run) throw new Error("找不到这条消息关联的工作。");
+      const existing = run.foregroundTaskId ?? run.backgroundTaskId;
+      if (existing) return this.background.task(existing);
+      const task = this.background.createForegroundTask({
+        requestId: `topic:${messageId}`,
+        title: boundText(title?.trim() || message.text.trim().split(/\r?\n/, 1)[0] ||
+          message.attachments[0]?.name || "新主题", 180),
+        text: message.text, sourceRunId: run.id, sourceMessageId: message.id,
+        attachments: unpack<Artifact[]>(run.attachments).map(({ id }) => id),
+      }, run, Date.now());
+      this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, run.id);
+      return task;
+    });
+  }
+
+  moveRunToBackground(runId: string, taskTitle?: string) {
+    return this.transaction(() => {
+      const run = this.taskRun(runId);
+      if (run?.backgroundTaskId) return this.withTaskResults(this.background.task(run.backgroundTaskId));
       if (!run || run.status !== "running") throw new Error("这条消息已结束，无法移到后台。");
       const at = Date.now();
-      const title = boundText(run.text.trim().split(/\r?\n/, 1)[0] || "处理附件", 180);
-      const task = this.background.createTask({
-        requestId: `moved:${runId}`, sourceRunId: runId, title, text: run.text,
-        attachments: unpack<Artifact[]>(run.attachments).map(({ id }) => id),
+      const attachments = unpack<Artifact[]>(run.attachments).map(({ id }) => id);
+      const moved = run.foregroundTaskId ?
+        this.background.moveForegroundTask(run.foregroundTaskId, runId, { text: run.text, attachments }, at) : undefined;
+      const title = taskTitle ?? boundText(run.text.trim().split(/\r?\n/, 1)[0] || "处理附件", 180);
+      const task = moved ?? this.background.createTask({
+        requestId: `moved:${runId}`, sourceRunId: runId, sourceMessageId: run.userId, title, text: run.text, attachments,
       }, at);
       this.db.prepare("UPDATE runs SET background_task_id = ? WHERE id = ?").run(task.id, runId);
-      this.background.start(task.id, runId, at);
+      if (!moved) this.background.start(task.id, runId, at);
       return this.background.task(task.id);
     });
   }
@@ -369,14 +475,61 @@ export class AgentStore {
     };
   }
 
-  backgroundDetail(id: string) {
-    const task = this.withTaskResults(this.background.task(id));
-    if (!task.runId) return { task, messages: [] };
-    const row = this.db.prepare(`SELECT ${runColumns}
+  backgroundDetail(id: string): BackgroundTaskDetail {
+    const task = this.withTaskResults(this.workTask(id));
+    const row = task.runId ? this.db.prepare(`SELECT ${runColumns}
       FROM runs r LEFT JOIN conversation_restarts marker ON marker.after_run_id = r.id
-      WHERE r.id = ?`).get(task.runId) as RunRow | undefined;
+      WHERE r.id = ?`).get(task.runId) as RunRow | undefined : undefined;
     const { messages, runs } = this.readRuns(row ? [row] : []);
-    return { task, messages, ...(runs[0] ? { run: runs[0] } : {}) };
+    const relatedMessages = this.relatedMessages(task);
+    return { task, messages, ...(runs[0] ? { run: runs[0] } : {}),
+      ...(relatedMessages.length ? { relatedMessages } : {}),
+    };
+  }
+
+  private relatedMessages(task: BackgroundTask) {
+    const { id, runId, sourceRunId } = task;
+    const rows = this.db.prepare(`SELECT ${messageColumns}
+      FROM messages m JOIN runs r ON r.id = m.run_id
+      WHERE (r.foreground_task_id = ? OR r.background_task_id = ? OR r.id = ?) AND r.id IS NOT ?
+        AND r.background_only = 0 AND (r.background_task_id IS NULL OR m.role = 'user')
+      ORDER BY m.rowid DESC LIMIT 16`).all(id, id, sourceRunId ?? null, runId ?? null) as unknown as MessageRow[];
+    return rows.reverse().map((row) => this.withMessageArtifacts(messageFromRow(row)));
+  }
+
+  private withMessageArtifacts(message: ConversationMessage) {
+    if (message.role !== "assistant") return message;
+    const outputs = this.taskResult(message.runId)?.artifacts ?? [];
+    return { ...message, attachments: [...message.attachments, ...outputs] };
+  }
+
+  messageReference(id: string) {
+    if (typeof id !== "string" || !UUID.test(id)) throw new Error("消息标识无效。");
+    const row = this.db.prepare(`SELECT ${messageColumns} FROM messages m WHERE m.id = ?`).get(id) as MessageRow | undefined;
+    if (!row) throw new Error("找不到要引用的消息。");
+    return this.withMessageArtifacts(messageFromRow(row));
+  }
+
+  workContext(taskId: string) {
+    const { task, messages, relatedMessages } = this.backgroundDetail(taskId);
+    return { task, messages: [...relatedMessages ?? [], ...messages.map((message) => this.withMessageArtifacts(message))]
+      .sort((left, right) => left.createdAt - right.createdAt).slice(-16) };
+  }
+
+  searchWork(query: string) {
+    return this.background.searchWork(query.trim()).map((task) => this.withTaskResults(task, true));
+  }
+
+  historyAnchor(messageId: string): Snapshot {
+    const message = this.messageReference(messageId);
+    const run = this.taskRun(message.runId);
+    if (!run || this.isBackgroundOnly(run.id) || (run.backgroundTaskId && message.role === "assistant")) {
+      throw new Error("这条消息在任务详情中。");
+    }
+    const cursor = this.db.prepare(`SELECT id FROM runs
+      WHERE background_only = 0 AND rowid > (SELECT rowid FROM runs WHERE id = ?)
+      ORDER BY rowid LIMIT 1 OFFSET ?`).get(run.id, CONVERSATION_PAGE_SIZE / 2);
+    return this.snapshot(typeof cursor?.id === "string" ? cursor.id : undefined);
   }
 
   createSchedule(input: ScheduleInput & { requestId: string }) {
@@ -499,8 +652,8 @@ export class AgentStore {
       this.db.prepare("DELETE FROM messages WHERE id = ? AND run_id = ? AND role = 'assistant'").run(assistantId, runId);
       return;
     }
-    this.db.prepare(`INSERT INTO messages VALUES (?, ?, 'assistant', ?, '[]', ?)
-      ON CONFLICT(id) DO UPDATE SET text = excluded.text`)
+    this.db.prepare(`INSERT INTO messages (id, run_id, role, text, attachments, created_at)
+      VALUES (?, ?, 'assistant', ?, '[]', ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text`)
       .run(assistantId, runId, text, Date.now());
   }
 
@@ -533,13 +686,14 @@ export class AgentStore {
   finish(runId: string, status: Exclude<RunStatus, "running">, error?: string) {
     this.transaction(() => {
       const at = Date.now();
-      const changed = this.db.prepare(`UPDATE runs SET status = ?, error = ?, updated_at = ?
-        WHERE id = ? AND status = 'running'`).run(status, error ?? null, at, runId);
-      if (changed.changes !== 1) return;
+      const run = this.db.prepare(`UPDATE runs SET status = ?, error = ?, updated_at = ?
+        WHERE id = ? AND status = 'running' RETURNING background_task_id`).get(status, error ?? null, at, runId);
+      if (!run) return;
       this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
         .run("执行结果未知。", runId);
       this.event(runId, status, { error });
-      if (!this.background.finishRun(runId, status, at, error)) this.memory.enqueue(runId);
+      this.background.finishRun(runId, status, at, error);
+      if (!run.background_task_id) this.memory.enqueue(runId);
     });
   }
 
@@ -594,13 +748,15 @@ export class AgentStore {
     });
   }
 
-  searchArchivedHistory(runId: string, query: string): ArchivedTurn[] {
-    const boundary = this.contextStart(runId);
+  searchArchivedHistory(runId: string, query: string, allEarlier = false): ArchivedTurn[] {
+    if (this.isBackgroundOnly(runId)) return [];
+    const boundary = allEarlier ? Number(this.db.prepare("SELECT rowid - 1 AS boundary FROM runs WHERE id = ?").get(runId)?.boundary ?? 0)
+      : this.contextStart(runId);
     if (!boundary) return [];
     const term = query.trim().toLowerCase();
     const rows = this.db.prepare(`
-      SELECT r.id AS runId, r.created_at AS createdAt, r.status, u.text AS request,
-        a.text AS reply, u.attachments
+      SELECT r.id AS runId, r.created_at AS createdAt, r.status, u.id AS userMessageId, a.id AS replyMessageId,
+        u.text AS request, a.text AS reply, u.attachments
       FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
       WHERE r.rowid <= ? AND ${MODEL_USABLE_RUN}
         AND (instr(lower(u.text), ?) > 0 OR instr(lower(a.text), ?) > 0
@@ -608,14 +764,15 @@ export class AgentStore {
           OR EXISTS (SELECT 1 FROM artifacts f WHERE f.run_id = r.id AND instr(lower(f.name), ?) > 0))
       ORDER BY r.rowid DESC LIMIT 12
     `).all(boundary, Date.now(), term, term, term, term) as unknown as
-      (Omit<ArchivedTurn, "refs" | "reply"> & { reply: string | null; attachments: string })[];
+      (Omit<ArchivedTurn, "refs" | "reply" | "replyMessageId"> &
+        { reply: string | null; replyMessageId: string | null; attachments: string })[];
     const excerpt = (text: string, bytes: number) => {
       const match = text.toLowerCase().indexOf(term);
       const start = Math.max(0, match - 96);
       return boundText((start ? "…" : "") + text.slice(start), bytes);
     };
     return rows.filter(({ request, reply }) => !CREDENTIAL_IN_MEMORY.test(request) && !CREDENTIAL_IN_MEMORY.test(reply ?? ""))
-      .slice(0, 3).map(({ attachments, request, reply, ...run }) => {
+      .slice(0, 3).map(({ attachments, request, reply, replyMessageId, ...run }) => {
         const refs = [...unpack<Artifact[]>(attachments), ...this.runArtifacts(run.runId)];
         // Include a matching file even when the turn produced many artifacts.
         const matchingRefs = refs.filter(({ name }) => name.toLowerCase().includes(term));
@@ -623,6 +780,7 @@ export class AgentStore {
           ...run,
           request: excerpt(request, 360),
           ...(reply ? { reply: excerpt(reply, 900) } : {}),
+          ...(replyMessageId ? { replyMessageId } : {}),
           refs: [...new Map([...matchingRefs, ...refs].map((ref) => [ref.id, ref])).values()].slice(0, 4),
         };
       });
@@ -696,7 +854,7 @@ export class AgentStore {
   }
 
   snapshot(beforeRunId?: string): Snapshot {
-    const pageSize = 24;
+    const pageSize = CONVERSATION_PAGE_SIZE;
     const list = this.db.prepare(`SELECT ${runColumns}
       FROM runs r LEFT JOIN conversation_restarts marker ON marker.after_run_id = r.id
       WHERE r.background_only = 0 AND (? IS NULL OR r.rowid < (SELECT rowid FROM runs WHERE id = ?))
@@ -706,9 +864,9 @@ export class AgentStore {
     const { messages, runs } = this.readRuns(page.reverse(), true);
     const background = beforeRunId ? undefined : this.backgroundSnapshot();
     const taskMap = new Map(background?.tasks.map((task) => [task.id, task]));
-    for (const { backgroundTaskId } of page) {
-      if (backgroundTaskId && !taskMap.has(backgroundTaskId)) {
-        taskMap.set(backgroundTaskId, this.withTaskResults(this.background.task(backgroundTaskId), true));
+    for (const run of page) {
+      for (const taskId of [run.taskId, run.backgroundTaskId]) {
+        if (taskId && !taskMap.has(taskId)) taskMap.set(taskId, this.withTaskResults(this.background.task(taskId), true));
       }
     }
     const tasks = [...taskMap.values()];
@@ -732,22 +890,20 @@ export class AgentStore {
       created_at AS createdAt, payload FROM events
       WHERE run_id = ? AND kind IN ('model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
       ORDER BY seq`);
-    const getMessages = this.db.prepare(`SELECT id, run_id AS runId, role, text, attachments, created_at AS createdAt
-      FROM messages WHERE run_id = ? ORDER BY rowid`);
+    const getMessages = this.db.prepare(`SELECT ${messageColumns} FROM messages m WHERE m.run_id = ? ORDER BY m.rowid`);
     const messages: ConversationMessage[] = [];
-    const runs = rows.map(({ error, restartAfter, backgroundTaskId, ...run }): Run => {
+    const runs = rows.map(({ error, restartAfter, backgroundTaskId, taskId, ...run }): Run => {
       const summary = {
-        ...run, ...(backgroundTaskId ? { backgroundTaskId } : {}), ...(error ? { error } : {}),
+        ...run, ...(backgroundTaskId ? { backgroundTaskId } : {}), ...(taskId ? { taskId } : {}), ...(error ? { error } : {}),
         ...(restartAfter !== null ? { restartAfter } : {}),
       };
       const inputs = new Set<string>();
       const hideActivity = hideMovedReplies && Boolean(backgroundTaskId);
-      for (const { attachments, ...message } of getMessages.all(run.id) as unknown as
-          (Omit<ConversationMessage, "attachments"> & { attachments: string })[]) {
-        if (hideActivity && message.role === "assistant") continue;
-        const assets = unpack<Artifact[]>(attachments);
-        for (const artifact of assets) inputs.add(artifact.id);
-        messages.push({ ...message, attachments: assets });
+      for (const row of getMessages.all(run.id) as unknown as MessageRow[]) {
+        if (hideActivity && row.role === "assistant") continue;
+        const message = messageFromRow(row);
+        for (const artifact of message.attachments) inputs.add(artifact.id);
+        messages.push(message);
       }
       if (hideActivity) return { ...summary, tools: [], artifacts: [] };
       const { thinking: activity, toolTiming } = timeline(activityByRun.all(run.id) as unknown as ActivityEvent[]);

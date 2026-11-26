@@ -27,19 +27,24 @@ function localDateTime(at: number) {
   return new Date(at - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-export function AgentTaskStatus({ status }: { status: BackgroundTask["status"] }) {
-  return <span className="agent-task-status" data-status={status}>{taskStates[status]}</span>;
+export function AgentTaskStatus({ status, mode }: Pick<BackgroundTask, "status" | "mode">) {
+  const label = mode === "foreground" && (status === "queued" || status === "completed") ? "可继续" : taskStates[status];
+  return <span className="agent-task-status" data-status={status}>{label}</span>;
 }
 
-function TaskDetailView({ task, change, renderRun }: {
-  task: BackgroundTask;
+function TaskDetailView({ taskId, task: knownTask, change, renderRun, onContinue, onOpenMessage }: {
+  taskId: string;
+  task?: BackgroundTask;
   change(command: string): Promise<void>;
   renderRun(detail: BackgroundTaskDetail): ReactNode;
+  onContinue(task: BackgroundTask): void;
+  onOpenMessage(id: string): void;
 }) {
   const [detail, setDetail] = useState<BackgroundTaskDetail>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
-  const { id, runId, status } = task;
+  const task = knownTask ?? detail?.task;
+  const { runId, status, updatedAt } = task ?? {};
   useEffect(() => {
     let mounted = true;
     let reading = false;
@@ -47,7 +52,7 @@ function TaskDetailView({ task, change, renderRun }: {
       if (reading) return;
       reading = true;
       try {
-        const current = await invoke<BackgroundTaskDetail>("agent_task_detail", { taskId: id });
+        const current = await invoke<BackgroundTaskDetail>("agent_task_detail", { taskId });
         if (mounted) {
           setDetail(current);
           setError("");
@@ -64,7 +69,7 @@ function TaskDetailView({ task, change, renderRun }: {
       mounted = false;
       window.clearInterval(poll);
     };
-  }, [id, runId, status]);
+  }, [taskId, runId, status, updatedAt]);
 
   async function action(command: string) {
     if (pending) return;
@@ -72,28 +77,55 @@ function TaskDetailView({ task, change, renderRun }: {
     try { await change(command); }
     finally { setPending(false); }
   }
-  const canStop = status === "queued" || status === "running";
-  const canRetry = status === "failed" || status === "interrupted" || status === "stopped";
+  if (!task) return error ? <p className="agent-error" role="alert">{error}</p> : <AgentLoading label="正在读取任务…" />;
+  const canStop = task.mode !== "foreground" && (status === "queued" || status === "running");
+  const canRetry = task.mode !== "foreground" && (status === "failed" || status === "interrupted" || status === "stopped");
   const description = detail?.task.text ?? task.text;
+  const sourceMessageId = detail?.task.sourceMessageId ?? task.sourceMessageId;
+  const related = [...(detail?.relatedMessages ?? [])].filter(({ id }) => id !== sourceMessageId)
+    .sort((a, b) => a.createdAt - b.createdAt);
   return <article className="agent-task-detail">
     <header className="agent-task-detail-heading">
       <div>
         <h2>{task.title}</h2>
         <div className="agent-task-meta">
-          <AgentTaskStatus status={status} />
+          <AgentTaskStatus status={task.status} mode={task.mode} />
           <time dateTime={new Date(task.createdAt).toISOString()}>{taskTime(task.createdAt)}</time>
           {task.scheduleId && <span>定时触发</span>}
         </div>
       </div>
-      {canStop && <Button variant="capsule" disabled={pending}
-        onClick={() => void action("agent_task_stop")}>停止</Button>}
-      {canRetry && <Button variant="capsule" disabled={pending}
-        onClick={() => void action("agent_task_retry")}>重试任务</Button>}
+      <div className="agent-task-actions">
+        <Button variant="capsule" onClick={() => onContinue(task)}>继续这个任务</Button>
+        {canStop && <Button variant="text" disabled={pending}
+          onClick={() => void action("agent_task_stop")}>停止</Button>}
+        {canRetry && <Button variant="text" disabled={pending}
+          onClick={() => void action("agent_task_retry")}>重试任务</Button>}
+      </div>
     </header>
     {description && <p className="agent-task-description">{description}</p>}
+    {sourceMessageId && <Button className="agent-task-back" variant="text" onClick={() => onOpenMessage(sourceMessageId)}>
+      查看原消息
+    </Button>}
     {error && <p className="agent-error" role="alert">{error}</p>}
     {detail?.run?.id && detail.run.id === runId && renderRun(detail)}
     {!detail && !error && runId && <AgentLoading label="正在读取任务…" />}
+    {related.length > 0 && <section className="agent-task-related" aria-label="相关对话">
+      <h3>相关对话</h3>
+      <ul className="agent-task-list">
+        {related.map((message) => <li key={message.id}>
+          <button type="button" className="agent-task-row" onClick={() => onOpenMessage(message.id)}>
+            <span className="agent-task-row-copy">
+              <strong className="agent-task-source">{message.text || message.attachments.map(({ name }) => name).join("、") || "消息"}</strong>
+              <span className="agent-task-meta">
+                <span>{message.role === "user" ? "你" : "Agent"}</span>
+                <time dateTime={new Date(message.createdAt).toISOString()}>{taskTime(message.createdAt)}</time>
+              </span>
+            </span>
+            <TaskArrow />
+          </button>
+        </li>)}
+      </ul>
+    </section>}
   </article>;
 }
 
@@ -153,7 +185,7 @@ function ScheduleEditor({ schedule, pending, onSave, onCancel }: {
   </form>;
 }
 
-export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onRefresh, renderRun, onLoadEarlier }: {
+export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onRefresh, renderRun, onLoadEarlier, onContinue, onOpenMessage }: {
   tasks: BackgroundTask[];
   schedules: TaskSchedule[];
   selectedTaskId?: string;
@@ -161,6 +193,8 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
   onRefresh(): Promise<void>;
   renderRun(detail: BackgroundTaskDetail): ReactNode;
   onLoadEarlier?: () => Promise<void>;
+  onContinue(task: BackgroundTask): void;
+  onOpenMessage(id: string): void;
 }) {
   const [section, setSection] = useState<"tasks" | "schedules">("tasks");
   const [editing, setEditing] = useState<TaskSchedule | "new">();
@@ -170,7 +204,12 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
   const requestId = useRef<string | undefined>(undefined);
   const busy = useRef(false);
   const selectedTask = tasks.find(({ id }) => id === selectedTaskId);
-  const newest = [...tasks].sort((a, b) => b.createdAt - a.createdAt);
+  const newest = [...tasks].sort((a, b) => b.updatedAt - a.updatedAt);
+  const inProgress = (task: BackgroundTask) => task.status === "running" || task.mode !== "foreground" && task.status === "queued";
+  const groups = [
+    { label: "进行中", tasks: newest.filter(inProgress) },
+    { label: "任务记录", tasks: newest.filter((task) => !inProgress(task)) },
+  ];
 
   async function loadEarlier() {
     if (!onLoadEarlier || busy.current) return;
@@ -215,41 +254,45 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
     onSelectTask(undefined);
   }
 
-  return <section className="agent-task-center" aria-label="后台任务">
+  return <section className="agent-task-center" aria-label="任务">
     <div className="agent-task-center-inner">
-      <nav className="agent-task-nav" aria-label="后台任务视图">
+      <nav className="agent-task-nav" aria-label="任务视图">
         <Button variant={section === "tasks" ? "capsule" : "text"} aria-pressed={section === "tasks"}
-          disabled={pending} onClick={() => show("tasks")}>任务记录</Button>
+          disabled={pending} onClick={() => show("tasks")}>全部任务</Button>
         <Button variant={section === "schedules" ? "capsule" : "text"} aria-pressed={section === "schedules"}
           disabled={pending} onClick={() => show("schedules")}>定时任务</Button>
         {section === "schedules" && !editing && <Button variant="text" className="agent-schedule-add"
           disabled={pending} onClick={() => openEditor("new")}>新建</Button>}
       </nav>
       {error && !deleting && <p className="agent-error" role="alert">{error}</p>}
-      {section === "tasks" && (selectedTask
+      {section === "tasks" && (selectedTaskId
         ? <>
-          <Button variant="text" className="agent-task-back" onClick={() => onSelectTask(undefined)}>返回任务记录</Button>
-          <TaskDetailView key={selectedTask.id} task={selectedTask} renderRun={renderRun}
-            change={(command) => change(command, { taskId: selectedTask.id })} />
+          <Button variant="text" className="agent-task-back" onClick={() => onSelectTask(undefined)}>返回任务</Button>
+          <TaskDetailView key={selectedTaskId} taskId={selectedTaskId} task={selectedTask} renderRun={renderRun}
+            onContinue={onContinue} onOpenMessage={onOpenMessage}
+            change={(command) => change(command, { taskId: selectedTaskId })} />
         </>
         : newest.length === 0
-          ? <p className="agent-task-empty">还没有后台任务。发消息时可以选择「在后台处理」，完成后结果会发到对话里。</p>
+          ? <p className="agent-task-empty">还没有任务。可以围绕一条消息继续做事，Agent 安排的后台任务也会显示在这里。</p>
           : <>
-            <ul className="agent-task-list">
-              {newest.map((task) => <li key={task.id}>
+            {groups.map((group) => group.tasks.length > 0 && <section className="agent-task-group" key={group.label}>
+              <h3>{group.label}</h3>
+              <ul className="agent-task-list">
+              {group.tasks.map((task) => <li key={task.id}>
                 <button type="button" className="agent-task-row" onClick={() => onSelectTask(task.id)}>
                   <span className="agent-task-row-copy">
                     <strong>{task.title}</strong>
                     <span className="agent-task-meta">
-                      {task.scheduleId && <span>定时触发</span>}
-                      <time dateTime={new Date(task.createdAt).toISOString()}>{taskTime(task.createdAt)}</time>
+                      <span>{task.mode === "foreground" ? "对话" : task.scheduleId ? "定时触发" : "后台处理"}</span>
+                      <time dateTime={new Date(task.updatedAt).toISOString()}>{taskTime(task.updatedAt)}</time>
                     </span>
                   </span>
-                  <AgentTaskStatus status={task.status} />
+                  <AgentTaskStatus status={task.status} mode={task.mode} />
                   <TaskArrow />
                 </button>
               </li>)}
-            </ul>
+              </ul>
+            </section>)}
             {onLoadEarlier && <Button variant="text" className="agent-task-earlier" disabled={pending}
               onClick={() => void loadEarlier()}>{pending ? "正在读取…" : "更早的任务"}</Button>}
           </>)}
