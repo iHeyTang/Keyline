@@ -8,22 +8,67 @@
 
 .keyline-keycap, :where(.keyline-ui-shortcut-keys) > kbd {
   --keyline-keycap-ink: var(--keyline-capsule-label, currentColor);
+  --keyline-keycap-reflection: color-mix(in srgb, var(--keyline-capsule-glint, rgb(255 255 255 / 32%)) 70%, white);
   display: inline-grid;
   place-items: center;
   box-sizing: border-box;
   min-inline-size: var(--keyline-keycap-height, 18px);
   block-size: var(--keyline-keycap-height, 18px);
   padding: 0 4px 1px;
-  border: 1px solid color-mix(in srgb, var(--keyline-keycap-ink) 9%, transparent);
-  border-radius: 4px;
-  background-color: color-mix(in srgb, var(--keyline-keycap-ink) 6%, transparent);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 24%), 0 1px 0 rgb(0 0 0 / 17%);
-  color: color-mix(in srgb, var(--keyline-keycap-ink) 78%, transparent);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  /* Two curved reflections catch opposite edges, leaving the middle clear. */
+  background:
+    radial-gradient(ellipse 40% 72% at 50% -12%, var(--keyline-keycap-reflection) 9%, transparent 100%) var(--keyline-keycap-light-x, 85%) 0 / 170% 100% no-repeat,
+    radial-gradient(ellipse 34% 52% at 50% 112%, var(--keyline-keycap-reflection), transparent 100%) var(--keyline-keycap-bounce-x, 8%) 0 / 170% 100% no-repeat,
+    linear-gradient(150deg, transparent 18%, rgb(90 122 149 / 12%) 69%, transparent),
+    color-mix(in srgb, var(--keyline-keycap-ink) 5%, transparent);
+  -webkit-backdrop-filter: saturate(145%) blur(3px);
+  backdrop-filter: saturate(145%) blur(3px);
+  box-shadow: inset .5px 1px 0 var(--keyline-keycap-reflection),
+    inset -.5px -1px 0 rgb(77 93 111 / 17%), 0 1px 2px rgb(25 35 48 / 12%);
+  color: color-mix(in srgb, var(--keyline-keycap-ink) 88%, transparent);
   font: 400 var(--keyline-keycap-font-size, 11px)/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   white-space: nowrap;
   vertical-align: middle;
 }
 
+@media (hover: hover) {
+  :where(button:enabled:hover, [role="menuitem"]:not([aria-disabled="true"], :disabled):hover) {
+    --keyline-keycap-light-x: 10%;
+    --keyline-keycap-bounce-x: 90%;
+  }
+}
+
+:where(button:focus-visible, [role="menuitem"]:focus-visible) {
+  --keyline-keycap-light-x: 10%;
+  --keyline-keycap-bounce-x: 90%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .keyline-keycap, :where(.keyline-ui-shortcut-keys) > kbd {
+    transition: background-position 240ms cubic-bezier(.2, .7, .2, 1);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .keyline-keycap, :where(.keyline-ui-shortcut-keys) > kbd {
+    background: color-mix(in srgb, Canvas 92%, CanvasText);
+    border-color: color-mix(in srgb, CanvasText 18%, transparent);
+    color: CanvasText;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
+  }
+}
+
 @media (forced-colors: active) {
-  .keyline-keycap { border-color: currentColor; box-shadow: none; }
+  .keyline-keycap, :where(.keyline-ui-shortcut-keys) > kbd {
+    background: Canvas;
+    border-color: CanvasText;
+    color: CanvasText;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
+  }
 }
