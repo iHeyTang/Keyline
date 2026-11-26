@@ -36,7 +36,8 @@
   text-align: left;
   cursor: pointer;
 }
-.context-actions button[data-active="true"], .context-actions button:hover { background: var(--glass-selection); }
+.context-panel .context-actions button[data-active="true"] { background: var(--glass-selection); }
+.context-panel .context-actions button[data-active="false"]:focus-visible { background: transparent; }
 .context-action-icon {
   display: grid;
   place-items: center;

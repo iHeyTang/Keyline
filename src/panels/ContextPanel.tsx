@@ -20,6 +20,7 @@ import "./context.css";
 const agentChoice = "context-agent";
 
 type MenuKey = "Escape" | "ArrowDown" | "ArrowUp" | "Enter";
+type MenuPointer = { contextId: string; position: { x: number; y: number } | null };
 
 function errorMessage(error: unknown) {
   return typeof error === "string" ? error : "操作失败，请重试。";
@@ -39,6 +40,7 @@ export function ContextPanel() {
   const [activeId, setActiveId] = useState<string>();
   const [lockedOrder, setLockedOrder] = useState<string[]>();
   const panel = useRef<HTMLElement>(null);
+  const pointer = useRef<MenuPointer | null>(null);
   const generation = useRef(0);
   const pending = useRef(false);
   const { history, refresh: refreshPreferences, record: recordUse, beginDetail, stopDetail,
@@ -46,6 +48,10 @@ export function ContextPanel() {
   const showingDetail = view !== null || registeredView !== null;
   const onPassiveKey = useEffectEvent(({ contextId, key }: { contextId: string; key: MenuKey }) => {
     if (!showingDetail && contextId === snapshot?.contextId) handleMenuKey(key);
+  });
+  const onPassivePointer = useEffectEvent((event: MenuPointer) => {
+    if (showingDetail || (snapshot && event.contextId !== snapshot.contextId)) return;
+    trackPointer(event);
   });
 
   useEffect(() => {
@@ -68,6 +74,7 @@ export function ContextPanel() {
       setFeedback(undefined);
       setError("");
       setHandoffError("");
+      pointer.current = null;
       setActiveId(undefined);
       setLockedOrder(undefined);
       setRegisteredView(null);
@@ -111,6 +118,7 @@ export function ContextPanel() {
       listen("context-opened", () => { void readContext(); }).then(keep),
       listen("context-closed", clear).then(keep),
       listen<{ contextId: string; key: MenuKey }>("context-menu-key", ({ payload }) => onPassiveKey(payload)).then(keep),
+      listen<MenuPointer>("context-menu-pointer", ({ payload }) => onPassivePointer(payload)).then(keep),
       listen("keyline-extensions-changed", invalidateRegistrations).then(keep),
       listen("ai-config-changed", invalidateRegistrations).then(keep),
     ]).then(() => { if (mounted) return readContext(); }).catch((failure: unknown) => {
@@ -172,7 +180,8 @@ export function ContextPanel() {
   const canAskAgent = Boolean(snapshot && (snapshot.selectedText?.trim() || snapshot.selectedImage || snapshot.selectedFiles?.length));
   const choices = canAskAgent ? [...actions.map(menuCommandId), agentChoice] : actions.map(menuCommandId);
   const count = choices.length;
-  const active = Math.max(0, choices.indexOf(activeId ?? ""));
+  const active = choices.indexOf(activeId ?? "");
+  const enterTarget = Math.max(0, active);
 
   useLayoutEffect(() => {
     if (!lockedOrder) return;
@@ -184,6 +193,33 @@ export function ContextPanel() {
 
   function lockOrder() {
     if (!lockedOrder && count > 0) setLockedOrder(actions.map(menuCommandId));
+  }
+
+  function syncPointerChoice() {
+    const last = pointer.current;
+    if (!last || last.contextId !== snapshot?.contextId || !panel.current) return;
+    const pos = last.position;
+    const row = pos && document.elementFromPoint(pos.x, pos.y)?.closest<HTMLButtonElement>("button[data-choice]:enabled");
+    const choice = row && panel.current.contains(row) ? row.dataset.choice : undefined;
+    if (choice) lockOrder();
+    setActiveId(choice);
+  }
+
+  function trackPointer(event: MenuPointer) {
+    pointer.current = event;
+    syncPointerChoice();
+  }
+
+  // Matching extensions can insert rows under a pointer that is already inside the menu.
+  const refreshPointerChoice = useEffectEvent(syncPointerChoice);
+  useLayoutEffect(() => {
+    refreshPointerChoice();
+  }, [snapshot, actions, canAskAgent, busy]);
+
+  function focusChoice(id: string) {
+    pointer.current = null;
+    lockOrder();
+    setActiveId(id);
   }
 
   async function action(work: (isCurrent: () => boolean) => Promise<void>) {
@@ -296,21 +332,21 @@ export function ContextPanel() {
       if (!repeat) dismiss();
     } else if (key === "ArrowDown" || key === "ArrowUp") {
       if (!count || pending.current) return false;
-      lockOrder();
-      const step = key === "ArrowDown" ? 1 : -1;
-      const next = (active + step + count) % count;
-      setActiveId(choices[next]);
-      if (document.hasFocus()) document.getElementById(`context-action-${next}`)?.focus();
+      const next = key === "ArrowDown" ? (active + 1) % count
+        : active <= 0 ? count - 1 : active - 1;
+      focusChoice(choices[next]);
+      const row = document.getElementById(`context-action-${next}`);
+      if (document.hasFocus()) row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
     } else if (key === "Enter" && !repeat) {
-      activate(active, activeId !== undefined);
+      activate(enterTarget, active >= 0);
     }
     return true;
   }
 
   function keyDown(event: KeyboardEvent<HTMLElement>) {
     const { key } = event;
-    if (key === "Escape" || key === "ArrowDown" || key === "ArrowUp"
-      || (key === "Enter" && event.target === panel.current)) {
+    if (key === "Escape" || key === "ArrowDown" || key === "ArrowUp" || key === "Enter") {
       if (handleMenuKey(key, event.repeat)) event.preventDefault();
     }
   }
@@ -346,14 +382,20 @@ export function ContextPanel() {
   }
 
   return (
-    <main ref={panel} tabIndex={-1} className="launcher context-panel" aria-label="随境操作" onKeyDown={keyDown}>
+    <main ref={panel} tabIndex={-1} className="launcher context-panel" aria-label="随境操作" onKeyDown={keyDown}
+      onPointerMove={(event) => {
+        if (snapshot && event.pointerType === "mouse") {
+          trackPointer({ contextId: snapshot.contextId, position: { x: event.clientX, y: event.clientY } });
+        }
+      }}
+      onPointerLeave={() => { if (snapshot) trackPointer({ contextId: snapshot.contextId, position: null }); }}>
       <header className="context-panel-heading">随境操作</header>
-      <div className="context-actions" aria-busy={loading || busy}>
+      <div className="context-actions" aria-busy={loading || busy} onScroll={syncPointerChoice}>
         {actions.map((action, index) => (
-            <button id={`context-action-${index}`} key={menuCommandId(action)} data-active={active === index} disabled={busy}
-              onPointerMove={(event) => { if (event.pointerType === "mouse" && !event.buttons) lockOrder(); }}
-              onFocus={() => { lockOrder(); setActiveId(menuCommandId(action)); }}
-              onClick={(event) => activate(index, event.detail > 0 || activeId !== undefined)}>
+            <button id={`context-action-${index}`} key={menuCommandId(action)} data-choice={menuCommandId(action)}
+              data-active={active === index} disabled={busy}
+              onFocus={() => focusChoice(menuCommandId(action))}
+              onClick={(event) => activate(index, event.detail > 0 || active >= 0)}>
               <span className="context-action-icon" aria-hidden="true">
                 <ExtensionIcon dataUrl={action.iconDataUrl} />
               </span>
@@ -361,8 +403,8 @@ export function ContextPanel() {
               <small aria-live="polite">{feedback?.id === menuCommandId(action) ? feedback.text : action.location}</small>
             </button>
         ))}
-        {canAskAgent && <button id={`context-action-${actions.length}`} data-active={active === actions.length} disabled={busy}
-          onFocus={() => { lockOrder(); setActiveId(agentChoice); }}
+        {canAskAgent && <button id={`context-action-${actions.length}`} data-choice={agentChoice} data-active={active === actions.length} disabled={busy}
+          onFocus={() => focusChoice(agentChoice)}
           onClick={() => activate(actions.length, true)}>
           <span className="context-action-icon"><AgentGlyph size={18} /></span>
           <span className="context-action-title">Agent</span>
@@ -371,7 +413,7 @@ export function ContextPanel() {
         {!count && <p className="context-empty" role="status">{loading ? "正在读取当前位置…" : "当前位置没有可用操作。"}</p>}
       </div>
       {error && <p className="context-message error-text" role="alert">{error}</p>}
-      {count > 0 && <div className="context-enter-hint">{actions[active]?.enterLabel ?? "打开草稿"} <ShortcutKeys keys={["↵"]} /></div>}
+      {count > 0 && <div className="context-enter-hint">{actions[enterTarget]?.enterLabel ?? "打开草稿"} <ShortcutKeys keys={["↵"]} /></div>}
     </main>
   );
 }

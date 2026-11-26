@@ -2,7 +2,7 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, SyncSender},
         Arc, Mutex,
     },
@@ -20,7 +20,10 @@ mod native;
 #[path = "context/windows.rs"]
 mod native;
 
-const HOLD_DURATION: Duration = Duration::from_millis(450);
+const DEFAULT_HOLD_MS: u32 = 200;
+const HOLD_MS_RANGE: std::ops::RangeInclusive<u32> = 1..=60_000;
+const HOLD_MS_FILE: &str = "context-hold-duration-ms";
+static HOLD_MS: AtomicU32 = AtomicU32::new(DEFAULT_HOLD_MS);
 const MOVE_TOLERANCE: f64 = 9.0;
 const SELECTION_LIMIT: usize = 4_000;
 static CONFIGURED: AtomicBool = AtomicBool::new(true);
@@ -246,6 +249,7 @@ pub(crate) struct ContextPermissionStatus {
     supported: bool,
     configured: bool,
     enabled: bool,
+    hold_duration_ms: u32,
     accessibility: bool,
     input_monitoring: bool,
 }
@@ -271,7 +275,7 @@ enum Gesture<T> {
     #[default]
     Idle,
     Pending {
-        at: Instant,
+        deadline: Instant,
         point: Point,
         #[cfg_attr(target_os = "windows", allow(dead_code))]
         down: T,
@@ -282,8 +286,9 @@ enum Gesture<T> {
 
 impl<T> Gesture<T> {
     fn press(&mut self, point: Point, down: T) {
+        let hold_ms = HOLD_MS.load(Ordering::Relaxed);
         *self = Self::Pending {
-            at: Instant::now(),
+            deadline: Instant::now() + Duration::from_millis(u64::from(hold_ms)),
             point,
             down,
         };
@@ -294,8 +299,8 @@ impl<T> Gesture<T> {
     }
 
     fn trigger(&mut self, captures: &SyncSender<(Point, Instant)>) {
-        if let Self::Pending { at, point, .. } = self {
-            if at.elapsed() >= HOLD_DURATION
+        if let Self::Pending { deadline, point, .. } = self {
+            if Instant::now() >= *deadline
                 && CONFIGURED.load(Ordering::Relaxed)
                 && captures.try_send((*point, Instant::now())).is_ok()
             {
@@ -316,6 +321,12 @@ pub(crate) fn setup(_app: &AppHandle) -> Result<(), String> {
         let directory = _app.path().app_config_dir().map_err(|e| e.to_string())?;
         let stored = std::fs::read_to_string(directory.join("context-gesture"));
         CONFIGURED.store(!matches!(stored.as_deref(), Ok("off")), Ordering::Relaxed);
+        let hold_ms = std::fs::read_to_string(directory.join(HOLD_MS_FILE))
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|ms| HOLD_MS_RANGE.contains(ms))
+            .unwrap_or(DEFAULT_HOLD_MS);
+        HOLD_MS.store(hold_ms, Ordering::Relaxed);
         let app = _app.clone();
         // Avoid queueing past gestures if another app's accessibility provider is busy.
         let (request, receive) = mpsc::sync_channel::<(Point, Instant)>(0);
@@ -353,6 +364,7 @@ pub(crate) fn context_permission_status() -> ContextPermissionStatus {
         supported,
         configured,
         enabled: configured && INSTALLED.load(Ordering::Relaxed),
+        hold_duration_ms: HOLD_MS.load(Ordering::Relaxed),
         accessibility,
         input_monitoring,
     }
@@ -364,18 +376,37 @@ pub(crate) fn set_context_enabled(
     enabled: bool,
 ) -> Result<ContextPermissionStatus, String> {
     let _guard = CONFIG_WRITE.lock().map_err(|e| e.to_string())?;
+    persist_gesture_preference(&app, "context-gesture", if enabled { b"on" } else { b"off" })?;
+    CONFIGURED.store(enabled, Ordering::Relaxed);
+    Ok(context_permission_status())
+}
+
+#[tauri::command]
+pub(crate) fn set_context_hold_duration(
+    app: AppHandle,
+    hold_duration_ms: u32,
+) -> Result<ContextPermissionStatus, String> {
+    if !HOLD_MS_RANGE.contains(&hold_duration_ms) {
+        return Err("请输入 1 到 60000 之间的整数毫秒数。".into());
+    }
+    let _guard = CONFIG_WRITE.lock().map_err(|e| e.to_string())?;
+    persist_gesture_preference(&app, HOLD_MS_FILE, hold_duration_ms.to_string().as_bytes())?;
+    HOLD_MS.store(hold_duration_ms, Ordering::Relaxed);
+    Ok(context_permission_status())
+}
+
+fn persist_gesture_preference(app: &AppHandle, name: &str, value: &[u8]) -> Result<(), String> {
     let directory = app.path().app_config_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let mut setting = tempfile::NamedTempFile::new_in(&directory).map_err(|e| e.to_string())?;
     use std::io::Write;
     setting
-        .write_all(if enabled { b"on" } else { b"off" })
+        .write_all(value)
         .map_err(|e| e.to_string())?;
     setting
-        .persist(directory.join("context-gesture"))
+        .persist(directory.join(name))
         .map_err(|e| e.to_string())?;
-    CONFIGURED.store(enabled, Ordering::Relaxed);
-    Ok(context_permission_status())
+    Ok(())
 }
 
 #[tauri::command]

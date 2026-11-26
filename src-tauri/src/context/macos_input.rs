@@ -1,6 +1,10 @@
-use std::{ffi::c_void, sync::Mutex};
+use std::{cell::RefCell, ffi::c_void, ptr::NonNull, sync::Mutex};
 
-use tauri::AppHandle;
+use block2::RcBlock;
+use objc2::{rc::Retained, runtime::AnyObject};
+use objc2_app_kit::{NSEvent, NSEventMask};
+use objc2_core_graphics::CGEvent;
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use super::Point;
 
@@ -20,26 +24,93 @@ struct PassiveMenu {
     context_id: String,
     // Quartz screen coordinates of the visible surface, in logical points.
     bounds: [f64; 4],
+    pointer: Option<[f64; 2]>,
 }
 
 static PASSIVE_MENU: Mutex<Option<PassiveMenu>> = Mutex::new(None);
 
-pub(crate) fn set_passive_menu(context: Option<(String, [f64; 4])>) {
-    if let Ok(mut menu) = PASSIVE_MENU.lock() {
-        *menu = context.map(|(context_id, bounds)| PassiveMenu { context_id, bounds });
-    }
+thread_local! {
+    static POINTER_MONITORS: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
 }
 
-pub(crate) fn resize_passive_menu(bounds: [f64; 4]) {
+pub(crate) fn set_passive_menu(window: &WebviewWindow, context: Option<(String, [f64; 4])>) {
     if let Ok(mut menu) = PASSIVE_MENU.lock() {
-        if let Some(menu) = menu.as_mut() {
-            menu.bounds = bounds;
-        }
+        *menu = context.map(|(context_id, bounds)| PassiveMenu { context_id, bounds, pointer: None });
+    }
+    let app = window.app_handle().clone();
+    let _ = window.run_on_main_thread(move || sync_pointer_monitors(&app));
+}
+
+pub(crate) fn resize_passive_menu(app: &AppHandle, bounds: [f64; 4]) {
+    if let Ok(mut menu) = PASSIVE_MENU.lock() {
+        let Some(menu) = menu.as_mut() else { return; };
+        if menu.bounds == bounds { return; }
+        menu.bounds = bounds;
+    }
+    // A menu growing against a screen edge may move under a stationary cursor.
+    sync_pointer_position(app);
+}
+
+fn sync_pointer_position(app: &AppHandle) {
+    if let Some(event) = CGEvent::new(None) {
+        let p = CGEvent::location(Some(&event));
+        pointer_moved(app, Point { x: p.x, y: p.y });
     }
 }
 
 pub(crate) fn is_passive_menu() -> bool {
     PASSIVE_MENU.lock().is_ok_and(|menu| menu.is_some())
+}
+
+fn sync_pointer_monitors(app: &AppHandle) {
+    POINTER_MONITORS.with_borrow_mut(|monitors| {
+        if !is_passive_menu() {
+            for token in monitors.drain(..) {
+                // These tokens come from the matching NSEvent monitor registration below.
+                unsafe { NSEvent::removeMonitor(&token); }
+            }
+            return;
+        }
+        if monitors.is_empty() {
+            // AppKit delivers movement to either this process or the source app while
+            // the menu is open without focus. Neither observer consumes the event.
+            let mask = NSEventMask::MouseMoved;
+            let handle = app.clone();
+            let global = RcBlock::new(move |event: NonNull<NSEvent>| observe_pointer(&handle, event));
+            monitors.extend(NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global));
+            let handle = app.clone();
+            let local = RcBlock::new(move |event: NonNull<NSEvent>| {
+                observe_pointer(&handle, event);
+                event.as_ptr()
+            });
+            monitors.extend(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) });
+        }
+        sync_pointer_position(app);
+    });
+}
+
+fn observe_pointer(app: &AppHandle, event: NonNull<NSEvent>) {
+    // AppKit retains the NSEvent for the duration of the monitor callback.
+    if let Some(event) = unsafe { event.as_ref() }.CGEvent() {
+        let p = CGEvent::location(Some(&event));
+        pointer_moved(app, Point { x: p.x, y: p.y });
+    }
+}
+
+pub(super) fn pointer_moved(app: &AppHandle, point: Point) {
+    let Ok(mut menu) = PASSIVE_MENU.lock() else { return; };
+    let Some(current) = menu.as_mut() else { return; };
+    let [left, top, right, bottom] = current.bounds;
+    let local = ((left..right).contains(&point.x) && (top..bottom).contains(&point.y))
+        .then_some([point.x - left, point.y - top]);
+    if current.pointer == local { return; }
+    current.pointer = local;
+    let id = current.context_id.clone();
+    drop(menu);
+    let position = local.map(|[x, y]| serde_json::json!({ "x": x, "y": y }));
+    let _ = app.emit_to("context", "context-menu-pointer", serde_json::json!({
+        "contextId": id, "position": position,
+    }));
 }
 
 pub(super) fn mouse_down(app: &AppHandle, point: Point) -> bool {

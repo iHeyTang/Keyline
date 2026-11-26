@@ -201,6 +201,7 @@ interface ContextPermissionStatus {
   supported: boolean;
   configured: boolean;
   enabled: boolean;
+  holdDurationMs: number;
   accessibility: boolean;
   inputMonitoring: boolean;
 }
@@ -211,26 +212,35 @@ function ContextStatus({ active, children }: { active: boolean; children: string
 
 export function ContextPreferences() {
   const [permissions, setPermissions] = useState<ContextPermissionStatus | null>(null);
+  const [holdDraft, setHoldDraft] = useState<string>();
+  const statusRevision = useRef(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let current = true;
     const refresh = () => {
+      const revision = ++statusRevision.current;
       void invoke<ContextPermissionStatus>("context_permission_status").then((value) => {
-        if (current) { setPermissions(value); setError(""); }
-      }).catch((failure: unknown) => { if (current) setError(errorMessage(failure)); });
+        if (current && revision === statusRevision.current) { setPermissions(value); setError(""); }
+      }).catch((failure: unknown) => {
+        if (current && revision === statusRevision.current) setError(errorMessage(failure));
+      });
     };
     refresh();
     window.addEventListener("focus", refresh);
     return () => { current = false; window.removeEventListener("focus", refresh); };
   }, []);
 
-  async function toggle(enabled: boolean) {
+  async function updateGesture(change: { enabled: boolean } | { holdDurationMs: number }) {
     setBusy(true);
     setError("");
     try {
-      setPermissions(await invoke<ContextPermissionStatus>("set_context_enabled", { enabled }));
+      const command = "enabled" in change ? "set_context_enabled" : "set_context_hold_duration";
+      const updated = await invoke<ContextPermissionStatus>(command, change);
+      statusRevision.current++;
+      setPermissions(updated);
+      if ("holdDurationMs" in change) setHoldDraft(undefined);
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -248,7 +258,26 @@ export function ContextPreferences() {
             <SettingsRow label="启用右键长按" htmlFor="context-enabled"
               description="按住鼠标右键，打开与所在应用、区域或所选文字相关的操作。">
               <SettingsSwitch id="context-enabled" disabled={busy || !permissions.supported}
-                checked={permissions.configured} onChange={(event) => { void toggle(event.target.checked); }} />
+                checked={permissions.configured} onChange={(event) => { void updateGesture({ enabled: event.target.checked }); }} />
+            </SettingsRow>
+            <SettingsRow label="长按时长" htmlFor="context-hold-duration"
+              description="按住右键多久后打开面板。默认 200 毫秒。">
+              <form className="settings-inline-controls" onSubmit={(event) => {
+                event.preventDefault();
+                if (!busy && holdDraft !== undefined) void updateGesture({ holdDurationMs: Number(holdDraft) });
+              }}>
+                <SettingsInput id="context-hold-duration" type="number" min={1} max={60000} step={1} required
+                  aria-describedby="context-hold-unit" className="context-hold-input"
+                  disabled={busy || !permissions.supported} value={holdDraft ?? permissions.holdDurationMs}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setHoldDraft(value === String(permissions.holdDurationMs) ? undefined : value);
+                  }} />
+                <span className="context-settings-status" id="context-hold-unit">毫秒</span>
+                {holdDraft !== undefined && (
+                  <Button variant="capsule" type="submit" disabled={busy}>保存</Button>
+                )}
+              </form>
             </SettingsRow>
             <SettingsRow label="手势状态">
               <ContextStatus active={permissions.enabled}>{permissions.supported

@@ -213,8 +213,8 @@ fn run_tap(captures: SyncSender<(Point, Instant)>, app: tauri::AppHandle) {
         while CGEventTapIsEnabled(port.as_ptr()) {
             INSTALLED.store(true, Ordering::Relaxed);
             let wait = match &state.gesture {
-                Gesture::Pending { at, .. } => {
-                    HOLD_POLL.max(super::HOLD_DURATION.saturating_sub(at.elapsed()))
+                Gesture::Pending { deadline, .. } => {
+                    deadline.checked_duration_since(Instant::now()).unwrap_or(HOLD_POLL)
                 }
                 _ => Duration::from_secs(1),
             };
@@ -267,7 +267,10 @@ extern "C" fn mouse_event(proxy: Ref, kind: u32, event: Ref, state: Ref) -> Ref 
             Gesture::Triggered => return ptr::null_mut(),
             _ => {}
         },
-        RIGHT_DRAG if matches!(state.gesture, Gesture::Triggered) => return ptr::null_mut(),
+        RIGHT_DRAG if matches!(state.gesture, Gesture::Triggered) => {
+            input::pointer_moved(&state.app, point);
+            return ptr::null_mut();
+        }
         RIGHT_DRAG if state.gesture.crossed_tolerance(point) => {
             replay_down(proxy, &mut state.gesture)
         }
