@@ -13,7 +13,7 @@ use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{
-    selected_text, ContextElement, ContextPage, ContextSnapshot, ContextWindow, Gesture, Point,
+    selected_text, ContextDemand, ContextField, ContextElement, ContextPage, ContextSnapshot, ContextWindow, Gesture, Point,
     CONFIGURED, INSTALLED, SELECTION_LIMIT,
 };
 
@@ -814,7 +814,9 @@ fn describe_hit(
     pid: i32,
     point: Point,
     snapshot: &mut ContextSnapshot,
+    demand: &ContextDemand,
 ) {
+    use ContextField::*;
     let path = reader.hierarchy(hit, pid);
     let Some(hit) = path.first() else { return };
     snapshot.role = hit.role.clone();
@@ -833,7 +835,8 @@ fn describe_hit(
     .into();
     let page = path.iter().rev().find(|node| node.role == "AXWebArea");
     let path_window = path.iter().find(|node| node.role == "AXWindow");
-    let reported_window = if path_window.is_none() {
+    let needs_window = demand.iter().any(|field| matches!(field, SelectedText | SelectedImage | SelectedFiles | Page | Window | WindowElements));
+    let reported_window = if needs_window && path_window.is_none() {
         reader
             .element(&hit.element, c"AXWindow")
             .filter(|element| pid_of(element) == Some(pid))
@@ -845,7 +848,7 @@ fn describe_hit(
         .or(reported_window.as_ref());
     let secure = path.iter().any(|node| reader.secure(node));
     let kind = element_kind(&target.role, &snapshot.app_id);
-    if !secure && kind != "image" {
+    if demand.contains(&SelectedText) && !secure && kind != "image" {
         snapshot.selected_text = captured_text(
             reader,
             &path,
@@ -855,47 +858,67 @@ fn describe_hit(
             &snapshot.app_id,
         );
     }
-    snapshot.target = Some(ContextElement {
-        kind: kind.into(),
-        role: target.role.clone(),
-        name: (!secure)
-            .then(|| element_name(reader, target, &snapshot.app_id))
-            .flatten(),
-        url: (!secure && matches!(kind, "link" | "image" | "webpage"))
-            .then(|| reader.web_url(&target.element, c"AXURL"))
-            .flatten(),
-    });
-    let mut window_title = window.and_then(|element| reader.label(element, c"AXTitle"));
-    let page_url = page
-        .and_then(|node| reader.web_url(&node.element, c"AXURL"))
-        .or_else(|| window.and_then(|element| reader.web_url(element, c"AXDocument")));
-    if page.is_some() || page_url.is_some() {
-        snapshot.page = Some(ContextPage {
-            title: page
-                .and_then(|node| reader.label(&node.element, c"AXTitle"))
-                .or_else(|| window_title.clone()),
-            url: page_url,
+    if demand.contains(&Location) || demand.contains(&Target) {
+        let details = demand.contains(&Target) && !secure;
+        snapshot.target = Some(ContextElement {
+            kind: kind.into(),
+            role: target.role.clone(),
+            name: details
+                .then(|| element_name(reader, target, &snapshot.app_id))
+                .flatten(),
+            url: (details && matches!(kind, "link" | "image" | "webpage"))
+                .then(|| reader.web_url(&target.element, c"AXURL"))
+                .flatten(),
         });
     }
-    if !secure {
-        snapshot.selected_image =
-            image::capture(reader, &path, window, &snapshot.app_id, pid, point);
-        if snapshot.app_id == "com.apple.finder" {
-            snapshot.selected_files = image::finder_files(reader, &path, window, pid);
+    let window_title = (demand.contains(&Window) || demand.contains(&Page))
+        .then(|| window.and_then(|element| reader.label(element, c"AXTitle")))
+        .flatten();
+    if demand.contains(&Page) {
+        let page_url = page
+            .and_then(|node| reader.web_url(&node.element, c"AXURL"))
+            .or_else(|| window.and_then(|element| reader.web_url(element, c"AXDocument")));
+        if page.is_some() || page_url.is_some() {
+            snapshot.page = Some(ContextPage {
+                title: page
+                    .and_then(|node| reader.label(&node.element, c"AXTitle"))
+                    .or_else(|| window_title.clone()),
+                url: page_url,
+            });
         }
     }
-    snapshot.window = window.map(|window| ContextWindow {
-        id: reader.label(window, c"AXIdentifier"),
-        title: window_title.take(),
-        elements: if secure {
-            Vec::new()
-        } else {
-            window_elements(reader, window, page, pid, &snapshot.app_id)
-        },
-    });
+    if !secure && demand.contains(&SelectedImage) {
+        snapshot.selected_image =
+            image::capture(reader, &path, window, &snapshot.app_id, pid, point);
+    }
+    if !secure && demand.contains(&SelectedFiles) && snapshot.app_id == "com.apple.finder" {
+        snapshot.selected_files = image::finder_files(reader, &path, window, pid);
+    }
+    if demand.contains(&Window) || demand.contains(&WindowElements) {
+        snapshot.window = window.map(|window| ContextWindow {
+            id: demand
+                .contains(&Window)
+                .then(|| reader.label(window, c"AXIdentifier"))
+                .flatten(),
+            title: window_title,
+            elements: if demand.contains(&WindowElements) && !secure {
+                window_elements(reader, window, page, pid, &snapshot.app_id)
+            } else {
+                Vec::new()
+            },
+        });
+    }
 }
 
-pub(super) fn capture(point: Point) -> ContextSnapshot {
+pub(super) fn pointer_color(point: Point) -> Option<String> {
+    extern "C" {
+        fn keyline_pointer_color(x: f64, y: f64) -> i32;
+    }
+    let color = unsafe { keyline_pointer_color(point.x, point.y) };
+    (color >= 0).then(|| format!("#{color:06X}"))
+}
+
+pub(super) fn capture(point: Point, demand: &ContextDemand) -> ContextSnapshot {
     autoreleasepool(|_| {
         let reader = AxReader {
             deadline: Instant::now() + CAPTURE_BUDGET,
@@ -909,6 +932,7 @@ pub(super) fn capture(point: Point) -> ContextSnapshot {
         let mut snapshot = ContextSnapshot {
             app_name: app
                 .as_ref()
+                .filter(|_| demand.contains(&ContextField::Application))
                 .and_then(|app| app.localizedName())
                 .map(|name| name.to_string())
                 .unwrap_or_default(),
@@ -920,8 +944,11 @@ pub(super) fn capture(point: Point) -> ContextSnapshot {
             region: "app".into(),
             ..Default::default()
         };
+        if demand.iter().all(|field| matches!(field, ContextField::Application | ContextField::PointerColor)) {
+            return snapshot;
+        }
         if let Some((hit, pid)) = hit.zip(pid) {
-            describe_hit(&reader, hit, pid, point, &mut snapshot);
+            describe_hit(&reader, hit, pid, point, &mut snapshot, demand);
         }
         snapshot
     })

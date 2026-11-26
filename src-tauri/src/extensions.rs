@@ -149,6 +149,14 @@ pub(crate) fn enabled(enablement: &Enablement, id: &str) -> bool {
     enablement.get(id).copied().unwrap_or(true)
 }
 
+pub(crate) fn add_context_demand(app: &AppHandle, enablement: &Enablement, fields: &mut crate::context::ContextDemand) {
+    if let Ok(packages) = packages::installed_manifests(app) {
+        for (_, manifest) in packages {
+            manifest.collect_context_inputs(enablement, fields);
+        }
+    }
+}
+
 pub(crate) fn require_enabled_extension(app: &AppHandle, id: &str) -> Result<String, String> {
     const UNAVAILABLE: &str = "扩展已停用或移除。";
     if !enabled(&read_enablement(app)?, id) {

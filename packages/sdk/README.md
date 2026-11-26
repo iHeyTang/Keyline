@@ -106,3 +106,9 @@ SDK 会在 `<html>` 设置 `data-keyline-appearance="light"` 或 `"dark"`，并�
 
 现有扩展也会自动进入 Agent 的扩展列表。Agent 可以读取标准匹配结果，或者把输入交给插件页面。需要交互的页面可用 `keyline.ready()` 接收文字和图片。
 
+
+### 随境输入
+
+在扩展清单的 `contextInputs` 数组声明匹配器和视图需要的字段。可选值为 `application`（应用标识和名称）、`location`（区域和角色）、`window`（窗口标识和标题）、`windowElements`、`target`、`page`、`selectedText`、`selectedImage`、`selectedFiles`（附件描述）和 `pointerColor`。缺省或空数组表示不需要随境数据；已有第三方随境扩展升级时请补上声明并重新导入。搜索入口独立于此设置。
+
+每次随境手势只生成一份快照，各扩展只收到自己声明的字段。取不到的值可能为空。`pointerColor` 是触发点的 sRGB HEX；菜单命令可以设置 `swatch: "#3478F6"` 并复用 `copy` 操作。

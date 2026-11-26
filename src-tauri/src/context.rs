@@ -10,6 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod demand;
+pub(crate) use demand::{ContextDemand, ContextField};
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, PhysicalPosition};
 
@@ -41,6 +44,8 @@ pub(crate) struct ContextSnapshot {
     pub(crate) region: String,
     pub(crate) role: String,
     pub(crate) selected_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pointer_color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) window: Option<ContextWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,7 +339,8 @@ pub(crate) fn setup(_app: &AppHandle) -> Result<(), String> {
             .name("context-capture".into())
             .spawn(move || {
                 while let Ok((point, at)) = receive.recv() {
-                    let snapshot = native::capture(point);
+                    let demand = demand::for_gesture(&app);
+                    let snapshot = demand::capture_plan(&demand, || native::capture(point, &demand), || native::pointer_color(point));
                     if CONFIGURED.load(Ordering::Relaxed) && at.elapsed() < Duration::from_secs(2) {
                         crate::launcher::show_context(&app, snapshot, point.screen_position());
                     }
