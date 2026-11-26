@@ -71,23 +71,27 @@
   border-radius: 8px;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--system-accent) 28%, transparent);
 }
+.agent-message-body { min-width: 0; max-width: 100%; }
 .agent-message-actions {
-  position: absolute;
-  z-index: 1;
-  inset: 100% 0 auto auto;
   display: flex;
+  flex-wrap: wrap;
   gap: 2px;
-  padding: 1px 4px;
-  border: 1px solid var(--glass-separator);
-  border-radius: 8px;
-  background: var(--glass-popover);
+  margin-block-start: 2px;
   opacity: 0;
   pointer-events: none;
-  white-space: nowrap;
 }
+.agent-message-actions > .keyline-button {
+  min-height: 24px;
+  padding-inline: 6px;
+  color: var(--glass-secondary);
+}
+.agent-message-actions > .keyline-button:is(:hover, :focus-visible) { color: var(--glass-label); }
 .agent-message:is(:hover, :focus-within) .agent-message-actions {
   opacity: 1;
   pointer-events: auto;
+}
+@media (hover: none) {
+  .agent-message-actions { opacity: 1; pointer-events: auto; }
 }
 .agent-message-quote, .agent-draft-reference-link {
   display: flex;
@@ -115,11 +119,16 @@
 .agent-turn-task { align-self: flex-end; max-width: min(84%, 580px); margin-block-end: 3px; }
 .agent-message[data-role="user"] {
   align-self: flex-end;
+  display: grid;
+  justify-items: end;
   max-width: min(84%, 580px);
+}
+.agent-message[data-role="user"] > .agent-message-body {
   padding: 8px 12px;
   border-radius: 13px 13px 5px 13px;
   background: var(--agent-answer-fill);
 }
+.agent-message[data-role="user"] > .agent-message-actions { justify-content: flex-end; }
 .agent-user-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-user-text + .agent-attachments { margin-top: 5px; }
 .agent-message[data-role="assistant"] {
@@ -128,6 +137,7 @@
   column-gap: 10px;
 }
 .agent-message[data-role="assistant"] > svg { margin-top: 3px; color: var(--glass-secondary); opacity: .85; }
+.agent-message[data-role="assistant"] > .agent-message-actions { grid-column: 2; }
 .agent-markdown { min-width: 0; overflow-wrap: anywhere; }
 .agent-user-text, .agent-markdown, .agent-thought-detail, .agent-memory-entry p {
   -webkit-user-select: text;

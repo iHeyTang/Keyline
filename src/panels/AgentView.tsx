@@ -484,7 +484,7 @@ function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessa
   return <article className="agent-message" data-role={message.role} aria-label={assistant ? "Agent" : "你"}
     data-message-id={message.id} data-message-highlight={focused || undefined} tabIndex={-1}>
     {assistant && <AgentGlyph size={18} />}
-    <div>
+    <div className="agent-message-body">
       {replyTo && <AgentMessageQuote reference={replyTo} onOpenMessage={onOpenMessage} />}
       {message.text && (assistant
         ? <AgentMarkdown text={message.text} incomplete={incomplete} onOpenLink={onOpenLink} />
@@ -492,11 +492,11 @@ function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessa
       {Boolean(message.attachments?.length) && <div className="agent-attachments">
         {message.attachments?.map((attachment) => <span key={attachment.id}><b>{attachment.name}</b></span>)}
       </div>}
-      {canReference && <div className="agent-message-actions">
-        {onQuote && <Button variant="text" size="small" onClick={() => onQuote(message)}>引用</Button>}
-        {onTopic && <Button variant="text" size="small" onClick={() => onTopic(message)}>围绕这条继续</Button>}
-      </div>}
     </div>
+    {canReference && <div className="agent-message-actions" role="group" aria-label="消息操作">
+      {onQuote && <Button variant="text" size="small" onClick={() => onQuote(message)}>引用</Button>}
+      {onTopic && <Button variant="text" size="small" onClick={() => onTopic(message)}>围绕这条继续</Button>}
+    </div>}
   </article>;
 }
 

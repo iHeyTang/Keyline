@@ -140,6 +140,7 @@ export class BackgroundStore {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS background_tasks_queue_idx ON background_tasks(status, updated_at);
       CREATE INDEX IF NOT EXISTS background_tasks_run_idx ON background_tasks(run_id);
+      CREATE INDEX IF NOT EXISTS background_tasks_source_idx ON background_tasks(source_run_id);
       CREATE INDEX IF NOT EXISTS background_tasks_updated_idx ON background_tasks(updated_at);
       CREATE INDEX IF NOT EXISTS task_schedules_due_idx ON task_schedules(enabled, next_at);
     `);
@@ -201,13 +202,19 @@ export class BackgroundStore {
     const rows = this.db.prepare(`WITH matches AS (
       SELECT rowid AS chronology, ${taskColumns},
         5 * (instr(id, ?) = 1) + 4 * (instr(lower(title), lower(?)) > 0) + 2 * (instr(lower(text), lower(?)) > 0)
+        + 6 * (length(title) > 1 AND instr(lower(?), lower(title)) > 0)
         + COALESCE((SELECT SUM(2 * (instr(lower(title), value) > 0) + (instr(lower(text), value) > 0))
                     FROM json_each(?)), 0) AS relevance
       FROM background_tasks
     )
     SELECT * FROM matches WHERE ? = '' OR relevance > 0 ORDER BY relevance DESC, updatedAt DESC, chronology DESC LIMIT 8`)
-      .all(query, query, query, JSON.stringify(terms), query) as unknown as (TaskRow & { chronology: number; relevance: number })[];
+      .all(query, query, query, query, JSON.stringify(terms), query) as unknown as (TaskRow & { chronology: number; relevance: number })[];
     return rows.map(({ chronology: _, relevance: _score, ...task }) => taskFromRow(task));
+  }
+
+  fromSourceRun(runId: string) {
+    return (this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE source_run_id = ? ORDER BY rowid DESC LIMIT 4`).all(runId) as unknown as TaskRow[]).map(taskFromRow);
   }
 
   nextTask() {

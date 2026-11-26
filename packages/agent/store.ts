@@ -6,6 +6,7 @@ import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from ".
 import { makeCheckpoint } from "./context.ts";
 import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.ts";
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
+import type { TopicEvidence } from "./topic-resolution.ts";
 import {
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
@@ -57,10 +58,11 @@ function messageFromRow({ attachments, replyTo, ...message }: MessageRow): Conve
   };
 }
 
-const MODEL_USABLE_RUN = `r.background_task_id IS NULL AND r.reinject = 1 AND r.status != 'running' AND NOT EXISTS (
+const REINJECTABLE_RUN = `r.reinject = 1 AND r.status != 'running' AND NOT EXISTS (
   SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
   WHERE rv.run_id = r.id AND (mv.version IS NULL OR mv.corrected = 1 OR mv.valid_until <= ?)
 )`;
+const MODEL_USABLE_RUN = `r.background_task_id IS NULL AND ${REINJECTABLE_RUN}`;
 const LEGACY_MODEL_STATUS = new Set([
   "整理了本轮的回答。",
   "本轮未生成答复正文。",
@@ -520,6 +522,39 @@ export class AgentStore {
     return this.background.searchWork(query.trim()).map((task) => this.withTaskResults(task, true));
   }
 
+  topicEvidence(runId: string, text: string): TopicEvidence {
+    const selected = new Map<string, TopicEvidence["candidates"][number]>();
+    const addTopic = ({ id, title, text }: BackgroundTask) => {
+      if (selected.size < 8 && !CREDENTIAL_IN_MEMORY.test(title) && !CREDENTIAL_IN_MEMORY.test(text)) {
+        selected.set(id, { id, title: boundText(title, 180), description: boundText(text, 320) });
+      }
+    };
+    const matches = this.background.searchWork(boundText(text.trim(), 640));
+    matches.slice(0, 4).forEach(addTopic);
+    const previous = this.db.prepare(`
+      SELECT r.id, COALESCE(r.foreground_task_id, r.background_task_id) AS taskId, u.text AS request,
+        CASE WHEN r.background_task_id IS NULL THEN a.text END AS reply
+      FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
+      WHERE r.background_only = 0 AND r.rowid > ? AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
+        AND ${REINJECTABLE_RUN} ORDER BY r.rowid DESC LIMIT 4
+    `).all(this.contextStart(runId), runId, Date.now()) as unknown as {
+      id: string; taskId: string | null; request: string; reply: string | null;
+    }[];
+    const recent = previous.filter(({ request, reply }) =>
+      !CREDENTIAL_IN_MEMORY.test(request) && !CREDENTIAL_IN_MEMORY.test(reply ?? ""))
+      .map(({ id, taskId, request, reply }) => {
+        const topics = this.background.fromSourceRun(id);
+        if (taskId) topics.unshift(this.background.task(taskId));
+        topics.forEach(addTopic);
+        return {
+          taskIds: [...new Set(topics.map(({ id }) => id))].filter((id) => selected.has(id)),
+          request: boundText(request, 280), reply: boundText(reply ?? "", 280),
+        };
+      }).reverse();
+    matches.slice(4).forEach(addTopic);
+    return { candidates: [...selected.values()], recent };
+  }
+
   historyAnchor(messageId: string): Snapshot {
     const message = this.messageReference(messageId);
     const run = this.taskRun(message.runId);
@@ -719,6 +754,7 @@ export class AgentStore {
     if (this.isBackgroundOnly(runId)) return [];
     const rows = this.db.prepare(`
       SELECT r.id, r.status, r.error, r.rowid AS chronology, r.created_at AS createdAt, r.updated_at AS updatedAt,
+             r.foreground_task_id AS taskId,
              r.user_id AS userId, r.assistant_id AS assistantId, u.text AS userText,
              a.text AS assistantText, u.attachments,
              (SELECT payload FROM checkpoints WHERE run_id = r.id AND kind = 'run' ORDER BY seq DESC LIMIT 1) AS checkpoint
@@ -727,16 +763,17 @@ export class AgentStore {
       WHERE r.rowid > ? AND r.rowid < (SELECT rowid FROM runs WHERE id = ?) AND ${MODEL_USABLE_RUN}
         AND (tr.task_id = ? OR (? AND r.rowid IN (SELECT rowid FROM runs WHERE background_task_id IS NULL ORDER BY rowid DESC LIMIT ?)))
       ORDER BY (tr.task_id = ?) DESC, r.rowid DESC LIMIT ?
-    `).all(this.contextStart(runId), runId, Date.now(), taskId ?? null, Number(includeRecent), limit + 1, taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "inputRefs" | "refs"> & {
+    `).all(this.contextStart(runId), runId, Date.now(), taskId ?? null, Number(includeRecent), limit + 1, taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "inputRefs" | "refs" | "taskId"> & {
       checkpoint: string | null;
-      attachments: string; chronology: number;
+      attachments: string; chronology: number; taskId: string | null;
     })[];
     const scopes = this.db.prepare("SELECT DISTINCT scope FROM run_memory WHERE run_id = ?");
-    return rows.sort((left, right) => left.chronology - right.chronology).map(({ checkpoint, attachments, chronology: _chronology, ...row }) => {
+    return rows.sort((left, right) => left.chronology - right.chronology).map(({ checkpoint, attachments, chronology: _chronology, taskId, ...row }) => {
       const inputRefs = unpack<Artifact[]>(attachments);
       const artifacts = [...inputRefs, ...this.runArtifacts(row.id)];
       return {
         ...row,
+        ...(taskId ? { taskId } : {}),
         checkpoint: checkpoint ? unpack<Checkpoint>(checkpoint) : null,
         inputRefs,
         refs: [...new Map(artifacts.map((artifact) => [artifact.id, artifact])).values()],
