@@ -141,8 +141,15 @@ export function CustomExtensionView({
     };
     const timeout = window.setTimeout(() => { if (!frame.ready) setLoadError(true); }, FRAME_LOAD_TIMEOUT);
     const onTheme = () => {
-      if (frame.ready) send({ type: "appearance", appearance: appearance() });
+      const style = document.documentElement.style;
+      send({ type: "appearance", appearance: appearance(), colors: {
+        accent: style.getPropertyValue("--desktop-accent"),
+        selection: style.getPropertyValue("--desktop-selection"),
+        selectionText: style.getPropertyValue("--desktop-selection-text"),
+        selectionShade: style.getPropertyValue("--desktop-selection-shade"),
+      } });
     };
+    const colors = new MutationObserver(onTheme);
     let disposed = false;
     const recordsChanged = canUseRecords ? listen<string>("extension-records-changed", ({ payload }) => {
       if (disposed || payload !== extensionId) return;
@@ -153,6 +160,10 @@ export function CustomExtensionView({
       const data = event.data;
       if (event.origin !== "null" || !event.source || event.source !== frameWindow() || !record(data)
         || data.channel !== KEYLINE_CHANNEL || data.token !== frame.token) return;
+      if (data.type === "appearance-ready") {
+        onTheme();
+        return;
+      }
       if (data.type === "ready") {
         const launch: LaunchData = { input, layout, context, searchContext, primaryLanguage, state, appearance: appearance() };
         send({ type: "init", launch });
@@ -331,10 +342,13 @@ export function CustomExtensionView({
       }
     }
 
+    colors.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
     window.addEventListener("message", onMessage);
     theme.addEventListener("change", onTheme);
+    onTheme();
     return () => {
       disposed = true;
+      colors.disconnect();
       void recordsChanged?.then((unlisten) => unlisten?.());
       window.clearTimeout(timeout);
       window.removeEventListener("message", onMessage);

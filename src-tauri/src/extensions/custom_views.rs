@@ -3,8 +3,11 @@ use std::{
     fs::{self, File},
     io::Read,
     path::Path,
+    sync::LazyLock,
 };
 
+use base64::{engine::general_purpose::STANDARD, Engine};
+use sha2::{Digest, Sha256};
 use tauri::{
     http::{Method, Request, Response, StatusCode, Uri},
     AppHandle, Manager,
@@ -18,6 +21,13 @@ const COMMAND_FRAME_NAME: &str = "__command__.html";
 const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 const TEXT_SELECTION_STYLE: &str = include_str!("../../../src/shared/text-selection.css");
 const DESIGN_TOKENS: &str = include_str!("../../../packages/ui/tokens.css");
+const VIEW_APPEARANCE_BRIDGE: &str = include_str!("view_appearance.js");
+static VIEW_APPEARANCE_HASH: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        " 'sha256-{}'",
+        STANDARD.encode(Sha256::digest(VIEW_APPEARANCE_BRIDGE.as_bytes()))
+    )
+});
 const BUNDLE_PREFIX: &str = "view-";
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_MATCHER_BYTES: u64 = 2 * 1024 * 1024;
@@ -283,7 +293,7 @@ fn content_policy(id: &str, command_frame: bool) -> String {
     let bridge = if command_frame {
         " 'nonce-keyline-command-bridge'"
     } else {
-        ""
+        VIEW_APPEARANCE_HASH.as_str()
     };
     format!(
         "default-src 'none'; script-src 'wasm-unsafe-eval' {assets}{bridge}; style-src 'unsafe-inline' {assets}; \
@@ -303,7 +313,7 @@ fn error_response(status: StatusCode) -> Response<Vec<u8>> {
         .expect("static response headers")
 }
 
-fn with_host_view_styles(id: &str, mut html: Vec<u8>) -> Vec<u8> {
+fn with_host_view_appearance(id: &str, mut html: Vec<u8>) -> Vec<u8> {
     // A trailing style is parsed even after </html>. Preserve the original
     // doctype and markup, including scripts and styles supplied by the view.
     html.extend_from_slice(b"\n<style>\n");
@@ -326,7 +336,9 @@ fn with_host_view_styles(id: &str, mut html: Vec<u8>) -> Vec<u8> {
         html.extend_from_slice(selector.as_bytes());
         html.extend_from_slice(b") { -webkit-user-select: text; user-select: text; } }");
     }
-    html.extend_from_slice(b"\n</style>");
+    html.extend_from_slice(b"\n</style><script>");
+    html.extend_from_slice(VIEW_APPEARANCE_BRIDGE.as_bytes());
+    html.extend_from_slice(b"</script>");
     html
 }
 
@@ -370,7 +382,7 @@ pub(crate) fn serve(app: &AppHandle, label: &str, request: Request<Vec<u8>>) -> 
         }
         let bytes = read_asset(&directory, path, MAX_FILE_BYTES)?;
         if mime == HTML_CONTENT_TYPE {
-            return Ok(with_host_view_styles(id, bytes));
+            return Ok(with_host_view_appearance(id, bytes));
         }
         Ok(bytes)
     })();
@@ -397,14 +409,16 @@ mod tests {
     fn supplies_current_tokens_and_selection_defaults_after_the_extension_document() {
         let original =
             b"<!doctype html><html lang=\"zh-CN\"><head></head><body>Plugin</body></html>";
-        let rendered = with_host_view_styles("keyline.test", original.to_vec());
+        let rendered = with_host_view_appearance("keyline.test", original.to_vec());
         assert!(rendered.starts_with(original));
         let appended = std::str::from_utf8(&rendered[original.len()..]).unwrap();
         assert!(appended.starts_with("\n<style>\n"));
         assert!(appended.contains(DESIGN_TOKENS));
         assert!(appended.contains("[data-keyline-selectable]"));
         assert!(!appended.contains(".diff-table .cell"));
-        assert!(appended.ends_with("</style>"));
+        assert!(appended.ends_with(&format!("<script>{VIEW_APPEARANCE_BRIDGE}</script>")));
+        assert!(content_policy("keyline.test", false).contains(VIEW_APPEARANCE_HASH.as_str()));
+        assert!(!content_policy("keyline.test", true).contains(VIEW_APPEARANCE_HASH.as_str()));
         for (id, selector) in [
             ("keyline.diff", ".diff-table .cell"),
             ("keyline.json-viewer", "#tree-output"),
@@ -412,7 +426,7 @@ mod tests {
             ("keyline.snippets", ".note-text"),
             ("keyline.translation", "#translation-output"),
         ] {
-            let page = String::from_utf8(with_host_view_styles(id, original.to_vec())).unwrap();
+            let page = String::from_utf8(with_host_view_appearance(id, original.to_vec())).unwrap();
             assert!(page.contains(&format!(":where({selector}) {{ -webkit-user-select: text")));
         }
     }
