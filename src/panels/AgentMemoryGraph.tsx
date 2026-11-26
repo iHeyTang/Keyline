@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { MultiDirectedGraph } from "graphology";
 import Sigma from "sigma";
-import { Button } from "../../packages/ui/index.js";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import { describeMemoryScope, normalizeMemoryName } from "../../packages/agent/memory-scope";
 import type { MemoryGraph, MemoryGraphLink, MemoryGraphNode, MemoryGraphVersion } from "../../packages/agent/protocol";
 import { AgentLoading } from "./AgentLoading";
@@ -99,13 +99,12 @@ function MemoryMap({ data, visible, selection, onSelect }: {
         settings: {
           enableNodeDrag: true,
           enableEdgeEvents: true,
+          nodePickingPadding: 3,
           enableCameraRotation: false,
           hideLabelsOnMove: true,
           hideEdgesOnMove: dense,
           itemSizesReference: "screen",
           zoomToSizeRatioFunction: (ratio) => Math.max(0.6, Math.sqrt(ratio)),
-          labelDensity: 0.5,
-          labelRenderedSizeThreshold: 6,
           stagePadding: 28,
         },
         nodeReducer: (id, _display, { scope, size }, { isHovered }) => {
@@ -121,7 +120,7 @@ function MemoryMap({ data, visible, selection, onSelect }: {
             labelPosition: "below",
             labelSize: 12,
             backdropVisibility: "hidden",
-            labelVisibility: dimmed ? "hidden" : selected || isHovered || visible.size <= 12 ? "visible" : "auto",
+            labelVisibility: isHovered ? "visible" : "hidden",
           };
         },
         edgeReducer: (id, _display, { source, target }) => {
@@ -319,13 +318,12 @@ export default function AgentMemoryGraph({ revision, onOpenMessage }: { revision
     </div>}
     <div className="memory-graph-body" data-sparse={single ? "" : undefined}>
       {single ? <div className="memory-graph-single">
-        <button type="button" className="memory-graph-lone-node" data-scope={scopeInfo(single.scope).name}
-          aria-pressed={pickedNode?.id === single.id} onClick={() => setSelection({ type: "node", id: single.id })}>
-          <span className="memory-graph-lone-dot" aria-hidden="true" />
-          <strong>{single.title}</strong>
-          <small>{scopeInfo(single.scope).title}</small>
-        </button>
-        <span className="memory-graph-single-caption">暂无关联</span>
+        <Tooltip content={single.title} renderAnchor={(props) =>
+          <button {...props} type="button" className="memory-graph-lone-node" data-scope={scopeInfo(single.scope).name}
+            aria-label="查看记忆详情" aria-pressed={pickedNode?.id === single.id}
+            onClick={() => setSelection({ type: "node", id: single.id })}>
+            <span className="memory-graph-lone-dot" aria-hidden="true" />
+          </button>} />
       </div> : <MemoryMap data={data} visible={visible} selection={selection} onSelect={setSelection} />}
       {visible.size === 0 && <p className="memory-graph-empty-overlay">没有匹配的记忆。</p>}
       {(pickedNode || pickedLink || !single && term && visible.size > 0) && <aside className="memory-graph-details" aria-label="记忆详情">
