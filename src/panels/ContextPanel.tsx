@@ -10,7 +10,7 @@ import { ExtensionView } from "../extensions/raycast/ExtensionView";
 import { closeExtensionSession } from "../extensions/raycast/session";
 import type { ExtensionCommand, OpenView, ViewAction } from "../extensions/raycast/types";
 import type { JsonValue } from "../../packages/sdk/index.js";
-import { AgentGlyph } from "./AgentGlyph";
+import agentIcon from "./agent-icon.svg";
 import { readContextSelection, type ContextHandoffTarget, type ContextSnapshot } from "./context-handoff";
 import { contextPreferenceScopes, createCommandUse, keepCommandOrder, rankCommands, useCommandPreferences,
   type CommandUse } from "../shared/command-preferences";
@@ -405,7 +405,7 @@ export function ContextPanel() {
         {canAskAgent && <button id={`context-action-${actions.length}`} data-choice={agentChoice} data-active={active === actions.length} disabled={busy}
           onFocus={() => focusChoice(agentChoice)}
           onClick={() => activate(actions.length, true)}>
-          <span className="context-action-icon"><AgentGlyph size={18} /></span>
+          <span className="context-action-icon" aria-hidden="true"><ExtensionIcon dataUrl={agentIcon} /></span>
           <span className="context-action-title">Agent</span>
           <small>Keyline</small>
         </button>}
