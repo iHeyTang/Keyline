@@ -4,15 +4,15 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 12px;
+  gap: var(--keyline-space-12);
   min-height: var(--extension-action-bar-height);
-  padding: 6px 24px 10px;
+  padding: var(--keyline-space-6) var(--keyline-space-24) var(--keyline-space-10);
 }
 
 .extension-action-leading {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--keyline-space-6);
   min-width: 0;
 }
 
@@ -54,12 +54,12 @@
   inset: 0;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: var(--keyline-space-24);
   background: var(--keyline-surface-scrim);
 }
 .extension-confirmation {
   width: min(100%, 360px);
-  padding: 20px;
+  padding: var(--keyline-space-20);
 }
 .extension-confirmation h2 { margin: 0; color: var(--glass-label); font-size: var(--keyline-font-size-title); }
 .extension-confirmation p {
@@ -69,4 +69,4 @@
   line-height: var(--keyline-line-height-reading);
   overflow-wrap: anywhere;
 }
-.extension-confirmation-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.extension-confirmation-actions { display: flex; justify-content: flex-end; gap: var(--keyline-space-8); margin-top: 18px; }

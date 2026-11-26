@@ -15,7 +15,6 @@
   --settings-separator: var(--keyline-surface-border);
   --settings-menu-indicator: var(--keyline-state-selected);
   --settings-positive: var(--keyline-status-success);
-  --settings-switch-off: #dcdcdc;
   --settings-radius: var(--keyline-radius-surface);
   --settings-control-radius: var(--keyline-radius-control);
   --settings-control-height: 26px;
@@ -227,43 +226,9 @@
   --keyline-capsule-select-indicator-fill: var(--settings-menu-indicator);
 }
 
-.settings-control:disabled, .settings-switch:disabled { opacity: .56; }
+.settings-control:disabled { opacity: .56; }
 
-.settings-switch {
-  --settings-switch-fill: var(--settings-switch-off);
-  display: inline-block;
-  flex: none;
-  width: 36px;
-  height: 17px;
-  margin: 0;
-  border: 0;
-  border-radius: var(--keyline-radius-pill);
-  vertical-align: middle;
-  background-color: var(--settings-switch-fill);
-  appearance: none;
-  cursor: pointer;
-  transition: background-color 140ms ease;
-}
-.settings-switch::after {
-  display: block;
-  width: 21px;
-  height: 13px;
-  margin: 2px;
-  border-radius: var(--keyline-radius-pill);
-  background: #fff;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
-  content: "";
-  transition: transform 140ms ease;
-}
-.settings-switch:checked { --settings-switch-fill: var(--settings-accent); }
-.settings-switch:checked::after { transform: translateX(11px); }
-.settings-switch:checked:dir(rtl)::after { transform: translateX(-11px); }
-.settings-switch:disabled { cursor: default; }
-.settings-switch:focus-visible:not(:disabled) {
-  background-color: color-mix(in srgb, var(--settings-switch-fill), var(--settings-ink) 20%);
-}
-
-.settings-shell :is(button:not(.keyline-button), input, select):focus-visible:not(:disabled) {
+.settings-shell :is(button:not(.keyline-button), input:not(.keyline-switch, .keyline-input), select):focus-visible:not(:disabled) {
   outline: 2px solid var(--settings-accent);
   outline-offset: 2px;
 }
@@ -317,12 +282,11 @@
   :root:is([data-window="settings"], [data-window="extensions"]) {
     --settings-accent-ink: var(--desktop-selection-text, #c3d4ff);
     --settings-selected: var(--desktop-selection, #303f60);
-    --settings-switch-off: #5e5e61;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .settings-navigation button, .settings-control, .settings-switch, .settings-switch::after {
+  .settings-navigation button, .settings-control {
     transition: none;
   }
 }

@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type { Artifact } from "../../packages/agent/protocol.ts";
-import { Button, Tooltip } from "../../packages/ui/index.js";
+import { Button, Card, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { readAgentImage } from "./agent-image";
 import "../../packages/ui/tooltip.css";
+import "../../packages/ui/card.css";
 import "./agent-artifact.css";
 
 export type AgentArtifactFile = Pick<Artifact, "id" | "name" | "mimeType" | "size">;
@@ -54,14 +55,14 @@ export function AgentArtifactCard({ artifact, onOpenPreview }: {
   artifact: AgentArtifactFile;
   onOpenPreview(artifact: AgentArtifactFile): void;
 }) {
-  return <div className="agent-file-card">
+  return <Card className="agent-file-card">
     <button type="button" className="agent-file-open" aria-label={`预览 ${artifact.name}`}
       onClick={() => onOpenPreview(artifact)}>
       <FileMark file={artifact} />
       <span className="agent-file-meta"><strong title={artifact.name}>{artifact.name}</strong><small>{fileDetails(artifact)}</small></span>
     </button>
     <SaveArtifact file={artifact} compact />
-  </div>;
+  </Card>;
 }
 
 type Preview = { kind: "image"; url: string } | { kind: "text"; text: string; truncated: boolean } | { kind: "error"; message: string };
@@ -94,7 +95,7 @@ function SaveArtifact({ file, compact = false }: { file: AgentArtifactFile; comp
       </Button>} /> : <Button variant="filled" aria-label="保存文件" onClick={() => void save()} disabled={saving}>
       <SaveGlyph />保存
     </Button>}
-    {error && <p className="agent-file-save-error" role="alert">{error}</p>}
+    {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
   </>;
 }
 

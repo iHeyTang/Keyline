@@ -18,7 +18,7 @@
   box-sizing: border-box;
   inline-size: max-content;
   max-inline-size: min(var(--keyline-tooltip-max-width, 248px), var(--keyline-tooltip-available-width, calc(100vw - 16px)));
-  padding: 6px 8px;
+  padding: var(--keyline-space-6) var(--keyline-space-8);
   border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
   border-radius: var(--keyline-radius-control);
   background: var(--keyline-surface-popover);

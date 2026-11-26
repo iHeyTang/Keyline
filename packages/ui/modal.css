@@ -7,19 +7,19 @@
   inline-size: min(var(--keyline-modal-width), calc(100% - 24px));
   max-block-size: calc(100% - 24px);
   margin: auto;
-  padding: 16px;
+  padding: var(--keyline-space-16);
   overflow: auto;
   color-scheme: var(--keyline-capsule-scheme);
 }
 
 .keyline-modal[data-size="compact"] { --keyline-modal-width: 306px; }
-.keyline-modal[open] { display: grid; gap: 12px; }
+.keyline-modal[open] { display: grid; gap: var(--keyline-space-12); }
 .keyline-modal-heading, .keyline-modal-body { min-inline-size: 0; overflow-wrap: anywhere; }
-.keyline-modal-title { margin: 0; font-size: var(--keyline-font-size-subtitle); font-weight: 630; line-height: 1.35; }
+.keyline-modal-title { margin: 0; font-size: var(--keyline-font-size-subtitle); font-weight: var(--keyline-font-weight-semibold); line-height: 1.35; }
 .keyline-modal-description {
   margin: 4px 0 0;
   color: var(--keyline-text-secondary);
   font-size: var(--keyline-font-size-label);
   line-height: var(--keyline-line-height-body);
 }
-.keyline-modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
+.keyline-modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--keyline-space-6); }

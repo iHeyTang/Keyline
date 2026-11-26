@@ -4,20 +4,20 @@
 
 .keyline-menu {
   box-sizing: border-box;
-  padding: 6px;
+  padding: var(--keyline-space-6);
   outline: none;
   font-size: var(--keyline-font-size-label);
 }
 
 .keyline-menu-group + .keyline-menu-group {
   margin-block-start: 4px;
-  padding-block-start: 4px;
+  padding-block-start: var(--keyline-space-4);
   border-block-start: 1px solid var(--keyline-surface-border);
 }
 
 .keyline-menu-group-label {
   overflow: hidden;
-  padding: 4px 8px;
+  padding: var(--keyline-space-4) var(--keyline-space-8);
   color: var(--keyline-text-secondary);
   font-size: var(--keyline-font-size-caption);
   text-overflow: ellipsis;
@@ -27,11 +27,11 @@
 .keyline-menu-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--keyline-space-8);
   box-sizing: border-box;
   width: 100%;
   min-height: 30px;
-  padding: 5px 8px;
+  padding: 5px var(--keyline-space-8);
   border: 0;
   border-radius: var(--keyline-radius-control);
   outline: none;

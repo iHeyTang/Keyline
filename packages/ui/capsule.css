@@ -43,7 +43,7 @@ select.keyline-select:dir(rtl) { background-position: left 8px center; }
 .keyline-capsule-select[data-variant="compact"] > :is(.keyline-select, .keyline-capsule-select-measure) {
   min-block-size: 28px;
   overflow: hidden;
-  padding: 3px 10px;
+  padding: 3px var(--keyline-space-10);
   padding-inline-end: calc(var(--keyline-capsule-select-indicator-size) + var(--keyline-capsule-select-indicator-inset) + 6px);
   color: var(--keyline-capsule-select-label, var(--keyline-capsule-label));
   font: inherit;
