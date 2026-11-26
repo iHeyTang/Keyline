@@ -18,6 +18,9 @@
 .agent-workbench {
   --agent-inline: 16px;
   --agent-glyph-space: 23px;
+  --workbench-surface: #d8dfe7;
+  --workbench-light: rgb(255 255 255 / 15%);
+  --workbench-shadow: 0 3px 10px rgb(35 44 58 / 12%);
   position: relative;
   flex: none;
   width: 0;
@@ -33,30 +36,39 @@
   transition-delay: 0s;
 }
 .agent-workbench[data-resizing] { transition: none; }
+@media (prefers-color-scheme: dark) {
+  .agent-workbench {
+    --workbench-surface: #424650;
+    --workbench-light: rgb(255 255 255 / 4%);
+    --workbench-shadow: 0 3px 10px rgb(0 0 0 / 24%);
+  }
+}
 .agent-workbench-sheet {
   /* Keep the content at its reading width while its column slides in and out. */
   position: absolute;
-  inset-block: 8px;
+  inset-block: 8px 12px;
   inset-inline-start: 0;
-  width: calc(var(--workbench-width) - 8px);
+  width: calc(var(--workbench-width) - 12px);
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  border-radius: 14px 14px 20px 14px;
-  background: color-mix(in srgb, var(--desktop-fallback) 88%, var(--glass-control));
+  border-radius: 16px;
+  background: var(--workbench-surface);
+  box-shadow: var(--workbench-shadow);
+  --glass-secondary: color-mix(in srgb, var(--glass-label) 73%, var(--workbench-surface));
 }
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
   .agent-workbench-sheet {
-    background: linear-gradient(145deg, color-mix(in srgb, var(--keyline-capsule-glint) 55%, transparent), transparent 62%),
-      var(--keyline-capsule-tint);
+    background: linear-gradient(155deg, var(--workbench-light), transparent 55%),
+      color-mix(in srgb, var(--workbench-surface) 82%, transparent);
     -webkit-backdrop-filter: blur(22px) saturate(135%);
     backdrop-filter: blur(22px) saturate(135%);
   }
 }
 @media (prefers-reduced-transparency: reduce) {
   .agent-workbench-sheet {
-    background: var(--desktop-fallback);
+    background: var(--workbench-surface);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -150,7 +162,7 @@
   transition-property: transform, opacity, visibility;
 }
 .agent-workspace[data-compact=true] > .agent-workbench[data-open="true"] { transform: translateX(0); }
-.agent-workspace[data-compact=true] .agent-workbench-sheet { inset: 0; width: 100%; border-radius: 0; }
+.agent-workspace[data-compact=true] .agent-workbench-sheet { inset: 8px; width: auto; }
 @media (prefers-reduced-motion: reduce) {
   .agent-workspace { --workbench-motion: 0s; }
 }
