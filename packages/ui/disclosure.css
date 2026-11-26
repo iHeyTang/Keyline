@@ -1,0 +1,15 @@
+.keyline-disclosure-chevron {
+  --keyline-chevron-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m4.5 2.75 3.25 3.25-3.25 3.25' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  display: inline-block;
+  flex: none;
+  inline-size: 12px;
+  block-size: 12px;
+  background: currentColor;
+  -webkit-mask: var(--keyline-chevron-mask) center / contain no-repeat;
+  mask: var(--keyline-chevron-mask) center / contain no-repeat;
+}
+
+details[open] > summary > .keyline-disclosure-chevron,
+[aria-expanded="true"] > .keyline-disclosure-chevron {
+  transform: rotate(90deg);
+}

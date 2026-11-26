@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -35,7 +35,7 @@ const CONTEXT_HANDOFF_LIMIT: usize = 2 * 1024 * 1024;
 static EXTENSION_MANAGER_OPENING: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
-struct Catalog(Mutex<Option<Result<Vec<AppEntry>, String>>>);
+struct Catalog(Mutex<Option<Result<Vec<AppEntry>, String>>>, Condvar);
 
 #[derive(Default)]
 struct PreviousFocus(Mutex<Option<FocusAnchor>>);
@@ -143,6 +143,26 @@ fn app_catalog(catalog: State<'_, Catalog>) -> Result<Option<Vec<AppResult>>, St
                 })
                 .collect(),
         )),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn read_application_catalog<T>(
+    app: &AppHandle,
+    read: impl FnOnce(&[AppEntry]) -> T,
+) -> Result<T, String> {
+    let catalog = app.state::<Catalog>();
+    let entries = catalog.0.lock().map_err(|error| error.to_string())?;
+    let (entries, _) = catalog
+        .1
+        .wait_timeout_while(entries, Duration::from_secs(10), |entries| {
+            entries.is_none()
+        })
+        .map_err(|error| error.to_string())?;
+    match entries.as_ref() {
+        Some(Ok(entries)) => Ok(read(entries)),
+        Some(Err(error)) => Err(error.clone()),
+        None => Err("应用索引仍在加载，请重新加载列表。".into()),
     }
 }
 
@@ -1111,7 +1131,9 @@ pub fn run() {
                     apps.sort_by_cached_key(|app| app.name.to_lowercase());
                     apps
                 });
-                *handle.state::<Catalog>().0.lock().unwrap() = Some(apps);
+                let catalog = handle.state::<Catalog>();
+                *catalog.0.lock().unwrap() = Some(apps);
+                catalog.1.notify_all();
                 if let Err(error) = handle.emit_to("launcher", "catalog-ready", ()) {
                     eprintln!("Could not notify launcher about installed applications: {error}");
                 }

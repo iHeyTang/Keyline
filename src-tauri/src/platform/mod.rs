@@ -29,7 +29,7 @@ pub struct SystemColors {
     pub selection_text: String,
 }
 
-fn entries_under(root: &std::path::Path, extension: &str, depth: u8) -> Vec<PathBuf> {
+pub(crate) fn entries_under(root: &std::path::Path, extension: &str, depth: u8) -> Vec<PathBuf> {
     let Ok(entries) = root.read_dir() else {
         return Vec::new();
     };

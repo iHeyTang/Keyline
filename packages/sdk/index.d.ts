@@ -106,6 +106,24 @@ export interface MoleStatus {
   readonly installed: boolean;
   readonly path?: string;
   readonly version?: string;
+  readonly canSlim?: boolean;
+}
+
+export type MoleInspection = { view: "analyze"; path?: string } | { view: "monitor" | "history"; path?: never };
+export type MoleTool = MoleInspection["view"] | "uninstall" | "purge" | "installer" | "optimize" | "slim"
+  | "cleanWhitelist" | "optimizeWhitelist" | "purgePaths" | "touchId" | "completion" | "update" | "remove";
+
+export type MoleTaskPreview =
+  | { task: "uninstall" | "installer"; target: string }
+  | { task: "purge" | "optimize"; target?: never };
+
+export interface MoleTaskRow {
+  readonly name: string;
+  readonly path: string;
+  readonly iconDataUrl?: string | null;
+  readonly size?: string;
+  readonly bytes?: number;
+  readonly source?: string;
 }
 
 export interface MolePreview {
@@ -113,6 +131,13 @@ export interface MolePreview {
   readonly output: string;
   readonly details?: string;
 }
+
+export type MoleCleanupState =
+  | { readonly state: "idle" }
+  | { readonly state: "scanning" | "cleaning"; readonly elapsedSeconds: number }
+  | { readonly state: "preview"; readonly preview: Omit<MolePreview, "token"> & { readonly token?: string } }
+  | { readonly state: "result"; readonly result: { readonly code: number; readonly output: string } }
+  | { readonly state: "failed"; readonly error: string };
 
 export type UtilityInstallResult = { readonly started: true } | { readonly cancelled: true };
 
@@ -176,9 +201,17 @@ export interface KeylineClient {
   };
   readonly mole: {
     status(): Promise<MoleStatus>;
+    cleanupState(): Promise<MoleCleanupState>;
+    taskInventory(input: { task: "uninstall"; refresh?: boolean } | { task: "installer" }): Promise<MoleTaskRow[]>;
+    taskPreview(input: MoleTaskPreview): Promise<MolePreview>;
+    taskApply(input: { token: string }): Promise<UtilityCommandResult>;
     install(): Promise<UtilityInstallResult>;
     preview(): Promise<MolePreview>;
     clean(input: { token: string }): Promise<UtilityCommandResult>;
+    inspect(input: MoleInspection): Promise<Record<string, unknown>>;
+    chooseFolder(): Promise<string | null>;
+    previewOptimization(): Promise<{ readonly code: number; readonly output: string }>;
+    open(input: { tool: MoleTool; mode: "preview" | "run" }): Promise<UtilityInstallResult>;
   };
   readonly homebrew: {
     status(): Promise<HomebrewStatus>;

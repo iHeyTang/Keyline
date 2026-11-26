@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import { Button } from "../../packages/ui/index.js";
+import "../../packages/ui/disclosure.css";
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
 import { AgentBrainGlyph, AgentGlyph } from "./AgentGlyph";
 import { AgentLoading } from "./AgentLoading";
@@ -148,10 +149,7 @@ function AgentArtifact({ artifact }: { artifact: Artifact }) {
 const endedStatuses = { running: "", completed: "", failed: "运行失败", stopped: "已停止", interrupted: "上次运行已中断" };
 
 function AgentDisclosureChevron() {
-  return <svg className="agent-disclosure-chevron" aria-hidden="true" width="12" height="12"
-    viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-    <path d="m4.5 2.75 3.25 3.25-3.25 3.25" />
-  </svg>;
+  return <span className="keyline-disclosure-chevron agent-disclosure-chevron" aria-hidden="true" />;
 }
 
 function AgentTimelineStep({ label, icon, title, onToggle, children }: {
