@@ -1,20 +1,20 @@
+@import "./tokens.css";
+
 :root {
   --keyline-popover-background-default: rgb(244 244 246 / 94%);
-  --keyline-popover-text-default: #24262b;
+  --keyline-popover-text-default: var(--keyline-text-primary);
   --keyline-popover-shadow-default: inset 0 1px 0 rgb(255 255 255 / 35%), 0 8px 25px rgb(18 23 35 / 15%);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-keyline-appearance]) {
     --keyline-popover-background-default: rgb(43 43 48 / 96%);
-    --keyline-popover-text-default: #f2f2f5;
     --keyline-popover-shadow-default: inset 0 1px 0 rgb(255 255 255 / 15%), 0 8px 25px rgb(0 0 0 / 31%);
   }
 }
 
 :root[data-keyline-appearance="dark"] {
   --keyline-popover-background-default: rgb(43 43 48 / 96%);
-  --keyline-popover-text-default: #f2f2f5;
   --keyline-popover-shadow-default: inset 0 1px 0 rgb(255 255 255 / 15%), 0 8px 25px rgb(0 0 0 / 31%);
 }
 
@@ -37,7 +37,7 @@
   max-block-size: var(--keyline-popover-max-height, min(280px, 60vh));
   overflow: auto;
   padding: var(--keyline-popover-padding, 6px);
-  border-radius: var(--keyline-popover-radius, 14px);
+  border-radius: var(--keyline-popover-radius, var(--keyline-radius-overlay));
   background: var(--keyline-popover-background, var(--glass-popover, var(--keyline-popover-background-default)));
   color: var(--keyline-popover-text, var(--glass-label, var(--keyline-popover-text-default)));
   -webkit-backdrop-filter: blur(20px) saturate(135%);

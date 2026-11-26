@@ -17,6 +17,7 @@ const MATCHER_FRAME_PATH: &str = "/__matcher__/runner.html";
 const COMMAND_FRAME_NAME: &str = "__command__.html";
 const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 const TEXT_SELECTION_STYLE: &str = include_str!("../../../src/shared/text-selection.css");
+const DESIGN_TOKENS: &str = include_str!("../../../packages/ui/tokens.css");
 const BUNDLE_PREFIX: &str = "view-";
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_MATCHER_BYTES: u64 = 2 * 1024 * 1024;
@@ -302,10 +303,13 @@ fn error_response(status: StatusCode) -> Response<Vec<u8>> {
         .expect("static response headers")
 }
 
-fn with_view_text_selection(id: &str, mut html: Vec<u8>) -> Vec<u8> {
+fn with_host_view_styles(id: &str, mut html: Vec<u8>) -> Vec<u8> {
     // A trailing style is parsed even after </html>. Preserve the original
     // doctype and markup, including scripts and styles supplied by the view.
     html.extend_from_slice(b"\n<style>\n");
+    // Keep installed views on the host's design tokens. Bundled tokens remain
+    // usable in standalone previews and older hosts.
+    html.extend_from_slice(DESIGN_TOKENS.as_bytes());
     html.extend_from_slice(TEXT_SELECTION_STYLE.as_bytes());
     // Keep copyable output in already-installed bundles. Some of their
     // unprefixed user-select declarations have no effect in WKWebView.
@@ -366,7 +370,7 @@ pub(crate) fn serve(app: &AppHandle, label: &str, request: Request<Vec<u8>>) -> 
         }
         let bytes = read_asset(&directory, path, MAX_FILE_BYTES)?;
         if mime == HTML_CONTENT_TYPE {
-            return Ok(with_view_text_selection(id, bytes));
+            return Ok(with_host_view_styles(id, bytes));
         }
         Ok(bytes)
     })();
@@ -390,13 +394,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn adds_selection_defaults_without_rewriting_the_extension_document() {
+    fn supplies_current_tokens_and_selection_defaults_after_the_extension_document() {
         let original =
             b"<!doctype html><html lang=\"zh-CN\"><head></head><body>Plugin</body></html>";
-        let rendered = with_view_text_selection("keyline.test", original.to_vec());
+        let rendered = with_host_view_styles("keyline.test", original.to_vec());
         assert!(rendered.starts_with(original));
         let appended = std::str::from_utf8(&rendered[original.len()..]).unwrap();
         assert!(appended.starts_with("\n<style>\n"));
+        assert!(appended.contains(DESIGN_TOKENS));
         assert!(appended.contains("[data-keyline-selectable]"));
         assert!(!appended.contains(".diff-table .cell"));
         assert!(appended.ends_with("</style>"));
@@ -407,7 +412,7 @@ mod tests {
             ("keyline.snippets", ".note-text"),
             ("keyline.translation", "#translation-output"),
         ] {
-            let page = String::from_utf8(with_view_text_selection(id, original.to_vec())).unwrap();
+            let page = String::from_utf8(with_host_view_styles(id, original.to_vec())).unwrap();
             assert!(page.contains(&format!(":where({selector}) {{ -webkit-user-select: text")));
         }
     }

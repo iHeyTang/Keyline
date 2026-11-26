@@ -1,52 +1,46 @@
+@import "./tokens.css";
+
 :root {
   --keyline-capsule-scheme: light;
-  --keyline-capsule-label: #24262b;
+  --keyline-capsule-label: var(--keyline-text-primary);
   --keyline-capsule-glint: rgb(255 255 255 / 48%);
   --keyline-capsule-tint: rgb(255 255 255 / 23%);
   --keyline-capsule-shadow: inset 0 1px 0 rgb(255 255 255 / 39%), 0 3px 12px rgb(20 25 36 / 10%);
   --keyline-capsule-hover: rgb(255 255 255 / 35%);
-  --keyline-capsule-selected: rgb(40 44 52 / 8%);
+  --keyline-capsule-selected: var(--keyline-state-selected);
   --keyline-capsule-focus: rgb(36 38 43 / 15%);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-keyline-appearance]) {
     --keyline-capsule-scheme: dark;
-    --keyline-capsule-label: #f2f2f5;
     --keyline-capsule-glint: rgb(255 255 255 / 11%);
     --keyline-capsule-tint: rgb(32 33 40 / 36%);
     --keyline-capsule-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), 0 3px 12px rgb(0 0 0 / 25%);
     --keyline-capsule-hover: rgb(255 255 255 / 6%);
-    --keyline-capsule-selected: rgb(255 255 255 / 12%);
     --keyline-capsule-focus: rgb(242 242 245 / 20%);
   }
 }
 
 :root[data-keyline-appearance="dark"] {
   --keyline-capsule-scheme: dark;
-  --keyline-capsule-label: #f2f2f5;
   --keyline-capsule-glint: rgb(255 255 255 / 11%);
   --keyline-capsule-tint: rgb(32 33 40 / 36%);
   --keyline-capsule-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), 0 3px 12px rgb(0 0 0 / 25%);
   --keyline-capsule-hover: rgb(255 255 255 / 6%);
-  --keyline-capsule-selected: rgb(255 255 255 / 12%);
   --keyline-capsule-focus: rgb(242 242 245 / 20%);
 }
 
 :root {
-  --keyline-ui-label: #24262b;
-  --keyline-ui-secondary: #686a70;
-  --keyline-ui-control: rgb(255 255 255 / 34%);
-  --keyline-ui-hover: rgb(40 44 52 / 8%);
+  --keyline-ui-label: var(--keyline-text-primary);
+  --keyline-ui-secondary: var(--keyline-text-secondary);
+  --keyline-ui-control: var(--keyline-surface-control);
+  --keyline-ui-hover: var(--keyline-state-selected);
   --keyline-ui-font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 :root[data-keyline-appearance="dark"] {
   color-scheme: dark;
-  --keyline-ui-label: #f2f2f5;
-  --keyline-ui-secondary: #a4a4ac;
-  --keyline-ui-control: rgb(255 255 255 / 8%);
-  --keyline-ui-hover: rgb(255 255 255 / 12%);
 }
 
 .keyline-action-capsule {
@@ -69,7 +63,7 @@
   min-height: 27px;
   padding: 4px 10px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--keyline-radius-pill);
   background-color: var(--keyline-button-fill);
   color: var(--keyline-capsule-label);
   color-scheme: var(--keyline-capsule-scheme);
@@ -105,7 +99,7 @@
 }
 
 .keyline-button:where([data-variant="glass"]), .keyline-action-capsule {
-  border-radius: 999px;
+  border-radius: var(--keyline-radius-pill);
   background: linear-gradient(155deg, var(--keyline-capsule-glint), transparent 66%), var(--keyline-capsule-tint);
   -webkit-backdrop-filter: blur(15px) saturate(155%);
   backdrop-filter: blur(15px) saturate(155%);

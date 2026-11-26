@@ -10,8 +10,8 @@
   padding: var(--keyline-selection-list-inset, 7px);
   overflow: auto;
   scrollbar-width: thin;
-  border-radius: var(--keyline-selection-list-radius, 14px);
-  background: var(--keyline-selection-list-surface, var(--keyline-capsule-tint));
+  border-radius: var(--keyline-selection-list-radius, var(--keyline-radius-surface));
+  background: var(--keyline-selection-list-surface, var(--keyline-surface-card));
 }
 
 .keyline-selection-list-group {
@@ -30,7 +30,7 @@
   margin: 0;
   padding: 4px var(--keyline-selection-list-item-inset, 11px);
   border: 0;
-  border-radius: var(--keyline-selection-list-item-radius, 8px);
+  border-radius: var(--keyline-selection-list-item-radius, var(--keyline-radius-control));
   background: var(--selection-list-item-fill);
   color: var(--keyline-selection-list-label, var(--keyline-capsule-label));
   font: inherit;

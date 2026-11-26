@@ -20,7 +20,7 @@
   max-inline-size: min(var(--keyline-tooltip-max-width, 248px), var(--keyline-tooltip-available-width, calc(100vw - 16px)));
   padding: 6px 8px;
   border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
-  border-radius: 8px;
+  border-radius: var(--keyline-radius-control);
   background: var(--glass-popover, var(--keyline-popover-background-default));
   color: var(--glass-label, var(--keyline-popover-text-default));
   -webkit-backdrop-filter: blur(12px);

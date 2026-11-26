@@ -1,6 +1,6 @@
 {
   "name": "@keyline/ui",
-  "version": "0.11.3",
+  "version": "0.12.0",
   "description": "Optional components and styles for Keyline extension views",
   "type": "module",
   "types": "./index.d.ts",
@@ -10,6 +10,7 @@
       "default": "./index.js"
     },
     "./styles.css": "./styles.css",
+    "./tokens.css": "./tokens.css",
     "./button.css": "./button.css",
     "./shortcut-keys.css": "./shortcut-keys.css",
     "./disclosure.css": "./disclosure.css",
@@ -40,7 +41,7 @@
     "./selection-list.css": "./selection-list.css"
   },
   "files": [
-    "index.js", "index.d.ts", "styles.css", "button.css", "shortcut-keys.css", "disclosure.css", "checkbox.css", "card.css", "capsule.css",
+    "index.js", "index.d.ts", "styles.css", "tokens.css", "button.css", "shortcut-keys.css", "disclosure.css", "checkbox.css", "card.css", "capsule.css",
     "popover.js", "popover.css", "menu.js", "menu.css",
     "modal.js", "modal.d.ts", "modal.css", "modal-react.js",
     "tooltip.js", "tooltip.d.ts", "tooltip.css", "tooltip-react.js",
