@@ -13,7 +13,6 @@
   align-items: center;
   width: min(100%, 345px);
   --keyline-card-padding: 0 var(--keyline-space-6) 0 0;
-  border: 1px solid var(--keyline-surface-border);
 }
 .agent-file-card:has(.agent-file-open:hover) { background: var(--keyline-surface-editor); }
 
