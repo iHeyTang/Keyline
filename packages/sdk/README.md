@@ -75,7 +75,7 @@ registerMatcher((request) => {
 });
 ```
 
-命令的 `id` 在同批结果内唯一，可包含 1–64 个英文字母、数字、下划线或连字符。主面板和随境面板用它识别常用动作，同一种动作应保持相同的 `id`。用 `title` 和可选的 `detail` 描述结果，`enterLabel` 可设定回车提示。宿主显示提供该项的扩展名称。
+命令的 `id` 在同批结果内唯一，可包含 1–64 个英文字母、数字、下划线或连字符。主面板和随境面板用它识别常用动作，同一种动作应保持相同的 `id`。用 `title` 和可选的 `detail` 描述结果，`enterLabel` 可设定主面板的回车提示。宿主显示提供该项的扩展名称。
 
 - `{ kind: "open", layout?, state? }` 打开扩展结果页。`state` 通过 `launch.state` 交给页面。
 - `{ kind: "copy", text, record? }` 需要 `clipboard.writeText`。同时声明 `records` 时可以附上记录元数据，成功复制后保存一次。

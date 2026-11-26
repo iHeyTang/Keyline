@@ -10,7 +10,6 @@ import { ExtensionView } from "../extensions/raycast/ExtensionView";
 import { closeExtensionSession } from "../extensions/raycast/session";
 import type { ExtensionCommand, OpenView, ViewAction } from "../extensions/raycast/types";
 import type { JsonValue } from "../../packages/sdk/index.js";
-import { ShortcutKeys } from "../shared/ShortcutKeys";
 import { AgentGlyph } from "./AgentGlyph";
 import { readContextSelection, type ContextHandoffTarget, type ContextSnapshot } from "./context-handoff";
 import { contextPreferenceScopes, createCommandUse, keepCommandOrder, rankCommands, useCommandPreferences,
@@ -413,7 +412,6 @@ export function ContextPanel() {
         {!count && <p className="context-empty" role="status">{loading ? "正在读取当前位置…" : "当前位置没有可用操作。"}</p>}
       </div>
       {error && <p className="context-message error-text" role="alert">{error}</p>}
-      {count > 0 && <div className="context-enter-hint">{actions[enterTarget]?.enterLabel ?? "打开草稿"} <ShortcutKeys keys={["↵"]} /></div>}
     </main>
   );
 }
