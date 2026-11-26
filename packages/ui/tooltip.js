@@ -7,6 +7,8 @@ export function attachTooltip(anchor) {
   const listeners = new AbortController();
   const { signal } = listeners;
   const viewportInset = 8;
+  const clippingParents = [];
+  const resize = new ResizeObserver(position);
   let hovered = false;
   let focused = anchor.matches(":focus-within");
   let dismissed = false;
@@ -14,19 +16,42 @@ export function attachTooltip(anchor) {
   function position() {
     if (anchor.hidden || !anchor.hasAttribute("data-tooltip-visible")) return;
     const { top, bottom, left, width } = anchor.getBoundingClientRect();
-    const hint = tooltip.getBoundingClientRect();
     const bounds = document.documentElement;
+    let minX = 0;
+    let maxX = bounds.clientWidth;
+    for (const parent of clippingParents) {
+      const start = parent.getBoundingClientRect().left + parent.clientLeft;
+      minX = Math.max(minX, start);
+      maxX = Math.min(maxX, start + parent.clientWidth);
+    }
+    minX += viewportInset;
+    maxX -= viewportInset;
+    tooltip.style.setProperty("--keyline-tooltip-available-width", `${Math.max(0, maxX - minX)}px`);
+    const hint = tooltip.getBoundingClientRect();
     const fitsAbove = top >= hint.height + viewportInset;
     const fitsBelow = bounds.clientHeight - bottom >= hint.height + viewportInset;
     const above = anchor.dataset.placement === "up" ? fitsAbove || !fitsBelow : !fitsBelow && fitsAbove;
     const center = left + (width - hint.width) / 2;
-    const clamped = Math.max(viewportInset, Math.min(center, bounds.clientWidth - hint.width - viewportInset));
+    const clamped = Math.max(minX, Math.min(center, maxX - hint.width));
     anchor.dataset.tooltipSide = above ? "up" : "down";
     tooltip.style.setProperty("--keyline-tooltip-x", `${clamped - left}px`);
   }
 
   function update() {
-    anchor.toggleAttribute("data-tooltip-visible", (hovered || focused) && !dismissed);
+    const visible = (hovered || focused) && !dismissed;
+    if (visible === anchor.hasAttribute("data-tooltip-visible")) return;
+    anchor.toggleAttribute("data-tooltip-visible", visible);
+    resize.disconnect();
+    clippingParents.length = 0;
+    if (!visible) return;
+
+    for (let parent = anchor.parentElement; parent; parent = parent.parentElement) {
+      if (viewport.getComputedStyle(parent).overflowX === "visible") continue;
+      clippingParents.push(parent);
+      resize.observe(parent);
+    }
+    resize.observe(anchor);
+    resize.observe(tooltip);
     position();
   }
 
@@ -61,9 +86,6 @@ export function attachTooltip(anchor) {
   }, { signal });
   viewport.addEventListener("resize", position, { signal });
   viewport.addEventListener("scroll", position, { signal, capture: true });
-  const resize = new ResizeObserver(position);
-  resize.observe(anchor);
-  resize.observe(tooltip);
   update();
 
   return () => {
@@ -71,6 +93,7 @@ export function attachTooltip(anchor) {
     resize.disconnect();
     delete anchor.dataset.tooltipVisible;
     delete anchor.dataset.tooltipSide;
+    tooltip.style.removeProperty("--keyline-tooltip-available-width");
     tooltip.style.removeProperty("--keyline-tooltip-x");
   };
 }

@@ -10,13 +10,14 @@
 .keyline-tooltip-anchor[hidden] { display: none; }
 
 .keyline-tooltip {
+  display: none;
   position: absolute;
   z-index: var(--keyline-tooltip-z-index, 3);
   inset-block-start: calc(100% + var(--keyline-tooltip-gap));
   left: var(--keyline-tooltip-x, 0px);
   box-sizing: border-box;
   inline-size: max-content;
-  max-inline-size: min(248px, calc(100vw - 16px));
+  max-inline-size: min(var(--keyline-tooltip-max-width, 248px), var(--keyline-tooltip-available-width, calc(100vw - 16px)));
   padding: 6px 8px;
   border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
   border-radius: 8px;
@@ -29,8 +30,6 @@
   line-height: 1.4;
   overflow-wrap: anywhere;
   white-space: normal;
-  visibility: hidden;
-  pointer-events: none;
 }
 
 .keyline-tooltip::before {
@@ -47,6 +46,5 @@
 .keyline-tooltip-anchor[data-tooltip-side="up"] > .keyline-tooltip::before { inset-block: 100% auto; }
 
 .keyline-tooltip-anchor[data-tooltip-visible] > .keyline-tooltip {
-  visibility: visible;
-  pointer-events: auto;
+  display: block;
 }

@@ -18,6 +18,8 @@
   scrollbar-width: thin;
 }
 
+.agent-history { overflow-x: hidden; }
+
 .agent-history-inner {
   display: flex;
   flex-direction: column;
@@ -364,7 +366,7 @@
 .agent-composer-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .agent-composer-submit { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; margin-inline-start: auto; }
 .agent-composer-restart > .keyline-tooltip {
-  max-inline-size: calc(100vw - 16px);
+  --keyline-tooltip-max-width: 100vw;
   white-space: nowrap;
 }
 .agent-attachments { display: flex; flex-wrap: wrap; gap: 4px; max-height: 64px; overflow: auto; }
