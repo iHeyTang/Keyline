@@ -11,7 +11,7 @@ import {
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
   type ExtensionHandoff, type Memory, type MessageReference, type Run,
-  type RunStatus, type Send, type Snapshot, type ThinkingStep, type ToolExecution,
+  type RunStatus, type Send, type SendReceipt, type Snapshot, type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 
 interface ArtifactRecord extends Artifact {
@@ -307,8 +307,10 @@ export class AgentStore {
     this.event(runId, "thinking_finished", { ordinal, ...(detail ? { detail: boundText(detail, 2_000) } : {}) });
   }
 
-  findRequest(requestId: string): string | undefined {
-    return (this.db.prepare("SELECT id FROM runs WHERE request_id = ?").get(requestId) as { id: string } | undefined)?.id;
+  findRequest(requestId: string): SendReceipt | undefined {
+    const row = this.db.prepare("SELECT id AS runId, topic_id AS topicId FROM runs WHERE request_id = ?")
+      .get(requestId) as { runId: string; topicId: string | null } | undefined;
+    return row ? { runId: row.runId, ...(row.topicId ? { topicId: row.topicId } : {}) } : undefined;
   }
 
   restart() {
@@ -345,8 +347,12 @@ export class AgentStore {
     const at = Date.now();
     const written: string[] = [];
     try {
-      const artifacts = this.transaction(() => {
-        const topic = request.taskId === undefined ? undefined : this.workTask(request.taskId);
+      const posted = this.transaction(() => {
+        if (request.topicAnchorId !== undefined && (request.taskId !== undefined || backgroundTaskId)) {
+          throw new Error("请只选择一个话题入口。");
+        }
+        const topic = request.topicAnchorId !== undefined ? this.ensureTopic(request.topicAnchorId, at, undefined, true)
+          : request.taskId !== undefined ? this.workTask(request.taskId) : undefined;
         const original = request.replyTo === undefined ? undefined : this.messageReference(request.replyTo);
         const replyTo = original && JSON.stringify({
           id: original.id, role: original.role,
@@ -359,14 +365,18 @@ export class AgentStore {
           .run(id, request.requestId, userId, assistantId, at, at, backgroundTaskId ?? null, Number(Boolean(backgroundTaskId)),
             topic?.id ?? null, topicId);
         if (backgroundTaskId) this.background.start(backgroundTaskId, id, at);
-        if (topic?.mode === "foreground") this.background.continueForegroundTask(topic.id, id, at);
+        if (topic?.discussionOnly) this.background.recordDiscussionActivity(topic.id, at);
+        else if (topic?.mode === "foreground") this.background.continueForegroundTask(topic.id, id, at);
         const attachments = this.saveAttachments(id, request.attachments, written);
+        if (request.topicAnchorId !== undefined && !text.trim() && !attachments.length) {
+          throw new Error("请输入消息或添加附件。");
+        }
         this.db.prepare(`INSERT INTO messages (id, run_id, role, text, attachments, created_at, reply_to)
           VALUES (?, ?, 'user', ?, ?, ?, ?)`).run(userId, id, text, JSON.stringify(attachments), at, replyTo ?? null);
         this.event(id, "submitted", { userId, attachments: attachments.map(({ id }) => id) });
-        return attachments;
+        return { artifacts: attachments, ...(topicId ? { topicId } : {}) };
       });
-      return { id, userId, assistantId, artifacts, at };
+      return { id, userId, assistantId, at, ...posted };
     } catch (error) {
       for (const filename of written) rmSync(filename, { force: true });
       throw error;
@@ -437,6 +447,7 @@ export class AgentStore {
         const anchorRunId = this.topicAnchorRunId(task);
         const topicId = task.mode === "foreground" && anchorRunId && anchorRunId !== runId ? task.id : null;
         this.db.prepare("UPDATE runs SET foreground_task_id = ?, topic_id = ? WHERE id = ?").run(task.id, topicId, runId);
+        if (topicId && task.discussionOnly) this.background.recordDiscussionActivity(topicId, run.createdAt);
       }
       return task;
     });
@@ -460,23 +471,29 @@ export class AgentStore {
   }
 
   createTopic(messageId: string, title?: string) {
-    return this.transaction(() => {
-      const message = this.messageReference(messageId);
-      const run = this.taskRun(message.runId);
-      if (!run) throw new Error("找不到这条消息关联的工作。");
-      const existing = run.foregroundTaskId ? this.background.task(run.foregroundTaskId) : undefined;
-      if (existing?.mode === "foreground") return existing;
-      const task = this.background.createForegroundTask({
-        // Older versions could convert a topic request into the background task.
-        requestId: `topic:anchor:${messageId}`,
-        title: boundText(title?.trim() || message.text.trim().split(/\r?\n/, 1)[0] ||
-          message.attachments[0]?.name || "新主题", 180),
-        text: message.text, sourceRunId: run.id, sourceMessageId: message.id,
-        attachments: unpack<Artifact[]>(run.attachments).map(({ id }) => id),
-      }, run, Date.now());
-      this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, run.id);
-      return task;
-    });
+    return this.transaction(() => this.ensureTopic(messageId, Date.now(), title));
+  }
+
+  private ensureTopic(messageId: string, at: number, title?: string, posting = false) {
+    const message = this.messageReference(messageId);
+    const run = this.taskRun(message.runId);
+    if (!run) throw new Error("找不到这条消息关联的工作。");
+    if (posting && (run.topicId || this.isBackgroundOnly(run.id) || (run.backgroundTaskId && message.role === "assistant"))) {
+      throw new Error("请选择主对话里的原消息。");
+    }
+    const existing = run.foregroundTaskId ? this.background.task(run.foregroundTaskId) : undefined;
+    if (existing?.mode === "foreground" &&
+        (!posting || existing.sourceMessageId === messageId || this.background.visibleTask(existing.id))) return existing;
+    const task = this.background.createForegroundTask({
+      // Older versions could convert a topic request into the background task.
+      requestId: `topic:anchor:${messageId}`,
+      title: boundText(title?.trim() || message.text.trim().split(/\r?\n/, 1)[0] ||
+        message.attachments[0]?.name || "新主题", 180),
+      text: message.text, sourceRunId: run.id, sourceMessageId: message.id,
+      attachments: unpack<Artifact[]>(run.attachments).map(({ id }) => id),
+    }, run, at);
+    this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, run.id);
+    return task;
   }
 
   moveRunToBackground(runId: string, taskTitle?: string) {
@@ -620,7 +637,7 @@ export class AgentStore {
       text?.trim() && !CREDENTIAL_IN_MEMORY.test(text)
         ? boundText(text.trim(), Math.min(max, Math.floor(textBudget * share))) : undefined;
     const messageLink = (row: typeof rows[number]) => !row.topicId && (row.backgroundOnly || (row.backgroundTaskId && row.role === "assistant"))
-      ? link : `keyline://message/${row.id}`;
+      ? `keyline://task/${row.backgroundTaskId ?? task.id}` : `keyline://message/${row.id}`;
     const asMessage = (row: typeof rows[number] | undefined, max: number, share: number): ComparisonMessage | undefined => {
       // A direct lookup can cite the selected task's original user statement even when
       // memory changes exclude this turn from automatic context. Derived replies still need validity.
@@ -693,7 +710,8 @@ export class AgentStore {
       !CREDENTIAL_IN_MEMORY.test(request) && !CREDENTIAL_IN_MEMORY.test(reply ?? ""))
       .map(({ id, taskId, topicId, request, reply }) => {
         const topics = topicId ? [] : this.background.fromSourceRun(id);
-        if (taskId) topics.unshift(this.background.task(taskId));
+        const attached = taskId ? this.background.visibleTask(taskId) : undefined;
+        if (attached) topics.unshift(attached);
         topics.forEach(addTopic);
         return {
           taskIds: [...new Set(topics.map(({ id }) => id))].filter((id) => selected.has(id)),
@@ -1095,7 +1113,9 @@ export class AgentStore {
     const taskMap = new Map(background?.tasks.map((task) => [task.id, task]));
     for (const taskId of [...page.flatMap((run) => [run.taskId, run.backgroundTaskId]),
       activeTopicRun?.topicId, latestTopicReply?.taskId]) {
-      if (taskId && !taskMap.has(taskId)) taskMap.set(taskId, this.withTaskResults(this.background.task(taskId), true));
+      if (!taskId || taskMap.has(taskId)) continue;
+      const task = this.background.visibleTask(taskId);
+      if (task) taskMap.set(taskId, this.withTaskResults(task, true));
     }
     const tasks = [...taskMap.values()];
     return {

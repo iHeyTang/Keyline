@@ -34,12 +34,19 @@ type ScheduleRow = Omit<TaskSchedule, "enabled" | "nextAt"> & {
   nextAt: number | null;
 };
 
+const DISCUSSION_ONLY = "(background_tasks.mode IS 'foreground' AND substr(background_tasks.request_id, 1, 6) = 'topic:')";
 const taskColumns = `id, title, text, status, run_id AS runId, source_run_id AS sourceRunId,
   mode, COALESCE(source_message_id, (SELECT user_id FROM runs WHERE id = background_tasks.source_run_id)) AS sourceMessageId,
-  (mode = 'foreground' AND substr(request_id, 1, 6) = 'topic:') AS discussionOnly,
+  ${DISCUSSION_ONLY} AS discussionOnly,
   (SELECT topic_id FROM runs WHERE id = background_tasks.source_run_id) AS topicId,
   schedule_id AS scheduleId, scheduled_at AS scheduledAt, error, finished_at AS finishedAt,
   created_at AS createdAt, updated_at AS updatedAt`;
+const HAS_VISIBLE_WORK = `NOT (
+  ${DISCUSSION_ONLY} AND NOT EXISTS (
+    SELECT 1 FROM runs r JOIN messages m ON m.id = r.user_id
+    WHERE r.topic_id = background_tasks.id AND (trim(m.text) != '' OR m.attachments != '[]')
+  )
+)`;
 const scheduleColumns = `id, title, text, starts_at AS startsAt, time_zone AS timeZone, cadence, enabled,
   next_at AS nextAt, created_at AS createdAt, updated_at AS updatedAt`;
 
@@ -153,6 +160,14 @@ export class BackgroundStore {
     const columns = this.db.prepare("PRAGMA table_info(background_tasks)").all();
     if (!columns.some(({ name }) => name === "mode")) this.db.exec("ALTER TABLE background_tasks ADD COLUMN mode TEXT");
     if (!columns.some(({ name }) => name === "source_message_id")) this.db.exec("ALTER TABLE background_tasks ADD COLUMN source_message_id TEXT");
+    // Earlier discussion replies could take ownership of the original task record.
+    this.db.exec(`UPDATE background_tasks
+      SET run_id = source.id, status = source.status, error = source.error,
+        finished_at = CASE WHEN source.status = 'running' THEN NULL ELSE source.updated_at END
+      FROM runs source
+      WHERE ${DISCUSSION_ONLY} AND background_tasks.run_id IS NOT source.id
+        AND source.id = COALESCE(background_tasks.source_run_id,
+          (SELECT run_id FROM messages WHERE id = background_tasks.source_message_id))`);
   }
 
   task(id: string) {
@@ -163,6 +178,12 @@ export class BackgroundStore {
 
   findTask(id: string) {
     const row = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks WHERE id = ?`).get(id) as TaskRow | undefined;
+    return row ? taskFromRow(row) : undefined;
+  }
+
+  visibleTask(id: string) {
+    const row = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks WHERE id = ? AND ${HAS_VISIBLE_WORK}`)
+      .get(id) as TaskRow | undefined;
     return row ? taskFromRow(row) : undefined;
   }
 
@@ -196,8 +217,13 @@ export class BackgroundStore {
       SET source_run_id = COALESCE(source_run_id, (SELECT run_id FROM messages WHERE id = source_message_id), run_id),
       run_id = ?, status = 'running', error = NULL,
       finished_at = NULL, updated_at = ? WHERE id = ? AND mode = 'foreground'
-      AND status NOT IN ('running', 'queued')`).run(runId, at, id);
+      AND NOT ${DISCUSSION_ONLY} AND status NOT IN ('running', 'queued')`).run(runId, at, id);
     return this.task(id);
+  }
+
+  recordDiscussionActivity(id: string, at: number) {
+    this.db.prepare(`UPDATE background_tasks SET updated_at = MAX(updated_at, ?) WHERE id = ? AND ${DISCUSSION_ONLY}`)
+      .run(at, id);
   }
 
   moveForegroundTask(id: string, runId: string, input: { text: string; attachments: string[] }, at: number) {
@@ -218,7 +244,7 @@ export class BackgroundStore {
         + 6 * (length(title) > 1 AND instr(lower(?), lower(title)) > 0)
         + COALESCE((SELECT SUM(2 * (instr(lower(title), value) > 0) + (instr(lower(text), value) > 0))
                     FROM json_each(?)), 0) AS relevance
-      FROM background_tasks
+      FROM background_tasks WHERE ${HAS_VISIBLE_WORK}
     )
     SELECT * FROM matches WHERE ? = '' OR relevance > 0 ORDER BY relevance DESC, updatedAt DESC, chronology DESC LIMIT 8`)
       .all(query, query, query, query, JSON.stringify(terms), query) as unknown as (TaskRow & { chronology: number; relevance: number })[];
@@ -227,7 +253,7 @@ export class BackgroundStore {
 
   fromSourceRun(runId: string) {
     return (this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
-      WHERE source_run_id = ? ORDER BY rowid DESC LIMIT 4`).all(runId) as unknown as TaskRow[]).map(taskFromRow);
+      WHERE source_run_id = ? AND ${HAS_VISIBLE_WORK} ORDER BY rowid DESC LIMIT 4`).all(runId) as unknown as TaskRow[]).map(taskFromRow);
   }
 
   fromTopic(topicId: string) {
@@ -280,12 +306,13 @@ export class BackgroundStore {
 
   recentStatuses() {
     return this.db.prepare(`SELECT title, status FROM background_tasks
+      WHERE ${HAS_VISIBLE_WORK}
       ORDER BY updated_at DESC, rowid DESC LIMIT 3`).all() as Pick<BackgroundTask, "title" | "status">[];
   }
 
   taskPage(beforeTaskId?: string) {
     const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
-      WHERE ? IS NULL OR (updated_at, rowid) < (SELECT updated_at, rowid FROM background_tasks WHERE id = ?)
+      WHERE ${HAS_VISIBLE_WORK} AND (? IS NULL OR (updated_at, rowid) < (SELECT updated_at, rowid FROM background_tasks WHERE id = ?))
       ORDER BY updated_at DESC, rowid DESC LIMIT ?`)
       .all(beforeTaskId ?? null, beforeTaskId ?? null, PAGE_SIZE + 1) as unknown as TaskRow[];
     const hasEarlierTasks = rows.length > PAGE_SIZE;
@@ -293,7 +320,7 @@ export class BackgroundStore {
     const tasks = new Map(page.map((task) => [task.id, task]));
     if (!beforeTaskId) {
       const active = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
-        WHERE status IN ('queued', 'running') ORDER BY updated_at DESC, rowid DESC`).all() as unknown as TaskRow[];
+        WHERE status IN ('queued', 'running') AND ${HAS_VISIBLE_WORK} ORDER BY updated_at DESC, rowid DESC`).all() as unknown as TaskRow[];
       for (const row of active) if (!tasks.has(row.id)) tasks.set(row.id, taskFromRow(row));
     }
     return { tasks: [...tasks.values()], hasEarlierTasks, ...(hasEarlierTasks ? { nextTaskCursor: page.at(-1)!.id } : {}) };

@@ -89,6 +89,7 @@ pub(crate) struct SendRequest {
     attachments: Vec<DraftAttachment>,
     reply_to: Option<String>,
     task_id: Option<String>,
+    topic_anchor_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -721,8 +722,15 @@ impl SendRequest {
         }
         if self.reply_to.as_deref().is_some_and(|id| !valid_id(id))
             || self.task_id.as_deref().is_some_and(|id| !valid_id(id))
+            || self
+                .topic_anchor_id
+                .as_deref()
+                .is_some_and(|id| !valid_id(id))
         {
             return Err("引用的消息或子话题标识无效。".into());
+        }
+        if self.task_id.is_some() && self.topic_anchor_id.is_some() {
+            return Err("请只选择一个话题入口。".into());
         }
         Ok(())
     }
@@ -928,6 +936,9 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
         }
         if let Some(task_id) = request.task_id {
             args["taskId"] = json!(task_id);
+        }
+        if let Some(topic_anchor_id) = request.topic_anchor_id {
+            args["topicAnchorId"] = json!(topic_anchor_id);
         }
         let response = agent.call(&app, "send", args)?;
         agent.consume_attachments(&request.attachments);

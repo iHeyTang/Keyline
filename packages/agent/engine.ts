@@ -255,8 +255,7 @@ export class AgentEngine {
         return this.store.webSearchOutput(validation(args.runId, "运行标识", 64),
           validation(args.toolCallId, "工具调用标识", 8_192));
       case "request_lookup": {
-        const runId = this.store.findRequest(validation(args.requestId, "发送标识", 128));
-        return runId ? { runId } : null;
+        return this.store.findRequest(validation(args.requestId, "发送标识", 128)) ?? null;
       }
       case "send":
         return this.send(args as unknown as Send);
@@ -503,12 +502,13 @@ export class AgentEngine {
   private send(request: Send) {
     const requestId = validation(request.requestId, "发送标识", 128);
     const previous = this.store.findRequest(requestId);
-    if (previous) return { runId: previous };
+    if (previous) return previous;
     if (this.active) throw new Error("Agent 正在处理另一条消息。");
     const text = validation(request.text, "消息", MAX_TEXT_BYTES, true);
     submissionAttachments(request.attachments, text);
     if (request.replyTo !== undefined) validation(request.replyTo, "引用消息", 64);
     if (request.taskId !== undefined) validation(request.taskId, "话题标识", 64);
+    if (request.topicAnchorId !== undefined) validation(request.topicAnchorId, "话题原消息", 64);
     if (!request.connection) throw new Error("请先在「AI 服务」中配置连接。");
     return this.startRun({ ...request, text }, connect(request.connection));
   }
@@ -524,7 +524,7 @@ export class AgentEngine {
     setImmediate(() => {
       void this.run(active, submission, api, request, backgroundTaskId !== undefined);
     });
-    return { runId: active.id };
+    return { runId: active.id, ...(submission.topicId ? { topicId: submission.topicId } : {}) };
   }
 
   private async run(
@@ -595,9 +595,9 @@ export class AgentEngine {
     };
     try {
       if (active.stopRequested) return;
-      const initialEvidenceScope = submission.artifacts.length || request.taskId || request.replyTo || startedInBackground
+      const initialEvidenceScope = submission.artifacts.length || threadId || request.taskId || request.replyTo || startedInBackground
         ? undefined : capabilityEvidenceScope(requestText);
-      const topicMatch = !startedInBackground && !request.taskId && !initialEvidenceScope
+      const topicMatch = !startedInBackground && !threadId && !request.taskId && !initialEvidenceScope
         ? await this.matchTopic(active, api, requestText) : undefined;
       if (active.stopRequested) return;
       threadId = this.store.topicForRun(runId);

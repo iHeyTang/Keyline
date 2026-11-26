@@ -206,7 +206,7 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
   const busy = useRef(false);
   const selectedTask = tasks.find(({ id }) => id === selectedTaskId);
   const newest = tasks.filter((task) => !task.discussionOnly).sort((a, b) => b.updatedAt - a.updatedAt);
-  const topics = tasks.filter((task) => task.discussionOnly || (task.topicReplyCount ?? 0) > 0)
+  const topics = tasks.filter((task) => (task.topicReplyCount ?? 0) > 0)
     .sort((a, b) => b.updatedAt - a.updatedAt);
   const inProgress = (task: BackgroundTask) => task.status === "running" || task.mode !== "foreground" && task.status === "queued";
   const groups = [
@@ -304,13 +304,13 @@ export function AgentTasks({ tasks, schedules, selectedTaskId, onSelectTask, onR
           onClick={() => void loadEarlier()}>{pending ? "正在读取…" : "更早的任务"}</Button>}
       {section === "topics" && <>
         {topics.length === 0
-          ? <p className="agent-task-empty">还没有话题。可以在消息下选择「围绕这条继续」。</p>
+          ? <p className="agent-task-empty">还没有话题。在消息下选择「围绕这条继续」，发出第一条回复就能开启话题。</p>
           : <ul className="agent-task-list">
             {topics.map((topic) => <li key={topic.id}>
               <button type="button" className="agent-task-row" onClick={() => onOpenTopic(topic.id)}>
                 <span className="agent-task-row-copy">
                   <strong>{topic.title}</strong>
-                  <span className="agent-task-meta">{topic.topicReplyCount ?? 0} 条话题回复</span>
+                  <span className="agent-task-meta">{topic.topicReplyCount} 条话题回复</span>
                 </span>
                 <TaskArrow />
               </button>

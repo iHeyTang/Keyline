@@ -217,8 +217,8 @@ function done(snapshot, id) {
 }
 
 async function finishedTopicReply(agent, runId, taskId) {
-  const snapshot = await agent.wait((state) => state.latestTopicReply?.runId === runId &&
-    state.activeTopicRun?.id !== runId);
+  const snapshot = await agent.wait((state) => done(state, runId) ||
+    (state.latestTopicReply?.runId === runId && state.activeTopicRun?.id !== runId));
   assert.deepEqual(snapshot.latestTopicReply, { runId, taskId });
   assert.ok(!snapshot.runs.some(({ id }) => id === runId), "Topic replies belong to the discussion.");
   assert.ok(!snapshot.messages.some((message) => message.runId === runId), "Topic messages stay out of the main conversation.");
@@ -410,7 +410,84 @@ test("splits an immediate question from a separate report without rereading its 
   assert.match(result.messages.at(-1).text, /Fiscal year/);
 });
 
-test("topic anchors and quoted follow-ups survive restart and legacy storage migration", { timeout: 15_000 }, async (t) => {
+test("only an accepted first reply establishes a topic and it is counted while the response is pending", { timeout: 15_000 }, async (t) => {
+  const started = deferred();
+  const release = deferred();
+  t.after(() => release.resolve());
+  const firstText = "What should the rollout include?";
+  const model = await localModel(t, async ({ payload, send, finish }) => {
+    const input = payload.messages.at(-1).content;
+    if (input === firstText) {
+      started.resolve();
+      await release.answer;
+      replyText(send, finish, "Include a rollback plan.");
+    } else {
+      replyText(send, finish, "Recorded.");
+    }
+  });
+  const data = dataDirectory(t);
+  const agent = boot(t, data);
+  const rootIds = [];
+  for (const [name, text] of [["rollout", "Release rollout"], ["training", "Team training"]]) {
+    const { runId } = await agent.request("send", { requestId: name, text, connection: model.connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    rootIds.push(snapshot.messages.find((message) => message.runId === runId && message.role === "user").id);
+  }
+  const [anchorId, secondAnchorId] = rootIds;
+  const first = { requestId: "rollout-first", text: firstText, topicAnchorId: anchorId, connection: model.connection };
+  const absent = "01234567-89ab-4cde-8fab-0123456789ab";
+  await assert.rejects(agent.request("send", { ...first, text: " " }));
+  await assert.rejects(agent.request("send", { ...first, topicAnchorId: absent }));
+  await assert.rejects(agent.request("send", { ...first, taskId: absent }));
+  await assert.rejects(agent.request("send", { ...first, attachments: [absent] }));
+  assert.equal(await agent.request("request_lookup", { requestId: first.requestId }), null);
+  assert.deepEqual((await agent.request("background_snapshot")).tasks, []);
+
+  const db = new DatabaseSync(join(data, "agent.sqlite"), { readOnly: true });
+  t.after(() => db.close());
+  const storedTopics = () => db.prepare("SELECT source_message_id FROM background_tasks WHERE mode = 'foreground' ORDER BY rowid")
+    .all().map(({ source_message_id }) => source_message_id);
+  assert.deepEqual(storedTopics(), [], "Validation must leave no hidden topic records behind.");
+
+  const accepted = await agent.request("send", first);
+  assert.match(accepted.topicId, /^[a-f0-9-]{36}$/);
+  await started.answer;
+  const live = await agent.request("snapshot");
+  assert.equal(live.activeTopicRun.id, accepted.runId);
+  assert.ok(!live.runs.some(({ id }) => id === accepted.runId));
+  assert.equal(live.tasks.find(({ id }) => id === accepted.topicId).topicReplyCount, 1);
+  const detail = await agent.request("background_detail", { taskId: accepted.topicId });
+  assert.equal(detail.discussion.anchor.id, anchorId);
+  assert.deepEqual(detail.discussion.messages.map(({ role, text }) => ({ role, text })), [{ role: "user", text: firstText }]);
+  assert.deepEqual(await agent.request("send", first), accepted);
+  assert.deepEqual(await agent.request("request_lookup", { requestId: first.requestId }), accepted);
+  await assert.rejects(agent.request("send", { ...first, requestId: "blocked", topicAnchorId: secondAnchorId }));
+  assert.deepEqual(storedTopics(), [anchorId]);
+  release.resolve();
+  const finished = await finishedTopicReply(agent, accepted.runId, accepted.topicId);
+  assert.equal(finished.snapshot.tasks.find(({ id }) => id === accepted.topicId).topicReplyCount, 2);
+  await assert.rejects(agent.request("send", {
+    ...first, requestId: "nested-anchor", topicAnchorId: finished.discussion.messages[0].id,
+  }));
+
+  const next = await agent.request("send", {
+    requestId: "rollout-next", taskId: accepted.topicId, text: "Include the owner as well.", connection: model.connection,
+  });
+  const continued = await finishedTopicReply(agent, next.runId, accepted.topicId);
+  assert.equal(continued.snapshot.tasks.find(({ id }) => id === accepted.topicId).topicReplyCount, 4);
+  assert.deepEqual(continued.discussion.runs.map(({ id }) => id), [accepted.runId, next.runId]);
+  assert.deepEqual(storedTopics(), [anchorId]);
+
+  const withAttachment = await agent.request("send", {
+    requestId: "training-first", topicAnchorId: secondAnchorId, text: "", connection: model.connection,
+    attachments: [{ name: "agenda.txt", mimeType: "text/plain", base64: Buffer.from("Training agenda").toString("base64") }],
+  });
+  const attachmentTopic = await finishedTopicReply(agent, withAttachment.runId, withAttachment.topicId);
+  assert.equal(attachmentTopic.discussion.messages[0].attachments[0].name, "agenda.txt");
+  assert.deepEqual(storedTopics(), [anchorId, secondAnchorId]);
+});
+
+test("legacy empty topics stay hidden until their first reply and preserve their original anchor", { timeout: 15_000 }, async (t) => {
   let sourceId;
   const model = await localModel(t, ({ payload, sequence, send, finish }) => {
     if (sequence > 1) {
@@ -435,14 +512,16 @@ test("topic anchors and quoted follow-ups survive restart and legacy storage mig
   assert.equal(empty.discussion.anchor.id, sourceId);
   assert.deepEqual(empty.discussion.messages, []);
   assert.equal(empty.task.topicReplyCount ?? 0, 0);
+  assert.ok(!(await agent.request("background_snapshot")).tasks.some(({ id }) => id === topic.id));
   await agent.request("restart");
   const anchor = await agent.request("history_anchor", { messageId: sourceId });
   assert.ok(anchor.messages.some(({ id }) => id === sourceId));
   assert.equal(anchor.anchorTopicId, undefined);
   const next = await agent.request("send", {
     requestId: "follow-up", text: "Confirm the date mentioned there.",
-    taskId: topic.id, replyTo: sourceId, connection: model.connection,
+    topicAnchorId: sourceId, replyTo: sourceId, connection: model.connection,
   });
+  assert.equal(next.topicId, topic.id);
   const { snapshot, discussion } = await finishedTopicReply(agent, next.runId, topic.id);
   const quoted = discussion.messages.find(({ runId, role }) => runId === next.runId && role === "user");
   assert.equal(quoted.replyTo.id, sourceId);
@@ -454,9 +533,10 @@ test("topic anchors and quoted follow-ups survive restart and legacy storage mig
   assert.ok(!childAnchor.messages.some(({ id }) => id === quoted.id));
   await agent.terminate();
 
-  // The previous schema stored both the original run and its linked follow-ups in the main stream.
+  // Old topic replies could remain in the main stream and replace the topic's original outcome.
   const db = new DatabaseSync(join(data, "agent.sqlite"));
   try {
+    assert.equal(db.prepare("UPDATE background_tasks SET run_id = ? WHERE id = ?").run(next.runId, topic.id).changes, 1);
     db.exec("DROP INDEX runs_topic_idx; ALTER TABLE runs DROP COLUMN topic_id");
   } finally {
     db.close();
@@ -466,6 +546,8 @@ test("topic anchors and quoted follow-ups survive restart and legacy storage mig
   assert.ok(migrated.messages.some(({ id }) => id === sourceId));
   assert.ok(!migrated.runs.some(({ id }) => id === next.runId));
   const migratedTopic = await agent.request("background_detail", { taskId: topic.id });
+  assert.equal(migratedTopic.run.id, original.runId);
+  assert.equal(migratedTopic.task.result.text, source.text);
   assert.equal(migratedTopic.discussion.anchor.id, sourceId);
   assert.deepEqual(migratedTopic.discussion.messages.map(({ id }) => id), discussion.messages.map(({ id }) => id));
 });
@@ -482,12 +564,15 @@ test("topic discussions keep continuations private and put read-only recall in t
   const unrelated = "Why does cardboard get weaker in humid air?";
   const explicit = "Has it been approved?";
   const recall = "What did we last record about the Nimbus warehouse handover?";
+  const startDiscussion = "Keep this handover in its own discussion.";
+  const startedDiscussion = "We can revisit the handover here.";
   const evidencePrefix = "Verified topic lookup (stored records only):\n";
   const data = dataDirectory(t);
   const matchedRequests = [];
   const replies = new Map([
     [warehouse.title, warehouse.detail],
     [vendor.title, vendor.detail],
+    [startDiscussion, startedDiscussion],
     [followUp, continuationDetail],
     [continued, "Friday works if the distribution team confirms receipt."],
     [compare, "The carton-count work is ready, and the supplier roster is pending."],
@@ -574,7 +659,12 @@ test("topic discussions keep continuations private and put read-only recall in t
   const seed = async ({ title }) => {
     const { snapshot, run } = await submit(title, title);
     const source = snapshot.messages.find(({ runId, role }) => runId === run.id && role === "assistant");
-    return agent.request("topic_create", { title, messageId: source.id });
+    await agent.request("topic_create", { title, messageId: source.id });
+    const first = await agent.request("send", {
+      requestId: `topic:${title}`, text: startDiscussion, topicAnchorId: source.id, connection: model.connection,
+    });
+    await finishedTopicReply(agent, first.runId, first.topicId);
+    return { id: first.topicId, firstRunId: first.runId };
   };
   const warehouseTopic = await seed(warehouse);
   const vendorTopic = await seed(vendor);
@@ -584,12 +674,13 @@ test("topic discussions keep continuations private and put read-only recall in t
 
   const automatic = await submit("ordinary-follow-up", followUp, { expectedTopicId: warehouseTopic.id });
   const next = await submit("same-topic-follow-up", continued, { expectedTopicId: warehouseTopic.id });
-  assert.equal(next.snapshot.tasks.find(({ id }) => id === warehouseTopic.id).topicReplyCount, 4);
+  assert.equal(next.snapshot.tasks.find(({ id }) => id === warehouseTopic.id).topicReplyCount, 6);
   const details = await agent.request("background_detail", { taskId: warehouseTopic.id });
   assert.equal(details.task.result.text, warehouse.detail);
-  assert.deepEqual(details.discussion.runs.map(({ id }) => id), [automatic.run.id, next.run.id]);
+  const expectedRuns = [warehouseTopic.firstRunId, automatic.run.id, next.run.id];
+  assert.deepEqual(details.discussion.runs.map(({ id }) => id), expectedRuns);
   assert.deepEqual(details.discussion.messages.map(({ text }) => text),
-    [followUp, continuationDetail, continued, replies.get(continued)]);
+    [startDiscussion, startedDiscussion, followUp, continuationDetail, continued, replies.get(continued)]);
   for (const [id, text] of [["unrelated", unrelated], ["recall", recall], ["ambiguous", ambiguous],
     ["comparison", compare], ["unknown-topic", unknown]]) {
     const { snapshot, run } = await submit(id, text);
@@ -618,7 +709,7 @@ test("topic discussions keep continuations private and put read-only recall in t
   const persisted = await agent.request("snapshot");
   assert.ok(!persisted.runs.some(({ id }) => id === automatic.run.id));
   const persistedTopic = await agent.request("background_detail", { taskId: warehouseTopic.id });
-  assert.deepEqual(persistedTopic.discussion.runs.map(({ id }) => id), [automatic.run.id, next.run.id]);
+  assert.deepEqual(persistedTopic.discussion.runs.map(({ id }) => id), expectedRuns);
   await agent.terminate();
 });
 
@@ -634,6 +725,7 @@ test("topic comparisons use each stored record and leave an unavailable item unv
     result: "The QF-32 forms are awaiting sign-off.",
   };
   const missing = { label: "Seaborne customs handover" };
+  const firstReply = "Keep follow-up questions together here.";
   const staleQuestion = "Someone in chat claimed an update about the Seaborne warehouse handover.";
   const staleClaim = "UNVERIFIED CHAT CLAIM: All three handovers were signed off on Tuesday.";
   const both = `Compare the progress of the ${warehouse.label} and the ${supplier.label}.`;
@@ -649,6 +741,10 @@ test("topic comparisons use each stored record and leave an unavailable item unv
     const request = payload.messages.filter(({ role }) => role === "user").at(-1).content;
     if (request === warehouse.original || request === supplier.original) {
       replyText(send, finish, request === warehouse.original ? warehouse.result : supplier.result);
+      return;
+    }
+    if (request === firstReply) {
+      replyText(send, finish, "This is the handover discussion.");
       return;
     }
     if (request === staleQuestion) {
@@ -743,6 +839,10 @@ test("topic comparisons use each stored record and leave an unavailable item unv
     item.id = task.id;
     item.sourceId = source.id;
     item.runId = run.id;
+    const started = await agent.request("send", {
+      requestId: `topic:${item.label}`, text: firstReply, taskId: task.id, connection: model.connection,
+    });
+    await finishedTopicReply(agent, started.runId, task.id);
   }
   const { runId: stale } = await agent.request("send", {
     requestId: "unverified-chat", text: staleQuestion, connection: model.connection,
@@ -804,15 +904,14 @@ test("moving a topic reply to the background keeps its result with the discussio
   });
   const original = await agent.wait((state) => done(state, first));
   const anchor = original.messages.find(({ runId, role }) => runId === first && role === "user");
-  const topic = await agent.request("topic_create", { messageId: anchor.id, title: "Orion rollout" });
-  const { runId: threaded } = await agent.request("send", {
-    requestId: "orion-report", taskId: topic.id, text: taskRequest, connection: model.connection,
+  const { runId: threaded, topicId } = await agent.request("send", {
+    requestId: "orion-report", topicAnchorId: anchor.id, text: taskRequest, connection: model.connection,
   });
   await started.answer;
   const task = await agent.request("background_move", { runId: threaded });
-  assert.notEqual(task.id, topic.id);
+  assert.notEqual(task.id, topicId);
   assert.equal(task.sourceRunId, threaded);
-  assert.equal(task.topicId, topic.id);
+  assert.equal(task.topicId, topicId);
   const { runId: unrelated } = await agent.request("send", {
     requestId: "orion-main", text: "Can I keep chatting here?", connection: model.connection,
   });
@@ -821,17 +920,17 @@ test("moving a topic reply to the background keeps its result with the discussio
   const completed = await agent.wait((state) => state.tasks?.some(({ id, status }) => id === task.id && status === "completed"));
   assert.equal(completed.tasks.find(({ id }) => id === task.id).result.text, result);
   assert.ok(!completed.messages.some(({ runId }) => runId === threaded));
-  const { discussion } = await agent.request("background_detail", { taskId: topic.id });
+  const { discussion } = await agent.request("background_detail", { taskId: topicId });
   assert.equal(discussion.anchor.id, anchor.id);
   assert.equal(discussion.runs.find(({ id }) => id === threaded).backgroundTaskId, task.id);
   assert.deepEqual(discussion.tasks.map(({ id, topicId, status }) => ({ id, topicId, status })),
-    [{ id: task.id, topicId: topic.id, status: "completed" }]);
+    [{ id: task.id, topicId, status: "completed" }]);
   assert.deepEqual(discussion.messages.map(({ text }) => text), [taskRequest, result]);
   await agent.request("restart");
   const { runId } = await agent.request("send", {
-    requestId: "orion-followup", taskId: topic.id, text: followUp, connection: model.connection,
+    requestId: "orion-followup", taskId: topicId, text: followUp, connection: model.connection,
   });
-  await finishedTopicReply(agent, runId, topic.id);
+  await finishedTopicReply(agent, runId, topicId);
 });
 
 test("a main message can keep its own discussion before or after its work moves to the background", { timeout: 15_000 }, async (t) => {
@@ -858,29 +957,28 @@ test("a main message can keep its own discussion before or after its work moves 
     const pending = await agent.request("snapshot");
     const anchor = pending.messages.find((message) => message.runId === runId && message.role === "user");
     assert.ok(anchor);
-    const createTopic = () => agent.request("topic_create", { messageId: anchor.id, title: `${name} migration discussion` });
-    const existing = discussionBeforeMove ? await createTopic() : undefined;
+    const existing = discussionBeforeMove
+      ? await agent.request("topic_create", { messageId: anchor.id, title: `${name} migration discussion` }) : undefined;
     const task = await agent.request("background_move", { runId });
     assert.equal(task.sourceMessageId, anchor.id);
     release.resolve();
     await agent.wait((state) => state.tasks?.some(({ id, status }) => id === task.id && status === "completed"));
-    const topic = await createTopic();
-    if (existing) assert.equal(topic.id, existing.id);
-    assert.equal(topic.discussionOnly, true);
-    assert.notEqual(topic.id, task.id);
+    const reply = await agent.request("send", {
+      requestId: `${name}-reply`, topicAnchorId: anchor.id, text: "What should we discuss next?", connection: model.connection,
+    });
+    await finishedTopicReply(agent, reply.runId, reply.topicId);
+    if (existing) assert.equal(reply.topicId, existing.id);
+    assert.notEqual(reply.topicId, task.id);
     const work = await agent.request("background_detail", { taskId: task.id });
     assert.equal(work.task.result.text, `${name} plan completed.`);
     assert.equal(work.discussion, undefined);
-    const details = await agent.request("background_detail", { taskId: topic.id });
+    const details = await agent.request("background_detail", { taskId: reply.topicId });
+    assert.equal(details.task.discussionOnly, true);
     assert.equal(details.discussion.anchor.id, anchor.id);
     const main = await agent.request("history_anchor", { messageId: anchor.id });
     const root = main.runs.find(({ id }) => id === runId);
-    assert.equal(root.taskId, topic.id);
+    assert.equal(root.taskId, reply.topicId);
     assert.equal(root.backgroundTaskId, task.id);
-    const reply = await agent.request("send", {
-      requestId: `${name}-reply`, taskId: topic.id, text: "What should we discuss next?", connection: model.connection,
-    });
-    await finishedTopicReply(agent, reply.runId, topic.id);
   }
 });
 

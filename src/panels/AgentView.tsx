@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
-import type { BackgroundTask, BackgroundTaskDetail, ExtensionHandoff, MessageReference, TaskSchedule } from "../../packages/agent/protocol.ts";
+import type { BackgroundTask, BackgroundTaskDetail, ExtensionHandoff, MessageReference, SendReceipt, TaskSchedule } from "../../packages/agent/protocol.ts";
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
 import { AgentBrainGlyph, AgentGlyph } from "./AgentGlyph";
 import { AgentLoading } from "./AgentLoading";
@@ -80,6 +80,7 @@ interface Memory {
 }
 
 type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
+type TopicView = { kind: "existing"; id: string } | { kind: "draft"; anchor: Message };
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
 const MAX_PREVIEW_BYTES = 65_536;
@@ -632,7 +633,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   const [picking, setPicking] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [section, setSection] = useState<"conversation" | "memory" | "tasks" | "topic">("conversation");
-  const [topicId, setTopicId] = useState<string>();
+  const [topicView, setTopicView] = useState<TopicView>();
   const [topicDetail, setTopicDetail] = useState<BackgroundTaskDetail>();
   const [topicError, setTopicError] = useState("");
   const [topicLoad, setTopicLoad] = useState(0);
@@ -654,23 +655,26 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   const earlierAnchor = useRef<{ height: number; top: number } | undefined>(undefined);
   const changingConversation = useRef(false);
   const anchorRequest = useRef(0);
-  const creatingTopic = useRef(false);
   const submittedFromSearch = useRef<string | undefined>(undefined);
   const pending = submitting || Boolean(searchSubmission);
   const active = snapshot?.activeTopicRun ?? snapshot?.runs.find((run) => run.status === "running" && !run.backgroundTaskId);
   const runningTopicId = active?.topicId;
   const visibleHistory = archive ?? snapshot;
-  const openedTopicId = section === "topic" ? topicId : undefined;
+  const currentTopic = section === "topic" ? topicView : undefined;
+  const openedTopicId = currentTopic?.kind === "existing" ? currentTopic.id : undefined;
+  const draftAnchor = currentTopic?.kind === "draft" ? currentTopic.anchor : undefined;
+  const topicDraftKey = openedTopicId ?? draftAnchor?.id;
   const discussion = topicDetail?.task.id === openedTopicId ? topicDetail?.discussion : undefined;
-  const topicAnchor = discussion?.anchor;
+  const topicAnchor = draftAnchor ?? discussion?.anchor;
   const topicSummary = snapshot?.tasks?.find(({ id }) => id === openedTopicId);
   const topicTitle = topicSummary?.title ?? (topicDetail?.task.id === openedTopicId ? topicDetail?.task.title : undefined);
   const activeTopic = openedTopicId !== undefined && snapshot?.activeTopicRun?.topicId === openedTopicId;
-  const draft = openedTopicId ? topicDrafts[openedTopicId] ?? blankTopicDraft : mainDraft;
-  const onDraftChange: DraftUpdate = openedTopicId ? (update) => {
+  const draft = topicDraftKey ? topicDrafts[topicDraftKey] ?? blankTopicDraft : mainDraft;
+  const onDraftChange: DraftUpdate = topicDraftKey ? (update) => {
+    const key = topicDraftKey;
     setTopicDrafts((current) => ({
       ...current,
-      [openedTopicId]: typeof update === "function" ? update(current[openedTopicId] ?? blankTopicDraft) : update,
+      [key]: typeof update === "function" ? update(current[key] ?? blankTopicDraft) : update,
     }));
   } : onMainDraftChange;
   const historyWindows = useRef({ latest: snapshot, visible: visibleHistory });
@@ -683,7 +687,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     historyWindows.current = { latest: snapshot, visible: visibleHistory };
   }, [snapshot, visibleHistory]);
 
-  const openTopic = useCallback((id: string) => {
+  const showTopic = useCallback((topic: TopicView) => {
     ++anchorRequest.current;
     if (history.current) {
       const { scrollHeight, scrollTop, clientHeight } = history.current;
@@ -696,9 +700,10 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     setTopicError("");
     topicPinned.current = true;
     setShowTopicLatest(false);
-    setTopicId(id);
+    setTopicView(topic);
     setSection("topic");
   }, []);
+  const openTopic = useCallback((id: string) => showTopic({ kind: "existing", id }), [showTopic]);
 
   const openMessage = useCallback(async (id: string) => {
     const selection = ++anchorRequest.current;
@@ -754,9 +759,9 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
 
   useEffect(() => {
     if (!sentRunId || snapshot?.latestTopicReply?.runId !== sentRunId) return;
-    if (section === "conversation") openTopic(snapshot.latestTopicReply.taskId);
+    if (section === "conversation" || draftAnchor) openTopic(snapshot.latestTopicReply.taskId);
     else setSentRunId(undefined);
-  }, [sentRunId, snapshot?.latestTopicReply, section, openTopic]);
+  }, [sentRunId, snapshot?.latestTopicReply, section, draftAnchor, openTopic]);
 
   useEffect(() => {
     if (!openedTopicId) return;
@@ -844,7 +849,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
 
   useLayoutEffect(() => {
     if ((section === "conversation" || section === "topic") && !pending) composer.current?.focus({ preventScroll: true });
-  }, [section, openedTopicId, pending]);
+  }, [section, topicDraftKey, pending]);
   useLayoutEffect(() => {
     if (section === "conversation" && history.current && !pinned.current) history.current.scrollTop = historyTop.current;
   }, [section]);
@@ -856,7 +861,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     const area = topicHistory.current ?? history.current;
     if (area && (topicHistory.current ? topicPinned.current : pinned.current)) area.scrollTop = area.scrollHeight;
   }, []);
-  useLayoutEffect(fitComposer, [draft.text, draft.attachments.length, draft.replyTo, draft.task, section, openedTopicId, fitComposer]);
+  useLayoutEffect(fitComposer, [draft.text, draft.attachments.length, draft.replyTo, draft.task, section, topicDraftKey, fitComposer]);
   useEffect(() => {
     window.addEventListener("resize", fitComposer);
     return () => window.removeEventListener("resize", fitComposer);
@@ -928,10 +933,10 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
 
   function send(event?: FormEvent) {
     event?.preventDefault();
-    if (canSend) void submit(draft, false, openedTopicId);
+    if (canSend) void submit(draft, false, currentTopic);
   }
 
-  async function submit(submission: AgentDraft, fromSearch = false, threadId?: string) {
+  async function submit(submission: AgentDraft, fromSearch = false, topic?: TopicView) {
     function preserveSearchSubmission(failure: unknown) {
       onMainDraftChange((current) => current.text.trim() || current.attachments.length || current.replyTo || current.task
         ? addAgentDraftInput(current, submission.text, submission.attachments)
@@ -958,18 +963,23 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
           attachments.push({ contextId, id });
         }
       }
-      const result = await invoke<{ runId?: string }>("agent_send", {
+      const result = await invoke<SendReceipt>("agent_send", {
         request: { requestId: submission.requestId, text: submission.text, attachments,
-          replyTo: submission.replyTo?.id, taskId: threadId ?? submission.task?.id },
+          replyTo: submission.replyTo?.id,
+          taskId: topic?.kind === "existing" ? topic.id : topic ? undefined : submission.task?.id,
+          topicAnchorId: topic?.kind === "draft" ? topic.anchor.id : undefined },
       });
       accepted = true;
       if (!fromSearch) onDraftChange((current) => current === submission ? emptyAgentDraft() : current);
-      if (threadId) {
+      if (topic?.kind === "existing") {
         topicPinned.current = true;
         setTopicLoad((current) => current + 1);
       } else if (anchorRequest.current === navigation) {
-        followLatest();
-        setSentRunId(result?.runId);
+        if (topic && result.topicId) openTopic(result.topicId);
+        else {
+          if (!topic) followLatest();
+          setSentRunId(result.runId);
+        }
       }
       await refresh();
     } catch (failure) {
@@ -1060,22 +1070,6 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     composer.current?.focus({ preventScroll: true });
   }
 
-  async function createTopic(message: Message) {
-    if (creatingTopic.current || restarting) return;
-    creatingTopic.current = true;
-    const navigation = anchorRequest.current;
-    setError("");
-    try {
-      const task = await invoke<BackgroundTask>("agent_task_create_topic", { messageId: message.id });
-      setSnapshot((current) => current && ({ ...current, tasks: mergeTaskPages(current.tasks, [task]) }));
-      if (navigation === anchorRequest.current) stageTask(task);
-    } catch (failure) {
-      setError(displayError(failure));
-    } finally {
-      creatingTopic.current = false;
-    }
-  }
-
   function renderTaskRun({ run, messages }: BackgroundTaskDetail) {
     if (!run) return null;
     const replies = messages.filter((message) => message.role === "assistant" && (message.text || message.attachments.length));
@@ -1094,7 +1088,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   const turns = groupMessages(visibleHistory?.messages);
   const topicsByMessage = new Map<string, BackgroundTask>();
   for (const task of tasks) {
-    if (task.sourceMessageId && (task.discussionOnly || (task.topicReplyCount ?? 0) > 0)) {
+    if (task.sourceMessageId && (task.topicReplyCount ?? 0) > 0) {
       topicsByMessage.set(task.sourceMessageId, task);
     }
   }
@@ -1102,14 +1096,18 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     onOpenLink: openLink,
     onOpenMessage: (id: string) => void openMessage(id),
     onQuote: pending ? undefined : quoteMessage,
-    onTopic: pending ? undefined : (message: Message) => void createTopic(message),
+    onTopic: pending || restarting ? undefined : (message: Message) => {
+      const topic = topicsByMessage.get(message.id);
+      if (topic) openTopic(topic.id);
+      else showTopic({ kind: "draft", anchor: message });
+    },
   };
   function renderMainMessage(message: Message, incomplete: boolean, referenceable = true) {
     const topic = topicsByMessage.get(message.id);
     return <AgentConversationMessage key={message.id} message={message} incomplete={incomplete}
       {...mainMessageActions} focused={jumpTarget?.id === message.id} referenceable={referenceable}
       topicLink={topic && <Button variant="text" size="small" className="agent-topic-link"
-        onClick={() => openTopic(topic.id)}>{topic.topicReplyCount ?? 0} 条话题回复</Button>} />;
+        onClick={() => openTopic(topic.id)}>{topic.topicReplyCount} 条话题回复</Button>} />;
   }
   const topicTurns = groupMessages(discussion?.messages);
   const topicTasks = mergeTaskPages(discussion?.tasks, snapshot?.tasks?.filter(({ topicId }) => topicId === openedTopicId))
@@ -1192,7 +1190,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     event.preventDefault();
     back();
   }}>
-    <ExtensionViewHeader title={openedTopicId ? topicTitle || "话题" : "Agent"} onBack={back}>
+    <ExtensionViewHeader title={draftAnchor ? "回复这条消息" : openedTopicId ? topicTitle || "话题" : "Agent"} onBack={back}>
       <div className="agent-header-actions">
         <Button variant="text" aria-pressed={section === "tasks"} disabled={restarting}
           onClick={() => section === "tasks" ? setSection("conversation") : openTasks()}>任务</Button>
@@ -1209,8 +1207,8 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
       onContinue={stageTask} onOpenTopic={openTopic} onOpenMessage={(id) => void openMessage(id)}
       onLoadEarlier={beforeTaskId ? loadEarlierTasks : undefined} />
       : section === "memory" ? <AgentMemory entries={snapshot?.memory} active={pending || Boolean(active)} onRefresh={refresh} /> : <>
-      {openedTopicId ? <div className="agent-conversation">
-        <div key={openedTopicId} className="agent-history" ref={topicHistory} role="region" aria-label="话题讨论" tabIndex={0}
+      {currentTopic ? <div className="agent-conversation">
+        <div key={topicDraftKey} className="agent-history" ref={topicHistory} role="region" aria-label={draftAnchor ? "话题草稿" : "话题讨论"} tabIndex={0}
           onScroll={(event) => {
             const area = event.currentTarget;
             topicPinned.current = area.scrollHeight - area.scrollTop - area.clientHeight < 52;
@@ -1225,7 +1223,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
             {topicError && <div className="agent-topic-error" role="alert">
               {topicError} <Button variant="text" onClick={() => setTopicLoad((current) => current + 1)}>重试</Button>
             </div>}
-            {!discussion && !topicError && <AgentLoading label="正在读取话题…" />}
+            {openedTopicId && !discussion && !topicError && <AgentLoading label="正在读取话题…" />}
             {discussion?.runs.map((run) => {
               const { prompts, replies } = topicTurns.get(run.id) ?? { prompts: [], replies: [] };
               const render = (message: Message) => <AgentConversationMessage key={message.id} message={message}
@@ -1320,8 +1318,8 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
                   attachments: current.attachments.filter((item) => item.id !== attachment.id) }))}>×</Button>
             </span>)}
           </div>
-          <textarea aria-label={openedTopicId ? "话题回复" : "消息"} ref={composer} rows={1} value={draft.text} disabled={pending}
-            placeholder={openedTopicId ? "回复话题…" : "输入消息…"}
+          <textarea aria-label={currentTopic ? "话题回复" : "消息"} ref={composer} rows={1} value={draft.text} disabled={pending}
+            placeholder={draftAnchor ? "写下第一条回复…" : openedTopicId ? "回复话题…" : "输入消息…"}
             onChange={(event) => {
               const text = event.target.value;
               onDraftChange((current) => ({ ...current, text, requestId: crypto.randomUUID() }));
@@ -1343,7 +1341,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
                 <path d="M15.54 8.2 9 14.75a2.6 2.6 0 0 1-3.68-3.67l6.6-6.6a1.6 1.6 0 1 1 2.27 2.25L8 12.93" />
               </svg>
             </Button>
-            {!openedTopicId && hasCurrentMessages && (
+            {!currentTopic && hasCurrentMessages && (
               <Tooltip className="agent-composer-restart" placement="up"
                 content="接下来的回答从这里开始，旧消息和记忆都保留。"
                 renderAnchor={(props) => (
@@ -1354,9 +1352,9 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
             <div className="agent-composer-submit">
               {runningTopicId && !activeTopic && <Button variant="text"
                 onClick={() => openTopic(runningTopicId)}>查看正在回复的话题</Button>}
-              {active && (openedTopicId ? activeTopic : !runningTopicId) && <Button variant="text" disabled={moving || stopping || submitting} aria-busy={moving}
+              {active && (currentTopic ? activeTopic : !runningTopicId) && <Button variant="text" disabled={moving || stopping || submitting} aria-busy={moving}
                 onClick={() => void moveToBackground()}>在后台继续</Button>}
-              {active && (openedTopicId ? activeTopic : !runningTopicId)
+              {active && (currentTopic ? activeTopic : !runningTopicId)
                 ? <Button variant="filled" iconOnly disabled={stopping || moving}
                   aria-label={stopping ? "正在停止" : "停止"} title="停止" onClick={() => void stop()}>
                   <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">

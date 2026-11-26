@@ -186,6 +186,12 @@ export interface Send {
   connection: Connection;
   replyTo?: string;
   taskId?: string;
+  topicAnchorId?: string;
+}
+
+export interface SendReceipt {
+  runId: string;
+  topicId?: string;
 }
 
 export interface HostToolResult {
