@@ -4,6 +4,7 @@ import type { FollowUp } from "./follow-up.ts";
 import { boundText, type Artifact, type Checkpoint } from "./protocol.ts";
 import type { HistoricalRun } from "./store.ts";
 import type { Episode, MemoryVersion } from "./memory.ts";
+import { calendarReference } from "./memory-time.ts";
 import { describeMemoryScope, normalizeMemoryName } from "./memory-scope.ts";
 
 const IMAGE_COST = 8_192;
@@ -417,6 +418,7 @@ export function buildContext({
           validFrom: memory.validFrom != null && memory.validFrom !== memory.updatedAt
             ? new Date(memory.validFrom).toLocaleString("sv-SE") : undefined,
           timeExpression: memory.timeExpression ?? undefined,
+          calendarReference: calendarReference(memory.timeExpression, memory.reportedAt),
           validUntil: memory.validUntil == null ? undefined : new Date(memory.validUntil).toLocaleString("sv-SE"),
         }),
       memory.reportedAt,

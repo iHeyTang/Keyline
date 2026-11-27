@@ -39,6 +39,7 @@ test("a relative time in memory stays anchored to its source message in a later 
   assert.equal(saved[0].timestamp, reportedAt);
   assert.equal(report.reportedAt, new Date(reportedAt).toLocaleString("sv-SE"));
   assert.equal(report.timeExpression, "上周");
+  assert.deepEqual(report.calendarReference, { from: "2026-05-04", through: "2026-05-10" });
   assert.equal(report.temporality, "recent");
   assert.equal(report.validUntil, undefined);
   assert.equal(note.reportedAt, undefined);
