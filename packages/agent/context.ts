@@ -9,7 +9,7 @@ import { describeMemoryScope, normalizeMemoryName } from "./memory-scope.ts";
 const MAX_INPUT = 32_000;
 const IMAGE_COST = 8_192;
 const ENVELOPE_RESERVE = 1_024;
-const BUDGET_ERROR = "当前请求与必要上下文超过模型预算。请减少本次文本或附件，或发出更具体的请求。";
+const BUDGET_ERROR = "本轮所需的上下文超过模型预算。";
 
 export function tokenLimit(model: Model<Api>) {
   const output = Math.min(model.maxTokens, 4_096, Math.floor(model.contextWindow / 4));
@@ -32,12 +32,16 @@ function measure(value: unknown): number {
 }
 
 function measureMessage(message: AgentMessage): number {
-  if (message.role !== "user" && message.role !== "toolResult") return Buffer.byteLength(JSON.stringify(message)) + 16;
-  if (typeof message.content === "string") return Buffer.byteLength(JSON.stringify(message)) + 16;
-  const content = message.content.map((part) => part.type === "image"
-    ? { ...part, data: " ".repeat(IMAGE_COST) }
-    : part);
-  return Buffer.byteLength(JSON.stringify({ ...message, content })) + 16;
+  const { role, content } = message;
+  if (role === "system") {
+    // The folded system message already carries this request's active tool declarations.
+    return measure({ role, content, sections: message.sections, tools: message.toolsAdded }) + 16;
+  }
+  if (role === "toolResult") {
+    return measure({ role, content, toolCallId: message.toolCallId, toolName: message.toolName, isError: message.isError }) + 16;
+  }
+  // Usage, timing and other provider diagnostics stay in the local transcript.
+  return measure({ role, content }) + 16;
 }
 
 export function enforceProviderBudget(payload: unknown, limit: number) {
@@ -53,7 +57,7 @@ function historicalText(message: AssistantMessage, content: string, timestamp: n
 }
 
 export function attachmentText(artifacts: Artifact[]): string {
-  return artifacts.length ? "\nAttachments (use the reference tool to inspect):\n" +
+  return artifacts.length ? "\nAttachments:\n" +
     artifacts.map(({ id, name, mimeType, size }) => JSON.stringify({ id, name, mimeType, size })).join("\n") : "";
 }
 
@@ -116,7 +120,8 @@ function groupTurns(messages: AgentMessage[]) {
     if (message.role === "assistant") {
       groups.push([message]);
     } else if (message.role === "toolResult" && groups.length) {
-      groups[groups.length - 1].push(message);
+      // Tool details belong to the desktop transcript. Budget and send only the model-facing result.
+      groups[groups.length - 1].push({ ...message, details: undefined });
     }
   }
   return groups.filter(([first, ...results]) => {
@@ -155,7 +160,13 @@ export function buildContext({
   const latest = turns.pop() ?? [];
   let remaining = limit - ENVELOPE_RESERVE - [...system, ...evidence, current, ...latest]
     .reduce((size, message) => size + measureMessage(message), 0);
-  if (remaining < 0) throw new Error(BUDGET_ERROR);
+  if (remaining < 0) {
+    if (measureMessage(current) > limit - ENVELOPE_RESERVE) {
+      throw new Error("本次输入超过模型预算。请缩短文字或分开发送附件。");
+    }
+    if (latest.length) throw new Error("工具返回的内容超出了本轮剩余的模型预算，无法继续处理。");
+    throw new Error(BUDGET_ERROR);
+  }
 
   const choose = (group: AgentMessage[]) => {
     const cost = group.reduce((size, message) => size + measureMessage(message), 0);
