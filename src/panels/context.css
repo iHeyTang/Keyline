@@ -29,7 +29,7 @@
   border-radius: var(--keyline-radius-control);
 }
 .context-action-row[data-active="true"] { background: var(--glass-selection); }
-.context-action-row button {
+.context-action-primary {
   appearance: none;
   min-width: 0;
   border: 0;
@@ -37,8 +37,6 @@
   background: transparent;
   color: var(--glass-label);
   cursor: pointer;
-}
-.context-action-primary {
   display: flex;
   flex: 1;
   align-items: center;
@@ -47,45 +45,37 @@
   font-size: var(--keyline-font-size-body);
   text-align: left;
 }
-.context-action-launcher {
+.context-action-trailing {
+  position: relative;
   display: grid;
   place-items: center end;
+  min-width: 0;
   max-width: 42%;
-  padding: 0 var(--keyline-space-4);
-  font-size: var(--keyline-font-size-caption);
+  padding-inline: var(--keyline-space-4);
 }
-.context-action-launcher > * {
-  grid-area: 1 / 1;
+.context-action-trailing > * { grid-area: 1 / 1; }
+.context-action-trailing > .context-action-source {
+  padding-inline: var(--keyline-space-4);
   pointer-events: none;
-  transition: opacity 150ms ease, transform 190ms cubic-bezier(.22, .8, .32, 1);
 }
-.context-action-launcher .context-action-source { padding-inline: var(--keyline-space-4); }
-.context-action-launcher-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--keyline-space-4);
-  height: var(--context-action-content-height);
-  padding-inline: var(--keyline-space-8);
-  border-radius: var(--keyline-radius-pill);
-  background: var(--glass-control);
-  box-shadow: inset 0 0 0 1px var(--glass-separator);
-  line-height: var(--context-action-content-height);
-  white-space: nowrap;
-  opacity: 0;
-  transform: translateX(var(--keyline-space-6));
-}
-.context-action-launcher[data-active="true"] .context-action-source {
-  opacity: 0;
-  transform: translateX(calc(-1 * var(--keyline-space-6)));
-}
-.context-action-launcher[data-active="true"] .context-action-launcher-label {
-  opacity: 1;
-  transform: translateX(0);
-}
-@media (prefers-reduced-motion: reduce) {
-  .context-action-launcher > * { transition: none; }
-  .context-action-launcher .context-action-launcher-label,
-  .context-action-launcher[data-active="true"] .context-action-source { transform: none; }
+.context-action-launcher { opacity: 0; }
+/* Let the shared button receive clicks throughout the trailing area. */
+.context-action-launcher::before { content: ""; position: absolute; inset: 0; }
+.context-action-trailing[data-active="true"] .context-action-source { opacity: 0; }
+.context-action-trailing[data-active="true"] .context-action-launcher { opacity: 1; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .context-action-launcher { transition: opacity 150ms ease; }
+  .context-action-trailing .context-action-source,
+  .context-action-launcher > * {
+    transition: opacity 150ms ease, transform 190ms cubic-bezier(.22, .8, .32, 1);
+  }
+  .context-action-trailing[data-active="false"] .context-action-launcher > * {
+    transform: translateX(var(--keyline-space-6));
+  }
+  .context-action-trailing[data-active="true"] .context-action-source {
+    transform: translateX(calc(-1 * var(--keyline-space-6)));
+  }
 }
 .context-action-icon {
   display: grid;

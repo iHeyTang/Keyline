@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Button } from "../../packages/ui/index.js";
 import { OpenInLauncherIcon } from "../shared/OpenInLauncherIcon";
 
 type Props = {
@@ -27,11 +28,12 @@ export function ContextActionRow({ id, index, title, detail, source, feedback, i
       <span className="context-action-title" title={detail}>{title}</span>
       {!onOpenInLauncher && caption}
     </button>
-    {onOpenInLauncher && <button type="button" className="context-action-launcher" data-choice={id}
-      data-part="launcher" data-active={active && launcherActive} disabled={disabled}
-      aria-label={`在主面板打开：${title}`} onFocus={() => onFocus(id, true)} onClick={onOpenInLauncher}>
+    {onOpenInLauncher && <div className="context-action-trailing" data-active={active && launcherActive}>
       {caption}
-      <span className="context-action-launcher-label" aria-hidden="true">主面板<OpenInLauncherIcon size={14} /></span>
-    </button>}
+      <Button variant="text" size="small" className="context-action-launcher" data-choice={id} data-part="launcher"
+        disabled={disabled} aria-label={`在主面板打开：${title}`} onFocus={() => onFocus(id, true)} onClick={onOpenInLauncher}>
+        <span>主面板</span><OpenInLauncherIcon size={14} />
+      </Button>
+    </div>}
   </div>;
 }
