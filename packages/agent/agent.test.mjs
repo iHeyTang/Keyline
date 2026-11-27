@@ -1665,7 +1665,7 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
       title: `${title} ${"较长标题".repeat(37)} ${index + 1}`,
       date,
       snippet: index === 0 ? '{"保留":"普通摘要文本"}'
-        : `${"来源段落。".repeat(130)} 第 ${index + 1} 条尾部${index === 6 ? ` Bearer ${apiKey}` : ""}`,
+        : `${"来源段落。".repeat(450)} 第 ${index + 1} 条尾部${index === 6 ? ` Bearer ${apiKey}` : ""}`,
     }))],
   ]);
   const content = "# 核算结果\n\n示例数据为 123 万亿元。";
@@ -1753,7 +1753,7 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
       assert.equal(search.outputDeferred, true);
       assert.equal(search.output, undefined);
       const full = await agent.request("tool_output", { runId, toolCallId: search.id });
-      assert.ok(Buffer.byteLength(full.output) > 6_144);
+      assert.ok(Buffer.byteLength(full.output) > 32_000, "The UI transcript can exceed the entire model input budget.");
       assert.deepEqual(JSON.parse(full.output), {
         results: results.map(({ snippet, ...entry }) => ({ ...entry, snippet: snippet.replaceAll(apiKey, "[已隐藏]") })),
       });
@@ -2459,5 +2459,64 @@ test("resumes scoped task progress after restart without restoring a corrected r
     { name: "memory_search", args: { query: "按钮统一", scope: "project:Keyline" } },
   ]);
   assert.match(JSON.stringify(search.requests.at(-1).messages.filter(({ role }) => role === "tool")), /ext_test_json/);
+  await agent.terminate();
+});
+
+test("sends Retina images intact and reports file limits separately from model capability", async () => {
+  const { prepareModelImage } = await import("./images.ts");
+  // A valid lossless 2618 × 1730 WebP. The attachment label deliberately says PNG.
+  const base64 = "UklGRuIAAABXRUJQVlA4TNUAAAAvOUqwAQdQwChg/wMCkqT//8mI/mf85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Of/GAEA";
+  const buffer = Buffer.from(base64, "base64");
+  const artifact = { id: "screenshot", size: buffer.length, mimeType: "image/png" };
+  const store = { readArtifact: () => ({ buffer }) };
+  for (const provider of ["deepseek", "openai"]) {
+    assert.deepEqual(prepareModelImage(store, artifact, provider), {
+      image: { type: "image", data: base64, mimeType: "image/webp" },
+    });
+  }
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+  const preparedGif = prepareModelImage({ readArtifact: () => ({ buffer: gif }) }, { ...artifact, size: gif.length }, "deepseek");
+  assert.equal(preparedGif.image.mimeType, "image/gif");
+  assert.match(prepareModelImage(store, { ...artifact, size: 0 }, "deepseek").error, /文件为空/);
+  buffer.writeUInt32LE((7_999 << 14) | 7_999, 21);
+  assert.match(prepareModelImage(store, artifact, "deepseek").error, /8000 × 8000/);
+  assert.match(prepareModelImage(store, { ...artifact, size: 17 * 1024 * 1024 }, "deepseek").error, /16 MiB/);
+  assert.match(prepareModelImage({ readArtifact: () => ({ buffer: Buffer.from("bad image") }) }, artifact, "deepseek").error, /无法识别/);
+});
+
+test("sends one copy of inline image pixels and can read the original on a later turn", { timeout: 15_000 }, async (t) => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aHPkAAAAASUVORK5CYII=";
+  let reference;
+  const apiKey = "fixture-vision-key";
+  const model = await localModel(t, ({ payload, send, finish, sequence }) => {
+    if (sequence === 1) {
+      const user = payload.messages.findLast(({ role }) => role === "user");
+      const metadata = user.content.find(({ text }) => text?.includes("\nAttachments:\n"));
+      reference = JSON.parse(metadata.text.trim().split("\n").at(-1)).id;
+    }
+    if (sequence === 1 || sequence === 3) {
+      callTool(send, "reference_read", `image-${sequence}`, { id: reference });
+      finish();
+    } else {
+      replyText(send, finish, "图片已读。");
+    }
+  }, { authorization: "Bearer " + apiKey });
+  const data = realpathSync(dataDirectory(t));
+  const agent = boot(t, data, undefined, mockDeepSeekFetch(data, model.connection.baseUrl));
+  const connection = { provider: "deepseek", model: "deepseek-flash", apiKey, primaryLanguage: "zh-CN" };
+  const submit = async (input) => {
+    const { runId } = await agent.request("send", { ...input, connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    assert.equal(run.tools.find(({ name }) => name === "reference_read")?.status, "completed");
+    return snapshot.messages.find((message) => message.runId === runId && message.role === "user");
+  };
+  const source = await submit({ requestId: "image", text: "这是什么？", attachments: [{ name: "image.png", mimeType: "image/png", base64: png }] });
+  await submit({ requestId: "quoted-image", text: "再读一次原图。", replyTo: source.id });
+  const images = model.payloads.map(({ messages }) => messages.flatMap(({ content }) => Array.isArray(content)
+    ? content.filter(({ type }) => type === "image_url").map(({ image_url }) => image_url.url) : []));
+  const url = `data:image/png;base64,${png}`;
+  assert.deepEqual(images, [[url], [url], [], [url]]);
   await agent.terminate();
 });
