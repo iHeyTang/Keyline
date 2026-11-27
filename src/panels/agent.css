@@ -3,6 +3,7 @@
   --agent-glyph-space: 29px;
   --agent-answer-fill: color-mix(in srgb, var(--glass-control) 58%, var(--glass-selection));
   --agent-code-fill: var(--glass-selection);
+  --agent-file-ink: color-mix(in srgb, var(--glass-label) 72%, var(--system-accent));
   --agent-scroll-thumb: color-mix(in srgb, var(--glass-secondary) 43%, transparent);
 }
 
@@ -175,18 +176,38 @@
 .agent-markdown blockquote > :last-child { margin-bottom: 0; }
 .agent-markdown hr { border: 0; border-block-start: 1px solid var(--glass-separator); }
 .agent-markdown-link {
-  display: inline;
-  border: 0;
-  padding: 0;
-  background: transparent;
   color: color-mix(in srgb, var(--system-accent) 78%, var(--glass-label));
-  font: inherit;
-  text-align: inherit;
   text-decoration: underline;
   text-underline-offset: .15em;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
+.agent-markdown-link[data-reference-kind="external"]:hover { text-decoration-thickness: .12em; }
+.agent-markdown-link:not([data-reference-kind="external"]) {
+  padding: .06em var(--keyline-space-4) .1em;
+  border-radius: calc(var(--keyline-radius-control) / 2);
+  background-color: var(--glass-hover);
+  color: var(--glass-label);
+  text-decoration: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.agent-markdown-link[data-reference-kind="artifact"] {
+  background-color: var(--keyline-surface-card);
+  box-shadow: inset 0 0 0 1px var(--keyline-surface-border);
+  color: var(--agent-file-ink);
+}
+.agent-reference-glyph svg {
+  inline-size: .95em;
+  block-size: .95em;
+  margin-inline-end: var(--keyline-space-4);
+  vertical-align: -.12em;
+  color: var(--glass-secondary);
+}
+.agent-reference-glyph::after { content: "\2060"; }
+.agent-markdown-link[data-reference-kind="artifact"] .agent-reference-glyph svg { color: inherit; }
+.agent-markdown-link:not([data-reference-kind="external"]):hover { background-color: var(--glass-focus-background); }
+.agent-markdown-link:focus-visible { outline: 2px solid var(--keyline-focus-ring); outline-offset: 1px; }
 .agent-markdown-image { color: var(--glass-secondary); }
 .agent-markdown :not(pre) > code {
   padding: .12em .3em;

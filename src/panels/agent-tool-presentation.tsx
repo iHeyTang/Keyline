@@ -1,5 +1,7 @@
 import type { ComponentType } from "react";
 import { WEB_SEARCH_TOOL_NAME } from "../../packages/agent/protocol";
+import { agentExternalUrl } from "./agent-links";
+import { AgentReferenceLink } from "./AgentReferenceLink";
 import "./agent-tool-presentation.css";
 
 export interface AgentToolCall {
@@ -72,16 +74,6 @@ function RawToolDetails({ tool }: { tool: Pick<AgentToolCall, "input" | "output"
   </div>;
 }
 
-function resultLink(value: string) {
-  if (!/^https?:\/\//iu.test(value)) return undefined;
-  try {
-    const url = new URL(value);
-    if (!url.username && !url.password && url.hostname) return url;
-  } catch {
-    return undefined;
-  }
-}
-
 function searchResults(items: unknown[]) {
   return items.flatMap((item) => {
     const record = parseRecord(item);
@@ -124,14 +116,15 @@ function WebSearchDetails({ tool, onOpenLink }: AgentToolDetailsProps) {
     {results.length > 0 && <ol className="agent-search-results" role="list" aria-label="搜索结果"
       data-scrollable={tool.outputDeferred || undefined} tabIndex={tool.outputDeferred ? 0 : undefined}>
       {results.map(({ url, title, snippet, date }, index) => {
-        const link = resultLink(url);
+        const link = agentExternalUrl(url);
         const source = link?.hostname || url;
         const label = title || source;
         const published = /^\d{4}-\d{2}-\d{2}(?=T|\s|$)/u.exec(date)?.[0] ?? date;
         return <li key={index}>
           {link
-            ? <button type="button" role="link" className="agent-markdown-link agent-search-result-link"
-              title={link.href} onClick={() => onOpenLink(link.href)}>{label}</button>
+            ? <AgentReferenceLink href={link.href} onOpenLink={onOpenLink} className="agent-search-result-link">
+              {label}
+            </AgentReferenceLink>
             : <span className="agent-search-result-title">{label}</span>}
           {(source !== label || published) && <div className="agent-search-result-source">
             {source && source !== label && <span>{source}</span>}

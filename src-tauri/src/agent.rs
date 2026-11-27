@@ -1296,6 +1296,15 @@ pub(crate) async fn agent_memory_delete(
 }
 
 #[tauri::command]
+pub(crate) async fn agent_artifact_get(window: WebviewWindow, id: String) -> Reply {
+    let app = launcher_only(&window)?;
+    if !valid_id(&id) {
+        return Err("产物标识无效。".into());
+    }
+    invoke(app, "artifact_get", json!({ "id": id })).await
+}
+
+#[tauri::command]
 pub(crate) async fn agent_artifact_read(
     window: WebviewWindow,
     id: String,

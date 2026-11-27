@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { Button, Card, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { AgentFileGlyph } from "./AgentGlyph";
 import { AgentVisual } from "./AgentVisual";
 import { visualSourceLimit } from "./agent-visual-source";
 import { readAgentImage } from "./agent-image";
@@ -39,13 +40,7 @@ function fileDetails(file: AgentArtifactFile) {
 
 function FileMark({ file }: { file: AgentArtifactFile }) {
   return <span className="agent-file-mark" aria-hidden="true">
-    <svg width="21" height="21" viewBox="0 0 20 20" fill="none"
-      stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M5.5 2.5H11l4.5 4.5v9a1.5 1.5 0 0 1-1.5 1.5H5.5A1.5 1.5 0 0 1 4 16V4a1.5 1.5 0 0 1 1.5-1.5Z" />
-      <path d="M10.75 2.75v3A1.5 1.5 0 0 0 12.25 7.25h3" />
-      <path d={imageTypes.test(file.mimeType) ? "m6.5 13.5 2.75-3 1.75 2 1-1 1.5 2"
-        : "M6.75 10.5h5.75m-5.75 2.75h3.75"} />
-    </svg>
+    <AgentFileGlyph size={21} image={imageTypes.test(file.mimeType)} />
   </span>;
 }
 

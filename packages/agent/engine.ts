@@ -68,6 +68,10 @@ function asksForMoreHistory(text: string) {
 const SAFE_TOOL_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const PRIVATE_PREVIEW_FIELD = /^(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|cookie|base64)$/i;
 
+function withPreviewLink<T extends { id: string }>(file: T) {
+  return { ...file, previewLink: `keyline://artifact/${file.id}` };
+}
+
 function validation(value: unknown, field: string, maxBytes: number, optional = false): string {
   if (typeof value !== "string" || Buffer.byteLength(value) > maxBytes || (!optional && !value.trim())) {
     throw new Error(`${field}无效或过长。`);
@@ -1620,7 +1624,7 @@ export class AgentEngine {
         onRefs(turns.flatMap(({ refs }) => refs.map(({ id }) => id)));
         onRead(id);
         return textReply(JSON.stringify({ ...page, turns: turns.map((turn) => ({
-          ...turn, sentAt: new Date(turn.createdAt).toLocaleString("sv-SE"),
+          ...turn, refs: turn.refs.map(withPreviewLink), sentAt: new Date(turn.createdAt).toLocaleString("sv-SE"),
           ...(turn.userMessageId ? { requestLink: `keyline://message/${turn.userMessageId}` } : {}),
           ...(turn.replyMessageId ? { replyLink: `keyline://message/${turn.replyMessageId}` } : {}),
         })) }));
@@ -1904,7 +1908,7 @@ export class AgentEngine {
           output = boundText(serialized, TOOL_EXCERPT_BYTES);
         }
         for (const { id } of artifacts) refs.add(id);
-        return textReply(JSON.stringify({ output, artifacts }));
+        return textReply(JSON.stringify({ output, artifacts: artifacts.map(withPreviewLink) }));
       },
     };
   }

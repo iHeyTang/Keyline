@@ -3,6 +3,8 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import { AgentVisual, type AgentVisualSpec } from "./AgentVisual";
+import { agentInternalLink, agentExternalUrl } from "./agent-links";
+import { AgentReferenceLink } from "./AgentReferenceLink";
 import { visualKind } from "./agent-visual-source";
 
 interface AgentMarkdownProps {
@@ -32,30 +34,6 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   return <AgentVisual visual={{ kind, source }} onOpenVisual={onOpenVisual} />;
 };
 
-const internalLink = /^keyline:\/\/(message|task)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$/u;
-
-export function agentInternalLink(href: string) {
-  const record = /^keyline:\/\/extension\/([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)\/record\/([^/?#\s]+)$/u.exec(href);
-  if (record && record[1].length <= 100 && record[2].length <= 3072) {
-    try {
-      const id = decodeURIComponent(record[2]);
-      if (id.length && id.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(id)) return { kind: "record" as const, id, extensionId: record[1] };
-    } catch { return undefined; }
-  }
-  const match = href.match(internalLink);
-  return match?.[0] === href ? { kind: match[1] as "task" | "message", id: match[2].toLowerCase() } : undefined;
-}
-
-function externalUrl(href: string): string | undefined {
-  if (!/^https?:\/\//i.test(href)) return undefined;
-  try {
-    const url = new URL(href);
-    if (url.hostname && !url.username && !url.password) return url.href;
-  } catch {
-    return undefined;
-  }
-}
-
 export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
   const footnotePrefix = `agent-footnote-${useId()}-`;
   const footnoteLabelId = `${footnotePrefix}label`;
@@ -68,10 +46,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
         return <a {...attributes} href={href}
           aria-describedby={description === "footnote-label" ? footnoteLabelId : description}>{children}</a>;
       }
-      const internal = agentInternalLink(href);
-      const title = internal ? { task: "查看任务", message: "查看原消息", record: "查看原记录" }[internal.kind] : href;
-      return <button type="button" role="link" className="agent-markdown-link" title={title}
-        onClick={() => onOpenLink(href)}>{children}</button>;
+      return <AgentReferenceLink href={href} onOpenLink={onOpenLink}>{children}</AgentReferenceLink>;
     },
     h2: ({ node: _, id, ...attributes }) =>
       <h2 {...attributes} id={id === "footnote-label" ? footnoteLabelId : id} />,
@@ -94,7 +69,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
       urlTransform={(url, key) => {
         if (key !== "href") return;
         if (url.startsWith(`#${footnotePrefix}`) || agentInternalLink(url)) return url;
-        return externalUrl(url);
+        return agentExternalUrl(url)?.href;
       }}
       components={components}
     >

@@ -7,7 +7,8 @@ import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
 import { AgentBrainGlyph, AgentGlyph, AgentQuoteGlyph, AgentTopicGlyph } from "./AgentGlyph";
 import { AgentLoading } from "./AgentLoading";
 import { AgentRunError } from "./AgentRunError";
-import { AgentMarkdown, agentInternalLink } from "./AgentMarkdown";
+import { AgentMarkdown } from "./AgentMarkdown";
+import { agentInternalLink, agentExternalUrl } from "./agent-links";
 import { AgentVisual, type AgentVisualSpec } from "./AgentVisual";
 import { AgentTasks, AgentTaskStatus, TaskArrow } from "./AgentTasks";
 import { addAgentDraftInput, emptyAgentDraft, type AgentDraft } from "./agent-draft";
@@ -627,7 +628,16 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
       void onOpenExtension({ extensionId: target.extensionId, title: "查看原记录", input: "" }, target.id)
         .catch(failure => setError(displayError(failure)));
     } else if (target?.kind === "message") void openMessage(target.id);
-    else if (target?.kind === "task") {
+    else if (target?.kind === "artifact") {
+      const selection = ++anchorRequest.current;
+      setError("");
+      try {
+        const file = await invoke<Artifact>("agent_artifact_get", { id: target.id });
+        if (selection === anchorRequest.current) openPreview({ kind: "file", file });
+      } catch (failure) {
+        if (selection === anchorRequest.current) setError(displayError(failure));
+      }
+    } else if (target?.kind === "task") {
       const { latest, visible } = historyWindows.current;
       let task = latest?.tasks?.find(({ id }) => id === target.id) ?? visible?.tasks?.find(({ id }) => id === target.id);
       if (!task) {
@@ -645,8 +655,8 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
       if (task.mode === "foreground" || task.topicReplyCount !== undefined) openTopic(target.id);
       else openTasks(target.id);
     }
-    else if (/^https?:\/\//i.test(url)) void invoke("agent_open_link", { url }).catch((failure) => setError(displayError(failure)));
-  }, [onOpenExtension, openMessage, openTasks, openTopic]);
+    else if (agentExternalUrl(url)) void invoke("agent_open_link", { url }).catch((failure) => setError(displayError(failure)));
+  }, [onOpenExtension, openMessage, openPreview, openTasks, openTopic]);
 
   async function refresh() {
     const latest = await invoke<Snapshot>("agent_snapshot");
