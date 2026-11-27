@@ -93,6 +93,11 @@ function createClient() {
         else request.reject(new Error(typeof message.error === "string" ? message.error : "Keyline rejected the request."));
         break;
       }
+      case "mole-progress": {
+        const request = requests.get(message.id);
+        if (typeof message.line === "string") request?.onProgress?.(message.line);
+        break;
+      }
       case "records-changed":
         for (const listener of recordListeners) listener();
         break;
@@ -142,7 +147,7 @@ function createClient() {
     return connection;
   }
 
-  async function request(method, args, timeoutMs) {
+  async function request(method, args, timeoutMs, onProgress) {
     await ready();
     const id = ++nextRequestId;
     return new Promise((resolve, reject) => {
@@ -150,9 +155,9 @@ function createClient() {
         requests.delete(id);
         reject(new Error(`Keyline did not respond to ${method}.`));
       }, timeoutMs);
-      requests.set(id, { resolve, reject, timeout });
+      requests.set(id, { resolve, reject, timeout, onProgress });
       try {
-        post("request", { id, method, args });
+        post("request", { id, method, args, progress: typeof onProgress === "function" });
       } catch (error) {
         requests.delete(id);
         clearTimeout(timeout);
@@ -327,13 +332,16 @@ function createClient() {
     mole: {
       status: () => request("mole.status", undefined, UTILITY_STATUS_TIMEOUT_MS),
       cleanupState: () => request("mole.cleanupState", undefined, UTILITY_STATUS_TIMEOUT_MS),
-      taskInventory: ({ task, refresh }) => request("mole.taskInventory", { task, refresh }, MOLE_PREVIEW_TIMEOUT_MS),
-      taskPreview: ({ task, target }) => request("mole.taskPreview", { task, target }, MOLE_PREVIEW_TIMEOUT_MS),
+      taskInventory: ({ task, refresh }, onProgress) => request("mole.taskInventory", { task, refresh }, MOLE_PREVIEW_TIMEOUT_MS, onProgress),
+      taskPreview: ({ task, target }, onProgress) => request("mole.taskPreview", { task, target }, MOLE_PREVIEW_TIMEOUT_MS, onProgress),
       taskApply: ({ token }) => request("mole.taskApply", { token }, UTILITY_CHANGE_TIMEOUT_MS),
       install: () => request("mole.install", undefined, UTILITY_INSTALL_TIMEOUT_MS),
-      preview: () => request("mole.preview", undefined, MOLE_PREVIEW_TIMEOUT_MS),
+      preview: (onProgress) => request("mole.preview", undefined, MOLE_PREVIEW_TIMEOUT_MS, onProgress),
       clean: ({ token }) => request("mole.clean", { token }, UTILITY_CHANGE_TIMEOUT_MS),
-      inspect: ({ view, path }) => request("mole.inspect", { view, path }, UTILITY_READ_TIMEOUT_MS),
+      inspect: ({ view, path }, onProgress) => request("mole.inspect", { view, path }, UTILITY_READ_TIMEOUT_MS, onProgress),
+      optimize: (onProgress) => request("mole.optimize", undefined, UTILITY_CHANGE_TIMEOUT_MS, onProgress),
+      slimScan: (onProgress) => request("mole.slimScan", undefined, MOLE_PREVIEW_TIMEOUT_MS, onProgress),
+      slimApply: ({ token, paths }, onProgress) => request("mole.slimApply", { token, paths }, UTILITY_CHANGE_TIMEOUT_MS, onProgress),
       watchStatus: watchMoleStatus,
       chooseFolder: () => request("mole.chooseFolder", undefined, UTILITY_INSTALL_TIMEOUT_MS),
       previewOptimization: () => request("mole.previewOptimization", undefined, MOLE_PREVIEW_TIMEOUT_MS),

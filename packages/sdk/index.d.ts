@@ -132,6 +132,8 @@ export type MoleInspection = { view: "analyze"; path?: string } | { view: "monit
 export type MoleTool = MoleInspection["view"] | "uninstall" | "purge" | "installer" | "optimize" | "slim"
   | "cleanWhitelist" | "optimizeWhitelist" | "purgePaths" | "touchId" | "completion" | "update" | "remove";
 
+export type MoleProgress = (line: string) => void;
+
 export type MoleTaskPreview =
   | { task: "uninstall" | "installer"; target: string }
   | { task: "purge" | "optimize"; target?: never };
@@ -234,13 +236,18 @@ export interface KeylineClient {
   readonly mole: {
     status(): Promise<MoleStatus>;
     cleanupState(): Promise<MoleCleanupState>;
-    taskInventory(input: { task: "uninstall"; refresh?: boolean } | { task: "installer" }): Promise<MoleTaskRow[]>;
-    taskPreview(input: MoleTaskPreview): Promise<MolePreview>;
+    taskInventory(input: { task: "uninstall"; refresh?: boolean } | { task: "installer" }, onProgress?: MoleProgress): Promise<MoleTaskRow[]>;
+    taskPreview(input: MoleTaskPreview, onProgress?: MoleProgress): Promise<MolePreview>;
     taskApply(input: { token: string }): Promise<UtilityCommandResult>;
     install(): Promise<UtilityInstallResult>;
-    preview(): Promise<MolePreview>;
+    preview(onProgress?: MoleProgress): Promise<MolePreview>;
     clean(input: { token: string }): Promise<UtilityCommandResult>;
-    inspect(input: MoleInspection): Promise<Record<string, unknown>>;
+    inspect(input: MoleInspection, onProgress?: MoleProgress): Promise<Record<string, unknown>>;
+    optimize(onProgress?: MoleProgress): Promise<UtilityCommandResult>;
+    slimScan(onProgress?: MoleProgress): Promise<{ token: string; rows: MoleTaskRow[]; issues: { path: string; reason: string }[] }>;
+    slimApply(input: { token: string; paths: readonly string[] }, onProgress?: MoleProgress): Promise<
+      { cancelled: true } | { code: number; output: string; rows: { path: string; bytes: number; reason: string }[] }
+    >;
     watchStatus(listener: (update: MoleMonitorUpdate) => void): () => void;
     chooseFolder(): Promise<string | null>;
     previewOptimization(): Promise<{ readonly code: number; readonly output: string }>;

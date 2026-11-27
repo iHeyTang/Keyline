@@ -39,6 +39,7 @@ interface ThinkingStep {
 
 interface Run {
   id: string;
+  filteredReplyId?: string;
   status: "running" | "completed" | "failed" | "stopped" | "interrupted";
   phase?: "thinking" | "tool" | "answer";
   draftText?: string;
@@ -361,7 +362,8 @@ function AgentRunOutcome({ run, onOpenArtifact, onOpenExtension }: {
 }) {
   return <>
     <AgentOutputs artifacts={run.artifacts} extensions={run.extensions} onOpenArtifact={onOpenArtifact} onOpenExtension={onOpenExtension} />
-    {run.status === "failed" && <div className="agent-run-outcome"><AgentRunError error={run.error} /></div>}
+    {run.status === "failed" && <div className="agent-run-outcome" data-message-id={run.filteredReplyId}
+      tabIndex={run.filteredReplyId ? -1 : undefined}><AgentRunError error={run.error} /></div>}
     {(run.status === "stopped" || run.status === "interrupted") &&
       <div className="agent-run-outcome" role="status">{run.error || endedStatuses[run.status]}</div>}
   </>;
@@ -983,15 +985,18 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     onOpenMessage: (id: string) => void openMessage(id),
     onQuote: pending ? undefined : quoteMessage,
   };
-  function renderMainMessage(message: Message, incomplete: boolean, referenceable = true) {
+  function renderMainMessage(message: Message, run: Run) {
     const topic = topicsByMessage.get(message.id);
-    return <AgentConversationMessage key={message.id} message={message} incomplete={incomplete}
-      {...mainMessageActions} referenceable={referenceable}
+    const topicLink = topic && <Button key={message.id} variant="text" size="small" className="agent-topic-link"
+      onClick={() => openTopic(topic.id)}>{topic.topicReplyCount} 条话题回复</Button>;
+    if (message.id === run.filteredReplyId) return topicLink ?? null;
+    return <AgentConversationMessage key={message.id} message={message}
+      incomplete={message.role === "assistant" && run.status !== "completed" && run.phase !== "answer"}
+      {...mainMessageActions} referenceable={message.role === "user" || run.status !== "running"}
       topicAction={pending || restarting ? undefined : topic
         ? { label: "回复话题", onClick: () => openTopic(topic.id) }
         : { label: "创建话题", onClick: () => showTopic({ kind: "draft", anchor: message }) }}
-      topicLink={topic && <Button variant="text" size="small" className="agent-topic-link"
-        onClick={() => openTopic(topic.id)}>{topic.topicReplyCount} 条话题回复</Button>} />;
+      topicLink={topicLink} />;
   }
   const topicTurns = groupMessages(discussion?.messages);
   const topicTasks = mergeTaskPages(discussion?.tasks, snapshot?.tasks?.filter(({ topicId }) => topicId === openedTopicId))
@@ -1011,13 +1016,13 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     if (prompts.length) timeline.push({ key: runId, at: start, content: <>
       {showTaskLink && <Button variant="text" size="small" className="agent-turn-task"
         onClick={() => openTasks(taskId)} title={taskLabel}><span>{taskLabel}</span></Button>}
-      {prompts.map((message) => renderMainMessage(message, false))}
+      {prompts.map((message) => renderMainMessage(message, run))}
     </> });
     if (!run.topicId && !run.backgroundTaskId && (replies.length || prompts.length)) {
       const replyAt = replies.at(-1)?.createdAt ?? run.updatedAt ?? start;
       timeline.push({ key: `${runId}-reply`, at: replyAt, content: <div className="agent-reply">
         <AgentRunProgress run={run} onOpenLink={openLink} />
-        {replies.map((message) => renderMainMessage(message, run.status !== "completed" && run.phase !== "answer", run.status !== "running"))}
+        {replies.map((message) => renderMainMessage(message, run))}
         <AgentRunOutcome run={run} onOpenArtifact={openArtifact} onOpenExtension={onOpenExtension} />
       </div> });
     }

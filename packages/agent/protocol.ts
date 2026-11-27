@@ -3,8 +3,12 @@ export const MAX_TEXT_BYTES = 32 * 1024;
 export const MAX_ARTIFACT_READ_BYTES = 1024 * 1024;
 export const MAX_COMMAND_IMAGE_BYTES = 12 * 1024 * 1024;
 export const WEB_SEARCH_TOOL_NAME = "web_search";
+export const CONTENT_FILTER_REASON = "provider finish_reason: content_filter";
 
 export type RunStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
+export function hasFilteredReply(status: RunStatus, error?: string | null) {
+  return status === "failed" && error?.trim().toLowerCase() === CONTENT_FILTER_REASON;
+}
 export type RunPhase = "thinking" | "tool" | "answer";
 export type ToolStatus = "running" | "completed" | "failed";
 export type SideEffect = "read" | "write" | "external";
@@ -64,6 +68,7 @@ export interface ThinkingStep {
 
 export interface Run {
   id: string;
+  filteredReplyId?: string;
   status: RunStatus;
   error?: string;
   phase?: RunPhase;

@@ -11,6 +11,19 @@ export function systemUtilityRequest(method: string, args?: Record<string, unkno
       return { operation: "status" };
     case "mole.cleanupState":
       return { operation: "cleanupState" };
+    case "mole.optimize":
+      return { operation: "optimize" };
+    case "mole.slimScan":
+      return { operation: "slimScan" };
+    case "mole.slimApply": {
+      const { token, paths } = args ?? {};
+      if (typeof token === "string" && token.length === 36
+        && Array.isArray(paths) && paths.length > 0 && paths.length <= 256
+        && paths.every((path: unknown) => typeof path === "string" && path.startsWith("/") && path.length <= 4096)) {
+        return { operation: "slimApply", token, paths };
+      }
+      return;
+    }
     case "mole.taskInventory":
     case "mole.taskPreview": {
       const { task, target, refresh } = args ?? {};

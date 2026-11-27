@@ -9,7 +9,7 @@ import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.t
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import type { TopicEvidence } from "./topic-resolution.ts";
 import {
-  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText,
+  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
   type ExtensionHandoff, type Memory, type MessageReference, type Run,
   type RunStatus, type Send, type SendReceipt, type Snapshot, type ThinkingStep, type ToolExecution,
@@ -87,12 +87,6 @@ const CONVERSATION_PAGE_SIZE = 24;
 type MessageRow = Omit<ConversationMessage, "attachments" | "replyTo"> & { attachments: string; replyTo: string | null };
 
 const messageColumns = `m.id, m.run_id AS runId, m.role, m.text, m.attachments, m.created_at AS createdAt, m.reply_to AS replyTo`;
-
-function messageFromRow({ attachments, replyTo, ...message }: MessageRow): ConversationMessage {
-  return { ...message, attachments: unpack<Artifact[]>(attachments),
-    ...(replyTo ? { replyTo: unpack<MessageReference>(replyTo) } : {}),
-  };
-}
 
 const REINJECTABLE_RUN = `r.reinject = 1 AND r.status != 'running' AND NOT EXISTS (
   SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
@@ -614,7 +608,7 @@ export class AgentStore {
       FROM runs r WHERE r.topic_id = ? ORDER BY r.rowid`).all(task.id) as unknown as RunRow[];
     const tasks = this.background.fromTopic(task.id).map((task) => ({ ...task, text: boundText(task.text, 4 * 1024) }));
     return {
-      ...(anchor ? { anchor: messageFromRow(anchor) } : {}),
+      ...(anchor ? { anchor: this.presentMessage(anchor) } : {}),
       ...this.readRuns(rows),
       ...(tasks.length ? { tasks } : {}),
     };
@@ -627,7 +621,24 @@ export class AgentStore {
       WHERE (r.foreground_task_id = ? OR r.background_task_id = ? OR r.id = ?) AND r.id IS NOT ?
         AND r.background_only = 0 AND (r.background_task_id IS NULL OR m.role = 'user')
       ORDER BY m.rowid DESC LIMIT 16`).all(id, id, sourceRunId ?? null, runId ?? null) as unknown as MessageRow[];
-    return rows.reverse().map((row) => this.withMessageArtifacts(messageFromRow(row)));
+    return rows.reverse().map((row) => this.withMessageArtifacts(this.presentMessage(row)));
+  }
+
+  private isFilteredMessage(id: string) {
+    const run = this.db.prepare(`SELECT r.status, r.error FROM messages m JOIN runs r ON r.id = m.run_id
+      WHERE m.id = ? AND m.role = 'assistant'`).get(id) as Pick<RunRow, "status" | "error"> | undefined;
+    return !!run && hasFilteredReply(run.status, run.error);
+  }
+
+  private presentMessage({ attachments, replyTo, ...message }: MessageRow, filtered?: boolean): ConversationMessage {
+    const reference = replyTo ? unpack<MessageReference>(replyTo) : undefined;
+    if (reference?.role === "assistant" && this.isFilteredMessage(reference.id)) {
+      reference.excerpt = "此回答已被模型服务过滤";
+    }
+    const hideText = message.role === "assistant" && (filtered ?? this.isFilteredMessage(message.id));
+    return { ...message, text: hideText ? "" : message.text, attachments: unpack<Artifact[]>(attachments),
+      ...(reference ? { replyTo: reference } : {}),
+    };
   }
 
   private withMessageArtifacts(message: ConversationMessage) {
@@ -640,7 +651,7 @@ export class AgentStore {
     if (typeof id !== "string" || !UUID.test(id)) throw new Error("消息标识无效。");
     const row = this.db.prepare(`SELECT ${messageColumns} FROM messages m WHERE m.id = ?`).get(id) as MessageRow | undefined;
     if (!row) throw new Error("找不到要引用的消息。");
-    return this.withMessageArtifacts(messageFromRow(row));
+    return this.withMessageArtifacts(this.presentMessage(row));
   }
 
   workIdForQuote(message: ConversationMessage) {
@@ -823,15 +834,16 @@ export class AgentStore {
   }
 
   private taskResult(runId: string): BackgroundTask["result"] {
-    const row = this.db.prepare(`SELECT a.text, u.attachments
+    const row = this.db.prepare(`SELECT a.text, u.attachments, r.status, r.error
       FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
-      WHERE r.id = ?`).get(runId) as { text: string | null; attachments: string } | undefined;
+      WHERE r.id = ?`).get(runId) as (Pick<RunRow, "status" | "error"> & { text: string | null; attachments: string }) | undefined;
     if (!row) return undefined;
     const inputs = new Set(unpack<Artifact[]>(row.attachments).map(({ id }) => id));
     const artifacts = this.runArtifacts(runId).filter(({ id }) => !inputs.has(id));
     const extensions = this.runExtensions(runId);
-    if (!row.text && !artifacts.length && !extensions.length) return undefined;
-    return { text: row.text ?? "", artifacts, ...(extensions.length ? { extensions } : {}) };
+    const text = hasFilteredReply(row.status, row.error) ? "" : row.text ?? "";
+    if (!text && !artifacts.length && !extensions.length) return undefined;
+    return { text, artifacts, ...(extensions.length ? { extensions } : {}) };
   }
 
   private previewTaskResult(result: BackgroundTask["result"], bytes: number): BackgroundTask["result"] {
@@ -1361,9 +1373,12 @@ export class AgentStore {
       };
       const inputs = new Set<string>();
       const hideActivity = hideMovedReplies && Boolean(backgroundTaskId);
+      const filtered = hasFilteredReply(run.status, error);
+      let filteredReplyId: string | undefined;
       for (const row of getMessages.all(run.id) as unknown as MessageRow[]) {
         if (hideActivity && row.role === "assistant") continue;
-        const message = messageFromRow(row);
+        const message = this.presentMessage(row, filtered);
+        if (filtered && row.role === "assistant" && !message.attachments.length) filteredReplyId = row.id;
         for (const artifact of message.attachments) inputs.add(artifact.id);
         messages.push(message);
       }
@@ -1379,7 +1394,7 @@ export class AgentStore {
         : activity.filter(({ detail }) => detail?.trim() && detail !== error);
       const artifacts = this.runArtifacts(run.id).filter(({ id }) => !inputs.has(id));
       const extensions = this.runExtensions(run.id);
-      return { ...summary,
+      return { ...summary, ...(filteredReplyId ? { filteredReplyId } : {}),
         ...(thinking.length ? { thinking } : {}), tools, artifacts,
         ...(extensions.length ? { extensions } : {}) };
     });
