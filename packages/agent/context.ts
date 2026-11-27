@@ -8,12 +8,14 @@ import { describeMemoryScope, normalizeMemoryName } from "./memory-scope.ts";
 
 const IMAGE_COST = 8_192;
 const ENVELOPE_RESERVE = 1_024;
+// Match the default compaction point of a 272k Codex conversation on large models.
+const MAX_COMPACTION_TARGET = 244_800;
 const BUDGET_ERROR = "本轮所需的上下文超过模型预算。";
 
 export function tokenLimit(model: Model<Api>) {
   const output = Math.min(model.maxTokens, 4_096, Math.floor(model.contextWindow / 4));
   const input = model.contextWindow - output;
-  return { input, output, compactAt: Math.floor(input * 0.9) };
+  return { input, output, compactAt: Math.min(MAX_COMPACTION_TARGET, Math.floor(input * 0.9)) };
 }
 
 // Providers use different tokenizers. Estimate text in token units, keep headroom,
