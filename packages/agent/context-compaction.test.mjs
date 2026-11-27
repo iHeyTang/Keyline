@@ -87,7 +87,8 @@ test("a retry's smaller target never discards an intact current input that still
   const result = context(messages, { limit: 1_200, hardLimit: 16_384 });
   assert.equal(result.messages[0], long);
   assert.ok(result.charged > 1_200 && result.charged <= 16_384);
-  assert.match(JSON.stringify(result.messages[1]), /completed/i);
+  assert.deepEqual(result.messages.map(({ role }) => role), ["user", "assistant", "toolResult"]);
+  assert.deepEqual(result.messages.at(-1).content, messages.at(-1).content);
   assert.throws(() => context([long], { limit: 1_200, hardLimit: 1_200 }), /超过模型预算/);
 });
 
@@ -209,12 +210,16 @@ test("rollup selects older scoped text first, omits internal reads, and archives
   const input = {
     limit: 2_400, matchesMemoryScope: () => false,
     history: [entry, { ...entry, id: "unavailable", memoryScopes: ["project:private"], userText: secret }],
-    messages: [prompt, ...toolBatch([{ name: "keyline_list_memory", id: "private", output: secret }]), ...allowed],
+    messages: [prompt, ...toolBatch([{ name: "keyline_list_memory", id: "private", output: secret }]), ...allowed,
+      ...toolBatch([
+        { name: "tool_catalog", id: "skill", args: { scope: "skills", skillId: "example" }, output: secret },
+        { name: "tool_catalog", id: "extension", args: { scope: "extension" }, output: "An available extension." },
+      ])],
     archiveToolResult: (result) => { assert.equal(result.toolCallId, "query"); return archive; },
   };
   const previous = { text: "Older summary", sourceRuns: [], coveredRuns: [] };
   const sources = rollupRecords(input, previous);
-  assert.deepEqual(sources.map(({ source }) => source), ["previous-summary", "run:older", "tool:query"]);
+  assert.deepEqual(sources.map(({ source }) => source), ["previous-summary", "run:older", "tool:query", "tool:extension"]);
   assert.equal(sources[1].status, "completed");
   assert.equal(sources[2].status, "completed");
   assert.ok(sources[1].text.includes("keyline://message/q"));

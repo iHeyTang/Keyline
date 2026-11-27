@@ -12,8 +12,7 @@ export interface ContextRollup extends ContextSummary {
   coveredTools?: string[];
 }
 
-// Catalog lookups can contain instructions from a skill that has since been disabled.
-const scopedTools = new Set([MEMORY_READ, MEMORY_SEARCH, MEMORY_MANAGE, HISTORY_SEARCH, REFERENCE_READ, BACKGROUND_TASK_LOOKUP, TOOL_CATALOG]);
+const scopedTools = new Set([MEMORY_READ, MEMORY_SEARCH, MEMORY_MANAGE, HISTORY_SEARCH, REFERENCE_READ, BACKGROUND_TASK_LOOKUP]);
 
 export function rollupRecords(input: ContextInput, previous?: ContextRollup): SummaryRecord[] {
   const records: SummaryRecord[] = [];
@@ -35,11 +34,15 @@ export function rollupRecords(input: ContextInput, previous?: ContextRollup): Su
     selectedTokens += estimateContextTokens(text);
     if (selectedTokens >= desiredTokens) return records;
   }
-  for (const group of groupTurns(input.messages)) {
-    for (const result of group) {
+  for (const [assistant, ...results] of groupTurns(input.messages)) {
+    // A skill may be disabled or replaced between two requests in this run.
+    const skillCalls = new Set(assistant.role === "assistant" ? assistant.content.flatMap((part) =>
+      part.type === "toolCall" && canonicalToolName(part.name) === TOOL_CATALOG &&
+      part.arguments.scope === "skills" ? [part.id] : []) : []);
+    for (const result of results) {
       if (result.role !== "toolResult" || coveredTools.has(result.toolCallId)) continue;
       const name = canonicalToolName(result.toolName);
-      if (scopedTools.has(name) || result.content.some((part) => part.type !== "text")) continue;
+      if (scopedTools.has(name) || skillCalls.has(result.toolCallId) || result.content.some((part) => part.type !== "text")) continue;
       const output = result.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
       if (!output.trim()) continue;
       const archive = name === WEB_READ || name === WEB_SEARCH_TOOL_NAME ? input.archiveToolResult?.(result) : undefined;

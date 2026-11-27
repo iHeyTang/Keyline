@@ -105,7 +105,7 @@ export default function AgentSkills() {
       if (markdown !== null) await importSkill(markdown, false);
     })}>导入 SKILL.md</Button>}>
       {imported.length ? imported.map(row) : <p className="settings-note agent-skills-empty">
-        导入自己的技能，让 Agent 按你的方法做事。
+        选择技能目录里的 SKILL.md，导入其中的文字指令。
       </p>}
     </SettingsGroup>
     {notice && <p className="settings-saved agent-skills-notice" role="status">{notice}</p>}

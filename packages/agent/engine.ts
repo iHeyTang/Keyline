@@ -1116,7 +1116,7 @@ export class AgentEngine {
             } : followUp,
             comparisonEvidence: comparison,
             capabilityEvidence: comparison ? undefined : capabilityEvidence,
-            responseGuidance: [standaloneOverview ? undefined : skillGuidance(this.store.skills.list(), requestText, !comparison),
+            responseGuidance: [standaloneOverview ? undefined : skillGuidance(this.store.skills.list(), requestText, !comparison && requestNumber === 1),
               comparison ? COMPARISON_GUIDANCE : [overviewCoverage ? CAPABILITY_REPLY_GUIDANCE : undefined, taskGuidance,
               topicId ? "Continue the user's work in this topic using its own discussion and original message. Cite relevant supplied links in Markdown." : undefined,
               topicMatch?.kind === "ambiguous"
