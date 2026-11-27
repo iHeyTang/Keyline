@@ -22,12 +22,12 @@ export const Switch = forwardRef(function Switch({ className, ...props }, ref) {
 });
 
 export const Button = forwardRef(function Button({
-  className, type = "button", variant = "capsule", iconOnly, size, ...props
+  as = "button", className, type, variant = "capsule", iconOnly, size, ...props
 }, ref) {
-  return createElement("button", {
+  return createElement(as, {
     ...props,
     ref,
-    type,
+    type: type ?? (as === "button" ? "button" : undefined),
     className: classNames("keyline-button", className),
     "data-variant": variant,
     "data-icon-only": iconOnly || undefined,

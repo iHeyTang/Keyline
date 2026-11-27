@@ -32,8 +32,8 @@
   inline-size: 31px;
   block-size: 34px;
   border-radius: var(--keyline-radius-control);
-  color: var(--agent-file-ink);
-  background: color-mix(in srgb, var(--agent-file-ink) 7%, transparent);
+  color: var(--keyline-text-secondary);
+  background: var(--keyline-state-hover);
 }
 .agent-file-meta { display: grid; flex: 1; gap: 3px; min-width: 0; }
 .agent-file-meta strong { font-size: var(--keyline-font-size-body); font-weight: 590; line-height: 1.4; overflow-wrap: anywhere; }

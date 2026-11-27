@@ -55,6 +55,8 @@ export function ResultTools({ onCopy }: { onCopy: () => void }) {
 
 `Button` 接受原生按钮属性和 `ref`。默认使用 `capsule`，可按操作的层级选择其他样式。
 
+导航到已有地址时，可以用 `<Button as="a" href={url}>` 保留原生链接语义和相同的按钮外观。
+
 | `variant` | 使用场景 |
 | --- | --- |
 | `capsule` | 工具栏、底部操作和分段切换 |
