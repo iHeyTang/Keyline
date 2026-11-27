@@ -261,6 +261,18 @@ export class AgentStore {
         WHERE foreground_task_id IS NOT NULL AND background_task_id IS NULL AND background_only = 0
           AND EXISTS (SELECT 1 FROM background_tasks t WHERE t.id = r.foreground_task_id AND t.mode = 'foreground'
             AND r.id != COALESCE(t.source_run_id, (SELECT run_id FROM messages WHERE id = t.source_message_id), t.run_id))`);
+      if (this.db.prepare("PRAGMA user_version").get()?.user_version === 0) {
+        // An explicit reply to a completed foreground task advances its run_id and updated_at.
+        // The old automatic matcher could set both links on a later turn without touching that task.
+        this.db.exec(`UPDATE runs AS r SET topic_id = NULL, foreground_task_id = NULL
+          WHERE r.topic_id IS NOT NULL AND r.topic_id = r.foreground_task_id
+            AND r.background_only = 0 AND r.background_task_id IS NULL
+            AND EXISTS (SELECT 1 FROM background_tasks t WHERE t.id = r.topic_id
+              AND t.mode = 'foreground' AND t.request_id = 'foreground:' || t.source_run_id
+              AND t.run_id = t.source_run_id AND t.run_id != r.id AND t.status = 'completed'
+              AND t.finished_at < r.created_at AND t.updated_at < r.created_at);
+          PRAGMA user_version = 1;`);
+      }
     });
     this.recover();
   }
@@ -365,7 +377,7 @@ export class AgentStore {
         if (request.topicAnchorId !== undefined && (request.taskId !== undefined || backgroundTaskId)) {
           throw new Error("请只选择一个话题入口。");
         }
-        const topic = request.topicAnchorId !== undefined ? this.ensureTopic(request.topicAnchorId, at, undefined, true)
+        const topic = request.topicAnchorId !== undefined ? this.ensureTopic(request.topicAnchorId, at)
           : request.taskId !== undefined ? this.workTask(request.taskId) : undefined;
         const original = request.replyTo === undefined ? undefined : this.messageReference(request.replyTo);
         const replyTo = original && JSON.stringify({
@@ -450,23 +462,6 @@ export class AgentStore {
       TaskRun | undefined;
   }
 
-  linkRunToTask(runId: string, taskId: string) {
-    return this.transaction(() => {
-      const task = this.workTask(taskId);
-      const run = this.taskRun(runId);
-      if (!run || run.status !== "running") throw new Error("当前回复已经结束。");
-      const linked = run.foregroundTaskId ?? run.backgroundTaskId;
-      if (linked && linked !== task.id) throw new Error("当前回复已经关联另一项工作。");
-      if (!linked) {
-        const anchorRunId = this.topicAnchorRunId(task);
-        const topicId = task.mode === "foreground" && anchorRunId && anchorRunId !== runId ? task.id : null;
-        this.db.prepare("UPDATE runs SET foreground_task_id = ?, topic_id = ? WHERE id = ?").run(task.id, topicId, runId);
-        if (topicId && task.discussionOnly) this.background.recordDiscussionActivity(topicId, run.createdAt);
-      }
-      return task;
-    });
-  }
-
   trackForegroundTask(runId: string, title: string) {
     return this.transaction(() => {
       const run = this.taskRun(runId);
@@ -488,16 +483,17 @@ export class AgentStore {
     return this.transaction(() => this.ensureTopic(messageId, Date.now(), title));
   }
 
-  private ensureTopic(messageId: string, at: number, title?: string, posting = false) {
+  private ensureTopic(messageId: string, at: number, title?: string) {
     const message = this.messageReference(messageId);
     const run = this.taskRun(message.runId);
     if (!run) throw new Error("找不到这条消息关联的工作。");
-    if (posting && (run.topicId || this.isBackgroundOnly(run.id) || (run.backgroundTaskId && message.role === "assistant"))) {
+    if (run.topicId || this.isBackgroundOnly(run.id) || (run.backgroundTaskId && message.role === "assistant")) {
       throw new Error("请选择主对话里的原消息。");
     }
     const existing = run.foregroundTaskId ? this.background.task(run.foregroundTaskId) : undefined;
-    if (existing?.mode === "foreground" &&
-        (!posting || existing.sourceMessageId === messageId || this.background.visibleTask(existing.id))) return existing;
+    if (existing?.mode === "foreground" && existing.sourceMessageId === messageId) return existing;
+    const anchored = this.background.foregroundAtMessage(run.id, messageId);
+    if (anchored) return anchored;
     const task = this.background.createForegroundTask({
       // Older versions could convert a topic request into the background task.
       requestId: `topic:anchor:${messageId}`,
@@ -506,7 +502,9 @@ export class AgentStore {
       text: message.text, sourceRunId: run.id, sourceMessageId: message.id,
       attachments: unpack<Artifact[]>(run.attachments).map(({ id }) => id),
     }, run, at);
-    this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, run.id);
+    if (existing?.mode !== "foreground") {
+      this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, run.id);
+    }
     return task;
   }
 
@@ -613,6 +611,17 @@ export class AgentStore {
     const row = this.db.prepare(`SELECT ${messageColumns} FROM messages m WHERE m.id = ?`).get(id) as MessageRow | undefined;
     if (!row) throw new Error("找不到要引用的消息。");
     return this.withMessageArtifacts(messageFromRow(row));
+  }
+
+  workIdForQuote(message: ConversationMessage) {
+    const run = this.taskRun(message.runId);
+    if (!run) return undefined;
+    if (run.topicId) return run.topicId;
+    const anchored = this.background.foregroundAtMessage(run.id, message.id);
+    if (anchored && this.background.visibleTask(anchored.id)) return anchored.id;
+    if (run.backgroundTaskId) return run.backgroundTaskId;
+    const work = run.foregroundTaskId ? this.background.visibleTask(run.foregroundTaskId) : undefined;
+    return work && !work.discussionOnly && work.runId === run.id ? work.id : undefined;
   }
 
   workContext(taskId: string) {
@@ -1185,7 +1194,8 @@ export class AgentStore {
       FROM runs WHERE background_only = 0 ORDER BY rowid DESC LIMIT 1`).get() as { runId: string; taskId: string | null } | undefined;
     const latestTopicReply = latest?.taskId ? { runId: latest.runId, taskId: latest.taskId } : undefined;
     const taskMap = new Map(background?.tasks.map((task) => [task.id, task]));
-    for (const taskId of [...page.flatMap((run) => [run.taskId, run.backgroundTaskId]),
+    for (const taskId of [...this.background.topicIdsForSourceRuns(page.map(({ id }) => id)),
+      ...page.flatMap((run) => [run.taskId, run.backgroundTaskId]),
       activeTopicRun?.topicId, latestTopicReply?.taskId]) {
       if (!taskId || taskMap.has(taskId)) continue;
       const task = this.background.visibleTask(taskId);

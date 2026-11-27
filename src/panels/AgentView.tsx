@@ -64,7 +64,6 @@ interface Snapshot {
   hasEarlierTasks?: boolean;
   nextTaskCursor?: string;
   activeTopicRun?: Run;
-  latestTopicReply?: { runId: string; taskId: string };
   anchorTopicId?: string;
 }
 
@@ -496,7 +495,6 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   const [topicError, setTopicError] = useState("");
   const [topicLoad, setTopicLoad] = useState(0);
   const [showTopicLatest, setShowTopicLatest] = useState(false);
-  const [sentRunId, setSentRunId] = useState<string>();
   const [topicDrafts, setTopicDrafts] = useState<Record<string, AgentDraft>>({});
   const [blankTopicDraft] = useState(emptyAgentDraft);
   const [taskPageCursor, setTaskPageCursor] = useState<string | null>();
@@ -563,7 +561,6 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   }, [showWorkbench]);
   const showTopic = useCallback((topic: TopicView, replace = false) => {
     ++anchorRequest.current;
-    setSentRunId(undefined);
     setJumpMessageId(undefined);
     setError("");
     setTopicError("");
@@ -577,7 +574,6 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   const openMessage = useCallback(async (id: string) => {
     const selection = ++anchorRequest.current;
     setError("");
-    setSentRunId(undefined);
     try {
       const { latest, visible } = historyWindows.current;
       if (!visible?.messages.some((message) => message.id === id)) {
@@ -605,13 +601,11 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
 
   const openTasks = useCallback((id?: string) => {
     ++anchorRequest.current;
-    setSentRunId(undefined);
     if (id) enterWorkbench({ section: "tasks", taskId: id });
   }, [enterWorkbench]);
 
   const openPreview = useCallback((item: WorkbenchPreview) => {
     ++anchorRequest.current;
-    setSentRunId(undefined);
     previewOrigin.current = {
       openedFromChat: !layout.open,
       element: document.activeElement instanceof HTMLElement ? document.activeElement : null,
@@ -622,13 +616,25 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   const openArtifact = (file: Artifact) => openPreview({ kind: "file", file });
   const openVisual = useCallback((visual: AgentVisualSpec) => openPreview({ kind: "visual", visual }), [openPreview]);
 
-  const openLink = useCallback((url: string) => {
+  const openLink = useCallback(async (url: string) => {
     const target = agentInternalLink(url);
     if (target?.kind === "message") void openMessage(target.id);
     else if (target?.kind === "task") {
       const { latest, visible } = historyWindows.current;
-      const task = latest?.tasks?.find(({ id }) => id === target.id) ?? visible?.tasks?.find(({ id }) => id === target.id);
-      if (task?.mode === "foreground" || task?.topicReplyCount !== undefined) openTopic(target.id);
+      let task = latest?.tasks?.find(({ id }) => id === target.id) ?? visible?.tasks?.find(({ id }) => id === target.id);
+      if (!task) {
+        const selection = ++anchorRequest.current;
+        try {
+          const detail = await invoke<BackgroundTaskDetail>("agent_task_detail", { taskId: target.id });
+          if (selection !== anchorRequest.current) return;
+          task = detail.task;
+          setSnapshot((current) => current && ({ ...current, tasks: mergeTaskPages([detail.task], current.tasks) }));
+        } catch (failure) {
+          if (selection === anchorRequest.current) setError(displayError(failure));
+          return;
+        }
+      }
+      if (task.mode === "foreground" || task.topicReplyCount !== undefined) openTopic(target.id);
       else openTasks(target.id);
     }
     else if (/^https?:\/\//i.test(url)) void invoke("agent_open_link", { url }).catch((failure) => setError(displayError(failure)));
@@ -638,11 +644,6 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     const latest = await invoke<Snapshot>("agent_snapshot");
     setSnapshot((previous) => acceptLatest(previous, latest));
   }
-
-  useEffect(() => {
-    if (!sentRunId || snapshot?.latestTopicReply?.runId !== sentRunId) return;
-    showTopic({ kind: "existing", id: snapshot.latestTopicReply.taskId }, Boolean(draftAnchor));
-  }, [sentRunId, snapshot?.latestTopicReply, draftAnchor, showTopic]);
 
   useEffect(() => {
     if (!openedTopicId) return;
@@ -853,10 +854,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
         setTopicLoad((current) => current + 1);
       } else if (anchorRequest.current === navigation) {
         if (topic && result.topicId) showTopic({ kind: "existing", id: result.topicId }, true);
-        else {
-          if (!topic) followLatest();
-          setSentRunId(result.runId);
-        }
+        else if (!topic) followLatest();
       }
       await refresh();
     } catch (failure) {
@@ -979,14 +977,12 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     onOpenMessage: (id: string) => void openMessage(id),
     onQuote: pending ? undefined : quoteMessage,
   };
-  function renderMainMessage(message: Message, run: Run, incomplete: boolean, referenceable = true) {
+  function renderMainMessage(message: Message, incomplete: boolean, referenceable = true) {
     const topic = topicsByMessage.get(message.id);
-    const associatedTask = run.taskId ? tasksById.get(run.taskId) : undefined;
-    const existingTopic = topic ?? ((associatedTask?.topicReplyCount ?? 0) > 0 ? associatedTask : undefined);
     return <AgentConversationMessage key={message.id} message={message} incomplete={incomplete}
       {...mainMessageActions} referenceable={referenceable}
-      topicAction={pending || restarting ? undefined : existingTopic
-        ? { label: "回复话题", onClick: () => openTopic(existingTopic.id) }
+      topicAction={pending || restarting ? undefined : topic
+        ? { label: "回复话题", onClick: () => openTopic(topic.id) }
         : { label: "创建话题", onClick: () => showTopic({ kind: "draft", anchor: message }) }}
       topicLink={topic && <Button variant="text" size="small" className="agent-topic-link"
         onClick={() => openTopic(topic.id)}>{topic.topicReplyCount} 条话题回复</Button>} />;
@@ -1009,13 +1005,13 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     if (prompts.length) timeline.push({ key: runId, at: start, content: <>
       {showTaskLink && <Button variant="text" size="small" className="agent-turn-task"
         onClick={() => openTasks(taskId)} title={taskLabel}><span>{taskLabel}</span></Button>}
-      {prompts.map((message) => renderMainMessage(message, run, false))}
+      {prompts.map((message) => renderMainMessage(message, false))}
     </> });
     if (!run.topicId && !run.backgroundTaskId && (replies.length || prompts.length)) {
       const replyAt = replies.at(-1)?.createdAt ?? run.updatedAt ?? start;
       timeline.push({ key: `${runId}-reply`, at: replyAt, content: <div className="agent-reply">
         <AgentRunProgress run={run} onOpenLink={openLink} />
-        {replies.map((message) => renderMainMessage(message, run, run.status !== "completed" && run.phase !== "answer", run.status !== "running"))}
+        {replies.map((message) => renderMainMessage(message, run.status !== "completed" && run.phase !== "answer", run.status !== "running"))}
         <AgentRunOutcome run={run} onOpenArtifact={openArtifact} onOpenExtension={onOpenExtension} />
       </div> });
     }
@@ -1059,14 +1055,12 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
 
   function selectWorkbenchTab(tab: "tasks" | "topics") {
     ++anchorRequest.current;
-    setSentRunId(undefined);
     setPreview(undefined);
     setTrail([{ section: tab }]);
   }
 
   function toggleWorkbench() {
     ++anchorRequest.current;
-    setSentRunId(undefined);
     const next = memoryOpen || !layout.open;
     setMemoryOpen(false);
     showWorkbench(next, true);
@@ -1075,7 +1069,6 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
 
   function backInWorkbench() {
     ++anchorRequest.current;
-    setSentRunId(undefined);
     if (preview) {
       const origin = previewOrigin.current;
       previewOrigin.current = null;
@@ -1091,7 +1084,6 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
 
   function back() {
     ++anchorRequest.current;
-    setSentRunId(undefined);
     if (memoryOpen) setMemoryOpen(false);
     else if (archive) followLatest();
     else onBack();
@@ -1139,7 +1131,6 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
       <div className="agent-header-actions">
         <Button variant="text" aria-pressed={memoryOpen} disabled={restarting} onClick={() => {
           ++anchorRequest.current;
-          setSentRunId(undefined);
           setMemoryOpen(!memoryOpen);
         }}>记忆</Button>
         <Button variant="text" onClick={() => void invoke("show_settings", { page: "agent" }).catch((failure) => setError(displayError(failure)))}>Agent 设置</Button>
