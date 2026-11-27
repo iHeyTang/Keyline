@@ -430,12 +430,22 @@ export function Launcher() {
         }
       }
     };
+    const receiveExtensionDraft = async () => {
+      const handoff = await invoke<{ extensionId: string; label: string; prompt: string; context: unknown } | null>("take_extension_agent_draft");
+      if (!handoff || !mounted) return;
+      const name = handoff.label.replace(/[\\/:*?"<>|\x00-\x1f]/g, " ").trim() + ".json";
+      const file = new File([JSON.stringify({ extensionId: handoff.extensionId, selection: handoff.context })], name, { type: "application/json" });
+      setAgentDraft(current => addAgentDraftInput(current, handoff.prompt, [{ id: crypto.randomUUID(), name, type: file.type, file }]));
+      setAgentOpen(true);
+    };
+    const receiveDraft = () => { void receiveExtensionDraft().catch(error => { if (mounted) setActionError(describeError(error)); }); };
     const keep = (unlisten: UnlistenFn) => mounted ? listeners.push(unlisten) : unlisten();
 
     void Promise.all([
       listen("catalog-ready", () => { void refreshCatalog(); }).then(keep),
       listen("panel-opened", onPanelOpened).then(keep),
       listen("context-handoff-ready", () => { void openContextHandoff(); }).then(keep),
+      listen("extension-agent-ready", receiveDraft).then(keep),
       listen("panel-closed", endPanelSession).then(keep),
       listen("keyline-extensions-changed", () => { void refreshExtensions(); }).then(keep),
       listen("ai-config-changed", () => { void refreshExtensions(); }).then(keep),
@@ -446,6 +456,7 @@ export function Launcher() {
       void refreshExtensions();
       void refreshPreferences();
       void openContextHandoff();
+      receiveDraft();
     }).catch((error: unknown) => {
       if (mounted) setCatalogError(describeError(error));
     });
@@ -760,11 +771,12 @@ export function Launcher() {
     }
   }
 
-  async function openAgentExtension(handoff: ExtensionHandoff) {
+  async function openAgentExtension(handoff: ExtensionHandoff, recordId?: string) {
     const [extension] = await loadRegisteredExtensions(handoff.extensionId);
     if (!extension) throw new Error("扩展已停用或移除。");
     const image = handoff.image && await readAgentImage(handoff.image);
-    setRegisteredView({ action: openExtensionWithInput(extension, { query: handoff.input, image }), backToAgent: true });
+    setRegisteredView({ action: openExtensionWithInput(extension, { query: handoff.input, image }),
+      state: recordId === undefined ? undefined : { kind: "record", id: recordId }, backToAgent: true });
     setAgentOpen(false);
   }
 
@@ -798,6 +810,7 @@ export function Launcher() {
   } : null}>
     {registeredView.action.render({
       surface: "launcher", state: registeredView.state, onReady: detailReady, onUse: recordDetail,
+      onSaveViewState: state => setRegisteredView(current => current?.action === registeredView.action ? { ...current, state } : current),
       onBack: () => {
         stopDetail();
         setRegisteredView(null);

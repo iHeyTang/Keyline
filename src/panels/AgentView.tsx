@@ -475,7 +475,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   draft: AgentDraft; onDraftChange: DraftUpdate; onBack(): void;
   searchSubmission?: AgentDraft;
   onTakeSearchSubmission(submission: AgentDraft): void;
-  onOpenExtension(extension: ExtensionHandoff): Promise<void>;
+  onOpenExtension(extension: ExtensionHandoff, recordId?: string): Promise<void>;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [archive, setArchive] = useState<Snapshot>();
@@ -623,7 +623,10 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
 
   const openLink = useCallback(async (url: string) => {
     const target = agentInternalLink(url);
-    if (target?.kind === "message") void openMessage(target.id);
+    if (target?.kind === "record") {
+      void onOpenExtension({ extensionId: target.extensionId, title: "查看原记录", input: "" }, target.id)
+        .catch(failure => setError(displayError(failure)));
+    } else if (target?.kind === "message") void openMessage(target.id);
     else if (target?.kind === "task") {
       const { latest, visible } = historyWindows.current;
       let task = latest?.tasks?.find(({ id }) => id === target.id) ?? visible?.tasks?.find(({ id }) => id === target.id);
@@ -643,7 +646,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
       else openTasks(target.id);
     }
     else if (/^https?:\/\//i.test(url)) void invoke("agent_open_link", { url }).catch((failure) => setError(displayError(failure)));
-  }, [openMessage, openTasks, openTopic]);
+  }, [onOpenExtension, openMessage, openTasks, openTopic]);
 
   async function refresh() {
     const latest = await invoke<Snapshot>("agent_snapshot");

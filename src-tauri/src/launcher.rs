@@ -21,6 +21,7 @@ use crate::context::{self, ContextFile, ContextImage, ContextSnapshot};
 use crate::platform::{self, AppEntry, FocusAnchor};
 use crate::{agent, ai, extensions, node_service::NodeService, raycast, shortcut};
 
+mod extension_agent;
 mod geometry;
 pub(crate) mod pinned;
 
@@ -1055,6 +1056,7 @@ pub fn run() {
         .manage(ContextPanel::default())
         .manage(CommandPreferenceStore::default())
         .manage(LauncherContext::default())
+        .manage(extension_agent::PendingDraft::default())
         .manage(ClosingPanels::default())
         .manage(pinned::PinnedExtensions::default())
         .manage(NodeService::default())
@@ -1103,6 +1105,8 @@ pub fn run() {
             context_image,
             open_context_in_launcher,
             take_context_handoff,
+            extension_agent::extension_open_agent,
+            extension_agent::take_extension_agent_draft,
             pinned::open_pinned_extension,
             pinned::take_pinned_extension,
             pinned::close_pinned_extension,

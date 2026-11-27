@@ -369,6 +369,11 @@ function createClient() {
         return () => { recordListeners.delete(listener); };
       },
     },
+    agent: {
+      open({ prompt, label, context }) {
+        return request("agent.open", { prompt, label, context }, REQUEST_TIMEOUT_MS);
+      },
+    },
     navigation: {
       back() {
         requireLaunch();

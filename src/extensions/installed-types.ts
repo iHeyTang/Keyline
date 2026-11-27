@@ -17,7 +17,7 @@ export interface InstalledManifest {
   title: string;
   iconDataUrl?: string;
   keywords: string[];
-  capabilities: ("agent.tools" | "ai.generateText" | "clipboard.capture" | "clipboard.writeImage" | "clipboard.writeText"
+  capabilities: ("agent.open" | "agent.tools" | "ai.generateText" | "clipboard.capture" | "clipboard.writeImage" | "clipboard.writeText"
     | "screen.pickColor" | "files.save" | "files.search" | "homebrew.manage" | "hosts.manage" | "mole.manage" | "records")[];
   contextInputs?: ContextField[];
   matcher?: string | null;

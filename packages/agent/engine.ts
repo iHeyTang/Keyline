@@ -883,11 +883,12 @@ export class AgentEngine {
       ] : [
         ...(offerOverview ? [overviewInstruction] : []),
         "Ask for missing information only when it changes the outcome.",
+        "Search extensions for saved notes. Honor attached scopes, page results and cite original Markdown links.",
         "When the user repeats or revises a request, review the earlier attempt, honor new constraints, and verify or correct what you can.",
-        `Use ${EXTENSION_LIST} to find enabled extensions and ${TOOL_CATALOG} to load one extension's declared commands by ID. Selecting another extension replaces the previous commands. ${EXTENSION_USE} can retrieve matches or prepare an interactive view for the user.`,
-        "For a named desktop or app action, look up the applicable command and check that it covers the request before saying you can do it. If you cannot establish that, explain the specific gap and help with the part you can do. Use the current directory for catalog requests.",
+        `Find extensions with ${EXTENSION_LIST}. Load commands by extension ID with ${TOOL_CATALOG}; switching replaces the active commands. ${EXTENSION_USE} matches input or opens a view.`,
+        "For app actions, look up the applicable command and check that it covers the request. Explain gaps and do the supported parts.",
         `When asked for all tools, use ${TOOL_CATALOG} with scope all and give a short overview linking the complete Markdown directory. For a particular group or extension, focus on that group or extension.`,
-        "Claim to have read an attachment only after receiving its contents. Explain when a format is unsupported. Do not invent tool results.",
+        "Read attachments and full result artifacts before citing them. Report missing evidence or unsupported formats.",
         ...(!startedInBackground ? [
           `Read work status or results with ${TOOL_CATALOG} background then ${BACKGROUND_TASK_LOOKUP}. Use topics for several items.`,
           `Use ${HISTORY_SEARCH} to verify earlier conversation against the original messages. For a broad recap of user questions browse role=user with no query. Group distinct requests and mention repeats once. Omit counts for groups of different subjects. Link a representative question in each group using its exact requestLink as a Markdown link.`,

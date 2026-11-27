@@ -266,6 +266,9 @@ export interface KeylineClient {
     delete(id: string): Promise<void>;
     subscribe(listener: () => void): () => void;
   };
+  readonly agent: {
+    open(request: { prompt: string; label: string; context: JsonValue }): Promise<void>;
+  };
   readonly navigation: {
     back(): void;
     onCapture(handler: () => JsonValue | undefined | Promise<JsonValue | undefined>): () => void;
