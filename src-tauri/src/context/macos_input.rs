@@ -97,7 +97,6 @@ fn sync_pointer_monitors(app: &AppHandle) {
 }
 
 fn observe_pointer(app: &AppHandle, event: NonNull<NSEvent>) {
-    unsafe { keyline_refresh_context_cursor() };
     // AppKit retains the NSEvent for the duration of the monitor callback.
     if let Some(event) = unsafe { event.as_ref() }.CGEvent() {
         let p = CGEvent::location(Some(&event));
@@ -115,6 +114,9 @@ pub(super) fn pointer_moved(app: &AppHandle, point: Point) {
     current.pointer = local;
     let id = current.context_id.clone();
     drop(menu);
+    // Held right-button gestures arrive on the event-tap thread, ordinary
+    // motion on AppKit's main thread. Both update the same native cursor.
+    let _ = app.run_on_main_thread(|| unsafe { keyline_refresh_context_cursor() });
     let position = local.map(|[x, y]| serde_json::json!({ "x": x, "y": y }));
     let _ = app.emit_to("context", "context-menu-pointer", serde_json::json!({
         "contextId": id, "position": position,
