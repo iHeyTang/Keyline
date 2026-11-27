@@ -349,10 +349,11 @@
   align-items: center;
   gap: var(--keyline-space-8);
   padding: var(--keyline-space-8) var(--keyline-space-12);
-  border-radius: inherit;
+  /* WebKit resolves an inherited summary radius against its native slot. */
+  border-radius: calc(var(--keyline-card-radius) - 1px);
   overflow-wrap: anywhere;
 }
-.agent-run-error details, .agent-run-error summary { border-radius: inherit; }
+.agent-run-error details[open] > summary { border-end-start-radius: 0; border-end-end-radius: 0; }
 .agent-error-icon { flex: none; color: var(--keyline-status-warning); }
 .agent-error-label .keyline-disclosure-chevron { margin-inline-start: auto; color: var(--keyline-text-secondary); }
 .agent-run-error pre {
