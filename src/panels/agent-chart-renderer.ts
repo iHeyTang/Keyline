@@ -6,7 +6,8 @@ import { readChart } from "./agent-visual-source";
 export interface VisualPalette { ink: string; muted: string; accent: string; canvas: string; font: string }
 
 export async function renderChart(source: string, width: number, palette: VisualPalette) {
-  const input = readChart(source);
+  const { title, ...input } = readChart(source);
+  const caption = typeof title === "string" ? title : undefined;
   const spec: TopLevelSpec = {
     ...input, width: Math.max(120, width), height: width < 380 ? 210 : 244,
     autosize: { type: "fit", contains: "padding", resize: false }, padding: 8, background: "transparent",
@@ -23,7 +24,6 @@ export async function renderChart(source: string, width: number, palette: Visual
     axis: { gridColor: palette.muted, gridOpacity: 0.20, domainColor: palette.muted, tickColor: palette.muted,
       labelColor: palette.muted, titleColor: palette.ink, labelFontSize: 11, titleFontSize: 11, titlePadding: 8 },
     axisX: { labelAngle: 0, labelOverlap: "greedy" },
-    title: { color: palette.ink, anchor: "start", offset: 12, fontSize: 14 },
     legend: { labelColor: palette.muted, titleColor: palette.ink, orient: "bottom", labelLimit: 170 },
     mark: { color: palette.accent },
   } });
@@ -33,7 +33,7 @@ export async function renderChart(source: string, width: number, palette: Visual
     renderer: "none", loader: offline, expr: expressionInterpreter,
   });
   try {
-    return { svg: await view.toSVG(), label: typeof input.title === "string" ? input.title : input.description || "统计图表" };
+    return { svg: await view.toSVG(), caption, label: caption || input.description || "统计图表" };
   } finally {
     view.finalize();
   }

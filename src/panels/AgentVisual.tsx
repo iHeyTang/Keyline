@@ -8,7 +8,8 @@ import "./agent-visual.css";
 export type { AgentVisualSpec } from "./agent-visual-source";
 
 interface Props { visual: AgentVisualSpec; onOpenVisual?(visual: AgentVisualSpec): void }
-type Result = { url: string; label: string } | { error: string };
+interface Drawing { svg: string; label: string; caption?: string }
+type Result = { url: string; label: string; caption?: string } | { error: string };
 
 export function AgentVisual({ visual, onOpenVisual }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -53,15 +54,15 @@ export function AgentVisual({ visual, onOpenVisual }: Props) {
     setResult(undefined);
     async function draw() {
       try {
-        const drawing = kind === "vega-lite"
+        const drawing: Drawing | undefined = kind === "vega-lite"
           ? await import("./agent-chart-renderer").then(({ renderChart }) => active ? renderChart(source, width, palette) : undefined)
           : await import("./agent-diagram-renderer").then(({ renderDiagram }) => active ? renderDiagram(source, palette) : undefined);
         if (!drawing) return;
-        const { svg, label } = drawing;
+        const { svg, label, caption } = drawing;
         if (!active) return;
         // Static SVG images run in the browser's image document mode, outside the host DOM.
         url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-        setResult({ url, label });
+        setResult({ url, label, caption });
       } catch (error) {
         if (active) setResult({ error: error instanceof VisualFormatError ? error.message : "这段图表暂时无法显示。" });
       }
@@ -73,6 +74,7 @@ export function AgentVisual({ visual, onOpenVisual }: Props) {
   const state = !result ? "loading" : "error" in result ? "error" : "ready";
   const fullDiagram = kind === "mermaid" && !onOpenVisual;
   return <figure className="agent-visual keyline-card" data-kind={kind} data-state={state} data-full-diagram={fullDiagram || undefined}>
+    {result && "caption" in result && result.caption && <figcaption>{result.caption}</figcaption>}
     <div ref={viewport} className="agent-visual-viewport" tabIndex={fullDiagram ? 0 : undefined}
       role={fullDiagram ? "region" : undefined} aria-label={fullDiagram ? "图解内容" : undefined}>
       {!result ? <span role="status">正在绘制…</span> : "error" in result
