@@ -21,23 +21,47 @@
   overflow: auto;
   scrollbar-width: thin;
 }
-.context-actions button {
+.context-action-row {
   display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
+  align-items: stretch;
   min-height: 36px;
-  background: transparent;
-  border: 0;
   border-radius: var(--keyline-radius-control);
-  padding: var(--keyline-space-6) 9px;
+}
+.context-action-row[data-active="true"] { background: var(--glass-selection); }
+.context-action-row button {
+  min-width: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
   color: var(--glass-label);
-  font-size: var(--keyline-font-size-body);
-  text-align: left;
   cursor: pointer;
 }
-.context-panel .context-actions button[data-active="true"] { background: var(--glass-selection); }
-.context-panel .context-actions button[data-active="false"]:focus-visible { background: transparent; }
+.context-action-primary {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  padding: var(--keyline-space-6) 9px;
+  font-size: var(--keyline-font-size-body);
+  text-align: left;
+}
+.context-action-launcher {
+  display: grid;
+  align-content: center;
+  justify-items: end;
+  max-width: 42%;
+  padding-inline: var(--keyline-space-8);
+  font-size: var(--keyline-font-size-caption);
+}
+.context-action-launcher > * { grid-area: 1 / 1; }
+.context-action-launcher-label { visibility: hidden; white-space: nowrap; }
+.context-action-launcher[data-active="true"], .context-action-launcher:focus-visible {
+  background: var(--glass-selection);
+}
+.context-action-launcher[data-active="true"] .context-action-source,
+.context-action-launcher:focus-visible .context-action-source { visibility: hidden; }
+.context-action-launcher[data-active="true"] .context-action-launcher-label,
+.context-action-launcher:focus-visible .context-action-launcher-label { visibility: visible; }
 .context-action-icon {
   display: grid;
   place-items: center;
@@ -51,8 +75,8 @@
   border-radius: var(--keyline-radius-control);
 }
 .context-action-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.context-actions button small {
-  max-width: 42%;
+.context-action-source {
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

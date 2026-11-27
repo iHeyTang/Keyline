@@ -11,6 +11,7 @@ import { closeExtensionSession } from "../extensions/raycast/session";
 import type { ExtensionCommand, OpenView, ViewAction } from "../extensions/raycast/types";
 import type { JsonValue } from "../../packages/sdk/index.js";
 import agentIcon from "./agent-icon.svg";
+import { ContextActionRow } from "./ContextActionRow";
 import { readContextSelection, type ContextHandoffTarget, type ContextSnapshot } from "./context-handoff";
 import { contextPreferenceScopes, createCommandUse, keepCommandOrder, rankCommands, useCommandPreferences,
   type CommandUse } from "../shared/command-preferences";
@@ -37,6 +38,7 @@ export function ContextPanel() {
   const [handoffError, setHandoffError] = useState("");
   const [loading, setLoading] = useState(true);
   const [activeId, setActiveId] = useState<string>();
+  const [launcherActive, setLauncherActive] = useState(false);
   const [lockedOrder, setLockedOrder] = useState<string[]>();
   const panel = useRef<HTMLElement>(null);
   const pointer = useRef<MenuPointer | null>(null);
@@ -75,6 +77,7 @@ export function ContextPanel() {
       setHandoffError("");
       pointer.current = null;
       setActiveId(undefined);
+      setLauncherActive(false);
       setLockedOrder(undefined);
       setRegisteredView(null);
     };
@@ -204,6 +207,7 @@ export function ContextPanel() {
     const choice = row && panel.current.contains(row) ? row.dataset.choice : undefined;
     if (choice) lockOrder();
     setActiveId(choice);
+    setLauncherActive(Boolean(choice && row?.dataset.part === "launcher"));
   }
 
   function trackPointer(event: MenuPointer) {
@@ -217,10 +221,11 @@ export function ContextPanel() {
     refreshPointerChoice();
   }, [snapshot, actions, canAskAgent, busy]);
 
-  function focusChoice(id: string) {
+  function focusChoice(id: string, launcher = false) {
     pointer.current = null;
     lockOrder();
     setActiveId(id);
+    setLauncherActive(launcher);
   }
 
   async function action(work: (isCurrent: () => boolean) => Promise<void>) {
@@ -243,7 +248,11 @@ export function ContextPanel() {
     }
   }
 
-  function run(command: ExtensionCommand, viewAction?: ViewAction, entry?: RaycastMenuCommand, selection?: CommandUse) {
+  function transfer(target: ContextHandoffTarget) {
+    return invoke<void>("open_context_in_launcher", { contextId: snapshot?.contextId, target });
+  }
+
+  function run(command: ExtensionCommand, viewAction?: ViewAction, entry?: RaycastMenuCommand, selection?: CommandUse, inLauncher = false) {
     if (!snapshot) return;
     const existingUse = currentDetail();
     void action(async (isCurrent) => {
@@ -252,6 +261,11 @@ export function ContextPanel() {
       else if (!result.view) recordUse(selection);
       if (result.view && entry && isCurrent()) {
         try {
+          if (inLauncher) {
+            await transfer({ kind: "raycast", view: result.view });
+            recordUse(selection);
+            return;
+          }
           await invoke("focus_context_detail", { contextId: snapshot.contextId });
         } catch (failure) {
           await closeExtensionSession(result.view.session).catch(() => {});
@@ -274,19 +288,23 @@ export function ContextPanel() {
     });
   }
 
-  function activate(index: number, deliberate: boolean) {
+  function activate(index: number, deliberate: boolean, inLauncher = false) {
     if (pending.current || !snapshot) return;
     const selected = actions[index];
     if (canAskAgent && index === actions.length) {
-      void action(() => invoke("open_context_in_launcher", {
-        contextId: snapshot.contextId, target: { kind: "agent" } satisfies ContextHandoffTarget,
-      }));
+      void action(() => transfer({ kind: "agent" }));
       return;
     }
     if (!selected) return;
     lockOrder();
     const selection = createCommandUse(selected, scopes, actions.length, deliberate);
-    if ("run" in selected) {
+    if (inLauncher && selected.kind === "registered") {
+      const command = "open" in selected ? selected.open : selected.mainView;
+      void action(async () => {
+        await transfer({ kind: "registered", command });
+        recordUse(selection);
+      });
+    } else if ("run" in selected) {
       void action(async (isCurrent) => {
         const text = await selected.run();
         recordUse(selection);
@@ -300,7 +318,7 @@ export function ContextPanel() {
         setRegisteredView(selected);
       });
     } else {
-      run(selected.command, undefined, selected, selection);
+      run(selected.command, undefined, selected, selection, inLauncher);
     }
   }
 
@@ -319,7 +337,7 @@ export function ContextPanel() {
         else if (view) target = { kind: "raycast", view };
         else return;
         if (isCurrent()) {
-          await invoke("open_context_in_launcher", { contextId: snapshot.contextId, target });
+          await transfer(target);
           recordUse(selection);
         }
       } catch (failure) {
@@ -340,7 +358,7 @@ export function ContextPanel() {
       if (document.hasFocus()) row?.focus({ preventScroll: true });
       row?.scrollIntoView({ block: "nearest" });
     } else if (key === "Enter" && !repeat) {
-      activate(enterTarget, active >= 0);
+      activate(enterTarget, active >= 0, active >= 0 && launcherActive);
     }
     return true;
   }
@@ -392,25 +410,21 @@ export function ContextPanel() {
       onPointerLeave={() => { if (snapshot) trackPointer({ contextId: snapshot.contextId, position: null }); }}>
       <header className="context-panel-heading">随境操作</header>
       <div className="context-actions" aria-busy={loading || busy} onScroll={syncPointerChoice}>
-        {actions.map((action, index) => (
-            <button id={`context-action-${index}`} key={menuCommandId(action)} data-choice={menuCommandId(action)}
-              data-active={active === index} disabled={busy}
-              onFocus={() => focusChoice(menuCommandId(action))}
-              onClick={(event) => activate(index, event.detail > 0 || active >= 0)}>
-              <span className="context-action-icon" aria-hidden="true">
-                {action.swatch ? <span className="context-color-swatch" style={{ backgroundColor: action.swatch }} /> : <ExtensionIcon dataUrl={action.iconDataUrl} />}
-              </span>
-              <span className="context-action-title" title={action.detail}>{action.name}</span>
-              <small aria-live="polite">{feedback?.id === menuCommandId(action) ? feedback.text : action.location}</small>
-            </button>
-        ))}
-        {canAskAgent && <button id={`context-action-${actions.length}`} data-choice={agentChoice} data-active={active === actions.length} disabled={busy}
-          onFocus={() => focusChoice(agentChoice)}
-          onClick={() => activate(actions.length, true)}>
-          <span className="context-action-icon" aria-hidden="true"><ExtensionIcon dataUrl={agentIcon} /></span>
-          <span className="context-action-title">Agent</span>
-          <small>Keyline</small>
-        </button>}
+        {actions.map((entry, index) => {
+          const id = menuCommandId(entry);
+          const canOpen = entry.kind === "registered" || entry.command.mode === "view";
+          return <ContextActionRow key={id} id={id} index={index} title={entry.name} detail={entry.detail}
+            source={entry.location} feedback={feedback?.id === id ? feedback.text : undefined}
+            active={active === index} launcherActive={launcherActive} disabled={busy} onFocus={focusChoice}
+            icon={entry.swatch ? <span className="context-color-swatch" style={{ backgroundColor: entry.swatch }} />
+              : <ExtensionIcon dataUrl={entry.iconDataUrl} />}
+            onActivate={(fromPointer) => activate(index, fromPointer || active >= 0)}
+            onOpenInLauncher={canOpen ? () => activate(index, true, true) : undefined} />;
+        })}
+        {canAskAgent && <ContextActionRow id={agentChoice} index={actions.length} title="Agent" source="Keyline"
+          active={active === actions.length} launcherActive={launcherActive} disabled={busy} onFocus={focusChoice}
+          icon={<ExtensionIcon dataUrl={agentIcon} />} onActivate={() => activate(actions.length, true)}
+          onOpenInLauncher={() => activate(actions.length, true, true)} />}
         {!count && <p className="context-empty" role="status">{loading ? "正在读取当前位置…" : "当前位置没有可用操作。"}</p>}
       </div>
       {error && <p className="context-message keyline-error-text" role="alert">{error}</p>}

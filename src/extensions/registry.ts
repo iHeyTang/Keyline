@@ -131,7 +131,10 @@ function menuCommands(extension: RegisteredExtension, commands: MatchCommand[], 
         detail, swatch,
       }];
     }
-    const row = { ...extensionEntry(manifest, `match:${id}`, title), detail, swatch };
+    const row = {
+      ...extensionEntry(manifest, `match:${id}`, title), detail, swatch,
+      mainView: { extensionId, id: "main", title: manifest.title, layout: search?.layout ?? "result" } satisfies PackageViewTarget,
+    };
     if (action.kind === "requestContextAccess" && request.kind === "context"
       && manifest.contextInputs?.includes(action.input) && request.input.missingPermissions?.includes(action.input)) {
       return [{ ...row, enterLabel: enterLabel ?? "设置", run: async () => {
