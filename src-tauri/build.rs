@@ -2,8 +2,10 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=hosts-helper");
         println!("cargo:rerun-if-changed=src/context/pointer_color.m");
+        println!("cargo:rerun-if-changed=src/context/menu_cursor.m");
         cc::Build::new()
             .file("src/context/pointer_color.m")
+            .file("src/context/menu_cursor.m")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=13.0")
             .compile("keyline_pointer_color");

@@ -41,6 +41,7 @@ export function ContextPanel() {
   const [launcherActive, setLauncherActive] = useState(false);
   const [lockedOrder, setLockedOrder] = useState<string[]>();
   const panel = useRef<HTMLElement>(null);
+  const actionList = useRef<HTMLDivElement>(null);
   const pointer = useRef<MenuPointer | null>(null);
   const generation = useRef(0);
   const pending = useRef(false);
@@ -144,30 +145,28 @@ export function ContextPanel() {
 
   useLayoutEffect(() => {
     if (!snapshot) return;
-    const resize = (height: number | null) => {
-      void invoke("set_context_panel_height", { height }).catch(() => {});
+    const resize = (height: number | null, actionBounds: number[] | null) => {
+      void invoke("set_context_panel_height", { contextId: snapshot.contextId, height, actionBounds }).catch(() => {});
     };
     if (showingDetail) {
-      resize(null);
+      resize(null, null);
       return;
     }
     const menu = panel.current;
-    if (!menu) return;
+    const list = actionList.current;
+    if (!menu || !list) return;
 
-    let previousHeight = 0;
     const fit = () => {
-      // Layout height excludes the panel's opening scale animation.
-      const height = menu.offsetHeight;
-      if (height > 0 && height !== previousHeight) {
-        previousHeight = height;
-        resize(height);
-      }
+      // Layout coordinates exclude the opening animation and native shadow.
+      const bounds = list.querySelector("button[data-choice]:enabled")
+        ? [list.offsetLeft + list.clientLeft, list.offsetTop + list.clientTop, list.clientWidth, list.clientHeight] : null;
+      if (menu.offsetHeight > 0) resize(menu.offsetHeight, bounds);
     };
     const observer = new ResizeObserver(fit);
     observer.observe(menu);
-    fit();
+    observer.observe(list);
     return () => observer.disconnect();
-  }, [snapshot, showingDetail]);
+  }, [snapshot, showingDetail, busy, registeredActions.length, commands.length]);
 
   useEffect(() => {
     if (!feedback) return;
@@ -409,7 +408,7 @@ export function ContextPanel() {
       }}
       onPointerLeave={() => { if (snapshot) trackPointer({ contextId: snapshot.contextId, position: null }); }}>
       <header className="context-panel-heading">随境操作</header>
-      <div className="context-actions" aria-busy={loading || busy} onScroll={syncPointerChoice}>
+      <div ref={actionList} className="context-actions" aria-busy={loading || busy} onScroll={syncPointerChoice}>
         {actions.map((entry, index) => {
           const id = menuCommandId(entry);
           const canOpen = entry.kind === "registered" || entry.command.mode === "view";

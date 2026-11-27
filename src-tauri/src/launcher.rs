@@ -53,7 +53,6 @@ struct OpenContext {
     previous_focus: Option<FocusAnchor>,
     inherits_launcher_focus: bool,
     point: PhysicalPosition<i32>,
-    opened_at: Instant,
     handing_off: bool,
 }
 
@@ -549,20 +548,17 @@ pub(crate) fn context_menu_input(app: &AppHandle, context_id: String, key: Optio
 }
 
 #[tauri::command]
-fn set_context_panel_height(window: WebviewWindow, height: Option<u32>) -> Result<(), String> {
+fn set_context_panel_height(
+    window: WebviewWindow,
+    context_id: String,
+    height: Option<u32>,
+    action_bounds: Option<[f64; 4]>,
+) -> Result<(), String> {
     if window.label() != "context" {
         return Err("随境面板当前未打开。".into());
     }
-    let panel = window.state::<ContextPanel>();
-    let Some(opened_at) = panel
-        .0
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|context| context.opened_at)
-    else {
-        return Ok(());
-    };
+    #[cfg(not(target_os = "macos"))]
+    let _ = action_bounds;
     let panel_window = window.clone();
     window
         .run_on_main_thread(move || {
@@ -579,7 +575,7 @@ fn set_context_panel_height(window: WebviewWindow, height: Option<u32>) -> Resul
                 .lock()
                 .unwrap()
                 .as_ref()
-                .filter(|context| context.opened_at == opened_at)
+                .filter(|context| context.id == context_id)
                 .map(|context| context.point);
             if let Some(point) = point {
                 let height = height
@@ -590,7 +586,7 @@ fn set_context_panel_height(window: WebviewWindow, height: Option<u32>) -> Resul
                 }
                 #[cfg(target_os = "macos")]
                 if let Ok(Some(bounds)) = platform::context_menu_bounds(&window) {
-                    context::resize_passive_menu(window.app_handle(), bounds);
+                    context::resize_passive_menu(&window, bounds, action_bounds);
                 }
             }
         })
@@ -813,7 +809,6 @@ fn show_context_window(
         previous_focus,
         inherits_launcher_focus,
         point,
-        opened_at: Instant::now(),
         handing_off: false,
     });
     if let Err(error) = open_panel(&window, true) {
