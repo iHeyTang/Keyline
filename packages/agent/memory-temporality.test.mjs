@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { MemoryStore, searchMemory } from "./memory.ts";
+import { calendarReference } from "./memory-time.ts";
 
 function openMemory(t) {
   const db = new DatabaseSync(":memory:");
@@ -82,4 +83,13 @@ test("migrates prior versions without assigning a duration to an end date", (t) 
   assert.equal(historical.validUntil, 20);
   assert.equal(memory.graph(20).nodes[0].active, false);
   assert.deepEqual(memory.current(20), []);
+});
+
+
+test("interprets calendar expressions at the time of the source message and leaves rough timing open", () => {
+  const date = new Date(2026, 0, 1, 14, 30).getTime();
+  assert.equal(calendarReference("昨天", date), "2025-12-31");
+  assert.equal(calendarReference("上周日", date), "2025-12-28");
+  assert.deepEqual(calendarReference("上个月", date), { from: "2025-12-01", through: "2025-12-31" });
+  assert.equal(calendarReference("最近", date), undefined);
 });
