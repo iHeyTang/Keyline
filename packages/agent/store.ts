@@ -29,6 +29,12 @@ interface ArchivedTurn {
   refs: Artifact[];
 }
 
+export interface ContextSummary {
+  text: string;
+  coveredRuns: string[];
+  sourceRuns: string[];
+}
+
 export interface HistoricalRun extends Omit<Run, "tools" | "artifacts" | "thinking" | "phase" | "draftText"> {
   userId: string;
   assistantId: string;
@@ -195,6 +201,10 @@ export class AgentStore {
       CREATE TABLE IF NOT EXISTS artifacts (
         id TEXT PRIMARY KEY, run_id TEXT REFERENCES runs(id), name TEXT NOT NULL,
         mime_type TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS search_result_archives (
+        run_id TEXT NOT NULL REFERENCES runs(id), tool_call_id TEXT NOT NULL,
+        artifact_id TEXT NOT NULL UNIQUE REFERENCES artifacts(id), PRIMARY KEY (run_id, tool_call_id)
       ) STRICT;
       CREATE TABLE IF NOT EXISTS tool_executions (
         run_id TEXT NOT NULL REFERENCES runs(id), id TEXT NOT NULL, name TEXT NOT NULL, label TEXT,
@@ -834,6 +844,32 @@ export class AgentStore {
     return artifact;
   }
 
+  archiveSearchResult(runId: string, toolCallId: string, text: string): Artifact {
+    const written: string[] = [];
+    try {
+      return this.transaction(() => {
+        const existing = this.db.prepare("SELECT artifact_id FROM search_result_archives WHERE run_id = ? AND tool_call_id = ?")
+          .get(runId, toolCallId);
+        if (existing) return this.artifact(String(existing.artifact_id));
+        // Run outputs appear in the conversation and workbench. The archive
+        // belongs to its tool call and is read by reference when context is compacted.
+        const artifact = this.putArtifact(null, "网页工具原文.txt", "text/plain", Buffer.from(text, "utf8"), written);
+        this.db.prepare("INSERT INTO search_result_archives (run_id, tool_call_id, artifact_id) VALUES (?, ?, ?)")
+          .run(runId, toolCallId, artifact.id);
+        return artifact;
+      });
+    } catch (error) {
+      for (const filename of written) rmSync(filename, { force: true });
+      throw error;
+    }
+  }
+
+  summarySearchRefs(sourceRuns: string[], summary: string): string[] {
+    return this.db.prepare(`SELECT artifact_id FROM search_result_archives
+      WHERE run_id IN (SELECT value FROM json_each(?)) AND instr(?, artifact_id) > 0`)
+      .all(JSON.stringify(sourceRuns), summary).map(({ artifact_id }) => String(artifact_id));
+  }
+
   artifact(id: string): Artifact {
     const row = this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE id = ?")
       .get(id) as Artifact | undefined;
@@ -921,6 +957,38 @@ export class AgentStore {
 
   drainMemoryJob() {
     return this.transaction(() => this.memory.drainOne());
+  }
+
+  saveContextSummary(runId: string, summary: ContextSummary) {
+    if (!summary.text.trim()) return;
+    const coveredRuns = [...new Set(summary.coveredRuns)].filter((id) => id !== runId);
+    const sourceRuns = [...new Set([runId, ...summary.sourceRuns, ...coveredRuns])];
+    this.transaction(() => {
+      const owner = this.db.prepare("SELECT 1 FROM runs WHERE id = ? AND reinject = 1").get(runId);
+      if (!owner) return;
+      // The owner can still be running. All other sources must still be valid at save time.
+      const valid = this.db.prepare(`SELECT COUNT(*) AS n FROM runs r
+        JOIN json_each(?) source ON r.id = source.value WHERE r.id != ? AND ${REINJECTABLE_RUN}`)
+        .get(JSON.stringify(sourceRuns), runId, Date.now());
+      if (valid?.n !== sourceRuns.length - 1) return;
+      this.db.prepare("DELETE FROM events WHERE kind = 'context_summary' AND run_id = ?").run(runId);
+      this.event(runId, "context_summary", { text: summary.text, coveredRuns, sourceRuns } satisfies ContextSummary);
+    });
+  }
+
+  restoreContextSummary(eligibleRunIds: string[]): ContextSummary | undefined {
+    if (!eligibleRunIds.length) return undefined;
+    // The caller supplies the current task/topic lane, restart boundary and applicable memory scopes.
+    // Recheck memory expiry here as well, including every indirect source of a rolling summary.
+    const row = this.db.prepare(`WITH eligible(id) AS (
+        SELECT r.id FROM runs r JOIN json_each(?) allowed ON r.id = allowed.value WHERE ${REINJECTABLE_RUN}
+      )
+      SELECT e.payload FROM events e JOIN eligible owner ON owner.id = e.run_id
+      WHERE e.kind = 'context_summary' AND NOT EXISTS (
+        SELECT 1 FROM json_each(e.payload, '$.sourceRuns') src WHERE src.value NOT IN (SELECT id FROM eligible)
+      )
+      ORDER BY e.seq DESC LIMIT 1`).get(JSON.stringify(eligibleRunIds), Date.now());
+    return row ? unpack<ContextSummary>(String(row.payload)) : undefined;
   }
 
   private historyLane(topicId?: string) {
@@ -1077,6 +1145,8 @@ export class AgentStore {
   excludeFromHistory(runId: string, removeIndex = true) {
     this.db.prepare("UPDATE runs SET reinject = 0 WHERE id = ?").run(runId);
     this.db.prepare("DELETE FROM checkpoints WHERE run_id = ?").run(runId);
+    this.db.prepare(`DELETE FROM events WHERE kind = 'context_summary' AND (run_id = ?
+      OR EXISTS (SELECT 1 FROM json_each(events.payload, '$.sourceRuns') src WHERE src.value = ?))`).run(runId, runId);
     if (removeIndex) this.memory.removeIndex([runId]);
   }
 

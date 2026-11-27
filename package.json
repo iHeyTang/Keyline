@@ -13,7 +13,7 @@
     "stage:extensions": "node scripts/stage-extensions.mjs",
     "test:compat": "node --test runtime/runner.test.cjs",
     "test:ai": "npm run prepare:runtime -- --runner-only && node --test runtime/ai-runner.test.mjs",
-    "test:agent": "npm run prepare:runtime -- --runner-only && node --test packages/agent/agent.test.mjs"
+    "test:agent": "npm run prepare:runtime -- --runner-only && node --experimental-transform-types --test packages/agent/*.test.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.106",
