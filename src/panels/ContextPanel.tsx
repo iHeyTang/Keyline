@@ -42,6 +42,7 @@ export function ContextPanel() {
   const [lockedOrder, setLockedOrder] = useState<string[]>();
   const panel = useRef<HTMLElement>(null);
   const actionList = useRef<HTMLDivElement>(null);
+  const actionItems = useRef<HTMLDivElement>(null);
   const pointer = useRef<MenuPointer | null>(null);
   const generation = useRef(0);
   const pending = useRef(false);
@@ -154,17 +155,21 @@ export function ContextPanel() {
     }
     const menu = panel.current;
     const list = actionList.current;
-    if (!menu || !list) return;
+    const items = actionItems.current;
+    if (!menu || !list || !items) return;
 
     const fit = () => {
-      // Layout coordinates exclude the opening animation and native shadow.
-      const bounds = list.querySelector("button[data-choice]:enabled")
-        ? [list.offsetLeft + list.clientLeft, list.offsetTop + list.clientTop, list.clientWidth, list.clientHeight] : null;
+      // Overlay scrollbars paint on top of the content. Classic scrollbars already reserve their own width.
+      list.toggleAttribute("data-overlay-scrollbar", list.scrollHeight > list.clientHeight && list.clientWidth === list.offsetWidth);
+      // Use the visible row area for the native hand cursor, excluding the scrollbar and shadow.
+      const bounds = items.querySelector("button[data-choice]:enabled")
+        ? [list.offsetLeft + list.clientLeft + items.offsetLeft, list.offsetTop + list.clientTop, items.offsetWidth, list.clientHeight] : null;
       if (menu.offsetHeight > 0) resize(menu.offsetHeight, bounds);
     };
     const observer = new ResizeObserver(fit);
     observer.observe(menu);
     observer.observe(list);
+    observer.observe(items);
     return () => observer.disconnect();
   }, [snapshot, showingDetail, busy, registeredActions.length, commands.length]);
 
@@ -409,22 +414,24 @@ export function ContextPanel() {
       onPointerLeave={() => { if (snapshot) trackPointer({ contextId: snapshot.contextId, position: null }); }}>
       <header className="context-panel-heading">随境操作</header>
       <div ref={actionList} className="context-actions" aria-busy={loading || busy} onScroll={syncPointerChoice}>
-        {actions.map((entry, index) => {
-          const id = menuCommandId(entry);
-          const canOpen = entry.kind === "registered" || entry.command.mode === "view";
-          return <ContextActionRow key={id} id={id} index={index} title={entry.name} detail={entry.detail}
-            source={entry.location} feedback={feedback?.id === id ? feedback.text : undefined}
-            active={active === index} launcherActive={launcherActive} disabled={busy} onFocus={focusChoice}
-            icon={entry.swatch ? <span className="context-color-swatch" style={{ backgroundColor: entry.swatch }} />
-              : <ExtensionIcon dataUrl={entry.iconDataUrl} />}
-            onActivate={(fromPointer) => activate(index, fromPointer || active >= 0)}
-            onOpenInLauncher={canOpen ? () => activate(index, true, true) : undefined} />;
-        })}
-        {canAskAgent && <ContextActionRow id={agentChoice} index={actions.length} title="Agent" source="Keyline"
-          active={active === actions.length} launcherActive={launcherActive} disabled={busy} onFocus={focusChoice}
-          icon={<ExtensionIcon dataUrl={agentIcon} />} onActivate={() => activate(actions.length, true)}
-          onOpenInLauncher={() => activate(actions.length, true, true)} />}
-        {!count && <p className="context-empty" role="status">{loading ? "正在读取当前位置…" : "当前位置没有可用操作。"}</p>}
+        <div ref={actionItems} className="context-action-items">
+          {actions.map((entry, index) => {
+            const id = menuCommandId(entry);
+            const canOpen = entry.kind === "registered" || entry.command.mode === "view";
+            return <ContextActionRow key={id} id={id} index={index} title={entry.name} detail={entry.detail}
+              source={entry.location} feedback={feedback?.id === id ? feedback.text : undefined}
+              active={active === index} launcherActive={launcherActive} disabled={busy} onFocus={focusChoice}
+              icon={entry.swatch ? <span className="context-color-swatch" style={{ backgroundColor: entry.swatch }} />
+                : <ExtensionIcon dataUrl={entry.iconDataUrl} />}
+              onActivate={(fromPointer) => activate(index, fromPointer || active >= 0)}
+              onOpenInLauncher={canOpen ? () => activate(index, true, true) : undefined} />;
+          })}
+          {canAskAgent && <ContextActionRow id={agentChoice} index={actions.length} title="Agent" source="Keyline"
+            active={active === actions.length} launcherActive={launcherActive} disabled={busy} onFocus={focusChoice}
+            icon={<ExtensionIcon dataUrl={agentIcon} />} onActivate={() => activate(actions.length, true)}
+            onOpenInLauncher={() => activate(actions.length, true, true)} />}
+          {!count && <p className="context-empty" role="status">{loading ? "正在读取当前位置…" : "当前位置没有可用操作。"}</p>}
+        </div>
       </div>
       {error && <p className="context-message keyline-error-text" role="alert">{error}</p>}
     </main>
