@@ -6,6 +6,7 @@ import type { BackgroundTask, BackgroundTaskDetail, ExtensionHandoff, MessageRef
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
 import { AgentBrainGlyph, AgentGlyph, AgentQuoteGlyph, AgentTopicGlyph } from "./AgentGlyph";
 import { AgentLoading } from "./AgentLoading";
+import { AgentRunError } from "./AgentRunError";
 import { AgentMarkdown, agentInternalLink } from "./AgentMarkdown";
 import { AgentVisual, type AgentVisualSpec } from "./AgentVisual";
 import { AgentTasks, AgentTaskStatus, TaskArrow } from "./AgentTasks";
@@ -130,7 +131,7 @@ function toBase64(buffer: ArrayBuffer) {
   return btoa(text);
 }
 
-const endedStatuses = { running: "", completed: "", failed: "运行失败", stopped: "已停止", interrupted: "上次运行已中断" };
+const endedStatuses = { stopped: "已停止", interrupted: "上次运行已中断" };
 
 function AgentDisclosureChevron() {
   return <span className="keyline-disclosure-chevron agent-disclosure-chevron" aria-hidden="true" />;
@@ -358,10 +359,11 @@ function AgentRunOutcome({ run, onOpenArtifact, onOpenExtension }: {
   onOpenArtifact(artifact: Artifact): void;
   onOpenExtension(extension: ExtensionHandoff): Promise<void>;
 }) {
-  const status = run.status === "running" ? "" : run.error || endedStatuses[run.status];
   return <>
     <AgentOutputs artifacts={run.artifacts} extensions={run.extensions} onOpenArtifact={onOpenArtifact} onOpenExtension={onOpenExtension} />
-    {status && <div className={`agent-run-outcome ${run.status === "failed" ? "keyline-error-text" : ""}`} role="status">{status}</div>}
+    {run.status === "failed" && <div className="agent-run-outcome"><AgentRunError error={run.error} /></div>}
+    {(run.status === "stopped" || run.status === "interrupted") &&
+      <div className="agent-run-outcome" role="status">{run.error || endedStatuses[run.status]}</div>}
   </>;
 }
 
@@ -402,7 +404,8 @@ function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenMes
         {source && <AgentMessageQuote reference={source} onOpenMessage={onOpenMessage} label="原消息" />}
         {attempt.result?.text && <AgentMarkdown text={attempt.result.text}
           incomplete={attempt.status !== "completed"} onOpenLink={onOpenLink} onOpenVisual={onOpenVisual} />}
-        {attempt.error && <p className="agent-task-run-error" role="status">{attempt.error}</p>}
+        {attempt.status === "failed" ? <AgentRunError error={attempt.error} />
+          : attempt.error && <p className="agent-task-run-error" role="status">{attempt.error}</p>}
       </div>
     </article>
     <AgentOutputs artifacts={attempt.result?.artifacts} extensions={attempt.result?.extensions} onOpenArtifact={onOpenArtifact} onOpenExtension={onOpenExtension} />
