@@ -3,6 +3,7 @@
 }
 
 .launcher.context-panel {
+  --context-action-row-height: 36px;
   position: relative;
   height: auto;
   max-height: 240px;
@@ -16,17 +17,22 @@
   line-height: 20px;
 }
 .context-actions {
+  position: relative;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: 164px;
-  overflow: auto;
+  max-height: calc(5 * var(--context-action-row-height));
+  overflow-x: hidden;
+  overflow-y: auto;
   scrollbar-width: thin;
+}
+.context-actions[data-overlay-scrollbar] > .context-action-items {
+  margin-inline-end: var(--keyline-space-12);
 }
 .context-action-row {
   --context-action-content-height: 22px;
   display: flex;
   align-items: stretch;
-  min-height: 36px;
+  min-height: var(--context-action-row-height);
   border-radius: var(--keyline-radius-control);
 }
 .context-action-row[data-active="true"] { background: var(--glass-selection); }
@@ -103,7 +109,7 @@
 .context-empty {
   display: flex;
   align-items: center;
-  min-height: 36px;
+  min-height: var(--context-action-row-height);
   margin: 0;
   padding: 0 9px;
   color: var(--glass-secondary);
