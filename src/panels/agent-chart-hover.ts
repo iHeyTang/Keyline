@@ -17,7 +17,8 @@ interface PathPoint {
 function observations(group: SceneGroup): PathPoint[] {
   return group.items.flatMap(mark => {
     if (mark.role === "scope") return mark.items.flatMap(observations);
-    if (mark.role !== "mark" || (mark.marktype !== "line" && mark.marktype !== "area")) return [];
+    // Vega-Lite compiles variable-width lines to trail marks.
+    if (mark.role !== "mark" || !["line", "trail", "area"].includes(mark.marktype)) return [];
     return (mark.items as PathPoint[]).filter(point => point.defined !== false && point.tooltip != null
       && Number.isFinite(point.x) && Number.isFinite(point.y));
   });
@@ -49,7 +50,14 @@ export function attachPathHover(view: View, container: HTMLElement, padding: num
   const canvas = container.querySelector("canvas")!;
   // Use the rendered marks so aggregation, stacking, formatting and missing values
   // follow the same Vega dataflow that drew the chart.
-  const points = (view.data("root") as SceneGroup[]).flatMap(observations);
+  const width = view.width();
+  const height = view.height();
+  const points = (view.data("root") as SceneGroup[]).flatMap(observations).filter(point => {
+    const x2 = point.x2 ?? point.x;
+    const y2 = point.y2 ?? point.y;
+    return Math.min(point.x, x2) <= width + 1 && Math.max(point.x, x2) >= -1
+      && Math.min(point.y, y2) <= height + 1 && Math.max(point.y, y2) >= -1;
+  });
   const [originX, originY] = view.origin().map(value => value + padding);
   const marker = document.createElement("span");
   marker.className = "agent-chart-hover-point";
@@ -64,12 +72,12 @@ export function attachPathHover(view: View, container: HTMLElement, padding: num
     const rect = canvas.getBoundingClientRect();
     const x = (event.clientX - rect.left) * canvas.offsetWidth / rect.width - originX;
     const y = (event.clientY - rect.top) * canvas.offsetHeight / rect.height - originY;
-    if (x < 0 || x > view.width() || y < 0 || y > view.height()) return leave();
+    if (x < -1 || x > width + 1 || y < -1 || y > height + 1) return leave();
     const point = nearest(points, x, y);
     if (!point) return leave();
     marker.hidden = false;
-    marker.style.left = (point.x + originX) + "px";
-    marker.style.top = (point.y + originY) + "px";
+    marker.style.left = (Math.max(0, Math.min(width, point.x)) + originX) + "px";
+    marker.style.top = (Math.max(0, Math.min(height, point.y)) + originY) + "px";
     const color = point.stroke || point.fill;
     marker.style.backgroundColor = typeof color === "string" ? color : "";
     show(event, point.tooltip);
