@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
+import { AgentChartTooltip, type ChartHover } from "./AgentChartTooltip";
 import { VisualFormatError, type AgentVisualSpec } from "./agent-visual-source";
 import "../../packages/ui/card.css";
 import "../../packages/ui/tooltip.css";
@@ -8,11 +9,12 @@ import "./agent-visual.css";
 export type { AgentVisualSpec } from "./agent-visual-source";
 
 interface Props { visual: AgentVisualSpec; onOpenVisual?(visual: AgentVisualSpec): void }
-interface Drawing { svg: string; label: string; caption?: string }
-type Result = { url: string; label: string; caption?: string } | { error: string };
+type Result = { url?: string; label: string; caption?: string } | { error: string };
 
 export function AgentVisual({ visual, onOpenVisual }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
+  const chart = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState<ChartHover>();
   const [width, setWidth] = useState(0);
   const [theme, setTheme] = useState(0);
   const [result, setResult] = useState<Result>();
@@ -50,36 +52,74 @@ export function AgentVisual({ visual, onOpenVisual }: Props) {
     const palette = { ink: token("--keyline-text-primary"), muted: token("--keyline-text-secondary"),
       accent: token("--keyline-accent"), canvas: token("--keyline-surface-canvas"), font: style.fontFamily };
     let active = true;
-    let url: string | undefined;
+    let dispose: (() => void) | undefined;
+    let stage: HTMLDivElement | undefined;
     setResult(undefined);
+    setHover(undefined);
     async function draw() {
       try {
-        const drawing: Drawing | undefined = kind === "vega-lite"
-          ? await import("./agent-chart-renderer").then(({ renderChart }) => active ? renderChart(source, width, palette) : undefined)
-          : await import("./agent-diagram-renderer").then(({ renderDiagram }) => active ? renderDiagram(source, palette) : undefined);
-        if (!drawing) return;
-        const { svg, label, caption } = drawing;
-        if (!active) return;
-        // Static SVG images run in the browser's image document mode, outside the host DOM.
-        url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-        setResult({ url, label, caption });
+        if (kind === "vega-lite") {
+          const { renderChart } = await import("./agent-chart-renderer");
+          if (!active || !chart.current) return;
+          stage = document.createElement("div");
+          chart.current.append(stage);
+          const drawing = await renderChart(source, width, palette, stage, (event, value) => {
+            if (active) setHover(event && value != null ? { x: event.clientX, y: event.clientY, value } : undefined);
+          });
+          if (!active) { drawing.dispose(); return; }
+          dispose = drawing.dispose;
+          setResult({ label: drawing.label, caption: drawing.caption });
+        } else {
+          const { renderDiagram } = await import("./agent-diagram-renderer");
+          if (!active) return;
+          const { svg, label } = await renderDiagram(source, palette);
+          if (!active) return;
+          const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+          dispose = () => URL.revokeObjectURL(url);
+          setResult({ url, label });
+        }
       } catch (error) {
+        stage?.remove();
         if (active) setResult({ error: error instanceof VisualFormatError ? error.message : "这段图表暂时无法显示。" });
       }
     }
     void draw();
-    return () => { active = false; if (url) URL.revokeObjectURL(url); };
+    return () => { active = false; dispose?.(); stage?.remove(); };
   }, [kind, source, width, theme]);
+
+  const hovering = hover !== undefined;
+  useEffect(() => {
+    if (!hovering) return;
+    const hide = () => setHover(undefined);
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        hide();
+      }
+    };
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("blur", hide);
+    window.addEventListener("keydown", dismiss, true);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("blur", hide);
+      window.removeEventListener("keydown", dismiss, true);
+    };
+  }, [hovering]);
 
   const state = !result ? "loading" : "error" in result ? "error" : "ready";
   const fullDiagram = kind === "mermaid" && !onOpenVisual;
   return <figure className="agent-visual keyline-card" data-kind={kind} data-state={state} data-full-diagram={fullDiagram || undefined}>
     {result && "caption" in result && result.caption && <figcaption>{result.caption}</figcaption>}
     <div ref={viewport} className="agent-visual-viewport" tabIndex={fullDiagram ? 0 : undefined}
+      data-hovering={hovering || undefined} onPointerLeave={hovering ? () => setHover(undefined) : undefined}
       role={fullDiagram ? "region" : undefined} aria-label={fullDiagram ? "图解内容" : undefined}>
+      {kind === "vega-lite" && <div ref={chart} className="agent-visual-chart" />}
       {!result ? <span role="status">正在绘制…</span> : "error" in result
         ? <details><summary>{result.error} 查看源码</summary><pre><code>{source}</code></pre></details>
-        : <img src={result.url} alt={result.label} onError={() => setResult({ error: "图表预览无法读取。" })} />}
+        : result.url && <img src={result.url} alt={result.label} onError={() => setResult({ error: "图表预览无法读取。" })} />}
+      {hover && state === "ready" && <AgentChartTooltip hover={hover} />}
     </div>
     {state === "ready" && onOpenVisual && <Tooltip className="agent-visual-action" content="在工作台打开" renderAnchor={(props) =>
       <Button {...props} className="agent-visual-expand" variant="text" iconOnly aria-label="在工作台打开" onClick={() => onOpenVisual(visual)}>

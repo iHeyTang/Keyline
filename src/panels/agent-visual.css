@@ -17,7 +17,37 @@
 
 .agent-visual-viewport { min-inline-size: 0; }
 .agent-visual-viewport > img { display: block; max-inline-size: 100%; block-size: auto; margin-inline: auto; }
-.agent-visual[data-kind="vega-lite"] img { inline-size: 100%; }
+.agent-visual[data-kind="vega-lite"] .agent-visual-viewport,
+.agent-visual-chart > div { position: relative; }
+.agent-visual-chart canvas { display: block; max-inline-size: 100%; }
+
+.agent-chart-hover-point {
+  position: absolute;
+  translate: -50% -50%;
+  pointer-events: none;
+  box-sizing: border-box;
+  inline-size: var(--keyline-space-10);
+  block-size: var(--keyline-space-10);
+  border: 2px solid var(--keyline-surface-canvas);
+  border-radius: var(--keyline-radius-pill);
+  background: var(--keyline-accent);
+}
+
+.agent-visual-viewport:not([data-hovering]) .agent-chart-hover-point { visibility: hidden; }
+
+.keyline-tooltip.agent-chart-tooltip {
+  display: block;
+  pointer-events: none;
+  max-inline-size: min(100%, 248px);
+  max-block-size: 100%;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.agent-chart-tooltip::before { content: none; }
+.agent-chart-tooltip dl, .agent-chart-tooltip dd { margin: 0; }
+.agent-chart-tooltip dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--keyline-space-12); }
+.agent-chart-tooltip dt { color: var(--keyline-text-secondary); }
+.agent-chart-tooltip dd { text-align: end; font-weight: var(--keyline-font-weight-medium); }
 .agent-visual[data-kind="mermaid"] img { max-block-size: 640px; }
 .agent-visual[data-full-diagram] .agent-visual-viewport { overflow-x: auto; }
 .agent-visual[data-full-diagram] .agent-visual-viewport img { max-inline-size: none; max-block-size: none; }
