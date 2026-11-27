@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { Tooltip } from "../../packages/ui/index.js";
+import "../../packages/ui/tooltip.css";
 import { AgentFileGlyph, AgentTopicGlyph } from "./AgentGlyph";
 import { agentInternalLink } from "./agent-links";
 
@@ -22,11 +24,12 @@ export function AgentReferenceLink({ href, onOpenLink, children, className }: {
   href: string; onOpenLink(href: string): void; children: ReactNode; className?: string;
 }) {
   const kind = agentInternalLink(href)?.kind;
-  const hint = kind ? hints[kind] : href;
-  return <a href={href} tabIndex={0} className={["agent-markdown-link", className].filter(Boolean).join(" ")}
-    data-reference-kind={kind ?? "external"} title={hint} aria-description={kind ? hint : undefined}
+  const anchor = (props?: { "aria-describedby": string }) => <a {...props} href={href} tabIndex={0}
+    className={["agent-markdown-link", className].filter(Boolean).join(" ")}
+    data-reference-kind={kind ?? "external"} title={kind ? undefined : href}
     onClick={(event) => { event.preventDefault(); onOpenLink(href); }}
     onAuxClick={(event) => event.preventDefault()}>
-    {kind && <span aria-hidden="true" className="agent-reference-glyph"><ReferenceGlyph kind={kind} /></span>}{children}
+    {kind ? <><ReferenceGlyph kind={kind} /><span className="agent-reference-label">{children}</span></> : children}
   </a>;
+  return kind ? <Tooltip className="agent-reference-anchor" placement="up" content={hints[kind]} renderAnchor={anchor} /> : anchor();
 }
