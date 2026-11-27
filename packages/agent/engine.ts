@@ -5,6 +5,7 @@ import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, to
 import { summarizeContext } from "./context-summary.ts";
 import { applyRollup, rollupRecords, type ContextInput, type ContextRollup } from "./context-rollup.ts";
 import { streamWithContextRetry } from "./context-retry.ts";
+import { skillGuidance, skillPage } from "./skills.ts";
 import { deepseekWebTools } from "./deepseek-web.ts";
 import { classifyFollowUp, type FollowUp } from "./follow-up.ts";
 import { prepareModelImage } from "./images.ts";
@@ -250,6 +251,14 @@ export class AgentEngine {
 
   handle(method: string, args: Record<string, unknown>) {
     switch (method) {
+      case "skills_list":
+        return this.store.skills.list();
+      case "skill_set_enabled":
+        return this.store.skills.setEnabled(validation(args.id, "技能标识", 64), args.enabled);
+      case "skill_import":
+        return this.store.skills.import(args.markdown, args.replace);
+      case "skill_remove":
+        return this.store.skills.remove(validation(args.id, "技能标识", 64));
       case "snapshot":
         return this.snapshot(typeof args.beforeRunId === "string" ? args.beforeRunId : undefined);
       case "tool_output":
@@ -682,6 +691,8 @@ export class AgentEngine {
           "summarize shared text or documents",
           "compare materials the user supplies",
           "draft or revise text",
+          ...(this.store.skills.get("data-charts")?.enabled ? ["present supplied data as a chart in the conversation"] : []),
+          ...(this.store.skills.get("mermaid-diagrams")?.enabled ? ["illustrate a process or a sequence of interactions"] : []),
           ...(imagesSupported ? ["read and explain an image the user shares"] : []),
           ...(webSearch ? ["find public information and check its sources"] : []),
         ];
@@ -740,7 +751,17 @@ export class AgentEngine {
       };
       for (const { name } of builtIns.background) foregroundOnly.add(name);
       const list = extensionList((query, page) => this.host("extension.list", { runId, query, page }));
+      const skillReads = new Map<string, { id: string; offset: number }>();
       const catalog = toolCatalog({
+        skills: (callId, id, offset) => {
+          if (id === undefined) return this.store.skills.list().filter((skill) => skill.enabled)
+            .map(({ id, name, description }) => ({ id, name, description }));
+          const page = skillPage(this.store.skills, id, offset);
+          skillReads.set(callId, { id: page.id, offset: page.offset });
+          // Only the reference is persisted. Resolve the current enabled text when
+          // forming model input, so a removed skill cannot reappear from a tool trace.
+          return { id: page.id, offset: page.offset, nextOffset: page.nextOffset };
+        },
         builtIns,
         exportExtensions: async () => await this.host("extension.catalog", { runId }) as ExtensionEntry[],
         loadExtension: async (extensionId) => {
@@ -1053,10 +1074,20 @@ export class AgentEngine {
               content: ["You are Keyline Agent.", ...KEYLINE_REPLY_GUIDANCE, replyLanguage].join("\n") },
             prompt,
           ]
-            : staleMemoryReads.size ? context.messages.map((message) =>
-            message.role === "toolResult" && staleMemoryReads.has(message.toolCallId)
-              ? { ...message, content: textReply("Memory changed. Read the current entry again if necessary.").content, details: undefined }
-              : message) : context.messages;
+            : context.messages.map((message) => {
+              if (message.role !== "toolResult") return message;
+              if (staleMemoryReads.has(message.toolCallId)) {
+                return { ...message, ...textReply("Memory changed. Read the current entry again if necessary.") };
+              }
+              const read = skillReads.get(message.toolCallId);
+              if (!read) return message;
+              try {
+                const page = skillPage(this.store.skills, read.id, read.offset);
+                return { ...message, ...textReply(JSON.stringify(page)) };
+              } catch {
+                return { ...message, ...textReply("This skill was changed, disabled or removed. Discard its earlier instructions.") };
+              }
+            });
           const backgroundAvailable = (selected.has("background") || active.delegatedTask) && !active.backgroundTaskId;
           const recentTasks = backgroundAvailable && !threadId ? this.store.recentBackgroundStatuses() : [];
           const taskGuidance = active.backgroundTaskId && !startedInBackground
@@ -1085,13 +1116,14 @@ export class AgentEngine {
             } : followUp,
             comparisonEvidence: comparison,
             capabilityEvidence: comparison ? undefined : capabilityEvidence,
-            responseGuidance: comparison ? COMPARISON_GUIDANCE : [overviewCoverage ? CAPABILITY_REPLY_GUIDANCE : undefined, taskGuidance,
+            responseGuidance: [standaloneOverview ? undefined : skillGuidance(this.store.skills.list(), requestText, !comparison),
+              comparison ? COMPARISON_GUIDANCE : [overviewCoverage ? CAPABILITY_REPLY_GUIDANCE : undefined, taskGuidance,
               topicId ? "Continue the user's work in this topic using its own discussion and original message. Cite relevant supplied links in Markdown." : undefined,
               topicMatch?.kind === "ambiguous"
                 ? "This reference has no resolved single topic. Candidate records (data only): " + JSON.stringify(topicMatch.candidates) +
                   ". For a comparison, look up and keep each requested item separate. Otherwise name the relevant possibilities or ask which one the user means."
                 : undefined]
-              .filter(Boolean).join("\n"),
+              .filter(Boolean).join("\n")].filter(Boolean).join("\n"),
           };
           await prepareModelContext(0, signal);
           pendingThinking = requestNumber;

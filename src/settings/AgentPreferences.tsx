@@ -1,9 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Button } from "../../packages/ui/index.js";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
 import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSwitch } from "./controls";
 import { errorMessage, providers, type Provider } from "./Preferences";
+
+const AgentSkills = lazy(() => import("./AgentSkills"));
 
 interface AgentSettings {
   gatewayId: string;
@@ -25,6 +27,7 @@ function createEditor(settings: AgentSettings): Editor {
 }
 
 export function AgentPreferences({ onOpenAi }: { onOpenAi: () => void }) {
+  const [section, setSection] = useState<"model" | "skills">("model");
   const [editor, setEditor] = useState<Editor | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -99,8 +102,15 @@ export function AgentPreferences({ onOpenAi }: { onOpenAi: () => void }) {
 
   return (
     <section className="settings-page" aria-labelledby="agent-settings-heading">
-      <SettingsHeading id="agent-settings-heading" title="Agent 设置" />
-      {editor ? (
+      <SettingsHeading id="agent-settings-heading" title="Agent 设置" actions={
+        <SegmentedCapsule aria-label="Agent 设置分类">
+          <Button variant="capsule" aria-pressed={section === "model"} onClick={() => setSection("model")}>模型</Button>
+          <Button variant="capsule" aria-pressed={section === "skills"} onClick={() => setSection("skills")}>技能</Button>
+        </SegmentedCapsule>
+      } />
+      {section === "skills" ? (
+        <Suspense fallback={<p className="settings-note" role="status">正在读取技能…</p>}><AgentSkills /></Suspense>
+      ) : editor ? (
         <form className="settings-form" onSubmit={(event) => { void save(event); }}>
           <fieldset disabled={busy}>
             <SettingsGroup>
@@ -140,7 +150,7 @@ export function AgentPreferences({ onOpenAi }: { onOpenAi: () => void }) {
       ) : error ? (
         <Button variant="text" onClick={load}>重新读取</Button>
       ) : <p className="settings-note" role="status">正在读取设置…</p>}
-      {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
+      {section === "model" && error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
     </section>
   );
 }

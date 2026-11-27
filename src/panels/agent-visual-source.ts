@@ -1,0 +1,108 @@
+import type { TopLevelSpec } from "vega-lite";
+
+export type AgentVisualKind = "vega-lite" | "mermaid";
+export const visualSourceLimit = { "vega-lite": 192 * 1024, mermaid: 16_384 } as const;
+export interface AgentVisualSpec { kind: AgentVisualKind; source: string }
+
+export class VisualFormatError extends Error {}
+
+export function visualKind(language: string): AgentVisualKind | undefined {
+  if (language === "vega-lite" || language === "vegalite") return "vega-lite";
+  if (language === "mermaid") return "mermaid";
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function scalar(value: unknown) {
+  return value === null || typeof value === "string" || typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value));
+}
+
+function fields(value: unknown, allowed: string[]) {
+  if (!record(value) || Object.keys(value).some((key) => !allowed.includes(key))) {
+    throw new VisualFormatError("图表用了当前预览不支持的字段。");
+  }
+  return value;
+}
+
+const marks = ["bar", "line", "area", "point", "circle", "tick", "rule", "text", "arc"];
+const channels = ["x", "x2", "y", "y2", "xOffset", "yOffset", "color", "theta", "theta2", "radius", "size", "shape", "opacity",
+  "detail", "order", "text", "tooltip", "strokeDash"];
+const axisKeys = ["title", "format", "labelAngle", "labelLimit", "labelOverlap", "tickCount", "grid", "ticks", "labels", "domain", "orient"];
+const scaleKeys = ["type", "domain", "range", "scheme", "zero", "nice", "reverse", "clamp", "padding", "domainMin", "domainMax"];
+const legendKeys = ["title", "format", "orient", "direction", "columns", "labelLimit", "symbolType"];
+
+function checkOption(key: string, value: unknown) {
+  if (Array.isArray(value)) {
+    if (value.length > 100 || !value.every(scalar)) throw new VisualFormatError("图表选项过大或格式不正确。");
+    for (const item of value) checkOption("", item);
+  } else if (!scalar(value) || (typeof value === "string" && (value.length > 512 || /url\s*\(/i.test(value)))) {
+    throw new VisualFormatError("图表选项格式不正确。");
+  }
+  if (["tickCount", "columns", "labelLimit"].includes(key) &&
+      (typeof value !== "number" || value < 0 || value > 128)) throw new VisualFormatError("轴或图例过密。");
+  if (key === "format" && typeof value === "string" && /\d{4,}/.test(value)) throw new VisualFormatError("数字格式过长。");
+}
+
+function checkEncoding(input: unknown) {
+  const definition = fields(input, ["field", "type", "title", "aggregate", "bin", "timeUnit", "stack", "sort", "format", "value",
+    "axis", "scale", "legend"]);
+  if (!("field" in definition) && !("value" in definition) && definition.aggregate !== "count") {
+    throw new VisualFormatError("图表缺少绘制所需的数据字段。");
+  }
+  for (const [key, value] of Object.entries(definition)) {
+    const options = key === "axis" ? axisKeys : key === "scale" ? scaleKeys : key === "legend" ? legendKeys : null;
+    if (options && value !== null && value !== false) {
+      for (const [option, entry] of Object.entries(fields(value, options))) checkOption(option, entry);
+    } else {
+      checkOption(key, value);
+    }
+  }
+}
+
+export function readChart(source: string): TopLevelSpec {
+  if (source.length > visualSourceLimit["vega-lite"]) throw new VisualFormatError("图表数据太大，请减少数据点。");
+  const value = JSON.parse(source, (key, item) => {
+    if (["__proto__", "constructor", "prototype"].includes(key)) throw new VisualFormatError("图表字段无效。");
+    return item;
+  });
+  const spec = fields(value, ["$schema", "description", "title", "data", "width", "height", "mark", "encoding"]);
+  const data = fields(spec.data, ["values"]);
+  if (!Array.isArray(data.values) || !data.values.length || data.values.length > 5_000 ||
+      !data.values.every((row) => record(row) && Object.keys(row).length <= 64 && Object.values(row).every(scalar))) {
+    throw new VisualFormatError("图表需要 1 至 5,000 行内联数据。");
+  }
+  const mark = typeof spec.mark === "string" ? { type: spec.mark } :
+    fields(spec.mark, ["type", "point", "line", "filled", "opacity", "interpolate", "innerRadius", "cornerRadius", "strokeWidth",
+      "size", "color", "tooltip", "orient", "clip"]);
+  if (typeof mark.type !== "string" || !marks.includes(mark.type)) throw new VisualFormatError("这种图表类型暂时无法预览。");
+  for (const [key, item] of Object.entries(mark)) checkOption(key, item);
+  const encoding = fields(spec.encoding, channels);
+  if (!Object.keys(encoding).length) throw new VisualFormatError("图表缺少数据与图形的对应关系。");
+  for (const [key, item] of Object.entries(encoding)) {
+    if (Array.isArray(item) && ["tooltip", "detail", "order"].includes(key)) {
+      if (item.length > 24) throw new VisualFormatError("编码字段过多。");
+      item.forEach(checkEncoding);
+    } else checkEncoding(item);
+  }
+  const title = typeof spec.title === "string" ? spec.title : undefined;
+  const description = typeof spec.description === "string" ? spec.description : undefined;
+  return { data: { values: data.values }, mark, encoding, title, description } as unknown as TopLevelSpec;
+}
+
+export function readDiagram(source: string) {
+  if (source.length > visualSourceLimit.mermaid || source.split(/[\n;]/).length > 220) throw new VisualFormatError("图解太大，请拆成几张图。");
+  const body = source.trim();
+  const lines = body.split("\n").filter((line) => !/^\s*%%(?!\{)/.test(line)).join("\n").trim();
+  if (!/^(?:flowchart\b|graph\b|sequenceDiagram\b)/.test(lines)) throw new VisualFormatError("目前支持流程图和时序图。");
+  // Only static diagrams: configuration, style rules, navigation and embedded resources
+  // are outside the Agent's diagram format. Never attach Mermaid's interaction callbacks.
+  if (/%%\s*\{|^\s*---\s*$/m.test(body) ||
+      /(?:^|[;\n])\s*(?:click|link|links|linkStyle|style|classDef|class)\s/im.test(body) ||
+      /<\s*\/?\s*[a-z!][^>]*>|@\{|url\s*\(|@import|\$\$/i.test(body)) {
+    throw new VisualFormatError("图解只能包含文字、节点和连线。");
+  }
+  return body;
+}

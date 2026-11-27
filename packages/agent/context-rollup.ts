@@ -3,7 +3,7 @@ import type { SummaryRecord } from "./context-summary.ts";
 import type { ContextSummary } from "./store.ts";
 import {
   BACKGROUND_TASK_LOOKUP, HISTORY_SEARCH, MEMORY_MANAGE, MEMORY_READ, MEMORY_SEARCH, REFERENCE_READ,
-  WEB_READ, WEB_SEARCH_TOOL_NAME, canonicalToolName,
+  TOOL_CATALOG, WEB_READ, WEB_SEARCH_TOOL_NAME, canonicalToolName,
 } from "./tool-names.ts";
 
 export type ContextInput = Parameters<typeof buildContext>[0];
@@ -12,7 +12,8 @@ export interface ContextRollup extends ContextSummary {
   coveredTools?: string[];
 }
 
-const scopedTools = new Set([MEMORY_READ, MEMORY_SEARCH, MEMORY_MANAGE, HISTORY_SEARCH, REFERENCE_READ, BACKGROUND_TASK_LOOKUP]);
+// Catalog lookups can contain instructions from a skill that has since been disabled.
+const scopedTools = new Set([MEMORY_READ, MEMORY_SEARCH, MEMORY_MANAGE, HISTORY_SEARCH, REFERENCE_READ, BACKGROUND_TASK_LOOKUP, TOOL_CATALOG]);
 
 export function rollupRecords(input: ContextInput, previous?: ContextRollup): SummaryRecord[] {
   const records: SummaryRecord[] = [];

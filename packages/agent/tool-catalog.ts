@@ -72,6 +72,7 @@ export function extensionInventoryEvidence(value: unknown): string {
 }
 
 interface CatalogOptions {
+  skills: (callId: string, id: unknown, offset: unknown) => unknown;
   builtIns: Record<BuiltInGroup, AgentTool[]>;
   exportExtensions(): Promise<ExtensionEntry[]>;
   loadExtension(extensionId: string): Promise<AgentTool[]>;
@@ -145,11 +146,13 @@ export function toolCatalog(options: CatalogOptions): AgentTool {
   return {
     name: TOOL_CATALOG,
     label: "查询工具目录",
-    description: "Discover additional tools. Use groups to see categories, memory for memory management, background for background tasks, or extension with one extensionId to load its commands. Use all only for a complete directory.",
+    description: "Discover tools and enabled skills. Use skills to list skills or read instructions by skillId. Use groups for tool categories, memory or background for their tools, or extension with one extensionId for its commands. Use all for the full tool directory.",
     parameters: {
       type: "object",
       properties: {
-        scope: { type: "string", enum: ["groups", "reference", "memory", "web", "background", "extension", "all"] },
+        scope: { type: "string", enum: ["groups", "reference", "memory", "web", "background", "extension", "skills", "all"] },
+        skillId: { type: "string", maxLength: 64, description: "Enabled skill ID for scope skills. Omit to list." },
+        offset: { type: "integer", minimum: 0, description: "For a long skill, pass its nextOffset to continue reading." },
         extensionId: { type: "string", maxLength: 100, description: "One exact extension ID, for extension." },
       },
       required: ["scope"], additionalProperties: false,
@@ -158,6 +161,10 @@ export function toolCatalog(options: CatalogOptions): AgentTool {
     async execute(_id, raw, signal) {
       signal?.throwIfAborted();
       const { scope, extensionId } = raw as Record<string, unknown>;
+      if (scope === "skills") {
+        const { skillId, offset } = raw as Record<string, unknown>;
+        return reply(options.skills(_id, skillId, offset));
+      }
       if (scope === "groups") {
         return reply({ groups: [
           ...GROUPS.map((group) => ({ ...group, available: builtIns[group.id].length > 0 })),
