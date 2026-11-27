@@ -1156,6 +1156,7 @@ pub fn run() {
             agent::agent_memory_graph_versions,
             agent::agent_memory_update,
             agent::agent_memory_delete,
+            agent::agent_artifact_get,
             agent::agent_artifact_read,
             agent::agent_artifact_save,
             extensions::extension_generate_text,

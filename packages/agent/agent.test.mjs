@@ -1208,6 +1208,8 @@ test("only supplies visible image attachments to commands and saves their binary
     } else if (sequence === 3) {
       assert.match(messages, /resized.png/);
       assert.doesNotMatch(messages, /iVBORw0KGgoAAAANSUhEUgAAAAE/);
+      const [file] = JSON.parse(payload.messages.find(({ tool_call_id }) => tool_call_id === "resize").content).artifacts;
+      assert.equal(file.previewLink, `keyline://artifact/${file.id}`);
       callTool(send, command.name, "out-of-scope", { image: hidden });
     } else {
       assert.match(messages, /当前任务可用的范围/);
@@ -1232,6 +1234,8 @@ test("only supplies visible image attachments to commands and saves their binary
   assert.equal(calls, 1);
   assert.equal(result.status, "completed");
   assert.equal(result.artifacts[0].name, "resized.png");
+  const metadata = await agent.request("artifact_get", { id: result.artifacts[0].id });
+  assert.deepEqual(metadata, result.artifacts[0]);
   const file = await agent.request("artifact_read", { id: result.artifacts[0].id });
   assert.equal(file.base64, png);
   await agent.terminate();
@@ -1572,6 +1576,7 @@ test("restarts the same conversation with fresh context and looks up preserved h
       assert.equal(match.runId, original.runId);
       assert.equal(match.reply, oldReply);
       assert.equal(match.refs[0].name, fileName);
+      assert.equal(match.refs[0].previewLink, `keyline://artifact/${match.refs[0].id}`);
       callTool(send, "reference_read", "read-archived-file", { id: match.refs[0].id });
     } else if (sequence === 5) {
       assert.ok(context.includes(fileText));

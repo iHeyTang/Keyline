@@ -22,6 +22,15 @@ export function AgentQuoteGlyph() {
   </svg>;
 }
 
+export function AgentFileGlyph({ size, image }: { size: number; image?: boolean }) {
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 20 20" fill="none"
+    stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5.5 2.5H11l4.5 4.5v9a1.5 1.5 0 0 1-1.5 1.5H5.5A1.5 1.5 0 0 1 4 16V4a1.5 1.5 0 0 1 1.5-1.5Z" />
+    <path d="M10.75 2.75v3A1.5 1.5 0 0 0 12.25 7.25h3" />
+    <path d={image ? "m6.5 13.5 2.75-3 1.75 2 1-1 1.5 2" : "M6.75 10.5h5.75m-5.75 2.75h3.75"} />
+  </svg>;
+}
+
 export function AgentTopicGlyph({ create }: { create: boolean }) {
   return <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"
     stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
