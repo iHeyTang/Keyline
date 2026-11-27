@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildContext } from "./context.ts";
+import { buildContext, tokenLimit } from "./context.ts";
 
 const prompt = { role: "user", content: "对比这两个来源，保留价格单位和日期。", timestamp: 1 };
 const tmpl = {
@@ -25,6 +25,21 @@ function context(messages, overrides) {
     ambiguousTask: false, matchesMemoryScope: () => true, turnCheckpoints: [], ...overrides,
   });
 }
+
+test("a large model compacts at 244,800 while retaining its full input budget", () => {
+  const budget = tokenLimit({ contextWindow: 1_000_000, maxTokens: 384_000 });
+  assert.deepEqual(budget, {
+    compactAt: 244_800, input: 995_904, output: 4_096,
+  });
+  assert.deepEqual(tokenLimit({ contextWindow: 16_384, maxTokens: 2_048 }), {
+    compactAt: 12_902, input: 14_336, output: 2_048,
+  });
+  const prepareSearch = (length) => context([prompt, ...toolBatch([
+    { name: "web_search", id: "search", output: "价".repeat(length) },
+  ])], { limit: budget.compactAt, hardLimit: budget.input });
+  assert.deepEqual(prepareSearch(180_000).compactedToolCalls, []);
+  assert.deepEqual(prepareSearch(185_000).compactedToolCalls, ["search"]);
+});
 
 test("a large search reply is compacted as a paired result with its source and a readable reference", () => {
   const full = JSON.stringify({ title: "Gold price", snippet: "行情".repeat(100_000), url: source });

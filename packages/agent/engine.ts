@@ -905,7 +905,7 @@ export class AgentEngine {
         if (attempt > 0) {
           // A gateway can have less capacity than its catalog advertises. Shrink
           // from what it actually rejected, even if the catalog window is huge.
-          compactionTarget = Math.max(1, Math.floor(lastCharge / 2));
+          compactionTarget = Math.min(compactionTarget, Math.max(1, Math.floor(lastCharge / 2)));
         }
         const input = { ...contextInput, limit: compactionTarget };
         const eligible = input.history.filter((entry) => threadId || entry.taskId === topicId).map(({ id }) => id);
