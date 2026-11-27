@@ -2951,6 +2951,7 @@ test("isolates a standalone currency setting while keeping mixed preference and 
       assert.ok(!input.includes(oldTask) && !input.includes(oldReply), "An independent preference must not reopen prior work.");
       if (sequence === 3) {
         assert.equal(resultOf("save-currency"), "saved");
+        assert.doesNotMatch(input, /Saved memory \(background only/, "A new write must not appear as prior knowledge.");
         return replyText(send, finish, confirmation);
       }
       assert.ok(toolNames(payload).includes("memory_manage"));
