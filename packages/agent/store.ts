@@ -3,6 +3,7 @@ import { mkdirSync, openSync, closeSync, readSync, readdirSync, rmSync, writeFil
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
+import { SkillStore } from "./skills.ts";
 import { makeCheckpoint } from "./context.ts";
 import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.ts";
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
@@ -172,6 +173,7 @@ export class AgentStore {
   private readonly blobs: string;
   private readonly background: BackgroundStore;
   readonly memory: MemoryStore;
+  readonly skills: SkillStore;
 
   constructor(directory: string) {
     this.blobs = join(directory, "artifacts");
@@ -179,6 +181,7 @@ export class AgentStore {
     mkdirSync(this.blobs, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(directory, "agent.sqlite"));
     this.memory = new MemoryStore(this.db);
+    this.skills = new SkillStore(this.db);
     this.background = new BackgroundStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
@@ -237,6 +240,7 @@ export class AgentStore {
     this.transaction(() => {
       const columns = this.db.prepare("PRAGMA table_info(tool_executions)").all();
       this.memory.initialize();
+      this.skills.initialize();
       if (!columns.some(({ name }) => name === "input")) this.db.exec("ALTER TABLE tool_executions ADD COLUMN input TEXT");
       if (!columns.some(({ name }) => name === "output")) this.db.exec("ALTER TABLE tool_executions ADD COLUMN output TEXT");
       const runColumns = this.db.prepare("PRAGMA table_info(runs)").all();

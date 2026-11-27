@@ -20,6 +20,7 @@ use crossbeam_channel::{bounded, select_biased, RecvTimeoutError, Sender, TryRec
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{path::BaseDirectory, AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::{
     ai,
@@ -37,6 +38,7 @@ const BACKGROUND_TICK_INTERVAL: Duration = Duration::from_secs(3);
 const BACKGROUND_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const ARTIFACT_CHUNK_SIZE: usize = 256 * 1024;
 const ARTIFACT_MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SKILL_BYTES: usize = 64 * 1024;
 const WORKER_ERROR: &str = "Agent 运行时已断开，请重新打开 Agent。";
 const START_ERROR: &str = "无法启动 Agent 运行时，请重新安装 Keyline。";
 const PROTOCOL_ERROR: &str = "Agent 运行时返回了无效数据。";
@@ -1139,6 +1141,102 @@ pub(crate) async fn agent_schedule_delete(window: WebviewWindow, schedule_id: St
         return Err("定时任务 ID 无效。".into());
     }
     invoke(app, "schedule_delete", json!({ "scheduleId": schedule_id })).await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skills_list(window: WebviewWindow) -> Reply {
+    invoke(skill_settings_window(&window)?, "skills_list", json!({})).await
+}
+
+fn skill_settings_window(window: &WebviewWindow) -> Result<AppHandle, String> {
+    if window.label() != "settings" {
+        return Err("请在 Agent 设置中管理技能。".into());
+    }
+    Ok(window.app_handle().clone())
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skill_set_enabled(
+    window: WebviewWindow,
+    id: String,
+    enabled: bool,
+) -> Reply {
+    invoke(
+        skill_settings_window(&window)?,
+        "skill_set_enabled",
+        json!({ "id": id, "enabled": enabled }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skill_pick(window: WebviewWindow) -> Result<Option<String>, String> {
+    let app = skill_settings_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _dialog = app.state::<files::FileSaveState>().begin(window.label())?;
+        let selected = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("导入 SKILL.md")
+            .add_filter("Markdown", &["md"])
+            .blocking_pick_file();
+        let Some(file) = selected else {
+            return Ok(None);
+        };
+        let path = file.into_path().map_err(|_| "请选择本地 SKILL.md 文件。")?;
+        if !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md"))
+        {
+            return Err("请选择技能目录中的 SKILL.md 文件。".into());
+        }
+        let info = fs::metadata(&path).map_err(|_| "无法读取所选的技能文件。")?;
+        if !info.is_file() || info.len() > MAX_SKILL_BYTES as u64 {
+            return Err("请选择不超过 64 KiB 的 SKILL.md 文件。".into());
+        }
+        let mut markdown = String::new();
+        fs::File::open(path)
+            .map_err(|_| "无法打开所选的技能文件。")?
+            .take((MAX_SKILL_BYTES + 1) as u64)
+            .read_to_string(&mut markdown)
+            .map_err(|_| "无法读取文本，请检查文件是否使用 UTF-8 编码。")?;
+        if markdown.len() > MAX_SKILL_BYTES {
+            return Err("技能文件超过 64 KiB。".into());
+        }
+        Ok(Some(markdown))
+    })
+    .await
+    .map_err(|_| "无法打开技能文件选择窗口。")?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skill_import(
+    window: WebviewWindow,
+    markdown: String,
+    replace: bool,
+) -> Reply {
+    let app = skill_settings_window(&window)?;
+    if markdown.len() > MAX_SKILL_BYTES {
+        return Err("技能文件超过 64 KiB。".into());
+    }
+    invoke(
+        app,
+        "skill_import",
+        json!({ "markdown": markdown, "replace": replace }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skill_remove(window: WebviewWindow, id: String) -> Reply {
+    invoke(
+        skill_settings_window(&window)?,
+        "skill_remove",
+        json!({ "id": id }),
+    )
+    .await
 }
 
 #[tauri::command]

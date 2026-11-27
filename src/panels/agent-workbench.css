@@ -101,6 +101,12 @@
   font-size: var(--keyline-font-size-body);
   font-weight: var(--keyline-font-weight-semibold);
 }
+.agent-workbench-visual {
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding: var(--keyline-space-12);
+}
 .agent-workbench-detail-meta {
   margin-inline-start: auto;
   flex: none;

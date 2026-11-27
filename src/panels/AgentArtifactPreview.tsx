@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { Button, Card, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { AgentVisual } from "./AgentVisual";
+import { visualSourceLimit } from "./agent-visual-source";
 import { readAgentImage } from "./agent-image";
 import "../../packages/ui/tooltip.css";
 import "../../packages/ui/card.css";
@@ -13,8 +15,10 @@ export type AgentArtifactFile = Pick<Artifact, "id" | "name" | "mimeType" | "siz
 const TEXT_PREVIEW_BYTES = 64 * 1024;
 const imageTypes = /^image\/(png|jpeg|gif|webp|avif|bmp|tiff|heic|heif|x-icon|vnd\.microsoft\.icon)$/;
 
-function previewKind({ mimeType }: AgentArtifactFile) {
+function previewKind({ mimeType, name }: AgentArtifactFile) {
   if (imageTypes.test(mimeType)) return "image";
+  if (/\.(?:vl|vega-lite|vegalite)\.json$/i.test(name) || /^application\/vnd\.vegalite(?:\.v\d+)?\+json$/i.test(mimeType)) return "vega-lite";
+  if (/\.(?:mmd|mermaid)$/i.test(name) || mimeType === "text/vnd.mermaid") return "mermaid";
   if (mimeType === "text/markdown" || mimeType === "text/x-markdown") return "markdown";
   if (mimeType.startsWith("text/") || mimeType === "application/json" || mimeType.endsWith("+json")) return "text";
   return "unsupported";
@@ -22,7 +26,8 @@ function previewKind({ mimeType }: AgentArtifactFile) {
 
 function fileDetails(file: AgentArtifactFile) {
   const suffix = file.name.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase();
-  const type = previewKind(file) === "markdown" ? "Markdown 文档"
+  const kind = previewKind(file);
+  const type = kind === "markdown" ? "Markdown 文档" : kind === "vega-lite" ? "Vega-Lite 图表" : kind === "mermaid" ? "Mermaid 图解"
     : file.mimeType === "text/plain" ? "文本文档"
     : imageTypes.test(file.mimeType) ? (suffix ?? file.mimeType.slice(6).toUpperCase()) + " 图片"
     : suffix ? suffix + " 文件" : file.mimeType;
@@ -114,6 +119,9 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
   const [retry, setRetry] = useState(0);
   const { id, name, mimeType, size } = artifact;
   const kind = previewKind(artifact);
+  // A source character may occupy up to four UTF-8 bytes in the saved file.
+  const previewBytes = kind === "vega-lite" || kind === "mermaid"
+    ? visualSourceLimit[kind] * 4 : TEXT_PREVIEW_BYTES;
 
   useEffect(() => {
     if (kind === "unsupported") return;
@@ -129,7 +137,7 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
           setPreview({ kind: "image", url: imageUrl });
         } else {
           const { base64, nextOffset } = await invoke<{ base64: string; nextOffset: number | null }>(
-            "agent_artifact_read", { id, offset: 0, length: TEXT_PREVIEW_BYTES });
+            "agent_artifact_read", { id, offset: 0, length: previewBytes });
           if (controller.signal.aborted) return;
           const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
           const truncated = nextOffset != null;
@@ -145,7 +153,7 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
       controller.abort();
       if (imageUrl) URL.revokeObjectURL(imageUrl);
     };
-  }, [id, name, mimeType, size, kind, retry]);
+  }, [id, name, mimeType, size, kind, previewBytes, retry]);
 
   return <section className="agent-file-preview" aria-label={`预览 ${name}`}>
     <header className="agent-file-header">
@@ -163,10 +171,12 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
         : preview.kind === "image" ? <img src={preview.url} alt={name}
           onError={() => setPreview({ kind: "error", message: "图片无法显示，可以保存后打开。" })} />
         : !preview.text ? <p>文件为空。</p>
+        : (kind === "mermaid" || kind === "vega-lite") && !preview.truncated
+          ? <AgentVisual visual={{ kind, source: preview.text }} />
         : <article className="agent-file-document">
           {kind === "markdown" ? <AgentMarkdown text={preview.text} incomplete={false} onOpenLink={onOpenLink} />
             : <pre data-plain-text={mimeType === "text/plain" || undefined}>{preview.text}</pre>}
-          {preview.truncated && <p className="agent-file-notice">已显示前 64 KiB，保存文件可查看全部内容。</p>}
+          {preview.truncated && <p className="agent-file-notice">已显示前 {previewBytes / 1024} KiB，保存文件可查看全部内容。</p>}
         </article>}
     </div>
   </section>;

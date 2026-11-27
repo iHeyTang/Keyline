@@ -7,6 +7,7 @@ import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
 import { AgentBrainGlyph, AgentGlyph, AgentQuoteGlyph, AgentTopicGlyph } from "./AgentGlyph";
 import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown, agentInternalLink } from "./AgentMarkdown";
+import { AgentVisual, type AgentVisualSpec } from "./AgentVisual";
 import { AgentTasks, AgentTaskStatus, TaskArrow } from "./AgentTasks";
 import { addAgentDraftInput, emptyAgentDraft, type AgentDraft } from "./agent-draft";
 import { getAgentToolPresentation, type AgentToolCall } from "./agent-tool-presentation";
@@ -76,6 +77,7 @@ interface Memory {
 }
 
 type TopicView = { kind: "existing"; id: string } | { kind: "draft"; anchor: Message };
+type WorkbenchPreview = { kind: "file"; file: Artifact } | { kind: "visual"; visual: AgentVisualSpec };
 type WorkbenchPlace = { section: "tasks"; taskId?: string } | { section: "topics" } | { section: "topic"; topic: TopicView };
 
 const INTERNAL_OVERVIEW_TOOL = "capability_overview";
@@ -375,10 +377,11 @@ function AgentMessageQuote({ reference, onOpenMessage, label }: {
   </button>;
 }
 
-function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenMessage, onOpenArtifact, onOpenExtension }: {
+function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenMessage, onOpenArtifact, onOpenVisual, onOpenExtension }: {
   task: BackgroundTask;
   attempt: Pick<BackgroundTask, "status" | "error" | "result">;
   source?: MessageReference;
+  onOpenVisual(visual: AgentVisualSpec): void;
   onOpen(): void;
   onOpenLink(url: string): void;
   onOpenMessage(id: string): void;
@@ -399,7 +402,7 @@ function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenMes
         </button>
         {source && <AgentMessageQuote reference={source} onOpenMessage={onOpenMessage} label="原消息" />}
         {attempt.result?.text && <AgentMarkdown text={attempt.result.text}
-          incomplete={attempt.status !== "completed"} onOpenLink={onOpenLink} />}
+          incomplete={attempt.status !== "completed"} onOpenLink={onOpenLink} onOpenVisual={onOpenVisual} />}
         {attempt.error && <p className="agent-task-run-error" role="status">{attempt.error}</p>}
       </div>
     </article>
@@ -407,9 +410,10 @@ function AgentTaskReceipt({ task, attempt, source, onOpen, onOpenLink, onOpenMes
   </div>;
 }
 
-function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessage, onQuote, topicAction, topicLink, referenceable = true }: {
+function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenVisual, onOpenMessage, onQuote, topicAction, topicLink, referenceable = true }: {
   message: Message;
   incomplete: boolean;
+  onOpenVisual(visual: AgentVisualSpec): void;
   onOpenLink(url: string): void;
   onOpenMessage(id: string): void;
   onQuote?(message: Message): void;
@@ -427,7 +431,7 @@ function AgentConversationMessage({ message, incomplete, onOpenLink, onOpenMessa
     <div className="agent-message-body">
       {replyTo && <AgentMessageQuote reference={replyTo} onOpenMessage={onOpenMessage} />}
       {message.text && (assistant
-        ? <AgentMarkdown text={message.text} incomplete={incomplete} onOpenLink={onOpenLink} />
+        ? <AgentMarkdown text={message.text} incomplete={incomplete} onOpenLink={onOpenLink} onOpenVisual={onOpenVisual} />
         : <p className="agent-user-text">{message.text}</p>)}
       {Boolean(message.attachments?.length) && <div className="agent-attachments">
         {message.attachments?.map((attachment) => <span key={attachment.id}><b>{attachment.name}</b></span>)}
@@ -483,7 +487,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   const selectedTaskId = place.section === "tasks" ? place.taskId : undefined;
   const previewOrigin = useRef<{ openedFromChat: boolean; element: HTMLElement | null } | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
-  const [artifact, setArtifact] = useState<Artifact>();
+  const [preview, setPreview] = useState<WorkbenchPreview>();
   const layout = useWorkbenchLayout();
   const showWorkbench = layout.show;
   const workbenchId = useId();
@@ -554,7 +558,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
       return [...(replace ? previous.slice(0, -1) : previous), next];
     });
     setMemoryOpen(false);
-    setArtifact(undefined);
+    setPreview(undefined);
     showWorkbench(true);
   }, [showWorkbench]);
   const showTopic = useCallback((topic: TopicView, replace = false) => {
@@ -605,16 +609,18 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     if (id) enterWorkbench({ section: "tasks", taskId: id });
   }, [enterWorkbench]);
 
-  function openArtifact(file: Artifact) {
+  const openPreview = useCallback((item: WorkbenchPreview) => {
     ++anchorRequest.current;
     setSentRunId(undefined);
     previewOrigin.current = {
       openedFromChat: !layout.open,
       element: document.activeElement instanceof HTMLElement ? document.activeElement : null,
     };
-    setArtifact(file);
+    setPreview(item);
     showWorkbench(true);
-  }
+  }, [layout.open, showWorkbench]);
+  const openArtifact = (file: Artifact) => openPreview({ kind: "file", file });
+  const openVisual = useCallback((visual: AgentVisualSpec) => openPreview({ kind: "visual", visual }), [openPreview]);
 
   const openLink = useCallback((url: string) => {
     const target = agentInternalLink(url);
@@ -723,16 +729,16 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   }, []);
 
   useLayoutEffect(() => {
-    if (artifact && layout.open) {
+    if (preview && layout.open) {
       document.getElementById(workbenchId)?.querySelector<HTMLElement>(".agent-workbench-bar h2")?.focus({ preventScroll: true });
     }
-  }, [artifact, layout.open, workbenchId]);
+  }, [preview, layout.open, workbenchId]);
   useLayoutEffect(() => {
     composer.current?.focus({ preventScroll: true });
   }, []);
   useLayoutEffect(() => {
-    if (layout.open && !artifact && currentTopic && !memoryOpen) topicComposer.current?.focus({ preventScroll: true });
-  }, [topicDraftKey, layout.open, artifact, memoryOpen, currentTopic]);
+    if (layout.open && !preview && currentTopic && !memoryOpen) topicComposer.current?.focus({ preventScroll: true });
+  }, [topicDraftKey, layout.open, preview, memoryOpen, currentTopic]);
 
   useLayoutEffect(() => {
     const area = history.current;
@@ -762,7 +768,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     topicPinned.current = savedTop === undefined;
     area.scrollTop = savedTop ?? area.scrollHeight;
     setShowTopicLatest(!topicPinned.current);
-  }, [discussion, artifact, layout.open, topicDraftKey, openedTopicId]);
+  }, [discussion, preview, layout.open, topicDraftKey, openedTopicId]);
 
   useLayoutEffect(() => {
     const area = history.current;
@@ -952,7 +958,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     return <div className="agent-reply">
       <AgentRunProgress run={run} onOpenLink={openLink} />
       {replies.map((message) => <AgentConversationMessage key={message.id} message={message}
-        incomplete={run.status !== "completed" && run.phase !== "answer"} onOpenLink={openLink}
+        incomplete={run.status !== "completed" && run.phase !== "answer"} onOpenLink={openLink} onOpenVisual={openVisual}
         onOpenMessage={(id) => void openMessage(id)} />)}
       <AgentRunOutcome run={run} onOpenArtifact={openArtifact} onOpenExtension={onOpenExtension} />
     </div>;
@@ -969,7 +975,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
     }
   }
   const mainMessageActions = {
-    onOpenLink: openLink,
+    onOpenLink: openLink, onOpenVisual: openVisual,
     onOpenMessage: (id: string) => void openMessage(id),
     onQuote: pending ? undefined : quoteMessage,
   };
@@ -1044,7 +1050,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
       if (attempt.finishedAt === undefined || attempt.finishedAt < earliest) continue;
       timeline.push({
         key: `${task.id}-${attempt.runId ?? attempt.finishedAt}`, at: attempt.finishedAt,
-        content: <AgentTaskReceipt task={task} attempt={attempt} source={source} onOpen={() => openTasks(task.id)} onOpenArtifact={openArtifact}
+        content: <AgentTaskReceipt task={task} attempt={attempt} source={source} onOpen={() => openTasks(task.id)} onOpenArtifact={openArtifact} onOpenVisual={openVisual}
           onOpenLink={openLink} onOpenMessage={(id) => void openMessage(id)} onOpenExtension={onOpenExtension} />,
       });
     }
@@ -1054,7 +1060,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   function selectWorkbenchTab(tab: "tasks" | "topics") {
     ++anchorRequest.current;
     setSentRunId(undefined);
-    setArtifact(undefined);
+    setPreview(undefined);
     setTrail([{ section: tab }]);
   }
 
@@ -1070,10 +1076,10 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
   function backInWorkbench() {
     ++anchorRequest.current;
     setSentRunId(undefined);
-    if (artifact) {
+    if (preview) {
       const origin = previewOrigin.current;
       previewOrigin.current = null;
-      setArtifact(undefined);
+      setPreview(undefined);
       if (origin?.openedFromChat) showWorkbench(false);
       requestAnimationFrame(() => { if (origin?.element?.isConnected) origin.element.focus({ preventScroll: true }); });
     } else if (trail.length > 1) {
@@ -1182,10 +1188,10 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
         {renderComposer(false)}
       </div>
       <AgentWorkbench layout={layout} id={workbenchId} tab={section === "tasks" ? "tasks" : "topics"} onTab={selectWorkbenchTab}
-        detailTitle={artifact ? "成果预览" : selectedTaskId ? "任务详情" : draftAnchor ? "创建话题" : topicTitle || "话题"}
-        detailMeta={!artifact && openedTopicId && topicSummary?.topicReplyCount ? `${topicSummary.topicReplyCount} 条回复` : undefined}
-        onBack={artifact || trail.length > 1 ? backInWorkbench : undefined}>
-        <div className="agent-workbench-content" hidden={Boolean(artifact)}>
+        detailTitle={preview?.kind === "visual" ? "图表预览" : preview ? "成果预览" : selectedTaskId ? "任务详情" : draftAnchor ? "创建话题" : topicTitle || "话题"}
+        detailMeta={!preview && openedTopicId && topicSummary?.topicReplyCount ? `${topicSummary.topicReplyCount} 条回复` : undefined}
+        onBack={preview || trail.length > 1 ? backInWorkbench : undefined}>
+        <div className="agent-workbench-content" hidden={Boolean(preview)}>
           {currentTopic ? <>
             <div className="agent-conversation">
               <div key={topicDraftKey} className="agent-history" ref={topicHistory} role="region" aria-label={draftAnchor ? "话题草稿" : "话题讨论"} tabIndex={0}
@@ -1212,7 +1218,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
                     const { prompts, replies } = topicTurns.get(run.id) ?? { prompts: [], replies: [] };
                     const render = (message: Message) => <AgentConversationMessage key={message.id} message={message}
                       incomplete={message.role === "assistant" && run.status !== "completed" && run.phase !== "answer"}
-                      onOpenLink={openLink} onOpenMessage={(id) => void openMessage(id)}
+                      onOpenLink={openLink} onOpenVisual={openVisual} onOpenMessage={(id) => void openMessage(id)}
                       onQuote={pending ? undefined : (selected) => quoteMessage(selected, true)}
                       referenceable={message.role === "user" || run.status !== "running"} />;
                     return <div className="agent-turn" key={run.id}>
@@ -1247,7 +1253,10 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
             onContinue={stageTask} onOpenTopic={openTopic} onOpenMessage={(id) => void openMessage(id)}
             onLoadEarlier={beforeTaskId ? loadEarlierTasks : undefined} />}
         </div>
-        {artifact && <AgentArtifactPreview key={artifact.id} artifact={artifact} onOpenLink={openLink} />}
+        {preview?.kind === "file" && <AgentArtifactPreview key={preview.file.id} artifact={preview.file} onOpenLink={openLink} />}
+        {preview?.kind === "visual" && <div className="agent-workbench-visual" role="region" aria-label="图表内容" tabIndex={0}>
+          <AgentVisual visual={preview.visual} />
+        </div>}
       </AgentWorkbench>
     </div>
   </main>;

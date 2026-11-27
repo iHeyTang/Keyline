@@ -2682,3 +2682,46 @@ test("sends one copy of inline image pixels and can read the original on a later
   assert.deepEqual(images, [[url], [url], [], [url]]);
   await agent.terminate();
 });
+
+test("loads installed skills in the runner and revokes a skill before its next model request", { timeout: 15_000 }, async (t) => {
+  const data = dataDirectory(t);
+  const previous = boot(t, data);
+  const marker = "SOURCE_RECONCILIATION_INSTRUCTION";
+  const markdown = "---\nname: reconcile\ndescription: Reconcile figures across financial reports.\n---\n" + marker;
+  assert.equal((await previous.request("skill_import", { markdown })).enabled, true);
+  assert.deepEqual(await previous.request("skill_import", { markdown }), { conflict: { id: "reconcile", name: "reconcile" } });
+  await previous.request("skill_set_enabled", { id: "mermaid-diagrams", enabled: false });
+  await previous.terminate();
+
+  const agent = boot(t, data);
+  const installed = await agent.request("skills_list");
+  assert.equal(installed.find(({ id }) => id === "mermaid-diagrams").enabled, false);
+  assert.equal(installed.find(({ id }) => id === "reconcile").instructions, marker);
+  const model = await localModel(t, async ({ send, finish, sequence }) => {
+    if (sequence === 1) {
+      callTool(send, "tool_catalog", "read-skill", { scope: "skills", skillId: "reconcile" });
+    } else if (sequence === 2) {
+      await agent.request("skill_set_enabled", { id: "reconcile", enabled: false });
+      callTool(send, "tool_catalog", "list-skills", { scope: "skills" });
+    } else {
+      replyText(send, finish, "Result ready.");
+      return;
+    }
+    finish();
+  });
+  const { runId } = await agent.request("send", {
+    requestId: "skill-test", text: "Reconcile these reports and draw a chart of their totals.", connection: model.connection,
+  });
+  const result = await agent.wait((state) => done(state, runId));
+  assert.equal(result.runs.at(-1).status, "completed", result.runs.at(-1).error);
+  const [initial, loaded, revoked] = model.payloads;
+  assert.match(JSON.stringify(initial.messages), /Active built-in skill data-charts/);
+  assert.doesNotMatch(JSON.stringify(initial.messages), /mermaid-diagrams|SOURCE_RECONCILIATION_INSTRUCTION/);
+  const read = loaded.messages.find(({ tool_call_id }) => tool_call_id === "read-skill");
+  assert.equal(JSON.parse(read.content).instructions, marker);
+  assert.doesNotMatch(JSON.stringify(revoked.messages), /SOURCE_RECONCILIATION_INSTRUCTION/);
+  const listed = revoked.messages.find(({ tool_call_id }) => tool_call_id === "list-skills");
+  assert.deepEqual(JSON.parse(listed.content).map(({ id }) => id), ["data-charts"]);
+  assert.doesNotMatch(JSON.stringify(result), /SOURCE_RECONCILIATION_INSTRUCTION/);
+  assert.deepEqual(await agent.request("skill_remove", { id: "reconcile" }), { id: "reconcile" });
+});

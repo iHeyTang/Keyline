@@ -1,0 +1,37 @@
+.agent-skill-row { padding-block: var(--keyline-space-8); }
+.agent-skill-row .settings-row-copy { overflow-wrap: anywhere; }
+
+.agent-skill-title {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.agent-skill-title .keyline-disclosure-chevron {
+  margin-inline-start: var(--keyline-space-4);
+  vertical-align: middle;
+  color: var(--settings-muted);
+}
+.agent-skill-title:hover { color: var(--settings-accent-ink); }
+.agent-skills-empty { padding: var(--keyline-space-12); }
+.agent-skills-notice { margin-block: var(--keyline-space-8) 0; }
+
+.agent-skill-instructions {
+  max-block-size: 48vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--settings-ink);
+  font-size: var(--keyline-font-size-body);
+  line-height: var(--keyline-line-height-body);
+  scrollbar-width: thin;
+}
+.agent-skill-instructions > :first-child { margin-block-start: 0; }
+.agent-skill-instructions > :last-child { margin-block-end: 0; }
+.agent-skill-instructions :is(h1, h2, h3, h4, h5, h6) { font-size: var(--keyline-font-size-reading); }
+.agent-skill-instructions :is(ul, ol) { padding-inline-start: var(--keyline-space-20); }
+.agent-skill-instructions pre { white-space: pre-wrap; }
