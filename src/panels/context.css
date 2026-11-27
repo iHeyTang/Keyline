@@ -22,6 +22,7 @@
   scrollbar-width: thin;
 }
 .context-action-row {
+  --context-action-content-height: 22px;
   display: flex;
   align-items: stretch;
   min-height: 36px;
@@ -29,6 +30,7 @@
 }
 .context-action-row[data-active="true"] { background: var(--glass-selection); }
 .context-action-row button {
+  appearance: none;
   min-width: 0;
   border: 0;
   border-radius: inherit;
@@ -49,7 +51,7 @@
   display: grid;
   place-items: center end;
   max-width: 42%;
-  padding-inline: var(--keyline-space-4);
+  padding: 0 var(--keyline-space-4);
   font-size: var(--keyline-font-size-caption);
 }
 .context-action-launcher > * {
@@ -62,11 +64,12 @@
   display: inline-flex;
   align-items: center;
   gap: var(--keyline-space-4);
-  padding: var(--keyline-space-4) var(--keyline-space-8);
+  height: var(--context-action-content-height);
+  padding-inline: var(--keyline-space-8);
   border-radius: var(--keyline-radius-pill);
   background: var(--glass-control);
   box-shadow: inset 0 0 0 1px var(--glass-separator);
-  line-height: 1;
+  line-height: var(--context-action-content-height);
   white-space: nowrap;
   opacity: 0;
   transform: translateX(var(--keyline-space-6));
@@ -88,8 +91,8 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: var(--context-action-content-height);
+  height: var(--context-action-content-height);
 }
 .context-color-swatch {
   width: 100%; height: 100%;
@@ -103,6 +106,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--keyline-font-size-caption);
+  line-height: var(--context-action-content-height);
   color: var(--glass-secondary);
 }
 .context-empty {

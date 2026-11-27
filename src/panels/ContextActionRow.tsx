@@ -31,7 +31,7 @@ export function ContextActionRow({ id, index, title, detail, source, feedback, i
       data-part="launcher" data-active={active && launcherActive} disabled={disabled}
       aria-label={`在主面板打开：${title}`} onFocus={() => onFocus(id, true)} onClick={onOpenInLauncher}>
       {caption}
-      <span className="context-action-launcher-label" aria-hidden="true">主面板<OpenInLauncherIcon size={13} /></span>
+      <span className="context-action-launcher-label" aria-hidden="true">主面板<OpenInLauncherIcon size={14} /></span>
     </button>}
   </div>;
 }
