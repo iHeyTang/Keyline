@@ -1,0 +1,36 @@
+import type { ReactNode } from "react";
+
+type Props = {
+  id: string;
+  index: number;
+  title: string;
+  detail?: string;
+  source: string;
+  feedback?: string;
+  icon: ReactNode;
+  active: boolean;
+  launcherActive: boolean;
+  disabled: boolean;
+  onFocus: (id: string, launcher?: boolean) => void;
+  onActivate: (fromPointer: boolean) => void;
+  onOpenInLauncher?: () => void;
+};
+
+export function ContextActionRow({ id, index, title, detail, source, feedback, icon, active, launcherActive,
+  disabled, onFocus, onActivate, onOpenInLauncher }: Props) {
+  const caption = <small className="context-action-source" aria-live="polite">{feedback ?? source}</small>;
+  return <div className="context-action-row" data-active={active}>
+    <button id={`context-action-${index}`} className="context-action-primary" data-choice={id}
+      disabled={disabled} onFocus={() => onFocus(id)} onClick={(event) => onActivate(event.detail > 0)}>
+      <span className="context-action-icon" aria-hidden="true">{icon}</span>
+      <span className="context-action-title" title={detail}>{title}</span>
+      {!onOpenInLauncher && caption}
+    </button>
+    {onOpenInLauncher && <button type="button" className="context-action-launcher" data-choice={id}
+      data-part="launcher" data-active={active && launcherActive} disabled={disabled}
+      aria-label={`在主面板打开：${title}`} onFocus={() => onFocus(id, true)} onClick={onOpenInLauncher}>
+      {caption}
+      <span className="context-action-launcher-label" aria-hidden="true">在主面板打开</span>
+    </button>}
+  </div>;
+}
