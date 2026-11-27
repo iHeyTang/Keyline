@@ -40,13 +40,21 @@ export function AgentComposer({ draft, onDraftChange, composer, label, placehold
     }
     fit();
     let width = input.clientWidth;
+    let frame = 0;
     const resize = new ResizeObserver(() => {
-      if (input.clientWidth === width) return;
-      width = input.clientWidth;
-      fit();
+      if (input.clientWidth === width || frame) return;
+      // A width change can rewrap the draft. Set its new height after resize delivery.
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        width = input.clientWidth;
+        fit();
+      });
     });
     resize.observe(input);
-    return () => resize.disconnect();
+    return () => {
+      resize.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [composer, draft.text]);
 
   function send() {
