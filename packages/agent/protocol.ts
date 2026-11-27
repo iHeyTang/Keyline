@@ -88,7 +88,21 @@ export interface Memory {
   updatedAt: number;
 }
 
-export interface MemoryGraphNode {
+export const MEMORY_KINDS = ["preference", "rule", "constraint", "fact", "goal", "situation"] as const;
+export type MemoryKind = typeof MEMORY_KINDS[number];
+export const MEMORY_TEMPORALITIES = ["ongoing", "recent", "unspecified"] as const;
+export type MemoryTemporality = typeof MEMORY_TEMPORALITIES[number];
+
+interface MemoryAttributes {
+  kind: MemoryKind;
+  temporality: MemoryTemporality;
+  timeExpression: string | null;
+  reportedAt: number;
+  messageId: string | null;
+  validUntil: number | null;
+}
+
+export interface MemoryGraphNode extends MemoryAttributes {
   id: string;
   scope: string;
   key: string;
@@ -110,12 +124,10 @@ export interface MemoryGraph {
   links: MemoryGraphLink[];
 }
 
-export interface MemoryGraphVersion extends Memory {
+export interface MemoryGraphVersion extends Memory, MemoryAttributes {
   version: number;
   validFrom: number | null;
-  validUntil: number | null;
   corrected: number;
-  messageId: string | null;
   quote: string | null;
 }
 

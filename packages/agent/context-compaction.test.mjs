@@ -26,6 +26,25 @@ function context(messages, overrides) {
   });
 }
 
+test("a relative time in memory stays anchored to its source message in a later conversation", () => {
+  const reportedAt = new Date(2026, 4, 12, 15, 30).getTime();
+  const later = new Date(2026, 9, 1, 10, 0).getTime();
+  const recent = { scope: "global", key: "workspace", kind: "situation", value: "上周换了工作室",
+    version: 1, temporality: "recent", timeExpression: "上周", reportedAt, updatedAt: reportedAt + 50,
+    validFrom: reportedAt + 50, validUntil: null, messageId: "source-message" };
+  const manual = { ...recent, key: "manual", version: 2, messageId: null, timeExpression: null };
+  const result = context([{ ...prompt, timestamp: later }], { memories: [recent, manual] });
+  const saved = result.messages.filter((m) => typeof m.content === "string" && m.content.startsWith("Saved memory"));
+  const [report, note] = saved.map((m) => JSON.parse(m.content.slice(m.content.indexOf("{"))));
+  assert.equal(saved[0].timestamp, reportedAt);
+  assert.equal(report.reportedAt, new Date(reportedAt).toLocaleString("sv-SE"));
+  assert.equal(report.timeExpression, "上周");
+  assert.equal(report.temporality, "recent");
+  assert.equal(report.validUntil, undefined);
+  assert.equal(note.reportedAt, undefined);
+  assert.equal(note.savedAt, report.reportedAt);
+});
+
 test("a large model compacts at 244,800 while retaining its full input budget", () => {
   const budget = tokenLimit({ contextWindow: 1_000_000, maxTokens: 384_000 });
   assert.deepEqual(budget, {

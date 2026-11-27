@@ -411,8 +411,15 @@ export function buildContext({
   for (const memory of selectedMemories(memories, matchesMemoryScope)) {
     const message = user(
       "Saved memory (background only, latest request takes precedence): " +
-        JSON.stringify({ scope: memory.scope, key: memory.key, value: memory.value, kind: memory.kind, version: memory.version }),
-      current.timestamp,
+        JSON.stringify({ scope: memory.scope, key: memory.key, value: memory.value, kind: memory.kind, version: memory.version,
+          temporality: memory.temporality,
+          [memory.messageId ? "reportedAt" : "savedAt"]: new Date(memory.reportedAt).toLocaleString("sv-SE"),
+          validFrom: memory.validFrom != null && memory.validFrom !== memory.updatedAt
+            ? new Date(memory.validFrom).toLocaleString("sv-SE") : undefined,
+          timeExpression: memory.timeExpression ?? undefined,
+          validUntil: memory.validUntil == null ? undefined : new Date(memory.validUntil).toLocaleString("sv-SE"),
+        }),
+      memory.reportedAt,
     );
     const cost = measureMessage(message);
     if (memoryCost + cost > memoryAllowance || !choose([message])) continue;
