@@ -1,6 +1,7 @@
 import { compile, type TopLevelSpec } from "vega-lite";
 import { loader, parse, View } from "vega";
 import { expressionInterpreter } from "vega-interpreter";
+import { prepareXAxis } from "./agent-chart-axis";
 import { attachPathHover, type ChartTooltip } from "./agent-chart-hover";
 import { readChart } from "./agent-visual-source";
 
@@ -26,10 +27,11 @@ export async function renderChart(source: string, width: number, palette: Visual
     font: palette.font, view: { stroke: null },
     axis: { gridColor: palette.muted, gridOpacity: 0.20, domainColor: palette.muted, tickColor: palette.muted,
       labelColor: palette.muted, titleColor: palette.ink, labelFontSize: 11, titleFontSize: 11, titlePadding: 8 },
-    axisX: { labelAngle: 0, labelOverlap: "greedy" },
+    axisX: { labelAngle: 0 },
     legend: { labelColor: palette.muted, titleColor: palette.ink, orient: "bottom", labelLimit: 170 },
     mark: { color: palette.accent, tooltip: true },
   } });
+  const fitXAxis = prepareXAxis(compiled);
   const offline = loader();
   offline.load = offline.sanitize = async () => { throw new Error("图表仅使用内联数据。"); };
   const continuous = "mark" in input && ["line", "area"].includes(typeof input.mark === "string" ? input.mark : input.mark.type);
@@ -40,6 +42,7 @@ export async function renderChart(source: string, width: number, palette: Visual
   });
   try {
     await view.initialize(container).description(label).runAsync();
+    await fitXAxis?.(view);
     const detach = continuous ? attachPathHover(view, container, chartPadding, onTooltip) : undefined;
     return { caption, label, dispose() { detach?.(); view.finalize(); } };
   } catch (error) {
