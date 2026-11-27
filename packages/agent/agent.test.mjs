@@ -75,9 +75,9 @@ async function localModel(t, respond, {
   const summaryPayloads = [];
   const server = createServer(async (request, response) => {
     try {
-      let raw = "";
-      for await (const chunk of request) raw += chunk;
-      const payload = JSON.parse(raw);
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       assert.equal(request.headers.authorization, authorization);
       if (webTools && request.url.startsWith("/v1/tools/")) {
         const result = webTools(request.url, payload);
@@ -1253,7 +1253,8 @@ test("provides capability facts without writing the reply or displaying internal
         assert.deepEqual(facts, focus === "product" ? { focus } : {
           focus, desktopHelp: "available", workExamples: [
             "summarize shared text or documents", "compare materials the user supplies",
-            "draft or revise text", "read and explain an image the user shares",
+            "draft or revise text", "present supplied data as a chart in the conversation",
+            "illustrate a process or a sequence of interactions", "read and explain an image the user shares",
           ],
         });
         assert.match(system, /Write a fresh reply in your own words/);

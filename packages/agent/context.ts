@@ -345,7 +345,10 @@ export function buildContext({
   const available = target - mandatory - groupCost(evidence);
   const summaryCost = summary ? measureMessage(summary) : 0;
   const summaryReserve = summaryCost <= available ? summaryCost : 0;
-  if (latest.length && latestCost > available - summaryReserve) {
+  // Keep a small, complete latest exchange under the actual model ceiling.
+  // A soft target (especially after a retry) must not discard a short tool result.
+  const fitsUnabridged = latestCost <= ENVELOPE_RESERVE && mandatory + groupCost(evidence) + latestCost <= hardLimit;
+  if (latest.length && !fitsUnabridged && latestCost > available - summaryReserve) {
     const compact = compactToolTurn(latest, available - summaryReserve, hardLimit - mandatory - groupCost(evidence), archiveToolResult, current.timestamp);
     compactedToolCalls.push(...compact.compacted);
     latest = compact.messages;
