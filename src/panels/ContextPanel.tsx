@@ -166,11 +166,17 @@ export function ContextPanel() {
         ? [list.offsetLeft + list.clientLeft + items.offsetLeft, list.offsetTop + list.clientTop, items.offsetWidth, list.clientHeight] : null;
       if (menu.offsetHeight > 0) resize(menu.offsetHeight, bounds);
     };
-    const observer = new ResizeObserver(fit);
+    fit();
+    // Reserving the overlay gutter can rewrap a row. Apply those layout writes outside observer delivery.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    });
     observer.observe(menu);
     observer.observe(list);
     observer.observe(items);
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   }, [snapshot, showingDetail, busy, registeredActions.length, commands.length]);
 
   useEffect(() => {
