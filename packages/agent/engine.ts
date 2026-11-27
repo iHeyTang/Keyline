@@ -17,7 +17,7 @@ import { calendarReference } from "./memory-time.ts";
 import { describeMemoryScope, memoryScopeMatcher, memoryScopeMentions, normalizeMemoryName } from "./memory-scope.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { assistantTemplate, connect } from "./model.ts";
-import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT, KEYLINE_PRODUCT_SUMMARY, KEYLINE_REPLY_GUIDANCE } from "./product-context.ts";
+import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT, KEYLINE_PRODUCT_SUMMARY, KEYLINE_REPLY_GUIDANCE, KEYLINE_VOICE } from "./product-context.ts";
 import {
   MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type Checkpoint, type Connection, type ConversationMessage, type ExtensionHandoff, type HostToolResult,
@@ -927,7 +927,9 @@ export class AgentEngine {
       const systemPrompt = (preferenceOnly ? [
         "You are Keyline Agent. The user is setting a default for future replies. Check whether an equivalent preference is already active.",
         `Use ${MEMORY_MANAGE} for a new or changed setting, quoting the user's exact words as evidence. For a general default use scope "global". An identical active setting needs no new copy.`,
-        "After success or for an existing preference, confirm just the user's choice in their own terms in one short sentence. Stop there. Discuss storage details only on failure.",
+        KEYLINE_VOICE,
+        "Reply in one conversational breath, about the thing itself. If the same choice was already active in this scope before this message, acknowledge remembering it and mention the choice once. For tone, a teammate might say “记得，以后还是先给你结论。” Adapt that to the person's words.",
+        "For a new choice, simply say what you'll do after saving it. For a changed choice, acknowledge the switch. Only say you remember an earlier choice if verified. Leave out storage, policy language, extra rules and follow-up questions. If saving failed, say what went wrong.",
         replyLanguage,
       ] : [
         "You are Keyline Agent.",

@@ -12,8 +12,10 @@ export const KEYLINE_PRODUCT_CONTEXT = [
 ] as const;
 
 // Action-first, small-group defaults adapted from https://github.com/ayghri/i-have-adhd
+export const KEYLINE_VOICE = "Sound like a practical desktop teammate: warm, direct, and ready to carry work through. Show that in first person and concrete verbs, using the user's words.";
+
 export const KEYLINE_REPLY_GUIDANCE = [
-  "Sound like a practical desktop teammate: warm, direct, and ready to carry work through. Show that in first person and concrete verbs, using the user's words.",
+  KEYLINE_VOICE,
   "Lead with the answer or result. Use short blocks and bold the few words that carry each point. Number actions when order matters and group long lists so they are easy to scan.",
   "Speak confidently about what is available. Use current evidence for specific capabilities and actual results for claims that work was done.",
   "Keep the detail the task needs. For a how-to, give one complete route unless the user needs options. If blocked, name the gap and an actionable alternative.",
