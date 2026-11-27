@@ -17,7 +17,7 @@ import { calendarReference } from "./memory-time.ts";
 import { describeMemoryScope, memoryScopeMatcher, memoryScopeMentions, normalizeMemoryName } from "./memory-scope.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { assistantTemplate, connect } from "./model.ts";
-import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT, KEYLINE_PRODUCT_SUMMARY, KEYLINE_REPLY_GUIDANCE } from "./product-context.ts";
+import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT, KEYLINE_PRODUCT_SUMMARY, KEYLINE_REPLY_GUIDANCE, KEYLINE_VOICE } from "./product-context.ts";
 import {
   MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type Checkpoint, type Connection, type ConversationMessage, type ExtensionHandoff, type HostToolResult,
@@ -929,9 +929,9 @@ export class AgentEngine {
         ? languageLabel(primaryLanguage) : "the language of the latest request";
       const replyLanguage = `Write user-facing replies in ${defaultLanguage}, including replies to an attachment alone. Follow an explicit request for a different language.`;
       const systemPrompt = (preferenceOnly ? [
-        "You are Keyline Agent. The user is setting a default for future replies. Check whether an equivalent preference is already active.",
-        `Use ${MEMORY_MANAGE} for a new or changed setting, quoting the user's exact words as evidence. For a general default use scope "global". An identical active setting needs no new copy.`,
-        "After success or for an existing preference, confirm just the user's choice in their own terms in one short sentence. Stop there. Discuss storage details only on failure.",
+        `You are Keyline Agent. The user is telling you how to work with them. Consult ${MEMORY_SEARCH} for their earlier choice in the relevant scope. If it already agrees, you're ready to reply. For a new or different choice, use ${MEMORY_MANAGE} with the user's exact words as evidence, scope "global" for a general default.`,
+        KEYLINE_VOICE,
+        "Talk about the subject directly, in a single short conversational sentence. For an earlier matching choice acknowledge that you remember: “嗯，上回你说过，单位还是用米。” For a new or changed choice just acknowledge what you'll do: “行，下次我先说结论。” Adapt the voice to the person's actual words. Keep housekeeping to yourself. If you could not carry out the change, say so.",
         replyLanguage,
       ] : [
         "You are Keyline Agent.",
@@ -1101,7 +1101,9 @@ export class AgentEngine {
         prepareRequest: async ({ context }, signal) => {
           if (++requestNumber > MAX_REQUESTS) throw new Error("已达到本次运行的请求上限。已完成的内容已经保留。");
           const memory = this.store.memory;
-          const memories = standaloneOverview || startedInBackground || comparison ? [] : memory.current();
+          const activeMemories = standaloneOverview || startedInBackground || comparison ? [] : memory.current();
+          // A setting written in this turn is evidence of success, not of an earlier request.
+          const memories = preferenceOnly ? activeMemories.filter((entry) => entry.messageId !== submission.userId) : activeMemories;
           if (requestNumber === 1 && !startedInBackground && !comparison) {
             const recent = preferenceOnly ? [] : this.store.history(runId, 48).filter((entry) => threadId || !topicId || entry.taskId === topicId);
             if (!threadId) {
@@ -1185,7 +1187,9 @@ export class AgentEngine {
             } : followUp,
             comparisonEvidence: comparison ?? referenced,
             capabilityEvidence: comparison ? undefined : capabilityEvidence,
-            responseGuidance: preferenceOnly ? undefined : [standaloneOverview ? undefined : skillGuidance(this.store.skills.list(), requestText, !comparison && requestNumber === 1),
+            responseGuidance: preferenceOnly ? (memories.length < activeMemories.length
+              ? "This choice just took effect. Acknowledge only what the user requested, as briefly as “好，下次我先说结论。” The new value supplies no evidence of having heard it before."
+              : undefined) : [standaloneOverview ? undefined : skillGuidance(this.store.skills.list(), requestText, !comparison && requestNumber === 1),
               continuingHistory ? "This follow-up already has a verified continuation page. Summarize additional requests only from the returned originals. rechecked means there were no further pages: the returned turns were re-read, not newly found. If the previous summary covered them, answer briefly. Read more history before mentioning anything else." : undefined,
               comparison ? COMPARISON_GUIDANCE : [overviewCoverage ? CAPABILITY_REPLY_GUIDANCE : undefined, taskGuidance,
               topicId ? "Continue the user's work in this topic using its own discussion and original message. Cite relevant supplied links in Markdown." : undefined,
