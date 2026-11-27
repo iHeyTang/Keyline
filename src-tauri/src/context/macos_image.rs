@@ -22,13 +22,15 @@ fn file_path(value: &str) -> Option<PathBuf> {
     url.to_file_path().ok()
 }
 
-fn file_image(path: &Path) -> Option<ContextImage> {
+pub(super) fn file_image(path: &Path) -> Option<ContextImage> {
     let info = fs::symlink_metadata(path).ok()?;
     if !info.is_file() || info.len() > MAX_IMAGE_BYTES as u64 {
         return None;
     }
-    let file = File::open(path).ok()?;
-    let mut bytes = Vec::with_capacity(info.len() as usize);
+    let mut file = File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    (&mut file).take(26).read_to_end(&mut bytes).ok()?;
+    ContextImage::format(&bytes)?;
     file.take(MAX_IMAGE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
@@ -67,7 +69,7 @@ fn finder_item_path(
     Some(folder.join(name))
 }
 
-fn finder_hit_path(
+pub(super) fn finder_hit_path(
     reader: &AxReader,
     path: &[AxNode],
     window: Option<&CfObject>,
@@ -83,11 +85,11 @@ pub(super) fn finder_files(
     path: &[AxNode],
     window: Option<&CfObject>,
     pid: i32,
+    hit: Option<PathBuf>,
 ) -> Vec<ContextFile> {
     use super::pid_of;
     const LIMIT: usize = 6;
 
-    let hit = finder_hit_path(reader, path, window);
     let mut paths = path
         .iter()
         .filter(|node| {
@@ -129,9 +131,6 @@ pub(super) fn capture(
     pid: i32,
     point: Point,
 ) -> Option<ContextImage> {
-    if app_id == "com.apple.finder" {
-        return finder_hit_path(reader, path, window).and_then(|path| file_image(&path));
-    }
     let target = path
         .iter()
         .take_while(|node| {

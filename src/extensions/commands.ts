@@ -43,6 +43,7 @@ export type PackageViewCommand = MenuEntry & {
 
 export type PackageCommand = PackageViewCommand | (MenuEntry & {
   kind: "registered";
+  mainView: PackageViewTarget;
   run(): Promise<string | undefined>;
 });
 

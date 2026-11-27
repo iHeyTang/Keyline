@@ -27,7 +27,7 @@ static int sampleSRGB(CGImageRef image, CGFloat fractionX, CGFloat fractionY) {
 // Called on the context capture worker, before the panel becomes visible.
 int keyline_pointer_color(double x, double y) {
     @autoreleasepool {
-        if (!CGPreflightScreenCaptureAccess()) return -1;
+        if (!CGPreflightScreenCaptureAccess()) return -2; // Permission is requested only on an explicit menu click.
         CGRect region = CGRectMake(floor(x), floor(y), 1, 1);
         CGFloat fx = x - region.origin.x, fy = y - region.origin.y;
         if (@available(macOS 14.0, *)) {

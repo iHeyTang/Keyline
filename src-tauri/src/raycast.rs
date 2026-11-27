@@ -147,6 +147,7 @@ impl ContextRegistration {
 
     fn launch_context(&self, mut context: ContextSnapshot) -> ContextSnapshot {
         context.pointer_color = None;
+        context.missing_permissions.clear();
         if !self.include_selection && self.selection_argument.is_none() {
             context.selected_text = None;
         }

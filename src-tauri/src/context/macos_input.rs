@@ -16,6 +16,8 @@ const KEY_MODIFIERS: u64 = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20) | (1 <<
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
+    fn keyline_set_context_cursor_region(window: *mut c_void, x: f64, y: f64, width: f64, height: f64);
+    fn keyline_refresh_context_cursor();
     fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
     fn CGEventGetFlags(event: *mut c_void) -> u64;
 }
@@ -41,14 +43,18 @@ pub(crate) fn set_passive_menu(window: &WebviewWindow, context: Option<(String, 
     let _ = window.run_on_main_thread(move || sync_pointer_monitors(&app));
 }
 
-pub(crate) fn resize_passive_menu(app: &AppHandle, bounds: [f64; 4]) {
+pub(crate) fn resize_passive_menu(window: &WebviewWindow, bounds: [f64; 4], actions: Option<[f64; 4]>) {
     if let Ok(mut menu) = PASSIVE_MENU.lock() {
         let Some(menu) = menu.as_mut() else { return; };
-        if menu.bounds == bounds { return; }
         menu.bounds = bounds;
     }
+    // Called after the native frame is updated on the main thread.
+    if let Ok(native) = window.ns_window() {
+        let [x, y, w, h] = actions.unwrap_or_default();
+        unsafe { keyline_set_context_cursor_region(native, bounds[0] + x, bounds[1] + y, w, h) };
+    }
     // A menu growing against a screen edge may move under a stationary cursor.
-    sync_pointer_position(app);
+    sync_pointer_position(window.app_handle());
 }
 
 fn sync_pointer_position(app: &AppHandle) {
@@ -65,6 +71,7 @@ pub(crate) fn is_passive_menu() -> bool {
 fn sync_pointer_monitors(app: &AppHandle) {
     POINTER_MONITORS.with_borrow_mut(|monitors| {
         if !is_passive_menu() {
+            unsafe { keyline_set_context_cursor_region(std::ptr::null_mut(), 0.0, 0.0, 0.0, 0.0) };
             for token in monitors.drain(..) {
                 // These tokens come from the matching NSEvent monitor registration below.
                 unsafe { NSEvent::removeMonitor(&token); }
@@ -107,6 +114,9 @@ pub(super) fn pointer_moved(app: &AppHandle, point: Point) {
     current.pointer = local;
     let id = current.context_id.clone();
     drop(menu);
+    // Held right-button gestures arrive on the event-tap thread, ordinary
+    // motion on AppKit's main thread. Both update the same native cursor.
+    let _ = app.run_on_main_thread(|| unsafe { keyline_refresh_context_cursor() });
     let position = local.map(|[x, y]| serde_json::json!({ "x": x, "y": y }));
     let _ = app.emit_to("context", "context-menu-pointer", serde_json::json!({
         "contextId": id, "position": position,

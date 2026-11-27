@@ -27,6 +27,9 @@ function parseCommands(value: unknown): MatchCommand[] {
     const swatch = typeof item.swatch === "string" && /^#[0-9a-f]{6}$/i.test(item.swatch) ? item.swatch : undefined;
     const command = { id: item.id, title: item.title, detail, enterLabel, swatch };
     ids.add(item.id);
+    if (action?.kind === "requestContextAccess" && action.input === "pointerColor") {
+      return [{ ...command, action: { kind: "requestContextAccess", input: action.input } }];
+    }
     if (action?.kind === "copy" && typeof action.text === "string" && action.text.length <= 96 * 1024) {
       return [{ ...command, action: { kind: "copy", text: action.text, record: jsonPayload(action.record) } }];
     }

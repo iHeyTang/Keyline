@@ -20,8 +20,9 @@ export function SettingsHeading({ id, title, description, actions }: {
   );
 }
 
-export function SettingsGroup({ title, children, className = "" }: {
+export function SettingsGroup({ title, actions, children, className = "" }: {
   title?: string;
+  actions?: ReactNode;
   children: ReactNode;
   className?: string;
 }) {
@@ -29,7 +30,9 @@ export function SettingsGroup({ title, children, className = "" }: {
   if (!title) return surface;
   return (
     <section className="settings-section">
-      <h2>{title}</h2>
+      {actions
+        ? <div className="settings-section-heading"><h2>{title}</h2>{actions}</div>
+        : <h2>{title}</h2>}
       {surface}
     </section>
   );

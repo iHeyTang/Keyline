@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { matchingMemories } from "./memory-recall.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { describeMemoryScope, memoryScopeMentions, normalizeMemoryName } from "./memory-scope.ts";
-import { boundText, type Memory, type MemoryGraph, type MemoryGraphLink, type MemoryGraphVersion } from "./protocol.ts";
+import { boundText, type Memory, type MemoryGraph, type MemoryGraphLink, type MemoryGraphVersion,
+  type MemoryKind, type MemoryTemporality } from "./protocol.ts";
 import { BUILTIN_NAMES, canonicalToolName } from "./tool-names.ts";
 
 export const CREDENTIAL_IN_MEMORY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\b(?:Bearer\s+|sk-(?:proj-)?|ghp_|github_pat_|xox[baprs]-)[a-z0-9_.-]{16,}/i;
 
-export const MEMORY_KINDS = ["preference", "rule", "constraint", "fact", "goal"] as const;
+export { MEMORY_KINDS, MEMORY_TEMPORALITIES } from "./protocol.ts";
 export const MEMORY_OPERATIONS = ["save", "update", "end", "correct", "forget"] as const;
 export const MEMORY_VIEWS = ["current", "timeline", "why"] as const;
-type MemoryKind = typeof MEMORY_KINDS[number];
 export type MemoryOperation = typeof MEMORY_OPERATIONS[number];
 export type MemoryView = typeof MEMORY_VIEWS[number];
 
@@ -21,17 +22,10 @@ interface Item {
   forgotten: number;
 }
 
-export interface MemoryVersion extends Memory {
+export interface MemoryVersion extends MemoryGraphVersion {
   id: string;
-  version: number;
-  kind: MemoryKind;
-  validFrom: number | null;
-  validUntil: number | null;
   revisedAt: number | null;
   revisedBy: string | null;
-  corrected: number;
-  messageId: string | null;
-  quote: string | null;
 }
 
 type MemoryRelation = "caused_by" | "depends_on";
@@ -43,8 +37,10 @@ export interface MemoryChange {
   source: string;
   value?: string;
   kind?: MemoryKind;
+  temporality?: MemoryTemporality;
+  timeExpression?: string;
   effectiveAt?: number;
-  validUntil?: number;
+  validUntil?: number | null;
   expectedVersion?: number;
   evidence?: { messageId: string; quote: string };
   relation?: { kind: MemoryRelation; targetId: string };
@@ -66,9 +62,11 @@ export interface Episode {
   refs: string[];
 }
 
-const versionFields = `i.id, i.scope, i.key, i.kind, v.version, v.value, v.source,
-  v.valid_from AS validFrom, v.valid_until AS validUntil, v.recorded_at AS updatedAt,
-  v.revised_at AS revisedAt, v.revised_by AS revisedBy, v.corrected, v.message_id AS messageId, v.quote`;
+const temporalFields = `v.temporality, v.time_expression AS timeExpression, v.valid_until AS validUntil,
+  v.message_id AS messageId, COALESCE((SELECT m.created_at FROM messages m WHERE m.id = v.message_id), v.recorded_at) AS reportedAt`;
+const versionFields = `i.id, i.scope, i.key, i.kind, v.version, v.value, v.source, ${temporalFields},
+  v.valid_from AS validFrom, v.recorded_at AS updatedAt,
+  v.revised_at AS revisedAt, v.revised_by AS revisedBy, v.corrected, v.quote`;
 
 function asMemory({ scope, key, value, source, updatedAt }: Memory): Memory {
   return { scope, key, value, source, updatedAt };
@@ -100,7 +98,9 @@ export class MemoryStore {
         version INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL REFERENCES memory_items(id),
         value TEXT NOT NULL, source TEXT NOT NULL, valid_from INTEGER, valid_until INTEGER,
         recorded_at INTEGER NOT NULL, message_id TEXT REFERENCES messages(id), quote TEXT,
-        revised_at INTEGER, revised_by TEXT REFERENCES messages(id), corrected INTEGER NOT NULL DEFAULT 0
+        revised_at INTEGER, revised_by TEXT REFERENCES messages(id), corrected INTEGER NOT NULL DEFAULT 0,
+        temporality TEXT NOT NULL DEFAULT 'unspecified' CHECK (temporality IN ('unspecified','recent','ongoing')),
+        time_expression TEXT
       ) STRICT;
       CREATE INDEX IF NOT EXISTS memory_versions_item ON memory_versions(item_id, version DESC);
       CREATE TABLE IF NOT EXISTS memory_relations (
@@ -126,6 +126,14 @@ export class MemoryStore {
       CREATE INDEX IF NOT EXISTS memory_episodes_task ON memory_episodes(task_id);
       CREATE VIRTUAL TABLE IF NOT EXISTS memory_episode_index USING fts5(run_id UNINDEXED, body, tokenize=trigram);
     `);
+    const columns = this.db.prepare("PRAGMA table_info(memory_versions)").all();
+    if (!columns.some(({ name }) => name === "temporality")) {
+      this.db.exec(`ALTER TABLE memory_versions ADD COLUMN temporality TEXT NOT NULL DEFAULT 'unspecified'
+        CHECK (temporality IN ('unspecified','recent','ongoing'))`);
+    }
+    if (!columns.some(({ name }) => name === "time_expression")) {
+      this.db.exec("ALTER TABLE memory_versions ADD COLUMN time_expression TEXT");
+    }
     if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memory'").get()) {
       const oldRows = this.db.prepare("SELECT scope, key, value, source, updated_at AS updatedAt FROM memory ORDER BY updated_at")
         .all() as unknown as Memory[];
@@ -161,7 +169,7 @@ export class MemoryStore {
 
   graph(at = Date.now()): MemoryGraph {
     const graphNodes = `
-      SELECT i.id, i.scope, i.key, v.version, substr(trim(v.value), 1, 120) AS value,
+      SELECT i.id, i.scope, i.key, i.kind, v.version, ${temporalFields}, substr(trim(v.value), 1, 120) AS value,
         (v.valid_from IS NULL OR v.valid_from <= ?1) AND (v.valid_until IS NULL OR v.valid_until > ?1) AS active
       FROM memory_items i JOIN memory_versions v ON v.version = COALESCE(
         (SELECT version FROM memory_versions
@@ -226,7 +234,7 @@ export class MemoryStore {
       if (!item || item.forgotten) return { status: "missing", previous };
       this.db.prepare("UPDATE memory_items SET forgotten = 1 WHERE id = ?").run(item.id);
       // A source quote attached to a relation may repeat the forgotten value.
-      this.db.prepare(`UPDATE memory_versions SET message_id = NULL, quote = NULL WHERE version IN (
+      this.db.prepare(`UPDATE memory_versions SET message_id = NULL, quote = NULL, time_expression = NULL WHERE version IN (
         SELECT r.version FROM memory_relations r JOIN memory_versions v ON v.version = r.target_version WHERE v.item_id = ?
       )`).run(item.id);
       this.db.prepare("DELETE FROM memory_versions WHERE item_id = ?").run(item.id);
@@ -246,10 +254,20 @@ export class MemoryStore {
     if (change.value === undefined) throw new Error("记忆内容不能为空。");
     const validFrom = change.operation === "correct" && change.effectiveAt === undefined ? previous?.validFrom ?? null
       : effectiveAt;
-    const validUntil = change.validUntil ?? (change.operation === "correct" ? previous?.validUntil : null) ?? null;
+    // A new report after expiry can start a new interval. Editing a live record keeps its deadline.
+    const startsAfterExpiry = change.operation === "save" && previous?.validUntil != null && previous.validUntil <= effectiveAt;
+    const validUntil = change.validUntil === undefined ? (startsAfterExpiry ? null : previous?.validUntil ?? null) : change.validUntil;
+    const temporality = change.temporality ?? previous?.temporality ?? "unspecified";
+    const timeExpression = change.timeExpression ?? null;
+    if (timeExpression !== null && (!timeExpression.trim() || !change.evidence?.quote.includes(timeExpression))) {
+      throw new Error("记忆中的时间表述须来自用户原话。");
+    }
     if (validUntil !== null && validUntil <= (validFrom ?? now)) throw new Error("结束时间须晚于生效时间。");
+    const freshTemporalReport = change.evidence && change.evidence.messageId !== previous?.messageId &&
+      (temporality === "recent" || timeExpression !== null);
     if (previous && previous.value === change.value && previous.kind === (change.kind ?? previous.kind) &&
-        change.operation === "save" && previous.validUntil === validUntil && change.effectiveAt === undefined && !change.relation) {
+        change.operation === "save" && previous.validUntil === validUntil && change.effectiveAt === undefined && !change.relation &&
+        previous.temporality === temporality && (!change.evidence || previous.timeExpression === timeExpression) && !freshTemporalReport) {
       return { status: "unchanged", previous, record: previous };
     }
     if (!item || item.forgotten) {
@@ -278,9 +296,10 @@ export class MemoryStore {
       }
     }
     const result = this.db.prepare(`INSERT INTO memory_versions
-      (item_id, value, source, valid_from, valid_until, recorded_at, message_id, quote) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      (item_id, value, source, valid_from, valid_until, recorded_at, message_id, quote, temporality, time_expression)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(item.id, change.value, change.source, previous && change.operation !== "correct" ? effectiveAt : validFrom,
-        validUntil, now, change.evidence?.messageId ?? null, change.evidence?.quote ?? null);
+        validUntil, now, change.evidence?.messageId ?? null, change.evidence?.quote ?? null, temporality, timeExpression);
     if (previous) {
       this.db.prepare(`INSERT INTO memory_relations
         SELECT ?, target_version, kind FROM memory_relations WHERE version = ? AND (? IS NULL OR kind != ?)`)
@@ -448,14 +467,8 @@ export class MemoryStore {
 }
 
 export function searchMemory(versions: MemoryVersion[], query: string, matchesScope: (scope: string) => boolean) {
-  const terms = textTerms(query);
-  const text = normalizeMemoryName(query);
-  return versions.filter(({ scope }) => matchesScope(scope)).map((row) => {
-    const body = normalizeMemoryName([row.key, row.value].join(" "));
-    const score = (body.includes(text) ? 4 : 0) + terms.filter((term) => body.includes(term)).length;
-    return { row, score };
-  }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score || b.row.version - a.row.version)
-    .slice(0, 8).map(({ row: { id, version, scope, key, kind, value, validFrom, validUntil } }) => ({
-      id, version, scope, key, kind, value: boundText(value, 300), validFrom, validUntil,
+  return matchingMemories(versions.filter(({ scope }) => matchesScope(scope)), query)
+    .slice(0, 8).map(({ id, version, scope, key, kind, value, temporality, timeExpression, reportedAt, validFrom, validUntil }) => ({
+      id, version, scope, key, kind, value: boundText(value, 300), temporality, timeExpression, reportedAt, validFrom, validUntil,
     }));
 }

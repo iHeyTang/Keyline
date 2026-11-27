@@ -1,13 +1,36 @@
-import { memo, useId, useMemo } from "react";
+import { createContext, memo, useContext, useId, useMemo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
+import { AgentVisual, type AgentVisualSpec } from "./AgentVisual";
+import { visualKind } from "./agent-visual-source";
 
 interface AgentMarkdownProps {
   text: string;
   incomplete: boolean;
   onOpenLink: (href: string) => void;
+  onOpenVisual?: (visual: AgentVisualSpec) => void;
 }
+
+const VisualContext = createContext<{ lines?: string[]; onOpenVisual?: AgentMarkdownProps["onOpenVisual"] }>({});
+
+const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
+  const { lines, onOpenVisual } = useContext(VisualContext);
+  const code = node?.children.length === 1 ? node.children[0] : undefined;
+  if (code?.type !== "element" || code.tagName !== "code") return <pre {...props}>{children}</pre>;
+  const classes = code.properties.className;
+  const kind = Array.isArray(classes) ? classes.map((name) => visualKind(String(name).replace(/^language-/, ""))).find(Boolean) : undefined;
+  if (!kind) return <pre {...props}>{children}</pre>;
+  if (lines && node?.position) {
+    const opening = lines[node.position.start.line - 1]?.match(/(`{3,}|~{3,})/)?.[1];
+    const closing = lines[node.position.end.line - 1]?.match(/^[\s>]*(`{3,}|~{3,})\s*$/)?.[1];
+    if (!opening || !closing || closing[0] !== opening[0] || closing.length < opening.length) {
+      return <p className="agent-visual-pending" role="status">正在生成图表…</p>;
+    }
+  }
+  const source = code.children.map((part) => part.type === "text" ? part.value : "").join("").trimEnd();
+  return <AgentVisual visual={{ kind, source }} onOpenVisual={onOpenVisual} />;
+};
 
 const internalLink = /^keyline:\/\/(message|task)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$/u;
 
@@ -33,10 +56,12 @@ function externalUrl(href: string): string | undefined {
   }
 }
 
-export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onOpenLink }: AgentMarkdownProps) {
+export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
   const footnotePrefix = `agent-footnote-${useId()}-`;
   const footnoteLabelId = `${footnotePrefix}label`;
+  const visuals = useMemo(() => ({ lines: incomplete ? text.split("\n") : undefined, onOpenVisual }), [incomplete, text, onOpenVisual]);
   const components = useMemo<Components>(() => ({
+    pre: MarkdownPre,
     a: ({ node: _, href, children, "aria-describedby": description, ...attributes }) => {
       if (!href) return <span>{children}</span>;
       if (href.startsWith(`#${footnotePrefix}`)) {
@@ -57,7 +82,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
   }), [footnoteLabelId, footnotePrefix, onOpenLink]);
 
   return <div className="agent-answer agent-markdown">
-    <Markdown
+    <VisualContext.Provider value={visuals}><Markdown
       skipHtml
       remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
       remarkRehypeOptions={{
@@ -74,6 +99,6 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
       components={components}
     >
       {incomplete ? remend(text, { katex: false, linkMode: "text-only", singleTilde: false }) : text}
-    </Markdown>
+    </Markdown></VisualContext.Provider>
   </div>;
 });

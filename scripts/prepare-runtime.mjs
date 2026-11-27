@@ -87,6 +87,11 @@ const compiled = await Promise.all([
   build({
     ...runtimeBuildOptions,
     entryPoints: { "agent-runner": "packages/agent/index.ts", "extension-command-runner": "runtime/extension-command-runner.mjs" },
+    define: {
+      ...runtimeBuildOptions.define,
+      KEYLINE_BUILTIN_SKILLS: JSON.stringify(["data-charts", "mermaid-diagrams"].map((id) =>
+        readFileSync(path.join("packages", "agent", "skills", id, "SKILL.md"), "utf8"))),
+    },
     format: "esm",
     outExtension: { ".js": ".mjs" },
     banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },

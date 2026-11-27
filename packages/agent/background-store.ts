@@ -256,6 +256,20 @@ export class BackgroundStore {
       WHERE source_run_id = ? AND ${HAS_VISIBLE_WORK} ORDER BY rowid DESC LIMIT 4`).all(runId) as unknown as TaskRow[]).map(taskFromRow);
   }
 
+  foregroundAtMessage(runId: string, messageId: string) {
+    const row = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE source_run_id = ? AND mode = 'foreground' AND source_message_id = ?
+      ORDER BY rowid DESC LIMIT 1`).get(runId, messageId) as TaskRow | undefined;
+    return row ? taskFromRow(row) : undefined;
+  }
+
+  topicIdsForSourceRuns(runIds: string[]) {
+    return this.db.prepare(`SELECT id FROM background_tasks
+      WHERE source_run_id IN (SELECT value FROM json_each(?)) AND mode = 'foreground'
+        AND EXISTS (SELECT 1 FROM runs WHERE topic_id = background_tasks.id)`)
+      .all(JSON.stringify(runIds)).map(({ id }) => String(id));
+  }
+
   fromTopic(topicId: string) {
     return (this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
       WHERE mode IS NULL AND source_run_id IN (SELECT id FROM runs WHERE topic_id = ?)

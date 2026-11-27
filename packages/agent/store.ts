@@ -3,6 +3,7 @@ import { mkdirSync, openSync, closeSync, readSync, readdirSync, rmSync, writeFil
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
+import { SkillStore } from "./skills.ts";
 import { makeCheckpoint } from "./context.ts";
 import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.ts";
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
@@ -20,13 +21,48 @@ interface ArtifactRecord extends Artifact {
 
 interface ArchivedTurn {
   runId: string;
-  userMessageId: string;
+  userMessageId?: string;
   replyMessageId?: string;
   createdAt: number;
   status: RunStatus;
   request: string;
   reply?: string;
   refs: Artifact[];
+}
+
+export interface HistorySearchOptions {
+  query?: string;
+  scope?: "archive" | "current" | "all";
+  role?: "user" | "assistant" | "both";
+  order?: "oldest" | "newest";
+  since?: number;
+  until?: number;
+  limit?: number;
+  cursor?: string;
+  continuePrevious?: boolean;
+  /** Internal follow-up verification of the last page after all matches were visited. */
+  recheckExhausted?: boolean;
+}
+
+interface HistoryBrowseState extends HistorySearchOptions {
+  sourceRunId?: string;
+  ceiling?: number;
+  pageCursor?: string;
+  totalMatches?: number;
+}
+
+interface HistoryPage {
+  turns: ArchivedTurn[];
+  totalMatches?: number;
+  hasMore: boolean;
+  nextCursor?: string;
+  continuation?: "missing" | "exhausted" | "resumed" | "rechecked";
+}
+
+export interface ContextSummary {
+  text: string;
+  coveredRuns: string[];
+  sourceRuns: string[];
 }
 
 export interface HistoricalRun extends Omit<Run, "tools" | "artifacts" | "thinking" | "phase" | "draftText"> {
@@ -166,13 +202,16 @@ export class AgentStore {
   private readonly blobs: string;
   private readonly background: BackgroundStore;
   readonly memory: MemoryStore;
+  readonly skills: SkillStore;
 
   constructor(directory: string) {
     this.blobs = join(directory, "artifacts");
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     mkdirSync(this.blobs, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(directory, "agent.sqlite"));
+    this.db.function("history_safe", { deterministic: true }, (text) => Number(!CREDENTIAL_IN_MEMORY.test(String(text ?? ""))));
     this.memory = new MemoryStore(this.db);
+    this.skills = new SkillStore(this.db);
     this.background = new BackgroundStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
@@ -195,6 +234,10 @@ export class AgentStore {
       CREATE TABLE IF NOT EXISTS artifacts (
         id TEXT PRIMARY KEY, run_id TEXT REFERENCES runs(id), name TEXT NOT NULL,
         mime_type TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS search_result_archives (
+        run_id TEXT NOT NULL REFERENCES runs(id), tool_call_id TEXT NOT NULL,
+        artifact_id TEXT NOT NULL UNIQUE REFERENCES artifacts(id), PRIMARY KEY (run_id, tool_call_id)
       ) STRICT;
       CREATE TABLE IF NOT EXISTS tool_executions (
         run_id TEXT NOT NULL REFERENCES runs(id), id TEXT NOT NULL, name TEXT NOT NULL, label TEXT,
@@ -227,6 +270,7 @@ export class AgentStore {
     this.transaction(() => {
       const columns = this.db.prepare("PRAGMA table_info(tool_executions)").all();
       this.memory.initialize();
+      this.skills.initialize();
       if (!columns.some(({ name }) => name === "input")) this.db.exec("ALTER TABLE tool_executions ADD COLUMN input TEXT");
       if (!columns.some(({ name }) => name === "output")) this.db.exec("ALTER TABLE tool_executions ADD COLUMN output TEXT");
       const runColumns = this.db.prepare("PRAGMA table_info(runs)").all();
@@ -247,6 +291,18 @@ export class AgentStore {
         WHERE foreground_task_id IS NOT NULL AND background_task_id IS NULL AND background_only = 0
           AND EXISTS (SELECT 1 FROM background_tasks t WHERE t.id = r.foreground_task_id AND t.mode = 'foreground'
             AND r.id != COALESCE(t.source_run_id, (SELECT run_id FROM messages WHERE id = t.source_message_id), t.run_id))`);
+      if (this.db.prepare("PRAGMA user_version").get()?.user_version === 0) {
+        // An explicit reply to a completed foreground task advances its run_id and updated_at.
+        // The old automatic matcher could set both links on a later turn without touching that task.
+        this.db.exec(`UPDATE runs AS r SET topic_id = NULL, foreground_task_id = NULL
+          WHERE r.topic_id IS NOT NULL AND r.topic_id = r.foreground_task_id
+            AND r.background_only = 0 AND r.background_task_id IS NULL
+            AND EXISTS (SELECT 1 FROM background_tasks t WHERE t.id = r.topic_id
+              AND t.mode = 'foreground' AND t.request_id = 'foreground:' || t.source_run_id
+              AND t.run_id = t.source_run_id AND t.run_id != r.id AND t.status = 'completed'
+              AND t.finished_at < r.created_at AND t.updated_at < r.created_at);
+          PRAGMA user_version = 1;`);
+      }
     });
     this.recover();
   }
@@ -351,7 +407,7 @@ export class AgentStore {
         if (request.topicAnchorId !== undefined && (request.taskId !== undefined || backgroundTaskId)) {
           throw new Error("请只选择一个话题入口。");
         }
-        const topic = request.topicAnchorId !== undefined ? this.ensureTopic(request.topicAnchorId, at, undefined, true)
+        const topic = request.topicAnchorId !== undefined ? this.ensureTopic(request.topicAnchorId, at)
           : request.taskId !== undefined ? this.workTask(request.taskId) : undefined;
         const original = request.replyTo === undefined ? undefined : this.messageReference(request.replyTo);
         const replyTo = original && JSON.stringify({
@@ -436,23 +492,6 @@ export class AgentStore {
       TaskRun | undefined;
   }
 
-  linkRunToTask(runId: string, taskId: string) {
-    return this.transaction(() => {
-      const task = this.workTask(taskId);
-      const run = this.taskRun(runId);
-      if (!run || run.status !== "running") throw new Error("当前回复已经结束。");
-      const linked = run.foregroundTaskId ?? run.backgroundTaskId;
-      if (linked && linked !== task.id) throw new Error("当前回复已经关联另一项工作。");
-      if (!linked) {
-        const anchorRunId = this.topicAnchorRunId(task);
-        const topicId = task.mode === "foreground" && anchorRunId && anchorRunId !== runId ? task.id : null;
-        this.db.prepare("UPDATE runs SET foreground_task_id = ?, topic_id = ? WHERE id = ?").run(task.id, topicId, runId);
-        if (topicId && task.discussionOnly) this.background.recordDiscussionActivity(topicId, run.createdAt);
-      }
-      return task;
-    });
-  }
-
   trackForegroundTask(runId: string, title: string) {
     return this.transaction(() => {
       const run = this.taskRun(runId);
@@ -474,16 +513,17 @@ export class AgentStore {
     return this.transaction(() => this.ensureTopic(messageId, Date.now(), title));
   }
 
-  private ensureTopic(messageId: string, at: number, title?: string, posting = false) {
+  private ensureTopic(messageId: string, at: number, title?: string) {
     const message = this.messageReference(messageId);
     const run = this.taskRun(message.runId);
     if (!run) throw new Error("找不到这条消息关联的工作。");
-    if (posting && (run.topicId || this.isBackgroundOnly(run.id) || (run.backgroundTaskId && message.role === "assistant"))) {
+    if (run.topicId || this.isBackgroundOnly(run.id) || (run.backgroundTaskId && message.role === "assistant")) {
       throw new Error("请选择主对话里的原消息。");
     }
     const existing = run.foregroundTaskId ? this.background.task(run.foregroundTaskId) : undefined;
-    if (existing?.mode === "foreground" &&
-        (!posting || existing.sourceMessageId === messageId || this.background.visibleTask(existing.id))) return existing;
+    if (existing?.mode === "foreground" && existing.sourceMessageId === messageId) return existing;
+    const anchored = this.background.foregroundAtMessage(run.id, messageId);
+    if (anchored) return anchored;
     const task = this.background.createForegroundTask({
       // Older versions could convert a topic request into the background task.
       requestId: `topic:anchor:${messageId}`,
@@ -492,7 +532,9 @@ export class AgentStore {
       text: message.text, sourceRunId: run.id, sourceMessageId: message.id,
       attachments: unpack<Artifact[]>(run.attachments).map(({ id }) => id),
     }, run, at);
-    this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, run.id);
+    if (existing?.mode !== "foreground") {
+      this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, run.id);
+    }
     return task;
   }
 
@@ -599,6 +641,17 @@ export class AgentStore {
     const row = this.db.prepare(`SELECT ${messageColumns} FROM messages m WHERE m.id = ?`).get(id) as MessageRow | undefined;
     if (!row) throw new Error("找不到要引用的消息。");
     return this.withMessageArtifacts(messageFromRow(row));
+  }
+
+  workIdForQuote(message: ConversationMessage) {
+    const run = this.taskRun(message.runId);
+    if (!run) return undefined;
+    if (run.topicId) return run.topicId;
+    const anchored = this.background.foregroundAtMessage(run.id, message.id);
+    if (anchored && this.background.visibleTask(anchored.id)) return anchored.id;
+    if (run.backgroundTaskId) return run.backgroundTaskId;
+    const work = run.foregroundTaskId ? this.background.visibleTask(run.foregroundTaskId) : undefined;
+    return work && !work.discussionOnly && work.runId === run.id ? work.id : undefined;
   }
 
   workContext(taskId: string) {
@@ -834,6 +887,32 @@ export class AgentStore {
     return artifact;
   }
 
+  archiveSearchResult(runId: string, toolCallId: string, text: string): Artifact {
+    const written: string[] = [];
+    try {
+      return this.transaction(() => {
+        const existing = this.db.prepare("SELECT artifact_id FROM search_result_archives WHERE run_id = ? AND tool_call_id = ?")
+          .get(runId, toolCallId);
+        if (existing) return this.artifact(String(existing.artifact_id));
+        // Run outputs appear in the conversation and workbench. The archive
+        // belongs to its tool call and is read by reference when context is compacted.
+        const artifact = this.putArtifact(null, "网页工具原文.txt", "text/plain", Buffer.from(text, "utf8"), written);
+        this.db.prepare("INSERT INTO search_result_archives (run_id, tool_call_id, artifact_id) VALUES (?, ?, ?)")
+          .run(runId, toolCallId, artifact.id);
+        return artifact;
+      });
+    } catch (error) {
+      for (const filename of written) rmSync(filename, { force: true });
+      throw error;
+    }
+  }
+
+  summarySearchRefs(sourceRuns: string[], summary: string): string[] {
+    return this.db.prepare(`SELECT artifact_id FROM search_result_archives
+      WHERE run_id IN (SELECT value FROM json_each(?)) AND instr(?, artifact_id) > 0`)
+      .all(JSON.stringify(sourceRuns), summary).map(({ artifact_id }) => String(artifact_id));
+  }
+
   artifact(id: string): Artifact {
     const row = this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE id = ?")
       .get(id) as Artifact | undefined;
@@ -923,6 +1002,38 @@ export class AgentStore {
     return this.transaction(() => this.memory.drainOne());
   }
 
+  saveContextSummary(runId: string, summary: ContextSummary) {
+    if (!summary.text.trim()) return;
+    const coveredRuns = [...new Set(summary.coveredRuns)].filter((id) => id !== runId);
+    const sourceRuns = [...new Set([runId, ...summary.sourceRuns, ...coveredRuns])];
+    this.transaction(() => {
+      const owner = this.db.prepare("SELECT 1 FROM runs WHERE id = ? AND reinject = 1").get(runId);
+      if (!owner) return;
+      // The owner can still be running. All other sources must still be valid at save time.
+      const valid = this.db.prepare(`SELECT COUNT(*) AS n FROM runs r
+        JOIN json_each(?) source ON r.id = source.value WHERE r.id != ? AND ${REINJECTABLE_RUN}`)
+        .get(JSON.stringify(sourceRuns), runId, Date.now());
+      if (valid?.n !== sourceRuns.length - 1) return;
+      this.db.prepare("DELETE FROM events WHERE kind = 'context_summary' AND run_id = ?").run(runId);
+      this.event(runId, "context_summary", { text: summary.text, coveredRuns, sourceRuns } satisfies ContextSummary);
+    });
+  }
+
+  restoreContextSummary(eligibleRunIds: string[]): ContextSummary | undefined {
+    if (!eligibleRunIds.length) return undefined;
+    // The caller supplies the current task/topic lane, restart boundary and applicable memory scopes.
+    // Recheck memory expiry here as well, including every indirect source of a rolling summary.
+    const row = this.db.prepare(`WITH eligible(id) AS (
+        SELECT r.id FROM runs r JOIN json_each(?) allowed ON r.id = allowed.value WHERE ${REINJECTABLE_RUN}
+      )
+      SELECT e.payload FROM events e JOIN eligible owner ON owner.id = e.run_id
+      WHERE e.kind = 'context_summary' AND NOT EXISTS (
+        SELECT 1 FROM json_each(e.payload, '$.sourceRuns') src WHERE src.value NOT IN (SELECT id FROM eligible)
+      )
+      ORDER BY e.seq DESC LIMIT 1`).get(JSON.stringify(eligibleRunIds), Date.now());
+    return row ? unpack<ContextSummary>(String(row.payload)) : undefined;
+  }
+
   private historyLane(topicId?: string) {
     if (!topicId) return { condition: "r.topic_id IS NULL AND r.background_task_id IS NULL", params: [] };
     return {
@@ -980,43 +1091,140 @@ export class AgentStore {
     });
   }
 
-  searchArchivedHistory(runId: string, query: string, allEarlier = false, topicId = this.topicForRun(runId)): ArchivedTurn[] {
-    if (this.isBackgroundOnly(runId)) return [];
-    const lane = this.historyLane(topicId);
-    const boundary = allEarlier || topicId ? Number(this.db.prepare("SELECT rowid - 1 AS boundary FROM runs WHERE id = ?").get(runId)?.boundary ?? 0)
-      : this.contextStart(runId);
-    if (!boundary) return [];
+  previousHistoryLookup(runId: string): string | undefined {
+    if (this.isBackgroundOnly(runId)) return;
+    const topicId = this.topicForRun(runId);
+    // Pick the immediately preceding visible turn first. An intervening turn
+    // about something else must not revive a more distant history lookup.
+    const prior = this.db.prepare(`WITH prior AS (
+      SELECT r.id FROM runs r WHERE r.background_only = 0 AND r.topic_id IS ? AND r.rowid > ?
+        AND r.rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY r.rowid DESC LIMIT 1
+    ) SELECT u.text FROM prior JOIN runs r ON r.id = prior.id JOIN messages u ON u.id = r.user_id
+      WHERE r.reinject = 1 AND r.background_task_id IS NULL AND history_safe(u.text)
+        AND EXISTS (SELECT 1 FROM events e WHERE e.run_id = r.id AND e.kind = 'history_browse')`
+    ).get(topicId ?? null, topicId ? 0 : this.contextStart(runId), runId);
+    return typeof prior?.text === "string" ? prior.text : undefined;
+  }
+
+  searchHistoryPage(runId: string, options: HistorySearchOptions = {}): HistoryPage {
+    if (this.isBackgroundOnly(runId)) return { turns: [], hasMore: false };
+    const topicId = this.topicForRun(runId);
+    const segment = this.contextStart(runId);
+    const owner = Number(this.db.prepare("SELECT rowid AS sequence FROM runs WHERE id = ?").get(runId)?.sequence);
+    if (!Number.isSafeInteger(owner)) throw new Error("找不到当前对话。");
+    let sourceRunId = runId;
+    let rechecked: HistoryBrowseState | undefined;
+    if (options.continuePrevious) {
+      const last = this.db.prepare(`SELECT e.payload, r.id, r.reinject AND origin.reinject AND history_safe(u.text) AS accessible
+        FROM events e JOIN runs r ON r.id = e.run_id JOIN messages u ON u.id = r.user_id
+        LEFT JOIN runs origin ON origin.id = COALESCE(e.payload ->> 'sourceRunId', e.run_id)
+        WHERE e.kind = 'history_browse' AND r.background_only = 0 AND r.topic_id IS ? AND r.rowid > ? AND r.rowid <= ?
+        ORDER BY e.seq DESC LIMIT 1`).get(topicId ?? null, topicId ? 0 : segment, owner);
+      if (!last?.accessible) return { turns: [], hasMore: false, continuation: "missing" };
+      const previous = unpack<HistoryBrowseState>(String(last.payload));
+      sourceRunId = previous.sourceRunId ?? String(last.id);
+      if (!previous.cursor) {
+        if (!options.recheckExhausted || previous.ceiling === undefined) {
+          this.event(runId, "history_browse", { ...previous, sourceRunId });
+          return { turns: [], hasMore: false, totalMatches: previous.totalMatches, continuation: "exhausted" };
+        }
+        rechecked = previous;
+      }
+      options = { ...previous, cursor: rechecked ? previous.pageCursor : previous.cursor,
+        limit: options.limit ?? previous.limit, continuePrevious: true };
+    }
+    const { query = "", scope = "all", role = "both", order = "newest", since = 0,
+      until = Number.MAX_SAFE_INTEGER, limit = 6, cursor } = options;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new Error("每页可查看 1 至 20 轮历史。");
+    if (!Number.isSafeInteger(since) || !Number.isSafeInteger(until) || since >= until) throw new Error("历史查询时间范围无效。");
     const term = query.trim().toLowerCase();
-    const rows = this.db.prepare(`
-      SELECT r.id AS runId, r.created_at AS createdAt, r.status, u.id AS userMessageId, a.id AS replyMessageId,
-        u.text AS request, a.text AS reply, u.attachments
-      FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
-      WHERE r.rowid <= ? AND ${REINJECTABLE_RUN} AND ${lane.condition}
-        AND (instr(lower(u.text), ?) > 0 OR instr(lower(a.text), ?) > 0
-          OR EXISTS (SELECT 1 FROM json_each(u.attachments) f WHERE instr(lower(json_extract(f.value, '$.name')), ?) > 0)
-          OR EXISTS (SELECT 1 FROM artifacts f WHERE f.run_id = r.id AND instr(lower(f.name), ?) > 0))
-      ORDER BY r.rowid DESC LIMIT 12
-    `).all(boundary, Date.now(), ...lane.params, term, term, term, term) as unknown as
-      (Omit<ArchivedTurn, "refs" | "reply" | "replyMessageId"> &
-        { reply: string | null; replyMessageId: string | null; attachments: string })[];
+    const forward = order === "oldest";
+    const direction = forward ? "ASC" : "DESC";
+    let ceiling = rechecked?.ceiling ?? owner - 1;
+    let pivotAt = forward ? -1 : Number.MAX_SAFE_INTEGER;
+    let pivotRow = pivotAt;
+    if (cursor !== undefined) {
+      const match = /^(oldest|newest):(\d+):(\d+):(\d+)$/.exec(cursor);
+      if (!match || match[1] !== order) throw new Error("历史分页游标无效。");
+      [ceiling, pivotAt, pivotRow] = match.slice(2).map(Number);
+      if (![ceiling, pivotAt, pivotRow].every(Number.isSafeInteger) || ceiling >= owner || pivotRow > ceiling) {
+        throw new Error("历史分页游标无效。");
+      }
+    }
+    // The SQL selects original messages, not model context. Expiry or a replacement
+    // may retire a choice without retracting the conversation that recorded it.
+    const lane = topicId ? this.historyLane(topicId) : { condition: MAIN_DISPLAY_RUN, params: [] };
+    const lower = scope === "current" ? segment : 0;
+    const upper = scope === "archive" ? Math.min(ceiling, segment) : ceiling;
+    const searchSql = `WITH visible AS (
+      SELECT r.rowid AS sequence, r.id AS runId, r.status, u.id AS userMessageId,
+        CASE WHEN $user AND u.created_at >= $since AND u.created_at < $until THEN u.text END AS request,
+        CASE WHEN $user AND u.created_at >= $since AND u.created_at < $until THEN u.attachments ELSE '[]' END AS inputs,
+        CASE WHEN $assistant AND a.created_at >= $since AND a.created_at < $until THEN a.text END AS reply,
+        u.attachments AS originalInputs, u.created_at AS userAt, a.created_at AS replyAt, a.id AS replyMessageId
+      FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id AND r.background_task_id IS NULL
+      WHERE r.rowid > $lower AND r.rowid <= $upper AND r.background_only = 0 AND ${lane.condition}
+        AND history_safe(u.text) AND history_safe(a.text)
+        AND NOT EXISTS (SELECT 1 FROM run_memory_versions used LEFT JOIN memory_versions v ON v.version = used.version
+          WHERE used.run_id = r.id AND (v.version IS NULL OR v.corrected = 1))
+        AND NOT EXISTS (SELECT 1 FROM run_memory used JOIN memory_items i ON i.scope = used.scope AND i.key = used.key
+          WHERE used.run_id = r.id AND i.forgotten = 1)
+        -- An excluded legacy run may only identify a key. Recreating a forgotten key
+        -- must never grant access to a run whose original version cannot be identified.
+        AND (r.reinject = 1 OR (
+          EXISTS (SELECT 1 FROM run_memory_versions used WHERE used.run_id = r.id)
+          AND NOT EXISTS (SELECT 1 FROM run_memory keys WHERE keys.run_id = r.id AND NOT EXISTS (
+            SELECT 1 FROM run_memory_versions used JOIN memory_versions v ON v.version = used.version
+            JOIN memory_items i ON i.id = v.item_id
+            WHERE used.run_id = r.id AND i.scope = keys.scope AND i.key = keys.key))))
+    ), hits AS (
+      SELECT *, request IS NOT NULL AND ($term = '' OR instr(lower(request), $term) > 0
+        OR EXISTS (SELECT 1 FROM json_each(inputs) f WHERE history_safe(f.value ->> 'name') AND instr(lower(f.value ->> 'name'), $term) > 0)) AS userHit,
+        reply IS NOT NULL AND ($term = '' OR instr(lower(reply), $term) > 0
+          OR EXISTS (SELECT 1 FROM artifacts f WHERE f.run_id = visible.runId AND history_safe(f.name) AND instr(lower(f.name), $term) > 0
+            AND NOT EXISTS (SELECT 1 FROM json_each(originalInputs) input WHERE input.value ->> 'id' = f.id))) AS replyHit FROM visible
+    ), matches AS (
+      SELECT *, CASE WHEN userHit THEN userAt ELSE replyAt END AS createdAt FROM hits WHERE userHit OR replyHit
+    )`;
+    const filters = { $user: Number(role !== "assistant"), $assistant: Number(role !== "user"), $since: since,
+      $until: until, $lower: lower, $upper: upper, $term: term };
+    // Count matching turns in the original range, before the pagination cursor.
+    const totalMatches = Number(this.db.prepare(searchSql + " SELECT count(*) AS n FROM matches").get(filters, ...lane.params)!.n);
+    const candidates = this.db.prepare(searchSql + ` SELECT * FROM matches WHERE (createdAt, sequence) ${forward ? ">" : "<"} ($pivotAt, $pivotRow)
+      ORDER BY createdAt ${direction}, sequence ${direction} LIMIT $take`).all(
+        { ...filters, $pivotAt: pivotAt, $pivotRow: pivotRow, $take: limit + 1 },
+        ...lane.params,
+      ) as unknown as (Pick<ArchivedTurn, "runId" | "status" | "createdAt"> & {
+        sequence: number; userMessageId: string; request: string | null; reply: string | null; inputs: string; originalInputs: string; replyMessageId: string | null;
+      })[];
     const excerpt = (text: string, bytes: number) => {
-      const match = text.toLowerCase().indexOf(term);
-      const start = Math.max(0, match - 96);
+      const start = Math.max(0, text.toLowerCase().indexOf(term) - 64);
       return boundText((start ? "…" : "") + text.slice(start), bytes);
     };
-    return rows.filter(({ request, reply }) => !CREDENTIAL_IN_MEMORY.test(request) && !CREDENTIAL_IN_MEMORY.test(reply ?? ""))
-      .slice(0, 3).map(({ attachments, request, reply, replyMessageId, ...run }) => {
-        const refs = [...unpack<Artifact[]>(attachments), ...this.runArtifacts(run.runId)];
-        // Include a matching file even when the turn produced many artifacts.
-        const matchingRefs = refs.filter(({ name }) => name.toLowerCase().includes(term));
-        return {
-          ...run,
-          request: excerpt(request, 360),
-          ...(reply ? { reply: excerpt(reply, 900) } : {}),
-          ...(replyMessageId ? { replyMessageId } : {}),
-          refs: [...new Map([...matchingRefs, ...refs].map((ref) => [ref.id, ref])).values()].slice(0, 4),
-        };
-      });
+    const page = candidates.slice(0, limit);
+    const turns = page.map(({ sequence: _sequence, runId, status, createdAt, userMessageId, request, reply, inputs, originalInputs, replyMessageId }) => {
+      const refs = unpack<Artifact[]>(inputs);
+      if (reply !== null) {
+        const inputIds = new Set(unpack<Artifact[]>(originalInputs).map(({ id }) => id));
+        refs.push(...this.runArtifacts(runId).filter(({ id }) => !inputIds.has(id)));
+      }
+      const safeRefs = refs.filter(({ name }) => !CREDENTIAL_IN_MEMORY.test(name));
+      safeRefs.sort((a, b) => Number(b.name.toLowerCase().includes(term)) - Number(a.name.toLowerCase().includes(term)));
+      return { runId, status, createdAt, ...(request !== null ? { userMessageId } : {}), request: excerpt(request ?? "", 360),
+        ...(reply !== null && replyMessageId ? { reply: excerpt(reply, 900), replyMessageId } : {}),
+        refs: safeRefs.slice(0, 4) };
+    });
+    const hasMore = !rechecked && candidates.length > limit;
+    const last = page.at(-1);
+    const nextCursor = hasMore && last ? `${order}:${ceiling}:${last.createdAt}:${last.sequence}` : undefined;
+    // For a recheck, rerun the final page against its original upper bound and
+    // today's visibility rules. Never copy historical excerpts into browse state.
+    const state: HistoryBrowseState = CREDENTIAL_IN_MEMORY.test(query) ? { totalMatches, sourceRunId }
+      : { sourceRunId, query, scope, role, order, since, until, limit: rechecked?.limit ?? limit,
+          ceiling, pageCursor: cursor, cursor: nextCursor, totalMatches };
+    this.event(runId, "history_browse", state);
+    const continuation = rechecked ? "rechecked" : options.continuePrevious ? "resumed" : undefined;
+    return { turns, hasMore, totalMatches, ...(nextCursor ? { nextCursor } : {}), ...(continuation ? { continuation } : {}) };
   }
 
   listMemory(): Memory[] {
@@ -1077,6 +1285,8 @@ export class AgentStore {
   excludeFromHistory(runId: string, removeIndex = true) {
     this.db.prepare("UPDATE runs SET reinject = 0 WHERE id = ?").run(runId);
     this.db.prepare("DELETE FROM checkpoints WHERE run_id = ?").run(runId);
+    this.db.prepare(`DELETE FROM events WHERE kind = 'context_summary' AND (run_id = ?
+      OR EXISTS (SELECT 1 FROM json_each(events.payload, '$.sourceRuns') src WHERE src.value = ?))`).run(runId, runId);
     if (removeIndex) this.memory.removeIndex([runId]);
   }
 
@@ -1111,7 +1321,8 @@ export class AgentStore {
       FROM runs WHERE background_only = 0 ORDER BY rowid DESC LIMIT 1`).get() as { runId: string; taskId: string | null } | undefined;
     const latestTopicReply = latest?.taskId ? { runId: latest.runId, taskId: latest.taskId } : undefined;
     const taskMap = new Map(background?.tasks.map((task) => [task.id, task]));
-    for (const taskId of [...page.flatMap((run) => [run.taskId, run.backgroundTaskId]),
+    for (const taskId of [...this.background.topicIdsForSourceRuns(page.map(({ id }) => id)),
+      ...page.flatMap((run) => [run.taskId, run.backgroundTaskId]),
       activeTopicRun?.topicId, latestTopicReply?.taskId]) {
       if (!taskId || taskMap.has(taskId)) continue;
       const task = this.background.visibleTask(taskId);

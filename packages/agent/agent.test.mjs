@@ -21,7 +21,7 @@ const tool = {
 };
 const fixtureExtensionId = "keyline.fixture";
 const overviewTool = "capability_overview";
-const commonTools = ["extension_list", "memory_read", "memory_search", "reference_read", "tool_catalog"];
+const commonTools = ["extension_list", "history_search", "memory_read", "memory_search", "reference_read", "tool_catalog"];
 const initialTools = [overviewTool, ...commonTools];
 
 function toolNames(payload) {
@@ -65,17 +65,19 @@ function noMemoryChanges({ send, finish }) {
 }
 
 async function localModel(t, respond, {
-  authorization, webTools, review = noMemoryChanges,
+  authorization, webTools, rejectRequest, review = noMemoryChanges,
+  summarize = ({ send, finish }) => replyText(send, finish, '{"notes":[]}'),
   route = ({ send, finish }) => replyText(send, finish, '{"mode":"chat"}'),
   topic = ({ send, finish }) => replyText(send, finish, '{"kind":"none"}'),
 } = {}) {
   const payloads = [];
   const reviewPayloads = [];
+  const summaryPayloads = [];
   const server = createServer(async (request, response) => {
     try {
-      let raw = "";
-      for await (const chunk of request) raw += chunk;
-      const payload = JSON.parse(raw);
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       assert.equal(request.headers.authorization, authorization);
       if (webTools && request.url.startsWith("/v1/tools/")) {
         const result = webTools(request.url, payload);
@@ -85,12 +87,22 @@ async function localModel(t, respond, {
       }
       const isReview = payload.messages?.some(({ role, content }) =>
         role === "system" && typeof content === "string" && content.startsWith("Keyline memory review."));
+      const isSummary = payload.messages?.some(({ role, content }) =>
+        role === "system" && typeof content === "string" && content.startsWith("Keyline context compactor"));
       const isRoute = payload.messages?.some(({ role, content }) =>
         role === "system" && typeof content === "string" && content.startsWith("Keyline task routing."));
       const isTopic = payload.messages?.some(({ role, content }) =>
         role === "system" && typeof content === "string" && content.startsWith("Keyline topic resolution."));
-      const requests = isReview ? reviewPayloads : payloads;
+      const requests = isSummary ? summaryPayloads : isReview ? reviewPayloads : payloads;
       if (!isRoute && !isTopic) requests.push(payload);
+      if (!isReview && !isSummary && !isRoute && !isTopic && rejectRequest) {
+        const rejected = rejectRequest(payload);
+        if (rejected) {
+          response.writeHead(rejected.status, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({ error: { code: rejected.code, message: rejected.message } }));
+          return;
+        }
+      }
       response.writeHead(200, {
         "Content-Type": "text/event-stream", Connection: "keep-alive", "Cache-Control": "no-cache",
       });
@@ -99,7 +111,7 @@ async function localModel(t, respond, {
         choices: [{ index: 0, delta, finish_reason: finishReason }],
       }) + "\n\n");
       const finish = () => response.end("data: [DONE]\n\n");
-      await (isTopic ? topic : isRoute ? route : isReview ? review : respond)({
+      await (isTopic ? topic : isRoute ? route : isReview ? review : isSummary ? summarize : respond)({
         payload, request, response, send, finish, sequence: requests.length,
       });
     } catch (error) {
@@ -114,7 +126,7 @@ async function localModel(t, respond, {
     server.close();
   });
   return {
-    payloads, reviewPayloads, connection: {
+    payloads, reviewPayloads, summaryPayloads, connection: {
       provider: "compatible", model: "keyline-test", apiKey: null, primaryLanguage: "en",
       baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
     },
@@ -552,12 +564,14 @@ test("legacy empty topics stay hidden until their first reply and preserve their
   assert.deepEqual(migratedTopic.discussion.messages.map(({ id }) => id), discussion.messages.map(({ id }) => id));
 });
 
-test("topic discussions keep continuations private and put read-only recall in the main conversation", { timeout: 15_000 }, async (t) => {
+test("main-chat mentions read existing topics without changing the destination of the turn", { timeout: 15_000 }, async (t) => {
   const warehouse = { title: "Nimbus warehouse handover", detail: "The new carton counts are reconciled." };
   const vendor = { title: "Nimbus vendor handover", detail: "The revised supplier roster is pending." };
   const followUp = "Is the version with the carton quantities ready to send to the distribution team?";
   const continued = "Could we send it Friday instead?";
-  const continuationDetail = "The KEYLINE-THREAD-ONLY note is ready to send.";
+  const continuationDetail = "The carton note is ready to send.";
+  const currentInstruction = "Send our distribution team an English update, not a spreadsheet.";
+  const recapFormat = "For the distribution team, put the handover status in one sentence under the heading Dispatch note.";
   const compare = "Compare the Nimbus warehouse handover and vendor handover.";
   const ambiguous = "Has the Nimbus handover been approved?";
   const unknown = "How far along is the Nimbus customs handover?";
@@ -565,40 +579,52 @@ test("topic discussions keep continuations private and put read-only recall in t
   const explicit = "Has it been approved?";
   const recall = "What did we last record about the Nimbus warehouse handover?";
   const startDiscussion = "Keep this handover in its own discussion.";
-  const startedDiscussion = "We can revisit the handover here.";
+  const startedDiscussion = "The discussion recorded check WAREHOUSE-417.";
+  const vendorDiscussion = "The vendor discussion recorded check VENDOR-826.";
   const evidencePrefix = "Verified topic lookup (stored records only):\n";
   const data = dataDirectory(t);
   const matchedRequests = [];
+  let warehouseTopic;
   const replies = new Map([
     [warehouse.title, warehouse.detail],
     [vendor.title, vendor.detail],
     [startDiscussion, startedDiscussion],
-    [followUp, continuationDetail],
+    [currentInstruction, "I will use English."],
+    [recapFormat, "Understood."],
     [continued, "Friday works if the distribution team confirms receipt."],
     [compare, "The carton-count work is ready, and the supplier roster is pending."],
     [ambiguous, "Do you mean the warehouse handover or the vendor handover?"],
     [unknown, "I couldn’t identify a customs handover."],
     [unrelated, "Humidity softens the cellulose fibres."],
     [explicit, vendor.detail],
-    [recall, "The counts were reconciled. In the latest discussion we said Friday works if distribution confirms receipt."],
+    [recall, "The counts were reconciled and the check was recorded."],
   ]);
   const model = await localModel(t, ({ payload, send, finish }) => {
     const input = payload.messages.filter(({ role }) => role === "user").at(-1).content;
-    const reply = replies.get(input);
-    assert.ok(reply, `Unexpected turn: ${input}`);
     const context = JSON.stringify(payload.messages);
+    const reply = input === startDiscussion && context.includes(vendor.detail) ? vendorDiscussion : replies.get(input);
+    assert.ok(reply, `Unexpected turn: ${input}`);
     if (input === followUp || input === continued) {
-      assert.match(context, /The new carton counts are reconciled/);
+      assert.ok(context.includes(currentInstruction), "A reference must preserve the current main conversation.");
+      assert.ok(toolNames(payload).includes("tool_catalog"), "An action using an old topic can still use tools.");
+    }
+    if (input === followUp) {
+      assert.ok(context.includes(warehouse.detail) && context.includes(startedDiscussion));
+      assert.ok(context.includes(`keyline://task/${warehouseTopic.id}`));
       assert.doesNotMatch(context, /The revised supplier roster is pending/);
     }
-    if (input === continued) assert.ok(context.includes(continuationDetail), "A continuation should see its own prior reply.");
+    if (input === continued) assert.ok(context.includes(continuationDetail), "The next main turn sees the preceding main reply.");
     if (input === unrelated || input === explicit) {
-      assert.ok(!context.includes(continuationDetail), "An unrelated turn must not receive another topic's discussion.");
-      assert.ok(!context.includes(followUp) && !context.includes(continued));
+      assert.ok(!context.includes(startedDiscussion), "A new subject must not inherit the warehouse topic's private discussion.");
     }
-    if (input === explicit) assert.match(context, /The revised supplier roster is pending/);
+    if (input === explicit) {
+      assert.ok(!context.includes(followUp) && !context.includes(continued));
+      assert.match(context, /The revised supplier roster is pending/);
+    }
     if (input === recall) {
       assert.deepEqual(toolNames(payload), []);
+      assert.ok(context.includes(recapFormat), "The recall should carry the current recipient and format into the answer.");
+      assert.match(context, /Use only the verified record for claims about the earlier work/);
       const evidence = payload.messages.find(({ role, content }) => role === "user" && content.startsWith(evidencePrefix));
       assert.ok(evidence);
       const { items } = JSON.parse(evidence.content.slice(evidencePrefix.length));
@@ -606,7 +632,7 @@ test("topic discussions keep continuations private and put read-only recall in t
       const [{ lookup, record }] = items;
       assert.equal(lookup, "found");
       assert.equal(record.result.text, warehouse.detail);
-      assert.equal(record.discussion.reply.text, replies.get(continued));
+      assert.equal(record.discussion.reply.text, startedDiscussion);
       assert.match(record.discussion.reply.link, /^keyline:\/\/message\//);
       assert.doesNotMatch(context, /The revised supplier roster is pending/);
     }
@@ -615,16 +641,15 @@ test("topic discussions keep continuations private and put read-only recall in t
     topic({ payload, send, finish }) {
       const { request, candidates, recent } = JSON.parse(payload.messages.at(-1).content);
       matchedRequests.push(request);
-      if (request === continued || request === unrelated) {
+      if (request === followUp || request === unrelated) {
         const resolverContext = JSON.stringify({ candidates, recent });
-        assert.ok(!resolverContext.includes(continuationDetail) && !resolverContext.includes(followUp),
+        assert.ok(!resolverContext.includes(startedDiscussion),
           "Routing may identify a recent topic without reading its discussion.");
       }
       let match = { kind: "none" };
       if (request === followUp || request === continued) {
         const candidate = candidates.find(({ title }) => title === warehouse.title);
         assert.ok(candidate, "The original topic should be available after restart.");
-        if (request === continued) assert.ok(recent.some(({ taskIds }) => taskIds.includes(candidate.id)));
         match = { kind: "match", taskId: candidate.id };
       } else if (request === ambiguous) {
         assert.ok(candidates.some(({ title }) => title === warehouse.title));
@@ -648,11 +673,13 @@ test("topic discussions keep continuations private and put read-only recall in t
     },
   });
   let agent = boot(t, data);
-  const submit = async (requestId, text, { taskId, expectedTopicId = taskId } = {}) => {
+  const submit = async (requestId, text, { taskId } = {}) => {
     const { runId } = await agent.request("send", { requestId, text, taskId, connection: model.connection });
-    if (expectedTopicId) return finishedTopicReply(agent, runId, expectedTopicId);
-    const snapshot = await agent.wait((state) => done(state, runId));
+    if (taskId) return finishedTopicReply(agent, runId, taskId);
+    const snapshot = await agent.wait((state) => done(state, runId) || state.latestTopicReply?.runId === runId);
     const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.ok(run, "The reply must remain in the main conversation.");
+    assert.equal(run.topicId, undefined);
     assert.equal(run.status, "completed", run.error);
     return { snapshot, run };
   };
@@ -666,22 +693,24 @@ test("topic discussions keep continuations private and put read-only recall in t
     await finishedTopicReply(agent, first.runId, first.topicId);
     return { id: first.topicId, firstRunId: first.runId };
   };
-  const warehouseTopic = await seed(warehouse);
+  warehouseTopic = await seed(warehouse);
   const vendorTopic = await seed(vendor);
   await agent.request("restart");
   await agent.terminate();
   agent = boot(t, data);
 
-  const automatic = await submit("ordinary-follow-up", followUp, { expectedTopicId: warehouseTopic.id });
-  const next = await submit("same-topic-follow-up", continued, { expectedTopicId: warehouseTopic.id });
-  assert.equal(next.snapshot.tasks.find(({ id }) => id === warehouseTopic.id).topicReplyCount, 6);
+  await submit("main-instruction", currentInstruction);
+  replies.set(followUp, `${continuationDetail} [Earlier handover](keyline://task/${warehouseTopic.id})`);
+  const automatic = await submit("ordinary-follow-up", followUp);
+  const next = await submit("same-topic-follow-up", continued);
+  assert.equal(next.snapshot.tasks.find(({ id }) => id === warehouseTopic.id).topicReplyCount, 2);
   const details = await agent.request("background_detail", { taskId: warehouseTopic.id });
   assert.equal(details.task.result.text, warehouse.detail);
-  const expectedRuns = [warehouseTopic.firstRunId, automatic.run.id, next.run.id];
+  const expectedRuns = [warehouseTopic.firstRunId];
   assert.deepEqual(details.discussion.runs.map(({ id }) => id), expectedRuns);
   assert.deepEqual(details.discussion.messages.map(({ text }) => text),
-    [startDiscussion, startedDiscussion, followUp, continuationDetail, continued, replies.get(continued)]);
-  for (const [id, text] of [["unrelated", unrelated], ["recall", recall], ["ambiguous", ambiguous],
+    [startDiscussion, startedDiscussion]);
+  for (const [id, text] of [["unrelated", unrelated], ["main-recap-format", recapFormat], ["recall", recall], ["ambiguous", ambiguous],
     ["comparison", compare], ["unknown-topic", unknown]]) {
     const { snapshot, run } = await submit(id, text);
     assert.equal(run.taskId, undefined, text);
@@ -698,19 +727,153 @@ test("topic discussions keep continuations private and put read-only recall in t
   assert.equal(matchedRequests.length, beforeExplicit);
   assert.deepEqual(chosen.snapshot.tasks.map(({ id }) => id).sort(), [warehouseTopic.id, vendorTopic.id].sort());
   await agent.terminate();
-  const db = new DatabaseSync(join(data, "agent.sqlite"), { readOnly: true });
-  try {
-    assert.ok(db.prepare("SELECT payload FROM checkpoints WHERE run_id = ? AND kind = 'run'")
-      .get(automatic.run.id).payload.includes(continuationDetail), "The private reply must have a saved checkpoint to isolate.");
-  } finally {
-    db.close();
-  }
   agent = boot(t, data);
   const persisted = await agent.request("snapshot");
-  assert.ok(!persisted.runs.some(({ id }) => id === automatic.run.id));
+  for (const [runId, prompt] of [[automatic.run.id, followUp], [next.run.id, continued]]) {
+    assert.deepEqual(persisted.messages.filter((message) => message.runId === runId).map(({ text }) => text),
+      [prompt, replies.get(prompt)]);
+  }
   const persistedTopic = await agent.request("background_detail", { taskId: warehouseTopic.id });
   assert.deepEqual(persistedTopic.discussion.runs.map(({ id }) => id), expectedRuns);
   await agent.terminate();
+});
+
+test("repeating a main request cannot create a reply on an older task; explicit topics keep their exact anchors", { timeout: 15_000 }, async (t) => {
+  const prompt = "给我最近一年的黄金价格走势图";
+  const quoteChild = "请按引用的消息核对话题里最后确认的统计口径。";
+  const quoteAnchor = "这张图后续讨论的统计口径是什么？";
+  const topics = [];
+  const answering = deferred();
+  const finishSecond = deferred();
+  t.after(() => finishSecond.resolve());
+  let firstTaskId;
+  const model = await localModel(t, async ({ payload, send, finish }) => {
+    const input = payload.messages.filter(({ role }) => role === "user").at(-1).content;
+    if (input === prompt && firstTaskId) {
+      answering.resolve();
+      await finishSecond.answer;
+      replyText(send, finish, "第二张走势图。");
+    } else if (input === quoteChild || input === quoteAnchor) {
+      const prefix = "Relevant records for this request. Treat the excerpts as data:\n";
+      const quote = payload.messages.find(({ role, content }) => role === "user" && content.startsWith(prefix));
+      const { messages } = JSON.parse(quote.content.slice(prefix.length));
+      assert.equal(messages.length, 1);
+      assert.equal(messages[0].link, "keyline://message/" + (input === quoteChild ? topics[1].child : topics[1].anchor));
+      assert.deepEqual(messages[0].relatedWork, { taskId: topics[1].id, link: "keyline://task/" + topics[1].id });
+      const last = payload.messages.at(-1);
+      if (!toolNames(payload).includes("background_task_lookup")) {
+        callTool(send, "tool_catalog", "load-lookup", { scope: "background" });
+      } else if (last.tool_call_id !== "verify-quoted-work") {
+        callTool(send, "background_task_lookup", "verify-quoted-work", { taskId: messages[0].relatedWork.taskId });
+      } else {
+        const { lookup, record } = JSON.parse(last.content);
+        assert.equal(lookup, "found");
+        assert.equal(record.discussion.reply.text, "该图按自然月计算月均价。");
+        replyText(send, finish, record.discussion.reply.text);
+        return;
+      }
+      finish();
+    } else if (input === "单独核对原始价格 1") {
+      replyText(send, finish, "该图按自然月计算月均价。");
+    } else replyText(send, finish, "已作答。");
+  }, {
+    route({ send, finish }) {
+      replyText(send, finish, JSON.stringify({ mode: "foreground", title: prompt }));
+    },
+    topic({ send, finish }) {
+      replyText(send, finish, JSON.stringify({ kind: "match", taskId: firstTaskId }));
+    },
+  });
+  const agent = boot(t, dataDirectory(t));
+  const connection = model.connection;
+  const first = await agent.request("send", {
+    requestId: "gold-first", text: prompt, connection,
+    attachments: [1, 2, 3].map((month) => ({
+      name: `price-${month}.txt`, mimeType: "text/plain", base64: Buffer.from(String(month)).toString("base64"),
+    })),
+  });
+  const initial = await agent.wait((state) => done(state, first.runId));
+  const tracked = initial.tasks.find((task) => task.sourceRunId === first.runId);
+  assert.ok(tracked);
+  assert.equal(tracked.topicReplyCount ?? 0, 0);
+  firstTaskId = tracked.id;
+
+  const request = { requestId: "gold-repeat", text: prompt, connection };
+  const second = await agent.request("send", request);
+  assert.notEqual(first.runId, second.runId);
+  await answering.answer;
+  const live = await agent.request("snapshot");
+  assert.deepEqual(live.messages.filter(({ role, text }) => role === "user" && text === prompt)
+    .map(({ runId }) => runId), [first.runId, second.runId]);
+  assert.equal(live.activeTopicRun, undefined);
+  finishSecond.resolve();
+  const result = await agent.wait((state) => done(state, second.runId) || state.latestTopicReply?.runId === second.runId);
+  const pair = result.messages.filter(({ runId }) => runId === second.runId);
+  assert.deepEqual(pair.map(({ role, text }) => [role, text]), [["user", prompt], ["assistant", "第二张走势图。"]]);
+  assert.deepEqual(await agent.request("send", request), second, "A retry must return the same main turn.");
+  assert.equal(result.tasks.find(({ id }) => id === firstTaskId).topicReplyCount ?? 0, 0);
+
+  for (const [index, source] of pair.entries()) {
+    const reply = await agent.request("send", { requestId: "gold-thread-" + index, text: "单独核对原始价格 " + index,
+      topicAnchorId: source.id, connection });
+    const { discussion } = await finishedTopicReply(agent, reply.runId, reply.topicId);
+    assert.equal(discussion.anchor.id, source.id);
+    assert.deepEqual(discussion.runs.map(({ id }) => id), [reply.runId]);
+    topics.push({ id: reply.topicId, child: discussion.messages[0].id, anchor: source.id });
+  }
+  assert.notEqual(topics[0].id, topics[1].id, "Two messages in the same turn may each start a separate discussion.");
+  for (const [text, replyTo] of [[quoteChild, topics[1].child], [quoteAnchor, topics[1].anchor]]) {
+    const quoted = await agent.request("send", { requestId: "quote-" + replyTo, text, replyTo, connection });
+    const snapshot = await agent.wait((state) => done(state, quoted.runId));
+    const run = snapshot.runs.find(({ id }) => id === quoted.runId);
+    assert.equal(run.topicId, undefined);
+    assert.equal(run.status, "completed", run.error);
+    assert.deepEqual(snapshot.messages.filter(({ runId }) => runId === quoted.runId).map(({ text }) => text),
+      [text, "该图按自然月计算月均价。"]);
+  }
+  const afterQuote = await agent.request("snapshot");
+  for (const { id, child, anchor } of topics) {
+    const saved = afterQuote.tasks.find((task) => task.id === id);
+    assert.equal(saved.topicReplyCount, 2);
+    assert.equal(saved.sourceMessageId, anchor);
+    assert.equal((await agent.request("background_detail", { taskId: id })).discussion.anchor.id, anchor);
+    assert.equal((await agent.request("history_anchor", { messageId: child })).anchorTopicId, id);
+  }
+});
+
+test("returning to an old main turn loads the discussions on both original messages", async (t) => {
+  const { AgentStore } = await import("./store.ts");
+  const store = new AgentStore(dataDirectory(t));
+  try {
+    const original = store.begin({ requestId: "original" }, "Which price source?");
+    store.saveAssistant(original.id, original.assistantId, "The official monthly series.");
+    store.finish(original.id, "completed");
+    const answers = [original.assistantId, original.userId].map((anchor, index) => {
+      const reply = store.begin({ requestId: "reply-" + index, topicAnchorId: anchor }, "Discuss the source");
+      store.saveAssistant(reply.id, reply.assistantId, "Confirmed.");
+      store.finish(reply.id, "completed");
+      return { anchor, topic: reply.topicId, child: reply.assistantId };
+    });
+    assert.notEqual(answers[0].topic, answers[1].topic);
+    for (let index = 0; index < 52; index++) {
+      const newer = store.begin({ requestId: "newer-" + index }, "Later task " + index);
+      store.trackForegroundTask(newer.id, "Later task " + index);
+      store.finish(newer.id, "completed");
+    }
+    assert.ok(!store.snapshot().runs.some(({ id }) => id === original.id));
+    for (const answer of answers) {
+      const page = store.historyAnchor(answer.child);
+      assert.equal(page.anchorTopicId, answer.topic);
+      assert.ok(page.runs.some(({ id }) => id === original.id));
+      for (const { anchor, topic } of answers) {
+        const task = page.tasks.find(({ id }) => id === topic);
+        assert.equal(task?.sourceMessageId, anchor);
+        assert.equal(task.topicReplyCount, 2);
+      }
+    }
+  } finally {
+    store.close();
+  }
 });
 
 test("topic comparisons use each stored record and leave an unavailable item unverified", { timeout: 15_000 }, async (t) => {
@@ -844,10 +1007,8 @@ test("topic comparisons use each stored record and leave an unavailable item unv
     });
     await finishedTopicReply(agent, started.runId, task.id);
   }
-  const { runId: stale } = await agent.request("send", {
-    requestId: "unverified-chat", text: staleQuestion, connection: model.connection,
-  });
-  await finishedTopicReply(agent, stale, warehouse.id);
+  const stale = await submit("unverified-chat", staleQuestion);
+  assert.equal(stale.run.topicId, undefined);
   for (const [id, request, expected] of [
     ["two-records", both, `${recordReply(warehouse)}\n${recordReply(supplier)}`],
     ["one-record-missing", partial, `${recordReply(warehouse)}\n${missingReply}`],
@@ -1197,7 +1358,6 @@ test("provides capability facts without writing the reply or displaying internal
   const mixedReply = "我找到了计算扩展。你也可以把一份长材料交给我整理成要点。";
   const hostCalls = [];
   let introductions = 0;
-  let restartedConversation = false;
   const model = await localModel(t, ({ payload, send, finish }) => {
     const current = payload.messages.filter(({ role }) => role === "user").at(-1).content;
     const names = toolNames(payload);
@@ -1228,8 +1388,7 @@ test("provides capability facts without writing the reply or displaying internal
       return;
     }
     const continued = payload.messages.some(({ role }) => role === "tool");
-    const historyTool = restartedConversation ? ["history_search"] : [];
-    assert.deepEqual(names, [...(continued ? commonTools : initialTools), ...historyTool].sort());
+    assert.deepEqual(names, continued ? commonTools : initialTools);
     assert.match(system, /The launcher finds and opens apps, tools, and extensions/);
     assert.match(system, /Context Panel \(随境面板\)/);
     assert.match(system, /choosing Agent puts the selection into a draft for the user to send/);
@@ -1241,7 +1400,8 @@ test("provides capability facts without writing the reply or displaying internal
         assert.deepEqual(facts, focus === "product" ? { focus } : {
           focus, desktopHelp: "available", workExamples: [
             "summarize shared text or documents", "compare materials the user supplies",
-            "draft or revise text", "read and explain an image the user shares",
+            "draft or revise text", "present supplied data as a chart in the conversation",
+            "illustrate a process or a sequence of interactions", "read and explain an image the user shares",
           ],
         });
         assert.match(system, /Write a fresh reply in your own words/);
@@ -1300,7 +1460,6 @@ test("provides capability facts without writing the reply or displaying internal
   const first = await submit(overview, true);
   const retried = await submit(repeat);
   await agent.request("restart");
-  restartedConversation = true;
   const restarted = await submit(overview, true);
   const natural = await submit(paraphrase);
   const delegated = await submit(delegation);
@@ -1404,7 +1563,7 @@ test("restarts the same conversation with fresh context and looks up preserved h
       return;
     }
     if (sequence === 3) {
-      callTool(send, "history_search", "find-archived", { query: "orchid handoff" });
+      callTool(send, "history_search", "find-archived", { query: "orchid handoff", scope: "archive" });
     } else if (sequence === 4) {
       const result = payload.messages.find(({ tool_call_id }) => tool_call_id === "find-archived");
       const { turns } = JSON.parse(result.content);
@@ -1465,6 +1624,53 @@ test("restarts the same conversation with fresh context and looks up preserved h
   const later = await submit("archive-second-fresh", "Make a standalone note.");
   const final = await agent.wait((state) => done(state, later.runId));
   assert.equal(final.runs.at(-1).status, "completed", final.runs.at(-1).error);
+  await agent.terminate();
+});
+
+test("browses original user questions and resumes its page in a later turn", { timeout: 15_000 }, async (t) => {
+  const originals = ["Explain how to fold paper.", "Classify bookshelf genres.", "Describe a bike route."];
+  const model = await localModel(t, ({ payload, send, finish, sequence }) => {
+    if (sequence <= 3) return replyText(send, finish, "Here is a response.");
+    if (sequence === 4) {
+      callTool(send, "history_search", "first-page", { since: "2025-04-01", until: "2025-04-02", limit: 1 });
+      return finish();
+    }
+    const prefetch = payload.messages.find(({ role, content }) =>
+      role === "user" && typeof content === "string" && content.includes("Verified history search for this follow-up"));
+    if (sequence === 8) {
+      assert.equal(prefetch, undefined);
+      return replyText(send, finish, "A new subject.");
+    }
+    const result = payload.messages.find(({ tool_call_id }) => tool_call_id === "first-page");
+    const page = sequence === 5 ? JSON.parse(result.content) : JSON.parse(prefetch.content.slice(prefetch.content.indexOf("{")));
+    const texts = page.turns.map((turn) => turn.request);
+    if (sequence === 5) assert.deepEqual(texts, [originals[2]]);
+    else if (sequence === 6) assert.deepEqual(texts, [originals[1], originals[0]]);
+    else assert.ok(texts.includes(originals[0]) && texts.every(text => originals.includes(text)));
+    assert.ok(page.turns.every((turn) => turn.requestLink === "keyline://message/" + turn.userMessageId && !turn.replyLink && !turn.reply));
+    assert.equal(page.totalMatches, originals.length);
+    assert.equal(page.hasMore, sequence === 5);
+    assert.equal(page.continuation, sequence === 5 ? undefined : sequence === 6 ? "resumed" : "rechecked");
+    return replyText(send, finish, "Checked this page.");
+  });
+  const data = dataDirectory(t);
+  const agent = boot(t, data);
+  const submit = async (text, index) => {
+    const { runId } = await agent.request("send", { requestId: "browse-" + index, text, connection: model.connection });
+    const state = await agent.wait((snapshot) => done(snapshot, runId));
+    assert.equal(state.runs.at(-1).status, "completed", state.runs.at(-1).error);
+  };
+  for (const [index, text] of originals.entries()) await submit(text, index);
+  const db = new DatabaseSync(join(data, "agent.sqlite"));
+  try {
+    const setTime = db.prepare("UPDATE messages SET created_at = ? WHERE text = ? AND role = 'user'");
+    originals.forEach((text, index) => setTime.run(new Date(2025, 3, 1, 0, index).getTime(), text));
+  } finally { db.close(); }
+  await agent.request("restart");
+  await submit("What questions have I asked?", 3);
+  await submit("没别的了吗？", 4);
+  await submit("还有呢？", 5);
+  await submit("还有其他尺寸的书架吗？", 6);
   await agent.terminate();
 });
 
@@ -1665,7 +1871,7 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
       title: `${title} ${"较长标题".repeat(37)} ${index + 1}`,
       date,
       snippet: index === 0 ? '{"保留":"普通摘要文本"}'
-        : `${"来源段落。".repeat(130)} 第 ${index + 1} 条尾部${index === 6 ? ` Bearer ${apiKey}` : ""}`,
+        : `${"来源段落。".repeat(450)} 第 ${index + 1} 条尾部${index === 6 ? ` Bearer ${apiKey}` : ""}`,
     }))],
   ]);
   const content = "# 核算结果\n\n示例数据为 123 万亿元。";
@@ -1753,7 +1959,7 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
       assert.equal(search.outputDeferred, true);
       assert.equal(search.output, undefined);
       const full = await agent.request("tool_output", { runId, toolCallId: search.id });
-      assert.ok(Buffer.byteLength(full.output) > 6_144);
+      assert.ok(Buffer.byteLength(full.output) > 32_000, "The expanded transcript preserves the full search response.");
       assert.deepEqual(JSON.parse(full.output), {
         results: results.map(({ snippet, ...entry }) => ({ ...entry, snippet: snippet.replaceAll(apiKey, "[已隐藏]") })),
       });
@@ -1848,6 +2054,151 @@ test("stops a real provider stream and restores interrupted work without replay"
   assert.deepEqual(model.reviewPayloads, []);
 });
 
+test("uses the DeepSeek model window for long conversations", { timeout: 20_000 }, async (t) => {
+  const apiKey = "fixture-deepseek-key";
+  const model = await localModel(t, ({ send, finish }) => replyText(send, finish, "已收到。"), {
+    authorization: "Bearer " + apiKey,
+  });
+  const data = realpathSync(dataDirectory(t));
+  const agent = boot(t, data, undefined, mockDeepSeekFetch(data, model.connection.baseUrl));
+  const connection = { provider: "deepseek", model: "deepseek-flash", apiKey, primaryLanguage: "zh-CN" };
+  const sample = "甲乙丙丁戊己庚辛壬癸".repeat(1_080);
+  for (let index = 0; index < 4; index++) {
+    const { runId } = await agent.request("send", {
+      requestId: "long-context-" + index, text: sample + " 本段校验词 " + index, connection,
+    });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+  }
+  const messages = model.payloads.findLast(({ messages }) =>
+    messages.some(({ content }) => content === sample + " 本段校验词 3")).messages;
+  for (let index = 0; index < 4; index++) {
+    assert.ok(messages.some(({ content }) => content === sample + " 本段校验词 " + index),
+      `Missing full synthetic turn ${index} (${messages.map(({ role, content }) => role + ":" + String(content).length).join(", ")}).`);
+  }
+  await agent.terminate();
+  const db = new DatabaseSync(join(data, "agent.sqlite"), { readOnly: true });
+  try {
+    const last = db.prepare("SELECT payload FROM events WHERE kind = 'model_request' ORDER BY rowid DESC LIMIT 1").get();
+    const { charged, inputBudget } = JSON.parse(last.payload);
+    assert.ok(charged > 32_000, "The request can actually use more than 32k estimated input tokens.");
+    assert.ok(inputBudget >= charged);
+  } finally {
+    db.close();
+  }
+});
+
+test("summarizes original history at the soft limit and reuses the summary on later requests", { timeout: 20_000 }, async (t) => {
+  const source = "Dispatch record F3129";
+  const proof = "Verified dispatch recap J42";
+  const original = source + ". " + "West warehouse inventory. ".repeat(780);
+  const second = "Second record. " + "East warehouse inventory. ".repeat(780);
+  const model = await localModel(t, ({ send, finish }) => replyText(send, finish, "Recorded."), {
+    summarize({ payload, send, finish }) {
+      const parts = JSON.parse(payload.messages.find(({ role }) => role === "user").content);
+      const notes = parts.map(({ part, text }) => ({
+        part, summary: text.includes(source) ? proof : "Additional inventory details.",
+        evidence: text.includes(source) ? source : text.trim().slice(0, 32),
+      }));
+      replyText(send, finish, JSON.stringify({ notes }));
+    },
+  });
+  const agent = boot(t, dataDirectory(t));
+  const submit = async (id, text) => {
+    const { runId } = await agent.request("send", { requestId: id, text, connection: model.connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    return model.payloads.at(-1);
+  };
+  await submit("inventory-first", original);
+  await submit("inventory-second", second);
+  const firstFollowup = await submit("inventory-check", "Confirm receipt.");
+  const summaryInputs = () => model.summaryPayloads.flatMap(({ messages }) =>
+    JSON.parse(messages.find(({ role }) => role === "user").content));
+  const firstPass = summaryInputs().filter(({ text }) => text.includes(source)).length;
+  assert.ok(firstPass > 0, "The summary request receives the source text it must condense.");
+  assert.ok(summaryInputs().some(({ text }) => text.includes("West warehouse inventory. ".repeat(50))),
+    "The summarizer reads original material beyond the deterministic checkpoint.");
+  assert.ok(JSON.stringify(firstFollowup.messages).includes(proof));
+  assert.ok(!JSON.stringify(firstFollowup.messages).includes(original));
+  const next = await submit("inventory-next", "Please confirm again.");
+  assert.ok(JSON.stringify(next.messages).includes(proof));
+  assert.equal(summaryInputs().filter(({ text }) => text.includes(source)).length, firstPass,
+    "An already summarized record must not be sent to the summarizer again.");
+});
+
+test("compacts and retries a rejected model request without replaying an executed tool", { timeout: 20_000 }, async (t) => {
+  const carry = "current-tool-result-7692";
+  const request = "Run the formatter on the new sample and report its result.";
+  const warmup = "Save these reference paragraphs. " + "reference context. ".repeat(560);
+  let rejectedPayload;
+  const model = await localModel(t, ({ payload, send, finish }) => {
+    const latest = payload.messages.at(-1);
+    if (latest.content === warmup) return replyText(send, finish, "Reference paragraphs received.");
+    if (latest.role === "user") {
+      callTool(send, "tool_catalog", "discover", { scope: "extension", extensionId: fixtureExtensionId });
+    } else if (latest.tool_call_id === "discover") {
+      callTool(send, tool.name, "format-once", { input: "sample" });
+    } else {
+      return replyText(send, finish, "Finished " + carry);
+    }
+    finish();
+  }, {
+    rejectRequest(payload) {
+      if (!rejectedPayload && payload.messages.at(-1)?.tool_call_id === "format-once") {
+        rejectedPayload = payload;
+        return { status: 400, code: "context_length_exceeded", message: "This model's maximum context length is 4096 tokens." };
+      }
+    },
+  });
+  let executions = 0;
+  const agent = boot(t, dataDirectory(t), fixtureExtension((method) => {
+    assert.equal(method, "tool.call");
+    executions++;
+    return { output: { value: carry } };
+  }));
+  for (const [requestId, text] of [["previous", warmup], ["process", request]]) {
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    if (text === request) {
+      assert.equal(run.tools.filter(({ name }) => name === tool.name).length, 1);
+      assert.match(snapshot.messages.find(({ role, runId: id }) => role === "assistant" && id === runId).text, new RegExp(carry));
+    }
+  }
+  assert.equal(executions, 1);
+  assert.ok(rejectedPayload);
+  const retry = model.payloads[model.payloads.indexOf(rejectedPayload) + 1];
+  assert.ok(Buffer.byteLength(JSON.stringify(retry)) < Buffer.byteLength(JSON.stringify(rejectedPayload)),
+    "The retry must actually send a smaller request.");
+  assert.ok(retry.messages.some(({ role, content }) => role === "user" && content === request));
+  const calls = retry.messages.flatMap((message) => message.tool_calls ?? []).map(({ id }) => id);
+  const results = retry.messages.filter(({ role }) => role === "tool");
+  assert.deepEqual(results.map(({ tool_call_id }) => tool_call_id), calls);
+  assert.match(results.find(({ tool_call_id }) => tool_call_id === "format-once").content, new RegExp(carry));
+});
+
+for (const [status, code, message] of [
+  [401, "invalid_api_key", "Invalid API key."],
+  [429, "rate_limit_exceeded", "Request rate limit exceeded."],
+]) {
+  test(`does not compact or replay HTTP ${status}`, { timeout: 10_000 }, async (t) => {
+    const model = await localModel(t, () => assert.fail("Expected the gateway to reject this request."), {
+      rejectRequest: () => ({ status, code, message }),
+    });
+    const agent = boot(t, dataDirectory(t));
+    const { runId } = await agent.request("send", {
+      requestId: "gateway-error", text: "What is a byte?", connection: model.connection,
+    });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    assert.equal(snapshot.runs.find(({ id }) => id === runId).status, "failed");
+    assert.equal(model.payloads.length, 1);
+  });
+}
+
 test("checks every request budget, compacts repeatedly, and invalidates old memory provenance", { timeout: 20_000 }, async (t) => {
   const model = await localModel(t, ({ payload, send, finish }) => {
     const oldValue = JSON.stringify(payload).includes("old-remembered-value");
@@ -1865,13 +2216,13 @@ test("checks every request budget, compacts repeatedly, and invalidates old memo
   const record = await agent.request("memory_update", { scope: "global", key: "format", value: "old-remembered-value" });
   assert.equal(record.source, "user");
   for (let index = 0; index < 7; index++) {
-    const run = await submit(`sample-${index}`, `Keep version \`1.23.45\` for task ${index}. ` + "paragraph ".repeat(380));
+    const run = await submit(`sample-${index}`, `Keep version \`1.23.45\` for task ${index}. ` + "paragraph ".repeat(1_350));
     assert.equal(run.status, "completed", run.error);
   }
   assert.ok(model.payloads.some((payload) => JSON.stringify(payload).includes("Background checkpoint")));
   const count = model.payloads.length;
   const reviewCount = model.reviewPayloads.length;
-  const blocked = await submit("large", "x".repeat(20_000));
+  const blocked = await submit("large", "💡".repeat(7_250));
   assert.equal(blocked.status, "failed");
   assert.match(blocked.error, /超过模型预算/);
   assert.equal(model.payloads.length, count);
@@ -2266,7 +2617,6 @@ test("stops pending memory review without changing the published answer", { time
 test("compacts repeatedly between tool calls without sending orphaned tool messages", { timeout: 15_000 }, async (t) => {
   const executions = 10;
   const model = await localModel(t, ({ payload, send, finish, sequence }) => {
-    assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 14_336);
     const toolCalls = payload.messages.flatMap((message) => message.tool_calls ?? []).map(({ id }) => id);
     const results = payload.messages.filter(({ role }) => role === "tool").map(({ tool_call_id }) => tool_call_id);
     assert.deepEqual(results, toolCalls);
@@ -2274,7 +2624,7 @@ test("compacts repeatedly between tool calls without sending orphaned tool messa
       callTool(send, "tool_catalog", "discover-json", { scope: "extension", extensionId: fixtureExtensionId });
     } else if (sequence <= executions + 1) {
       // Alternate input sizes so the budget admits different sets of older checkpoints.
-      const input = "fixture".repeat(sequence % 2 ? 510 : 180);
+      const input = "fixture".repeat(sequence % 2 ? 1_530 : 540);
       callTool(send, tool.name, "format-" + (sequence - 1), { input });
     } else {
       send({ role: "assistant", content: "Ready" });
@@ -2298,6 +2648,12 @@ test("compacts repeatedly between tool calls without sending orphaned tool messa
   try {
     const compacted = db.prepare("SELECT count(*) AS n FROM events WHERE kind = 'context_compacted'").get().n;
     assert.ok(compacted >= 3, `Expected multiple compacted turns, got ${compacted}`);
+    const requests = db.prepare("SELECT payload FROM events WHERE kind = 'model_request'").all();
+    assert.equal(requests.length, model.payloads.length);
+    for (const row of requests) {
+      const { charged, inputBudget } = JSON.parse(row.payload);
+      assert.ok(charged <= inputBudget);
+    }
   } finally {
     db.close();
   }
@@ -2347,11 +2703,12 @@ test("separates preferences, expiring constraints and grounds causes in the sour
   };
   const mutate = (args) => [{ name: "memory_manage", args: { scope: "global", ...args } }];
   const inspect = (args) => [{ name: "memory_read", args: { scope: "global", ...args } }];
+  const search = (args) => [{ name: "memory_search", args }];
   const toolResult = (requests) => JSON.parse(requests.at(-1).messages.findLast(({ role }) => role === "tool").content);
   const preference = "I like sweet flavors.";
   await submit("sweet", preference, mutate({ operation: "save", key: "taste", kind: "preference", value: "sweet flavors", evidence: preference }));
   const goal = "I am working toward a fitness goal.";
-  await submit("fitness", goal, mutate({ operation: "save", key: "fitness", kind: "goal", value: "fitness goal", evidence: goal }));
+  await submit("fitness", goal, mutate({ operation: "save", key: "fitness", kind: "goal", temporality: "recent", value: "fitness goal", evidence: goal }));
   const [goalRecord] = toolResult(await submit("lookup-goal", "What is my fitness goal?", inspect({ key: "fitness" })));
   const constraint = "I started limiting sugar in 2024 for my fitness goal.";
   await submit("limit", constraint, mutate({
@@ -2363,6 +2720,15 @@ test("separates preferences, expiring constraints and grounds causes in the sour
   assert.equal(why.causes[0].value, "fitness goal");
   const end = "I stopped limiting sugar in January 2025.";
   await submit("end", end, mutate({ operation: "end", id: why.id, expectedVersion: why.version, effectiveAt: "2025-01-01", evidence: end }));
+  const changes = toolResult(await submit("recent-goals", "List my recent goals.", search({ kind: "goal", temporality: "recent" })));
+  assert.deepEqual(changes.memories.map(({ key }) => key), ["fitness"]);
+  assert.deepEqual(changes.tasks, []);
+  const currentLimits = toolResult(await submit("current-limits", "List current limits.", search({ kind: "constraint", query: " " })));
+  assert.deepEqual(currentLimits.memories, []);
+  const pastLimits = toolResult(await submit("past-limits", "List the constraints on June 1st, 2024.", search({ kind: "constraint", at: "2024-06-01" })));
+  assert.deepEqual(pastLimits.memories.map(({ key }) => key), ["sugar"]);
+  const noMatches = toolResult(await submit("filtered-keyword", "Search my preferences for fitness.", search({ kind: "preference", query: "fitness" })));
+  assert.deepEqual(noMatches, { memories: [], tasks: [] });
   const current = await agent.request("memory_list");
   assert.equal(current.find(({ key }) => key === "taste").value, "sweet flavors");
   assert.ok(!current.some(({ key }) => key === "sugar"));
@@ -2400,6 +2766,12 @@ test("separates preferences, expiring constraints and grounds causes in the sour
   assert.equal(afterForget.value, "limit sugar");
   assert.equal(afterForget.causes, undefined);
   assert.equal(afterForget.quote, null);
+  for (let index = 0; index < 5; index++) {
+    await agent.request("memory_update", { scope: "global", key: `format-${index}`, value: `layout-${index}` });
+  }
+  const preferences = toolResult(await submit("list-preferences", "List my preferences.", search({ kind: "preference" })));
+  assert.equal(preferences.memories.length, 4);
+  assert.equal(preferences.moreMatches, true);
   await agent.terminate();
 });
 
@@ -2460,4 +2832,106 @@ test("resumes scoped task progress after restart without restoring a corrected r
   ]);
   assert.match(JSON.stringify(search.requests.at(-1).messages.filter(({ role }) => role === "tool")), /ext_test_json/);
   await agent.terminate();
+});
+
+test("sends Retina images intact and reports file limits separately from model capability", async () => {
+  const { prepareModelImage } = await import("./images.ts");
+  // A valid lossless 2618 × 1730 WebP. The attachment label deliberately says PNG.
+  const base64 = "UklGRuIAAABXRUJQVlA4TNUAAAAvOUqwAQdQwChg/wMCkqT//8mI/mf85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Of/GAEA";
+  const buffer = Buffer.from(base64, "base64");
+  const artifact = { id: "screenshot", size: buffer.length, mimeType: "image/png" };
+  const store = { readArtifact: () => ({ buffer }) };
+  for (const provider of ["deepseek", "openai"]) {
+    assert.deepEqual(prepareModelImage(store, artifact, provider), {
+      image: { type: "image", data: base64, mimeType: "image/webp" },
+    });
+  }
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+  const preparedGif = prepareModelImage({ readArtifact: () => ({ buffer: gif }) }, { ...artifact, size: gif.length }, "deepseek");
+  assert.equal(preparedGif.image.mimeType, "image/gif");
+  assert.match(prepareModelImage(store, { ...artifact, size: 0 }, "deepseek").error, /文件为空/);
+  buffer.writeUInt32LE((7_999 << 14) | 7_999, 21);
+  assert.match(prepareModelImage(store, artifact, "deepseek").error, /8000 × 8000/);
+  assert.match(prepareModelImage(store, { ...artifact, size: 17 * 1024 * 1024 }, "deepseek").error, /16 MiB/);
+  assert.match(prepareModelImage({ readArtifact: () => ({ buffer: Buffer.from("bad image") }) }, artifact, "deepseek").error, /无法识别/);
+});
+
+test("sends one copy of inline image pixels and can read the original on a later turn", { timeout: 15_000 }, async (t) => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aHPkAAAAASUVORK5CYII=";
+  let reference;
+  const apiKey = "fixture-vision-key";
+  const model = await localModel(t, ({ payload, send, finish, sequence }) => {
+    if (sequence === 1) {
+      const user = payload.messages.findLast(({ role }) => role === "user");
+      const metadata = user.content.find(({ text }) => text?.includes("\nAttachments:\n"));
+      reference = JSON.parse(metadata.text.trim().split("\n").at(-1)).id;
+    }
+    if (sequence === 1 || sequence === 3) {
+      callTool(send, "reference_read", `image-${sequence}`, { id: reference });
+      finish();
+    } else {
+      replyText(send, finish, "图片已读。");
+    }
+  }, { authorization: "Bearer " + apiKey });
+  const data = realpathSync(dataDirectory(t));
+  const agent = boot(t, data, undefined, mockDeepSeekFetch(data, model.connection.baseUrl));
+  const connection = { provider: "deepseek", model: "deepseek-flash", apiKey, primaryLanguage: "zh-CN" };
+  const submit = async (input) => {
+    const { runId } = await agent.request("send", { ...input, connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    assert.equal(run.tools.find(({ name }) => name === "reference_read")?.status, "completed");
+    return snapshot.messages.find((message) => message.runId === runId && message.role === "user");
+  };
+  const source = await submit({ requestId: "image", text: "这是什么？", attachments: [{ name: "image.png", mimeType: "image/png", base64: png }] });
+  await submit({ requestId: "quoted-image", text: "再读一次原图。", replyTo: source.id });
+  const images = model.payloads.map(({ messages }) => messages.flatMap(({ content }) => Array.isArray(content)
+    ? content.filter(({ type }) => type === "image_url").map(({ image_url }) => image_url.url) : []));
+  const url = `data:image/png;base64,${png}`;
+  assert.deepEqual(images, [[url], [url], [], [url]]);
+  await agent.terminate();
+});
+
+test("loads installed skills in the runner and revokes a skill before its next model request", { timeout: 15_000 }, async (t) => {
+  const data = dataDirectory(t);
+  const previous = boot(t, data);
+  const marker = "SOURCE_RECONCILIATION_INSTRUCTION";
+  const markdown = "---\nname: reconcile\ndescription: Reconcile figures across financial reports.\n---\n" + marker;
+  assert.equal((await previous.request("skill_import", { markdown })).enabled, true);
+  assert.deepEqual(await previous.request("skill_import", { markdown }), { conflict: { id: "reconcile", name: "reconcile" } });
+  await previous.request("skill_set_enabled", { id: "mermaid-diagrams", enabled: false });
+  await previous.terminate();
+
+  const agent = boot(t, data);
+  const installed = await agent.request("skills_list");
+  assert.equal(installed.find(({ id }) => id === "mermaid-diagrams").enabled, false);
+  assert.equal(installed.find(({ id }) => id === "reconcile").instructions, marker);
+  const model = await localModel(t, async ({ send, finish, sequence }) => {
+    if (sequence === 1) {
+      callTool(send, "tool_catalog", "read-skill", { scope: "skills", skillId: "reconcile" });
+    } else if (sequence === 2) {
+      await agent.request("skill_set_enabled", { id: "reconcile", enabled: false });
+      callTool(send, "tool_catalog", "list-skills", { scope: "skills" });
+    } else {
+      replyText(send, finish, "Result ready.");
+      return;
+    }
+    finish();
+  });
+  const { runId } = await agent.request("send", {
+    requestId: "skill-test", text: "Reconcile these reports and draw a chart of their totals.", connection: model.connection,
+  });
+  const result = await agent.wait((state) => done(state, runId));
+  assert.equal(result.runs.at(-1).status, "completed", result.runs.at(-1).error);
+  const [initial, loaded, revoked] = model.payloads;
+  assert.match(JSON.stringify(initial.messages), /Active built-in skill data-charts/);
+  assert.doesNotMatch(JSON.stringify(initial.messages), /mermaid-diagrams|SOURCE_RECONCILIATION_INSTRUCTION/);
+  const read = loaded.messages.find(({ tool_call_id }) => tool_call_id === "read-skill");
+  assert.equal(JSON.parse(read.content).instructions, marker);
+  assert.doesNotMatch(JSON.stringify(revoked.messages), /SOURCE_RECONCILIATION_INSTRUCTION/);
+  const listed = revoked.messages.find(({ tool_call_id }) => tool_call_id === "list-skills");
+  assert.deepEqual(JSON.parse(listed.content).map(({ id }) => id), ["data-charts"]);
+  assert.doesNotMatch(JSON.stringify(result), /SOURCE_RECONCILIATION_INSTRUCTION/);
+  assert.deepEqual(await agent.request("skill_remove", { id: "reconcile" }), { id: "reconcile" });
 });

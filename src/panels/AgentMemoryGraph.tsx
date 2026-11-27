@@ -42,6 +42,28 @@ function formatMemoryTime(at: number) {
   return new Date(at).toLocaleString("zh-CN", { hour12: false });
 }
 
+const kindLabels = { preference: "偏好", rule: "约定", constraint: "限制", fact: "事实", goal: "目标", situation: "情况" };
+const monthDay = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" });
+const fullDate = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" });
+
+function memoryType({ kind, temporality }: Pick<MemoryGraphNode, "kind" | "temporality">) {
+  if (kind === "situation" && temporality === "recent") return "近期变动";
+  const period = temporality === "ongoing" ? "长期" : temporality === "recent" ? "近期" : "";
+  return kindLabels[kind] ? period + kindLabels[kind] : "";
+}
+
+function memoryCaption(node: MemoryGraphNode) {
+  const scope = scopeInfo(node.scope);
+  const type = memoryType(node);
+  let when = "";
+  if (node.reportedAt != null) {
+    const date = new Date(node.reportedAt);
+    const format = date.getFullYear() === new Date().getFullYear() ? monthDay : fullDate;
+    when = format.format(date) + (node.messageId ? "提到" : "记录");
+  }
+  return [type, when, (scope.name !== "global" || !type) && scope.title, !node.active && "历史"].filter(Boolean).join(" · ");
+}
+
 function MemoryMap({ data, visible, selection, onSelect }: {
   data: MemoryGraph;
   visible: ReadonlySet<string>;
@@ -242,6 +264,7 @@ function NodeDetails({ node, version, onOpenMessage }: {
       <span className="memory-graph-detail-scope" data-scope={scope.name}>
         {scope.label}{scope.title !== scope.label && ` · ${scope.title}`}
       </span>
+      {current && <span>{memoryType(current)}</span>}
       {memoryStatus && <span>{memoryStatus}</span>}
     </div>
     {state?.error && <p role="alert">{state.error}</p>}
@@ -250,6 +273,12 @@ function NodeDetails({ node, version, onOpenMessage }: {
     {current && <>
       <p className="memory-graph-value">{current.value}</p>
       <dl className="memory-graph-version-meta">
+        {originalMessageId && current.reportedAt != null && <>
+          <dt>提到于</dt><dd><time dateTime={new Date(current.reportedAt).toISOString()}>{formatMemoryTime(current.reportedAt)}</time></dd>
+        </>}
+        {current.timeExpression && <>
+          <dt>原话中的时间</dt><dd>{current.timeExpression}</dd>
+        </>}
         <dt>{current.source === "agent" ? "Agent 保存" : current.source === "user" ? "手动保存" : "保存于"}</dt>
         <dd>{hasVersions
           ? <CapsuleSelect variant="compact" aria-label="切换记忆版本" selectedLabel={formatMemoryTime(current.updatedAt)}
@@ -303,7 +332,7 @@ export default function AgentMemoryGraph({ revision, active, onRefresh, onOpenMe
     const eligible = (data?.nodes ?? []).filter((node) => single || (!onlyCurrent || node.active)
       && (scope === "all" || scopeInfo(node.scope).name === scope));
     const matches = (single || !term ? eligible : eligible.filter((node) =>
-      normalizeMemoryName(`${node.title} ${node.key} ${scopeInfo(node.scope).title}`).includes(term)))
+      normalizeMemoryName([node.title, node.key, memoryType(node), node.timeExpression, scopeInfo(node.scope).title].join(" ")).includes(term)))
       .sort((left, right) => right.version - left.version);
     const visible = new Set(matches.map(({ id }) => id));
     if (!single && term && visible.size) {
@@ -418,7 +447,7 @@ export default function AgentMemoryGraph({ revision, active, onRefresh, onOpenMe
                     <span className="memory-graph-item-dot" aria-hidden="true" />
                     <span className="memory-graph-item-text">
                       <strong>{node.title}</strong>
-                      <small>{scope.title}{!node.active && " · 历史"}</small>
+                      <small>{memoryCaption(node)}</small>
                     </span>
                     <TaskArrow />
                   </button>
