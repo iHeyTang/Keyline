@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode, type Ref } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { OpenInLauncherIcon } from "../shared/OpenInLauncherIcon";
 import type { JsonValue } from "../../packages/sdk/index.js";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/tooltip.css";
@@ -76,10 +77,7 @@ function OpenInLauncherButton({ capture }: { capture?: CaptureView }) {
     <div className="open-in-launcher">
       <Button variant="capsule" iconOnly aria-label="在主面板打开"
         title="在主面板打开" disabled={navigation.disabled} onClick={() => navigation.openLauncher(capture)}>
-        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none">
-          <path d="M7 4.25H4.25a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h6.5a1 1 0 0 0 1-1V9M8.5 3.25h4.25V7.5m0-4.25L7 9"
-            stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <OpenInLauncherIcon />
       </Button>
       {navigation.error && <span className="open-in-launcher-error keyline-popover-surface keyline-error-text" role="alert">{navigation.error}</span>}
     </div>
