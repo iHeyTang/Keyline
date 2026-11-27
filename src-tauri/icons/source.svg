@@ -1,5 +1,122 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect x="64" y="64" width="896" height="896" rx="204" fill="#171b22"/>
-  <rect x="242" y="304" width="540" height="416" rx="84" fill="none" stroke="#a2e6d0" stroke-width="44"/>
-  <path d="M368 467l71 64-71 64m147 0h123" fill="none" stroke="#a2e6d0" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 100 100" role="img" aria-labelledby="title">
+  <title id="title">Keyline · 正置微光</title>
+  <defs>
+    <clipPath id="icon-mask">
+      <path d="M50 0 C45.667 0 41.333 0 37 0 C35.667 0 34.333 -0.018 33 0 C31.666 0.018 30.333 0.055 29 0.11 C27.666 0.164 26.331 0.214 25 0.327 C23.663 0.44 22.321 0.552 21 0.787 C19.65 1.028 18.306 1.332 17 1.753 C15.798 2.14 14.624 2.627 13.5 3.203 C12.45 3.74 11.444 4.373 10.5 5.081 C9.476 5.849 8.522 6.712 7.617 7.617 C6.712 8.522 5.849 9.476 5.081 10.5 C4.373 11.444 3.74 12.45 3.203 13.5 C2.627 14.624 2.14 15.798 1.753 17 C1.332 18.306 1.028 19.65 0.787 21 C0.552 22.321 0.44 23.663 0.327 25 C0.214 26.331 0.164 27.666 0.11 29 C0.055 30.333 0.018 31.666 0 33 C-0.018 34.333 0 35.667 0 37 C0 41.333 0 45.667 0 50 C0 54.333 0 58.667 0 63 C0 64.333 -0.018 65.667 0 67 C0.018 68.334 0.055 69.667 0.11 71 C0.164 72.334 0.214 73.669 0.327 75 C0.44 76.337 0.552 77.679 0.787 79 C1.028 80.35 1.332 81.694 1.753 83 C2.14 84.202 2.627 85.376 3.203 86.5 C3.74 87.55 4.373 88.556 5.081 89.5 C5.849 90.524 6.712 91.478 7.617 92.383 C8.522 93.288 9.476 94.151 10.5 94.919 C11.444 95.627 12.45 96.26 13.5 96.797 C14.624 97.373 15.798 97.86 17 98.247 C18.306 98.668 19.65 98.972 21 99.213 C22.321 99.448 23.663 99.56 25 99.673 C26.331 99.786 27.666 99.836 29 99.89 C30.333 99.945 31.666 99.982 33 100 C34.333 100.018 35.667 100 37 100 C41.333 100 45.667 100 50 100 C54.333 100 58.667 100 63 100 C64.333 100 65.667 100.018 67 100 C68.334 99.982 69.667 99.945 71 99.89 C72.334 99.836 73.669 99.786 75 99.673 C76.337 99.56 77.679 99.448 79 99.213 C80.35 98.972 81.694 98.668 83 98.247 C84.202 97.86 85.376 97.373 86.5 96.797 C87.55 96.26 88.556 95.627 89.5 94.919 C90.524 94.151 91.478 93.288 92.383 92.383 C93.288 91.478 94.151 90.524 94.919 89.5 C95.627 88.556 96.26 87.55 96.797 86.5 C97.373 85.376 97.86 84.202 98.247 83 C98.668 81.694 98.972 80.35 99.213 79 C99.448 77.679 99.56 76.337 99.673 75 C99.786 73.669 99.836 72.334 99.89 71 C99.945 69.667 99.982 68.334 100 67 C100.018 65.667 100 64.333 100 63 C100 58.667 100 54.333 100 50 C100 45.667 100 41.333 100 37 C100 35.667 100.018 34.333 100 33 C99.982 31.666 99.945 30.333 99.89 29 C99.836 27.666 99.786 26.331 99.673 25 C99.56 23.663 99.448 22.321 99.213 21 C98.972 19.65 98.668 18.306 98.247 17 C97.86 15.798 97.373 14.624 96.797 13.5 C96.26 12.45 95.627 11.444 94.919 10.5 C94.151 9.476 93.288 8.522 92.383 7.617 C91.478 6.712 90.524 5.849 89.5 5.081 C88.556 4.373 87.55 3.74 86.5 3.203 C85.376 2.627 84.202 2.14 83 1.753 C81.694 1.332 80.35 1.028 79 0.787 C77.679 0.552 76.337 0.44 75 0.327 C73.669 0.214 72.334 0.164 71 0.11 C69.667 0.055 68.334 0.018 67 0 C65.667 -0.018 64.333 0 63 0 C58.667 0 54.333 0 50 0 Z" id="tile-outline" />
+    </clipPath>
+    <linearGradient id="edge-light" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="100">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.96" />
+      <stop offset="0.22" stop-color="#efffff" stop-opacity="0.11" />
+      <stop offset="0.44" stop-color="#eaffff" stop-opacity="0" />
+      <stop offset="0.6" stop-color="#d7ffff" stop-opacity="0" />
+      <stop offset="0.83" stop-color="#ccffff" stop-opacity="0.11" />
+      <stop offset="1" stop-color="#c4ffff" stop-opacity="0.68" />
+    </linearGradient>
+    <linearGradient id="edge-shade" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="100">
+      <stop offset="0" stop-color="#0a505e" stop-opacity="0" />
+      <stop offset="0.22" stop-color="#0a505e" stop-opacity="0.17" />
+      <stop offset="0.5" stop-color="#0a505e" stop-opacity="0.23" />
+      <stop offset="0.82" stop-color="#0a505e" stop-opacity="0.15" />
+      <stop offset="1" stop-color="#0a505e" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="field" gradientUnits="userSpaceOnUse" x1="6" y1="2" x2="95" y2="102">
+      <stop offset="0%" stop-color="#a2ffce" stop-opacity="1" />
+      <stop offset="28%" stop-color="#4ae4bc" stop-opacity="1" />
+      <stop offset="58%" stop-color="#15c2cc" stop-opacity="1" />
+      <stop offset="85%" stop-color="#528eea" stop-opacity="1" />
+      <stop offset="100%" stop-color="#777cde" stop-opacity="1" />
+    </linearGradient>
+    <radialGradient id="day" gradientUnits="userSpaceOnUse" cx="6" cy="15" r="82">
+      <stop offset="0%" stop-color="#f1ffdf" stop-opacity="0.51" />
+      <stop offset="52%" stop-color="#91ffd9" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#91ffd9" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="streak" gradientUnits="userSpaceOnUse" x1="16" y1="84" x2="63" y2="27">
+      <stop offset="0%" stop-color="#f3ffff" stop-opacity="0" />
+      <stop offset="29%" stop-color="#f3ffff" stop-opacity="0" />
+      <stop offset="48%" stop-color="#d5fff5" stop-opacity="0.22" />
+      <stop offset="68%" stop-color="#dcffe8" stop-opacity="0.2" />
+      <stop offset="92%" stop-color="#c8ffeb" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="glass" gradientUnits="userSpaceOnUse" x1="29" y1="27" x2="71" y2="71">
+      <stop offset="0" stop-color="#f7fff2" stop-opacity="0.98" />
+      <stop offset="0.33" stop-color="#dbfff3" stop-opacity="0.89" />
+      <stop offset="0.67" stop-color="#a2fff1" stop-opacity="0.72" />
+      <stop offset="1" stop-color="#62c7e5" stop-opacity="0.86" />
+    </linearGradient>
+    <linearGradient id="edge" gradientUnits="userSpaceOnUse" x1="19" y1="65" x2="82" y2="66">
+      <stop offset="0" stop-color="#8af7e5" stop-opacity="0.96" />
+      <stop offset="0.6" stop-color="#63dce0" stop-opacity="1" />
+      <stop offset="0.92" stop-color="#329cbf" stop-opacity="1" />
+      <stop offset="1" stop-color="#ccffff" stop-opacity="0.95" />
+    </linearGradient>
+    <linearGradient id="ray" gradientUnits="userSpaceOnUse" x1="36" y1="69" x2="63" y2="28">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.03" />
+      <stop offset="0.55" stop-color="#efffff" stop-opacity="0.33" />
+      <stop offset="1" stop-color="#fff" stop-opacity="0.02" />
+    </linearGradient>
+    <linearGradient id="aperture" gradientUnits="userSpaceOnUse" x1="34.4" y1="39.66" x2="47.4" y2="52.46">
+      <stop offset="0" stop-color="#237c8e" stop-opacity="1" />
+      <stop offset="0.57" stop-color="#209aa7" stop-opacity="1" />
+      <stop offset="1" stop-color="#58cec6" stop-opacity="1" />
+    </linearGradient>
+    <linearGradient id="facet" gradientUnits="userSpaceOnUse" x1="38.4" y1="38.06" x2="50.4" y2="49.26">
+      <stop offset="0" stop-color="#73dcce" stop-opacity="1" />
+      <stop offset="0.55" stop-color="#69d7ce" stop-opacity="1" />
+      <stop offset="1" stop-color="#b0f4df" stop-opacity="1" />
+    </linearGradient>
+    <clipPath id="spark-window">
+      <path d="M39.2 37.66C39.8 37.66 40 38.46 40.3 39.74C41.2 43.26 43.3 44.86 48.1 45.46L53.6 46.004Q54.5 46.084 54.5 46.348Q54.5 46.62 53.55 46.708L48.1 47.212C43.3 47.7 41.2 49.26 40.2 52.7L39.75 54.3Q39.57 54.956 39.14 54.956Q38.65 54.956 38.5 54.22L38.13 52.556C37.36 49.26 35.58 47.684 31.45 46.908L29.8 46.58Q29.08 46.444 29.08 46.156Q29.08 45.884 29.82 45.74L31.45 45.412C35.83 44.62 37.4 43.06 38.25 39.66C38.59 38.34 38.68 37.66 39.2 37.66Z" />
+    </clipPath>
+    <clipPath id="pane">
+      <path d="M25.5 28.6 H74.5 C79.3 28.6 82.5 31.72 82.5 36.4 V56.4 C82.5 61.08 79.3 64.2 74.5 64.2 H25.5 C20.7 64.2 17.5 61.08 17.5 56.4 V36.4 C17.5 31.72 20.7 28.6 25.5 28.6 Z M39.2 37.66C39.8 37.66 40 38.46 40.3 39.74C41.2 43.26 43.3 44.86 48.1 45.46L53.6 46.004Q54.5 46.084 54.5 46.348Q54.5 46.62 53.55 46.708L48.1 47.212C43.3 47.7 41.2 49.26 40.2 52.7L39.75 54.3Q39.57 54.956 39.14 54.956Q38.65 54.956 38.5 54.22L38.13 52.556C37.36 49.26 35.58 47.684 31.45 46.908L29.8 46.58Q29.08 46.444 29.08 46.156Q29.08 45.884 29.82 45.74L31.45 45.412C35.83 44.62 37.4 43.06 38.25 39.66C38.59 38.34 38.68 37.66 39.2 37.66Z" clip-rule="evenodd" />
+    </clipPath>
+    <linearGradient id="under" gradientUnits="userSpaceOnUse" x1="36.25" y1="75.3" x2="63.75" y2="75.3">
+      <stop offset="0%" stop-color="#75c9d3" stop-opacity="0.95" />
+      <stop offset="33%" stop-color="#249db6" stop-opacity="0.95" />
+      <stop offset="66%" stop-color="#1283a9" stop-opacity="0.93" />
+      <stop offset="100%" stop-color="#70c9e3" stop-opacity="0.9" />
+    </linearGradient>
+    <linearGradient id="line" gradientUnits="userSpaceOnUse" x1="36.25" y1="75.3" x2="63.75" y2="75.3">
+      <stop offset="0%" stop-color="#f1ffe7" stop-opacity="1" />
+      <stop offset="55%" stop-color="#e4fffd" stop-opacity="1" />
+      <stop offset="100%" stop-color="#b9f0ff" stop-opacity="1" />
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#icon-mask)">
+    <g id="background">
+      <rect width="100" height="100" fill="url(#field)" />
+      <rect width="100" height="100" fill="url(#day)" />
+      <path d="M-10 96 C30 91 59 44 109 14 V-9 C56 14 29 77 -10 74 Z" fill="url(#streak)" />
+    </g>
+    <g id="edge-lighting" fill="none">
+      <use stroke="url(#edge-shade)" stroke-width="2.8" opacity="0.2" xlink:href="#tile-outline" />
+      <use stroke="url(#edge-shade)" stroke-width="1.65" opacity="0.25" xlink:href="#tile-outline" />
+      <use stroke="url(#edge-shade)" stroke-width="0.9" opacity="0.37" xlink:href="#tile-outline" />
+      <use stroke="url(#edge-shade)" stroke-width="0.36" opacity="0.44" xlink:href="#tile-outline" />
+      <use stroke="url(#edge-light)" stroke-width="5" opacity="0.05" xlink:href="#tile-outline" />
+      <use stroke="url(#edge-light)" stroke-width="3.4" opacity="0.1" xlink:href="#tile-outline" />
+      <use stroke="url(#edge-light)" stroke-width="2.2" opacity="0.16" xlink:href="#tile-outline" />
+      <use stroke="url(#edge-light)" stroke-width="1.3" opacity="0.28" xlink:href="#tile-outline" />
+      <use stroke="url(#edge-light)" stroke-width="0.78" opacity="0.43" xlink:href="#tile-outline" />
+      <use stroke="url(#edge-light)" stroke-width="0.38" opacity="0.7" xlink:href="#tile-outline" />
+    </g>
+    <g id="glass-panel">
+      <path d="M25.5 31.45 H74.5 C79.3 31.45 82.5 34.57 82.5 39.25 V59.25 C82.5 63.93 79.3 67.05 74.5 67.05 H25.5 C20.7 67.05 17.5 63.93 17.5 59.25 V39.25 C17.5 34.57 20.7 31.45 25.5 31.45 Z" fill="url(#edge)" />
+      <path d="M39.2 37.66C39.8 37.66 40 38.46 40.3 39.74C41.2 43.26 43.3 44.86 48.1 45.46L53.6 46.004Q54.5 46.084 54.5 46.348Q54.5 46.62 53.55 46.708L48.1 47.212C43.3 47.7 41.2 49.26 40.2 52.7L39.75 54.3Q39.57 54.956 39.14 54.956Q38.65 54.956 38.5 54.22L38.13 52.556C37.36 49.26 35.58 47.684 31.45 46.908L29.8 46.58Q29.08 46.444 29.08 46.156Q29.08 45.884 29.82 45.74L31.45 45.412C35.83 44.62 37.4 43.06 38.25 39.66C38.59 38.34 38.68 37.66 39.2 37.66Z" fill="url(#aperture)" />
+      <g clip-path="url(#spark-window)">
+        <path d="M39.2 37.66Q39.44 44.524 40.52 45.62Q42.63 46.54 54.5 46.348L57.4 34.06H37.4L39.2 37.66Z" fill="url(#facet)" />
+      </g>
+      <path d="M25.5 28.6 H74.5 C79.3 28.6 82.5 31.72 82.5 36.4 V56.4 C82.5 61.08 79.3 64.2 74.5 64.2 H25.5 C20.7 64.2 17.5 61.08 17.5 56.4 V36.4 C17.5 31.72 20.7 28.6 25.5 28.6 Z M39.2 37.66C39.8 37.66 40 38.46 40.3 39.74C41.2 43.26 43.3 44.86 48.1 45.46L53.6 46.004Q54.5 46.084 54.5 46.348Q54.5 46.62 53.55 46.708L48.1 47.212C43.3 47.7 41.2 49.26 40.2 52.7L39.75 54.3Q39.57 54.956 39.14 54.956Q38.65 54.956 38.5 54.22L38.13 52.556C37.36 49.26 35.58 47.684 31.45 46.908L29.8 46.58Q29.08 46.444 29.08 46.156Q29.08 45.884 29.82 45.74L31.45 45.412C35.83 44.62 37.4 43.06 38.25 39.66C38.59 38.34 38.68 37.66 39.2 37.66Z" fill="url(#glass)" fill-rule="evenodd" />
+      <g clip-path="url(#pane)">
+        <path d="M16 66 C32 64 51 45 86 26 L86 19 C58 26 32 51 16 53 Z" fill="url(#ray)" />
+      </g>
+      <path d="M25.5 28.6 H74.5 C79.3 28.6 82.5 31.72 82.5 36.4 V56.4 C82.5 61.08 79.3 64.2 74.5 64.2 H25.5 C20.7 64.2 17.5 61.08 17.5 56.4 V36.4 C17.5 31.72 20.7 28.6 25.5 28.6 Z" fill="none" stroke="#effff6" stroke-width=".72" opacity=".91" />
+    </g>
+    <g id="short-line">
+      <path d="M36.25 76.0 H63.75" fill="none" stroke="url(#under)" stroke-width="3.9" stroke-linecap="round" stroke-linejoin="round" opacity="1" />
+      <path d="M36.25 75.3 H63.75" fill="none" stroke="url(#line)" stroke-width="3.35" stroke-linecap="round" stroke-linejoin="round" opacity="1" />
+    </g>
+  </g>
 </svg>

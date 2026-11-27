@@ -1241,6 +1241,9 @@ pub fn run() {
             )?;
             let quit = MenuItem::with_id(app, "quit", "退出 Keyline", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &settings, &extensions, &quit])?;
+            #[cfg(target_os = "macos")]
+            let icon = tauri::include_image!("icons/status-template@2x.png");
+            #[cfg(not(target_os = "macos"))]
             let icon = app
                 .default_window_icon()
                 .ok_or("app icon is missing")?
