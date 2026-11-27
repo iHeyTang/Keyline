@@ -47,21 +47,43 @@
 }
 .context-action-launcher {
   display: grid;
-  align-content: center;
-  justify-items: end;
+  place-items: center end;
   max-width: 42%;
-  padding-inline: var(--keyline-space-8);
+  padding-inline: var(--keyline-space-4);
   font-size: var(--keyline-font-size-caption);
 }
-.context-action-launcher > * { grid-area: 1 / 1; }
-.context-action-launcher-label { visibility: hidden; white-space: nowrap; }
-.context-action-launcher[data-active="true"], .context-action-launcher:focus-visible {
-  background: var(--glass-selection);
+.context-action-launcher > * {
+  grid-area: 1 / 1;
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 190ms cubic-bezier(.22, .8, .32, 1);
 }
-.context-action-launcher[data-active="true"] .context-action-source,
-.context-action-launcher:focus-visible .context-action-source { visibility: hidden; }
-.context-action-launcher[data-active="true"] .context-action-launcher-label,
-.context-action-launcher:focus-visible .context-action-launcher-label { visibility: visible; }
+.context-action-launcher .context-action-source { padding-inline: var(--keyline-space-4); }
+.context-action-launcher-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--keyline-space-4);
+  padding: var(--keyline-space-4) var(--keyline-space-8);
+  border-radius: var(--keyline-radius-pill);
+  background: var(--glass-control);
+  box-shadow: inset 0 0 0 1px var(--glass-separator);
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateX(var(--keyline-space-6));
+}
+.context-action-launcher[data-active="true"] .context-action-source {
+  opacity: 0;
+  transform: translateX(calc(-1 * var(--keyline-space-6)));
+}
+.context-action-launcher[data-active="true"] .context-action-launcher-label {
+  opacity: 1;
+  transform: translateX(0);
+}
+@media (prefers-reduced-motion: reduce) {
+  .context-action-launcher > * { transition: none; }
+  .context-action-launcher .context-action-launcher-label,
+  .context-action-launcher[data-active="true"] .context-action-source { transform: none; }
+}
 .context-action-icon {
   display: grid;
   place-items: center;
