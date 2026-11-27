@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { matchingMemories } from "./memory-recall.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { describeMemoryScope, memoryScopeMentions, normalizeMemoryName } from "./memory-scope.ts";
 import { boundText, type Memory, type MemoryGraph, type MemoryGraphLink, type MemoryGraphVersion,
@@ -466,14 +467,8 @@ export class MemoryStore {
 }
 
 export function searchMemory(versions: MemoryVersion[], query: string, matchesScope: (scope: string) => boolean) {
-  const terms = textTerms(query);
-  const text = normalizeMemoryName(query);
-  return versions.filter(({ scope }) => matchesScope(scope)).map((row) => {
-    const body = normalizeMemoryName([row.key, row.value].join(" "));
-    const score = (body.includes(text) ? 4 : 0) + terms.filter((term) => body.includes(term)).length;
-    return { row, score };
-  }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score || b.row.version - a.row.version)
-    .slice(0, 8).map(({ row: { id, version, scope, key, kind, value, temporality, timeExpression, reportedAt, validFrom, validUntil } }) => ({
+  return matchingMemories(versions.filter(({ scope }) => matchesScope(scope)), query)
+    .slice(0, 8).map(({ id, version, scope, key, kind, value, temporality, timeExpression, reportedAt, validFrom, validUntil }) => ({
       id, version, scope, key, kind, value: boundText(value, 300), temporality, timeExpression, reportedAt, validFrom, validUntil,
     }));
 }

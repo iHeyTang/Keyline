@@ -33,9 +33,11 @@ test("a relative time in memory stays anchored to its source message in a later 
     version: 1, temporality: "recent", timeExpression: "上周", reportedAt, updatedAt: reportedAt + 50,
     validFrom: reportedAt + 50, validUntil: null, messageId: "source-message" };
   const manual = { ...recent, key: "manual", version: 2, messageId: null, timeExpression: null };
-  const result = context([{ ...prompt, timestamp: later }], { memories: [recent, manual] });
+  const result = context([{ ...prompt, content: "工作室是什么时候换的？", timestamp: later }], { memories: [recent, manual] });
   const saved = result.messages.filter((m) => typeof m.content === "string" && m.content.startsWith("Saved memory"));
-  const [report, note] = saved.map((m) => JSON.parse(m.content.slice(m.content.indexOf("{"))));
+  const records = saved.map((m) => JSON.parse(m.content.slice(m.content.indexOf("{"))));
+  const report = records.find((m) => m.key === recent.key);
+  const note = records.find((m) => m.key === manual.key);
   assert.equal(saved[0].timestamp, reportedAt);
   assert.equal(report.reportedAt, new Date(reportedAt).toLocaleString("sv-SE"));
   assert.equal(report.timeExpression, "上周");
@@ -262,4 +264,17 @@ test("applyRollup removes only covered complete older batches and holds the late
   assert.deepEqual(result.turnCheckpoints, ["second", "last"]);
   assert.deepEqual(result.history, [{ id: "runB" }]);
   assert.equal(result.contextSummary, "Verified summary");
+});
+
+test("matches an older memory under budget among unrelated recent changes and preserves standing rules", () => {
+  const base = { scope: "global", source: "agent", messageId: "source", validFrom: null, validUntil: null, timeExpression: null };
+  const noise = Array.from({ length: 35 }, (_, index) => ({ ...base, id: "f" + index, version: 100 + index,
+    key: "furniture_" + index, kind: "situation", temporality: "recent", value: "客厅更换了家具" + index, reportedAt: 100 + index }));
+  const statement = { ...base, id: "pottery", version: 2, key: "studio", value: "我开始学陶艺", kind: "situation", temporality: "recent", reportedAt: 2 };
+  const standing = { ...base, id: "style", version: 1, key: "style", value: "先给结论", kind: "preference", temporality: "ongoing", reportedAt: 1 };
+  const outsideScope = { ...statement, id: "secret", scope: "project:unrelated" };
+  const overrides = { memories: [...noise, outsideScope, statement, standing], matchesMemoryScope: (scope) => scope === "global" };
+  const result = context([{ ...prompt, content: "推荐一个陶艺练习" }], overrides);
+  assert.deepEqual(result.usedMemories.map(({ id }) => id), ["pottery", "style"]);
+  assert.deepEqual(context([{ ...prompt, content: "五加七是多少" }], overrides).usedMemories.map(({ id }) => id), ["style"]);
 });

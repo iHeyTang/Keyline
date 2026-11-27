@@ -42,7 +42,7 @@ function excerpt(text: string, limit: number) {
   return boundText(text, half - 1) + "\n" + tail;
 }
 
-function parseChanges(text: string, request: string) {
+function parseChanges(text: string, request: string, shown: readonly SavedMemory[]) {
   const trimmed = text.trim();
   const fenced = trimmed.match(/^\x60\x60\x60(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60$/i);
   let result: unknown;
@@ -57,7 +57,7 @@ function parseChanges(text: string, request: string) {
         typeof change.evidence !== "string" || change.evidence.trim().length < 2 || !request.includes(change.evidence.trim())) return false;
     if (change.operation === "save") return change.id === undefined && typeof change.scope === "string" &&
       typeof change.key === "string" && typeof change.kind === "string" && typeof change.value === "string";
-    return typeof change.id === "string" && (change.operation === "end" || typeof change.value === "string");
+    return shown.some(({ id }) => id === change.id) && (change.operation === "end" || typeof change.value === "string");
   });
 }
 
@@ -104,5 +104,5 @@ export async function reviewMemory({ api, request, history, memories, signal, at
   reviewSignal.throwIfAborted();
   if (result.stopReason !== "stop") throw new Error("记忆整理未返回完整结果。");
   const content = result.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
-  return { proposals: parseChanges(content, input.latestUser), precedingUsers: input.precedingDialogue.map(({ user }) => user) };
+  return { proposals: parseChanges(content, input.latestUser, input.savedMemories), precedingUsers: input.precedingDialogue.map(({ user }) => user) };
 }
