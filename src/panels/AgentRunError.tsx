@@ -1,9 +1,10 @@
 import { Card } from "../../packages/ui/index.js";
+import { CONTENT_FILTER_REASON } from "../../packages/agent/protocol";
 import "../../packages/ui/card.css";
 
 function describeRunError(detail: string) {
   switch (detail.toLowerCase()) {
-    case "provider finish_reason: content_filter":
+    case CONTENT_FILTER_REASON:
       return "模型服务因内容过滤停止了回答";
     case "provider finish_reason: network_error":
       return "模型服务的网络连接中断了";
