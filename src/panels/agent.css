@@ -333,8 +333,38 @@
   font-size: var(--keyline-font-size-label);
 }
 .agent-artifact-name { min-width: 0; overflow-wrap: anywhere; }
-.agent-run-outcome { margin-inline-start: var(--agent-glyph-space); font-size: var(--keyline-font-size-label); overflow-wrap: anywhere; }
-.agent-run-outcome:not(.keyline-error-text) { color: var(--glass-secondary); }
+.agent-run-outcome { margin-inline-start: var(--agent-glyph-space); color: var(--glass-secondary); font-size: var(--keyline-font-size-label); overflow-wrap: anywhere; }
+
+.agent-run-error {
+  --keyline-card-radius: var(--keyline-radius-overlay);
+  --keyline-card-padding: 0;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  color: var(--keyline-text-primary);
+  font-size: var(--keyline-font-size-body);
+  line-height: var(--keyline-line-height-body);
+}
+.agent-error-label {
+  display: flex;
+  align-items: center;
+  gap: var(--keyline-space-8);
+  padding: var(--keyline-space-8) var(--keyline-space-12);
+  border-radius: inherit;
+  overflow-wrap: anywhere;
+}
+.agent-run-error details, .agent-run-error summary { border-radius: inherit; }
+.agent-error-icon { flex: none; color: var(--keyline-status-warning); }
+.agent-error-label .keyline-disclosure-chevron { margin-inline-start: auto; color: var(--keyline-text-secondary); }
+.agent-run-error pre {
+  margin: 0 var(--keyline-space-12) var(--keyline-space-10);
+  padding-block-start: var(--keyline-space-8);
+  border-block-start: 1px solid var(--keyline-surface-border);
+  color: var(--keyline-text-secondary);
+  font: var(--keyline-font-size-label)/var(--keyline-line-height-reading) var(--keyline-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-task-receipt .agent-run-error { margin-block-start: var(--keyline-space-6); }
 
 .agent-composer {
   margin: 0 auto;
