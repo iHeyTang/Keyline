@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::ipc::Channel;
+use tauri::ipc::{Channel, JavaScriptChannelId};
 use tauri::WebviewWindow;
 
 pub(super) const MOLE_ID: &str = "keyline.mole";
@@ -82,6 +82,12 @@ pub enum MoleRequest {
     },
     ChooseFolder,
     PreviewOptimization,
+    Optimize,
+    SlimScan,
+    SlimApply {
+        token: String,
+        paths: Vec<String>,
+    },
     TaskInventory {
         task: MoleTask,
         #[serde(rename = "includeIcons")]
@@ -194,13 +200,25 @@ pub async fn extension_mole(
     window: WebviewWindow,
     extension_id: String,
     request: MoleRequest,
+    updates: Option<JavaScriptChannelId>,
 ) -> Result<Value, String> {
     if extension_id != MOLE_ID || !super::allows_launcher_extension(&window, &extension_id) {
         return Err("此窗口或扩展无法访问 Mole。".into());
     }
-    tauri::async_runtime::spawn_blocking(move || run_mole(&window, request, &|| false))
-        .await
-        .map_err(super::friendly)?
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let updates = updates.map(|id| id.channel_on(window.as_ref().clone()));
+            macos::mole(&window, request, &|| false, updates.as_ref())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = updates;
+            run_mole(&window, request, &|| false)
+        }
+    })
+    .await
+    .map_err(super::friendly)?
 }
 
 pub(super) fn run_mole(
@@ -209,7 +227,7 @@ pub(super) fn run_mole(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
     #[cfg(target_os = "macos")]
-    return macos::mole(window, request, cancelled);
+    return macos::mole(window, request, cancelled, None);
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (window, request, cancelled);
@@ -248,26 +266,27 @@ pub(super) fn run_homebrew(
 #[cfg(target_os = "macos")]
 mod macos {
     pub(super) mod mole_monitor;
+    mod mole_slim;
     mod mole_smc;
     mod mole_tasks;
     mod mole_uninstall;
     use std::{
         env,
         fs::{self, OpenOptions},
-        io::{self, Read, Write},
+        io::{self, Read, Seek, SeekFrom, Write},
         os::unix::{
             fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
             process::CommandExt,
         },
         path::{Path, PathBuf},
         process::{Child, Command, ExitStatus, Stdio},
-        sync::Mutex,
+        sync::{mpsc, Mutex},
         thread,
         time::{Duration, Instant, SystemTime},
     };
 
     use serde_json::{json, Value};
-    use tauri::{Manager, WebviewWindow};
+    use tauri::{ipc::Channel, Manager, WebviewWindow};
     use uuid::Uuid;
 
     use super::{
@@ -435,7 +454,16 @@ mod macos {
     }
 
     // Drain both streams even after hitting the display limit, so a busy child can exit.
-    fn read_capped(mut stream: impl Read, limit: usize) -> io::Result<(String, bool)> {
+    fn read_capped(stream: impl Read, limit: usize) -> io::Result<(String, bool)> {
+        read_stream(stream, limit, None)
+    }
+
+    fn read_stream(
+        mut stream: impl Read,
+        limit: usize,
+        updates: Option<&Channel<String>>,
+    ) -> io::Result<(String, bool)> {
+        let mut partial = Vec::new();
         let mut retained = Vec::new();
         let mut buffer = [0u8; 8192];
         let mut truncated = false;
@@ -447,6 +475,19 @@ mod macos {
             let available = limit.saturating_sub(retained.len()).min(read);
             retained.extend_from_slice(&buffer[..available]);
             truncated |= available < read;
+            if let Some(updates) = updates {
+                for (index, segment) in buffer[..read].split(|byte| *byte == b'\n').enumerate() {
+                    if index > 0 {
+                        let line = clean_terminal_output(&String::from_utf8_lossy(&partial));
+                        if !line.trim().is_empty() {
+                            let _ = updates.send(line);
+                        }
+                        partial.clear();
+                    }
+                    let remaining = 4096usize.saturating_sub(partial.len());
+                    partial.extend_from_slice(&segment[..segment.len().min(remaining)]);
+                }
+            }
         }
         Ok((String::from_utf8_lossy(&retained).into_owned(), truncated))
     }
@@ -535,10 +576,21 @@ mod macos {
     }
 
     fn capture_controlled(
+        command: Command,
+        limit: usize,
+        input: Stdio,
+        control: Option<ProcessDeadline<'_>>,
+    ) -> Result<Captured, String> {
+        capture_streamed(command, limit, input, control, None, None)
+    }
+
+    fn capture_streamed(
         mut command: Command,
         limit: usize,
         input: Stdio,
         control: Option<ProcessDeadline<'_>>,
+        stdout_updates: Option<&Channel<String>>,
+        stderr_updates: Option<&Channel<String>>,
     ) -> Result<Captured, String> {
         if let Some(control) = &control {
             ensure_active(control.cancelled)?;
@@ -553,8 +605,8 @@ mod macos {
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         thread::scope(|scope| {
-            let stdout = scope.spawn(move || read_capped(stdout, limit));
-            let stderr = scope.spawn(move || read_capped(stderr, LOG_LIMIT));
+            let stdout = scope.spawn(move || read_stream(stdout, limit, stdout_updates));
+            let stderr = scope.spawn(move || read_stream(stderr, LOG_LIMIT, stderr_updates));
             let (status, interrupted) = match &control {
                 Some(control) => {
                     match wait_for_child(&mut child, control.timeout, control.cancelled)
@@ -818,7 +870,7 @@ exit "$status""#
                 Self::Purge => (&["purge"], "清理构建产物", Some("Mole 会重新扫描项目目录。请在终端核对要移除的构建产物。"), true),
                 Self::Installer => (&["installer"], "清理安装包", Some("Mole 会在终端显示候选安装包。请核对所选文件后再确认删除。"), true),
                 Self::Optimize => (&["optimize"], "优化系统", Some("确认后 Mole 将在终端运行系统维护，可能刷新缓存和系统服务，并请求管理员权限。"), true),
-                Self::Slim => (&["slim"], "精简通用应用", Some("Mole 将在终端处理通用应用中的未使用架构。请先核对预览，应用更新后可能还原这些内容。"), true),
+                Self::Slim => (&["slim"], "应用精简", Some("Mole 将在终端处理通用应用中的未使用架构。请先核对预览，应用更新后可能还原这些内容。"), true),
                 Self::CleanWhitelist => (&["clean", "--whitelist"], "清理保护规则", None, false),
                 Self::OptimizeWhitelist => (&["optimize", "--whitelist"], "优化保护规则", None, false),
                 Self::PurgePaths => (&["purge", "--paths"], "项目扫描目录", None, false),
@@ -871,16 +923,122 @@ exit "$status""#
         (!truncated).then(|| clean_terminal_output(&text))
     }
 
-    fn scan_mole(cancelled: &dyn Fn() -> bool) -> Result<Preview, String> {
+    // Mole publishes these paths during its own scan. Observe only fresh,
+    // user-owned regular files and read a small tail for display.
+    fn watch_scan_paths<T>(
+        path: Option<PathBuf>,
+        updates: Option<&Channel<String>>,
+        append_only: bool,
+        scan: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let (Some(path), Some(updates)) = (path, updates) else {
+            return scan();
+        };
+        let started = SystemTime::now();
+        let (stop, stopped) = mpsc::channel::<()>();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut previous_file = None;
+                let mut previous_paths = Vec::new();
+                let interval = Duration::from_millis(240);
+                while matches!(
+                    stopped.recv_timeout(interval),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    let Ok(mut file) = OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                        .open(&path)
+                    else {
+                        continue;
+                    };
+                    let Ok(metadata) = file.metadata() else {
+                        continue;
+                    };
+                    let Ok(modified) = metadata.modified() else {
+                        continue;
+                    };
+                    let version = (metadata.ino(), metadata.len(), modified);
+                    if !metadata.is_file()
+                        || metadata.uid() != unsafe { libc::geteuid() }
+                        || modified < started
+                        || previous_file == Some(version)
+                    {
+                        continue;
+                    }
+                    let skip_first = metadata.len() > 8192;
+                    if file
+                        .seek(SeekFrom::Start(metadata.len().saturating_sub(8192)))
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let Ok((tail, _)) = read_capped(file.take(8192), 8192) else {
+                        continue;
+                    };
+                    previous_file = Some(version);
+                    let tail = if skip_first {
+                        tail.split_once('\n').map_or("", |(_, rest)| rest)
+                    } else {
+                        &tail
+                    };
+                    let paths: Vec<_> = tail
+                        .lines()
+                        .filter_map(|line| {
+                            let item = if append_only {
+                                line.rsplit_once("  # ").map_or(line, |(path, _)| path)
+                            } else {
+                                line
+                            };
+                            (item.starts_with("/") && !item.chars().any(char::is_control))
+                                .then_some(item)
+                        })
+                        .rev()
+                        .take(if append_only { 3 } else { 1 })
+                        .collect();
+                    let label = if append_only {
+                        "最近发现"
+                    } else {
+                        "正在扫描"
+                    };
+                    for item in paths
+                        .iter()
+                        .rev()
+                        .filter(|item| !previous_paths.iter().any(|previous| previous == **item))
+                    {
+                        let _ = updates.send(format!("{label}: {item}"));
+                    }
+                    previous_paths = paths.into_iter().map(str::to_owned).collect();
+                }
+            });
+            let result = scan();
+            drop(stop);
+            result
+        })
+    }
+
+    fn scan_mole(
+        cancelled: &dyn Fn() -> bool,
+        updates: Option<&Channel<String>>,
+    ) -> Result<Preview, String> {
         let (path, version) = mole_installation().ok_or("请先安装 Mole。")?;
         let started = SystemTime::now();
-        let output = capture_read(
-            mole_process(&path, &["clean", "--dry-run"]),
-            LOG_LIMIT,
-            MOLE_SCAN_TIMEOUT,
-            cancelled,
-            "Mole 扫描超时。",
-        )?
+        let progress_path =
+            env::var_os("HOME").map(|home| PathBuf::from(home).join(".config/mole/clean-list.txt"));
+        let output = watch_scan_paths(progress_path, updates, true, || {
+            capture_streamed(
+                mole_process(&path, &["clean", "--dry-run"]),
+                LOG_LIMIT,
+                Stdio::null(),
+                Some(ProcessDeadline {
+                    timeout: MOLE_SCAN_TIMEOUT,
+                    cancelled,
+                    message: "Mole 扫描超时。",
+                }),
+                updates,
+                None,
+            )
+        })?
         .require_success("扫描 Mole 清理项目")?
         .log();
         let details = mole_details(&output, started);
@@ -921,6 +1079,7 @@ exit "$status""#
         window: &WebviewWindow,
         request: MoleRequest,
         cancelled: &dyn Fn() -> bool,
+        updates: Option<&Channel<String>>,
     ) -> Result<Value, String> {
         ensure_active(cancelled)?;
         let app = window.app_handle();
@@ -928,7 +1087,11 @@ exit "$status""#
         let _operation = match request {
             MoleRequest::Status
             | MoleRequest::CleanupState
-            | MoleRequest::TaskInventory { task: MoleTask::Uninstall, refresh: Some(_), .. }
+            | MoleRequest::TaskInventory {
+                task: MoleTask::Uninstall,
+                refresh: Some(_),
+                ..
+            }
             | MoleRequest::Inspect {
                 view: MoleInspection::Monitor | MoleInspection::History,
                 ..
@@ -942,7 +1105,7 @@ exit "$status""#
         match request {
             MoleRequest::Status => match mole_installation() {
                 Some((path, version)) => Ok(
-                    json!({ "installed": true, "version": version, "path": path, "canSlim": mole_has_slim(&path) }),
+                    json!({ "installed": true, "version": version, "path": path, "canSlim": mole_slim::script_for(&path).is_some() && mole_slim::apple_silicon() }),
                 ),
                 None => Ok(json!({ "installed": false })),
             },
@@ -964,7 +1127,7 @@ exit "$status""#
                 installer(MOLE_INSTALLER)?;
                 Ok(json!({ "started": true }))
             }
-            MoleRequest::Preview => run_mole_scan(&MOLE_CLEANUP, || scan_mole(cancelled)),
+            MoleRequest::Preview => run_mole_scan(&MOLE_CLEANUP, || scan_mole(cancelled, updates)),
             MoleRequest::Clean { token } => {
                 let expired = "清理预览已失效，请重新扫描。";
                 let (path, version, created) = match &*MOLE_CLEANUP.lock().map_err(friendly)? {
@@ -1007,6 +1170,12 @@ exit "$status""#
             }
             MoleRequest::Inspect { view, path } => {
                 let args = mole_inspection_args(view, path.as_deref())?;
+                if args.first() == Some(&"analyze") {
+                    if let Some(updates) = updates {
+                        let target = path.as_deref().unwrap_or("本机磁盘");
+                        let _ = updates.send(format!("正在读取磁盘占用: {target}"));
+                    }
+                }
                 let (path, _) = mole_installation().ok_or("请先安装 Mole。")?;
                 let output = capture_until(
                     mole_process(&path, &args),
@@ -1036,13 +1205,48 @@ exit "$status""#
                         .result(),
                 )
             }
+            MoleRequest::Optimize => {
+                let (path, _) = mole_installation().ok_or("请先安装 Mole。")?;
+                ensure_active(cancelled)?;
+                let outcome = capture_streamed(
+                    mole_process(&path, &["optimize"]),
+                    LOG_LIMIT,
+                    Stdio::null(),
+                    None,
+                    updates,
+                    None,
+                )?;
+                let mut cleanup = MOLE_CLEANUP.lock().map_err(friendly)?;
+                if matches!(*cleanup, MoleCleanup::Preview(_)) {
+                    *cleanup = MoleCleanup::Idle;
+                }
+                Ok(outcome.result())
+            }
+            MoleRequest::SlimScan => mole_slim::scan(updates),
+            MoleRequest::SlimApply { token, paths } => {
+                let result = mole_slim::apply(window, &token, &paths, cancelled, updates)?;
+                if result.get("cancelled").is_none() {
+                    let mut cleanup = MOLE_CLEANUP.lock().map_err(friendly)?;
+                    if matches!(*cleanup, MoleCleanup::Preview(_)) {
+                        *cleanup = MoleCleanup::Idle;
+                    }
+                }
+                Ok(result)
+            }
             MoleRequest::TaskInventory {
                 task,
                 include_icons,
                 refresh,
-            } => mole_tasks::inventory(app, task, include_icons.unwrap_or(true), refresh, cancelled),
+            } => mole_tasks::inventory(
+                app,
+                task,
+                include_icons.unwrap_or(true),
+                refresh,
+                cancelled,
+                updates,
+            ),
             MoleRequest::TaskPreview { task, target } => {
-                mole_tasks::preview(task, target.as_deref(), cancelled)
+                mole_tasks::preview(task, target.as_deref(), cancelled, updates)
             }
             MoleRequest::TaskApply { token, task } => {
                 let result = mole_tasks::apply(window, &token, task, cancelled)?;

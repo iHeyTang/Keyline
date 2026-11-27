@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { KEYLINE_CHANNEL, type JsonValue, type LaunchData, type SearchContext } from "../../../packages/sdk/index.js";
 import { ExtensionViewHeader } from "../ExtensionViewHeader";
@@ -320,8 +320,15 @@ export function CustomExtensionView({
             fail("系统工具请求无效。", "系统工具请求无效。");
             return;
           }
-          const command = extensionId === "keyline.mole" ? "extension_mole" : "extension_homebrew";
-          void invoke(command, { extensionId, request }).then((value) => {
+          const isMole = extensionId === "keyline.mole";
+          const command = isMole ? "extension_mole" : "extension_homebrew";
+          const updates = isMole && data.progress === true ? new Channel<string>() : null;
+          if (updates) {
+            updates.onmessage = (line) => {
+              if (frameWindow() === event.source) send({ type: "mole-progress", id, line });
+            };
+          }
+          void invoke(command, isMole ? { extensionId, request, updates } : { extensionId, request }).then((value) => {
             if (frameWindow() !== event.source) return;
             if (record(value) && (value.started === true || value.code === 0)) markUsed();
             send({ type: "response", id, ok: true, value });

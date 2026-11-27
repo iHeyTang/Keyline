@@ -1,13 +1,13 @@
 use super::{
-    capture_controlled, capture_read, capture_until, check_tool_capability, configure, confirm,
-    ensure_active, friendly, mole_installation, mole_path, mole_process, mole_uninstall,
-    mole_version, Captured, MoleTask, ProcessDeadline, ToolCapability, INVENTORY_LIMIT, LOG_LIMIT,
-    MOLE_ID, MOLE_SCAN_TIMEOUT, PREVIEW_TTL,
+    capture_controlled, capture_read, capture_streamed, capture_until, check_tool_capability,
+    configure, confirm, ensure_active, friendly, mole_installation, mole_path, mole_process,
+    mole_uninstall, mole_version, watch_scan_paths, Captured, Channel, MoleTask, ProcessDeadline,
+    ToolCapability, INVENTORY_LIMIT, LOG_LIMIT, MOLE_ID, MOLE_SCAN_TIMEOUT, PREVIEW_TTL,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    fs,
+    env, fs,
     io::{Seek, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -96,7 +96,7 @@ fn read_apps<T: serde::de::DeserializeOwned>(
     serde_json::from_str(&output.stdout).map_err(|_| "当前 Mole 未返回可用的应用列表。".into())
 }
 
-fn find_mole_script(
+pub(super) fn find_mole_script(
     executable: &Path,
     name: &str,
     can_source: impl Fn(&str) -> bool,
@@ -167,22 +167,67 @@ fn is_installer(path: &Path) -> bool {
         )
 }
 
-fn installers(executable: &Path) -> Result<Vec<(PathBuf, Identity)>, String> {
-    // Mole exposes its scanner separately from the menu. Guard the source file
-    // before loading it so this path never enters the interactive main function.
+fn installers(
+    executable: &Path,
+    cancelled: &dyn Fn() -> bool,
+    updates: Option<&Channel<String>>,
+) -> Result<Vec<(PathBuf, Identity)>, String> {
+    // Newer Mole publishes NUL-delimited results only after a root finishes.
+    // Report roots and published candidates without changing its scan budget.
     let command = installer_command(
         executable,
-        "MOLE_TEST_MODE=1; source \"$1\"; scan_all_installers",
+        r#"
+        MOLE_TEST_MODE=1
+        source "$1"
+        if ! declare -p INSTALLER_SCAN_PATHS >/dev/null 2>&1 ||
+            ! grep -Fq 'Publish NUL-delimited candidates' "$1"; then
+            scan_all_installers
+            exit $?
+        fi
+        set -o pipefail
+        deadline=$((SECONDS + 10#${MOLE_TIMEOUT_DISK_VERIFY_SEC%%.*}))
+        for dir in "${INSTALLER_SCAN_PATHS[@]}"; do
+            [[ -d "$dir" ]] || continue
+            printf '正在扫描: %s\n' "$(mole_terminal_safe_text "$dir")" >&2
+            scan_installers_in_path "$dir" "$deadline" | while IFS= read -r -d '' file; do
+                printf '找到安装包: %s\n' "$(mole_terminal_safe_text "$file")" >&2
+                printf '%s\0' "$file"
+            done || exit $?
+        done
+    "#,
         None,
     )?;
-    let output = capture_until(command, INVENTORY_LIMIT, Some(MOLE_SCAN_TIMEOUT))?
-        .require_success("扫描安装包")?;
-    let mut paths: Vec<_> = output
-        .stdout
-        .lines()
-        .map(PathBuf::from)
-        .filter(|path| is_installer(path))
-        .collect();
+    let output = capture_streamed(
+        command,
+        INVENTORY_LIMIT,
+        Stdio::null(),
+        Some(ProcessDeadline {
+            timeout: MOLE_SCAN_TIMEOUT,
+            cancelled,
+            message: "扫描安装包超时。",
+        }),
+        None,
+        updates,
+    )?
+    .require_success("扫描安装包")?;
+    if output.truncated {
+        return Err("安装包清单超出读取上限。".into());
+    }
+    let mut paths: Vec<_> = if output.stdout.contains('\0') {
+        output
+            .stdout
+            .split('\0')
+            .map(PathBuf::from)
+            .filter(|path| is_installer(path))
+            .collect()
+    } else {
+        output
+            .stdout
+            .lines()
+            .map(PathBuf::from)
+            .filter(|path| is_installer(path))
+            .collect()
+    };
     paths.sort_unstable();
     paths.dedup();
     Ok(paths
@@ -220,6 +265,7 @@ pub(super) fn inventory(
     include_icons: bool,
     refresh: Option<bool>,
     cancelled: &dyn Fn() -> bool,
+    updates: Option<&Channel<String>>,
 ) -> Result<Value, String> {
     if let (MoleTask::Uninstall, Some(refresh)) = (task, refresh) {
         ensure_active(cancelled)?;
@@ -255,7 +301,7 @@ pub(super) fn inventory(
                 })
                 .collect()
         }
-        MoleTask::Installer => installers(&executable)?
+        MoleTask::Installer => installers(&executable, cancelled, updates)?
             .into_iter()
             .map(|(path, identity)| installer_row(&path, identity.2))
             .collect(),
@@ -334,6 +380,7 @@ pub(super) fn preview(
     task: MoleTask,
     target: Option<&str>,
     cancelled: &dyn Fn() -> bool,
+    updates: Option<&Channel<String>>,
 ) -> Result<Value, String> {
     *PLAN.lock().map_err(friendly)? = None;
     let (mut executable, mut version) = mole_installation().ok_or("请先安装 Mole。")?;
@@ -379,7 +426,7 @@ pub(super) fn preview(
             }
         }
         (MoleTask::Installer, Some(path)) => {
-            let (_, identity) = installers(&executable)?
+            let (_, identity) = installers(&executable, cancelled, updates)?
                 .into_iter()
                 .find(|(candidate, _)| candidate == path)
                 .ok_or("安装包已变化，请重新扫描。")?;
@@ -399,11 +446,30 @@ pub(super) fn preview(
             } else {
                 "optimize"
             };
-            let report = capture_until(
-                mole_process(&executable, &[operation, "--dry-run"]),
-                LOG_LIMIT,
-                Some(MOLE_SCAN_TIMEOUT),
-            )?;
+            let scan = || {
+                capture_streamed(
+                    mole_process(&executable, &[operation, "--dry-run"]),
+                    LOG_LIMIT,
+                    Stdio::null(),
+                    Some(ProcessDeadline {
+                        timeout: MOLE_SCAN_TIMEOUT,
+                        cancelled,
+                        message: "Mole 扫描超时。",
+                    }),
+                    updates,
+                    None,
+                )
+            };
+            let report = if let (MoleTask::Purge, Some(updates)) = (task, updates) {
+                let path = env::var_os("XDG_CACHE_HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+                    .map(|cache| cache.join("mole/purge_scanning"));
+                watch_scan_paths(path, Some(updates), false, scan)?
+            } else {
+                scan()?
+            };
             (None, report.require_success("预览维护操作")?.log())
         }
         _ => return Err("请选择一个有效项目。".into()),
