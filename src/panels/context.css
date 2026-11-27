@@ -3,6 +3,7 @@
 }
 
 .launcher.context-panel {
+  position: relative;
   height: auto;
   max-height: 240px;
   gap: var(--keyline-space-6);
