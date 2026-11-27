@@ -65,12 +65,14 @@ function noMemoryChanges({ send, finish }) {
 }
 
 async function localModel(t, respond, {
-  authorization, webTools, review = noMemoryChanges,
+  authorization, webTools, rejectRequest, review = noMemoryChanges,
+  summarize = ({ send, finish }) => replyText(send, finish, '{"notes":[]}'),
   route = ({ send, finish }) => replyText(send, finish, '{"mode":"chat"}'),
   topic = ({ send, finish }) => replyText(send, finish, '{"kind":"none"}'),
 } = {}) {
   const payloads = [];
   const reviewPayloads = [];
+  const summaryPayloads = [];
   const server = createServer(async (request, response) => {
     try {
       let raw = "";
@@ -85,12 +87,22 @@ async function localModel(t, respond, {
       }
       const isReview = payload.messages?.some(({ role, content }) =>
         role === "system" && typeof content === "string" && content.startsWith("Keyline memory review."));
+      const isSummary = payload.messages?.some(({ role, content }) =>
+        role === "system" && typeof content === "string" && content.startsWith("Keyline context compactor"));
       const isRoute = payload.messages?.some(({ role, content }) =>
         role === "system" && typeof content === "string" && content.startsWith("Keyline task routing."));
       const isTopic = payload.messages?.some(({ role, content }) =>
         role === "system" && typeof content === "string" && content.startsWith("Keyline topic resolution."));
-      const requests = isReview ? reviewPayloads : payloads;
+      const requests = isSummary ? summaryPayloads : isReview ? reviewPayloads : payloads;
       if (!isRoute && !isTopic) requests.push(payload);
+      if (!isReview && !isSummary && !isRoute && !isTopic && rejectRequest) {
+        const rejected = rejectRequest(payload);
+        if (rejected) {
+          response.writeHead(rejected.status, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({ error: { code: rejected.code, message: rejected.message } }));
+          return;
+        }
+      }
       response.writeHead(200, {
         "Content-Type": "text/event-stream", Connection: "keep-alive", "Cache-Control": "no-cache",
       });
@@ -99,7 +111,7 @@ async function localModel(t, respond, {
         choices: [{ index: 0, delta, finish_reason: finishReason }],
       }) + "\n\n");
       const finish = () => response.end("data: [DONE]\n\n");
-      await (isTopic ? topic : isRoute ? route : isReview ? review : respond)({
+      await (isTopic ? topic : isRoute ? route : isReview ? review : isSummary ? summarize : respond)({
         payload, request, response, send, finish, sequence: requests.length,
       });
     } catch (error) {
@@ -114,7 +126,7 @@ async function localModel(t, respond, {
     server.close();
   });
   return {
-    payloads, reviewPayloads, connection: {
+    payloads, reviewPayloads, summaryPayloads, connection: {
       provider: "compatible", model: "keyline-test", apiKey: null, primaryLanguage: "en",
       baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
     },
@@ -1753,7 +1765,7 @@ test("searches and reads DeepSeek web sources in the Agent loop when enabled", {
       assert.equal(search.outputDeferred, true);
       assert.equal(search.output, undefined);
       const full = await agent.request("tool_output", { runId, toolCallId: search.id });
-      assert.ok(Buffer.byteLength(full.output) > 32_000, "The UI transcript can exceed the entire model input budget.");
+      assert.ok(Buffer.byteLength(full.output) > 32_000, "The expanded transcript preserves the full search response.");
       assert.deepEqual(JSON.parse(full.output), {
         results: results.map(({ snippet, ...entry }) => ({ ...entry, snippet: snippet.replaceAll(apiKey, "[已隐藏]") })),
       });
@@ -1848,6 +1860,151 @@ test("stops a real provider stream and restores interrupted work without replay"
   assert.deepEqual(model.reviewPayloads, []);
 });
 
+test("uses the DeepSeek model window for long conversations", { timeout: 20_000 }, async (t) => {
+  const apiKey = "fixture-deepseek-key";
+  const model = await localModel(t, ({ send, finish }) => replyText(send, finish, "已收到。"), {
+    authorization: "Bearer " + apiKey,
+  });
+  const data = realpathSync(dataDirectory(t));
+  const agent = boot(t, data, undefined, mockDeepSeekFetch(data, model.connection.baseUrl));
+  const connection = { provider: "deepseek", model: "deepseek-flash", apiKey, primaryLanguage: "zh-CN" };
+  const sample = "甲乙丙丁戊己庚辛壬癸".repeat(1_080);
+  for (let index = 0; index < 4; index++) {
+    const { runId } = await agent.request("send", {
+      requestId: "long-context-" + index, text: sample + " 本段校验词 " + index, connection,
+    });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+  }
+  const messages = model.payloads.findLast(({ messages }) =>
+    messages.some(({ content }) => content === sample + " 本段校验词 3")).messages;
+  for (let index = 0; index < 4; index++) {
+    assert.ok(messages.some(({ content }) => content === sample + " 本段校验词 " + index),
+      `Missing full synthetic turn ${index} (${messages.map(({ role, content }) => role + ":" + String(content).length).join(", ")}).`);
+  }
+  await agent.terminate();
+  const db = new DatabaseSync(join(data, "agent.sqlite"), { readOnly: true });
+  try {
+    const last = db.prepare("SELECT payload FROM events WHERE kind = 'model_request' ORDER BY rowid DESC LIMIT 1").get();
+    const { charged, inputBudget } = JSON.parse(last.payload);
+    assert.ok(charged > 32_000, "The request can actually use more than 32k estimated input tokens.");
+    assert.ok(inputBudget >= charged);
+  } finally {
+    db.close();
+  }
+});
+
+test("summarizes original history at the soft limit and reuses the summary on later requests", { timeout: 20_000 }, async (t) => {
+  const source = "Dispatch record F3129";
+  const proof = "Verified dispatch recap J42";
+  const original = source + ". " + "West warehouse inventory. ".repeat(780);
+  const second = "Second record. " + "East warehouse inventory. ".repeat(780);
+  const model = await localModel(t, ({ send, finish }) => replyText(send, finish, "Recorded."), {
+    summarize({ payload, send, finish }) {
+      const parts = JSON.parse(payload.messages.find(({ role }) => role === "user").content);
+      const notes = parts.map(({ part, text }) => ({
+        part, summary: text.includes(source) ? proof : "Additional inventory details.",
+        evidence: text.includes(source) ? source : text.trim().slice(0, 32),
+      }));
+      replyText(send, finish, JSON.stringify({ notes }));
+    },
+  });
+  const agent = boot(t, dataDirectory(t));
+  const submit = async (id, text) => {
+    const { runId } = await agent.request("send", { requestId: id, text, connection: model.connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    return model.payloads.at(-1);
+  };
+  await submit("inventory-first", original);
+  await submit("inventory-second", second);
+  const firstFollowup = await submit("inventory-check", "Confirm receipt.");
+  const summaryInputs = () => model.summaryPayloads.flatMap(({ messages }) =>
+    JSON.parse(messages.find(({ role }) => role === "user").content));
+  const firstPass = summaryInputs().filter(({ text }) => text.includes(source)).length;
+  assert.ok(firstPass > 0, "The summary request receives the source text it must condense.");
+  assert.ok(summaryInputs().some(({ text }) => text.includes("West warehouse inventory. ".repeat(50))),
+    "The summarizer reads original material beyond the deterministic checkpoint.");
+  assert.ok(JSON.stringify(firstFollowup.messages).includes(proof));
+  assert.ok(!JSON.stringify(firstFollowup.messages).includes(original));
+  const next = await submit("inventory-next", "Please confirm again.");
+  assert.ok(JSON.stringify(next.messages).includes(proof));
+  assert.equal(summaryInputs().filter(({ text }) => text.includes(source)).length, firstPass,
+    "An already summarized record must not be sent to the summarizer again.");
+});
+
+test("compacts and retries a rejected model request without replaying an executed tool", { timeout: 20_000 }, async (t) => {
+  const carry = "current-tool-result-7692";
+  const request = "Run the formatter on the new sample and report its result.";
+  const warmup = "Save these reference paragraphs. " + "reference context. ".repeat(560);
+  let rejectedPayload;
+  const model = await localModel(t, ({ payload, send, finish }) => {
+    const latest = payload.messages.at(-1);
+    if (latest.content === warmup) return replyText(send, finish, "Reference paragraphs received.");
+    if (latest.role === "user") {
+      callTool(send, "tool_catalog", "discover", { scope: "extension", extensionId: fixtureExtensionId });
+    } else if (latest.tool_call_id === "discover") {
+      callTool(send, tool.name, "format-once", { input: "sample" });
+    } else {
+      return replyText(send, finish, "Finished " + carry);
+    }
+    finish();
+  }, {
+    rejectRequest(payload) {
+      if (!rejectedPayload && payload.messages.at(-1)?.tool_call_id === "format-once") {
+        rejectedPayload = payload;
+        return { status: 400, code: "context_length_exceeded", message: "This model's maximum context length is 4096 tokens." };
+      }
+    },
+  });
+  let executions = 0;
+  const agent = boot(t, dataDirectory(t), fixtureExtension((method) => {
+    assert.equal(method, "tool.call");
+    executions++;
+    return { output: { value: carry } };
+  }));
+  for (const [requestId, text] of [["previous", warmup], ["process", request]]) {
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    if (text === request) {
+      assert.equal(run.tools.filter(({ name }) => name === tool.name).length, 1);
+      assert.match(snapshot.messages.find(({ role, runId: id }) => role === "assistant" && id === runId).text, new RegExp(carry));
+    }
+  }
+  assert.equal(executions, 1);
+  assert.ok(rejectedPayload);
+  const retry = model.payloads[model.payloads.indexOf(rejectedPayload) + 1];
+  assert.ok(Buffer.byteLength(JSON.stringify(retry)) < Buffer.byteLength(JSON.stringify(rejectedPayload)),
+    "The retry must actually send a smaller request.");
+  assert.ok(retry.messages.some(({ role, content }) => role === "user" && content === request));
+  const calls = retry.messages.flatMap((message) => message.tool_calls ?? []).map(({ id }) => id);
+  const results = retry.messages.filter(({ role }) => role === "tool");
+  assert.deepEqual(results.map(({ tool_call_id }) => tool_call_id), calls);
+  assert.match(results.find(({ tool_call_id }) => tool_call_id === "format-once").content, new RegExp(carry));
+});
+
+for (const [status, code, message] of [
+  [401, "invalid_api_key", "Invalid API key."],
+  [429, "rate_limit_exceeded", "Request rate limit exceeded."],
+]) {
+  test(`does not compact or replay HTTP ${status}`, { timeout: 10_000 }, async (t) => {
+    const model = await localModel(t, () => assert.fail("Expected the gateway to reject this request."), {
+      rejectRequest: () => ({ status, code, message }),
+    });
+    const agent = boot(t, dataDirectory(t));
+    const { runId } = await agent.request("send", {
+      requestId: "gateway-error", text: "What is a byte?", connection: model.connection,
+    });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    assert.equal(snapshot.runs.find(({ id }) => id === runId).status, "failed");
+    assert.equal(model.payloads.length, 1);
+  });
+}
+
 test("checks every request budget, compacts repeatedly, and invalidates old memory provenance", { timeout: 20_000 }, async (t) => {
   const model = await localModel(t, ({ payload, send, finish }) => {
     const oldValue = JSON.stringify(payload).includes("old-remembered-value");
@@ -1865,13 +2022,13 @@ test("checks every request budget, compacts repeatedly, and invalidates old memo
   const record = await agent.request("memory_update", { scope: "global", key: "format", value: "old-remembered-value" });
   assert.equal(record.source, "user");
   for (let index = 0; index < 7; index++) {
-    const run = await submit(`sample-${index}`, `Keep version \`1.23.45\` for task ${index}. ` + "paragraph ".repeat(380));
+    const run = await submit(`sample-${index}`, `Keep version \`1.23.45\` for task ${index}. ` + "paragraph ".repeat(1_350));
     assert.equal(run.status, "completed", run.error);
   }
   assert.ok(model.payloads.some((payload) => JSON.stringify(payload).includes("Background checkpoint")));
   const count = model.payloads.length;
   const reviewCount = model.reviewPayloads.length;
-  const blocked = await submit("large", "x".repeat(20_000));
+  const blocked = await submit("large", "💡".repeat(7_250));
   assert.equal(blocked.status, "failed");
   assert.match(blocked.error, /超过模型预算/);
   assert.equal(model.payloads.length, count);
@@ -2266,7 +2423,6 @@ test("stops pending memory review without changing the published answer", { time
 test("compacts repeatedly between tool calls without sending orphaned tool messages", { timeout: 15_000 }, async (t) => {
   const executions = 10;
   const model = await localModel(t, ({ payload, send, finish, sequence }) => {
-    assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 14_336);
     const toolCalls = payload.messages.flatMap((message) => message.tool_calls ?? []).map(({ id }) => id);
     const results = payload.messages.filter(({ role }) => role === "tool").map(({ tool_call_id }) => tool_call_id);
     assert.deepEqual(results, toolCalls);
@@ -2274,7 +2430,7 @@ test("compacts repeatedly between tool calls without sending orphaned tool messa
       callTool(send, "tool_catalog", "discover-json", { scope: "extension", extensionId: fixtureExtensionId });
     } else if (sequence <= executions + 1) {
       // Alternate input sizes so the budget admits different sets of older checkpoints.
-      const input = "fixture".repeat(sequence % 2 ? 510 : 180);
+      const input = "fixture".repeat(sequence % 2 ? 1_530 : 540);
       callTool(send, tool.name, "format-" + (sequence - 1), { input });
     } else {
       send({ role: "assistant", content: "Ready" });
@@ -2298,6 +2454,12 @@ test("compacts repeatedly between tool calls without sending orphaned tool messa
   try {
     const compacted = db.prepare("SELECT count(*) AS n FROM events WHERE kind = 'context_compacted'").get().n;
     assert.ok(compacted >= 3, `Expected multiple compacted turns, got ${compacted}`);
+    const requests = db.prepare("SELECT payload FROM events WHERE kind = 'model_request'").all();
+    assert.equal(requests.length, model.payloads.length);
+    for (const row of requests) {
+      const { charged, inputBudget } = JSON.parse(row.payload);
+      assert.ok(charged <= inputBudget);
+    }
   } finally {
     db.close();
   }
