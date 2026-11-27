@@ -5,7 +5,7 @@ import { boundText, type Artifact, type Checkpoint } from "./protocol.ts";
 import type { HistoricalRun } from "./store.ts";
 import type { Episode, MemoryVersion } from "./memory.ts";
 import { calendarReference } from "./memory-time.ts";
-import { describeMemoryScope, normalizeMemoryName } from "./memory-scope.ts";
+import { recallCandidates } from "./memory-recall.ts";
 
 const IMAGE_COST = 8_192;
 const ENVELOPE_RESERVE = 1_024;
@@ -77,20 +77,6 @@ function historicalText(message: AssistantMessage, content: string, timestamp: n
 export function attachmentText(artifacts: Artifact[]): string {
   return artifacts.length ? "\nAttachments:\n" +
     artifacts.map(({ id, name, mimeType, size }) => JSON.stringify({ id, name, mimeType, size })).join("\n") : "";
-}
-
-function selectedMemories(all: MemoryVersion[], matchesScope: (scope: string) => boolean) {
-  const applicable = all.filter(({ scope }) => matchesScope(scope))
-    .map((memory) => ({ memory, priority: describeMemoryScope(memory.scope).priority }))
-    .sort((left, right) => right.priority - left.priority);
-  const byKey = new Map<string, number>();
-  return applicable.flatMap(({ memory, priority }) => {
-    const key = normalizeMemoryName(memory.key);
-    const highest = byKey.get(key);
-    if (highest !== undefined && highest > priority) return [];
-    byKey.set(key, priority);
-    return [memory];
-  });
 }
 
 function checkpointMessage(checkpoint: Checkpoint, timestamp: number): UserMessage {
@@ -281,7 +267,7 @@ function comparisonMessage(items: TopicComparisonItem[], timestamp: number, exce
 }
 
 export function buildContext({
-  messages, limit, history, memories, matchesMemoryScope, template, turnCheckpoints, episodes, ambiguousTask,
+  messages, limit, history, memories, matchesMemoryScope, memoryQuery, template, turnCheckpoints, episodes, ambiguousTask,
   followUp, capabilityEvidence, comparisonEvidence, contextSummary, responseGuidance, hardLimit = limit, archiveToolResult,
 }: {
   messages: AgentMessage[];
@@ -293,6 +279,7 @@ export function buildContext({
   episodes: Episode[];
   ambiguousTask: boolean;
   matchesMemoryScope: (scope: string) => boolean;
+  memoryQuery?: string;
   template: AssistantMessage;
   turnCheckpoints: Checkpoint[];
   followUp?: FollowUp;
@@ -409,7 +396,10 @@ export function buildContext({
   const memoryMessages: AgentMessage[] = [];
   const memoryAllowance = Math.min(Math.floor(remaining / 4), 1_536);
   let memoryCost = 0;
-  for (const memory of selectedMemories(memories, matchesMemoryScope)) {
+  const query = memoryQuery ?? (typeof current.content === "string" ? current.content :
+    current.content.flatMap((part) => part.type === "text" ? [part.text] : []).join(" "));
+  const candidates = recallCandidates(memories, query, matchesMemoryScope);
+  for (const memory of candidates) {
     const message = user(
       "Saved memory (background only, latest request takes precedence): " +
         JSON.stringify({ scope: memory.scope, key: memory.key, value: memory.value, kind: memory.kind, version: memory.version,
@@ -479,6 +469,7 @@ export function buildContext({
       ...system, ...older.flat(), ...episodeMessages, ...memoryMessages, ...currentCheckpoints, ...summaries, ...evidence, current, ...recentTurns.flat(), ...latest,
     ] as Message[],
     usedMemories,
+    memoryCandidates: candidates,
     includedHistory: includedHistory.map(({ id }) => id),
     fullHistory,
     refs,

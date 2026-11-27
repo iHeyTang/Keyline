@@ -21,7 +21,7 @@ const tool = {
 };
 const fixtureExtensionId = "keyline.fixture";
 const overviewTool = "capability_overview";
-const commonTools = ["extension_list", "memory_read", "memory_search", "reference_read", "tool_catalog"];
+const commonTools = ["extension_list", "history_search", "memory_read", "memory_search", "reference_read", "tool_catalog"];
 const initialTools = [overviewTool, ...commonTools];
 
 function toolNames(payload) {
@@ -1358,7 +1358,6 @@ test("provides capability facts without writing the reply or displaying internal
   const mixedReply = "我找到了计算扩展。你也可以把一份长材料交给我整理成要点。";
   const hostCalls = [];
   let introductions = 0;
-  let restartedConversation = false;
   const model = await localModel(t, ({ payload, send, finish }) => {
     const current = payload.messages.filter(({ role }) => role === "user").at(-1).content;
     const names = toolNames(payload);
@@ -1389,8 +1388,7 @@ test("provides capability facts without writing the reply or displaying internal
       return;
     }
     const continued = payload.messages.some(({ role }) => role === "tool");
-    const historyTool = restartedConversation ? ["history_search"] : [];
-    assert.deepEqual(names, [...(continued ? commonTools : initialTools), ...historyTool].sort());
+    assert.deepEqual(names, continued ? commonTools : initialTools);
     assert.match(system, /The launcher finds and opens apps, tools, and extensions/);
     assert.match(system, /Context Panel \(随境面板\)/);
     assert.match(system, /choosing Agent puts the selection into a draft for the user to send/);
@@ -1462,7 +1460,6 @@ test("provides capability facts without writing the reply or displaying internal
   const first = await submit(overview, true);
   const retried = await submit(repeat);
   await agent.request("restart");
-  restartedConversation = true;
   const restarted = await submit(overview, true);
   const natural = await submit(paraphrase);
   const delegated = await submit(delegation);
@@ -1566,7 +1563,7 @@ test("restarts the same conversation with fresh context and looks up preserved h
       return;
     }
     if (sequence === 3) {
-      callTool(send, "history_search", "find-archived", { query: "orchid handoff" });
+      callTool(send, "history_search", "find-archived", { query: "orchid handoff", scope: "archive" });
     } else if (sequence === 4) {
       const result = payload.messages.find(({ tool_call_id }) => tool_call_id === "find-archived");
       const { turns } = JSON.parse(result.content);
@@ -1627,6 +1624,53 @@ test("restarts the same conversation with fresh context and looks up preserved h
   const later = await submit("archive-second-fresh", "Make a standalone note.");
   const final = await agent.wait((state) => done(state, later.runId));
   assert.equal(final.runs.at(-1).status, "completed", final.runs.at(-1).error);
+  await agent.terminate();
+});
+
+test("browses original user questions and resumes its page in a later turn", { timeout: 15_000 }, async (t) => {
+  const originals = ["Explain how to fold paper.", "Classify bookshelf genres.", "Describe a bike route."];
+  const model = await localModel(t, ({ payload, send, finish, sequence }) => {
+    if (sequence <= 3) return replyText(send, finish, "Here is a response.");
+    if (sequence === 4) {
+      callTool(send, "history_search", "first-page", { since: "2025-04-01", until: "2025-04-02", limit: 1 });
+      return finish();
+    }
+    const prefetch = payload.messages.find(({ role, content }) =>
+      role === "user" && typeof content === "string" && content.includes("Verified history search for this follow-up"));
+    if (sequence === 8) {
+      assert.equal(prefetch, undefined);
+      return replyText(send, finish, "A new subject.");
+    }
+    const result = payload.messages.find(({ tool_call_id }) => tool_call_id === "first-page");
+    const page = sequence === 5 ? JSON.parse(result.content) : JSON.parse(prefetch.content.slice(prefetch.content.indexOf("{")));
+    const texts = page.turns.map((turn) => turn.request);
+    if (sequence === 5) assert.deepEqual(texts, [originals[2]]);
+    else if (sequence === 6) assert.deepEqual(texts, [originals[1], originals[0]]);
+    else assert.ok(texts.includes(originals[0]) && texts.every(text => originals.includes(text)));
+    assert.ok(page.turns.every((turn) => turn.requestLink === "keyline://message/" + turn.userMessageId && !turn.replyLink && !turn.reply));
+    assert.equal(page.totalMatches, originals.length);
+    assert.equal(page.hasMore, sequence === 5);
+    assert.equal(page.continuation, sequence === 5 ? undefined : sequence === 6 ? "resumed" : "rechecked");
+    return replyText(send, finish, "Checked this page.");
+  });
+  const data = dataDirectory(t);
+  const agent = boot(t, data);
+  const submit = async (text, index) => {
+    const { runId } = await agent.request("send", { requestId: "browse-" + index, text, connection: model.connection });
+    const state = await agent.wait((snapshot) => done(snapshot, runId));
+    assert.equal(state.runs.at(-1).status, "completed", state.runs.at(-1).error);
+  };
+  for (const [index, text] of originals.entries()) await submit(text, index);
+  const db = new DatabaseSync(join(data, "agent.sqlite"));
+  try {
+    const setTime = db.prepare("UPDATE messages SET created_at = ? WHERE text = ? AND role = 'user'");
+    originals.forEach((text, index) => setTime.run(new Date(2025, 3, 1, 0, index).getTime(), text));
+  } finally { db.close(); }
+  await agent.request("restart");
+  await submit("What questions have I asked?", 3);
+  await submit("没别的了吗？", 4);
+  await submit("还有呢？", 5);
+  await submit("还有其他尺寸的书架吗？", 6);
   await agent.terminate();
 });
 
@@ -2659,11 +2703,12 @@ test("separates preferences, expiring constraints and grounds causes in the sour
   };
   const mutate = (args) => [{ name: "memory_manage", args: { scope: "global", ...args } }];
   const inspect = (args) => [{ name: "memory_read", args: { scope: "global", ...args } }];
+  const search = (args) => [{ name: "memory_search", args }];
   const toolResult = (requests) => JSON.parse(requests.at(-1).messages.findLast(({ role }) => role === "tool").content);
   const preference = "I like sweet flavors.";
   await submit("sweet", preference, mutate({ operation: "save", key: "taste", kind: "preference", value: "sweet flavors", evidence: preference }));
   const goal = "I am working toward a fitness goal.";
-  await submit("fitness", goal, mutate({ operation: "save", key: "fitness", kind: "goal", value: "fitness goal", evidence: goal }));
+  await submit("fitness", goal, mutate({ operation: "save", key: "fitness", kind: "goal", temporality: "recent", value: "fitness goal", evidence: goal }));
   const [goalRecord] = toolResult(await submit("lookup-goal", "What is my fitness goal?", inspect({ key: "fitness" })));
   const constraint = "I started limiting sugar in 2024 for my fitness goal.";
   await submit("limit", constraint, mutate({
@@ -2675,6 +2720,15 @@ test("separates preferences, expiring constraints and grounds causes in the sour
   assert.equal(why.causes[0].value, "fitness goal");
   const end = "I stopped limiting sugar in January 2025.";
   await submit("end", end, mutate({ operation: "end", id: why.id, expectedVersion: why.version, effectiveAt: "2025-01-01", evidence: end }));
+  const changes = toolResult(await submit("recent-goals", "List my recent goals.", search({ kind: "goal", temporality: "recent" })));
+  assert.deepEqual(changes.memories.map(({ key }) => key), ["fitness"]);
+  assert.deepEqual(changes.tasks, []);
+  const currentLimits = toolResult(await submit("current-limits", "List current limits.", search({ kind: "constraint", query: " " })));
+  assert.deepEqual(currentLimits.memories, []);
+  const pastLimits = toolResult(await submit("past-limits", "List the constraints on June 1st, 2024.", search({ kind: "constraint", at: "2024-06-01" })));
+  assert.deepEqual(pastLimits.memories.map(({ key }) => key), ["sugar"]);
+  const noMatches = toolResult(await submit("filtered-keyword", "Search my preferences for fitness.", search({ kind: "preference", query: "fitness" })));
+  assert.deepEqual(noMatches, { memories: [], tasks: [] });
   const current = await agent.request("memory_list");
   assert.equal(current.find(({ key }) => key === "taste").value, "sweet flavors");
   assert.ok(!current.some(({ key }) => key === "sugar"));
@@ -2712,6 +2766,12 @@ test("separates preferences, expiring constraints and grounds causes in the sour
   assert.equal(afterForget.value, "limit sugar");
   assert.equal(afterForget.causes, undefined);
   assert.equal(afterForget.quote, null);
+  for (let index = 0; index < 5; index++) {
+    await agent.request("memory_update", { scope: "global", key: `format-${index}`, value: `layout-${index}` });
+  }
+  const preferences = toolResult(await submit("list-preferences", "List my preferences.", search({ kind: "preference" })));
+  assert.equal(preferences.memories.length, 4);
+  assert.equal(preferences.moreMatches, true);
   await agent.terminate();
 });
 
