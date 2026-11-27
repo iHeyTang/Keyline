@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
-import { Tooltip } from "../../packages/ui/index.js";
+import type { MouseEvent, ReactNode } from "react";
+import { Button, Tooltip } from "../../packages/ui/index.js";
+import "../../packages/ui/button.css";
 import "../../packages/ui/tooltip.css";
 import { AgentFileGlyph, AgentTopicGlyph } from "./AgentGlyph";
 import { agentInternalLink } from "./agent-links";
@@ -24,12 +25,15 @@ export function AgentReferenceLink({ href, onOpenLink, children, className }: {
   href: string; onOpenLink(href: string): void; children: ReactNode; className?: string;
 }) {
   const kind = agentInternalLink(href)?.kind;
-  const anchor = (props?: { "aria-describedby": string }) => <a {...props} href={href} tabIndex={0}
-    className={["agent-markdown-link", className].filter(Boolean).join(" ")}
-    data-reference-kind={kind ?? "external"} title={kind ? undefined : href}
-    onClick={(event) => { event.preventDefault(); onOpenLink(href); }}
-    onAuxClick={(event) => event.preventDefault()}>
-    {kind ? <><ReferenceGlyph kind={kind} /><span className="agent-reference-label">{children}</span></> : children}
-  </a>;
-  return kind ? <Tooltip className="agent-reference-anchor" placement="up" content={hints[kind]} renderAnchor={anchor} /> : anchor();
+  const linkProps = {
+    href, tabIndex: 0, className: ["agent-markdown-link", className].filter(Boolean).join(" "),
+    "data-reference-kind": kind ?? "external",
+    onClick(event: MouseEvent<HTMLAnchorElement>) { event.preventDefault(); onOpenLink(href); },
+    onAuxClick(event: MouseEvent<HTMLAnchorElement>) { event.preventDefault(); },
+  };
+  if (!kind) return <a {...linkProps} title={href}>{children}</a>;
+  return <Tooltip className="agent-reference-anchor" placement="up" content={hints[kind]} renderAnchor={(hint) =>
+    <Button {...linkProps} {...hint} as="a" variant={kind === "artifact" ? "capsule" : "filled"}>
+      <ReferenceGlyph kind={kind} /><span className="agent-reference-label">{children}</span>
+    </Button>} />;
 }

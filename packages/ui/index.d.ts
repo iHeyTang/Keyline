@@ -1,13 +1,19 @@
 import type {
-  ButtonHTMLAttributes, DialogHTMLAttributes, ForwardRefExoticComponent, HTMLAttributes,
+  AnchorHTMLAttributes, ButtonHTMLAttributes, DialogHTMLAttributes, ForwardRefExoticComponent, HTMLAttributes,
   InputHTMLAttributes, KeyboardEventHandler, MouseEventHandler, ReactElement, ReactNode, Ref, RefAttributes, RefObject, SelectHTMLAttributes,
 } from "react";
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  as?: "button";
   variant?: "capsule" | "filled" | "glass" | "text";
   iconOnly?: boolean;
   size?: "small" | "regular" | "large";
 }
+
+type ButtonAnchorProps = AnchorHTMLAttributes<HTMLAnchorElement> & Pick<ButtonProps, "variant" | "iconOnly" | "size"> & {
+  as: "a";
+  href: string;
+};
 
 export interface ShortcutKeysProps extends HTMLAttributes<HTMLSpanElement> {
   keys: readonly string[];
@@ -20,7 +26,8 @@ export interface CardProps extends HTMLAttributes<HTMLDivElement> {
 export type SwitchProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "role">;
 export const Switch: ForwardRefExoticComponent<SwitchProps & RefAttributes<HTMLInputElement>>;
 export const TextField: ForwardRefExoticComponent<InputHTMLAttributes<HTMLInputElement> & RefAttributes<HTMLInputElement>>;
-export const Button: ForwardRefExoticComponent<ButtonProps & RefAttributes<HTMLButtonElement>>;
+export const Button: ForwardRefExoticComponent<ButtonAnchorProps & RefAttributes<HTMLAnchorElement>>
+  & ForwardRefExoticComponent<ButtonProps & RefAttributes<HTMLButtonElement>>;
 
 export interface ModalProps extends Omit<DialogHTMLAttributes<HTMLDialogElement>, "open" | "title" | "onCancel"> {
   open: boolean;

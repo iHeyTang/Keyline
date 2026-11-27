@@ -3,7 +3,6 @@
   --agent-glyph-space: 29px;
   --agent-answer-fill: color-mix(in srgb, var(--glass-control) 58%, var(--glass-selection));
   --agent-code-fill: var(--glass-selection);
-  --agent-file-ink: color-mix(in srgb, var(--glass-label) 72%, var(--system-accent));
   --agent-scroll-thumb: color-mix(in srgb, var(--glass-secondary) 43%, transparent);
 }
 
@@ -176,7 +175,7 @@
 .agent-markdown blockquote > :last-child { margin-bottom: 0; }
 .agent-markdown hr { border: 0; border-block-start: 1px solid var(--glass-separator); }
 .agent-markdown-link {
-  color: color-mix(in srgb, var(--system-accent) 78%, var(--glass-label));
+  color: var(--keyline-text-primary);
   text-decoration: underline;
   text-underline-offset: .15em;
   overflow-wrap: anywhere;
@@ -189,45 +188,30 @@
   vertical-align: baseline;
 }
 .agent-reference-anchor > .keyline-tooltip { font-weight: var(--keyline-font-weight-regular); }
-.agent-markdown-link:not([data-reference-kind="external"]) {
-  --reference-fill: var(--glass-hover);
-  --reference-edge: var(--keyline-surface-border);
-  --reference-ink: var(--glass-label);
-  display: inline-flex;
+.agent-reference-anchor > .keyline-button {
   align-items: flex-start;
-  gap: var(--keyline-space-6);
   min-inline-size: 0;
-  padding: var(--keyline-space-4) var(--keyline-space-10);
   border-radius: var(--keyline-radius-control);
-  background-color: var(--reference-fill);
-  box-shadow: inset 0 0 0 1px var(--reference-edge);
-  color: var(--reference-ink);
+  font-size: inherit;
   font-weight: var(--keyline-font-weight-medium);
   line-height: var(--keyline-line-height-body);
+  white-space: normal;
   text-decoration: none;
 }
-.agent-markdown-link[data-reference-kind="message"] {
-  --reference-fill: color-mix(in srgb, var(--system-accent) 7%, var(--keyline-surface-card));
-  --reference-edge: color-mix(in srgb, var(--system-accent) 12%, var(--keyline-surface-border));
-  --reference-ink: color-mix(in srgb, var(--system-accent) 27%, var(--glass-label));
-}
 .agent-markdown-link[data-reference-kind="artifact"] {
-  --reference-fill: var(--keyline-surface-card);
-  --reference-ink: var(--agent-file-ink);
+  --keyline-button-fill: var(--keyline-surface-card);
+  box-shadow: inset 0 0 0 1px var(--keyline-surface-border);
 }
-.agent-reference-anchor .agent-markdown-link > svg {
+.agent-reference-anchor .keyline-button > svg {
   flex: none;
   inline-size: 1em;
   block-size: 1em;
   margin-block-start: calc((1lh - 1em) / 2);
+  color: var(--keyline-text-secondary);
 }
 .agent-reference-label { min-inline-size: 0; align-self: baseline; }
 .agent-reference-label strong { font-weight: inherit; }
-.agent-reference-anchor .agent-markdown-link:is(:hover, :focus-visible) {
-  background-color: color-mix(in srgb, var(--reference-ink) 6%, var(--reference-fill));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--reference-ink) 12%, var(--reference-edge));
-}
-.agent-markdown-link:focus-visible { outline: 2px solid var(--keyline-focus-ring); outline-offset: 1px; }
+.agent-markdown-link:focus-visible { outline: 2px solid var(--keyline-text-secondary); outline-offset: 1px; }
 .agent-markdown-image { color: var(--glass-secondary); }
 .agent-markdown :not(pre) > code {
   padding: .12em .3em;
