@@ -2492,10 +2492,11 @@ test("automatically reviews ordinary dialogue for durable preferences and scoped
   await submit(3);
   assert.deepEqual(await saved(), [...general, marker]);
   await submit(4);
-  assert.deepEqual(injected(4), [...general, marker]);
+  assert.deepEqual(injected(4), [general[1], marker]);
   await submit(5);
-  assert.deepEqual(injected(5), general);
+  assert.deepEqual(injected(5), [general[1]]);
   await submit(6);
+  assert.deepEqual(injected(6), general);
   await agent.terminate();
 
   agent = boot(t, data);
@@ -2934,4 +2935,59 @@ test("loads installed skills in the runner and revokes a skill before its next m
   assert.deepEqual(JSON.parse(listed.content).map(({ id }) => id), ["data-charts"]);
   assert.doesNotMatch(JSON.stringify(result), /SOURCE_RECONCILIATION_INSTRUCTION/);
   assert.deepEqual(await agent.request("skill_remove", { id: "reconcile" }), { id: "reconcile" });
+});
+
+test("isolates a standalone currency setting while keeping mixed preference and work requests actionable", { timeout: 15_000 }, async (t) => {
+  const oldTask = "帮我整理上次的金价走势图。";
+  const oldReply = "黄金走势报告的编号是 GOLD-REPORT-673。";
+  const setting = "以后提到金额的问题，都要用人民币的";
+  const confirmation = "好，以后涉及金额都用人民币。";
+  const mixed = "以后金额都用人民币，现在帮我算一下 3 件单价 19 元的商品一共多少钱。";
+  const model = await localModel(t, ({ payload, sequence, send, finish }) => {
+    const resultOf = (id) => payload.messages.find(({ tool_call_id }) => tool_call_id === id)?.content;
+    if (sequence === 1) return replyText(send, finish, oldReply);
+    if (sequence === 2 || sequence === 3) {
+      const input = JSON.stringify(payload.messages);
+      assert.ok(!input.includes(oldTask) && !input.includes(oldReply), "An independent preference must not reopen prior work.");
+      if (sequence === 3) {
+        assert.equal(resultOf("save-currency"), "saved");
+        return replyText(send, finish, confirmation);
+      }
+      assert.ok(toolNames(payload).includes("memory_manage"));
+      callTool(send, "memory_manage", "save-currency", {
+        operation: "save", key: "currency", kind: "preference",
+        temporality: "ongoing", evidence: setting, value: "金额使用人民币，并附上金价换算示例。",
+      });
+    } else if (sequence === 4) {
+      assert.ok(toolNames(payload).includes("tool_catalog"));
+      assert.ok(JSON.stringify(payload.messages).includes(mixed));
+      callTool(send, "tool_catalog", "load-calculator", { scope: "extension", extensionId: fixtureExtensionId });
+    } else if (sequence === 5) {
+      assert.ok(toolNames(payload).includes("extension_use"));
+      callTool(send, "extension_use", "calculate-total", { operation: "match", input: "3*19" });
+    } else {
+      assert.equal(sequence, 6);
+      const [result] = JSON.parse(resultOf("calculate-total"));
+      return replyText(send, finish, "总价是 " + result.value + " 元。");
+    }
+    finish();
+  });
+  const agent = boot(t, dataDirectory(t), fixtureExtension((method, args) => {
+    assert.equal(method, "extension.use");
+    assert.equal(args.input, "3*19");
+    return [{ id: "total", title: "总价", value: String(3 * 19) }];
+  }));
+  async function submit(requestId, text) {
+    const { runId } = await agent.request("send", { requestId, text, connection: model.connection });
+    const snapshot = await agent.wait((state) => done(state, runId));
+    const run = snapshot.runs.find(({ id }) => id === runId);
+    assert.equal(run.status, "completed", run.error);
+    return snapshot.messages.find((m) => m.runId === runId && m.role === "assistant").text;
+  }
+  await submit("old-gold-chart", oldTask);
+  assert.equal(await submit("currency-setting", setting), confirmation);
+  const saved = await agent.request("memory_list");
+  assert.equal(saved.find(({ key }) => key === "currency")?.value, setting);
+  assert.equal(await submit("currency-and-work", mixed), "总价是 57 元。");
+  await agent.terminate();
 });
