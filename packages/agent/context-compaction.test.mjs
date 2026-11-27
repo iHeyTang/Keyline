@@ -278,3 +278,19 @@ test("matches an older memory under budget among unrelated recent changes and pr
   assert.deepEqual(result.usedMemories.map(({ id }) => id), ["pottery", "style"]);
   assert.deepEqual(context([{ ...prompt, content: "五加七是多少" }], overrides).usedMemories.map(({ id }) => id), ["style"]);
 });
+
+test("a chosen name is retrieved for identity or direct mention, while a standing sign-off still applies to ordinary replies", () => {
+  const memory = { scope: "global", source: "user", id: "name", kind: "preference",
+    version: 1, reportedAt: 100, temporality: "unspecified", value: "Juniper" };
+  const used = (row, request) => context([{ ...prompt, content: request }], { memories: [row] }).usedMemories.length;
+  for (const key of ["assistant_nickname", "assistant nickname", "助手的名字"]) {
+    const row = { ...memory, key };
+    for (const request of ["以后金额都用本地货币。", "给这个文件改名", "给猫起名", "想一个项目的昵称", "rename the document"]) {
+      assert.equal(used(row, request), 0, key + " / " + request);
+    }
+    for (const request of ["你现在叫什么名字？", "我给你取的昵称是什么？", "以后把称呼改成 Cedar。", "Juniper，请帮我看看", "What should I call you?", "昵称"]) {
+      assert.equal(used(row, request), 1, key + " / " + request);
+    }
+    assert.equal(used({ ...row, quote: "每次回复都要署名 Juniper。" }, "帮我整理购物清单"), 1);
+  }
+});
