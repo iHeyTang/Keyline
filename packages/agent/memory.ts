@@ -39,7 +39,7 @@ export interface MemoryChange {
   temporality?: MemoryTemporality;
   timeExpression?: string;
   effectiveAt?: number;
-  validUntil?: number;
+  validUntil?: number | null;
   expectedVersion?: number;
   evidence?: { messageId: string; quote: string };
   relation?: { kind: MemoryRelation; targetId: string };
@@ -255,7 +255,7 @@ export class MemoryStore {
       : effectiveAt;
     // A new report after expiry can start a new interval. Editing a live record keeps its deadline.
     const startsAfterExpiry = change.operation === "save" && previous?.validUntil != null && previous.validUntil <= effectiveAt;
-    const validUntil = change.validUntil ?? (startsAfterExpiry ? null : previous?.validUntil) ?? null;
+    const validUntil = change.validUntil === undefined ? (startsAfterExpiry ? null : previous?.validUntil ?? null) : change.validUntil;
     const temporality = change.temporality ?? previous?.temporality ?? "unspecified";
     const timeExpression = change.timeExpression ?? null;
     if (timeExpression !== null && (!timeExpression.trim() || !change.evidence?.quote.includes(timeExpression))) {

@@ -1645,7 +1645,7 @@ export class AgentEngine {
         kind: { type: "string", enum: MEMORY_KINDS }, value: { type: "string" }, evidence: { type: "string" },
         temporality: { type: "string", enum: MEMORY_TEMPORALITIES, description: "ongoing for standing information, recent for a change or then-current situation, unspecified when unclear. Independent of kind. Include on save." },
         timeExpression: { type: "string", description: "Exact words from this message describing when, even when approximate. Omit if unstated." },
-        effectiveAt: { type: "string" }, validUntil: { type: "string", description: "Explicit applicability deadline only. A recent report has no default expiry." },
+        effectiveAt: { type: "string" }, validUntil: { anyOf: [{ type: "string" }, { type: "null" }], description: "Explicit applicability deadline only. Omit to preserve an existing deadline. Use null on update/correct if the user lifts it." },
         expectedVersion: { type: "integer" }, aliases: { type: "array", items: { type: "string" }, maxItems: 6 },
         relation: toolSchema({ kind: { type: "string", enum: ["caused_by", "depends_on"] }, targetId: { type: "string" } },
           ["kind", "targetId"]),
@@ -1684,7 +1684,7 @@ export class AgentEngine {
           throw new Error("时间表述需要引用本条消息的原话。");
         }
         const effectiveAt = memoryTime(args.effectiveAt, "生效或结束时间");
-        const validUntil = memoryTime(args.validUntil, "有效期");
+        const validUntil = args.validUntil === null ? null : memoryTime(args.validUntil, "有效期");
         const aliases = args.aliases ?? [];
         if (!Array.isArray(aliases) || aliases.length > 6) throw new Error("记忆别名无效。");
         const confirmedAliases = aliases.map((alias: unknown) => {

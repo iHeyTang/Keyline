@@ -93,3 +93,12 @@ test("interprets calendar expressions at the time of the source message and leav
   assert.deepEqual(calendarReference("上个月", date), { from: "2025-12-01", through: "2025-12-31" });
   assert.equal(calendarReference("最近", date), undefined);
 });
+
+test("an explicit change can lift a deadline without changing a prior interval", (t) => {
+  const { memory } = openMemory(t);
+  const rule = { scope: "global", key: "route", source: "user", value: "走东门", kind: "rule" };
+  memory.write({ ...rule, operation: "save", validUntil: 900 }, 100);
+  memory.write({ ...rule, operation: "update", temporality: "ongoing", validUntil: null }, 200);
+  assert.equal(memory.current(950)[0].validUntil, null);
+  assert.equal(memory.current(150)[0].validUntil, 200);
+});
