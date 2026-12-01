@@ -448,21 +448,17 @@ fn worker_command(app: &AppHandle) -> Result<Command, String> {
         .map_err(|_| START_ERROR)?
         .with_file_name(format!("keyline-node{}", std::env::consts::EXE_SUFFIX));
     let mut command = Command::new(node);
+    // Multi-agent orchestration probes and spawns user-installed local CLIs / ACP agents
+    // and manages git worktrees, so it preserves the user environment and runs without
+    // Node's read-only --permission sandbox (extension command runners stay sandboxed).
     command
-        .env_clear()
-        .args(["--permission", "--max-old-space-size=256"])
-        .arg(format!("--allow-fs-read={}", runner.display()))
-        .arg(format!("--allow-fs-read={}", data_dir.display()))
-        .arg(format!("--allow-fs-write={}", data_dir.display()))
+        .arg("--max-old-space-size=512")
         .arg(runner)
         .arg("--data-dir")
         .arg(data_dir);
     #[cfg(target_os = "windows")]
     {
         command.creation_flags(0x08000000);
-        if let Some(system_root) = std::env::var_os("SystemRoot") {
-            command.env("SystemRoot", system_root);
-        }
     }
     Ok(command)
 }

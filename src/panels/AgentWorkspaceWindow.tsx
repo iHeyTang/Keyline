@@ -195,7 +195,7 @@ export function AgentWorkspaceWindow({
   const [stopping, setStopping] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [cliFeedback, setCliFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [probing, setProbing] = useState(false);
   const autoDiscoveredRef = useRef(false);
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
@@ -457,25 +457,27 @@ export function AgentWorkspaceWindow({
 
   const handleDiscoverCli = async () => {
     setProbing(true);
-    setError("");
-    setNotice("");
+    setCliFeedback(null);
+    setPreviewArtifact(null);
+    setRightTab("team");
+    layout.show(true);
     try {
       const providers = await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover");
       await loadBundle();
-      setPreviewArtifact(null);
-      setRightTab("team");
-      layout.show(true);
       const localFound = providers.filter((p) => p.kind !== "builtin_api" && p.available);
       if (localFound.length > 0) {
         const names = localFound
           .map((p) => (p.detectedVersion ? `${p.name} (${p.detectedVersion})` : p.name))
           .join("、");
-        setNotice(`已发现 ${localFound.length} 个本地 CLI：${names}`);
+        setCliFeedback({ tone: "success", text: `已发现 ${localFound.length} 个本地 CLI：${names}` });
       } else {
-        setNotice("未在 PATH 中检测到已知本地 CLI（codex / claude / gemini / agy / dsh / opencode），可在「设置」中手动添加自定义命令。");
+        setCliFeedback({
+          tone: "error",
+          text: "未在 PATH 中检测到已知本地 CLI，可在「设置 → 执行器与轻脑」添加自定义命令。",
+        });
       }
     } catch (failure) {
-      setError(errorText(failure));
+      setCliFeedback({ tone: "error", text: errorText(failure) });
     } finally {
       setProbing(false);
     }
@@ -494,8 +496,7 @@ export function AgentWorkspaceWindow({
 
   const bindProviderToPrimaryAgent = async (provider: RuntimeProviderRecord) => {
     if (!primaryAgent) return;
-    setError("");
-    setNotice("");
+    setCliFeedback(null);
     try {
       await workspaceRpc<AgentProfile>("agent_upsert", {
         id: primaryAgent.id,
@@ -515,9 +516,9 @@ export function AgentWorkspaceWindow({
         mcpPolicy: primaryAgent.mcpPolicy,
       });
       await loadBundle();
-      setNotice(`已将「${primaryAgent.name}」的执行器切换为 ${provider.name}。`);
+      setCliFeedback({ tone: "success", text: `已将「${primaryAgent.name}」切换为 ${provider.name}。` });
     } catch (failure) {
-      setError(errorText(failure));
+      setCliFeedback({ tone: "error", text: errorText(failure) });
     }
   };
 
@@ -784,14 +785,6 @@ export function AgentWorkspaceWindow({
       )}
 
       <div className="agent-main-chat" inert={layout.compact && layout.open}>
-        {error && <div className="agent-notice-banner" role="alert">{error}</div>}
-        {notice && (
-          <div className="agent-status-banner" role="status">
-            <span>{notice}</span>
-            <Button variant="text" size="small" aria-label="关闭提示" onClick={() => setNotice("")}>知道了</Button>
-          </div>
-        )}
-
         <div className="agent-conversation">
           <div className="agent-history" ref={historyRef} role="region" aria-label="对话记录" tabIndex={0}
             onScroll={(event) => {
@@ -950,6 +943,7 @@ export function AgentWorkspaceWindow({
             : `向 ${primaryAgent?.name ?? "智能体"} 提问，或拖入文件 / 粘贴图片…`}
           pending={sending}
           available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
+          notice={error || undefined}
           showStop={Boolean(runningRun)}
           onSubmit={handleComposerSubmit}
           onOpenTask={() => { setRightTab("tasks"); setPreviewArtifact(null); layout.show(true); }}
@@ -1141,6 +1135,11 @@ export function AgentWorkspaceWindow({
                       {probing ? "扫描中…" : "重新扫描"}
                     </Button>
                   </div>
+                  {cliFeedback && (
+                    <p className="agent-wb-feedback" data-tone={cliFeedback.tone} role={cliFeedback.tone === "error" ? "alert" : "status"}>
+                      {cliFeedback.text}
+                    </p>
+                  )}
                   {(bundle?.providers ?? []).map((provider) => {
                     const isCurrent = Boolean(primaryAgent && primaryAgent.runtimeProviderId === provider.id);
                     return (
