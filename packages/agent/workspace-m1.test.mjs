@@ -414,11 +414,7 @@ test("isolates specialist personas, team speaker attribution, and private_only m
     ],
   });
 
-  const engine = new AgentEngine({
-    store,
-    publish: () => {},
-    host: async () => ({ entries: [] }),
-  });
+  const engine = new AgentEngine(store, () => {}, async () => ({ entries: [] }));
   t.after(() => engine.close());
   engine.handle("workspace_light_brain_set", {
     mode: "disabled", enableAutoRouting: false, enableMemoryReview: false, enableContextSummary: false,
