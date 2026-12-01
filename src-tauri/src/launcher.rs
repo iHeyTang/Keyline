@@ -75,7 +75,16 @@ struct ActiveHandoff {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum HandoffTarget {
-    Agent,
+    Agent {
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "agentId")]
+        agent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "channelId")]
+        channel_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "promptText")]
+        prompt_text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "sendImmediately")]
+        send_immediately: Option<bool>,
+    },
     Registered {
         command: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -374,8 +383,11 @@ fn handoff_context(
             .as_mut()
             .filter(|context| context.id == context_id && !context.handing_off)
             .ok_or("随境内容已更新，请重新打开。")?;
-        if matches!(target, HandoffTarget::Agent)
-            && context.snapshot.selected_image.is_none()
+        if matches!(
+            &target,
+            HandoffTarget::Agent { prompt_text, .. }
+                if prompt_text.as_deref().is_none_or(|text| text.trim().is_empty())
+        ) && context.snapshot.selected_image.is_none()
             && context.snapshot.selected_files.is_empty()
             && context
                 .snapshot
@@ -447,7 +459,7 @@ fn handoff_context(
         .ok_or("随境面板当前未打开。")?
         .snapshot
         .clone();
-    if matches!(target, HandoffTarget::Agent) {
+    if matches!(target, HandoffTarget::Agent { .. }) {
         app.state::<agent::AgentState>()
             .remember_context(&context_id, &snapshot);
     }
@@ -1192,6 +1204,7 @@ pub fn run() {
             resize_launcher,
             launch_app,
             copy_text,
+            crate::system_clipboard::launcher_clipboard_preview,
             context_snapshot,
             command_preferences::command_preferences_snapshot,
             command_preferences::record_command_preference,

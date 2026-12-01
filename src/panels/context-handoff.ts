@@ -13,7 +13,7 @@ export type ContextSnapshot = Omit<DesktopContext, "selectedImage" | "selectedFi
 export type ContextHandoffTarget =
   | { kind: "registered"; command: PackageViewTarget; state?: JsonValue }
   | { kind: "raycast"; view: OpenView }
-  | { kind: "agent" };
+  | { kind: "agent"; agentId?: string; channelId?: string; promptText?: string; sendImmediately?: boolean };
 
 export interface ContextHandoff {
   target: ContextHandoffTarget;

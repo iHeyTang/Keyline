@@ -3,11 +3,15 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ActionCapsule, Button, Menu, TextField } from "../../packages/ui/index.js";
 import type {
-  AgentProfile, ApprovalRequest, Channel, ExtensionHandoff, RuntimeProviderRecord,
+  AgentProfile, ApprovalRequest, Channel, ExtensionHandoff, QuickAction, QuickActionInput, RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
 import { getClipboardImage } from "../shared/clipboard-image";
-import { createCommandUse, keepCommandOrder, launcherPreferenceScopes, rankCommands, useCommandPreferences,
+import { createCommandUse, keepCommandOrder, launcherPreferenceScopes, preferenceCommandId, rankCommands, useCommandPreferences,
   type CommandUse } from "../shared/command-preferences";
+import {
+  CURATED_DEFAULT_TOOL_IDS, clipboardPreviewImageFile, formatExtensionStateForAgent,
+  inspectClipboardPreview, renderQuickActionPrompt, runQuickTransform, type ClipboardPreview,
+} from "../shared/quick-tools";
 import { searchEntries } from "../shared/search";
 import { ShortcutKeys } from "../shared/ShortcutKeys";
 import type { JsonValue, SearchContext } from "../../packages/sdk/index.js";
@@ -27,6 +31,7 @@ import { addAgentDraftInput, emptyAgentDraft, type AgentDraft } from "./agent-dr
 import { AgentGlyph } from "./AgentGlyph";
 import { AgentOpening } from "./AgentLoading";
 import { readAgentImage } from "./agent-image";
+import { QuickActionModal } from "./QuickActionModal";
 import "./launcher.css";
 
 const AgentWorkspaceWindow = lazy(() =>
@@ -38,6 +43,8 @@ interface WorkspaceOverview {
   agents: AgentProfile[];
   providers: RuntimeProviderRecord[];
   approvals: ApprovalRequest[];
+  quickActions?: QuickAction[];
+  launcherPins?: string[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
 }
 
@@ -55,39 +62,44 @@ interface AgentRouteResult {
   sendImmediately?: boolean;
 }
 
-type Result = MenuCommand | AgentRouteResult;
-
-function rowId(entry: Result) {
-  return entry.kind === "agent-route" ? entry.id : commandRowId(entry);
+interface QuickActionResult {
+  kind: "quick-action";
+  id: string;
+  name: string;
+  subtitle?: string;
+  detail?: string;
+  location: string;
+  enterLabel: string;
+  quickAction: QuickAction;
 }
 
-function formatExtensionStateForAgent(title: string, state: JsonValue | undefined): string {
-  if (state === undefined || state === null) return `关于「${title}」：`;
-  if (typeof state === "string") {
-    const trimmed = state.trim();
-    return trimmed ? `来自「${title}」的内容：\n\n${trimmed.slice(0, 12_000)}` : `关于「${title}」：`;
-  }
-  if (typeof state === "object" && !Array.isArray(state)) {
-    const record = state as Record<string, JsonValue>;
-    const left = typeof record.left === "string" ? record.left.trim() : "";
-    const right = typeof record.right === "string" ? record.right.trim() : "";
-    if (left || right) {
-      return `来自「${title}」的对比内容：\n\n--- 左侧 ---\n${left.slice(0, 6_000)}\n\n--- 右侧 ---\n${right.slice(0, 6_000)}`;
-    }
-    for (const key of ["input", "text", "content", "json", "source", "query"]) {
-      const value = record[key];
-      if (typeof value === "string" && value.trim()) {
-        return `来自「${title}」的内容：\n\n${value.trim().slice(0, 12_000)}`;
-      }
-    }
-  }
-  try {
-    const serialized = JSON.stringify(state, null, 2);
-    if (serialized && serialized !== "{}" && serialized !== "[]") {
-      return `来自「${title}」的数据：\n\n\`\`\`json\n${serialized.slice(0, 12_000)}\n\`\`\``;
-    }
-  } catch { /* ignore */ }
-  return `关于「${title}」：`;
+type Result = MenuCommand | AgentRouteResult | QuickActionResult;
+
+function rowId(entry: Result) {
+  return entry.kind === "agent-route" || entry.kind === "quick-action" ? entry.id : commandRowId(entry);
+}
+
+function QuickActionGlyph() {
+  return (
+    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <path d="M8.9 1.75 3.6 8.6h4.05L6.9 14.25l5.5-7.05H8.35L8.9 1.75Z"
+        stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function PopoutIcon() {
+  return (
+    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none">
+      <path d="M7.75 3.25h-4.5A1.25 1.25 0 0 0 2 4.5V12c0 .69.56 1.25 1.25 1.25h9c.69 0 1.25-.56 1.25-1.25V8.75M9.5 2.5H14v4.5M14 2.5 8.5 8"
+        stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function selectedRegisteredExtensionId(entry: Result | undefined): string | undefined {
+  if (!entry || entry.kind !== "registered") return undefined;
+  return "open" in entry ? entry.open.extensionId : entry.mainView.extensionId;
 }
 
 type SelectionMove = { source: "keyboard"; wrapped: boolean } | { source: "pointer" };
@@ -131,12 +143,14 @@ const ResultRow = memo(function ResultRow({ entry, index, selected, feedback }: 
   return (
     <div id={rowId(entry)} data-result-index={index} role="option" aria-selected={selected} className="app-row"
       onMouseDown={(event) => event.preventDefault()}>
-      <span className={`app-icon ${entry.kind !== "app" && (entry.kind === "agent-route" || !entry.iconDataUrl) ? "extension-icon" : ""}`} aria-hidden="true">
+      <span className={`app-icon ${entry.kind !== "app" && (entry.kind === "agent-route" || entry.kind === "quick-action" || !entry.iconDataUrl) ? "extension-icon" : ""}`} aria-hidden="true">
         {entry.kind === "app"
           ? entry.application.icon ? <img src={entry.application.icon} alt="" draggable={false} /> : Array.from(entry.name)[0]?.toLocaleUpperCase()
           : entry.kind === "agent-route"
             ? <AgentGlyph size={19} />
-            : <ExtensionIcon dataUrl={entry.iconDataUrl} />}
+            : entry.kind === "quick-action"
+              ? <QuickActionGlyph />
+              : <ExtensionIcon dataUrl={entry.iconDataUrl} />}
       </span>
       <span className="app-name" title={entry.detail}>
         <span className="app-name-text">{entry.name}</span>
@@ -235,6 +249,10 @@ export function Launcher() {
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentTarget, setAgentTarget] = useState<{ channelId?: string; agentId?: string }>({});
   const [workspaceOverview, setWorkspaceOverview] = useState<WorkspaceOverview | null>(null);
+  const [clipboardPreview, setClipboardPreview] = useState<ClipboardPreview | null>(null);
+  const [dismissedClipboardSeq, setDismissedClipboardSeq] = useState<number | null>(null);
+  const [clipboardFeedback, setClipboardFeedback] = useState("");
+  const [quickActionModal, setQuickActionModal] = useState<{ initial?: QuickAction | null } | null>(null);
   const [agentDraft, setAgentDraft] = useState<AgentDraft>(emptyAgentDraft);
   const [agentSearchSubmission, setAgentSearchSubmission] = useState<AgentDraft>();
   const [openView, setOpenView] = useState<OpenView | null>(null);
@@ -335,12 +353,83 @@ export function Launcher() {
     } catch { /* Non-fatal; launcher tools stay usable even if worker is starting. */ }
   }, []);
 
+  const refreshClipboardPreview = useCallback(async () => {
+    if (!isTauri()) return;
+    try {
+      const next = await invoke<ClipboardPreview>("launcher_clipboard_preview");
+      setClipboardPreview(next);
+      setClipboardFeedback("");
+    } catch { /* Non-fatal; launcher works cleanly without clipboard preview. */ }
+  }, []);
+
   useEffect(() => {
     if (!isTauri() || !panelActive) return;
     void refreshWorkspaceOverview();
+    if (listVisible) void refreshClipboardPreview();
     const unlisten = listen("agent-event", () => { void refreshWorkspaceOverview(); });
     return () => { void unlisten.then((fn) => fn(), () => {}); };
-  }, [panelActive, refreshWorkspaceOverview]);
+  }, [panelActive, listVisible, refreshWorkspaceOverview, refreshClipboardPreview]);
+
+  useEffect(() => {
+    if (!clipboardFeedback) return;
+    const timer = window.setTimeout(() => setClipboardFeedback(""), RESULT_FEEDBACK_DURATION);
+    return () => window.clearTimeout(timer);
+  }, [clipboardFeedback]);
+
+  const registeredById = useMemo(
+    () => new Map(registered.map((ext) => [ext.manifest.id, ext])),
+    [registered],
+  );
+  const agentsById = useMemo(
+    () => new Map((workspaceOverview?.agents ?? []).map((a) => [a.id, a])),
+    [workspaceOverview?.agents],
+  );
+  const launcherPins = workspaceOverview?.launcherPins ?? [];
+  const launcherPinSet = useMemo(() => new Set(launcherPins), [launcherPins]);
+
+  const featuredTools = useMemo(() => {
+    const launchable = registered.filter((ext) => Boolean(ext.manifest.search));
+    if (!launchable.length) return [];
+    const globalWeight = new Map<string, number>();
+    for (const pref of history) {
+      if (pref.scope === "global") globalWeight.set(pref.commandId, pref.weight);
+    }
+    const weightOf = (ext: RegisteredExtension) => {
+      const fake = openExtensionWithInput(ext, { query: "" });
+      return globalWeight.get(preferenceCommandId(fake)) ?? 0;
+    };
+    const pinnedEntries: { extension: RegisteredExtension; pinned: boolean }[] = [];
+    const seen = new Set<string>();
+    for (const id of launcherPins) {
+      const ext = registeredById.get(id);
+      if (ext && ext.manifest.search && !seen.has(id)) {
+        seen.add(id);
+        pinnedEntries.push({ extension: ext, pinned: true });
+      }
+    }
+    const remaining = launchable
+      .filter((ext) => !seen.has(ext.manifest.id))
+      .sort((a, b) => {
+        const diff = weightOf(b) - weightOf(a);
+        if (Math.abs(diff) > 0.01) return diff;
+        const ai = CURATED_DEFAULT_TOOL_IDS.indexOf(a.manifest.id);
+        const bi = CURATED_DEFAULT_TOOL_IDS.indexOf(b.manifest.id);
+        return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+      })
+      .map((extension) => ({ extension, pinned: false }));
+    return [...pinnedEntries, ...remaining].slice(0, 6);
+  }, [registered, registeredById, launcherPins, history]);
+
+  const pinnedQuickActions = useMemo(
+    () => (workspaceOverview?.quickActions ?? []).filter((qa) => qa.showInLauncher && qa.pinned),
+    [workspaceOverview?.quickActions],
+  );
+
+  const clipboardSuggestion = useMemo(() => {
+    if (!clipboardPreview || clipboardPreview.kind === "empty") return null;
+    if (dismissedClipboardSeq !== null && dismissedClipboardSeq === clipboardPreview.sequence) return null;
+    return inspectClipboardPreview(clipboardPreview);
+  }, [clipboardPreview, dismissedClipboardSeq]);
 
   const { resultGroups, results, resultIndices, preferenceScopes } = useMemo(() => {
     const trimmed = query.trim();
@@ -415,11 +504,39 @@ export function Launcher() {
       id: "agents", title: "智能体", entries: agentRouteEntries,
     };
     const browsing = !trimmed && !searchImage;
+    const quickActionEntries: QuickActionResult[] = [];
+    if (!browsing && !mentionMatch && trimmed) {
+      const needle = trimmed.toLowerCase();
+      for (const qa of workspaceOverview?.quickActions ?? []) {
+        if (!qa.showInLauncher) continue;
+        const targetAgent = qa.agentId ? agentsById.get(qa.agentId) : undefined;
+        const targetExt = qa.extensionId ? registeredById.get(qa.extensionId) : undefined;
+        const hay = `${qa.title} ${qa.description} ${targetAgent?.name ?? ""} ${targetAgent?.slug ?? ""} ${targetExt?.manifest.title ?? ""}`.toLowerCase();
+        if (hay.includes(needle)) {
+          quickActionEntries.push({
+            kind: "quick-action",
+            id: `quick-action:${qa.id}`,
+            name: qa.title,
+            subtitle: qa.description || undefined,
+            location: qa.kind === "transform_copy"
+              ? "秒执行"
+              : qa.kind === "agent_prompt"
+                ? (targetAgent ? `@${targetAgent.slug}` : "AI 动作")
+                : (targetExt?.manifest.title ?? "小工具"),
+            enterLabel: qa.kind === "transform_copy" ? "执行" : "运行",
+            quickAction: qa,
+          });
+        }
+      }
+    }
+    const quickActionGroup: { id: string; title: string; entries: Result[] } = {
+      id: "quick-actions", title: "快捷动作", entries: quickActionEntries,
+    };
     const baseGroups = mentionMatch
       ? [agentGroup]
       : !browsing && entries[0]?.kind === "app"
-        ? [appGroup, extensionGroup]
-        : [extensionGroup, appGroup];
+        ? [appGroup, quickActionGroup, extensionGroup]
+        : [quickActionGroup, extensionGroup, appGroup];
     const resultGroups = baseGroups.filter((group) => group.entries.length);
     if (!browsing && !mentionMatch && resultGroups.length === 0 && !matching) {
       resultGroups.push({
@@ -443,8 +560,8 @@ export function Launcher() {
     }
     const results = resultGroups.flatMap<Result>((group) => group.entries);
     return { resultGroups, results, resultIndices: new Map(results.map((entry, index) => [rowId(entry), index])), preferenceScopes };
-  }, [apps, currentMatches?.complete, extensions, history, lockedResults, matcherCandidates.length,
-    matchesByExtension, matching, query, registered, searchContext, searchImage, workspaceOverview]);
+  }, [agentsById, apps, currentMatches?.complete, extensions, history, lockedResults, matcherCandidates.length,
+    matchesByExtension, matching, query, registered, registeredById, searchContext, searchImage, workspaceOverview]);
   const lastSelection = useRef<{ selection: Selection; groups: typeof resultGroups } | null>(null);
   const selectedIndex = selectionIndex(selection, results.length, resultIndices);
   const selected = results[selectedIndex];
@@ -520,6 +637,7 @@ export function Launcher() {
       setRegisteredView(null);
       setActionsOpen(false);
       setBrandMenuOpen(false);
+      setQuickActionModal(null);
       setSearchImage(undefined);
       setSearchMatches(undefined);
       setLockedResults(undefined);
@@ -530,6 +648,7 @@ export function Launcher() {
       endPanelSession();
       setPanelActive(true);
       void refreshPreferences();
+      void refreshClipboardPreview();
       setQuery("");
       chooseResult(0);
       setArgumentCommand(null);
@@ -551,10 +670,17 @@ export function Launcher() {
         const { target, snapshot } = handoff;
         if (target.kind === "agent") {
           const image = snapshot.appId === "com.apple.finder" && snapshot.selectedFiles?.length ? undefined : snapshot.selectedImage;
-          setAgentDraft((draft) => addAgentDraftInput(draft, snapshot.selectedText ?? "", [
+          const attachments = [
             ...(image ? [{ ...image, contextId: snapshot.contextId }] : []),
             ...(snapshot.selectedFiles ?? []).map((file) => ({ ...file, contextId: snapshot.contextId })),
-          ]));
+          ];
+          const text = target.promptText ?? snapshot.selectedText ?? "";
+          setAgentTarget({ agentId: target.agentId, channelId: target.channelId });
+          if (target.sendImmediately && (text.trim() || attachments.length)) {
+            setAgentSearchSubmission({ requestId: crypto.randomUUID(), text, attachments });
+          } else {
+            setAgentDraft((draft) => addAgentDraftInput(draft, text, attachments));
+          }
           setAgentOpen(true);
           return;
         }
@@ -662,9 +788,11 @@ export function Launcher() {
       if (row?.offsetParent === viewport) glassMotion.place(glass, row.offsetTop, row.offsetHeight);
     });
     resize.observe(viewport, { box: "border-box" });
-    viewport.querySelectorAll(".launcher-result-group, .launcher-agent-shelf").forEach((group) => resize.observe(group, { box: "border-box" }));
+    viewport
+      .querySelectorAll(".launcher-result-group, .launcher-agent-shelf, .launcher-tools-shelf, .launcher-quick-actions-shelf, .launcher-clipboard-strip")
+      .forEach((group) => resize.observe(group, { box: "border-box" }));
     return () => resize.disconnect();
-  }, [glassMotion, listVisible, resultGroups, resultIndices, results.length, workspaceOverview]);
+  }, [glassMotion, listVisible, resultGroups, resultIndices, results.length, workspaceOverview, featuredTools.length, pinnedQuickActions.length, clipboardSuggestion]);
 
   useEffect(() => {
     const updateMotion = () => {
@@ -742,10 +870,123 @@ export function Launcher() {
     setMessage("");
   }
 
+  function openToolDirectly(ext: RegisteredExtension, withClipboard = false) {
+    if (pending.current) return;
+    stopListScroll();
+    setActionsOpen(false);
+    const inputText = withClipboard && clipboardPreview?.kind === "text" ? (clipboardPreview.text ?? "") : "";
+    const inputImage = withClipboard ? clipboardPreviewImageFile(clipboardPreview) : undefined;
+    const viewAction = openExtensionWithInput(ext, { query: inputText, image: inputImage });
+    const selection = createCommandUse(viewAction, preferenceScopes, Math.max(2, results.length), true);
+    beginDetail(selection);
+    setRegisteredView({ action: viewAction });
+  }
+
+  function openToolInWindow(ext: RegisteredExtension, withClipboard = false) {
+    if (pending.current) return;
+    stopListScroll();
+    setActionsOpen(false);
+    void action(async (isCurrent) => {
+      const inputText = withClipboard && clipboardPreview?.kind === "text" ? (clipboardPreview.text ?? "") : "";
+      const inputImage = withClipboard ? clipboardPreviewImageFile(clipboardPreview) : undefined;
+      const viewAction = openExtensionWithInput(ext, { query: inputText, image: inputImage });
+      const launch = await viewAction.pinnedLaunch();
+      if (!isCurrent()) return;
+      await invoke("open_pinned_extension", { launch });
+      if (isCurrent()) setMessage(`已在独立小窗打开「${ext.manifest.title}」`);
+    });
+  }
+
+  function toggleToolPin(extensionId: string) {
+    const ext = registeredById.get(extensionId);
+    const nextPins = launcherPinSet.has(extensionId)
+      ? launcherPins.filter((id) => id !== extensionId)
+      : [extensionId, ...launcherPins];
+    void action(async (isCurrent) => {
+      await invoke<string[]>("agent_workspace_rpc", {
+        method: "launcher_pins_set",
+        args: { ids: nextPins },
+      });
+      await refreshWorkspaceOverview();
+      if (isCurrent()) {
+        setMessage(launcherPinSet.has(extensionId)
+          ? `已取消置顶「${ext?.manifest.title ?? extensionId}」`
+          : `已将「${ext?.manifest.title ?? extensionId}」置顶到首页`);
+      }
+    });
+  }
+
+  function runQuickAction(qa: QuickAction, overrideText?: string) {
+    if (pending.current) return;
+    stopListScroll();
+    setActionsOpen(false);
+    const typedInput = (overrideText ?? query).trim();
+    const rawText = typedInput || (clipboardPreview?.kind === "text" ? (clipboardPreview.text ?? "") : "");
+    const rawImage = searchImage ?? clipboardPreviewImageFile(clipboardPreview);
+
+    if (qa.kind === "transform_copy" && qa.transform) {
+      void action(async (isCurrent) => {
+        const { output, feedback } = runQuickTransform(qa.transform!, rawText);
+        await invoke("copy_text", { text: output });
+        if (isCurrent()) {
+          setMessage(feedback);
+          void refreshClipboardPreview();
+        }
+      });
+      return;
+    }
+
+    if (qa.kind === "extension" && qa.extensionId) {
+      const ext = registeredById.get(qa.extensionId);
+      if (!ext) {
+        setActionError("目标小工具未安装或已停用。");
+        return;
+      }
+      if (qa.openInWindow) openToolInWindow(ext, Boolean(rawText || rawImage));
+      else openToolDirectly(ext, Boolean(rawText || rawImage));
+      return;
+    }
+
+    if (qa.kind === "agent_prompt") {
+      const prompt = renderQuickActionPrompt(qa.promptTemplate ?? "{{input}}", rawText);
+      const attachments = rawImage ? [{
+        id: crypto.randomUUID(), name: rawImage.name, type: rawImage.type, file: rawImage,
+      }] : [];
+      setAgentTarget({ agentId: qa.agentId, channelId: qa.channelId });
+      if (qa.autoSend && (prompt.trim() || attachments.length)) {
+        setAgentSearchSubmission({ requestId: crypto.randomUUID(), text: prompt, attachments });
+      } else {
+        setAgentDraft((draft) => addAgentDraftInput(draft, prompt, attachments));
+      }
+      setAgentOpen(true);
+    }
+  }
+
+  async function saveQuickAction(input: QuickActionInput) {
+    await invoke<QuickAction>("agent_workspace_rpc", {
+      method: "quick_action_upsert",
+      args: input as unknown as Record<string, unknown>,
+    });
+    setQuickActionModal(null);
+    await refreshWorkspaceOverview();
+    setMessage(input.id ? `已更新快捷动作「${input.title}」` : `已创建快捷动作「${input.title}」`);
+  }
+
+  async function deleteQuickAction(id: string) {
+    await invoke("agent_workspace_rpc", { method: "quick_action_delete", args: { id } });
+    setQuickActionModal(null);
+    await refreshWorkspaceOverview();
+    setMessage("已删除快捷动作");
+  }
+
   function activate(entry: Result, deliberate: boolean) {
     if (pending.current) return;
     stopListScroll();
     setActionsOpen(false);
+    if (entry.kind === "quick-action") {
+      runQuickAction(entry.quickAction, "");
+      return;
+    }
     if (entry.kind === "agent-route") {
       openAgent(
         entry.sendImmediately ? "send" : "open",
@@ -913,6 +1154,7 @@ export function Launcher() {
   }
 
   function handleKeys(event: KeyboardEvent<HTMLElement>) {
+    if (quickActionModal) return;
     if (event.defaultPrevented || composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -1111,6 +1353,145 @@ export function Launcher() {
             activate(entry, true);
           }}>
           <div ref={selectionGlass} className="launcher-selection-glass" aria-hidden="true" />
+          {!query.trim() && !searchImage && clipboardSuggestion && clipboardPreview && (
+            <section className="launcher-clipboard-strip" aria-label="剪贴板快捷感知">
+              <div className="launcher-clipboard-main">
+                {clipboardSuggestion.swatch ? (
+                  <span className="launcher-clipboard-swatch" style={{ backgroundColor: clipboardSuggestion.swatch }} aria-hidden="true" />
+                ) : (
+                  <span className="launcher-clipboard-badge">{clipboardSuggestion.badge}</span>
+                )}
+                <div className="launcher-clipboard-copy">
+                  <div className="launcher-clipboard-title">{clipboardSuggestion.title}</div>
+                  <div className="launcher-clipboard-detail">{clipboardFeedback || clipboardSuggestion.detail}</div>
+                </div>
+              </div>
+              <div className="launcher-clipboard-actions">
+                {clipboardSuggestion.copyText && (
+                  <Button variant="capsule" size="small"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      void invoke("copy_text", { text: clipboardSuggestion.copyText }).then(
+                        () => setClipboardFeedback("已复制到剪贴板"),
+                        () => setActionError("无法写入剪贴板。"),
+                      );
+                    }}>
+                    {clipboardSuggestion.copyLabel ?? "复制"}
+                  </Button>
+                )}
+                {clipboardSuggestion.openExtensionId && registeredById.has(clipboardSuggestion.openExtensionId) && (
+                  <Button variant="text" size="small"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      const ext = registeredById.get(clipboardSuggestion.openExtensionId!);
+                      if (ext) openToolDirectly(ext, true);
+                    }}>
+                    {clipboardSuggestion.openExtensionLabel ?? "打开工具"}
+                  </Button>
+                )}
+                {clipboardSuggestion.agentPrompt && (
+                  <Button variant="text" size="small"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      const imgFile = clipboardPreviewImageFile(clipboardPreview);
+                      const attachments = imgFile ? [{
+                        id: crypto.randomUUID(), name: imgFile.name, type: imgFile.type, file: imgFile,
+                      }] : [];
+                      setAgentTarget({ agentId: clipboardSuggestion.agentId ?? "agent:general" });
+                      setAgentSearchSubmission({
+                        requestId: crypto.randomUUID(),
+                        text: clipboardSuggestion.agentPrompt!,
+                        attachments,
+                      });
+                      setAgentOpen(true);
+                    }}>
+                    {clipboardSuggestion.agentLabel ?? "交给 Agent"}
+                  </Button>
+                )}
+                <Button variant="text" size="small" iconOnly aria-label="暂时忽略当前剪贴板建议" title="忽略"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setDismissedClipboardSeq(clipboardPreview.sequence)}>
+                  ×
+                </Button>
+              </div>
+            </section>
+          )}
+          {!query.trim() && !searchImage && featuredTools.length > 0 && (
+            <section className="launcher-tools-shelf" aria-label="常用工具">
+              <div className="results-header launcher-agent-shelf-head">
+                <span>常用工具</span>
+                <span className="launcher-shelf-hint">⌘K 置顶 · ↗ 独立小窗</span>
+              </div>
+              <div className="launcher-tools-grid">
+                {featuredTools.map(({ extension: ext, pinned }) => (
+                  <div key={ext.manifest.id} className="launcher-tool-card">
+                    <button type="button" className="launcher-tool-card-main"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => openToolDirectly(ext, false)}>
+                      <span className="launcher-tool-card-icon" aria-hidden="true">
+                        <ExtensionIcon dataUrl={ext.manifest.iconDataUrl} />
+                      </span>
+                      <span className="launcher-tool-card-name">{ext.manifest.title}</span>
+                      {pinned && <span className="launcher-tool-pin-dot" title="已置顶" aria-label="已置顶" />}
+                    </button>
+                    <button type="button" className="launcher-tool-popout"
+                      title={`在独立小窗打开「${ext.manifest.title}」`}
+                      aria-label={`在独立小窗打开 ${ext.manifest.title}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openToolInWindow(ext, false);
+                      }}>
+                      <PopoutIcon />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+          {!query.trim() && !searchImage && workspaceOverview && (
+            <section className="launcher-quick-actions-shelf" aria-label="快捷动作">
+              <div className="results-header launcher-agent-shelf-head">
+                <span>快捷动作</span>
+                <Button variant="text" size="small"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setQuickActionModal({ initial: null })}>
+                  + 新建动作
+                </Button>
+              </div>
+              <div className="launcher-agent-pills">
+                {pinnedQuickActions.map((qa) => {
+                  const targetAgent = qa.agentId ? agentsById.get(qa.agentId) : undefined;
+                  const meta = qa.kind === "transform_copy"
+                    ? "秒执行"
+                    : qa.kind === "agent_prompt"
+                      ? (targetAgent ? `@${targetAgent.slug}` : "AI")
+                      : (qa.openInWindow ? "小窗" : "工具");
+                  return (
+                    <div key={qa.id} className="launcher-qa-chip">
+                      <button type="button" className="launcher-qa-chip-main"
+                        title={qa.description || qa.title}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => runQuickAction(qa)}>
+                        <span className="launcher-qa-kind-dot" data-kind={qa.kind} aria-hidden="true" />
+                        <span>{qa.title}</span>
+                        <span className="launcher-agent-pill-meta">{meta}</span>
+                      </button>
+                      <button type="button" className="launcher-qa-chip-edit"
+                        title={`编辑「${qa.title}」`} aria-label={`编辑 ${qa.title}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setQuickActionModal({ initial: qa });
+                        }}>
+                        ✎
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
           {!query.trim() && !searchImage && workspaceOverview && (
             <section className="launcher-agent-shelf" aria-label="智能体与工作台">
               <div className="results-header launcher-agent-shelf-head">
@@ -1212,11 +1593,64 @@ export function Launcher() {
             label={selected ? `${selected.name}的操作` : "打开操作"} placement="up" align="end"
             open={showActions} disabled={!canOpen} onOpenChange={changeActionsVisibility}
             restoreFocus={restoreSearchFocus}
-            groups={[{ label: selected?.name, actions: [{
-              title: enterLabel,
-              onSelect: () => openSelected(true),
-              shortcut: <ShortcutKeys keys={["↵"]} aria-hidden />,
-            }] }]}
+            groups={[{
+              label: selected?.name,
+              actions: [
+                {
+                  title: enterLabel,
+                  onSelect: () => openSelected(true),
+                  shortcut: <ShortcutKeys keys={["↵"]} aria-hidden />,
+                },
+                ...(() => {
+                  const extId = selectedRegisteredExtensionId(selected);
+                  const ext = extId ? registeredById.get(extId) : undefined;
+                  if (ext) {
+                    const isPinned = launcherPinSet.has(ext.manifest.id);
+                    const hasClip = Boolean(clipboardPreview && clipboardPreview.kind !== "empty");
+                    return [
+                      {
+                        title: "在独立小窗打开",
+                        onSelect: () => openToolInWindow(ext, false),
+                      },
+                      ...(hasClip ? [{
+                        title: "带当前剪贴板打开",
+                        onSelect: () => openToolDirectly(ext, true),
+                      }] : []),
+                      {
+                        title: isPinned ? "取消首页置顶" : "置顶到首页常用",
+                        onSelect: () => toggleToolPin(ext.manifest.id),
+                      },
+                    ];
+                  }
+                  if (selected?.kind === "quick-action") {
+                    const qa = selected.quickAction;
+                    return [
+                      {
+                        title: "编辑快捷动作",
+                        onSelect: () => setQuickActionModal({ initial: qa }),
+                      },
+                      {
+                        title: qa.pinned ? "取消首页置顶" : "置顶到首页",
+                        onSelect: () => {
+                          void saveQuickAction({ ...qa, pinned: !qa.pinned });
+                        },
+                      },
+                    ];
+                  }
+                  if (selected?.kind === "agent-route") {
+                    return [{
+                      title: "在大窗工作台打开",
+                      onSelect: () => {
+                        void invoke("agent_workspace_open", {
+                          target: { channelId: selected.channelId },
+                        }).catch(() => {});
+                      },
+                    }];
+                  }
+                  return [];
+                })(),
+              ],
+            }]}
             renderAnchor={(anchorProps) => (
               <ActionCapsule className="launcher-action-controls">
                 <Button variant="capsule" disabled={!canOpen} aria-keyshortcuts="Enter" onClick={() => openSelected(true)}>
@@ -1229,6 +1663,19 @@ export function Launcher() {
             )} />
         )}
       </footer>
+      {quickActionModal && (
+        <QuickActionModal
+          initial={quickActionModal.initial}
+          agents={workspaceOverview?.agents ?? []}
+          extensions={registered.filter((ext) => Boolean(ext.manifest.search))}
+          onCancel={() => {
+            setQuickActionModal(null);
+            requestAnimationFrame(restoreSearchFocus);
+          }}
+          onSave={saveQuickAction}
+          onDelete={deleteQuickAction}
+        />
+      )}
     </main>
   );
 }

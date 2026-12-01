@@ -21,7 +21,7 @@ import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT,
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type MailboxMessageInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
+  type LightBrainConfig, type MailboxMessageInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
   type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
 } from "./protocol.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
@@ -460,9 +460,33 @@ export class AgentEngine {
           lightBrain: this.store.workspace.getLightBrainConfig(),
           approvals: this.store.workspace.listApprovals({ status: "pending", limit: 50 }),
           mailbox: this.store.workspace.listMail({ channelId: activeChannel, limit: 50 }),
+          quickActions: this.store.workspace.listQuickActions(),
+          launcherPins: this.store.workspace.getLauncherPins(),
           activeRunCounts: this.activeCounts(),
           snapshot: this.snapshot(undefined, activeChannel),
         };
+      }
+      case "quick_actions_list": {
+        const surface = args.surface === "launcher" || args.surface === "context" ? args.surface : undefined;
+        return this.store.workspace.listQuickActions(surface ? { surface } : {});
+      }
+      case "quick_action_upsert": {
+        const saved = this.store.workspace.upsertQuickAction(args as unknown as QuickActionInput);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "quick_action_delete": {
+        const res = this.store.workspace.deleteQuickAction(validation(args.id, "快捷动作标识", 64));
+        this.publish(this.snapshot());
+        return res;
+      }
+      case "launcher_pins_get":
+        return this.store.workspace.getLauncherPins();
+      case "launcher_pins_set": {
+        const ids = Array.isArray(args.ids) ? args.ids.filter((v): v is string => typeof v === "string") : [];
+        const saved = this.store.workspace.setLauncherPins(ids);
+        this.publish(this.snapshot());
+        return saved;
       }
       case "task_review_submit":
         return this.orchestrator.submitReview({

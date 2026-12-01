@@ -10,6 +10,8 @@ import { ExtensionView } from "../extensions/raycast/ExtensionView";
 import { closeExtensionSession } from "../extensions/raycast/session";
 import type { ExtensionCommand, OpenView, ViewAction } from "../extensions/raycast/types";
 import type { JsonValue } from "../../packages/sdk/index.js";
+import type { QuickAction } from "../../packages/agent/protocol.ts";
+import { renderQuickActionPrompt, runQuickTransform } from "../shared/quick-tools";
 import agentIcon from "./agent-icon.svg";
 import { ContextActionRow } from "./ContextActionRow";
 import { readContextSelection, type ContextHandoffTarget, type ContextSnapshot } from "./context-handoff";
@@ -30,6 +32,7 @@ export function ContextPanel() {
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
   const [commands, setCommands] = useState<ExtensionCommand[]>([]);
   const [registeredActions, setRegisteredActions] = useState<PackageCommand[]>([]);
+  const [quickActions, setQuickActions] = useState<QuickAction[]>([]);
   const [registeredView, setRegisteredView] = useState<PackageViewCommand | null>(null);
   const [view, setView] = useState<OpenView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -73,6 +76,7 @@ export function ContextPanel() {
       setSnapshot(null);
       setCommands([]);
       setRegisteredActions([]);
+      setQuickActions([]);
       setView(null);
       setFeedback(undefined);
       setError("");
@@ -100,6 +104,13 @@ export function ContextPanel() {
           invoke<ExtensionCommand[]>("context_actions").then(
             (commands) => { if (isCurrent()) setCommands(commands); },
             (failure: unknown) => { if (isCurrent()) setError(errorMessage(failure)); },
+          ),
+          invoke<QuickAction[]>("agent_workspace_rpc", {
+            method: "quick_actions_list",
+            args: { surface: "context" },
+          }).then(
+            (list) => { if (isCurrent() && Array.isArray(list)) setQuickActions(list); },
+            () => { /* Optional when agent worker is not yet warm. */ },
           ),
           registrations.then(async (extensions) => {
             const includeImage = extensions.some(({ manifest, matcherSource }) => matcherSource && manifest.contextInputs?.includes("selectedImage"));
@@ -177,7 +188,7 @@ export function ContextPanel() {
     observer.observe(list);
     observer.observe(items);
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-  }, [snapshot, showingDetail, busy, registeredActions.length, commands.length]);
+  }, [snapshot, showingDetail, busy, registeredActions.length, commands.length, quickActions.length]);
 
   useEffect(() => {
     if (!feedback) return;
@@ -191,8 +202,31 @@ export function ContextPanel() {
     [snapshot, candidates, registeredActions, loading]);
   const actions = useMemo(() => lockedOrder ? keepCommandOrder(candidates, lockedOrder) : rankCommands(candidates, scopes, history),
     [candidates, lockedOrder, scopes, history]);
+  const matchingQuickActions = useMemo(() => {
+    if (!snapshot) return [];
+    const text = snapshot.selectedText?.trim() ?? "";
+    const hasText = Boolean(text);
+    const hasImage = Boolean(snapshot.selectedImage);
+    const hasFiles = Boolean(snapshot.selectedFiles?.length);
+    const looksLikeJson = (text.startsWith("{") && text.endsWith("}")) || (text.startsWith("[") && text.endsWith("]"));
+    return quickActions.filter((qa) => {
+      if (!qa.showInContext) return false;
+      if (qa.kind === "transform_copy" && (qa.transform === "json_format" || qa.transform === "json_minify") && !looksLikeJson) {
+        return false;
+      }
+      if (qa.acceptsInput === "text") return hasText;
+      if (qa.acceptsInput === "image") return hasImage;
+      if (qa.acceptsInput === "any") return hasText || hasImage || hasFiles;
+      return true;
+    }).slice(0, 4);
+  }, [quickActions, snapshot]);
+
   const canAskAgent = Boolean(snapshot && (snapshot.selectedText?.trim() || snapshot.selectedImage || snapshot.selectedFiles?.length));
-  const choices = canAskAgent ? [...actions.map(menuCommandId), agentChoice] : actions.map(menuCommandId);
+  const choices = [
+    ...actions.map(menuCommandId),
+    ...matchingQuickActions.map((qa) => `qa:${qa.id}`),
+    ...(canAskAgent ? [agentChoice] : []),
+  ];
   const count = choices.length;
   const active = choices.indexOf(activeId ?? "");
   const enterTarget = Math.max(0, active);
@@ -300,11 +334,45 @@ export function ContextPanel() {
 
   function activate(index: number, deliberate: boolean, inLauncher = false) {
     if (pending.current || !snapshot) return;
-    const selected = actions[index];
-    if (canAskAgent && index === actions.length) {
+    const qaStart = actions.length;
+    const qaEnd = qaStart + matchingQuickActions.length;
+    if (index >= qaStart && index < qaEnd) {
+      const qa = matchingQuickActions[index - qaStart];
+      if (!qa) return;
+      const choiceId = `qa:${qa.id}`;
+      if (qa.kind === "transform_copy" && qa.transform) {
+        void action(async (isCurrent) => {
+          const { output, feedback: msg } = runQuickTransform(qa.transform!, snapshot.selectedText ?? "");
+          await invoke("copy_text", { text: output });
+          if (isCurrent()) setFeedback({ id: choiceId, text: msg });
+        });
+        return;
+      }
+      if (qa.kind === "extension" && qa.extensionId) {
+        void action(() => transfer({
+          kind: "registered",
+          command: { extensionId: qa.extensionId!, id: "main", title: qa.title, layout: "result" },
+        }));
+        return;
+      }
+      if (qa.kind === "agent_prompt") {
+        const promptText = renderQuickActionPrompt(qa.promptTemplate ?? "{{input}}", snapshot.selectedText ?? "");
+        void action(() => transfer({
+          kind: "agent",
+          agentId: qa.agentId,
+          channelId: qa.channelId,
+          promptText,
+          sendImmediately: qa.autoSend,
+        }));
+        return;
+      }
+      return;
+    }
+    if (canAskAgent && index === qaEnd) {
       void action(() => transfer({ kind: "agent" }));
       return;
     }
+    const selected = actions[index];
     if (!selected) return;
     lockOrder();
     const selection = createCommandUse(selected, scopes, actions.length, deliberate);
@@ -432,10 +500,21 @@ export function ContextPanel() {
               onActivate={(fromPointer) => activate(index, fromPointer || active >= 0)}
               onOpenInLauncher={canOpen ? () => activate(index, true, true) : undefined} />;
           })}
-          {canAskAgent && <ContextActionRow id={agentChoice} index={actions.length} title="Agent" source="Keyline"
-            active={active === actions.length} launcherActive={launcherActive} disabled={busy} onFocus={focusChoice}
-            icon={<ExtensionIcon dataUrl={agentIcon} />} onActivate={() => activate(actions.length, true)}
-            onOpenInLauncher={() => activate(actions.length, true, true)} />}
+          {matchingQuickActions.map((qa, offset) => {
+            const index = actions.length + offset;
+            const id = `qa:${qa.id}`;
+            const source = qa.kind === "transform_copy" ? "秒执行" : qa.kind === "extension" ? "小工具" : "快捷动作";
+            return <ContextActionRow key={id} id={id} index={index} title={qa.title} detail={qa.description || undefined}
+              source={source} feedback={feedback?.id === id ? feedback.text : undefined}
+              active={active === index} launcherActive={launcherActive} disabled={busy} onFocus={focusChoice}
+              icon={<ExtensionIcon dataUrl={agentIcon} />}
+              onActivate={(fromPointer) => activate(index, fromPointer || active >= 0)}
+              onOpenInLauncher={qa.kind !== "transform_copy" ? () => activate(index, true, true) : undefined} />;
+          })}
+          {canAskAgent && <ContextActionRow id={agentChoice} index={actions.length + matchingQuickActions.length} title="Agent" source="Keyline"
+            active={active === actions.length + matchingQuickActions.length} launcherActive={launcherActive} disabled={busy} onFocus={focusChoice}
+            icon={<ExtensionIcon dataUrl={agentIcon} />} onActivate={() => activate(actions.length + matchingQuickActions.length, true)}
+            onOpenInLauncher={() => activate(actions.length + matchingQuickActions.length, true, true)} />}
           {!count && <p className="context-empty" role="status">{loading ? "正在读取当前位置…" : "当前位置没有可用操作。"}</p>}
         </div>
       </div>

@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ExtensionViewHeader, PinnedWindowTopmost } from "./ExtensionViewHeader";
+import type { JsonValue } from "../../packages/sdk/index.js";
+import { formatExtensionStateForAgent } from "../shared/quick-tools";
+import { AgentHandoffNavigation, ExtensionViewHeader, PinnedWindowTopmost } from "./ExtensionViewHeader";
 import { loadRegisteredExtensions, restorePinnedPackageView } from "./registry";
 import { PinnedRaycastView } from "./raycast/PinnedRaycastView";
 import type { PinnedExtensionLaunch } from "./pinned-extension";
@@ -12,6 +14,12 @@ export function PinnedExtensionView() {
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const onClose = () => {
     void invoke("close_pinned_extension").catch(() => setError("无法关闭扩展窗口。"));
+  };
+  const handoffToAgent = (viewTitle: string, state?: JsonValue) => {
+    const draftText = formatExtensionStateForAgent(viewTitle, state);
+    void invoke("agent_workspace_open", { target: { draftText } }).catch(() => {
+      setError("无法打开智能体工作台。");
+    });
   };
 
   useEffect(() => {
@@ -38,9 +46,13 @@ export function PinnedExtensionView() {
     return () => { active = false; };
   }, []);
 
-  if (view && !error) return <PinnedWindowTopmost.Provider value={{ enabled: alwaysOnTop, setEnabled: setAlwaysOnTop }}>
-    {view}
-  </PinnedWindowTopmost.Provider>;
+  if (view && !error) return (
+    <AgentHandoffNavigation value={{ handoff: handoffToAgent }}>
+      <PinnedWindowTopmost.Provider value={{ enabled: alwaysOnTop, setEnabled: setAlwaysOnTop }}>
+        {view}
+      </PinnedWindowTopmost.Provider>
+    </AgentHandoffNavigation>
+  );
   return <main className="launcher">
     <ExtensionViewHeader title={title} onBack={onClose} pinned />
     {error ? <p className="action-error keyline-error-text" role="alert">{error}</p> :

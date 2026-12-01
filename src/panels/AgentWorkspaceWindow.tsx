@@ -10,7 +10,7 @@ import {
 } from "../../packages/ui/index.js";
 import type {
   AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact, BackgroundTask, Channel, ChannelRole,
-  ExtensionHandoff, LightBrainConfig, MailboxMessage, Run, RuntimeProviderRecord, Snapshot, TaskReview,
+  ExtensionHandoff, LightBrainConfig, MailboxMessage, QuickAction, Run, RuntimeProviderRecord, Snapshot, TaskReview,
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
@@ -22,6 +22,7 @@ import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentRunError } from "./AgentRunError";
 import { AgentTaskStatus } from "./AgentTasks";
+import { AgentToolDrawer } from "./AgentToolDrawer";
 import { WorkbenchBackButton, WorkbenchIcon, WorkbenchPanel, useWorkbenchLayout } from "./AgentWorkbench";
 import "./agent-workspace.css";
 
@@ -44,6 +45,7 @@ interface WorkspaceBundle {
   lightBrain: LightBrainConfig;
   approvals: ApprovalRequest[];
   mailbox: MailboxMessage[];
+  quickActions?: QuickAction[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   snapshot: Snapshot;
 }
@@ -218,6 +220,7 @@ export function AgentWorkspaceWindow({
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [reviewsByTask, setReviewsByTask] = useState<Record<string, TaskReview[]>>({});
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
+  const [toolDrawerOpen, setToolDrawerOpen] = useState(false);
   const [modal, setModal] = useState<"agent" | "team" | "task" | null>(null);
 
   // Agent create/edit form state
@@ -1031,6 +1034,26 @@ export function AgentWorkspaceWindow({
           </div>
         )}
 
+        <AgentToolDrawer
+          open={toolDrawerOpen}
+          quickActions={bundle?.quickActions ?? []}
+          currentDraftText={activeDraft.text}
+          onClose={() => setToolDrawerOpen(false)}
+          onInsertText={(text, replace) => {
+            updateDraft((prev) => ({
+              ...prev,
+              text: replace ? text : (prev.text.trim() ? `${prev.text.trimEnd()}\n\n${text}` : text),
+            }));
+            composerRef.current?.focus({ preventScroll: true });
+          }}
+          onInsertAttachment={(attachment) => {
+            updateDraft((prev) => ({ ...prev, attachments: [...prev.attachments, attachment] }));
+            composerRef.current?.focus({ preventScroll: true });
+          }}
+          onOpenExtension={onOpenExtension}
+          onNotice={(msg) => setError(msg)}
+        />
+
         <AgentComposer
           composer={composerRef}
           draft={activeDraft}
@@ -1048,6 +1071,13 @@ export function AgentWorkspaceWindow({
           onOpenMessage={() => {}}
           leadingAction={(
             <>
+              <Tooltip placement="up" content="呼出顺手小工具、剪贴板快插与快捷指令模板"
+                renderAnchor={(props) => (
+                  <Button {...props} variant="text" aria-expanded={toolDrawerOpen}
+                    onClick={() => setToolDrawerOpen((open) => !open)}>
+                    小工具
+                  </Button>
+                )} />
               {hasRuns && (
                 <Tooltip className="agent-composer-restart" placement="up"
                   content="从这里开启新上下文，历史消息和记忆都保留。"
