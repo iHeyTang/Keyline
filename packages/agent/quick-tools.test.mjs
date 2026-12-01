@@ -65,6 +65,21 @@ test("seeds built-in quick actions, supports CRUD, surface filtering, and launch
   assert.equal(engine.handle("quick_actions_list", {}).some((a) => a.id === created.id), false);
 });
 
+test("migrates an existing v2 database to v3 and seeds built-in quick actions", (t) => {
+  const dir = tempDir(t);
+  const store1 = new AgentStore(dir);
+  // Simulate a pre-v3 (user_version = 2) database that had no quick_actions seeded yet and legacy git_worktree policy.
+  store1.db.exec("DELETE FROM quick_actions; UPDATE agents SET workspace_policy = 'git_worktree' WHERE id = 'agent:coder'; PRAGMA user_version = 2;");
+  store1.close();
+
+  const store2 = new AgentStore(dir);
+  t.after(() => store2.close());
+  const actions = store2.workspace.listQuickActions();
+  assert.ok(actions.length >= 6, "v2->v3 migration must seed built-in quick actions");
+  assert.ok(actions.some((a) => a.id === "qa:summarize"));
+  assert.equal(store2.workspace.getAgent("agent:coder").workspacePolicy, "isolated_dir");
+});
+
 test("classifies clipboard content cleanly for zero-jump cards and transforms", () => {
   // Math
   assert.equal(evaluateSimpleMath("(1280 * 0.5) + 42"), "682");

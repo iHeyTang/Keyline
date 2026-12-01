@@ -372,6 +372,10 @@ export class AgentStore {
         if (latestActivity?.latest) this.workspace.touchChannel(DEFAULT_CHANNEL_ID, latestActivity.latest);
         this.db.exec("PRAGMA user_version = 2;");
       }
+      if (version < 3) {
+        this.workspace.seedQuickActions(Date.now());
+        this.db.exec("PRAGMA user_version = 3;");
+      }
     });
     this.recover();
   }
