@@ -31,7 +31,7 @@
   grid-template-columns: 224px minmax(0, 1fr);
   height: 100%;
   min-height: 0;
-  padding: 12px 12px 12px 12px;
+  padding: 12px;
   gap: 12px;
   background: var(--keyline-surface-canvas);
   color: var(--keyline-text-primary);
@@ -106,7 +106,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: var(--keyline-space-6) var(--keyline-space-8) var(--keyline-space-12) var(--keyline-space-10);
+  padding: var(--keyline-space-4) var(--keyline-space-8) var(--keyline-space-12) var(--keyline-space-10);
   border-inline-end: 1px solid var(--glass-separator);
   transition: width 180ms cubic-bezier(.25, .8, .25, 1), opacity 160ms ease-out;
 }
@@ -136,7 +136,7 @@
   justify-content: space-between;
   padding: 0 var(--keyline-space-8) var(--keyline-space-4);
   font-size: var(--keyline-font-size-micro);
-  font-weight: var(--keyline-font-weight-medium);
+  font-weight: var(--keyline-font-weight-semibold);
   color: var(--glass-secondary);
 }
 
@@ -150,15 +150,20 @@
 }
 
 .agent-rail-list.keyline-selection-list {
-  padding: 0;
-  gap: 2px;
-  --keyline-selection-list-item-padding: 6px 8px;
-  --keyline-selection-list-item-gap: 8px;
+  --keyline-selection-list-surface: transparent;
+  --keyline-selection-list-inset: 0;
+  --keyline-selection-list-radius: 0;
+  --keyline-selection-list-group-gap: 2px;
+  overflow: visible;
 }
 
 .agent-rail-list .keyline-selection-list-item {
+  display: flex;
+  align-items: center;
+  gap: var(--keyline-space-8);
   width: 100%;
-  min-height: 30px;
+  min-height: 31px;
+  padding: 5px var(--keyline-space-8);
   font-size: var(--keyline-font-size-label);
   color: var(--glass-label);
 }
@@ -216,37 +221,7 @@
   border-top: 1px solid var(--glass-separator);
 }
 
-/* Subtle context bar & team mentions above/inside chat */
-.agent-channel-strip {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--keyline-space-8);
-  padding: var(--keyline-space-6) var(--agent-inline);
-  font-size: var(--keyline-font-size-caption);
-  color: var(--glass-secondary);
-  border-bottom: 1px solid var(--glass-separator);
-}
-
-.agent-channel-strip-pill {
-  flex: none;
-  padding: 1px 7px;
-  border-radius: var(--keyline-radius-pill);
-  background: var(--glass-selection);
-  color: var(--glass-label);
-  font-size: var(--keyline-font-size-micro);
-  font-weight: var(--keyline-font-weight-medium);
-}
-
-.agent-channel-strip-path {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--keyline-font-mono);
-  font-size: var(--keyline-font-size-micro);
-}
-
+/* Team @mention quick chips above composer */
 .agent-mentions-bar {
   display: flex;
   align-items: center;
@@ -420,7 +395,47 @@
   color: var(--glass-secondary);
 }
 
-/* Native @keyline/ui Modal form layout */
+/* Native @keyline/ui Modal form polish (fixes WKWebView dialog stretch, input padding, and select alignment) */
+.agent-form-modal.keyline-modal {
+  --keyline-modal-width: 468px;
+  --agent-field-bg: color-mix(in srgb, var(--keyline-surface-canvas) 88%, var(--keyline-surface-control));
+  --agent-field-border: color-mix(in srgb, var(--keyline-text-primary) 13%, transparent);
+  block-size: fit-content;
+  max-block-size: calc(100% - 32px);
+  padding: var(--keyline-space-20);
+  font-family: var(--keyline-font-sans);
+  font-size: var(--keyline-font-size-body);
+  line-height: var(--keyline-line-height-body);
+  box-shadow: var(--keyline-shadow-popover);
+}
+
+.agent-form-modal.keyline-modal[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  align-content: start;
+  gap: var(--keyline-space-14);
+}
+
+.agent-form-modal .keyline-modal-body {
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.agent-form-modal .keyline-modal-actions {
+  padding-top: var(--keyline-space-12);
+  border-top: 1px solid var(--keyline-surface-border);
+  gap: var(--keyline-space-8);
+}
+
+.agent-modal-primary.keyline-button {
+  --keyline-button-fill: var(--keyline-accent);
+  --keyline-button-hover-fill: color-mix(in srgb, var(--keyline-accent) 88%, #000);
+  --keyline-button-pressed-fill: color-mix(in srgb, var(--keyline-accent) 80%, #000);
+  color: #fff;
+  font-weight: var(--keyline-font-weight-medium);
+  padding-inline: var(--keyline-space-14);
+}
+
 .agent-modal-form {
   display: flex;
   flex-direction: column;
@@ -430,14 +445,15 @@
 .agent-modal-field {
   display: flex;
   flex-direction: column;
-  gap: var(--keyline-space-4);
+  gap: 5px;
+  min-width: 0;
 }
 
 .agent-modal-field > label,
 .agent-modal-field-label {
   font-size: var(--keyline-font-size-label);
   font-weight: var(--keyline-font-weight-medium);
-  color: var(--keyline-text-primary);
+  color: var(--keyline-text-secondary);
 }
 
 .agent-modal-grid {
@@ -446,12 +462,51 @@
   gap: var(--keyline-space-10);
 }
 
-.agent-modal-textarea.keyline-input {
-  height: auto;
-  min-height: 76px;
+.agent-modal-form input.keyline-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--keyline-space-10);
+  border: 1px solid var(--agent-field-border);
+  border-radius: var(--keyline-radius-control);
+  background: var(--agent-field-bg);
+  font-size: var(--keyline-font-size-body);
+  line-height: 1.4;
+}
+
+.agent-modal-form textarea.keyline-input {
+  width: 100%;
+  min-height: 78px;
   padding: var(--keyline-space-8) var(--keyline-space-10);
-  resize: vertical;
+  border: 1px solid var(--agent-field-border);
+  border-radius: var(--keyline-radius-control);
+  background: var(--agent-field-bg);
+  font-size: var(--keyline-font-size-body);
   line-height: var(--keyline-line-height-body);
+  resize: vertical;
+}
+
+/* Make CapsuleSelect match TextField height, surface, border, and left alignment inside form modals */
+.agent-modal-select.keyline-capsule-select {
+  width: 100%;
+  display: grid;
+  border: 1px solid var(--agent-field-border);
+  border-radius: var(--keyline-radius-control);
+  background: var(--agent-field-bg);
+}
+
+.agent-modal-select.keyline-capsule-select[data-variant="compact"] > :is(.keyline-select, .keyline-capsule-select-measure) {
+  min-block-size: 30px;
+  block-size: 30px;
+  padding: 0 30px 0 var(--keyline-space-10);
+  border-radius: calc(var(--keyline-radius-control) - 1px);
+  font-size: var(--keyline-font-size-body);
+  line-height: 30px;
+  text-align: start;
+}
+
+.agent-modal-select.keyline-capsule-select[data-variant="compact"] > select:where(:focus-visible:not(:disabled)) {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: -1px;
 }
 
 .agent-modal-chips {
@@ -460,7 +515,7 @@
   gap: var(--keyline-space-6);
 }
 
-/* Compact launcher layout: channel rail becomes an overlay sheet or collapses cleanly */
+/* Compact launcher layout */
 .agent-workspace[data-compact="true"] .agent-channel-rail {
   width: 176px;
 }
