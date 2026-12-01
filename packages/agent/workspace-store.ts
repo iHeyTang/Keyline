@@ -545,6 +545,15 @@ export class WorkspaceStore {
     this.db.prepare(`INSERT OR IGNORE INTO agent_workspace_settings (key, value_json, updated_at)
       VALUES ('light_brain', ?, ?)`).run(JSON.stringify(DEFAULT_LIGHT_BRAIN_CONFIG), at);
 
+    this.seedQuickActions(at);
+  }
+
+  seedQuickActions(at: number) {
+    // Also ensure existing v2 databases normalize legacy coder policy to automatic isolation.
+    this.db.prepare(`UPDATE agents
+      SET workspace_policy = 'isolated_dir'
+      WHERE id = 'agent:coder' AND is_builtin = 1 AND workspace_policy = 'git_worktree'`).run();
+
     const builtinQuickActions: Omit<QuickAction, "createdAt" | "updatedAt">[] = [
       {
         id: "qa:summarize",

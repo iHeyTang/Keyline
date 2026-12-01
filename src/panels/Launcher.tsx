@@ -253,6 +253,17 @@ export function Launcher() {
   const [dismissedClipboardSeq, setDismissedClipboardSeq] = useState<number | null>(null);
   const [clipboardFeedback, setClipboardFeedback] = useState("");
   const [quickActionModal, setQuickActionModal] = useState<{ initial?: QuickAction | null } | null>(null);
+  const [homeTab, setHomeTabState] = useState<"actions" | "agents">(() => {
+    try {
+      return localStorage.getItem("keyline.launcher.homeTab") === "agents" ? "agents" : "actions";
+    } catch {
+      return "actions";
+    }
+  });
+  const setHomeTab = useCallback((next: "actions" | "agents") => {
+    setHomeTabState(next);
+    try { localStorage.setItem("keyline.launcher.homeTab", next); } catch { /* ignore */ }
+  }, []);
   const [agentDraft, setAgentDraft] = useState<AgentDraft>(emptyAgentDraft);
   const [agentSearchSubmission, setAgentSearchSubmission] = useState<AgentDraft>();
   const [openView, setOpenView] = useState<OpenView | null>(null);
@@ -420,10 +431,16 @@ export function Launcher() {
     return [...pinnedEntries, ...remaining].slice(0, 6);
   }, [registered, registeredById, launcherPins, history]);
 
-  const pinnedQuickActions = useMemo(
-    () => (workspaceOverview?.quickActions ?? []).filter((qa) => qa.showInLauncher && qa.pinned),
-    [workspaceOverview?.quickActions],
+  const featuredToolIds = useMemo(
+    () => new Set(featuredTools.map(({ extension }) => extension.manifest.id)),
+    [featuredTools],
   );
+
+  const pinnedQuickActions = useMemo(() => {
+    const all = (workspaceOverview?.quickActions ?? []).filter((qa) => qa.showInLauncher);
+    const pinned = all.filter((qa) => qa.pinned);
+    return pinned.length > 0 ? pinned : all.slice(0, 5);
+  }, [workspaceOverview?.quickActions]);
 
   const clipboardSuggestion = useMemo(() => {
     if (!clipboardPreview || clipboardPreview.kind === "empty") return null;
@@ -494,16 +511,24 @@ export function Launcher() {
     const rank = (choices: MenuCommand[]) => held
       ? keepCommandOrder(choices, held.entries)
       : rankCommands(choices, preferenceScopes, history, (entry) => scores.get(entry) ?? 0);
+    const browsing = !trimmed && !searchImage;
     const appGroup: { id: string; title: string; entries: Result[] } = {
       id: "applications", title: "应用", entries: rank(entries.filter((entry) => entry.kind === "app")),
     };
+    const extensionEntries = rank(entries.filter((entry) => {
+      if (entry.kind === "app") return false;
+      if (browsing && entry.kind === "registered") {
+        const extId = "open" in entry ? entry.open.extensionId : entry.mainView.extensionId;
+        if (featuredToolIds.has(extId)) return false;
+      }
+      return true;
+    }));
     const extensionGroup: { id: string; title: string; entries: Result[] } = {
-      id: "commands", title: "扩展命令", entries: rank(entries.filter((entry) => entry.kind !== "app")),
+      id: "commands", title: browsing && featuredTools.length > 0 ? "更多工具" : "扩展命令", entries: extensionEntries,
     };
     const agentGroup: { id: string; title: string; entries: Result[] } = {
       id: "agents", title: "智能体", entries: agentRouteEntries,
     };
-    const browsing = !trimmed && !searchImage;
     const quickActionEntries: QuickActionResult[] = [];
     if (!browsing && !mentionMatch && trimmed) {
       const needle = trimmed.toLowerCase();
@@ -560,7 +585,7 @@ export function Launcher() {
     }
     const results = resultGroups.flatMap<Result>((group) => group.entries);
     return { resultGroups, results, resultIndices: new Map(results.map((entry, index) => [rowId(entry), index])), preferenceScopes };
-  }, [agentsById, apps, currentMatches?.complete, extensions, history, lockedResults, matcherCandidates.length,
+  }, [agentsById, apps, currentMatches?.complete, extensions, featuredToolIds, featuredTools.length, history, lockedResults, matcherCandidates.length,
     matchesByExtension, matching, query, registered, registeredById, searchContext, searchImage, workspaceOverview]);
   const lastSelection = useRef<{ selection: Selection; groups: typeof resultGroups } | null>(null);
   const selectedIndex = selectionIndex(selection, results.length, resultIndices);
@@ -789,10 +814,10 @@ export function Launcher() {
     });
     resize.observe(viewport, { box: "border-box" });
     viewport
-      .querySelectorAll(".launcher-result-group, .launcher-agent-shelf, .launcher-tools-shelf, .launcher-quick-actions-shelf, .launcher-clipboard-strip")
+      .querySelectorAll(".launcher-result-group, .launcher-home-dock, .launcher-clipboard-strip")
       .forEach((group) => resize.observe(group, { box: "border-box" }));
     return () => resize.disconnect();
-  }, [glassMotion, listVisible, resultGroups, resultIndices, results.length, workspaceOverview, featuredTools.length, pinnedQuickActions.length, clipboardSuggestion]);
+  }, [glassMotion, listVisible, resultGroups, resultIndices, results.length, workspaceOverview, featuredTools.length, pinnedQuickActions.length, clipboardSuggestion, homeTab]);
 
   useEffect(() => {
     const updateMotion = () => {
@@ -1361,10 +1386,9 @@ export function Launcher() {
                 ) : (
                   <span className="launcher-clipboard-badge">{clipboardSuggestion.badge}</span>
                 )}
-                <div className="launcher-clipboard-copy">
-                  <div className="launcher-clipboard-title">{clipboardSuggestion.title}</div>
-                  <div className="launcher-clipboard-detail">{clipboardFeedback || clipboardSuggestion.detail}</div>
-                </div>
+                <span className="launcher-clipboard-title" title={clipboardSuggestion.detail}>
+                  {clipboardFeedback || clipboardSuggestion.title}
+                </span>
               </div>
               <div className="launcher-clipboard-actions">
                 {clipboardSuggestion.copyText && (
@@ -1372,7 +1396,7 @@ export function Launcher() {
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       void invoke("copy_text", { text: clipboardSuggestion.copyText }).then(
-                        () => setClipboardFeedback("已复制到剪贴板"),
+                        () => setClipboardFeedback("已复制"),
                         () => setActionError("无法写入剪贴板。"),
                       );
                     }}>
@@ -1386,7 +1410,7 @@ export function Launcher() {
                       const ext = registeredById.get(clipboardSuggestion.openExtensionId!);
                       if (ext) openToolDirectly(ext, true);
                     }}>
-                    {clipboardSuggestion.openExtensionLabel ?? "打开工具"}
+                    {clipboardSuggestion.openExtensionLabel ?? "打开"}
                   </Button>
                 )}
                 {clipboardSuggestion.agentPrompt && (
@@ -1408,142 +1432,154 @@ export function Launcher() {
                     {clipboardSuggestion.agentLabel ?? "交给 Agent"}
                   </Button>
                 )}
-                <Button variant="text" size="small" iconOnly aria-label="暂时忽略当前剪贴板建议" title="忽略"
+                <button type="button" className="launcher-clipboard-close"
+                  aria-label="忽略当前剪贴板提示" title="忽略"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setDismissedClipboardSeq(clipboardPreview.sequence)}>
                   ×
-                </Button>
+                </button>
               </div>
             </section>
           )}
-          {!query.trim() && !searchImage && featuredTools.length > 0 && (
-            <section className="launcher-tools-shelf" aria-label="常用工具">
-              <div className="results-header launcher-agent-shelf-head">
-                <span>常用工具</span>
-                <span className="launcher-shelf-hint">⌘K 置顶 · ↗ 独立小窗</span>
-              </div>
-              <div className="launcher-tools-grid">
-                {featuredTools.map(({ extension: ext, pinned }) => (
-                  <div key={ext.manifest.id} className="launcher-tool-card">
-                    <button type="button" className="launcher-tool-card-main"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => openToolDirectly(ext, false)}>
-                      <span className="launcher-tool-card-icon" aria-hidden="true">
-                        <ExtensionIcon dataUrl={ext.manifest.iconDataUrl} />
-                      </span>
-                      <span className="launcher-tool-card-name">{ext.manifest.title}</span>
-                      {pinned && <span className="launcher-tool-pin-dot" title="已置顶" aria-label="已置顶" />}
-                    </button>
-                    <button type="button" className="launcher-tool-popout"
-                      title={`在独立小窗打开「${ext.manifest.title}」`}
-                      aria-label={`在独立小窗打开 ${ext.manifest.title}`}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openToolInWindow(ext, false);
+          {!query.trim() && !searchImage && (featuredTools.length > 0 || workspaceOverview) && (
+            <section className="launcher-home-dock" aria-label="快捷入口">
+              {featuredTools.length > 0 && (
+                <div className="launcher-tools-dock" role="group" aria-label="常用工具">
+                  {featuredTools.map(({ extension: ext, pinned }) => (
+                    <div key={ext.manifest.id} className="launcher-tool-tile"
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        toggleToolPin(ext.manifest.id);
                       }}>
-                      <PopoutIcon />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-          {!query.trim() && !searchImage && workspaceOverview && (
-            <section className="launcher-quick-actions-shelf" aria-label="快捷动作">
-              <div className="results-header launcher-agent-shelf-head">
-                <span>快捷动作</span>
-                <Button variant="text" size="small"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => setQuickActionModal({ initial: null })}>
-                  + 新建动作
-                </Button>
-              </div>
-              <div className="launcher-agent-pills">
-                {pinnedQuickActions.map((qa) => {
-                  const targetAgent = qa.agentId ? agentsById.get(qa.agentId) : undefined;
-                  const meta = qa.kind === "transform_copy"
-                    ? "秒执行"
-                    : qa.kind === "agent_prompt"
-                      ? (targetAgent ? `@${targetAgent.slug}` : "AI")
-                      : (qa.openInWindow ? "小窗" : "工具");
-                  return (
-                    <div key={qa.id} className="launcher-qa-chip">
-                      <button type="button" className="launcher-qa-chip-main"
-                        title={qa.description || qa.title}
+                      <button type="button" className="launcher-tool-tile-main"
+                        title={`${ext.manifest.title}（右键${pinned ? "取消置顶" : "置顶"}）`}
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => runQuickAction(qa)}>
-                        <span className="launcher-qa-kind-dot" data-kind={qa.kind} aria-hidden="true" />
-                        <span>{qa.title}</span>
-                        <span className="launcher-agent-pill-meta">{meta}</span>
+                        onClick={() => openToolDirectly(ext, false)}>
+                        <span className="launcher-tool-tile-icon" aria-hidden="true">
+                          <ExtensionIcon dataUrl={ext.manifest.iconDataUrl} />
+                        </span>
+                        <span className="launcher-tool-tile-name">{ext.manifest.title}</span>
+                        {pinned && <span className="launcher-tool-pin-dot" title="已置顶" aria-label="已置顶" />}
                       </button>
-                      <button type="button" className="launcher-qa-chip-edit"
-                        title={`编辑「${qa.title}」`} aria-label={`编辑 ${qa.title}`}
+                      <button type="button" className="launcher-tool-popout"
+                        title={`独立小窗打开「${ext.manifest.title}」`}
+                        aria-label={`独立小窗打开 ${ext.manifest.title}`}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setQuickActionModal({ initial: qa });
+                          openToolInWindow(ext, false);
                         }}>
-                        ✎
+                        <PopoutIcon />
                       </button>
                     </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-          {!query.trim() && !searchImage && workspaceOverview && (
-            <section className="launcher-agent-shelf" aria-label="智能体与工作台">
-              <div className="results-header launcher-agent-shelf-head">
-                <span>智能体</span>
-                <div className="launcher-agent-shelf-actions">
-                  {workspaceOverview.activeRunCounts.total > 0 && (
-                    <Button variant="text" size="small" className="launcher-agent-status-btn"
-                      onClick={() => { void invoke("agent_workspace_open", { target: {} }).catch(() => {}); }}>
-                      {workspaceOverview.activeRunCounts.total} 运行中
-                    </Button>
-                  )}
-                  {workspaceOverview.approvals.length > 0 && (
-                    <Button variant="capsule" size="small"
-                      onClick={() => { void invoke("agent_workspace_open", { target: {} }).catch(() => {}); }}>
-                      待审批 {workspaceOverview.approvals.length}
-                    </Button>
-                  )}
-                  <Button variant="text" size="small"
-                    onClick={() => { void invoke("agent_workspace_open", { target: {} }).catch(() => {}); }}>
-                    大窗工作台 ↗
-                  </Button>
+                  ))}
                 </div>
-              </div>
-              <div className="launcher-agent-pills">
-                {workspaceOverview.channels.filter((c) => c.kind === "team").map((ch) => (
-                  <button key={ch.id} type="button" className="launcher-agent-pill"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => openAgent("open", { channelId: ch.id })}>
-                    <span className="launcher-agent-dot" data-kind="team" aria-hidden="true" />
-                    <span>{ch.title}</span>
-                    <span className="launcher-agent-pill-meta">{ch.members?.length ?? 1}人</span>
-                  </button>
-                ))}
-                {workspaceOverview.agents.map((ag) => {
-                  const provider = workspaceOverview.providers.find((p) => p.id === ag.runtimeProviderId);
-                  const activeCount = workspaceOverview.activeRunCounts.byAgent[ag.id] ?? 0;
-                  const meta = activeCount > 0
-                    ? `${activeCount} 运行`
-                    : provider && provider.kind !== "builtin_api"
-                      ? (provider.preset ?? "CLI")
-                      : undefined;
-                  return (
-                    <button key={ag.id} type="button" className="launcher-agent-pill"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => openAgent("open", { agentId: ag.id })}>
-                      <span className="launcher-agent-dot" data-ready={provider?.available ? "true" : "false"} aria-hidden="true" />
-                      <span>{ag.name}</span>
-                      {meta && <span className="launcher-agent-pill-meta" data-active={activeCount > 0 ? "true" : undefined}>{meta}</span>}
-                    </button>
-                  );
-                })}
-              </div>
+              )}
+
+              {workspaceOverview && (
+                <div className="launcher-quick-bar">
+                  <div className="launcher-quick-bar-head">
+                    <div className="launcher-dock-tabs" role="tablist" aria-label="快捷切换">
+                      <button type="button" role="tab" aria-selected={homeTab === "actions"}
+                        className="launcher-dock-tab"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setHomeTab("actions")}>
+                        快捷动作
+                      </button>
+                      <button type="button" role="tab" aria-selected={homeTab === "agents"}
+                        className="launcher-dock-tab"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setHomeTab("agents")}>
+                        智能体
+                        {(workspaceOverview.activeRunCounts.total > 0 || workspaceOverview.approvals.length > 0) && (
+                          <span className="launcher-dock-tab-badge">
+                            {workspaceOverview.approvals.length > 0
+                              ? `${workspaceOverview.approvals.length} 待批`
+                              : `${workspaceOverview.activeRunCounts.total}`}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                    <div className="launcher-agent-shelf-actions">
+                      {homeTab === "actions" ? (
+                        <Button variant="text" size="small"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => setQuickActionModal({ initial: null })}>
+                          + 新建
+                        </Button>
+                      ) : (
+                        <>
+                          {workspaceOverview.approvals.length > 0 && (
+                            <Button variant="capsule" size="small"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => { void invoke("agent_workspace_open", { target: {} }).catch(() => {}); }}>
+                              待审批 {workspaceOverview.approvals.length}
+                            </Button>
+                          )}
+                          <Button variant="text" size="small"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => { void invoke("agent_workspace_open", { target: {} }).catch(() => {}); }}>
+                            大窗工作台 ↗
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {homeTab === "actions" ? (
+                    <div className="launcher-quick-pills">
+                      {pinnedQuickActions.map((qa) => (
+                        <div key={qa.id} className="launcher-qa-chip">
+                          <button type="button" className="launcher-qa-chip-main"
+                            title={qa.description || qa.title}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => runQuickAction(qa)}>
+                            <span>{qa.title}</span>
+                          </button>
+                          <button type="button" className="launcher-qa-chip-edit"
+                            title={`编辑「${qa.title}」`} aria-label={`编辑 ${qa.title}`}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setQuickActionModal({ initial: qa });
+                            }}>
+                            ✎
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="launcher-quick-pills">
+                      {workspaceOverview.channels.filter((c) => c.kind === "team").map((ch) => (
+                        <button key={ch.id} type="button" className="launcher-agent-pill"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => openAgent("open", { channelId: ch.id })}>
+                          <span className="launcher-agent-dot" data-kind="team" aria-hidden="true" />
+                          <span>{ch.title}</span>
+                          <span className="launcher-agent-pill-meta">{ch.members?.length ?? 1}人</span>
+                        </button>
+                      ))}
+                      {workspaceOverview.agents.map((ag) => {
+                        const provider = workspaceOverview.providers.find((p) => p.id === ag.runtimeProviderId);
+                        const activeCount = workspaceOverview.activeRunCounts.byAgent[ag.id] ?? 0;
+                        const meta = activeCount > 0
+                          ? `${activeCount} 运行`
+                          : provider && provider.kind !== "builtin_api"
+                            ? (provider.preset ?? "CLI")
+                            : undefined;
+                        return (
+                          <button key={ag.id} type="button" className="launcher-agent-pill"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => openAgent("open", { agentId: ag.id })}>
+                            <span>{ag.name}</span>
+                            {meta && <span className="launcher-agent-pill-meta" data-active={activeCount > 0 ? "true" : undefined}>{meta}</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
           )}
           {resultGroups.map((group) => (
