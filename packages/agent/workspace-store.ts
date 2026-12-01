@@ -7,6 +7,7 @@ import {
   type Channel, type ChannelGuardrails, type ChannelInput, type ChannelKind, type ChannelMember,
   type ChannelMemberInput, type ChannelRole, type ChannelSession, type ChannelSessionStatus,
   type LightBrainConfig, type LightBrainMode, type MailboxKind, type MailboxMessage, type MailboxMessageInput,
+  type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type TaskReview, type WorkspacePolicy,
 } from "./protocol.ts";
@@ -23,6 +24,11 @@ const RESOLVED_APPROVAL_STATUSES: Exclude<ApprovalStatus, "pending">[] = ["appro
 const APPROVAL_ACTIONS: ApprovalActionKind[] = ["outside_cwd_write", "system_change", "destructive_command", "extension_write", "schedule_write"];
 const APPROVAL_STATUSES: ApprovalStatus[] = ["pending", "approved", "rejected", "expired"];
 const LIGHT_BRAIN_MODES: LightBrainMode[] = ["auto", "api", "local_cli", "disabled"];
+const QUICK_ACTION_KINDS: QuickActionKind[] = ["agent_prompt", "extension", "transform_copy"];
+const QUICK_ACTION_TRANSFORMS: QuickActionTransform[] = [
+  "strip_formatting", "json_format", "json_minify", "url_decode", "url_encode",
+];
+const QUICK_ACTION_ACCEPTS: QuickActionAcceptsInput[] = ["any", "text", "image", "none"];
 
 const SAFE_ID = /^[a-z0-9][a-z0-9:._-]{0,63}$/i;
 const SAFE_SLUG = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -413,6 +419,30 @@ export class WorkspaceStore {
         updated_at INTEGER NOT NULL
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS quick_actions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL CHECK(kind IN ('agent_prompt', 'extension', 'transform_copy')),
+        agent_id TEXT,
+        channel_id TEXT,
+        prompt_template TEXT,
+        auto_send INTEGER NOT NULL DEFAULT 1,
+        extension_id TEXT,
+        open_in_window INTEGER NOT NULL DEFAULT 0,
+        transform TEXT,
+        show_in_launcher INTEGER NOT NULL DEFAULT 1,
+        show_in_context INTEGER NOT NULL DEFAULT 1,
+        accepts_input TEXT NOT NULL DEFAULT 'text' CHECK(accepts_input IN ('any', 'text', 'image', 'none')),
+        pinned INTEGER NOT NULL DEFAULT 1,
+        sort_order INTEGER NOT NULL DEFAULT 100,
+        is_builtin INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS quick_actions_order_idx ON quick_actions(pinned DESC, sort_order ASC, created_at ASC);
+
       CREATE INDEX IF NOT EXISTS channels_activity_idx ON channels(archived, pinned DESC, last_activity_at DESC);
       CREATE INDEX IF NOT EXISTS channel_sessions_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, status);
       CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
@@ -514,6 +544,117 @@ export class WorkspaceStore {
 
     this.db.prepare(`INSERT OR IGNORE INTO agent_workspace_settings (key, value_json, updated_at)
       VALUES ('light_brain', ?, ?)`).run(JSON.stringify(DEFAULT_LIGHT_BRAIN_CONFIG), at);
+
+    const builtinQuickActions: Omit<QuickAction, "createdAt" | "updatedAt">[] = [
+      {
+        id: "qa:summarize",
+        title: "3 句话提炼要点",
+        description: "将剪贴板或选中内容提炼为 3 条结论与行动项",
+        kind: "agent_prompt",
+        agentId: DEFAULT_AGENT_ID,
+        promptTemplate: "请用 3 条简洁要点提炼以下内容的核心结论与下一步行动：\n\n{{input}}",
+        autoSend: true,
+        openInWindow: false,
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "text",
+        pinned: true,
+        sortOrder: 10,
+        isBuiltin: true,
+      },
+      {
+        id: "qa:translate-polish",
+        title: "翻译并润色",
+        description: "中英自动互译并让表达更自然地道",
+        kind: "agent_prompt",
+        agentId: DEFAULT_AGENT_ID,
+        promptTemplate: "请将以下内容自然翻译为中文（若原文已是中文则译为地道英文），并顺手润色表达：\n\n{{input}}",
+        autoSend: true,
+        openInWindow: false,
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "text",
+        pinned: true,
+        sortOrder: 20,
+        isBuiltin: true,
+      },
+      {
+        id: "qa:debug-code",
+        title: "排查报错与代码",
+        description: "交给研发工程师定位根因并给出修复方案",
+        kind: "agent_prompt",
+        agentId: "agent:coder",
+        promptTemplate: "请分析以下代码或报错信息的根因，并给出清晰、可直接执行的修复方案：\n\n{{input}}",
+        autoSend: true,
+        openInWindow: false,
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "text",
+        pinned: true,
+        sortOrder: 30,
+        isBuiltin: true,
+      },
+      {
+        id: "qa:ppt-outline",
+        title: "转为 PPT 大纲",
+        description: "交给 PPT 设计师提炼逐页结构与版式建议",
+        kind: "agent_prompt",
+        agentId: "agent:ppt",
+        promptTemplate: "请将以下内容整理成结构化的 PPT 分页大纲，给出每页标题、核心论点与视觉建议：\n\n{{input}}",
+        autoSend: true,
+        openInWindow: false,
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "text",
+        pinned: true,
+        sortOrder: 40,
+        isBuiltin: true,
+      },
+      {
+        id: "qa:json-format-copy",
+        title: "格式化 JSON 并复制",
+        description: "本地秒级美化剪贴板或选中 JSON，不跳转窗口",
+        kind: "transform_copy",
+        autoSend: true,
+        openInWindow: false,
+        transform: "json_format",
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "text",
+        pinned: true,
+        sortOrder: 50,
+        isBuiltin: true,
+      },
+      {
+        id: "qa:plain-text-copy",
+        title: "去格式纯文本复制",
+        description: "清理多余换行与富文本杂乱空白后复制到剪贴板",
+        kind: "transform_copy",
+        autoSend: true,
+        openInWindow: false,
+        transform: "strip_formatting",
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "text",
+        pinned: false,
+        sortOrder: 60,
+        isBuiltin: true,
+      },
+    ];
+    const insertQuickAction = this.db.prepare(`INSERT OR IGNORE INTO quick_actions
+      (id, title, description, kind, agent_id, channel_id, prompt_template, auto_send,
+       extension_id, open_in_window, transform, show_in_launcher, show_in_context,
+       accepts_input, pinned, sort_order, is_builtin, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const qa of builtinQuickActions) {
+      insertQuickAction.run(
+        qa.id, qa.title, qa.description, qa.kind, qa.agentId ?? null, qa.channelId ?? null,
+        qa.promptTemplate ?? null, qa.autoSend ? 1 : 0, qa.extensionId ?? null,
+        qa.openInWindow ? 1 : 0, qa.transform ?? null, qa.showInLauncher ? 1 : 0,
+        qa.showInContext ? 1 : 0, qa.acceptsInput, qa.pinned ? 1 : 0, qa.sortOrder,
+        qa.isBuiltin ? 1 : 0, at, at,
+      );
+    }
   }
 
   // --- Runtime Providers ---
@@ -1044,4 +1185,152 @@ export class WorkspaceStore {
       .run(JSON.stringify(next), at);
     return next;
   }
+
+  // --- Launcher Pinned Tools & Quick Actions ---
+
+  getLauncherPins(): string[] {
+    const row = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = 'launcher_pins'")
+      .get() as { value_json: string } | undefined;
+    if (!row) return [];
+    const parsed = parseJson<unknown>(row.value_json, []);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id): id is string => typeof id === "string" && id.trim().length > 0).slice(0, 12);
+  }
+
+  setLauncherPins(ids: string[], at = Date.now()): string[] {
+    const clean = [...new Set(ids
+      .filter((id): id is string => typeof id === "string")
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0 && id.length <= 128))].slice(0, 12);
+    this.db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
+      VALUES ('launcher_pins', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+      .run(JSON.stringify(clean), at);
+    return clean;
+  }
+
+  listQuickActions(filter: { surface?: "launcher" | "context" } = {}): QuickAction[] {
+    const where = filter.surface === "launcher"
+      ? "WHERE show_in_launcher = 1"
+      : filter.surface === "context"
+        ? "WHERE show_in_context = 1"
+        : "";
+    const rows = this.db.prepare(`SELECT * FROM quick_actions ${where} ORDER BY pinned DESC, sort_order ASC, created_at ASC`)
+      .all() as unknown as QuickActionRow[];
+    return rows.map(quickActionFromRow);
+  }
+
+  upsertQuickAction(input: QuickActionInput, at = Date.now()): QuickAction {
+    const id = input.id ? assertId(input.id, "快捷动作标识") : `qa:${randomUUID().slice(0, 8)}`;
+    const existing = this.db.prepare("SELECT * FROM quick_actions WHERE id = ?")
+      .get(id) as unknown as QuickActionRow | undefined;
+    const title = boundText(typeof input.title === "string" ? input.title.trim() : "", 240);
+    if (!title) throw new Error("快捷动作名称不能为空。");
+    const description = boundText(typeof input.description === "string" ? input.description.trim() : "", 720);
+    if (!QUICK_ACTION_KINDS.includes(input.kind)) throw new Error("快捷动作类型无效。");
+    const agentId = input.agentId ? assertId(input.agentId, "目标智能体标识") : undefined;
+    const channelId = input.channelId ? assertId(input.channelId, "目标频道标识") : undefined;
+    const promptTemplate = input.promptTemplate !== undefined
+      ? boundText(input.promptTemplate.trim(), 16_000) || undefined
+      : undefined;
+    const extensionId = typeof input.extensionId === "string" && input.extensionId.trim()
+      ? boundText(input.extensionId.trim(), 128)
+      : undefined;
+    const transform = input.transform !== undefined
+      ? (QUICK_ACTION_TRANSFORMS.includes(input.transform) ? input.transform : (() => { throw new Error("转换类型无效。"); })())
+      : undefined;
+    if (input.kind === "agent_prompt" && !promptTemplate) {
+      throw new Error("AI 快捷动作需要填写提示词模板。");
+    }
+    if (input.kind === "extension" && !extensionId) {
+      throw new Error("扩展快捷动作需要指定目标小工具。");
+    }
+    if (input.kind === "transform_copy" && !transform) {
+      throw new Error("本地转换动作需要指定转换方式。");
+    }
+    const acceptsInput = input.acceptsInput ?? (input.kind === "transform_copy" ? "text" : "any");
+    if (!QUICK_ACTION_ACCEPTS.includes(acceptsInput)) throw new Error("输入类型设置无效。");
+    const autoSend = input.autoSend ?? existing?.auto_send !== 0;
+    const openInWindow = input.openInWindow ?? (existing ? existing.open_in_window !== 0 : false);
+    const showInLauncher = input.showInLauncher ?? (existing ? existing.show_in_launcher !== 0 : true);
+    const showInContext = input.showInContext ?? (existing ? existing.show_in_context !== 0 : true);
+    const pinned = input.pinned ?? (existing ? existing.pinned !== 0 : true);
+    const sortOrder = typeof input.sortOrder === "number" && Number.isFinite(input.sortOrder)
+      ? Math.max(0, Math.min(10_000, Math.round(input.sortOrder)))
+      : (existing?.sort_order ?? 100);
+    const isBuiltin = existing ? existing.is_builtin : 0;
+
+    this.db.prepare(`INSERT INTO quick_actions
+      (id, title, description, kind, agent_id, channel_id, prompt_template, auto_send,
+       extension_id, open_in_window, transform, show_in_launcher, show_in_context,
+       accepts_input, pinned, sort_order, is_builtin, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title, description = excluded.description, kind = excluded.kind,
+        agent_id = excluded.agent_id, channel_id = excluded.channel_id,
+        prompt_template = excluded.prompt_template, auto_send = excluded.auto_send,
+        extension_id = excluded.extension_id, open_in_window = excluded.open_in_window,
+        transform = excluded.transform, show_in_launcher = excluded.show_in_launcher,
+        show_in_context = excluded.show_in_context, accepts_input = excluded.accepts_input,
+        pinned = excluded.pinned, sort_order = excluded.sort_order, updated_at = excluded.updated_at`)
+      .run(
+        id, title, description, input.kind, agentId ?? null, channelId ?? null,
+        promptTemplate ?? null, autoSend ? 1 : 0, extensionId ?? null, openInWindow ? 1 : 0,
+        transform ?? null, showInLauncher ? 1 : 0, showInContext ? 1 : 0,
+        acceptsInput, pinned ? 1 : 0, sortOrder, isBuiltin, existing?.created_at ?? at, at,
+      );
+    const row = this.db.prepare("SELECT * FROM quick_actions WHERE id = ?").get(id) as unknown as QuickActionRow;
+    return quickActionFromRow(row);
+  }
+
+  deleteQuickAction(id: string): { deleted: boolean } {
+    const cleanId = assertId(id, "快捷动作标识");
+    const result = this.db.prepare("DELETE FROM quick_actions WHERE id = ?").run(cleanId);
+    return { deleted: Number(result.changes) > 0 };
+  }
+}
+
+interface QuickActionRow {
+  id: string;
+  title: string;
+  description: string;
+  kind: QuickActionKind;
+  agent_id: string | null;
+  channel_id: string | null;
+  prompt_template: string | null;
+  auto_send: number;
+  extension_id: string | null;
+  open_in_window: number;
+  transform: QuickActionTransform | null;
+  show_in_launcher: number;
+  show_in_context: number;
+  accepts_input: QuickActionAcceptsInput;
+  pinned: number;
+  sort_order: number;
+  is_builtin: number;
+  created_at: number;
+  updated_at: number;
+}
+
+function quickActionFromRow(row: QuickActionRow): QuickAction {
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    kind: row.kind,
+    ...(row.agent_id ? { agentId: row.agent_id } : {}),
+    ...(row.channel_id ? { channelId: row.channel_id } : {}),
+    ...(row.prompt_template ? { promptTemplate: row.prompt_template } : {}),
+    autoSend: row.auto_send !== 0,
+    ...(row.extension_id ? { extensionId: row.extension_id } : {}),
+    openInWindow: row.open_in_window !== 0,
+    ...(row.transform ? { transform: row.transform } : {}),
+    showInLauncher: row.show_in_launcher !== 0,
+    showInContext: row.show_in_context !== 0,
+    acceptsInput: row.accepts_input,
+    pinned: row.pinned !== 0,
+    sortOrder: row.sort_order,
+    isBuiltin: row.is_builtin !== 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }

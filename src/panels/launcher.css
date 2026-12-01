@@ -112,6 +112,260 @@
   font-weight: var(--keyline-font-weight-medium);
 }
 
+.launcher-shelf-hint {
+  font-size: var(--keyline-font-size-micro);
+  font-weight: var(--keyline-font-weight-regular);
+  color: var(--glass-secondary);
+  opacity: .84;
+}
+
+.launcher-clipboard-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--keyline-space-10);
+  margin: var(--keyline-space-6) var(--keyline-space-10) var(--keyline-space-4);
+  padding: var(--keyline-space-8) var(--keyline-space-12);
+  border: 1px solid color-mix(in srgb, var(--system-accent) 26%, var(--glass-separator));
+  border-radius: var(--keyline-radius-card);
+  background: color-mix(in srgb, var(--system-accent) 7%, var(--glass-control));
+}
+
+.launcher-clipboard-main {
+  display: flex;
+  align-items: center;
+  gap: var(--keyline-space-10);
+  min-width: 0;
+  flex: 1;
+}
+
+.launcher-clipboard-badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: var(--keyline-radius-pill);
+  background: color-mix(in srgb, var(--system-accent) 16%, transparent);
+  color: var(--system-accent);
+  font-size: var(--keyline-font-size-micro);
+  font-weight: var(--keyline-font-weight-medium);
+  white-space: nowrap;
+}
+
+.launcher-clipboard-swatch {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--glass-label) 20%, transparent);
+}
+
+.launcher-clipboard-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.launcher-clipboard-title {
+  font-size: var(--keyline-font-size-label);
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--glass-label);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.launcher-clipboard-detail {
+  font-size: var(--keyline-font-size-micro);
+  color: var(--glass-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.launcher-clipboard-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--keyline-space-4);
+  flex: none;
+}
+
+.launcher-tools-shelf,
+.launcher-quick-actions-shelf {
+  margin-bottom: var(--keyline-space-4);
+}
+
+.launcher-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--keyline-space-6);
+  padding: 2px var(--keyline-space-12) var(--keyline-space-6);
+}
+
+.launcher-tool-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid var(--glass-separator);
+  border-radius: var(--keyline-radius-control);
+  background: var(--glass-control);
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.launcher-tool-card:hover {
+  background: var(--glass-selection);
+  border-color: color-mix(in srgb, var(--glass-label) 14%, transparent);
+}
+
+.launcher-tool-card-main {
+  display: flex;
+  align-items: center;
+  gap: var(--keyline-space-8);
+  flex: 1;
+  min-width: 0;
+  padding: 7px 26px 7px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--glass-label);
+  text-align: left;
+  cursor: pointer;
+}
+
+.launcher-tool-card-icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  color: var(--glass-secondary);
+}
+
+.launcher-tool-card-icon .extension-artwork {
+  width: 22px;
+  height: 22px;
+}
+
+.launcher-tool-card-name {
+  min-width: 0;
+  flex: 1;
+  font-size: var(--keyline-font-size-label);
+  font-weight: var(--keyline-font-weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.launcher-tool-pin-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--keyline-radius-pill);
+  background: var(--system-accent);
+}
+
+.launcher-tool-popout {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--glass-secondary);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.launcher-tool-card:hover .launcher-tool-popout,
+.launcher-tool-popout:focus-visible {
+  opacity: 1;
+}
+
+.launcher-tool-popout:hover {
+  background: color-mix(in srgb, var(--glass-label) 10%, transparent);
+  color: var(--glass-label);
+}
+
+.launcher-qa-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--glass-separator);
+  border-radius: var(--keyline-radius-pill);
+  background: var(--glass-control);
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.launcher-qa-chip:hover {
+  background: var(--glass-selection);
+  border-color: color-mix(in srgb, var(--glass-label) 14%, transparent);
+}
+
+.launcher-qa-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--keyline-space-6);
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--glass-label);
+  font-size: var(--keyline-font-size-label);
+  font-weight: var(--keyline-font-weight-medium);
+  cursor: pointer;
+}
+
+.launcher-qa-chip:hover .launcher-qa-chip-main {
+  padding-right: 4px;
+}
+
+.launcher-qa-chip-edit {
+  width: 0;
+  padding: 0;
+  margin-right: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--keyline-radius-pill);
+  background: transparent;
+  color: var(--glass-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: width 110ms ease, opacity 110ms ease, color 110ms ease;
+}
+
+.launcher-qa-chip:hover .launcher-qa-chip-edit,
+.launcher-qa-chip-edit:focus-visible {
+  width: 22px;
+  height: 22px;
+  margin-right: 4px;
+  opacity: 1;
+}
+
+.launcher-qa-chip-edit:hover {
+  color: var(--glass-label);
+  background: color-mix(in srgb, var(--glass-label) 10%, transparent);
+}
+
+.launcher-qa-kind-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--keyline-radius-pill);
+  background: var(--system-accent);
+}
+
+.launcher-qa-kind-dot[data-kind="transform_copy"] {
+  background: var(--system-positive);
+}
+
+.launcher-qa-kind-dot[data-kind="extension"] {
+  background: var(--glass-secondary);
+}
+
 .results-header {
   display: flex;
   justify-content: space-between;

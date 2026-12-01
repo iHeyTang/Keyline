@@ -810,6 +810,11 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "approvals_list",
     "run_logs",
     "channel_workspace_bundle",
+    "quick_actions_list",
+    "quick_action_upsert",
+    "quick_action_delete",
+    "launcher_pins_get",
+    "launcher_pins_set",
 ];
 
 #[tauri::command]
@@ -822,7 +827,7 @@ pub(crate) async fn agent_workspace_rpc(
     let allowed_window = matches!(
         label,
         "launcher" | "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
-    ) || (label == "context" && method == "channels_list");
+    ) || (label == "context" && matches!(method.as_str(), "channels_list" | "quick_actions_list"));
     if !allowed_window {
         return Err("当前窗口无权调用工作台接口。".into());
     }

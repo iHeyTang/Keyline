@@ -537,3 +537,203 @@
 .agent-workspace[data-compact="true"] .agent-channel-rail[data-open="false"] {
   width: 0;
 }
+
+/* Inline Quick Tools Drawer above AgentComposer */
+.agent-tool-drawer {
+  margin: 0 var(--keyline-space-14) var(--keyline-space-8);
+  padding: var(--keyline-space-10) var(--keyline-space-12);
+  border: 1px solid var(--glass-separator);
+  border-radius: var(--keyline-radius-card);
+  background: color-mix(in srgb, var(--glass-control) 92%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--keyline-space-10);
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.agent-tool-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--keyline-space-8);
+  font-size: var(--keyline-font-size-label);
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--glass-label);
+}
+
+.agent-tool-drawer-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--keyline-space-4);
+}
+
+.agent-tool-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-tool-drawer-label {
+  font-size: var(--keyline-font-size-micro);
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--glass-secondary);
+}
+
+.agent-tool-drawer-empty {
+  font-size: var(--keyline-font-size-caption);
+  color: var(--glass-secondary);
+}
+
+.agent-tool-drawer-clip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--keyline-space-8);
+  padding: 6px var(--keyline-space-10);
+  border: 1px solid color-mix(in srgb, var(--system-accent) 24%, var(--glass-separator));
+  border-radius: var(--keyline-radius-control);
+  background: color-mix(in srgb, var(--system-accent) 6%, var(--glass-control));
+}
+
+.agent-tool-drawer-clip-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.agent-tool-drawer-swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--glass-label) 20%, transparent);
+}
+
+.agent-tool-drawer-clip-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--keyline-font-size-caption);
+  color: var(--glass-label);
+}
+
+.agent-tool-drawer-clip-btns {
+  display: flex;
+  align-items: center;
+  gap: var(--keyline-space-4);
+  flex: none;
+}
+
+.agent-tool-drawer-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--keyline-space-6);
+}
+
+.agent-tool-drawer-chip {
+  padding: 4px 10px;
+  border: 1px solid var(--glass-separator);
+  border-radius: var(--keyline-radius-pill);
+  background: var(--glass-control);
+  color: var(--glass-label);
+  font-size: var(--keyline-font-size-caption);
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.agent-tool-drawer-chip:hover {
+  background: var(--glass-selection);
+  border-color: color-mix(in srgb, var(--glass-label) 14%, transparent);
+}
+
+.agent-tool-drawer-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: var(--keyline-space-6);
+}
+
+.agent-tool-drawer-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--glass-separator);
+  border-radius: var(--keyline-radius-control);
+  background: var(--glass-control);
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.agent-tool-drawer-item:hover {
+  background: var(--glass-selection);
+  border-color: color-mix(in srgb, var(--glass-label) 14%, transparent);
+}
+
+.agent-tool-drawer-item-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 24px 6px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--glass-label);
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-tool-drawer-item-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+}
+
+.agent-tool-drawer-item-icon .extension-artwork {
+  width: 18px;
+  height: 18px;
+}
+
+.agent-tool-drawer-item-name {
+  min-width: 0;
+  flex: 1;
+  font-size: var(--keyline-font-size-caption);
+  font-weight: var(--keyline-font-weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-tool-drawer-item-popout {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--glass-secondary);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.agent-tool-drawer-item:hover .agent-tool-drawer-item-popout,
+.agent-tool-drawer-item-popout:focus-visible {
+  opacity: 1;
+}
+
+.agent-tool-drawer-item-popout:hover {
+  background: color-mix(in srgb, var(--glass-label) 10%, transparent);
+  color: var(--glass-label);
+}

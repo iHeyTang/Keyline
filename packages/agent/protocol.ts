@@ -235,6 +235,51 @@ export interface LightBrainConfig {
   enableAutoRouting: boolean;
 }
 
+export type QuickActionKind = "agent_prompt" | "extension" | "transform_copy";
+export type QuickActionTransform = "strip_formatting" | "json_format" | "json_minify" | "url_decode" | "url_encode";
+export type QuickActionAcceptsInput = "any" | "text" | "image" | "none";
+
+export interface QuickAction {
+  id: string;
+  title: string;
+  description: string;
+  kind: QuickActionKind;
+  agentId?: string;
+  channelId?: string;
+  promptTemplate?: string;
+  autoSend: boolean;
+  extensionId?: string;
+  openInWindow: boolean;
+  transform?: QuickActionTransform;
+  showInLauncher: boolean;
+  showInContext: boolean;
+  acceptsInput: QuickActionAcceptsInput;
+  pinned: boolean;
+  sortOrder: number;
+  isBuiltin: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface QuickActionInput {
+  id?: string;
+  title: string;
+  description?: string;
+  kind: QuickActionKind;
+  agentId?: string;
+  channelId?: string;
+  promptTemplate?: string;
+  autoSend?: boolean;
+  extensionId?: string;
+  openInWindow?: boolean;
+  transform?: QuickActionTransform;
+  showInLauncher?: boolean;
+  showInContext?: boolean;
+  acceptsInput?: QuickActionAcceptsInput;
+  pinned?: boolean;
+  sortOrder?: number;
+}
+
 export type RunStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
 export function hasFilteredReply(status: RunStatus, error?: string | null) {
   return status === "failed" && error?.trim().toLowerCase() === CONTENT_FILTER_REASON;

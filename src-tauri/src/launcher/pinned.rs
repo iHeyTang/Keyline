@@ -164,8 +164,11 @@ pub(super) async fn open_pinned_extension(
     window: WebviewWindow,
     launch: Value,
 ) -> Result<(), String> {
-    if window.label() != "launcher" {
-        return Err("请从主面板固定扩展。".into());
+    if !matches!(
+        window.label(),
+        "launcher" | super::AGENT_WORKSPACE_WINDOW_LABEL
+    ) {
+        return Err("请从主面板或工作台固定扩展。".into());
     }
     if serde_json::to_vec(&launch)
         .map_err(extensions::friendly)?
@@ -194,7 +197,9 @@ pub(super) async fn open_pinned_extension(
         Scope::Registered(_) => None,
     };
     #[cfg(target_os = "macos")]
-    let (width, height) = {
+    let (width, height) = if window.label() == super::AGENT_WORKSPACE_WINDOW_LABEL {
+        (820.0, 560.0)
+    } else {
         let size = window
             .outer_size()
             .and_then(|size| Ok(size.to_logical::<f64>(window.scale_factor()?)))
