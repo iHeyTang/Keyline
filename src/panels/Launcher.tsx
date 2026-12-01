@@ -26,7 +26,9 @@ import { AgentOpening } from "./AgentLoading";
 import { readAgentImage } from "./agent-image";
 import "./launcher.css";
 
-const AgentView = lazy(() => import("./AgentView").then(({ AgentView }) => ({ default: AgentView })));
+const AgentWorkspaceWindow = lazy(() =>
+  import("./AgentWorkspaceWindow").then(({ AgentWorkspaceWindow }) => ({ default: AgentWorkspaceWindow })),
+);
 
 type SelectionMove = { source: "keyboard"; wrapped: boolean } | { source: "pointer" };
 type Selection = { index: number; resultId?: string; move?: SelectionMove; deliberate?: boolean };
@@ -793,7 +795,7 @@ export function Launcher() {
       resetSearchResults();
     };
     return <Suspense fallback={<AgentOpening onBack={back} />}>
-      <AgentView draft={agentDraft} onDraftChange={setAgentDraft}
+      <AgentWorkspaceWindow embedded draft={agentDraft} onDraftChange={setAgentDraft}
         searchSubmission={agentSearchSubmission} onTakeSearchSubmission={takeSearchSubmission}
         onBack={back} onOpenExtension={openAgentExtension} />
     </Suspense>;

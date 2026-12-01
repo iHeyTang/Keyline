@@ -18,7 +18,6 @@ import { contextPreferenceScopes, createCommandUse, keepCommandOrder, rankComman
 import "./context.css";
 
 const agentChoice = "context-agent";
-const workspaceChoice = "context-agent-workspace";
 
 type MenuKey = "Escape" | "ArrowDown" | "ArrowUp" | "Enter";
 type MenuPointer = { contextId: string; position: { x: number; y: number } | null };
@@ -193,7 +192,7 @@ export function ContextPanel() {
   const actions = useMemo(() => lockedOrder ? keepCommandOrder(candidates, lockedOrder) : rankCommands(candidates, scopes, history),
     [candidates, lockedOrder, scopes, history]);
   const canAskAgent = Boolean(snapshot && (snapshot.selectedText?.trim() || snapshot.selectedImage || snapshot.selectedFiles?.length));
-  const choices = canAskAgent ? [...actions.map(menuCommandId), agentChoice, workspaceChoice] : actions.map(menuCommandId);
+  const choices = canAskAgent ? [...actions.map(menuCommandId), agentChoice] : actions.map(menuCommandId);
   const count = choices.length;
   const active = choices.indexOf(activeId ?? "");
   const enterTarget = Math.max(0, active);
@@ -304,13 +303,6 @@ export function ContextPanel() {
     const selected = actions[index];
     if (canAskAgent && index === actions.length) {
       void action(() => transfer({ kind: "agent" }));
-      return;
-    }
-    if (canAskAgent && index === actions.length + 1) {
-      const draftText = snapshot.selectedText?.trim()
-        || (snapshot.page?.url ? `${snapshot.page.title ?? ""}\n${snapshot.page.url}`.trim() : "")
-        || snapshot.selectedFiles?.map((f) => f.name).join("、") || "";
-      void action(() => invoke<void>("agent_workspace_open", { target: { draftText } }));
       return;
     }
     if (!selected) return;
@@ -444,9 +436,6 @@ export function ContextPanel() {
             active={active === actions.length} launcherActive={launcherActive} disabled={busy} onFocus={focusChoice}
             icon={<ExtensionIcon dataUrl={agentIcon} />} onActivate={() => activate(actions.length, true)}
             onOpenInLauncher={() => activate(actions.length, true, true)} />}
-          {canAskAgent && <ContextActionRow id={workspaceChoice} index={actions.length + 1} title="多智能体工作台" source="Keyline"
-            active={active === actions.length + 1} launcherActive={launcherActive} disabled={busy} onFocus={focusChoice}
-            icon={<ExtensionIcon dataUrl={agentIcon} />} onActivate={() => activate(actions.length + 1, true)} />}
           {!count && <p className="context-empty" role="status">{loading ? "正在读取当前位置…" : "当前位置没有可用操作。"}</p>}
         </div>
       </div>

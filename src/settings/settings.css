@@ -1,6 +1,6 @@
 @import "../../packages/ui/card.css";
 
-:root:is([data-window="settings"], [data-window="extensions"]) {
+:root:is([data-window="settings"], [data-window="extensions"], [data-window="agent-workspace"]) {
   --settings-sidebar-width: 200px;
   --settings-canvas: var(--keyline-surface-canvas);
   --settings-sidebar: var(--keyline-surface-sidebar);
@@ -289,7 +289,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:is([data-window="settings"], [data-window="extensions"]) {
+  :root:is([data-window="settings"], [data-window="extensions"], [data-window="agent-workspace"]) {
     --settings-accent-ink: var(--desktop-selection-text, #c3d4ff);
     --settings-selected: var(--desktop-selection, #303f60);
   }

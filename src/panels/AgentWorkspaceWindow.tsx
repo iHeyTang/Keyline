@@ -1,15 +1,39 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
+import {
+  useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
+  type CSSProperties, type FormEvent, type KeyboardEvent, type PointerEvent,
+} from "react";
+import {
+  Button, CapsuleSelect, Card, Modal, SegmentedCapsule,
+  SelectionList, SelectionListGroup, SelectionListItem, TextField, Tooltip,
+} from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask, Channel, ChannelRole,
-  LightBrainConfig, MailboxMessage, Run, RuntimeProviderRecord, Snapshot, TaskReview,
+  ExtensionHandoff, LightBrainConfig, MailboxMessage, Run, RuntimeProviderRecord, Snapshot, TaskReview,
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
+import { ExtensionViewHeader } from "../extensions/ExtensionViewHeader";
+import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
+import { AgentComposer, MAX_ATTACHMENT_BYTES, type DraftUpdate } from "./AgentComposer";
+import { AgentGlyph } from "./AgentGlyph";
+import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { AgentRunError } from "./AgentRunError";
+import { AgentTaskStatus } from "./AgentTasks";
+import { WorkbenchBackButton, WorkbenchIcon, WorkbenchPanel, useWorkbenchLayout } from "./AgentWorkbench";
 import "./agent-workspace.css";
+
+export interface AgentWorkspaceProps {
+  embedded?: boolean;
+  draft?: AgentDraft;
+  onDraftChange?: DraftUpdate;
+  searchSubmission?: AgentDraft;
+  onTakeSearchSubmission?: (submission: AgentDraft) => void;
+  onBack?: () => void;
+  onOpenExtension?: (handoff: ExtensionHandoff, recordId?: string) => Promise<void> | void;
+}
 
 interface WorkspaceBundle {
   channels: Channel[];
@@ -38,6 +62,21 @@ interface WorkspaceOpenTarget {
 type RightTab = "tasks" | "team" | "approvals" | "artifacts";
 
 const DEFAULT_CHANNEL = "channel:general";
+const LAST_CHANNEL_KEY = "keyline.agent.lastChannelId";
+const RAIL_OPEN_KEY = "keyline.agent.channelRailOpen";
+const clockFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+
+const WORKSPACE_POLICY_LABELS: Record<WorkspacePolicy, string> = {
+  isolated_dir: "独立目录隔离",
+  git_worktree: "Git Worktree 隔离",
+  shared: "共享工作目录",
+};
+
+const ROLE_LABELS: Record<ChannelRole, string> = {
+  leader: "总控",
+  worker: "执行",
+  reviewer: "审校",
+};
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -47,14 +86,114 @@ function errorText(error: unknown) {
   return typeof error === "string" ? error : error instanceof Error ? error.message : "操作失败，请重试。";
 }
 
-export function AgentWorkspaceWindow() {
+function toBase64(buffer: ArrayBuffer) {
+  const bytes = new Uint8Array(buffer);
+  let text = "";
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    text += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+  }
+  return btoa(text);
+}
+
+async function encodeDraftAttachments(attachments: AgentDraftAttachment[]) {
+  const encoded: ({ contextId: string; id: string } | { name: string; mime: string; base64: string })[] = [];
+  for (const item of attachments) {
+    if (item.contextId) {
+      encoded.push({ contextId: item.contextId, id: item.id });
+    } else if (item.file) {
+      if (item.file.size > MAX_ATTACHMENT_BYTES) throw new Error("附件超过 16 MB，请缩小后重试。");
+      const base64 = toBase64(await item.file.arrayBuffer());
+      encoded.push({
+        name: item.name || item.file.name,
+        mime: item.type || item.file.type || "application/octet-stream",
+        base64,
+      });
+    }
+  }
+  return encoded;
+}
+
+function readStoredChannel() {
+  try { return localStorage.getItem(LAST_CHANNEL_KEY) || DEFAULT_CHANNEL; } catch { return DEFAULT_CHANNEL; }
+}
+
+function readRailPreference() {
+  try { return localStorage.getItem(RAIL_OPEN_KEY) !== "false"; } catch { return true; }
+}
+
+function SidebarIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.25" strokeLinejoin="round" aria-hidden="true">
+      <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+      <path d="M6.25 3v10" />
+    </svg>
+  );
+}
+
+function PlusIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+      <path d="M8 3.25v9.5M3.25 8h9.5" />
+    </svg>
+  );
+}
+
+function PopOutIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7.75 3.25h-4.5A1.25 1.25 0 0 0 2 4.5V12c0 .69.56 1.25 1.25 1.25h9c.69 0 1.25-.56 1.25-1.25V8.75M2 6.5h5.75m4-4.5v4.5M9.5 4.25H14" />
+    </svg>
+  );
+}
+
+export function AgentWorkspaceWindow({
+  embedded = false,
+  draft: controlledDraft,
+  onDraftChange,
+  searchSubmission,
+  onTakeSearchSubmission,
+  onBack,
+}: AgentWorkspaceProps = {}) {
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
-  const [channelId, setChannelId] = useState<string>(DEFAULT_CHANNEL);
-  const [rightOpen, setRightOpen] = useState(true);
+  const [channelId, setChannelIdState] = useState<string>(readStoredChannel);
+  const [railOpen, setRailOpen] = useState<boolean>(readRailPreference);
   const [rightTab, setRightTab] = useState<RightTab>("tasks");
   const [pinnedTop, setPinnedTop] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [localDraft, setLocalDraft] = useState<AgentDraft>(emptyAgentDraft);
+  const activeDraft = controlledDraft ?? localDraft;
+  const updateDraft: DraftUpdate = useCallback((next) => {
+    if (onDraftChange) onDraftChange(next);
+    else setLocalDraft(next);
+  }, [onDraftChange]);
+
+  const setChannelId = useCallback((id: string) => {
+    setChannelIdState(id);
+    try { localStorage.setItem(LAST_CHANNEL_KEY, id); } catch { /* ignore */ }
+  }, []);
+
+  const toggleRail = useCallback(() => {
+    setRailOpen((prev) => {
+      const next = !prev;
+      try { localStorage.setItem(RAIL_OPEN_KEY, String(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  const layout = useWorkbenchLayout();
+  const workbenchId = useId();
+  const [resizingWorkbench, setResizingWorkbench] = useState(false);
+  const dragStart = useRef<{ x: number; width: number } | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottom = useRef(true);
+  const [showLatest, setShowLatest] = useState(false);
+
   const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState("");
   const [probing, setProbing] = useState(false);
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
@@ -83,10 +222,7 @@ export function AgentWorkspaceWindow() {
   const [taskTitle, setTaskTitle] = useState("");
   const [taskText, setTaskText] = useState("");
   const [taskAssigneeId, setTaskAssigneeId] = useState("");
-  const [taskReviewerId, setTaskReviewerId] = useState("");
   const [taskDepId, setTaskDepId] = useState("");
-
-  const streamEndRef = useRef<HTMLDivElement>(null);
 
   const loadBundle = useCallback(async (targetChannel?: string) => {
     const cid = targetChannel ?? channelId;
@@ -108,9 +244,14 @@ export function AgentWorkspaceWindow() {
     const applyTarget = (target: WorkspaceOpenTarget | null) => {
       if (!target || !mounted) return;
       if (target.channelId) setChannelId(target.channelId);
-      if (target.draftText) setDraft((prev) => prev ? `${prev}\n${target.draftText}` : target.draftText!);
+      if (target.draftText) {
+        updateDraft((prev) => ({
+          ...prev,
+          text: prev.text ? `${prev.text}\n${target.draftText}` : target.draftText!,
+        }));
+      }
       if (target.taskId) {
-        setRightOpen(true);
+        layout.show(true);
         setRightTab("tasks");
       }
     };
@@ -139,7 +280,17 @@ export function AgentWorkspaceWindow() {
       mounted = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [channelId, loadBundle]);
+  }, [channelId, loadBundle, setChannelId, updateDraft, layout.show]);
+
+  useLayoutEffect(() => {
+    composerRef.current?.focus({ preventScroll: true });
+  }, [channelId]);
+
+  useLayoutEffect(() => {
+    const area = historyRef.current;
+    if (!area) return;
+    if (pinnedToBottom.current) area.scrollTop = area.scrollHeight;
+  }, [bundle?.snapshot.runs, bundle?.snapshot.messages, channelId]);
 
   const currentChannel = useMemo(
     () => bundle?.channels.find((c) => c.id === channelId) ?? bundle?.channels[0],
@@ -169,6 +320,22 @@ export function AgentWorkspaceWindow() {
     return [...map.values()].sort((a, b) => b.createdAt - a.createdAt);
   }, [bundle]);
 
+  const openExternalLink = useCallback((url: string) => {
+    void invoke("agent_open_link", { url }).catch((failure) => setError(errorText(failure)));
+  }, []);
+
+  const openArtifactInWorkbench = useCallback((artifact: Artifact) => {
+    setPreviewArtifact(artifact);
+    layout.show(true);
+  }, [layout]);
+
+  const followLatest = useCallback(() => {
+    pinnedToBottom.current = true;
+    setShowLatest(false);
+    const area = historyRef.current;
+    if (area) area.scrollTop = area.scrollHeight;
+  }, []);
+
   const openDirectForAgent = async (agent: AgentProfile) => {
     const existing = bundle?.channels.find((c) => c.kind === "direct" && c.primaryAgentId === agent.id);
     if (existing) {
@@ -190,55 +357,89 @@ export function AgentWorkspaceWindow() {
     }
   };
 
-  const handleSend = async () => {
-    const text = draft.trim();
-    if (!text || sending || !currentChannel) return;
+  const sendPayload = useCallback(async (payload: AgentDraft, targetChannelId: string) => {
+    const text = payload.text.trim();
+    if (!text && payload.attachments.length === 0) return false;
     setSending(true);
     setError("");
     const mentions = [...text.matchAll(/@([a-z0-9_-]{1,32})/gi)].map((m) => m[1]!.toLowerCase());
     try {
+      const attachments = await encodeDraftAttachments(payload.attachments);
       await invoke("agent_send", {
         request: {
-          requestId: crypto.randomUUID(),
+          requestId: payload.requestId || crypto.randomUUID(),
           text,
-          attachments: [],
-          channelId: currentChannel.id,
+          attachments,
+          channelId: targetChannelId,
           mentions,
         },
       });
-      setDraft("");
-      await loadBundle(currentChannel.id);
-      streamEndRef.current?.scrollIntoView({ behavior: "smooth" });
+      pinnedToBottom.current = true;
+      await loadBundle(targetChannelId);
+      return true;
     } catch (failure) {
       setError(errorText(failure));
+      throw failure;
     } finally {
       setSending(false);
     }
+  }, [loadBundle]);
+
+  const consumedSearchId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!embedded || !searchSubmission || !currentChannel) return;
+    if (consumedSearchId.current === searchSubmission.requestId) return;
+    consumedSearchId.current = searchSubmission.requestId;
+    onTakeSearchSubmission?.(searchSubmission);
+    void sendPayload(searchSubmission, currentChannel.id).catch(() => {});
+  }, [embedded, searchSubmission, currentChannel, onTakeSearchSubmission, sendPayload]);
+
+  const handleComposerSubmit = async (submission: AgentDraft) => {
+    if (sending || !currentChannel) return;
+    const ok = await sendPayload(submission, currentChannel.id);
+    if (ok) {
+      updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
+    }
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      void handleSend();
+  const popOutWindow = async () => {
+    try {
+      await invoke("agent_workspace_open", {
+        target: {
+          channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
+          ...(activeDraft.text.trim() ? { draftText: activeDraft.text.trim() } : {}),
+        },
+      });
+      updateDraft(emptyAgentDraft());
+      onBack?.();
+    } catch (failure) {
+      setError(errorText(failure));
     }
   };
 
   const handleStop = async (runId: string) => {
+    setStopping(true);
     try {
       await invoke("agent_stop", { runId });
       await loadBundle();
     } catch (failure) {
       setError(errorText(failure));
+    } finally {
+      setStopping(false);
     }
   };
 
   const handleRestartChannel = async () => {
-    if (!currentChannel) return;
+    if (!currentChannel || restarting) return;
+    setRestarting(true);
     try {
       await invoke("agent_restart", { channelId: currentChannel.id });
       await loadBundle(currentChannel.id);
+      composerRef.current?.focus({ preventScroll: true });
     } catch (failure) {
       setError(errorText(failure));
+    } finally {
+      setRestarting(false);
     }
   };
 
@@ -302,8 +503,9 @@ export function AgentWorkspaceWindow() {
     }
   };
 
-  const submitAgentForm = async (event: FormEvent) => {
-    event.preventDefault();
+  const submitAgentForm = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!agentName.trim() || !agentSlug.trim()) return;
     try {
       const created = await workspaceRpc<AgentProfile>("agent_upsert", {
         name: agentName.trim(),
@@ -327,8 +529,9 @@ export function AgentWorkspaceWindow() {
     }
   };
 
-  const submitTeamForm = async (event: FormEvent) => {
-    event.preventDefault();
+  const submitTeamForm = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!teamTitle.trim()) return;
     const members: { agentId: string; role: ChannelRole }[] = [{ agentId: teamLeaderId, role: "leader" }];
     for (const id of teamWorkerIds) {
       if (id !== teamLeaderId && id !== teamReviewerId) members.push({ agentId: id, role: "worker" });
@@ -355,9 +558,9 @@ export function AgentWorkspaceWindow() {
     }
   };
 
-  const submitTaskForm = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!currentChannel) return;
+  const submitTaskForm = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!currentChannel || !taskTitle.trim() || !taskText.trim()) return;
     try {
       const created = await invoke<BackgroundTask>("agent_task_submit", {
         request: {
@@ -382,481 +585,862 @@ export function AgentWorkspaceWindow() {
     }
   };
 
+  const dragWorkbench = (event: PointerEvent<HTMLDivElement>, end: boolean) => {
+    if (!dragStart.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    layout.resize(dragStart.current.width + dragStart.current.x - event.clientX, end);
+    if (end) {
+      dragStart.current = null;
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const keyResizeWorkbench = (event: KeyboardEvent<HTMLDivElement>) => {
+    const values: Record<string, number> = {
+      ArrowLeft: layout.width + 24,
+      ArrowRight: layout.width - 24,
+      Home: 300,
+      End: layout.maxWidth,
+    };
+    if (!(event.key in values)) return;
+    event.preventDefault();
+    layout.resize(values[event.key], true);
+  };
+
+  const handleShellKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Escape" || event.nativeEvent.isComposing || event.repeat || event.defaultPrevented) return;
+    if (event.currentTarget.querySelector("[data-tooltip-visible]")) return;
+    if (modal) return; // Native <Modal> handles Escape itself
+    event.preventDefault();
+    if (previewArtifact) {
+      setPreviewArtifact(null);
+    } else if (layout.open && layout.compact) {
+      layout.show(false);
+    } else if (embedded && onBack) {
+      onBack();
+    }
+  };
+
   const teamChannels = (bundle?.channels ?? []).filter((c) => c.kind === "team");
   const pendingCount = bundle?.approvals.length ?? 0;
+  const hasRuns = Boolean(bundle?.snapshot.runs.length);
+  const canRestart = Boolean(hasRuns && !sending && !runningRun && !restarting);
+  const selectedProvider = providersById.get(agentProviderId);
+  const selectedLeader = agentsById.get(teamLeaderId);
+  const selectedReviewer = teamReviewerId ? agentsById.get(teamReviewerId) : undefined;
+  const selectedTaskAssignee = taskAssigneeId ? agentsById.get(taskAssigneeId) : undefined;
+  const selectedDepTask = bundle?.snapshot.tasks?.find((t) => t.id === taskDepId);
 
-  return (
-    <div className="maw-shell" data-right-open={rightOpen}>
-      {/* Left Column: Channels & Agents */}
-      <aside className="maw-sidebar" aria-label="频道与智能体">
-        <div className="maw-titlebar-drag">
-          <span className="maw-brand">Keyline 工作台</span>
-          <Button variant="text" size="small" onClick={() => { void toggleAlwaysOnTop(); }}>
-            {pinnedTop ? "取消置顶" : "置顶"}
-          </Button>
+  const channelListContent = (
+    <>
+      <div className="agent-rail-scroll">
+        <div>
+          <div className="agent-rail-group-head">
+            <span>协作群聊</span>
+            <Tooltip content="新建协作群聊" renderAnchor={(props) => (
+              <Button {...props} variant="text" size="small" iconOnly aria-label="新建协作群聊"
+                onClick={() => setModal("team")}>
+                <PlusIcon />
+              </Button>
+            )} />
+          </div>
+          {teamChannels.length === 0 ? (
+            <div className="agent-rail-empty">点击 + 创建多角色团队</div>
+          ) : (
+            <SelectionList className="agent-rail-list" aria-label="协作群聊">
+              <SelectionListGroup>
+                {teamChannels.map((ch) => (
+                  <SelectionListItem key={ch.id} aria-pressed={ch.id === currentChannel?.id}
+                    onClick={() => setChannelId(ch.id)}>
+                    <span className="agent-rail-dot" data-kind="team" aria-hidden="true" />
+                    <span className="agent-rail-item-name">{ch.title}</span>
+                    <span className="agent-rail-item-meta">{ch.members?.length ?? 1}人</span>
+                  </SelectionListItem>
+                ))}
+              </SelectionListGroup>
+            </SelectionList>
+          )}
         </div>
 
-        <div className="maw-sidebar-scroll">
-          <div>
-            <div className="maw-section-head">
-              <span>协作群聊</span>
-              <Button variant="text" size="small" onClick={() => setModal("team")}>+ 新建</Button>
-            </div>
-            <div className="maw-channel-list">
-              {teamChannels.length === 0 ? (
-                <div className="maw-card-sub" style={{ padding: "4px 8px" }}>暂无群聊，可新建多角色团队</div>
-              ) : teamChannels.map((ch) => (
-                <button key={ch.id} className="maw-channel-item" data-active={ch.id === currentChannel?.id}
-                  onClick={() => setChannelId(ch.id)}>
-                  <span className="maw-channel-meta">
-                    <span className="maw-dot" data-ready="true" />
-                    <span className="maw-channel-title">{ch.title}</span>
-                  </span>
-                  <span className="maw-badge">{ch.members?.length ?? 1}人</span>
-                </button>
-              ))}
-            </div>
+        <div>
+          <div className="agent-rail-group-head">
+            <span>专职智能体</span>
+            <Tooltip content="新建专职智能体" renderAnchor={(props) => (
+              <Button {...props} variant="text" size="small" iconOnly aria-label="新建专职智能体"
+                onClick={() => setModal("agent")}>
+                <PlusIcon />
+              </Button>
+            )} />
           </div>
-
-          <div>
-            <div className="maw-section-head">
-              <span>专职智能体</span>
-              <Button variant="text" size="small" onClick={() => setModal("agent")}>+ 新建</Button>
-            </div>
-            <div className="maw-channel-list">
+          <SelectionList className="agent-rail-list" aria-label="专职智能体">
+            <SelectionListGroup>
               {(bundle?.agents ?? []).map((agent) => {
                 const direct = bundle?.channels.find((c) => c.kind === "direct" && c.primaryAgentId === agent.id);
                 const provider = providersById.get(agent.runtimeProviderId);
                 const activeCount = bundle?.activeRunCounts.byAgent[agent.id] ?? 0;
+                const isSelected = Boolean(direct && direct.id === currentChannel?.id);
                 return (
-                  <button key={agent.id} className="maw-channel-item"
-                    data-active={Boolean(direct && direct.id === currentChannel?.id)}
+                  <SelectionListItem key={agent.id} aria-pressed={isSelected}
                     onClick={() => { void openDirectForAgent(agent); }}>
-                    <span className="maw-channel-meta">
-                      <span className="maw-dot" data-ready={provider?.available ? "true" : "false"} />
-                      <span className="maw-channel-title">{agent.name}</span>
+                    <span className="agent-rail-dot" data-ready={provider?.available ? "true" : "false"} aria-hidden="true" />
+                    <span className="agent-rail-item-name">{agent.name}</span>
+                    <span className="agent-rail-item-meta" data-active={activeCount > 0 ? "true" : undefined}>
+                      {activeCount > 0 ? `${activeCount} 运行` : (provider?.preset ?? "API")}
                     </span>
-                    <span className="maw-badge" data-tone={activeCount > 0 ? "accent" : undefined}>
-                      {activeCount > 0 ? `运行中 ${activeCount}` : provider?.preset ?? "API"}
-                    </span>
-                  </button>
+                  </SelectionListItem>
                 );
               })}
-            </div>
-          </div>
+            </SelectionListGroup>
+          </SelectionList>
         </div>
+      </div>
 
-        <div className="maw-sidebar-footer">
-          <Button variant="capsule" size="small" disabled={probing} onClick={() => { void handleDiscoverCli(); }}>
-            {probing ? "探测中…" : "扫描本地 CLI"}
+      <div className="agent-rail-footer">
+        <Button variant="text" size="small" disabled={probing} onClick={() => { void handleDiscoverCli(); }}>
+          {probing ? "探测中…" : "扫描本地 CLI"}
+        </Button>
+        {pendingCount > 0 && (
+          <Button variant="capsule" size="small"
+            onClick={() => { setRightTab("approvals"); setPreviewArtifact(null); layout.show(true); }}>
+            审批 {pendingCount}
           </Button>
-          {pendingCount > 0 && (
-            <Button variant="capsule" size="small" onClick={() => { setRightOpen(true); setRightTab("approvals"); }}>
-              待审批 {pendingCount}
-            </Button>
-          )}
-        </div>
-      </aside>
+        )}
+      </div>
+    </>
+  );
 
-      {/* Center Column: Conversation & Collaboration Stream */}
-      <main className="maw-main">
-        <header className="maw-header">
-          <div className="maw-header-title">
-            <h1>{currentChannel?.title ?? "加载中…"}</h1>
-            <span className="maw-badge" data-tone="accent">
-              {currentChannel?.kind === "team" ? "协作群聊" : primaryProvider?.name ?? "单聊"}
+  const chatAndWorkbench = (
+    <div className="agent-workspace" data-compact={layout.compact} ref={layout.container}>
+      {embedded && (
+        <aside className="agent-channel-rail" data-open={railOpen} aria-label="频道与智能体">
+          {channelListContent}
+        </aside>
+      )}
+
+      <div className="agent-main-chat" inert={layout.compact && layout.open}>
+        {(currentChannel?.defaultCwd || primaryProvider || currentChannel?.kind === "team") && (
+          <div className="agent-channel-strip">
+            <span className="agent-channel-strip-pill">
+              {currentChannel?.kind === "team"
+                ? `团队 · ${currentChannel.members?.length ?? 1} 角色`
+                : (primaryProvider?.name ?? "Keyline API")}
             </span>
+            {primaryAgent?.workspacePolicy && currentChannel?.kind !== "team" && (
+              <span>{WORKSPACE_POLICY_LABELS[primaryAgent.workspacePolicy]}</span>
+            )}
             {currentChannel?.defaultCwd && (
-              <span className="maw-header-sub" title={currentChannel.defaultCwd}>{currentChannel.defaultCwd}</span>
+              <span className="agent-channel-strip-path" title={currentChannel.defaultCwd}>
+                {currentChannel.defaultCwd}
+              </span>
             )}
           </div>
-          <div className="maw-header-actions">
-            {primaryProvider && primaryProvider.kind !== "builtin_api" && (
-              <Button variant="text" size="small" onClick={() => { void handleResetCliSession(); }}>重置会话</Button>
-            )}
-            <Button variant="text" size="small" onClick={() => { void handleRestartChannel(); }}>新上下文</Button>
-            <Button variant="text" size="small" onClick={() => setRightOpen((v) => !v)}>
-              {rightOpen ? "隐藏工作台" : "显示工作台"}
-            </Button>
-          </div>
-        </header>
+        )}
 
-        {error && <div className="maw-error" role="alert">{error}</div>}
+        {error && <div className="agent-notice-banner" role="alert">{error}</div>}
 
-        <div className="maw-stream">
-          {!bundle?.snapshot.runs.length ? (
-            <div className="maw-empty">
-              <strong>{currentChannel?.title}</strong>
-              <span>{currentChannel?.description || primaryAgent?.description || "输入目标开始协作，支持复用本机 Codex / Claude / ACP / 自定义 CLI。"}</span>
-            </div>
-          ) : bundle.snapshot.runs.map((run: Run) => {
-            const runMessages = bundle.snapshot.messages.filter((m) => m.runId === run.id);
-            const runAgent = run.agentId ? agentsById.get(run.agentId) : undefined;
-            const logs = logsByRun[run.id];
-            return (
-              <div key={run.id} className="maw-turn">
-                {runMessages.map((msg) => (
-                  <article key={msg.id} className="maw-msg" data-role={msg.role}>
-                    <div className="maw-msg-head">
-                      <span>{msg.role === "user" ? "你" : (runAgent?.name ?? "Agent")}</span>
-                      <span>
-                        {msg.role === "assistant" && run.runtimeKind ? `${run.runtimeKind} · ` : ""}
-                        {new Date(msg.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
-                      </span>
-                    </div>
-                    <div className="maw-msg-body">
-                      {msg.role === "assistant"
-                        ? <AgentMarkdown text={msg.text} incomplete={run.status === "running"}
-                            onOpenLink={(href) => { void invoke("agent_open_link", { url: href }).catch(() => {}); }} />
-                        : <span>{msg.text}</span>}
-                    </div>
-                  </article>
-                ))}
-                {run.status === "failed" && run.error && (
-                  <div className="maw-error">{run.error}</div>
-                )}
-                {run.artifacts.length > 0 && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                    {run.artifacts.map((art) => (
-                      <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
-                    ))}
-                  </div>
-                )}
-                {run.runtimeKind && run.runtimeKind !== "builtin_api" && (
-                  <div>
-                    <Button variant="text" size="small" onClick={() => { void loadRunLogs(run.id); }}>
-                      {logs ? `刷新 CLI 日志 (${logs.length} 行)` : "查看 CLI 日志"}
-                    </Button>
-                    {logs && logs.length > 0 && (
-                      <pre className="maw-log-box">{logs.map((l) => `[${l.stream}] ${l.line}`).join("\n")}</pre>
-                    )}
-                  </div>
-                )}
-                {run.restartAfter && (
-                  <div className="maw-restart-divider">
-                    重新开始于 {new Date(run.restartAfter).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          <div ref={streamEndRef} />
-        </div>
-
-        <div className="maw-composer-wrap">
-          {currentChannel?.kind === "team" && currentChannel.members && (
-            <div className="maw-mentions">
-              {currentChannel.members.map((member) => {
-                const a = agentsById.get(member.agentId);
-                if (!a) return null;
-                return (
-                  <Button key={a.id} variant="capsule" size="small"
-                    onClick={() => setDraft((prev) => `${prev}${prev ? " " : ""}@${a.slug} `)}>
-                    @{a.slug} · {member.role}
-                  </Button>
-                );
-              })}
-            </div>
-          )}
-          <div className="maw-composer-row">
-            <textarea
-              className="maw-textarea"
-              rows={2}
-              value={draft}
-              placeholder={currentChannel?.kind === "team"
-                ? "给协作群下达目标，或用 @slug 点名专职智能体（Enter 发送，Shift+Enter 换行）"
-                : `发给 ${primaryAgent?.name ?? "智能体"}（Enter 发送，Shift+Enter 换行）`}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={handleKeyDown}
-            />
-            {runningRun ? (
-              <Button variant="capsule" onClick={() => { void handleStop(runningRun.id); }}>停止</Button>
-            ) : (
-              <Button variant="capsule" disabled={!draft.trim() || sending} onClick={() => { void handleSend(); }}>
-                {sending ? "发送中…" : "发送"}
-              </Button>
-            )}
-          </div>
-        </div>
-      </main>
-
-      {/* Right Column: Workbench (Tasks / Team / Approvals / Artifacts) */}
-      {rightOpen && (
-        <aside className="maw-right" aria-label="协作工作台">
-          <div className="maw-right-head">
-            <SegmentedCapsule aria-label="工作台标签">
-              <Button variant="capsule" size="small" aria-pressed={rightTab === "tasks"} onClick={() => setRightTab("tasks")}>任务板</Button>
-              <Button variant="capsule" size="small" aria-pressed={rightTab === "team"} onClick={() => setRightTab("team")}>团队</Button>
-              <Button variant="capsule" size="small" aria-pressed={rightTab === "approvals"} onClick={() => setRightTab("approvals")}>
-                审批{pendingCount ? `(${pendingCount})` : ""}
-              </Button>
-              <Button variant="capsule" size="small" aria-pressed={rightTab === "artifacts"} onClick={() => setRightTab("artifacts")}>产物</Button>
-            </SegmentedCapsule>
-          </div>
-
-          <div className="maw-right-body">
-            {rightTab === "tasks" && (
-              <>
-                <div className="maw-card-row">
-                  <span className="maw-card-title">频道任务 ({bundle?.snapshot.tasks?.length ?? 0})</span>
-                  <Button variant="text" size="small" onClick={() => setModal("task")}>+ 派单</Button>
+        <div className="agent-conversation">
+          <div className="agent-history" ref={historyRef} role="region" aria-label="对话记录" tabIndex={0}
+            onScroll={(event) => {
+              const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+              pinnedToBottom.current = scrollHeight - scrollTop - clientHeight < 52;
+              setShowLatest(!pinnedToBottom.current);
+            }}>
+            <div className="agent-history-inner">
+              {!bundle && !error ? (
+                <AgentLoading label="正在读取智能体工作台…" />
+              ) : !hasRuns ? (
+                <div className="agent-empty">
+                  <AgentGlyph size={26} />
+                  <h2>{currentChannel?.title ?? "有什么想问的？"}</h2>
+                  <p>
+                    {currentChannel?.description
+                      || primaryAgent?.description
+                      || "输入目标开始协作，支持拖入文件、粘贴图片与复用本机 CLI 执行器。"}
+                  </p>
                 </div>
-                {(bundle?.snapshot.tasks ?? []).map((task) => {
-                  const assignee = task.assigneeAgentId ? agentsById.get(task.assigneeAgentId) : undefined;
-                  const reviewer = task.reviewerAgentId ? agentsById.get(task.reviewerAgentId) : undefined;
-                  const reviews = reviewsByTask[task.id];
+              ) : (
+                bundle!.snapshot.runs.map((run: Run) => {
+                  const runMessages = bundle!.snapshot.messages.filter((m) => m.runId === run.id);
+                  const prompts = runMessages.filter((m) => m.role === "user");
+                  const replies = runMessages.filter((m) => m.role === "assistant");
+                  const runAgent = run.agentId ? agentsById.get(run.agentId) : undefined;
+                  const logs = logsByRun[run.id];
+                  const showSender = currentChannel?.kind === "team" || Boolean(run.runtimeKind && run.runtimeKind !== "builtin_api");
                   return (
-                    <div key={task.id} className="maw-card">
-                      <div className="maw-card-row">
-                        <span className="maw-card-title">{task.title}</span>
-                        <span className="maw-badge" data-tone={task.status === "running" ? "accent" : task.status === "failed" ? "alert" : undefined}>
-                          {task.status}
-                        </span>
-                      </div>
-                      <div className="maw-card-sub">
-                        负责：{assignee?.name ?? "通用助手"}
-                        {reviewer ? ` · 审校：${reviewer.name} (${task.reviewRound ?? 0}/${task.maxReviewRounds ?? 3})` : ""}
-                      </div>
-                      {task.dependsOn && task.dependsOn.length > 0 && (
-                        <div className="maw-card-sub">前置依赖：{task.dependsOn.length} 项任务</div>
-                      )}
-                      {task.error && <div className="maw-error">{task.error}</div>}
-                      <div className="maw-card-row">
-                        <Button variant="text" size="small" onClick={() => { void loadTaskReviews(task.id); }}>审校记录</Button>
-                        {task.runId && (
-                          <Button variant="text" size="small" onClick={() => { void loadRunLogs(task.runId!); }}>终端日志</Button>
-                        )}
-                      </div>
-                      {reviews && reviews.length > 0 && (
-                        <div className="maw-card-sub">
-                          {reviews.map((r) => (
-                            <div key={r.id}>第 {r.round} 轮 · {r.verdict}：{r.summary || "待裁决"}</div>
+                    <div key={run.id} className="agent-turn">
+                      {prompts.map((msg) => (
+                        <article key={msg.id} className="agent-message" data-role="user" aria-label="你">
+                          <div className="agent-message-body">
+                            {msg.text && <p className="agent-user-text">{msg.text}</p>}
+                            {Boolean(msg.attachments?.length) && (
+                              <div className="agent-attachments">
+                                {msg.attachments.map((att) => <span key={att.id}><b>{att.name}</b></span>)}
+                              </div>
+                            )}
+                          </div>
+                        </article>
+                      ))}
+
+                      {(replies.length > 0 || run.status === "failed" || run.status === "stopped" || run.artifacts.length > 0 || (run.runtimeKind && run.runtimeKind !== "builtin_api")) && (
+                        <div className="agent-reply">
+                          {replies.map((msg) => (
+                            <article key={msg.id} className="agent-message" data-role="assistant"
+                              aria-label={runAgent?.name ?? "Agent"}>
+                              <AgentGlyph size={18} />
+                              <div className="agent-message-body">
+                                {showSender && (
+                                  <div className="agent-msg-sender">
+                                    <strong>{runAgent?.name ?? "Agent"}</strong>
+                                    {run.runtimeKind && run.runtimeKind !== "builtin_api" && (
+                                      <span>{run.runtimeKind}</span>
+                                    )}
+                                    <time>{clockFormatter.format(msg.createdAt)}</time>
+                                  </div>
+                                )}
+                                <AgentMarkdown text={msg.text} incomplete={run.status === "running"}
+                                  onOpenLink={openExternalLink} />
+                              </div>
+                            </article>
                           ))}
+
+                          {run.artifacts.length > 0 && (
+                            <div className="agent-artifacts">
+                              {run.artifacts.map((art) => (
+                                <AgentArtifactCard key={art.id} artifact={art}
+                                  onOpenPreview={() => openArtifactInWorkbench(art)} />
+                              ))}
+                            </div>
+                          )}
+
+                          {run.runtimeKind && run.runtimeKind !== "builtin_api" && (
+                            <details className="agent-disclosure agent-run-progress"
+                              onToggle={(e) => { if (e.currentTarget.open && !logs) void loadRunLogs(run.id); }}>
+                              <summary className="agent-run-summary">
+                                <span>终端输出 ({run.runtimeKind})</span>
+                                <span className="keyline-disclosure-chevron agent-disclosure-chevron" aria-hidden="true" />
+                              </summary>
+                              {logs ? (
+                                logs.length > 0 ? (
+                                  <pre className="agent-cli-log">
+                                    {logs.map((l) => `[${l.stream}] ${l.line}`).join("\n")}
+                                  </pre>
+                                ) : (
+                                  <div className="agent-wb-card-meta">暂无终端日志</div>
+                                )
+                              ) : (
+                                <div className="agent-wb-card-meta">正在读取日志…</div>
+                              )}
+                            </details>
+                          )}
+
+                          {run.status === "failed" && (
+                            <div className="agent-run-outcome"><AgentRunError error={run.error} /></div>
+                          )}
+                          {(run.status === "stopped" || run.status === "interrupted") && (
+                            <div className="agent-run-outcome" role="status">
+                              {run.error || (run.status === "stopped" ? "已停止" : "上次运行已中断")}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {run.restartAfter !== undefined && (
+                        <div className="agent-restart-divider" role="separator">
+                          <span>重新开始 · <time>{clockFormatter.format(run.restartAfter)}</time></span>
                         </div>
                       )}
                     </div>
                   );
-                })}
-              </>
-            )}
-
-            {rightTab === "team" && (
-              <>
-                <div className="maw-card-title">频道成员与执行器</div>
-                {(currentChannel?.members ?? (primaryAgent ? [{
-                  channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
-                  agentId: primaryAgent.id,
-                  role: "leader" as ChannelRole,
-                  autoParticipate: true,
-                  addedAt: 0,
-                }] : [])).map((m) => {
-                  const a = agentsById.get(m.agentId);
-                  if (!a) return null;
-                  const p = providersById.get(a.runtimeProviderId);
-                  return (
-                    <div key={a.id} className="maw-card">
-                      <div className="maw-card-row">
-                        <span className="maw-card-title">{a.name} (@{a.slug})</span>
-                        <span className="maw-badge" data-tone="accent">{m.role}</span>
-                      </div>
-                      <div className="maw-card-sub">{a.description}</div>
-                      <div className="maw-card-sub">执行器：{p?.name ?? a.runtimeProviderId} · 隔离：{a.workspacePolicy}</div>
-                    </div>
-                  );
-                })}
-
-                <div className="maw-card-title" style={{ marginTop: 8 }}>协作信箱 ({bundle?.mailbox.length ?? 0})</div>
-                {(bundle?.mailbox ?? []).map((mail: MailboxMessage) => (
-                  <div key={mail.id} className="maw-card">
-                    <div className="maw-card-row">
-                      <span className="maw-card-title">{mail.subject}</span>
-                      <span className="maw-badge">{mail.kind}</span>
-                    </div>
-                    <div className="maw-card-sub">
-                      {mail.fromAgentId ? (agentsById.get(mail.fromAgentId)?.name ?? mail.fromAgentId) : "系统"}
-                      {" → "}
-                      {mail.toAgentId ? (agentsById.get(mail.toAgentId)?.name ?? mail.toAgentId) : "全员"}
-                    </div>
-                    <div className="maw-card-sub">{mail.body.slice(0, 220)}</div>
-                  </div>
-                ))}
-              </>
-            )}
-
-            {rightTab === "approvals" && (
-              <>
-                <div className="maw-card-title">待确认敏感操作 ({pendingCount})</div>
-                {pendingCount === 0 ? (
-                  <div className="maw-card-sub">当前没有等待人工审批的操作。</div>
-                ) : (bundle?.approvals ?? []).map((req: ApprovalRequest) => (
-                  <div key={req.id} className="maw-card">
-                    <div className="maw-card-row">
-                      <span className="maw-card-title">{req.title}</span>
-                      <span className="maw-badge" data-tone="alert">{req.actionKind}</span>
-                    </div>
-                    <div className="maw-card-sub">
-                      发起智能体：{agentsById.get(req.agentId)?.name ?? req.agentId}
-                    </div>
-                    <pre className="maw-log-box">{JSON.stringify(req.detail, null, 2)}</pre>
-                    <div className="maw-card-row">
-                      <Button variant="capsule" size="small" onClick={() => { void resolveApproval(req.id, "approved"); }}>批准执行</Button>
-                      <Button variant="text" size="small" onClick={() => { void resolveApproval(req.id, "rejected"); }}>拒绝</Button>
-                    </div>
-                  </div>
-                ))}
-              </>
-            )}
-
-            {rightTab === "artifacts" && (
-              <>
-                <div className="maw-card-title">共享产物 ({channelArtifacts.length})</div>
-                {channelArtifacts.length === 0 ? (
-                  <div className="maw-card-sub">本频道还没有产出文件。</div>
-                ) : channelArtifacts.map((art) => (
-                  <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
-                ))}
-              </>
-            )}
+                })
+              )}
+            </div>
           </div>
-        </aside>
-      )}
 
-      {previewArtifact && (
-        <div className="maw-modal-backdrop" onClick={() => setPreviewArtifact(null)}>
-          <div className="maw-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="maw-card-row">
-              <span className="maw-card-title">{previewArtifact.name}</span>
-              <Button variant="text" size="small" onClick={() => setPreviewArtifact(null)}>关闭</Button>
-            </div>
-            <AgentArtifactPreview artifact={previewArtifact}
-              onOpenLink={(href) => { void invoke("agent_open_link", { url: href }).catch(() => {}); }} />
+          {showLatest && hasRuns && (
+            <Button variant="glass" size="large" iconOnly className="agent-latest"
+              aria-label="回到底部" title="回到底部" onClick={followLatest}>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"
+                stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M8 3.25v9.5m-4-4 4 4 4-4" />
+              </svg>
+            </Button>
+          )}
+        </div>
+
+        {currentChannel?.kind === "team" && currentChannel.members && currentChannel.members.length > 0 && (
+          <div className="agent-mentions-bar" role="group" aria-label="点名团队成员">
+            <span className="agent-mentions-label">点名</span>
+            {currentChannel.members.map((member) => {
+              const a = agentsById.get(member.agentId);
+              if (!a) return null;
+              return (
+                <Button key={a.id} variant="text" size="small"
+                  onClick={() => {
+                    updateDraft((prev) => ({ ...prev, text: `${prev.text}${prev.text ? " " : ""}@${a.slug} ` }));
+                    composerRef.current?.focus({ preventScroll: true });
+                  }}>
+                  @{a.slug}
+                </Button>
+              );
+            })}
           </div>
-        </div>
-      )}
+        )}
 
-      {modal === "agent" && (
-        <div className="maw-modal-backdrop" onClick={() => setModal(null)}>
-          <form className="maw-modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { void submitAgentForm(e); }}>
-            <h2 style={{ margin: 0, fontSize: 15 }}>新建专职智能体</h2>
-            <div className="maw-form-stack">
-              <label className="maw-field">名称
-                <input required value={agentName} onChange={(e) => setAgentName(e.target.value)} placeholder="如：短视频制片" />
-              </label>
-              <label className="maw-field">短名（用于 @ 提及，小写字母/数字/连字符）
-                <input required value={agentSlug} onChange={(e) => setAgentSlug(e.target.value)} placeholder="如：video-pro" />
-              </label>
-              <label className="maw-field">职责简介
-                <input value={agentDesc} onChange={(e) => setAgentDesc(e.target.value)} placeholder="写脚本、生成分镜并调用本地 ffmpeg 渲染" />
-              </label>
-              <label className="maw-field">执行器（复用本地 CLI 免额外 API Key）
-                <select value={agentProviderId} onChange={(e) => setAgentProviderId(e.target.value)}>
-                  {(bundle?.providers ?? []).map((p) => (
-                    <option key={p.id} value={p.id}>{p.name} ({p.kind})</option>
-                  ))}
-                </select>
-              </label>
-              <label className="maw-field">默认工作目录（可选）
-                <input value={agentCwd} onChange={(e) => setAgentCwd(e.target.value)} placeholder="/Users/..." />
-              </label>
-              <label className="maw-field">并行工作区隔离策略
-                <select value={agentPolicy} onChange={(e) => setAgentPolicy(e.target.value as WorkspacePolicy)}>
-                  <option value="isolated_dir">独立任务目录 (isolated_dir)</option>
-                  <option value="git_worktree">Git 独立工作树 (git_worktree)</option>
-                  <option value="shared">共享项目目录 (shared)</option>
-                </select>
-              </label>
-              <label className="maw-field">角色指令（System Prompt）
-                <textarea rows={3} value={agentPrompt} onChange={(e) => setAgentPrompt(e.target.value)} placeholder="定义交付规范、输出格式与检查清单…" />
-              </label>
-            </div>
-            <div className="maw-card-row">
-              <Button variant="text" type="button" onClick={() => setModal(null)}>取消</Button>
-              <Button variant="capsule" type="submit">创建智能体</Button>
-            </div>
-          </form>
-        </div>
-      )}
+        <AgentComposer
+          composer={composerRef}
+          draft={activeDraft}
+          onDraftChange={updateDraft}
+          label="消息"
+          placeholder={currentChannel?.kind === "team"
+            ? "给协作群下达目标，或输入 @slug 点名专职智能体…"
+            : `向 ${primaryAgent?.name ?? "智能体"} 提问，或拖入文件 / 粘贴图片…`}
+          pending={sending}
+          available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
+          showStop={Boolean(runningRun)}
+          onSubmit={handleComposerSubmit}
+          onOpenTask={() => { setRightTab("tasks"); setPreviewArtifact(null); layout.show(true); }}
+          onOpenMessage={() => {}}
+          leadingAction={(
+            <>
+              {hasRuns && (
+                <Tooltip className="agent-composer-restart" placement="up"
+                  content="从这里开启新上下文，历史消息和记忆都保留。"
+                  renderAnchor={(props) => (
+                    <Button {...props} variant="text" disabled={!canRestart} aria-busy={restarting}
+                      onClick={() => { void handleRestartChannel(); }}>
+                      重新开始
+                    </Button>
+                  )} />
+              )}
+              {primaryProvider && primaryProvider.kind !== "builtin_api" && (
+                <Tooltip placement="up" content="清空本地 CLI 的持久会话 ID，下次执行重新开启会话。"
+                  renderAnchor={(props) => (
+                    <Button {...props} variant="text" onClick={() => { void handleResetCliSession(); }}>
+                      重置 CLI 会话
+                    </Button>
+                  )} />
+              )}
+            </>
+          )}
+          runActions={runningRun ? (
+            <Button variant="filled" iconOnly disabled={stopping}
+              aria-label={stopping ? "正在停止" : "停止"} title="停止"
+              onClick={() => { void handleStop(runningRun.id); }}>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                <rect x="4" y="4" width="8" height="8" rx="1.5" />
+              </svg>
+            </Button>
+          ) : undefined}
+        />
+      </div>
 
-      {modal === "team" && (
-        <div className="maw-modal-backdrop" onClick={() => setModal(null)}>
-          <form className="maw-modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { void submitTeamForm(e); }}>
-            <h2 style={{ margin: 0, fontSize: 15 }}>新建多智能体协作群聊</h2>
-            <div className="maw-form-stack">
-              <label className="maw-field">群聊名称
-                <input required value={teamTitle} onChange={(e) => setTeamTitle(e.target.value)} placeholder="如：产品发布冲刺组" />
-              </label>
-              <label className="maw-field">项目工作目录（可选）
-                <input value={teamCwd} onChange={(e) => setTeamCwd(e.target.value)} placeholder="/Users/..." />
-              </label>
-              <label className="maw-field">总控 Leader（负责拆单协调）
-                <select value={teamLeaderId} onChange={(e) => setTeamLeaderId(e.target.value)}>
-                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name} (@{a.slug})</option>)}
-                </select>
-              </label>
-              <label className="maw-field">质量审校 Reviewer（可选）
-                <select value={teamReviewerId} onChange={(e) => setTeamReviewerId(e.target.value)}>
-                  <option value="">不设独立审校</option>
-                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name} (@{a.slug})</option>)}
-                </select>
-              </label>
-              <div className="maw-field">
-                <span>执行成员 (Workers)</span>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  {(bundle?.agents ?? []).filter((a) => a.id !== teamLeaderId).map((a) => {
-                    const checked = teamWorkerIds.includes(a.id);
+      {/* Right Column: Native Frosted WorkbenchPanel */}
+      <aside className="agent-workbench" id={workbenchId} aria-label="协作工作台"
+        data-open={layout.open} data-resizing={resizingWorkbench || undefined} inert={!layout.open}
+        style={{ "--workbench-width": `${layout.width}px` } as CSSProperties}>
+        {!layout.compact && (
+          <div className="agent-workbench-divider" role="separator" aria-label="调整工作台宽度"
+            aria-orientation="vertical" aria-valuemin={300} aria-valuemax={layout.maxWidth} aria-valuenow={layout.width}
+            tabIndex={0}
+            onPointerDown={(event) => {
+              if (event.button !== 0 || !event.isPrimary) return;
+              event.preventDefault();
+              event.currentTarget.focus({ preventScroll: true });
+              setResizingWorkbench(true);
+              dragStart.current = { x: event.clientX, width: layout.width };
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onPointerMove={(event) => dragWorkbench(event, false)}
+            onPointerUp={(event) => dragWorkbench(event, true)}
+            onLostPointerCapture={() => { dragStart.current = null; setResizingWorkbench(false); }}
+            onKeyDown={keyResizeWorkbench}
+            onDoubleClick={() => layout.resize(376, true)} />
+        )}
+
+        <WorkbenchPanel>
+          <header className="agent-workbench-bar">
+            {previewArtifact ? (
+              <>
+                <WorkbenchBackButton label="返回工作台" onClick={() => setPreviewArtifact(null)} />
+                <h2 title={previewArtifact.name}>{previewArtifact.name || "成果预览"}</h2>
+              </>
+            ) : (
+              <SegmentedCapsule aria-label="工作台视图">
+                <Button variant="capsule" aria-pressed={rightTab === "tasks"} onClick={() => setRightTab("tasks")}>
+                  任务
+                </Button>
+                <Button variant="capsule" aria-pressed={rightTab === "team"} onClick={() => setRightTab("team")}>
+                  团队
+                </Button>
+                <Button variant="capsule" aria-pressed={rightTab === "approvals"} onClick={() => setRightTab("approvals")}>
+                  审批{pendingCount > 0 && <span className="agent-wb-approval-count">{pendingCount}</span>}
+                </Button>
+                <Button variant="capsule" aria-pressed={rightTab === "artifacts"} onClick={() => setRightTab("artifacts")}>
+                  产物
+                </Button>
+              </SegmentedCapsule>
+            )}
+          </header>
+
+          {previewArtifact ? (
+            <AgentArtifactPreview key={previewArtifact.id} artifact={previewArtifact} onOpenLink={openExternalLink} />
+          ) : (
+            <div className="agent-workbench-scroll">
+              {rightTab === "tasks" && (
+                <>
+                  <div className="agent-wb-section-head">
+                    <span>频道任务 ({bundle?.snapshot.tasks?.length ?? 0})</span>
+                    <Button variant="text" size="small" onClick={() => setModal("task")}>+ 派单</Button>
+                  </div>
+                  {(bundle?.snapshot.tasks ?? []).length === 0 ? (
+                    <div className="agent-index-empty">
+                      <h3>暂无后台或协作任务</h3>
+                      <p>在协作群下达目标，或点击右上角「+ 派单」指定专职智能体执行。</p>
+                    </div>
+                  ) : (
+                    (bundle?.snapshot.tasks ?? []).map((task) => {
+                      const assignee = task.assigneeAgentId ? agentsById.get(task.assigneeAgentId) : undefined;
+                      const reviewer = task.reviewerAgentId ? agentsById.get(task.reviewerAgentId) : undefined;
+                      const reviews = reviewsByTask[task.id];
+                      const taskLogs = task.runId ? logsByRun[task.runId] : undefined;
+                      return (
+                        <Card key={task.id} className="agent-wb-card">
+                          <div className="agent-wb-card-head">
+                            <span className="agent-wb-card-title">{task.title}</span>
+                            <AgentTaskStatus status={task.status} mode={task.mode} />
+                          </div>
+                          <div className="agent-wb-card-meta">
+                            负责：{assignee?.name ?? "通用助手"}
+                            {reviewer ? ` · 审校：${reviewer.name} (${task.reviewRound ?? 0}/${task.maxReviewRounds ?? 3})` : ""}
+                          </div>
+                          {task.dependsOn && task.dependsOn.length > 0 && (
+                            <div className="agent-wb-card-meta">前置依赖：{task.dependsOn.length} 项任务</div>
+                          )}
+                          {task.error && <AgentRunError error={task.error} />}
+                          <div className="agent-wb-card-actions">
+                            <Button variant="text" size="small" onClick={() => { void loadTaskReviews(task.id); }}>
+                              审校记录
+                            </Button>
+                            {task.runId && (
+                              <Button variant="text" size="small" onClick={() => { void loadRunLogs(task.runId!); }}>
+                                终端日志
+                              </Button>
+                            )}
+                          </div>
+                          {reviews && (
+                            <div className="agent-wb-review-list">
+                              {reviews.length === 0 ? (
+                                <span>暂无审校记录</span>
+                              ) : reviews.map((r) => (
+                                <div key={r.id}>第 {r.round} 轮 · {r.verdict}：{r.summary || "待裁决"}</div>
+                              ))}
+                            </div>
+                          )}
+                          {taskLogs && taskLogs.length > 0 && (
+                            <pre className="agent-cli-log">
+                              {taskLogs.map((l) => `[${l.stream}] ${l.line}`).join("\n")}
+                            </pre>
+                          )}
+                        </Card>
+                      );
+                    })
+                  )}
+                </>
+              )}
+
+              {rightTab === "team" && (
+                <>
+                  <div className="agent-wb-section-head">
+                    <span>频道成员与执行器</span>
+                    <Button variant="text" size="small"
+                      onClick={() => { void invoke("show_settings", { page: "agent" }).catch(() => {}); }}>
+                      配置执行器
+                    </Button>
+                  </div>
+                  {(currentChannel?.members ?? (primaryAgent ? [{
+                    channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
+                    agentId: primaryAgent.id,
+                    role: "leader" as ChannelRole,
+                    autoParticipate: true,
+                    addedAt: 0,
+                  }] : [])).map((m) => {
+                    const a = agentsById.get(m.agentId);
+                    if (!a) return null;
+                    const p = providersById.get(a.runtimeProviderId);
                     return (
-                      <Button key={a.id} type="button" variant="capsule" size="small" aria-pressed={checked}
-                        onClick={() => setTeamWorkerIds((prev) => checked ? prev.filter((id) => id !== a.id) : [...prev, a.id])}>
-                        {checked ? "✓ " : ""}{a.name}
-                      </Button>
+                      <Card key={a.id} className="agent-wb-card">
+                        <div className="agent-wb-card-head">
+                          <span className="agent-wb-card-title">{a.name} (@{a.slug})</span>
+                          <span className="agent-wb-role-pill" data-tone="accent">{ROLE_LABELS[m.role]}</span>
+                        </div>
+                        {a.description && <div className="agent-wb-card-meta">{a.description}</div>}
+                        <div className="agent-wb-card-meta">
+                          执行器：{p?.name ?? a.runtimeProviderId} ({p?.available ? "可用" : "未就绪"}) · {WORKSPACE_POLICY_LABELS[a.workspacePolicy]}
+                        </div>
+                      </Card>
                     );
                   })}
-                </div>
-              </div>
-              <label className="maw-field">最大审校打回轮次（超限自动升级人工）
-                <input type="number" min={1} max={10} value={teamMaxReviews}
-                  onChange={(e) => setTeamMaxReviews(Number(e.target.value) || 3)} />
-              </label>
-            </div>
-            <div className="maw-card-row">
-              <Button variant="text" type="button" onClick={() => setModal(null)}>取消</Button>
-              <Button variant="capsule" type="submit">创建群聊</Button>
-            </div>
-          </form>
-        </div>
-      )}
+                </>
+              )}
 
-      {modal === "task" && (
-        <div className="maw-modal-backdrop" onClick={() => setModal(null)}>
-          <form className="maw-modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { void submitTaskForm(e); }}>
-            <h2 style={{ margin: 0, fontSize: 15 }}>新建后台协作任务</h2>
-            <div className="maw-form-stack">
-              <label className="maw-field">任务标题
-                <input required value={taskTitle} onChange={(e) => setTaskTitle(e.target.value)} placeholder="如：生成 Q4 汇报 PPT" />
-              </label>
-              <label className="maw-field">任务说明
-                <textarea required rows={3} value={taskText} onChange={(e) => setTaskText(e.target.value)} placeholder="明确交付目标、输入数据与格式要求…" />
-              </label>
-              <label className="maw-field">指派智能体
-                <select value={taskAssigneeId} onChange={(e) => setTaskAssigneeId(e.target.value)}>
-                  <option value="">默认（当前频道主责）</option>
-                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name} (@{a.slug})</option>)}
-                </select>
-              </label>
-              <label className="maw-field">前置依赖任务（可选，完成后自动触发）
-                <select value={taskDepId} onChange={(e) => setTaskDepId(e.target.value)}>
-                  <option value="">无依赖（立即排队）</option>
-                  {(bundle?.snapshot.tasks ?? []).map((t) => <option key={t.id} value={t.id}>{t.title} ({t.status})</option>)}
-                </select>
-              </label>
+              {rightTab === "approvals" && (
+                <>
+                  <div className="agent-wb-section-head">
+                    <span>待审批操作 ({pendingCount})</span>
+                  </div>
+                  {pendingCount === 0 ? (
+                    <div className="agent-index-empty">
+                      <h3>当前没有待审批项</h3>
+                      <p>需要高风险操作确认或审校升级时，会在这里通知你处理。</p>
+                    </div>
+                  ) : (
+                    (bundle?.approvals ?? []).map((item) => {
+                      const detailText = typeof item.detail?.summary === "string"
+                        ? item.detail.summary
+                        : typeof item.detail?.reason === "string"
+                          ? item.detail.reason
+                          : Object.keys(item.detail ?? {}).length > 0
+                            ? JSON.stringify(item.detail)
+                            : "";
+                      return (
+                        <Card key={item.id} className="agent-wb-card">
+                          <div className="agent-wb-card-head">
+                            <span className="agent-wb-card-title">{item.title}</span>
+                            <span className="agent-wb-role-pill">{item.actionKind}</span>
+                          </div>
+                          {detailText && <div className="agent-wb-card-meta">{detailText}</div>}
+                          <div className="agent-wb-card-actions">
+                            <Button variant="text" size="small"
+                              onClick={() => { void resolveApproval(item.id, "rejected"); }}>
+                              拒绝
+                            </Button>
+                            <Button variant="filled" size="small"
+                              onClick={() => { void resolveApproval(item.id, "approved"); }}>
+                              批准放行
+                            </Button>
+                          </div>
+                        </Card>
+                      );
+                    })
+                  )}
+                </>
+              )}
+
+              {rightTab === "artifacts" && (
+                <>
+                  <div className="agent-wb-section-head">
+                    <span>频道产物 ({channelArtifacts.length})</span>
+                  </div>
+                  {channelArtifacts.length === 0 ? (
+                    <div className="agent-index-empty">
+                      <h3>暂无生成文件</h3>
+                      <p>智能体产出的代码、PPT、文档或媒体文件会归集在这里供随时预览。</p>
+                    </div>
+                  ) : (
+                    <div className="agent-artifacts">
+                      {channelArtifacts.map((art) => (
+                        <AgentArtifactCard key={art.id} artifact={art}
+                          onOpenPreview={() => openArtifactInWorkbench(art)} />
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
-            <div className="maw-card-row">
-              <Button variant="text" type="button" onClick={() => setModal(null)}>取消</Button>
-              <Button variant="capsule" type="submit">加入队列</Button>
+          )}
+        </WorkbenchPanel>
+      </aside>
+    </div>
+  );
+
+  const modals = (
+    <>
+      <Modal
+        open={modal === "agent"}
+        title="新建专职智能体"
+        description="绑定本机已登录的 CLI / ACP 工具或内置 API，定制专属角色与工作区隔离策略。"
+        onCancel={() => setModal(null)}
+        actions={(
+          <>
+            <Button variant="text" onClick={() => setModal(null)}>取消</Button>
+            <Button variant="filled" disabled={!agentName.trim() || !agentSlug.trim()}
+              onClick={() => { void submitAgentForm(); }}>
+              创建
+            </Button>
+          </>
+        )}
+      >
+        <form className="agent-modal-form" onSubmit={(e) => { void submitAgentForm(e); }}>
+          <div className="agent-modal-grid">
+            <div className="agent-modal-field">
+              <label htmlFor="agent-name">名称</label>
+              <TextField id="agent-name" required value={agentName} placeholder="例如：前端工程师"
+                onChange={(e) => setAgentName(e.target.value)} />
             </div>
-          </form>
-        </div>
-      )}
+            <div className="agent-modal-field">
+              <label htmlFor="agent-slug">调用名 (@slug)</label>
+              <TextField id="agent-slug" required value={agentSlug} placeholder="例如：frontend"
+                onChange={(e) => setAgentSlug(e.target.value)} />
+            </div>
+          </div>
+
+          <div className="agent-modal-field">
+            <label htmlFor="agent-desc">职责说明</label>
+            <TextField id="agent-desc" value={agentDesc} placeholder="简述擅长场景"
+              onChange={(e) => setAgentDesc(e.target.value)} />
+          </div>
+
+          <div className="agent-modal-grid">
+            <div className="agent-modal-field">
+              <label htmlFor="agent-provider">执行器</label>
+              <CapsuleSelect id="agent-provider" variant="compact"
+                selectedLabel={selectedProvider ? `${selectedProvider.name}${selectedProvider.available ? "" : " (未就绪)"}` : "选择执行器"}
+                value={agentProviderId}
+                onChange={(e) => setAgentProviderId(e.target.value)}>
+                {(bundle?.providers ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}{p.available ? "" : " (未就绪)"}
+                  </option>
+                ))}
+              </CapsuleSelect>
+            </div>
+            <div className="agent-modal-field">
+              <label htmlFor="agent-policy">工作区隔离策略</label>
+              <CapsuleSelect id="agent-policy" variant="compact"
+                selectedLabel={WORKSPACE_POLICY_LABELS[agentPolicy]}
+                value={agentPolicy}
+                onChange={(e) => setAgentPolicy(e.target.value as WorkspacePolicy)}>
+                <option value="isolated_dir">{WORKSPACE_POLICY_LABELS.isolated_dir}</option>
+                <option value="git_worktree">{WORKSPACE_POLICY_LABELS.git_worktree}</option>
+                <option value="shared">{WORKSPACE_POLICY_LABELS.shared}</option>
+              </CapsuleSelect>
+            </div>
+          </div>
+
+          <div className="agent-modal-field">
+            <label htmlFor="agent-cwd">默认工作目录（可选）</label>
+            <TextField id="agent-cwd" value={agentCwd} placeholder="/path/to/workspace"
+              onChange={(e) => setAgentCwd(e.target.value)} />
+          </div>
+
+          <div className="agent-modal-field">
+            <label htmlFor="agent-prompt">角色提示词</label>
+            <textarea id="agent-prompt" className="keyline-input agent-modal-textarea" rows={3}
+              value={agentPrompt} placeholder="定义输出规范、审校标准与协作偏好…"
+              onChange={(e) => setAgentPrompt(e.target.value)} />
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={modal === "team"}
+        title="新建协作群聊"
+        description="组建多角色团队，总控自动拆解任务、分配专职执行器并在交付前触发审校闭环。"
+        onCancel={() => setModal(null)}
+        actions={(
+          <>
+            <Button variant="text" onClick={() => setModal(null)}>取消</Button>
+            <Button variant="filled" disabled={!teamTitle.trim()} onClick={() => { void submitTeamForm(); }}>
+              创建群聊
+            </Button>
+          </>
+        )}
+      >
+        <form className="agent-modal-form" onSubmit={(e) => { void submitTeamForm(e); }}>
+          <div className="agent-modal-field">
+            <label htmlFor="team-title">群聊名称</label>
+            <TextField id="team-title" required value={teamTitle} placeholder="例如：新品发布冲刺群"
+              onChange={(e) => setTeamTitle(e.target.value)} />
+          </div>
+
+          <div className="agent-modal-grid">
+            <div className="agent-modal-field">
+              <label htmlFor="team-leader">总控 (Leader)</label>
+              <CapsuleSelect id="team-leader" variant="compact"
+                selectedLabel={selectedLeader?.name ?? "选择总控"}
+                value={teamLeaderId}
+                onChange={(e) => setTeamLeaderId(e.target.value)}>
+                {(bundle?.agents ?? []).map((a) => (
+                  <option key={a.id} value={a.id}>{a.name}</option>
+                ))}
+              </CapsuleSelect>
+            </div>
+            <div className="agent-modal-field">
+              <label htmlFor="team-reviewer">默认审校 (Reviewer)</label>
+              <CapsuleSelect id="team-reviewer" variant="compact"
+                selectedLabel={selectedReviewer?.name ?? "无审校"}
+                value={teamReviewerId}
+                onChange={(e) => setTeamReviewerId(e.target.value)}>
+                <option value="">无审校</option>
+                {(bundle?.agents ?? []).map((a) => (
+                  <option key={a.id} value={a.id}>{a.name}</option>
+                ))}
+              </CapsuleSelect>
+            </div>
+          </div>
+
+          <div className="agent-modal-field">
+            <span className="agent-modal-field-label">执行成员 (Workers)</span>
+            <div className="agent-modal-chips">
+              {(bundle?.agents ?? []).map((a) => {
+                const selected = teamWorkerIds.includes(a.id);
+                return (
+                  <Button key={a.id} variant={selected ? "filled" : "capsule"} size="small"
+                    aria-pressed={selected}
+                    onClick={() => setTeamWorkerIds((prev) => selected ? prev.filter((x) => x !== a.id) : [...prev, a.id])}>
+                    {a.name}
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="agent-modal-grid">
+            <div className="agent-modal-field">
+              <label htmlFor="team-cwd">共享工作目录（可选）</label>
+              <TextField id="team-cwd" value={teamCwd} placeholder="/path/to/project"
+                onChange={(e) => setTeamCwd(e.target.value)} />
+            </div>
+            <div className="agent-modal-field">
+              <label htmlFor="team-rounds">最大自动打回轮数</label>
+              <TextField id="team-rounds" type="number" min={1} max={10} value={teamMaxReviews}
+                onChange={(e) => setTeamMaxReviews(Number(e.target.value) || 3)} />
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={modal === "task"}
+        title="新建频道任务"
+        description="派发给指定专职智能体后台执行，可选填前置依赖形成 DAG 流水线。"
+        onCancel={() => setModal(null)}
+        actions={(
+          <>
+            <Button variant="text" onClick={() => setModal(null)}>取消</Button>
+            <Button variant="filled" disabled={!taskTitle.trim() || !taskText.trim()}
+              onClick={() => { void submitTaskForm(); }}>
+              创建并入队
+            </Button>
+          </>
+        )}
+      >
+        <form className="agent-modal-form" onSubmit={(e) => { void submitTaskForm(e); }}>
+          <div className="agent-modal-field">
+            <label htmlFor="task-title">任务标题</label>
+            <TextField id="task-title" required value={taskTitle} placeholder="例如：生成产品演示 PPT 大纲"
+              onChange={(e) => setTaskTitle(e.target.value)} />
+          </div>
+
+          <div className="agent-modal-field">
+            <label htmlFor="task-text">任务要求</label>
+            <textarea id="task-text" className="keyline-input agent-modal-textarea" required rows={4}
+              value={taskText} placeholder="说明交付物、验收标准与参考文件…"
+              onChange={(e) => setTaskText(e.target.value)} />
+          </div>
+
+          <div className="agent-modal-grid">
+            <div className="agent-modal-field">
+              <label htmlFor="task-assignee">指派智能体</label>
+              <CapsuleSelect id="task-assignee" variant="compact"
+                selectedLabel={selectedTaskAssignee?.name ?? "默认频道主智能体"}
+                value={taskAssigneeId}
+                onChange={(e) => setTaskAssigneeId(e.target.value)}>
+                <option value="">默认频道主智能体</option>
+                {(bundle?.agents ?? []).map((a) => (
+                  <option key={a.id} value={a.id}>{a.name}</option>
+                ))}
+              </CapsuleSelect>
+            </div>
+            <div className="agent-modal-field">
+              <label htmlFor="task-dep">前置依赖（可选）</label>
+              <CapsuleSelect id="task-dep" variant="compact"
+                selectedLabel={selectedDepTask?.title ?? "无前置依赖"}
+                value={taskDepId}
+                onChange={(e) => setTaskDepId(e.target.value)}>
+                <option value="">无前置依赖</option>
+                {(bundle?.snapshot.tasks ?? []).map((t) => (
+                  <option key={t.id} value={t.id}>{t.title}</option>
+                ))}
+              </CapsuleSelect>
+            </div>
+          </div>
+        </form>
+      </Modal>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <main className="launcher agent-view agent-multi-view" onKeyDown={handleShellKeyDown}>
+        <ExtensionViewHeader title={currentChannel?.title ?? "Agent"} onBack={onBack ?? (() => {})}>
+          <div className="agent-header-actions">
+            <Tooltip content={railOpen ? "收起频道栏" : "展开频道栏"} renderAnchor={(props) => (
+              <Button {...props} variant="text" aria-label="频道栏" aria-pressed={railOpen} onClick={toggleRail}>
+                <SidebarIcon />频道
+              </Button>
+            )} />
+            <Tooltip content="在独立窗口打开工作台" renderAnchor={(props) => (
+              <Button {...props} variant="text" aria-label="独立窗口" onClick={() => { void popOutWindow(); }}>
+                <PopOutIcon />独立窗口
+              </Button>
+            )} />
+            <Button variant="text"
+              onClick={() => { void invoke("show_settings", { page: "agent" }).catch((f) => setError(errorText(f))); }}>
+              设置
+            </Button>
+            <Tooltip content={layout.open ? "收起工作台" : "展开工作台"} renderAnchor={(props) => (
+              <Button {...props} className="agent-workbench-toggle" variant="text"
+                aria-label="工作台" aria-expanded={layout.open} aria-controls={workbenchId}
+                onClick={() => layout.show(!layout.open, true)}>
+                <WorkbenchIcon />工作台
+                {pendingCount > 0 && <span className="agent-wb-approval-count">{pendingCount}</span>}
+              </Button>
+            )} />
+          </div>
+        </ExtensionViewHeader>
+        {chatAndWorkbench}
+        {modals}
+      </main>
+    );
+  }
+
+  return (
+    <div className="agent-standalone-shell agent-view agent-multi-view" onKeyDown={handleShellKeyDown}>
+      <aside className="agent-standalone-sidebar" aria-label="频道与智能体">
+        <div className="agent-standalone-drag" data-tauri-drag-region />
+        {channelListContent}
+      </aside>
+      <section className="agent-standalone-main">
+        <header className="agent-standalone-header" data-tauri-drag-region>
+          <div className="agent-standalone-heading" data-tauri-drag-region>
+            <h1 data-tauri-drag-region>{currentChannel?.title ?? "Agent 工作台"}</h1>
+            <span className="agent-standalone-meta" data-tauri-drag-region>
+              {currentChannel?.kind === "team"
+                ? `${currentChannel.members?.length ?? 1} 位协作角色`
+                : (primaryProvider?.name ?? "Keyline API")}
+            </span>
+          </div>
+          <div className="agent-header-actions">
+            <Button variant="text" aria-pressed={pinnedTop} onClick={() => { void toggleAlwaysOnTop(); }}>
+              {pinnedTop ? "取消置顶" : "置顶"}
+            </Button>
+            <Button variant="text"
+              onClick={() => { void invoke("show_settings", { page: "agent" }).catch((f) => setError(errorText(f))); }}>
+              设置
+            </Button>
+            <Tooltip content={layout.open ? "收起工作台" : "展开工作台"} renderAnchor={(props) => (
+              <Button {...props} className="agent-workbench-toggle" variant="text"
+                aria-label="工作台" aria-expanded={layout.open} aria-controls={workbenchId}
+                onClick={() => layout.show(!layout.open, true)}>
+                <WorkbenchIcon />工作台
+                {pendingCount > 0 && <span className="agent-wb-approval-count">{pendingCount}</span>}
+              </Button>
+            )} />
+          </div>
+        </header>
+        {chatAndWorkbench}
+      </section>
+      {modals}
     </div>
   );
 }
