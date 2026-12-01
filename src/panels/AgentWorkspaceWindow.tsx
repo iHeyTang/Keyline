@@ -717,24 +717,6 @@ export function AgentWorkspaceWindow({
       )}
 
       <div className="agent-main-chat" inert={layout.compact && layout.open}>
-        {(currentChannel?.defaultCwd || primaryProvider || currentChannel?.kind === "team") && (
-          <div className="agent-channel-strip">
-            <span className="agent-channel-strip-pill">
-              {currentChannel?.kind === "team"
-                ? `团队 · ${currentChannel.members?.length ?? 1} 角色`
-                : (primaryProvider?.name ?? "Keyline API")}
-            </span>
-            {primaryAgent?.workspacePolicy && currentChannel?.kind !== "team" && (
-              <span>{WORKSPACE_POLICY_LABELS[primaryAgent.workspacePolicy]}</span>
-            )}
-            {currentChannel?.defaultCwd && (
-              <span className="agent-channel-strip-path" title={currentChannel.defaultCwd}>
-                {currentChannel.defaultCwd}
-              </span>
-            )}
-          </div>
-        )}
-
         {error && <div className="agent-notice-banner" role="alert">{error}</div>}
 
         <div className="agent-conversation">
@@ -1154,15 +1136,17 @@ export function AgentWorkspaceWindow({
 
   const modals = (
     <>
-      <Modal
-        open={modal === "agent"}
+      {modal === "agent" && <Modal
+        open
+        className="agent-form-modal"
         title="新建专职智能体"
         description="绑定本机已登录的 CLI / ACP 工具或内置 API，定制专属角色与工作区隔离策略。"
         onCancel={() => setModal(null)}
         actions={(
           <>
             <Button variant="text" onClick={() => setModal(null)}>取消</Button>
-            <Button variant="filled" disabled={!agentName.trim() || !agentSlug.trim()}
+            <Button variant="filled" className="agent-modal-primary"
+              disabled={!agentName.trim() || !agentSlug.trim()}
               onClick={() => { void submitAgentForm(); }}>
               创建
             </Button>
@@ -1173,7 +1157,7 @@ export function AgentWorkspaceWindow({
           <div className="agent-modal-grid">
             <div className="agent-modal-field">
               <label htmlFor="agent-name">名称</label>
-              <TextField id="agent-name" required value={agentName} placeholder="例如：前端工程师"
+              <TextField id="agent-name" required autoFocus value={agentName} placeholder="例如：前端工程师"
                 onChange={(e) => setAgentName(e.target.value)} />
             </div>
             <div className="agent-modal-field">
@@ -1192,7 +1176,7 @@ export function AgentWorkspaceWindow({
           <div className="agent-modal-grid">
             <div className="agent-modal-field">
               <label htmlFor="agent-provider">执行器</label>
-              <CapsuleSelect id="agent-provider" variant="compact"
+              <CapsuleSelect id="agent-provider" className="agent-modal-select" variant="compact"
                 selectedLabel={selectedProvider ? `${selectedProvider.name}${selectedProvider.available ? "" : " (未就绪)"}` : "选择执行器"}
                 value={agentProviderId}
                 onChange={(e) => setAgentProviderId(e.target.value)}>
@@ -1205,7 +1189,7 @@ export function AgentWorkspaceWindow({
             </div>
             <div className="agent-modal-field">
               <label htmlFor="agent-policy">工作区隔离策略</label>
-              <CapsuleSelect id="agent-policy" variant="compact"
+              <CapsuleSelect id="agent-policy" className="agent-modal-select" variant="compact"
                 selectedLabel={WORKSPACE_POLICY_LABELS[agentPolicy]}
                 value={agentPolicy}
                 onChange={(e) => setAgentPolicy(e.target.value as WorkspacePolicy)}>
@@ -1229,17 +1213,19 @@ export function AgentWorkspaceWindow({
               onChange={(e) => setAgentPrompt(e.target.value)} />
           </div>
         </form>
-      </Modal>
+      </Modal>}
 
-      <Modal
-        open={modal === "team"}
+      {modal === "team" && <Modal
+        open
+        className="agent-form-modal"
         title="新建协作群聊"
         description="组建多角色团队，总控自动拆解任务、分配专职执行器并在交付前触发审校闭环。"
         onCancel={() => setModal(null)}
         actions={(
           <>
             <Button variant="text" onClick={() => setModal(null)}>取消</Button>
-            <Button variant="filled" disabled={!teamTitle.trim()} onClick={() => { void submitTeamForm(); }}>
+            <Button variant="filled" className="agent-modal-primary"
+              disabled={!teamTitle.trim()} onClick={() => { void submitTeamForm(); }}>
               创建群聊
             </Button>
           </>
@@ -1248,14 +1234,14 @@ export function AgentWorkspaceWindow({
         <form className="agent-modal-form" onSubmit={(e) => { void submitTeamForm(e); }}>
           <div className="agent-modal-field">
             <label htmlFor="team-title">群聊名称</label>
-            <TextField id="team-title" required value={teamTitle} placeholder="例如：新品发布冲刺群"
+            <TextField id="team-title" required autoFocus value={teamTitle} placeholder="例如：新品发布冲刺群"
               onChange={(e) => setTeamTitle(e.target.value)} />
           </div>
 
           <div className="agent-modal-grid">
             <div className="agent-modal-field">
               <label htmlFor="team-leader">总控 (Leader)</label>
-              <CapsuleSelect id="team-leader" variant="compact"
+              <CapsuleSelect id="team-leader" className="agent-modal-select" variant="compact"
                 selectedLabel={selectedLeader?.name ?? "选择总控"}
                 value={teamLeaderId}
                 onChange={(e) => setTeamLeaderId(e.target.value)}>
@@ -1266,7 +1252,7 @@ export function AgentWorkspaceWindow({
             </div>
             <div className="agent-modal-field">
               <label htmlFor="team-reviewer">默认审校 (Reviewer)</label>
-              <CapsuleSelect id="team-reviewer" variant="compact"
+              <CapsuleSelect id="team-reviewer" className="agent-modal-select" variant="compact"
                 selectedLabel={selectedReviewer?.name ?? "无审校"}
                 value={teamReviewerId}
                 onChange={(e) => setTeamReviewerId(e.target.value)}>
@@ -1307,17 +1293,19 @@ export function AgentWorkspaceWindow({
             </div>
           </div>
         </form>
-      </Modal>
+      </Modal>}
 
-      <Modal
-        open={modal === "task"}
+      {modal === "task" && <Modal
+        open
+        className="agent-form-modal"
         title="新建频道任务"
         description="派发给指定专职智能体后台执行，可选填前置依赖形成 DAG 流水线。"
         onCancel={() => setModal(null)}
         actions={(
           <>
             <Button variant="text" onClick={() => setModal(null)}>取消</Button>
-            <Button variant="filled" disabled={!taskTitle.trim() || !taskText.trim()}
+            <Button variant="filled" className="agent-modal-primary"
+              disabled={!taskTitle.trim() || !taskText.trim()}
               onClick={() => { void submitTaskForm(); }}>
               创建并入队
             </Button>
@@ -1327,7 +1315,7 @@ export function AgentWorkspaceWindow({
         <form className="agent-modal-form" onSubmit={(e) => { void submitTaskForm(e); }}>
           <div className="agent-modal-field">
             <label htmlFor="task-title">任务标题</label>
-            <TextField id="task-title" required value={taskTitle} placeholder="例如：生成产品演示 PPT 大纲"
+            <TextField id="task-title" required autoFocus value={taskTitle} placeholder="例如：生成产品演示 PPT 大纲"
               onChange={(e) => setTaskTitle(e.target.value)} />
           </div>
 
@@ -1341,7 +1329,7 @@ export function AgentWorkspaceWindow({
           <div className="agent-modal-grid">
             <div className="agent-modal-field">
               <label htmlFor="task-assignee">指派智能体</label>
-              <CapsuleSelect id="task-assignee" variant="compact"
+              <CapsuleSelect id="task-assignee" className="agent-modal-select" variant="compact"
                 selectedLabel={selectedTaskAssignee?.name ?? "默认频道主智能体"}
                 value={taskAssigneeId}
                 onChange={(e) => setTaskAssigneeId(e.target.value)}>
@@ -1353,7 +1341,7 @@ export function AgentWorkspaceWindow({
             </div>
             <div className="agent-modal-field">
               <label htmlFor="task-dep">前置依赖（可选）</label>
-              <CapsuleSelect id="task-dep" variant="compact"
+              <CapsuleSelect id="task-dep" className="agent-modal-select" variant="compact"
                 selectedLabel={selectedDepTask?.title ?? "无前置依赖"}
                 value={taskDepId}
                 onChange={(e) => setTaskDepId(e.target.value)}>
@@ -1365,7 +1353,7 @@ export function AgentWorkspaceWindow({
             </div>
           </div>
         </form>
-      </Modal>
+      </Modal>}
     </>
   );
 
