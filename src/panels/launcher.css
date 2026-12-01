@@ -36,6 +36,82 @@
 
 .launcher-agent-shortcut { flex: none; }
 
+.launcher-agent-shelf {
+  margin-bottom: var(--keyline-space-6);
+}
+
+.launcher-agent-shelf-head {
+  padding-top: var(--keyline-space-8);
+  padding-bottom: var(--keyline-space-6);
+}
+
+.launcher-agent-shelf-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--keyline-space-4);
+}
+
+.launcher-agent-status-btn {
+  color: var(--system-accent);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.launcher-agent-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--keyline-space-6);
+  padding: 2px var(--keyline-space-12) var(--keyline-space-8);
+}
+
+.launcher-agent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--keyline-space-6);
+  min-height: 29px;
+  padding: 4px var(--keyline-space-10);
+  border: 1px solid var(--glass-separator);
+  border-radius: var(--keyline-radius-pill);
+  background: var(--glass-control);
+  color: var(--glass-label);
+  font-size: var(--keyline-font-size-label);
+  font-weight: var(--keyline-font-weight-medium);
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.launcher-agent-pill:hover {
+  background: var(--glass-selection);
+  border-color: color-mix(in srgb, var(--glass-label) 14%, transparent);
+}
+
+.launcher-agent-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--keyline-radius-pill);
+  background: color-mix(in srgb, var(--glass-secondary) 45%, transparent);
+}
+
+.launcher-agent-dot[data-ready="true"] {
+  background: var(--system-positive);
+}
+
+.launcher-agent-dot[data-kind="team"] {
+  background: var(--system-accent);
+}
+
+.launcher-agent-pill-meta {
+  font-size: var(--keyline-font-size-micro);
+  font-weight: var(--keyline-font-weight-regular);
+  color: var(--glass-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.launcher-agent-pill-meta[data-active="true"] {
+  color: var(--system-accent);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
 .results-header {
   display: flex;
   justify-content: space-between;

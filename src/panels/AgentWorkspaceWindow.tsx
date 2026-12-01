@@ -27,6 +27,8 @@ import "./agent-workspace.css";
 
 export interface AgentWorkspaceProps {
   embedded?: boolean;
+  initialChannelId?: string;
+  initialAgentId?: string;
   draft?: AgentDraft;
   onDraftChange?: DraftUpdate;
   searchSubmission?: AgentDraft;
@@ -63,7 +65,6 @@ type RightTab = "tasks" | "team" | "approvals" | "artifacts";
 
 const DEFAULT_CHANNEL = "channel:general";
 const LAST_CHANNEL_KEY = "keyline.agent.lastChannelId";
-const RAIL_OPEN_KEY = "keyline.agent.channelRailOpen";
 const clockFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 const WORKSPACE_POLICY_LABELS: Record<WorkspacePolicy, string> = {
@@ -117,20 +118,6 @@ function readStoredChannel() {
   try { return localStorage.getItem(LAST_CHANNEL_KEY) || DEFAULT_CHANNEL; } catch { return DEFAULT_CHANNEL; }
 }
 
-function readRailPreference() {
-  try { return localStorage.getItem(RAIL_OPEN_KEY) !== "false"; } catch { return true; }
-}
-
-function SidebarIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-      strokeWidth="1.25" strokeLinejoin="round" aria-hidden="true">
-      <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
-      <path d="M6.25 3v10" />
-    </svg>
-  );
-}
-
 function PlusIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
@@ -151,15 +138,17 @@ function PopOutIcon() {
 
 export function AgentWorkspaceWindow({
   embedded = false,
+  initialChannelId,
+  initialAgentId,
   draft: controlledDraft,
   onDraftChange,
   searchSubmission,
   onTakeSearchSubmission,
   onBack,
+  onOpenExtension,
 }: AgentWorkspaceProps = {}) {
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
-  const [channelId, setChannelIdState] = useState<string>(readStoredChannel);
-  const [railOpen, setRailOpen] = useState<boolean>(readRailPreference);
+  const [channelId, setChannelIdState] = useState<string>(() => initialChannelId || readStoredChannel());
   const [rightTab, setRightTab] = useState<RightTab>("tasks");
   const [pinnedTop, setPinnedTop] = useState(false);
   const [localDraft, setLocalDraft] = useState<AgentDraft>(emptyAgentDraft);
@@ -172,14 +161,6 @@ export function AgentWorkspaceWindow({
   const setChannelId = useCallback((id: string) => {
     setChannelIdState(id);
     try { localStorage.setItem(LAST_CHANNEL_KEY, id); } catch { /* ignore */ }
-  }, []);
-
-  const toggleRail = useCallback(() => {
-    setRailOpen((prev) => {
-      const next = !prev;
-      try { localStorage.setItem(RAIL_OPEN_KEY, String(next)); } catch { /* ignore */ }
-      return next;
-    });
   }, []);
 
   const layout = useWorkbenchLayout();
@@ -387,14 +368,47 @@ export function AgentWorkspaceWindow({
     }
   }, [loadBundle]);
 
+  const resolvedInitialAgentRef = useRef<string | undefined>(undefined);
+  const waitingInitialAgent = Boolean(
+    initialAgentId && resolvedInitialAgentRef.current !== initialAgentId,
+  );
+
+  useEffect(() => {
+    if (!initialAgentId || !bundle || resolvedInitialAgentRef.current === initialAgentId) return;
+    const targetAgent = bundle.agents.find((a) => a.id === initialAgentId);
+    if (!targetAgent) {
+      resolvedInitialAgentRef.current = initialAgentId;
+      return;
+    }
+    const existing = bundle.channels.find((c) => c.kind === "direct" && c.primaryAgentId === targetAgent.id);
+    if (existing) {
+      resolvedInitialAgentRef.current = initialAgentId;
+      if (existing.id !== channelId) setChannelId(existing.id);
+      return;
+    }
+    resolvedInitialAgentRef.current = initialAgentId;
+    void workspaceRpc<Channel>("channel_create", {
+      kind: "direct",
+      title: targetAgent.name,
+      description: targetAgent.description,
+      primaryAgentId: targetAgent.id,
+      defaultCwd: targetAgent.defaultCwd,
+    }).then((created) => {
+      setChannelId(created.id);
+      return loadBundle(created.id);
+    }).catch((failure) => setError(errorText(failure)));
+  }, [initialAgentId, bundle, channelId, setChannelId, loadBundle]);
+
   const consumedSearchId = useRef<string | null>(null);
   useEffect(() => {
-    if (!embedded || !searchSubmission || !currentChannel) return;
+    if (!embedded || !searchSubmission || !currentChannel || waitingInitialAgent) return;
+    if (initialChannelId && currentChannel.id !== initialChannelId) return;
+    if (initialAgentId && currentChannel.primaryAgentId !== initialAgentId) return;
     if (consumedSearchId.current === searchSubmission.requestId) return;
     consumedSearchId.current = searchSubmission.requestId;
     onTakeSearchSubmission?.(searchSubmission);
     void sendPayload(searchSubmission, currentChannel.id).catch(() => {});
-  }, [embedded, searchSubmission, currentChannel, onTakeSearchSubmission, sendPayload]);
+  }, [embedded, searchSubmission, currentChannel, waitingInitialAgent, initialChannelId, initialAgentId, onTakeSearchSubmission, sendPayload]);
 
   const handleComposerSubmit = async (submission: AgentDraft) => {
     if (sending || !currentChannel) return;
@@ -404,12 +418,13 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const popOutWindow = async () => {
+  const popOutWindow = async (extraTarget: Partial<WorkspaceOpenTarget> = {}) => {
     try {
       await invoke("agent_workspace_open", {
         target: {
           channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
           ...(activeDraft.text.trim() ? { draftText: activeDraft.text.trim() } : {}),
+          ...extraTarget,
         },
       });
       updateDraft(emptyAgentDraft());
@@ -778,13 +793,7 @@ export function AgentWorkspaceWindow({
 
   const chatAndWorkbench = (
     <div className="agent-workspace" data-compact={layout.compact} ref={layout.container}>
-      {embedded && (
-        <aside className="agent-channel-rail" data-open={railOpen} aria-label="频道与智能体">
-          {channelListContent}
-        </aside>
-      )}
-
-      <div className="agent-main-chat" inert={layout.compact && layout.open}>
+      <div className="agent-main-chat" inert={!embedded && layout.compact && layout.open}>
         <div className="agent-conversation">
           <div className="agent-history" ref={historyRef} role="region" aria-label="对话记录" tabIndex={0}
             onScroll={(event) => {
@@ -850,11 +859,19 @@ export function AgentWorkspaceWindow({
                             </article>
                           ))}
 
-                          {run.artifacts.length > 0 && (
+                          {(run.artifacts.length > 0 || (run.extensions && run.extensions.length > 0)) && (
                             <div className="agent-artifacts">
                               {run.artifacts.map((art) => (
                                 <AgentArtifactCard key={art.id} artifact={art}
                                   onOpenPreview={() => openArtifactInWorkbench(art)} />
+                              ))}
+                              {run.extensions?.map((ext) => (
+                                <div key={`${ext.extensionId}:${ext.title}:${ext.input}`} className="agent-artifact">
+                                  <span className="agent-artifact-name">{ext.title}</span>
+                                  {onOpenExtension && (
+                                    <Button variant="capsule" onClick={() => { void onOpenExtension(ext); }}>打开</Button>
+                                  )}
+                                </div>
                               ))}
                             </div>
                           )}
@@ -982,9 +999,10 @@ export function AgentWorkspaceWindow({
         />
       </div>
 
-      {/* Right Column: Native Frosted WorkbenchPanel */}
-      <aside className="agent-workbench" id={workbenchId} aria-label="协作工作台"
-        data-open={layout.open} data-resizing={resizingWorkbench || undefined} inert={!layout.open}
+      {/* Right Column: Native Frosted WorkbenchPanel (standalone window always; embedded popup only when previewing an artifact) */}
+      {(!embedded || previewArtifact) && <aside className="agent-workbench" id={workbenchId} aria-label="协作工作台"
+        data-open={embedded ? Boolean(previewArtifact) : layout.open} data-resizing={resizingWorkbench || undefined}
+        inert={embedded ? !previewArtifact : !layout.open}
         style={{ "--workbench-width": `${layout.width}px` } as CSSProperties}>
         {!layout.compact && (
           <div className="agent-workbench-divider" role="separator" aria-label="调整工作台宽度"
@@ -1243,7 +1261,7 @@ export function AgentWorkspaceWindow({
             </div>
           )}
         </WorkbenchPanel>
-      </aside>
+      </aside>}
     </div>
   );
 
@@ -1470,33 +1488,67 @@ export function AgentWorkspaceWindow({
     </>
   );
 
+  const switcherValue = currentChannel?.kind === "team"
+    ? `channel:${currentChannel.id}`
+    : primaryAgent
+      ? `agent:${primaryAgent.id}`
+      : `channel:${currentChannel?.id ?? DEFAULT_CHANNEL}`;
+
+  const switcherLabel = currentChannel?.kind === "team"
+    ? `群聊 · ${currentChannel.title}`
+    : primaryAgent
+      ? `${primaryAgent.name}${primaryProvider && primaryProvider.kind !== "builtin_api" ? ` · ${primaryProvider.preset ?? "CLI"}` : ""}`
+      : (currentChannel?.title ?? "通用助手");
+
+  const handleQuickSwitch = (value: string) => {
+    if (value.startsWith("channel:")) {
+      setChannelId(value.slice("channel:".length));
+    } else if (value.startsWith("agent:")) {
+      const targetId = value.slice("agent:".length);
+      const agent = agentsById.get(targetId);
+      if (agent) void openDirectForAgent(agent);
+    }
+  };
+
   if (embedded) {
     return (
       <main className="launcher agent-view agent-multi-view" onKeyDown={handleShellKeyDown}>
         <ExtensionViewHeader title={currentChannel?.title ?? "Agent"} onBack={onBack ?? (() => {})}>
           <div className="agent-header-actions">
-            <Tooltip content={railOpen ? "收起频道栏" : "展开频道栏"} renderAnchor={(props) => (
-              <Button {...props} variant="text" aria-label="频道栏" aria-pressed={railOpen} onClick={toggleRail}>
-                <SidebarIcon />频道
+            <CapsuleSelect variant="compact" aria-label="切换智能体或群聊"
+              selectedLabel={switcherLabel}
+              value={switcherValue}
+              onChange={(event) => handleQuickSwitch(event.target.value)}>
+              {teamChannels.length > 0 && (
+                <optgroup label="协作群聊">
+                  {teamChannels.map((ch) => (
+                    <option key={ch.id} value={`channel:${ch.id}`}>群聊 · {ch.title}</option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="专职智能体">
+                {(bundle?.agents ?? []).map((agent) => {
+                  const provider = providersById.get(agent.runtimeProviderId);
+                  const suffix = provider && provider.kind !== "builtin_api" ? ` · ${provider.preset ?? "CLI"}` : "";
+                  return <option key={agent.id} value={`agent:${agent.id}`}>{agent.name}{suffix}</option>;
+                })}
+              </optgroup>
+            </CapsuleSelect>
+            {pendingCount > 0 && (
+              <Button variant="capsule" size="small"
+                onClick={() => { void popOutWindow(); }}>
+                审批 {pendingCount}
               </Button>
-            )} />
-            <Tooltip content="在独立窗口打开工作台" renderAnchor={(props) => (
-              <Button {...props} variant="text" aria-label="独立窗口" onClick={() => { void popOutWindow(); }}>
-                <PopOutIcon />独立窗口
+            )}
+            <Tooltip content="在独立大窗管理多角色团队、任务板与本地 CLI" renderAnchor={(props) => (
+              <Button {...props} variant="text" aria-label="大窗工作台" onClick={() => { void popOutWindow(); }}>
+                <PopOutIcon />大窗工作台
               </Button>
             )} />
             <Button variant="text"
               onClick={() => { void invoke("show_settings", { page: "agent" }).catch((f) => setError(errorText(f))); }}>
               设置
             </Button>
-            <Tooltip content={layout.open ? "收起工作台" : "展开工作台"} renderAnchor={(props) => (
-              <Button {...props} className="agent-workbench-toggle" variant="text"
-                aria-label="工作台" aria-expanded={layout.open} aria-controls={workbenchId}
-                onClick={() => layout.show(!layout.open, true)}>
-                <WorkbenchIcon />工作台
-                {pendingCount > 0 && <span className="agent-wb-approval-count">{pendingCount}</span>}
-              </Button>
-            )} />
           </div>
         </ExtensionViewHeader>
         {chatAndWorkbench}
