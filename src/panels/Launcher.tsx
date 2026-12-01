@@ -2,18 +2,20 @@ import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayout
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ActionCapsule, Button, Menu, TextField } from "../../packages/ui/index.js";
-import type { ExtensionHandoff } from "../../packages/agent/protocol.ts";
+import type {
+  AgentProfile, ApprovalRequest, Channel, ExtensionHandoff, RuntimeProviderRecord,
+} from "../../packages/agent/protocol.ts";
 import { getClipboardImage } from "../shared/clipboard-image";
 import { createCommandUse, keepCommandOrder, launcherPreferenceScopes, rankCommands, useCommandPreferences,
   type CommandUse } from "../shared/command-preferences";
 import { searchEntries } from "../shared/search";
 import { ShortcutKeys } from "../shared/ShortcutKeys";
 import type { JsonValue, SearchContext } from "../../packages/sdk/index.js";
-import { applicationCommand, executeRaycastCommand, menuCommandId as rowId, raycastMenuCommand, requiresArguments,
-  type Application, type MenuCommand as Result, type PackageViewCommand } from "../extensions/commands";
+import { applicationCommand, executeRaycastCommand, menuCommandId as commandRowId, raycastMenuCommand, requiresArguments,
+  type Application, type MenuCommand, type PackageViewCommand } from "../extensions/commands";
 import { ExtensionActionMenu } from "../extensions/ExtensionActionMenu";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
-import { PinExtensionNavigation } from "../extensions/ExtensionViewHeader";
+import { AgentHandoffNavigation, PinExtensionNavigation } from "../extensions/ExtensionViewHeader";
 import { loadRegisteredExtensions, matchCommands, matchExtensionInput, openExtensionWithInput, restorePackageView, searchMatcherCandidates, searchRegisteredActions,
   type MatcherResult, type RegisteredExtension } from "../extensions/registry";
 import { ExtensionView } from "../extensions/raycast/ExtensionView";
@@ -22,6 +24,7 @@ import type { ExtensionCommand, OpenView, ViewAction } from "../extensions/rayca
 import { readContextSelection, type ContextHandoff } from "./context-handoff";
 import { createSelectionGlass } from "./selection-glass";
 import { addAgentDraftInput, emptyAgentDraft, type AgentDraft } from "./agent-draft";
+import { AgentGlyph } from "./AgentGlyph";
 import { AgentOpening } from "./AgentLoading";
 import { readAgentImage } from "./agent-image";
 import "./launcher.css";
@@ -29,6 +32,63 @@ import "./launcher.css";
 const AgentWorkspaceWindow = lazy(() =>
   import("./AgentWorkspaceWindow").then(({ AgentWorkspaceWindow }) => ({ default: AgentWorkspaceWindow })),
 );
+
+interface WorkspaceOverview {
+  channels: Channel[];
+  agents: AgentProfile[];
+  providers: RuntimeProviderRecord[];
+  approvals: ApprovalRequest[];
+  activeRunCounts: { total: number; byAgent: Record<string, number> };
+}
+
+interface AgentRouteResult {
+  kind: "agent-route";
+  id: string;
+  name: string;
+  subtitle?: string;
+  detail?: string;
+  location: string;
+  enterLabel: string;
+  channelId?: string;
+  agentId?: string;
+  promptText?: string;
+  sendImmediately?: boolean;
+}
+
+type Result = MenuCommand | AgentRouteResult;
+
+function rowId(entry: Result) {
+  return entry.kind === "agent-route" ? entry.id : commandRowId(entry);
+}
+
+function formatExtensionStateForAgent(title: string, state: JsonValue | undefined): string {
+  if (state === undefined || state === null) return `关于「${title}」：`;
+  if (typeof state === "string") {
+    const trimmed = state.trim();
+    return trimmed ? `来自「${title}」的内容：\n\n${trimmed.slice(0, 12_000)}` : `关于「${title}」：`;
+  }
+  if (typeof state === "object" && !Array.isArray(state)) {
+    const record = state as Record<string, JsonValue>;
+    const left = typeof record.left === "string" ? record.left.trim() : "";
+    const right = typeof record.right === "string" ? record.right.trim() : "";
+    if (left || right) {
+      return `来自「${title}」的对比内容：\n\n--- 左侧 ---\n${left.slice(0, 6_000)}\n\n--- 右侧 ---\n${right.slice(0, 6_000)}`;
+    }
+    for (const key of ["input", "text", "content", "json", "source", "query"]) {
+      const value = record[key];
+      if (typeof value === "string" && value.trim()) {
+        return `来自「${title}」的内容：\n\n${value.trim().slice(0, 12_000)}`;
+      }
+    }
+  }
+  try {
+    const serialized = JSON.stringify(state, null, 2);
+    if (serialized && serialized !== "{}" && serialized !== "[]") {
+      return `来自「${title}」的数据：\n\n\`\`\`json\n${serialized.slice(0, 12_000)}\n\`\`\``;
+    }
+  } catch { /* ignore */ }
+  return `关于「${title}」：`;
+}
 
 type SelectionMove = { source: "keyboard"; wrapped: boolean } | { source: "pointer" };
 type Selection = { index: number; resultId?: string; move?: SelectionMove; deliberate?: boolean };
@@ -71,10 +131,12 @@ const ResultRow = memo(function ResultRow({ entry, index, selected, feedback }: 
   return (
     <div id={rowId(entry)} data-result-index={index} role="option" aria-selected={selected} className="app-row"
       onMouseDown={(event) => event.preventDefault()}>
-      <span className={`app-icon ${entry.kind !== "app" && !entry.iconDataUrl ? "extension-icon" : ""}`} aria-hidden="true">
+      <span className={`app-icon ${entry.kind !== "app" && (entry.kind === "agent-route" || !entry.iconDataUrl) ? "extension-icon" : ""}`} aria-hidden="true">
         {entry.kind === "app"
           ? entry.application.icon ? <img src={entry.application.icon} alt="" draggable={false} /> : Array.from(entry.name)[0]?.toLocaleUpperCase()
-          : <ExtensionIcon dataUrl={entry.iconDataUrl} />}
+          : entry.kind === "agent-route"
+            ? <AgentGlyph size={19} />
+            : <ExtensionIcon dataUrl={entry.iconDataUrl} />}
       </span>
       <span className="app-name" title={entry.detail}>
         <span className="app-name-text">{entry.name}</span>
@@ -171,6 +233,8 @@ export function Launcher() {
   const [query, setQuery] = useState("");
   const [searchImage, setSearchImage] = useState<File>();
   const [agentOpen, setAgentOpen] = useState(false);
+  const [agentTarget, setAgentTarget] = useState<{ channelId?: string; agentId?: string }>({});
+  const [workspaceOverview, setWorkspaceOverview] = useState<WorkspaceOverview | null>(null);
   const [agentDraft, setAgentDraft] = useState<AgentDraft>(emptyAgentDraft);
   const [agentSearchSubmission, setAgentSearchSubmission] = useState<AgentDraft>();
   const [openView, setOpenView] = useState<OpenView | null>(null);
@@ -260,12 +324,73 @@ export function Launcher() {
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [matcherCandidates, matching, searchContext]);
 
+  const refreshWorkspaceOverview = useCallback(async () => {
+    if (!isTauri()) return;
+    try {
+      const next = await invoke<WorkspaceOverview>("agent_workspace_rpc", {
+        method: "channel_workspace_bundle",
+        args: {},
+      });
+      setWorkspaceOverview(next);
+    } catch { /* Non-fatal; launcher tools stay usable even if worker is starting. */ }
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri() || !panelActive) return;
+    void refreshWorkspaceOverview();
+    const unlisten = listen("agent-event", () => { void refreshWorkspaceOverview(); });
+    return () => { void unlisten.then((fn) => fn(), () => {}); };
+  }, [panelActive, refreshWorkspaceOverview]);
+
   const { resultGroups, results, resultIndices, preferenceScopes } = useMemo(() => {
-    const matches = searchImage && !query.trim() ? [] : searchEntries([
+    const trimmed = query.trim();
+    const mentionMatch = trimmed.match(/^@([a-z0-9_-]*)(?:\s+([\s\S]*))?$/i);
+    const providersById = new Map((workspaceOverview?.providers ?? []).map((p) => [p.id, p]));
+    const agentRouteEntries: AgentRouteResult[] = [];
+    if (mentionMatch) {
+      const token = (mentionMatch[1] ?? "").toLowerCase();
+      const body = (mentionMatch[2] ?? "").trim();
+      for (const ch of (workspaceOverview?.channels ?? []).filter((c) => c.kind === "team")) {
+        if (!token || ch.title.toLowerCase().includes(token)) {
+          agentRouteEntries.push({
+            kind: "agent-route",
+            id: `agent-route:channel:${ch.id}`,
+            name: body ? `发给群聊「${ch.title}」` : ch.title,
+            subtitle: body || `${ch.members?.length ?? 1} 位协作角色`,
+            location: "协作群聊",
+            enterLabel: body ? "发送" : "进入",
+            channelId: ch.id,
+            promptText: body || undefined,
+            sendImmediately: Boolean(body),
+          });
+        }
+      }
+      for (const ag of workspaceOverview?.agents ?? []) {
+        const hay = `${ag.slug} ${ag.name} ${ag.description}`.toLowerCase();
+        if (!token || hay.includes(token)) {
+          const provider = providersById.get(ag.runtimeProviderId);
+          agentRouteEntries.push({
+            kind: "agent-route",
+            id: `agent-route:agent:${ag.id}`,
+            name: body ? `发给 ${ag.name}` : `${ag.name} (@${ag.slug})`,
+            subtitle: body || ag.description || provider?.name,
+            location: provider && provider.kind !== "builtin_api" ? (provider.preset ?? "CLI") : "Agent",
+            enterLabel: body ? "发送" : "进入",
+            agentId: ag.id,
+            promptText: body || undefined,
+            sendImmediately: Boolean(body),
+          });
+        }
+      }
+    }
+
+    const matches = (searchImage && !trimmed) || mentionMatch ? [] : searchEntries([
       ...extensions.map((command) => raycastMenuCommand(command, "launcher")),
       ...(apps ?? []).map(applicationCommand),
     ], query);
-    const { commands, suggestions, attachmentMatches } = searchRegisteredActions(registered, searchContext, matchesByExtension);
+    const { commands, suggestions, attachmentMatches } = mentionMatch
+      ? { commands: [], suggestions: [], attachmentMatches: [] }
+      : searchRegisteredActions(registered, searchContext, matchesByExtension);
     const candidates = [
       ...attachmentMatches.map((entry) => ({ entry, score: 0 })),
       ...commands.map(({ entry, score }) => ({ entry, score: 10 + score })),
@@ -277,14 +402,41 @@ export function Launcher() {
     const entries = candidates.map(({ entry }) => entry);
     const scores = new Map(candidates.map(({ entry, score }) => [entry, score]));
     const held = lockedResults?.input === searchContext ? lockedResults : undefined;
-    const rank = (choices: Result[]) => held
+    const rank = (choices: MenuCommand[]) => held
       ? keepCommandOrder(choices, held.entries)
       : rankCommands(choices, preferenceScopes, history, (entry) => scores.get(entry) ?? 0);
-    const appGroup = { id: "applications", title: "应用", entries: rank(entries.filter((entry) => entry.kind === "app")) };
-    const extensionGroup = { id: "commands", title: "扩展命令", entries: rank(entries.filter((entry) => entry.kind !== "app")) };
-    const browsing = !query.trim() && !searchImage;
-    const groups = !browsing && entries[0]?.kind === "app" ? [appGroup, extensionGroup] : [extensionGroup, appGroup];
-    const resultGroups = groups.filter((group) => group.entries.length);
+    const appGroup: { id: string; title: string; entries: Result[] } = {
+      id: "applications", title: "应用", entries: rank(entries.filter((entry) => entry.kind === "app")),
+    };
+    const extensionGroup: { id: string; title: string; entries: Result[] } = {
+      id: "commands", title: "扩展命令", entries: rank(entries.filter((entry) => entry.kind !== "app")),
+    };
+    const agentGroup: { id: string; title: string; entries: Result[] } = {
+      id: "agents", title: "智能体", entries: agentRouteEntries,
+    };
+    const browsing = !trimmed && !searchImage;
+    const baseGroups = mentionMatch
+      ? [agentGroup]
+      : !browsing && entries[0]?.kind === "app"
+        ? [appGroup, extensionGroup]
+        : [extensionGroup, appGroup];
+    const resultGroups = baseGroups.filter((group) => group.entries.length);
+    if (!browsing && !mentionMatch && resultGroups.length === 0 && !matching) {
+      resultGroups.push({
+        id: "agent-fallback",
+        title: "交给智能体",
+        entries: [{
+          kind: "agent-route",
+          id: "agent-route:fallback",
+          name: trimmed ? `交给 Agent 处理` : "交给 Agent 分析当前图片",
+          subtitle: trimmed || searchImage?.name,
+          location: "Agent",
+          enterLabel: "发送",
+          promptText: query,
+          sendImmediately: true,
+        }],
+      });
+    }
     if (held && !browsing) {
       const position = (id: string) => held.groups.indexOf(id) < 0 ? held.groups.length : held.groups.indexOf(id);
       resultGroups.sort((left, right) => position(left.id) - position(right.id));
@@ -292,7 +444,7 @@ export function Launcher() {
     const results = resultGroups.flatMap<Result>((group) => group.entries);
     return { resultGroups, results, resultIndices: new Map(results.map((entry, index) => [rowId(entry), index])), preferenceScopes };
   }, [apps, currentMatches?.complete, extensions, history, lockedResults, matcherCandidates.length,
-    matchesByExtension, query, registered, searchContext, searchImage]);
+    matchesByExtension, matching, query, registered, searchContext, searchImage, workspaceOverview]);
   const lastSelection = useRef<{ selection: Selection; groups: typeof resultGroups } | null>(null);
   const selectedIndex = selectionIndex(selection, results.length, resultIndices);
   const selected = results[selectedIndex];
@@ -510,9 +662,9 @@ export function Launcher() {
       if (row?.offsetParent === viewport) glassMotion.place(glass, row.offsetTop, row.offsetHeight);
     });
     resize.observe(viewport, { box: "border-box" });
-    viewport.querySelectorAll(".launcher-result-group").forEach((group) => resize.observe(group, { box: "border-box" }));
+    viewport.querySelectorAll(".launcher-result-group, .launcher-agent-shelf").forEach((group) => resize.observe(group, { box: "border-box" }));
     return () => resize.disconnect();
-  }, [glassMotion, listVisible, resultGroups, resultIndices, results.length]);
+  }, [glassMotion, listVisible, resultGroups, resultIndices, results.length, workspaceOverview]);
 
   useEffect(() => {
     const updateMotion = () => {
@@ -593,8 +745,16 @@ export function Launcher() {
   function activate(entry: Result, deliberate: boolean) {
     if (pending.current) return;
     stopListScroll();
-    lockResults();
     setActionsOpen(false);
+    if (entry.kind === "agent-route") {
+      openAgent(
+        entry.sendImmediately ? "send" : "open",
+        { channelId: entry.channelId, agentId: entry.agentId },
+        entry.promptText,
+      );
+      return;
+    }
+    lockResults();
     const selection = createCommandUse(entry, preferenceScopes, results.length, deliberate);
     if ("run" in entry) {
       void action(async (isCurrent) => {
@@ -677,21 +837,41 @@ export function Launcher() {
     input.current?.focus({ preventScroll: true });
   }
 
-  function openAgent(mode: "open" | "draft" | "send" = "open") {
+  function openAgent(
+    mode: "open" | "draft" | "send" = "open",
+    target: { channelId?: string; agentId?: string } = {},
+    overrideText?: string,
+  ) {
     if (pending.current) return;
     stopListScroll();
     setActionsOpen(false);
     setBrandMenuOpen(false);
+    setAgentTarget(target);
+    const textToUse = overrideText ?? query;
     if (mode !== "open") {
       const attachments = searchImage ? [{
         id: crypto.randomUUID(), name: searchImage.name, type: searchImage.type, file: searchImage,
       }] : [];
-      if (mode === "send" && (query.trim() || attachments.length)) {
-        setAgentSearchSubmission({ requestId: crypto.randomUUID(), text: query, attachments });
+      if (mode === "send" && (textToUse.trim() || attachments.length)) {
+        setAgentSearchSubmission({ requestId: crypto.randomUUID(), text: textToUse, attachments });
       } else if (mode === "draft") {
-        setAgentDraft((draft) => addAgentDraftInput(draft, query, attachments));
+        setAgentDraft((draft) => addAgentDraftInput(draft, textToUse, attachments));
       }
     }
+    setAgentOpen(true);
+  }
+
+  function handoffExtensionToAgent(title: string, state?: JsonValue) {
+    stopDetail();
+    if (openView) {
+      const session = openView.session;
+      setOpenView(null);
+      void closeExtensionSession(session).catch(() => {});
+    }
+    setRegisteredView(null);
+    const prompt = formatExtensionStateForAgent(title, state);
+    setAgentDraft((draft) => addAgentDraftInput(draft, prompt, []));
+    setAgentTarget({});
     setAgentOpen(true);
   }
 
@@ -786,68 +966,76 @@ export function Launcher() {
     const back = () => {
       setAgentSearchSubmission(undefined);
       setAgentOpen(false);
+      void refreshWorkspaceOverview();
       requestAnimationFrame(restoreSearchFocus);
     };
     const takeSearchSubmission = (submission: AgentDraft) => {
       setAgentSearchSubmission(undefined);
-      setQuery((current) => current === submission.text ? "" : current);
+      setQuery((current) => (current === submission.text || current.trimStart().startsWith("@") ? "" : current));
       setSearchImage((current) => current === submission.attachments[0]?.file ? undefined : current);
       resetSearchResults();
     };
     return <Suspense fallback={<AgentOpening onBack={back} />}>
-      <AgentWorkspaceWindow embedded draft={agentDraft} onDraftChange={setAgentDraft}
+      <AgentWorkspaceWindow embedded
+        initialChannelId={agentTarget.channelId}
+        initialAgentId={agentTarget.agentId}
+        draft={agentDraft} onDraftChange={setAgentDraft}
         searchSubmission={agentSearchSubmission} onTakeSearchSubmission={takeSearchSubmission}
         onBack={back} onOpenExtension={openAgentExtension} />
     </Suspense>;
   }
 
-  if (registeredView) return <PinExtensionNavigation value={isTauri() ? {
-    launch: (state) => registeredView.action.pinnedLaunch(state === undefined ? registeredView.state : state),
-    onPinned: (state) => {
-      // A body that cannot export its draft keeps the original view available.
-      if (state === undefined) return;
-      stopDetail();
-      setRegisteredView(null);
-    },
-  } : null}>
-    {registeredView.action.render({
-      surface: "launcher", state: registeredView.state, onReady: detailReady, onUse: recordDetail,
-      onSaveViewState: state => setRegisteredView(current => current?.action === registeredView.action ? { ...current, state } : current),
-      onBack: () => {
+  if (registeredView) return <AgentHandoffNavigation value={{ handoff: handoffExtensionToAgent }}>
+    <PinExtensionNavigation value={isTauri() ? {
+      launch: (state) => registeredView.action.pinnedLaunch(state === undefined ? registeredView.state : state),
+      onPinned: (state) => {
+        // A body that cannot export its draft keeps the original view available.
+        if (state === undefined) return;
         stopDetail();
         setRegisteredView(null);
-        if (registeredView.backToAgent) setAgentOpen(true);
       },
-    })}
-  </PinExtensionNavigation>;
+    } : null}>
+      {registeredView.action.render({
+        surface: "launcher", state: registeredView.state, onReady: detailReady, onUse: recordDetail,
+        onSaveViewState: state => setRegisteredView(current => current?.action === registeredView.action ? { ...current, state } : current),
+        onBack: () => {
+          stopDetail();
+          setRegisteredView(null);
+          if (registeredView.backToAgent) setAgentOpen(true);
+        },
+      })}
+    </PinExtensionNavigation>
+  </AgentHandoffNavigation>;
 
   if (openView) {
-    return <PinExtensionNavigation value={isTauri() ? {
-      disabled: busy || Boolean(openView.result.confirmation),
-      launch: () => ({
-        kind: "raycast", command: openView.command, arguments: openView.arguments,
-        sourceSession: openView.session, result: openView.result,
-      }),
-      onPinned: () => {
-        stopDetail();
-        setOpenView(null);
-      },
-    } : null}><ExtensionView
-      view={openView}
-      busy={busy}
-      error={actionError}
-      onBack={() => {
-        stopDetail();
-        void action(async (isCurrent) => {
-          await closeExtensionSession(openView.session);
-          if (isCurrent()) setOpenView(null);
-        });
-      }}
-      onAction={(request) => runExtension(openView.command, openView.arguments, request)}
-      onCancelConfirmation={() => setOpenView((current) => current && ({
-        ...current, result: { ...current.result, confirmation: undefined },
-      }))}
-    /></PinExtensionNavigation>;
+    return <AgentHandoffNavigation value={{ handoff: handoffExtensionToAgent, disabled: busy }}>
+      <PinExtensionNavigation value={isTauri() ? {
+        disabled: busy || Boolean(openView.result.confirmation),
+        launch: () => ({
+          kind: "raycast", command: openView.command, arguments: openView.arguments,
+          sourceSession: openView.session, result: openView.result,
+        }),
+        onPinned: () => {
+          stopDetail();
+          setOpenView(null);
+        },
+      } : null}><ExtensionView
+        view={openView}
+        busy={busy}
+        error={actionError}
+        onBack={() => {
+          stopDetail();
+          void action(async (isCurrent) => {
+            await closeExtensionSession(openView.session);
+            if (isCurrent()) setOpenView(null);
+          });
+        }}
+        onAction={(request) => runExtension(openView.command, openView.arguments, request)}
+        onCancelConfirmation={() => setOpenView((current) => current && ({
+          ...current, result: { ...current.result, confirmation: undefined },
+        }))}
+      /></PinExtensionNavigation>
+    </AgentHandoffNavigation>;
   }
 
   const emptyText = matching ? "正在匹配扩展…" : searchImage
@@ -869,7 +1057,7 @@ export function Launcher() {
             aria-expanded={results.length > 0}
             aria-activedescendant={selectedRowId}
             aria-autocomplete="list"
-            placeholder="搜索应用或命令…"
+            placeholder="搜索工具、应用，或输入 @智能体 / 任务…"
             autoComplete="off"
             autoCapitalize="off"
             spellCheck={false}
@@ -923,6 +1111,60 @@ export function Launcher() {
             activate(entry, true);
           }}>
           <div ref={selectionGlass} className="launcher-selection-glass" aria-hidden="true" />
+          {!query.trim() && !searchImage && workspaceOverview && (
+            <section className="launcher-agent-shelf" aria-label="智能体与工作台">
+              <div className="results-header launcher-agent-shelf-head">
+                <span>智能体</span>
+                <div className="launcher-agent-shelf-actions">
+                  {workspaceOverview.activeRunCounts.total > 0 && (
+                    <Button variant="text" size="small" className="launcher-agent-status-btn"
+                      onClick={() => { void invoke("agent_workspace_open", { target: {} }).catch(() => {}); }}>
+                      {workspaceOverview.activeRunCounts.total} 运行中
+                    </Button>
+                  )}
+                  {workspaceOverview.approvals.length > 0 && (
+                    <Button variant="capsule" size="small"
+                      onClick={() => { void invoke("agent_workspace_open", { target: {} }).catch(() => {}); }}>
+                      待审批 {workspaceOverview.approvals.length}
+                    </Button>
+                  )}
+                  <Button variant="text" size="small"
+                    onClick={() => { void invoke("agent_workspace_open", { target: {} }).catch(() => {}); }}>
+                    大窗工作台 ↗
+                  </Button>
+                </div>
+              </div>
+              <div className="launcher-agent-pills">
+                {workspaceOverview.channels.filter((c) => c.kind === "team").map((ch) => (
+                  <button key={ch.id} type="button" className="launcher-agent-pill"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => openAgent("open", { channelId: ch.id })}>
+                    <span className="launcher-agent-dot" data-kind="team" aria-hidden="true" />
+                    <span>{ch.title}</span>
+                    <span className="launcher-agent-pill-meta">{ch.members?.length ?? 1}人</span>
+                  </button>
+                ))}
+                {workspaceOverview.agents.map((ag) => {
+                  const provider = workspaceOverview.providers.find((p) => p.id === ag.runtimeProviderId);
+                  const activeCount = workspaceOverview.activeRunCounts.byAgent[ag.id] ?? 0;
+                  const meta = activeCount > 0
+                    ? `${activeCount} 运行`
+                    : provider && provider.kind !== "builtin_api"
+                      ? (provider.preset ?? "CLI")
+                      : undefined;
+                  return (
+                    <button key={ag.id} type="button" className="launcher-agent-pill"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => openAgent("open", { agentId: ag.id })}>
+                      <span className="launcher-agent-dot" data-ready={provider?.available ? "true" : "false"} aria-hidden="true" />
+                      <span>{ag.name}</span>
+                      {meta && <span className="launcher-agent-pill-meta" data-active={activeCount > 0 ? "true" : undefined}>{meta}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
           {resultGroups.map((group) => (
             <div className="launcher-result-group" key={group.id} role="group" aria-labelledby={`results-${group.id}`}>
               <div className="results-header">
