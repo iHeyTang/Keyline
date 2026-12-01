@@ -212,6 +212,7 @@ function timeline(events: ActivityEvent[]) {
 
 export class AgentStore {
   private readonly db: DatabaseSync;
+  readonly dataDir: string;
   private readonly blobs: string;
   private readonly background: BackgroundStore;
   readonly memory: MemoryStore;
@@ -219,6 +220,7 @@ export class AgentStore {
   readonly workspace: WorkspaceStore;
 
   constructor(directory: string) {
+    this.dataDir = directory;
     this.blobs = join(directory, "artifacts");
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     mkdirSync(this.blobs, { recursive: true, mode: 0o700 });
@@ -652,6 +654,43 @@ export class AgentStore {
 
   nextBackgroundTask() {
     return this.background.nextTask();
+  }
+
+  queuedBackgroundTasks(limit = 32) {
+    return this.background.queuedTasks(limit);
+  }
+
+  requeueTaskWithFeedback(id: string, feedback: string) {
+    return this.transaction(() => this.background.requeueWithFeedback(id, feedback, Date.now()));
+  }
+
+  markTaskEscalated(id: string, reason: string) {
+    return this.transaction(() => this.background.markEscalated(id, reason, Date.now()));
+  }
+
+  setRunExternalSession(runId: string, externalSessionId: string) {
+    this.db.prepare("UPDATE runs SET external_session_id = ?, updated_at = ? WHERE id = ?")
+      .run(externalSessionId, Date.now(), runId);
+  }
+
+  setRunWorkspacePath(runId: string, workspacePath: string) {
+    this.db.prepare("UPDATE runs SET workspace_path = ?, updated_at = ? WHERE id = ?")
+      .run(workspacePath, Date.now(), runId);
+  }
+
+  runCliLogs(runId: string, limit = 200): { seq: number; stream: string; line: string; createdAt: number }[] {
+    const rows = this.db.prepare(`SELECT seq, created_at AS createdAt, payload FROM events
+      WHERE run_id = ? AND kind = 'cli_log' ORDER BY seq DESC LIMIT ?`)
+      .all(runId, Math.max(1, Math.min(500, limit))) as { seq: number; createdAt: number; payload: string }[];
+    return rows.reverse().map(({ seq, createdAt, payload }) => {
+      const data = unpack<{ stream?: string; line?: string }>(payload);
+      return { seq, stream: data.stream ?? "stdout", line: data.line ?? "", createdAt };
+    });
+  }
+
+  readArtifactBytes(id: string): Buffer {
+    const artifact = this.artifact(id);
+    return this.readArtifact(id, 0, artifact.size, MAX_UPLOAD_BYTES).buffer;
   }
 
   stopQueuedBackgroundTask(id: string) {

@@ -378,10 +378,36 @@ export class BackgroundStore {
 
   nextTask() {
     const row = this.db.prepare(`SELECT ${taskColumns}, attachments FROM background_tasks
-      WHERE status = 'queued' ORDER BY updated_at, rowid LIMIT 1`).get() as (TaskRow & { attachments: string }) | undefined;
+      WHERE status = 'queued' ORDER BY priority DESC, updated_at, rowid LIMIT 1`).get() as (TaskRow & { attachments: string }) | undefined;
     if (!row) return undefined;
     const { attachments, ...task } = row;
     return { task: taskFromRow(task), attachments: JSON.parse(attachments) as string[] };
+  }
+
+  queuedTasks(limit = 32) {
+    const rows = this.db.prepare(`SELECT ${taskColumns}, attachments FROM background_tasks
+      WHERE status = 'queued' ORDER BY priority DESC, updated_at, rowid LIMIT ?`)
+      .all(limit) as unknown as (TaskRow & { attachments: string })[];
+    return rows.map(({ attachments, ...task }) => ({
+      task: taskFromRow(task),
+      attachments: JSON.parse(attachments) as string[],
+    }));
+  }
+
+  requeueWithFeedback(id: string, feedback: string, at: number) {
+    const task = this.task(id);
+    const updatedText = `${task.text}\n\n---\n${feedback}`;
+    this.db.prepare(`UPDATE background_tasks
+      SET status = 'queued', run_id = NULL, error = NULL, finished_at = NULL, text = ?, updated_at = ?
+      WHERE id = ?`).run(updatedText, at, id);
+    return this.task(id);
+  }
+
+  markEscalated(id: string, reason: string, at: number) {
+    this.db.prepare(`UPDATE background_tasks
+      SET status = 'failed', error = ?, finished_at = ?, updated_at = ? WHERE id = ?`)
+      .run(reason, at, at, id);
+    return this.task(id);
   }
 
   private availableQueueSlots() {

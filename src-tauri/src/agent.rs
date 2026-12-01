@@ -92,6 +92,10 @@ pub(crate) struct SendRequest {
     reply_to: Option<String>,
     task_id: Option<String>,
     topic_anchor_id: Option<String>,
+    channel_id: Option<String>,
+    agent_id: Option<String>,
+    #[serde(default)]
+    mentions: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -574,6 +578,11 @@ impl Client {
             let _ = self
                 .app
                 .emit_to("launcher", "agent-runtime-error", WORKER_ERROR);
+            let _ = self.app.emit_to(
+                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                "agent-runtime-error",
+                WORKER_ERROR,
+            );
         }
     }
 
@@ -595,9 +604,15 @@ impl Client {
             return true;
         }
         if frame.get("event").and_then(Value::as_str) == Some("agent-event") {
+            let payload = frame["payload"].take();
             let _ = self
                 .app
-                .emit_to("launcher", "agent-event", frame["payload"].take());
+                .emit_to("launcher", "agent-event", payload.clone());
+            let _ = self.app.emit_to(
+                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                "agent-event",
+                payload,
+            );
             return true;
         }
         let Some(host_call) = frame.get("hostCall").cloned() else {
@@ -755,10 +770,77 @@ impl ScheduleDefinition {
 }
 
 fn launcher_only(window: &WebviewWindow) -> Result<AppHandle, String> {
-    if window.label() != "launcher" {
-        return Err("请在主面板使用 Agent。".into());
+    if !matches!(
+        window.label(),
+        "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    ) {
+        return Err("请在主面板或工作台使用 Agent。".into());
     }
     Ok(window.app_handle().clone())
+}
+
+const WORKSPACE_RPC_METHODS: &[&str] = &[
+    "workspace_light_brain_get",
+    "workspace_light_brain_set",
+    "runtime_providers_list",
+    "runtime_provider_upsert",
+    "runtime_provider_delete",
+    "runtime_probe",
+    "runtime_discover",
+    "agents_list",
+    "agent_get",
+    "agent_upsert",
+    "agent_archive",
+    "channels_list",
+    "channel_get",
+    "channel_create",
+    "channel_update",
+    "channel_members_set",
+    "channel_sessions_list",
+    "channel_session_upsert",
+    "channel_session_reset",
+    "mailbox_send",
+    "mailbox_list",
+    "mailbox_mark_read",
+    "task_dependency_add",
+    "task_dependency_remove",
+    "task_dependencies_list",
+    "task_review_create",
+    "task_review_decide",
+    "task_review_submit",
+    "task_reviews_list",
+    "approval_create",
+    "approval_resolve",
+    "approvals_list",
+    "run_logs",
+    "channel_workspace_bundle",
+];
+
+#[tauri::command]
+pub(crate) async fn agent_workspace_rpc(
+    window: WebviewWindow,
+    method: String,
+    args: Option<Value>,
+) -> Reply {
+    let label = window.label();
+    let allowed_window = matches!(
+        label,
+        "launcher" | "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    ) || (label == "context" && method == "channels_list");
+    if !allowed_window {
+        return Err("当前窗口无权调用工作台接口。".into());
+    }
+    let Some(&static_method) = WORKSPACE_RPC_METHODS
+        .iter()
+        .find(|&&candidate| candidate == method)
+    else {
+        return Err("不支持的工作台方法。".into());
+    };
+    let payload = args.unwrap_or_else(|| json!({}));
+    if !payload.is_object() {
+        return Err("工作台请求参数必须是对象。".into());
+    }
+    invoke(window.app_handle().clone(), static_method, payload).await
 }
 
 fn web_link(raw: &str) -> Result<tauri::Url, String> {
@@ -802,8 +884,18 @@ async fn invoke(app: AppHandle, method: &'static str, args: Value) -> Reply {
 }
 
 #[tauri::command]
-pub(crate) async fn agent_snapshot(window: WebviewWindow, before_run_id: Option<String>) -> Reply {
-    let args = before_run_id.map_or_else(|| json!({}), |id| json!({"beforeRunId": id}));
+pub(crate) async fn agent_snapshot(
+    window: WebviewWindow,
+    before_run_id: Option<String>,
+    channel_id: Option<String>,
+) -> Reply {
+    let mut args = json!({});
+    if let Some(id) = before_run_id {
+        args["beforeRunId"] = json!(id);
+    }
+    if let Some(channel_id) = channel_id {
+        args["channelId"] = json!(channel_id);
+    }
     invoke(launcher_only(&window)?, "snapshot", args).await
 }
 
@@ -817,7 +909,7 @@ pub(crate) async fn agent_history_anchor(window: WebviewWindow, message_id: Stri
 }
 
 #[tauri::command]
-pub(crate) async fn agent_restart(window: WebviewWindow) -> Reply {
+pub(crate) async fn agent_restart(window: WebviewWindow, channel_id: Option<String>) -> Reply {
     let app = launcher_only(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let agent = app.state::<AgentState>();
@@ -825,7 +917,8 @@ pub(crate) async fn agent_restart(window: WebviewWindow) -> Reply {
             .submitting
             .try_lock()
             .map_err(|_| "Agent 正在提交消息，请稍后重试。")?;
-        agent.call(&app, "restart", json!({}))
+        let args = channel_id.map_or_else(|| json!({}), |id| json!({ "channelId": id }));
+        agent.call(&app, "restart", args)
     })
     .await
     .map_err(|_| WORKER_ERROR)?
@@ -926,13 +1019,15 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
             return Ok(previous);
         }
         let attachments = agent.uploads(&request.attachments)?;
-        let connection = ai::agent_connection(&app)?;
+        let connection = ai::agent_connection(&app).ok();
         let mut args = json!({
             "requestId": request.request_id,
             "text": request.text,
             "attachments": attachments,
-            "connection": connection,
         });
+        if let Some(connection) = connection {
+            args["connection"] = json!(connection);
+        }
         if let Some(reply_to) = request.reply_to {
             args["replyTo"] = json!(reply_to);
         }
@@ -941,6 +1036,15 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
         }
         if let Some(topic_anchor_id) = request.topic_anchor_id {
             args["topicAnchorId"] = json!(topic_anchor_id);
+        }
+        if let Some(channel_id) = request.channel_id {
+            args["channelId"] = json!(channel_id);
+        }
+        if let Some(agent_id) = request.agent_id {
+            args["agentId"] = json!(agent_id);
+        }
+        if !request.mentions.is_empty() {
+            args["mentions"] = json!(request.mentions);
         }
         let response = agent.call(&app, "send", args)?;
         agent.consume_attachments(&request.attachments);
@@ -970,12 +1074,19 @@ pub(crate) async fn agent_stop(window: WebviewWindow, run_id: String) -> Reply {
 pub(crate) async fn agent_task_list(
     window: WebviewWindow,
     before_task_id: Option<String>,
+    channel_id: Option<String>,
 ) -> Reply {
     let app = launcher_only(&window)?;
     if before_task_id.as_deref().is_some_and(|id| !valid_id(id)) {
         return Err("后台任务 ID 无效。".into());
     }
-    let args = before_task_id.map_or_else(|| json!({}), |id| json!({ "beforeTaskId": id }));
+    let mut args = json!({});
+    if let Some(id) = before_task_id {
+        args["beforeTaskId"] = json!(id);
+    }
+    if let Some(channel_id) = channel_id {
+        args["channelId"] = json!(channel_id);
+    }
     invoke(app, "background_snapshot", args).await
 }
 

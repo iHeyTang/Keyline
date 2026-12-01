@@ -51,6 +51,16 @@ function receive(line: string) {
   try {
     const args = packet.args && typeof packet.args === "object" ? packet.args as Record<string, unknown> : {};
     const result = agent.handle(method, args);
+    if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+      void (result as Promise<unknown>).then(
+        (resolved) => write({ id, ok: true, result: resolved }),
+        (error: unknown) => {
+          const safeArgs = packet.args as { connection?: { apiKey?: string } } | undefined;
+          write({ id, ok: false, error: errorMessage(error, safeArgs?.connection?.apiKey) });
+        },
+      );
+      return;
+    }
     write({ id, ok: true, result });
   } catch (error) {
     const args = packet.args as { connection?: { apiKey?: string } } | undefined;
