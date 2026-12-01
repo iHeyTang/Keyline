@@ -389,8 +389,8 @@ test("isolates specialist personas, team speaker attribution, and private_only m
   const dir = tempDir(t);
   const server = await mockChatServer(t, (payload) => {
     const sys = payload.messages.find((m) => m.role === "system")?.content ?? "";
-    if (sys.includes("@coordinator")) return "我是项目总控";
-    if (sys.includes("@coder")) return "我是研发工程师";
+    if (sys.includes('You are "项目总控" (@coordinator)')) return "我是项目总控";
+    if (sys.includes('You are "研发工程师" (@coder)')) return "我是研发工程师";
     return "未知角色";
   });
   const store = new AgentStore(dir);
