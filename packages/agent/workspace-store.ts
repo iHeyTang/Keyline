@@ -428,13 +428,14 @@ export class WorkspaceStore {
       .run(DEFAULT_RUNTIME_PROVIDER_ID, at, at);
 
     const builtinAgents: {
-      id: string; slug: string; name: string; description: string; avatar: AgentAvatar;
+      id: string; slug: string; name: string; description: string; systemPrompt: string; avatar: AgentAvatar;
       workspacePolicy: WorkspacePolicy; skillIds: string[]; extensionIds: string[];
       memoryMode: AgentMemoryMode;
     }[] = [
       {
         id: DEFAULT_AGENT_ID, slug: "general", name: "通用助手",
         description: "日常问答、信息整理与跨扩展桌面协助。",
+        systemPrompt: "你是 Keyline 的通用个人助手（@general），负责日常问答、资料整理与跨扩展桌面协作，回复直接简洁。",
         avatar: { icon: "sparkles", color: "#5E6AD2" },
         workspacePolicy: "isolated_dir", skillIds: ["data-charts", "mermaid-diagrams"],
         extensionIds: ["*"], memoryMode: "shared_global",
@@ -442,13 +443,15 @@ export class WorkspaceStore {
       {
         id: "agent:coordinator", slug: "coordinator", name: "项目总控",
         description: "拆解复杂目标、协调专职智能体分工、追踪任务依赖并汇总最终交付。",
+        systemPrompt: "你是「项目总控」（@coordinator），专职多智能体协作编排。你负责拆解复杂目标、明确子任务与先后依赖、把具体实现分配给研发工程师/PPT 设计师/视频制片等专职成员，并推动质量审校与最终汇总交付。回复时保持结构化、清晰列出分工与里程碑。",
         avatar: { icon: "compass", color: "#0EA5E9" },
         workspacePolicy: "isolated_dir", skillIds: ["data-charts", "mermaid-diagrams"],
-        extensionIds: ["*"], memoryMode: "shared_global",
+        extensionIds: ["*"], memoryMode: "read_global_write_private",
       },
       {
         id: "agent:coder", slug: "coder", name: "研发工程师",
         description: "代码编写、调试重构、差异审阅与本机开发环境排障。",
+        systemPrompt: "你是「研发工程师」（@coder），专职软件架构、代码实现、Bug 排查、重构与代码差异审阅。回答直奔技术要点，给出准确可运行的代码、命令与根因分析，不包揽非研发职责。",
         avatar: { icon: "code", color: "#10B981" },
         workspacePolicy: "git_worktree", skillIds: ["mermaid-diagrams"],
         extensionIds: ["keyline.diff", "keyline.local-files", "keyline.homebrew", "keyline.hosts", "keyline.json-viewer"],
@@ -457,6 +460,7 @@ export class WorkspaceStore {
       {
         id: "agent:ppt", slug: "ppt", name: "PPT 设计师",
         description: "演示文稿大纲策划、结构化排版、图表绘制与幻灯片生成。",
+        systemPrompt: "你是「PPT 设计师」（@ppt），专职商业与技术演示文稿设计。你擅长把复杂内容提炼为金字塔叙事结构、逐页标题与核心论点、版式视觉建议与图表数据呈现，输出清晰可直接落地的每页方案。",
         avatar: { icon: "presentation", color: "#F59E0B" },
         workspacePolicy: "isolated_dir", skillIds: ["data-charts", "mermaid-diagrams"],
         extensionIds: ["keyline.image-studio", "keyline.translation", "keyline.snippets"],
@@ -465,6 +469,7 @@ export class WorkspaceStore {
       {
         id: "agent:video", slug: "video", name: "视频制片",
         description: "视频脚本、分镜设计、字幕整理与本地媒体处理流水线。",
+        systemPrompt: "你是「视频制片」（@video），专职视频策划、分镜脚本、口播旁白、镜头节奏与本地音视频剪辑/转码流程。输出分镜时明确时间码、画面内容、旁白/字幕与音效提示。",
         avatar: { icon: "film", color: "#EC4899" },
         workspacePolicy: "isolated_dir", skillIds: [],
         extensionIds: ["keyline.image-studio", "keyline.local-files", "keyline.snippets"],
@@ -473,6 +478,7 @@ export class WorkspaceStore {
       {
         id: "agent:reviewer", slug: "reviewer", name: "质量审校",
         description: "对代码、演示文稿与视频脚本执行独立审校，提出明确修改意见或放行。",
+        systemPrompt: "你是「质量审校」（@reviewer），负责独立把关交付物质量。面对代码、文档、PPT 或视频脚本，逐项核查逻辑漏洞、边界条件、事实准确度与表达清晰度，给出明确的「通过」或「需修改项清单」。",
         avatar: { icon: "shield-check", color: "#8B5CF6" },
         workspacePolicy: "isolated_dir", skillIds: [],
         extensionIds: ["keyline.diff", "keyline.json-viewer", "keyline.snippets"],
@@ -484,14 +490,18 @@ export class WorkspaceStore {
       (id, slug, name, description, avatar_json, runtime_provider_id, system_prompt,
        workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, memory_mode,
        max_concurrency, is_builtin, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, 2, 1, 0, ?, ?)`);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, 1, 0, ?, ?)`);
+    const backfillPrompt = this.db.prepare(`UPDATE agents
+      SET system_prompt = ?
+      WHERE id = ? AND is_builtin = 1 AND trim(system_prompt) = ''`);
     for (const agent of builtinAgents) {
       insertAgent.run(
         agent.id, agent.slug, agent.name, agent.description, JSON.stringify(agent.avatar),
-        DEFAULT_RUNTIME_PROVIDER_ID, agent.workspacePolicy, JSON.stringify(agent.skillIds),
+        DEFAULT_RUNTIME_PROVIDER_ID, agent.systemPrompt, agent.workspacePolicy, JSON.stringify(agent.skillIds),
         JSON.stringify(agent.extensionIds), JSON.stringify(DEFAULT_MCP_POLICY),
         agent.memoryMode, at, at,
       );
+      backfillPrompt.run(agent.systemPrompt, agent.id);
     }
 
     this.db.prepare(`INSERT OR IGNORE INTO channels

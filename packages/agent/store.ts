@@ -1222,7 +1222,7 @@ export class AgentStore {
       SELECT rowid FROM runs WHERE topic_id IS NULL AND background_task_id IS NULL AND channel_id = ? ORDER BY rowid DESC LIMIT ?)))`;
     const rows = this.db.prepare(`
       SELECT r.id, r.status, r.error, r.rowid AS chronology, r.created_at AS createdAt, r.updated_at AS updatedAt,
-             r.foreground_task_id AS taskId, r.topic_id AS topicId,
+             r.foreground_task_id AS taskId, r.topic_id AS topicId, r.agent_id AS agentId,
              r.user_id AS userId, r.assistant_id AS assistantId, u.text AS userText,
              a.text AS assistantText, u.attachments,
              (SELECT payload FROM checkpoints WHERE run_id = r.id AND kind = 'run' ORDER BY seq DESC LIMIT 1) AS checkpoint
@@ -1232,18 +1232,19 @@ export class AgentStore {
         AND ${lane.condition} ${selectRecent}
       ORDER BY (tr.task_id = ?) DESC, r.rowid DESC LIMIT ?
     `).all(topicId ? 0 : this.contextStart(runId), runId, Date.now(), ...lane.params,
-      ...(topicId ? [] : [taskId ?? null, Number(includeRecent), channelId, limit + 1]), taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "inputRefs" | "refs" | "taskId" | "topicId"> & {
+      ...(topicId ? [] : [taskId ?? null, Number(includeRecent), channelId, limit + 1]), taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "inputRefs" | "refs" | "taskId" | "topicId" | "agentId"> & {
       checkpoint: string | null;
-      attachments: string; chronology: number; taskId: string | null; topicId: string | null;
+      attachments: string; chronology: number; taskId: string | null; topicId: string | null; agentId: string | null;
     })[];
     const scopes = this.db.prepare("SELECT DISTINCT scope FROM run_memory WHERE run_id = ?");
-    return rows.sort((left, right) => left.chronology - right.chronology).map(({ checkpoint, attachments, chronology: _chronology, taskId, topicId, ...row }) => {
+    return rows.sort((left, right) => left.chronology - right.chronology).map(({ checkpoint, attachments, chronology: _chronology, taskId, topicId, agentId, ...row }) => {
       const inputRefs = unpack<Artifact[]>(attachments);
       const artifacts = [...inputRefs, ...this.runArtifacts(row.id)];
       return {
         ...row,
         ...(taskId ? { taskId } : {}),
         ...(topicId ? { topicId } : {}),
+        ...(agentId ? { agentId } : {}),
         checkpoint: checkpoint ? unpack<Checkpoint>(checkpoint) : null,
         inputRefs,
         refs: [...new Map(artifacts.map((artifact) => [artifact.id, artifact])).values()],

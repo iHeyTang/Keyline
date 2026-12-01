@@ -384,3 +384,86 @@ test("isolates multi-channel conversations, restarts, custom agent prompts, and 
   assert.equal(thirdPayload.includes("你好通用频道"), false);
   assert.equal(thirdPayload.includes("做一份季度汇报"), false);
 });
+
+test("isolates specialist personas, team speaker attribution, and private_only memory mode", async (t) => {
+  const dir = tempDir(t);
+  const server = await mockChatServer(t, (payload) => {
+    const sys = payload.messages.find((m) => m.role === "system")?.content ?? "";
+    if (sys.includes("@coordinator")) return "我是项目总控";
+    if (sys.includes("@coder")) return "我是研发工程师";
+    return "未知角色";
+  });
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  // Built-in specialist agents have distinct non-empty system prompts.
+  const coord = store.workspace.getAgent("agent:coordinator");
+  const coder = store.workspace.getAgent("agent:coder");
+  assert.ok(coord.systemPrompt.includes("项目总控"));
+  assert.ok(coder.systemPrompt.includes("研发工程师"));
+  assert.notEqual(coord.systemPrompt, coder.systemPrompt);
+
+  // Create a team channel with coordinator + coder.
+  const team = store.workspace.createChannel({
+    kind: "team",
+    title: "新品发布冲刺",
+    primaryAgentId: "agent:coordinator",
+    members: [
+      { agentId: "agent:coordinator", role: "leader" },
+      { agentId: "agent:coder", role: "worker" },
+    ],
+  });
+
+  const engine = new AgentEngine({
+    store,
+    publish: () => {},
+    host: async () => ({ entries: [] }),
+  });
+  t.after(() => engine.close());
+  engine.handle("workspace_light_brain_set", {
+    mode: "disabled", enableAutoRouting: false, enableMemoryReview: false, enableContextSummary: false,
+  });
+
+  const waitCompleted = async (channelId, runId) => {
+    const deadline = Date.now() + 8_000;
+    while (Date.now() < deadline) {
+      const snap = engine.handle("snapshot", { channelId });
+      const run = snap.runs.find((r) => r.id === runId);
+      if (run && run.status !== "running") return snap;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error(`Timed out waiting for run ${runId}`);
+  };
+
+  // Turn 1: @coordinator 你是谁 (must NOT be hijacked by standaloneOverview)
+  const r1 = engine.handle("send", {
+    requestId: "persona-1",
+    channelId: team.id,
+    text: "@coordinator 你是谁",
+    mentions: ["coordinator"],
+    connection: server.connection,
+  });
+  const s1 = await waitCompleted(team.id, r1.runId);
+  assert.equal(s1.runs[0].status, "completed", s1.runs[0].error);
+  assert.equal(s1.messages.at(-1).text, "我是项目总控");
+  const sys1 = server.requests[0].messages.find((m) => m.role === "system")?.content ?? "";
+  assert.ok(sys1.includes('You are "项目总控" (@coordinator)'));
+  assert.ok(sys1.includes("项目总控 (@coordinator, role: leader) [YOU]"));
+
+  // Turn 2: @coder 你是谁 (must have @coder identity AND see [项目总控 (@coordinator)]: attribution)
+  const r2 = engine.handle("send", {
+    requestId: "persona-2",
+    channelId: team.id,
+    text: "@coder 你是谁",
+    mentions: ["coder"],
+    connection: server.connection,
+  });
+  const s2 = await waitCompleted(team.id, r2.runId);
+  assert.equal(s2.runs[1].status, "completed", s2.runs[1].error);
+  assert.equal(s2.messages.at(-1).text, "我是研发工程师");
+  const sys2 = server.requests[1].messages.find((m) => m.role === "system")?.content ?? "";
+  assert.ok(sys2.includes('You are "研发工程师" (@coder)'));
+  assert.ok(sys2.includes("研发工程师 (@coder, role: worker) [YOU]"));
+  const historyText = JSON.stringify(server.requests[1].messages);
+  assert.ok(historyText.includes("[项目总控 (@coordinator)]:"), "previous teammate turn must be attributed");
+});

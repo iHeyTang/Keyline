@@ -1221,8 +1221,11 @@ export class AgentEngine {
         role: "user", timestamp: submission.at,
         content: parts.length > 1 ? parts : text,
       };
+      const agentProfile = this.store.workspace.getAgent(submission.agentId);
+      const channel = this.store.workspace.getChannel(submission.channelId);
+      const isSpecialist = agentProfile.id !== DEFAULT_AGENT_ID || channel.kind === "team";
       const evidenceScope = initialEvidenceScope;
-      const standaloneOverview = evidenceScope === "overview";
+      const standaloneOverview = evidenceScope === "overview" && !isSpecialist;
       let overviewCoverage: "whole_request" | "part_of_request" | undefined;
       let usedPublicTool = false;
       const readCapabilityFacts = async (focus?: (typeof CAPABILITY_FOCUSES)[number]) => {
@@ -1454,18 +1457,38 @@ export class AgentEngine {
       const defaultLanguage = primaryLanguage && /^[a-z]{2}(?:-[A-Z]{2})?$/.test(primaryLanguage)
         ? languageLabel(primaryLanguage) : "the language of the latest request";
       const replyLanguage = `Write user-facing replies in ${defaultLanguage}, including replies to an attachment alone. Follow an explicit request for a different language.`;
-      const agentProfile = this.store.workspace.getAgent(submission.agentId);
       const lightBrain = this.store.workspace.getLightBrainConfig();
-      const roleDirective = agentProfile.systemPrompt.trim()
-        ? [`Role profile (${agentProfile.name}):\n${agentProfile.systemPrompt.trim()}`] : [];
+      const allAgentsById = new Map(this.store.workspace.listAgents(true).map((item) => [item.id, item]));
+      const teamContextLines = channel.kind === "team" ? (() => {
+        const roster = (channel.members ?? []).map((member) => {
+          const item = allAgentsById.get(member.agentId);
+          if (!item) return null;
+          const selfTag = item.id === agentProfile.id ? " [YOU]" : "";
+          return `- ${item.name} (@${item.slug}, role: ${member.role})${selfTag}: ${item.description}`;
+        }).filter(Boolean);
+        return [
+          `You are currently participating in the multi-agent team channel "${channel.title}".`,
+          ...(roster.length ? ["Team roster:\n" + roster.join("\n")] : []),
+          `Strict identity boundary: You are ONLY "${agentProfile.name}" (@${agentProfile.slug}). Do NOT claim to be another teammate or say that @mentions do not switch roles. Earlier assistant replies prefixed with "[OtherName (@slug)]:" were spoken by other teammates, not by you.`,
+        ];
+      })() : [];
+      const identityHeader = isSpecialist ? [
+        `You are "${agentProfile.name}" (@${agentProfile.slug}), a dedicated specialist agent inside Keyline Multi-Agent Workbench.`,
+        ...(agentProfile.description.trim() ? [`Role summary: ${agentProfile.description.trim()}`] : []),
+        ...(agentProfile.systemPrompt.trim() ? [`Role instructions:\n${agentProfile.systemPrompt.trim()}`] : []),
+        ...teamContextLines,
+        `Identity rule: Always respond in character as "${agentProfile.name}" (@${agentProfile.slug}). Global user memories (such as a nickname the user gave to Keyline's general assistant) do NOT rename you or override your specialist role. Apply general work preferences (such as currency or output formatting) quietly when relevant.`,
+      ] : [
+        "You are Keyline Agent.",
+        ...(agentProfile.systemPrompt.trim() ? [`Role profile (${agentProfile.name}):\n${agentProfile.systemPrompt.trim()}`] : []),
+      ];
       const systemPrompt = (preferenceOnly ? [
         `You are Keyline Agent. The user is telling you how to work with them. Consult ${MEMORY_SEARCH} for their earlier choice in the relevant scope. If it already agrees, you're ready to reply. For a new or different choice, use ${MEMORY_MANAGE} with the user's exact words as evidence, scope "global" for a general default.`,
         KEYLINE_VOICE,
         "Talk about the subject directly, in a single short conversational sentence. For an earlier matching choice acknowledge that you remember: “嗯，上回你说过，单位还是用米。” For a new or changed choice just acknowledge what you'll do: “行，下次我先说结论。” Adapt the voice to the person's actual words. Keep housekeeping to yourself. If you could not carry out the change, say so.",
         replyLanguage,
       ] : [
-        "You are Keyline Agent.",
-        ...roleDirective,
+        ...identityHeader,
         ...(standaloneOverview ? KEYLINE_PRODUCT_SUMMARY : KEYLINE_PRODUCT_CONTEXT),
         ...KEYLINE_REPLY_GUIDANCE,
         ...(!standaloneOverview ? [
@@ -1634,7 +1657,16 @@ export class AgentEngine {
         prepareRequest: async ({ context }, signal) => {
           if (++requestNumber > MAX_REQUESTS) throw new Error("已达到本次运行的请求上限。已完成的内容已经保留。");
           const memory = this.store.memory;
-          const activeMemories = standaloneOverview || startedInBackground || comparison ? [] : memory.current();
+          const allCurrentMemories = standaloneOverview || startedInBackground || comparison ? [] : memory.current();
+          const ownAgentScope = `agent:${agentProfile.id}`;
+          const ownChannelScope = `channel:${channel.id}`;
+          const activeMemories = agentProfile.memoryMode === "private_only"
+            ? allCurrentMemories.filter((entry) => entry.scope === ownAgentScope || entry.scope === ownChannelScope)
+            : allCurrentMemories.filter((entry) =>
+              entry.scope === "global"
+              || entry.scope === ownAgentScope
+              || entry.scope === ownChannelScope
+              || (!entry.scope.startsWith("agent:") && !entry.scope.startsWith("channel:")));
           // A setting written in this turn is evidence of success, not of an earlier request.
           const memories = preferenceOnly ? activeMemories.filter((entry) => entry.messageId !== submission.userId) : activeMemories;
           if (requestNumber === 1 && !startedInBackground && !comparison) {
@@ -1667,7 +1699,18 @@ export class AgentEngine {
           if (!preferenceOnly && !standaloneOverview && !startedInBackground && !comparison && (!active.backgroundTaskId || requestNumber === 1)) {
             const includeRecent = Boolean(referenced || cited) || (!ambiguousTask && !continuingTask);
             foregroundHistory = this.store.history(runId, 48, taskId, includeRecent)
-              .filter((entry) => threadId || !topicId || entry.taskId === topicId);
+              .filter((entry) => threadId || !topicId || entry.taskId === topicId)
+              .map((entry) => {
+                if (channel.kind !== "team" || !entry.assistantText || !entry.agentId || entry.agentId === agentProfile.id) {
+                  return entry;
+                }
+                const speaker = allAgentsById.get(entry.agentId);
+                if (!speaker) return entry;
+                return {
+                  ...entry,
+                  assistantText: `[${speaker.name} (@${speaker.slug})]:\n${entry.assistantText}`,
+                };
+              });
             foregroundEpisodes = !topicId && continuingTask && taskId ? memory.taskEpisodes(taskId, contextStart) : [];
           }
           const history = foregroundHistory;
