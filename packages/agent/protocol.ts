@@ -4,6 +4,236 @@ export const MAX_ARTIFACT_READ_BYTES = 1024 * 1024;
 export const MAX_COMMAND_IMAGE_BYTES = 12 * 1024 * 1024;
 export const WEB_SEARCH_TOOL_NAME = "web_search";
 export const CONTENT_FILTER_REASON = "provider finish_reason: content_filter";
+export const DEFAULT_RUNTIME_PROVIDER_ID = "builtin-api";
+export const DEFAULT_AGENT_ID = "agent:general";
+export const DEFAULT_CHANNEL_ID = "channel:general";
+
+export type RuntimeKind = "builtin_api" | "acp_local" | "cli_process";
+export type RuntimePreset = "codex" | "claude" | "gemini" | "agy" | "acp" | "custom";
+export type WorkspacePolicy = "shared" | "isolated_dir" | "git_worktree";
+export type AgentMemoryMode = "shared_global" | "private_only" | "read_global_write_private";
+export type ChannelKind = "direct" | "team";
+export type ChannelRole = "leader" | "worker" | "reviewer";
+export type ChannelSessionStatus = "active" | "reset" | "expired";
+export type MailboxKind = "delegate" | "question" | "answer" | "handoff" | "review_request" | "review_verdict" | "status";
+export type ReviewVerdict = "pending" | "approved" | "changes_requested" | "escalated";
+export type ApprovalActionKind = "outside_cwd_write" | "system_change" | "destructive_command" | "extension_write" | "schedule_write";
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
+export type LightBrainMode = "auto" | "api" | "local_cli" | "disabled";
+export type ScheduleWorkflowMode = "single" | "team_pipeline";
+
+export interface RuntimeProviderRecord {
+  id: string;
+  name: string;
+  kind: RuntimeKind;
+  preset?: RuntimePreset;
+  command?: string;
+  config: Record<string, unknown>;
+  available: boolean;
+  detectedVersion?: string;
+  lastCheckedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RuntimeProviderInput {
+  id?: string;
+  name: string;
+  kind: RuntimeKind;
+  preset?: RuntimePreset;
+  command?: string;
+  config?: Record<string, unknown>;
+  available?: boolean;
+  detectedVersion?: string;
+  lastCheckedAt?: number;
+}
+
+export interface AgentAvatar {
+  icon: string;
+  color?: string;
+}
+
+export interface AgentMcpPolicy {
+  team: boolean;
+  artifacts: boolean;
+  memoryRead: boolean;
+  memoryWrite: boolean;
+  extensions: boolean;
+}
+
+export interface AgentProfile {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  avatar: AgentAvatar;
+  runtimeProviderId: string;
+  runtimeOverride?: Record<string, unknown>;
+  systemPrompt: string;
+  defaultCwd?: string;
+  workspacePolicy: WorkspacePolicy;
+  skillIds: string[];
+  extensionIds: string[];
+  mcpPolicy: AgentMcpPolicy;
+  memoryMode: AgentMemoryMode;
+  maxConcurrency: number;
+  isBuiltin: boolean;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentProfileInput {
+  id?: string;
+  slug: string;
+  name: string;
+  description?: string;
+  avatar?: AgentAvatar;
+  runtimeProviderId?: string;
+  runtimeOverride?: Record<string, unknown>;
+  systemPrompt?: string;
+  defaultCwd?: string;
+  workspacePolicy?: WorkspacePolicy;
+  skillIds?: string[];
+  extensionIds?: string[];
+  mcpPolicy?: Partial<AgentMcpPolicy>;
+  memoryMode?: AgentMemoryMode;
+  maxConcurrency?: number;
+}
+
+export interface ChannelGuardrails {
+  maxReviewRounds: number;
+  maxHops: number;
+  taskTimeoutMs: number;
+  maxParallelTasks: number;
+}
+
+export interface ChannelMember {
+  channelId: string;
+  agentId: string;
+  role: ChannelRole;
+  autoParticipate: boolean;
+  addedAt: number;
+}
+
+export interface ChannelMemberInput {
+  agentId: string;
+  role: ChannelRole;
+  autoParticipate?: boolean;
+}
+
+export interface Channel {
+  id: string;
+  kind: ChannelKind;
+  title: string;
+  description: string;
+  primaryAgentId?: string;
+  defaultCwd?: string;
+  guardrails: ChannelGuardrails;
+  pinned: boolean;
+  archived: boolean;
+  members?: ChannelMember[];
+  lastActivityAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChannelInput {
+  id?: string;
+  kind: ChannelKind;
+  title: string;
+  description?: string;
+  primaryAgentId?: string;
+  defaultCwd?: string;
+  guardrails?: Partial<ChannelGuardrails>;
+  pinned?: boolean;
+  members?: ChannelMemberInput[];
+}
+
+export interface ChannelSession {
+  id: string;
+  channelId: string;
+  agentId: string;
+  taskId?: string;
+  runtimeProviderId: string;
+  externalSessionId: string;
+  cwd: string;
+  status: ChannelSessionStatus;
+  updatedAt: number;
+}
+
+export interface MailboxMessage {
+  id: string;
+  channelId: string;
+  taskId?: string;
+  fromAgentId?: string;
+  toAgentId?: string;
+  kind: MailboxKind;
+  subject: string;
+  body: string;
+  artifactIds: string[];
+  readAt?: number;
+  hopCount: number;
+  createdAt: number;
+}
+
+export interface MailboxMessageInput {
+  channelId: string;
+  taskId?: string;
+  fromAgentId?: string;
+  toAgentId?: string;
+  kind: MailboxKind;
+  subject: string;
+  body: string;
+  artifactIds?: string[];
+  hopCount?: number;
+}
+
+export interface TaskReview {
+  id: string;
+  taskId: string;
+  round: number;
+  reviewerAgentId: string;
+  reviewRunId?: string;
+  verdict: ReviewVerdict;
+  summary: string;
+  issues: string[];
+  createdAt: number;
+  decidedAt?: number;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  channelId: string;
+  taskId?: string;
+  runId: string;
+  agentId: string;
+  actionKind: ApprovalActionKind;
+  title: string;
+  detail: Record<string, unknown>;
+  status: ApprovalStatus;
+  decisionNote?: string;
+  createdAt: number;
+  resolvedAt?: number;
+}
+
+export interface ApprovalRequestInput {
+  channelId: string;
+  taskId?: string;
+  runId: string;
+  agentId: string;
+  actionKind: ApprovalActionKind;
+  title: string;
+  detail?: Record<string, unknown>;
+}
+
+export interface LightBrainConfig {
+  mode: LightBrainMode;
+  fallbackProviderId?: string;
+  enableMemoryReview: boolean;
+  enableContextSummary: boolean;
+  enableAutoRouting: boolean;
+}
 
 export type RunStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
 export function hasFilteredReply(status: RunStatus, error?: string | null) {
@@ -36,6 +266,10 @@ export interface ConversationMessage {
   attachments: Artifact[];
   createdAt: number;
   replyTo?: MessageReference;
+  channelId?: string;
+  senderType?: "user" | "agent" | "system";
+  senderAgentId?: string;
+  mentions?: string[];
 }
 
 export interface MessageReference {
@@ -79,6 +313,12 @@ export interface Run {
   backgroundTaskId?: string;
   taskId?: string;
   topicId?: string;
+  channelId?: string;
+  agentId?: string;
+  runtimeKind?: RuntimeKind;
+  externalSessionId?: string;
+  workspacePath?: string;
+  parentRunId?: string;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
   artifacts: Artifact[];
@@ -137,6 +377,7 @@ export interface MemoryGraphVersion extends Memory, MemoryAttributes {
 }
 
 export interface Snapshot {
+  channelId?: string;
   messages: ConversationMessage[];
   runs: Run[];
   memory: Memory[];
@@ -160,6 +401,17 @@ export interface BackgroundTask {
   runId?: string;
   sourceRunId?: string;
   sourceMessageId?: string;
+  channelId?: string;
+  assigneeAgentId?: string;
+  creatorAgentId?: string;
+  reviewerAgentId?: string;
+  parentTaskId?: string;
+  workspaceMode?: WorkspacePolicy;
+  workspacePath?: string;
+  reviewRound?: number;
+  maxReviewRounds?: number;
+  priority?: number;
+  dependsOn?: string[];
   mode?: "foreground";
   discussionOnly?: true;
   topicId?: string;
@@ -199,6 +451,10 @@ export interface TaskScheduleInput {
   startsAt: number;
   timeZone: string;
   cadence: TaskScheduleCadence;
+  channelId?: string;
+  targetAgentId?: string;
+  workflowMode?: ScheduleWorkflowMode;
+  requireApprovalOnWrite?: boolean;
 }
 
 export interface TaskSchedule extends TaskScheduleInput {
@@ -235,6 +491,9 @@ export interface Send {
   replyTo?: string;
   taskId?: string;
   topicAnchorId?: string;
+  channelId?: string;
+  agentId?: string;
+  mentions?: string[];
 }
 
 export interface SendReceipt {

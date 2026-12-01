@@ -1,0 +1,1034 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_RUNTIME_PROVIDER_ID, boundText,
+  type AgentAvatar, type AgentMcpPolicy, type AgentMemoryMode, type AgentProfile, type AgentProfileInput,
+  type ApprovalActionKind, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
+  type Channel, type ChannelGuardrails, type ChannelInput, type ChannelKind, type ChannelMember,
+  type ChannelMemberInput, type ChannelRole, type ChannelSession, type ChannelSessionStatus,
+  type LightBrainConfig, type LightBrainMode, type MailboxKind, type MailboxMessage, type MailboxMessageInput,
+  type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
+  type TaskReview, type WorkspacePolicy,
+} from "./protocol.ts";
+
+const RUNTIME_KINDS: RuntimeKind[] = ["builtin_api", "acp_local", "cli_process"];
+const RUNTIME_PRESETS: RuntimePreset[] = ["codex", "claude", "gemini", "agy", "acp", "custom"];
+const WORKSPACE_POLICIES: WorkspacePolicy[] = ["shared", "isolated_dir", "git_worktree"];
+const MEMORY_MODES: AgentMemoryMode[] = ["shared_global", "private_only", "read_global_write_private"];
+const CHANNEL_KINDS: ChannelKind[] = ["direct", "team"];
+const CHANNEL_ROLES: ChannelRole[] = ["leader", "worker", "reviewer"];
+const MAILBOX_KINDS: MailboxKind[] = ["delegate", "question", "answer", "handoff", "review_request", "review_verdict", "status"];
+const DECIDED_REVIEW_VERDICTS: Exclude<ReviewVerdict, "pending">[] = ["approved", "changes_requested", "escalated"];
+const RESOLVED_APPROVAL_STATUSES: Exclude<ApprovalStatus, "pending">[] = ["approved", "rejected", "expired"];
+const APPROVAL_ACTIONS: ApprovalActionKind[] = ["outside_cwd_write", "system_change", "destructive_command", "extension_write", "schedule_write"];
+const APPROVAL_STATUSES: ApprovalStatus[] = ["pending", "approved", "rejected", "expired"];
+const LIGHT_BRAIN_MODES: LightBrainMode[] = ["auto", "api", "local_cli", "disabled"];
+
+const SAFE_ID = /^[a-z0-9][a-z0-9:._-]{0,63}$/i;
+const SAFE_SLUG = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+export const DEFAULT_MCP_POLICY: AgentMcpPolicy = {
+  team: true,
+  artifacts: true,
+  memoryRead: true,
+  memoryWrite: true,
+  extensions: true,
+};
+
+export const DEFAULT_CHANNEL_GUARDRAILS: ChannelGuardrails = {
+  maxReviewRounds: 3,
+  maxHops: 12,
+  taskTimeoutMs: 15 * 60 * 1000,
+  maxParallelTasks: 4,
+};
+
+export const DEFAULT_LIGHT_BRAIN_CONFIG: LightBrainConfig = {
+  mode: "auto",
+  enableMemoryReview: true,
+  enableContextSummary: true,
+  enableAutoRouting: true,
+};
+
+function parseJson<T>(raw: string, fallback: T): T {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function assertId(value: unknown, label: string): string {
+  if (typeof value !== "string" || !SAFE_ID.test(value.trim())) throw new Error(`${label}无效。`);
+  return value.trim();
+}
+
+function assertText(value: unknown, label: string, maxBytes: number, allowEmpty = false): string {
+  if (typeof value !== "string" || Buffer.byteLength(value) > maxBytes || (!allowEmpty && !value.trim())) {
+    throw new Error(`${label}无效或过长。`);
+  }
+  return value.trim();
+}
+
+function assertOptionalPath(value: unknown, label: string): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string" || Buffer.byteLength(value) > 2_048 || /[\u0000-\u001F\u007F]/.test(value)) {
+    throw new Error(`${label}无效。`);
+  }
+  return value.trim();
+}
+
+function normalizeMcpPolicy(input?: Partial<AgentMcpPolicy>): AgentMcpPolicy {
+  return {
+    team: typeof input?.team === "boolean" ? input.team : DEFAULT_MCP_POLICY.team,
+    artifacts: typeof input?.artifacts === "boolean" ? input.artifacts : DEFAULT_MCP_POLICY.artifacts,
+    memoryRead: typeof input?.memoryRead === "boolean" ? input.memoryRead : DEFAULT_MCP_POLICY.memoryRead,
+    memoryWrite: typeof input?.memoryWrite === "boolean" ? input.memoryWrite : DEFAULT_MCP_POLICY.memoryWrite,
+    extensions: typeof input?.extensions === "boolean" ? input.extensions : DEFAULT_MCP_POLICY.extensions,
+  };
+}
+
+function normalizeGuardrails(input?: Partial<ChannelGuardrails>): ChannelGuardrails {
+  const clamp = (value: unknown, fallback: number, min: number, max: number) =>
+    typeof value === "number" && Number.isSafeInteger(value) ? Math.max(min, Math.min(max, value)) : fallback;
+  return {
+    maxReviewRounds: clamp(input?.maxReviewRounds, DEFAULT_CHANNEL_GUARDRAILS.maxReviewRounds, 1, 10),
+    maxHops: clamp(input?.maxHops, DEFAULT_CHANNEL_GUARDRAILS.maxHops, 1, 64),
+    taskTimeoutMs: clamp(input?.taskTimeoutMs, DEFAULT_CHANNEL_GUARDRAILS.taskTimeoutMs, 10_000, 120 * 60 * 1000),
+    maxParallelTasks: clamp(input?.maxParallelTasks, DEFAULT_CHANNEL_GUARDRAILS.maxParallelTasks, 1, 16),
+  };
+}
+
+function assertStringArray(value: unknown, label: string, maxItems = 64): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > maxItems ||
+      value.some((item) => typeof item !== "string" || !item.trim() || Buffer.byteLength(item) > 128)) {
+    throw new Error(`${label}无效。`);
+  }
+  return [...new Set(value.map((item) => item.trim()))];
+}
+
+function normalizeJsonObject(value: unknown, label: string, maxBytes = 32_768): Record<string, unknown> {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error(`${label}必须是对象。`);
+  if (Buffer.byteLength(JSON.stringify(value)) > maxBytes) throw new Error(`${label}过大。`);
+  return value as Record<string, unknown>;
+}
+
+type ProviderRow = {
+  id: string; name: string; kind: RuntimeKind; preset: RuntimePreset | null; command: string | null;
+  config_json: string; available: number; detected_version: string | null; last_checked_at: number | null;
+  created_at: number; updated_at: number;
+};
+
+type AgentRow = {
+  id: string; slug: string; name: string; description: string; avatar_json: string;
+  runtime_provider_id: string; runtime_override_json: string | null; system_prompt: string;
+  default_cwd: string | null; workspace_policy: WorkspacePolicy; skill_ids_json: string;
+  extension_ids_json: string; mcp_policy_json: string; memory_mode: AgentMemoryMode;
+  max_concurrency: number; is_builtin: number; archived: number; created_at: number; updated_at: number;
+};
+
+type ChannelRow = {
+  id: string; kind: ChannelKind; title: string; description: string; primary_agent_id: string | null;
+  default_cwd: string | null; guardrails_json: string; pinned: number; archived: number;
+  last_activity_at: number; created_at: number; updated_at: number;
+};
+
+type MemberRow = {
+  channel_id: string; agent_id: string; role: ChannelRole; auto_participate: number; added_at: number;
+};
+
+type SessionRow = {
+  id: string; channel_id: string; agent_id: string; task_id: string | null;
+  runtime_provider_id: string; external_session_id: string; cwd: string;
+  status: ChannelSessionStatus; updated_at: number;
+};
+
+type MailboxRow = {
+  id: string; channel_id: string; task_id: string | null; from_agent_id: string | null;
+  to_agent_id: string | null; kind: MailboxKind; subject: string; body: string;
+  artifact_ids_json: string; read_at: number | null; hop_count: number; created_at: number;
+};
+
+type ReviewRow = {
+  id: string; task_id: string; round: number; reviewer_agent_id: string; review_run_id: string | null;
+  verdict: ReviewVerdict; summary: string; issues_json: string; created_at: number; decided_at: number | null;
+};
+
+type ApprovalRow = {
+  id: string; channel_id: string; task_id: string | null; run_id: string; agent_id: string;
+  action_kind: ApprovalActionKind; title: string; detail_json: string; status: ApprovalStatus;
+  decision_note: string | null; created_at: number; resolved_at: number | null;
+};
+
+function providerFromRow(row: ProviderRow): RuntimeProviderRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    kind: row.kind,
+    ...(row.preset ? { preset: row.preset } : {}),
+    ...(row.command ? { command: row.command } : {}),
+    config: parseJson<Record<string, unknown>>(row.config_json, {}),
+    available: Boolean(row.available),
+    ...(row.detected_version ? { detectedVersion: row.detected_version } : {}),
+    ...(row.last_checked_at !== null ? { lastCheckedAt: row.last_checked_at } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function agentFromRow(row: AgentRow): AgentProfile {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    description: row.description,
+    avatar: parseJson<AgentAvatar>(row.avatar_json, { icon: "sparkles" }),
+    runtimeProviderId: row.runtime_provider_id,
+    ...(row.runtime_override_json ? { runtimeOverride: parseJson<Record<string, unknown>>(row.runtime_override_json, {}) } : {}),
+    systemPrompt: row.system_prompt,
+    ...(row.default_cwd ? { defaultCwd: row.default_cwd } : {}),
+    workspacePolicy: row.workspace_policy,
+    skillIds: parseJson<string[]>(row.skill_ids_json, []),
+    extensionIds: parseJson<string[]>(row.extension_ids_json, []),
+    mcpPolicy: normalizeMcpPolicy(parseJson<Partial<AgentMcpPolicy>>(row.mcp_policy_json, {})),
+    memoryMode: row.memory_mode,
+    maxConcurrency: row.max_concurrency,
+    isBuiltin: Boolean(row.is_builtin),
+    archived: Boolean(row.archived),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function memberFromRow(row: MemberRow): ChannelMember {
+  return {
+    channelId: row.channel_id,
+    agentId: row.agent_id,
+    role: row.role,
+    autoParticipate: Boolean(row.auto_participate),
+    addedAt: row.added_at,
+  };
+}
+
+function sessionFromRow(row: SessionRow): ChannelSession {
+  return {
+    id: row.id,
+    channelId: row.channel_id,
+    agentId: row.agent_id,
+    ...(row.task_id ? { taskId: row.task_id } : {}),
+    runtimeProviderId: row.runtime_provider_id,
+    externalSessionId: row.external_session_id,
+    cwd: row.cwd,
+    status: row.status,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mailFromRow(row: MailboxRow): MailboxMessage {
+  return {
+    id: row.id,
+    channelId: row.channel_id,
+    ...(row.task_id ? { taskId: row.task_id } : {}),
+    ...(row.from_agent_id ? { fromAgentId: row.from_agent_id } : {}),
+    ...(row.to_agent_id ? { toAgentId: row.to_agent_id } : {}),
+    kind: row.kind,
+    subject: row.subject,
+    body: row.body,
+    artifactIds: parseJson<string[]>(row.artifact_ids_json, []),
+    ...(row.read_at !== null ? { readAt: row.read_at } : {}),
+    hopCount: row.hop_count,
+    createdAt: row.created_at,
+  };
+}
+
+function reviewFromRow(row: ReviewRow): TaskReview {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    round: row.round,
+    reviewerAgentId: row.reviewer_agent_id,
+    ...(row.review_run_id ? { reviewRunId: row.review_run_id } : {}),
+    verdict: row.verdict,
+    summary: row.summary,
+    issues: parseJson<string[]>(row.issues_json, []),
+    createdAt: row.created_at,
+    ...(row.decided_at !== null ? { decidedAt: row.decided_at } : {}),
+  };
+}
+
+function approvalFromRow(row: ApprovalRow): ApprovalRequest {
+  return {
+    id: row.id,
+    channelId: row.channel_id,
+    ...(row.task_id ? { taskId: row.task_id } : {}),
+    runId: row.run_id,
+    agentId: row.agent_id,
+    actionKind: row.action_kind,
+    title: row.title,
+    detail: parseJson<Record<string, unknown>>(row.detail_json, {}),
+    status: row.status,
+    ...(row.decision_note ? { decisionNote: row.decision_note } : {}),
+    createdAt: row.created_at,
+    ...(row.resolved_at !== null ? { resolvedAt: row.resolved_at } : {}),
+  };
+}
+
+export class WorkspaceStore {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  initialize() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS runtime_providers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('builtin_api', 'acp_local', 'cli_process')),
+        preset TEXT,
+        command TEXT,
+        config_json TEXT NOT NULL,
+        available INTEGER NOT NULL DEFAULT 0 CHECK(available IN (0, 1)),
+        detected_version TEXT,
+        last_checked_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS agents (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        avatar_json TEXT NOT NULL,
+        runtime_provider_id TEXT NOT NULL REFERENCES runtime_providers(id),
+        runtime_override_json TEXT,
+        system_prompt TEXT NOT NULL DEFAULT '',
+        default_cwd TEXT,
+        workspace_policy TEXT NOT NULL DEFAULT 'isolated_dir'
+          CHECK(workspace_policy IN ('shared', 'isolated_dir', 'git_worktree')),
+        skill_ids_json TEXT NOT NULL DEFAULT '[]',
+        extension_ids_json TEXT NOT NULL DEFAULT '[]',
+        mcp_policy_json TEXT NOT NULL,
+        memory_mode TEXT NOT NULL DEFAULT 'shared_global'
+          CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
+        max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
+        is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
+        archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS channels (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK(kind IN ('direct', 'team')),
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        primary_agent_id TEXT REFERENCES agents(id),
+        default_cwd TEXT,
+        guardrails_json TEXT NOT NULL,
+        pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)),
+        archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+        last_activity_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS channel_members (
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL REFERENCES agents(id),
+        role TEXT NOT NULL CHECK(role IN ('leader', 'worker', 'reviewer')),
+        auto_participate INTEGER NOT NULL DEFAULT 1 CHECK(auto_participate IN (0, 1)),
+        added_at INTEGER NOT NULL,
+        PRIMARY KEY (channel_id, agent_id)
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS channel_sessions (
+        id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL REFERENCES agents(id),
+        task_id TEXT REFERENCES background_tasks(id),
+        runtime_provider_id TEXT NOT NULL REFERENCES runtime_providers(id),
+        external_session_id TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('active', 'reset', 'expired')),
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS agent_mailbox (
+        id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        task_id TEXT REFERENCES background_tasks(id),
+        from_agent_id TEXT REFERENCES agents(id),
+        to_agent_id TEXT REFERENCES agents(id),
+        kind TEXT NOT NULL CHECK(kind IN ('delegate', 'question', 'answer', 'handoff', 'review_request', 'review_verdict', 'status')),
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+        read_at INTEGER,
+        hop_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS task_dependencies (
+        task_id TEXT NOT NULL REFERENCES background_tasks(id) ON DELETE CASCADE,
+        depends_on_task_id TEXT NOT NULL REFERENCES background_tasks(id) ON DELETE CASCADE,
+        PRIMARY KEY (task_id, depends_on_task_id),
+        CHECK (task_id != depends_on_task_id)
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS task_reviews (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES background_tasks(id) ON DELETE CASCADE,
+        round INTEGER NOT NULL CHECK(round >= 1),
+        reviewer_agent_id TEXT NOT NULL REFERENCES agents(id),
+        review_run_id TEXT REFERENCES runs(id),
+        verdict TEXT NOT NULL CHECK(verdict IN ('pending', 'approved', 'changes_requested', 'escalated')),
+        summary TEXT NOT NULL DEFAULT '',
+        issues_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS approval_requests (
+        id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL REFERENCES channels(id),
+        task_id TEXT REFERENCES background_tasks(id),
+        run_id TEXT NOT NULL REFERENCES runs(id),
+        agent_id TEXT NOT NULL REFERENCES agents(id),
+        action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write')),
+        title TEXT NOT NULL,
+        detail_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected', 'expired')),
+        decision_note TEXT,
+        created_at INTEGER NOT NULL,
+        resolved_at INTEGER
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS agent_workspace_settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS channels_activity_idx ON channels(archived, pinned DESC, last_activity_at DESC);
+      CREATE INDEX IF NOT EXISTS channel_sessions_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, status);
+      CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
+      CREATE INDEX IF NOT EXISTS task_reviews_task_idx ON task_reviews(task_id, round);
+      CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
+    `);
+  }
+
+  seedDefaults(at: number) {
+    this.db.prepare(`INSERT OR IGNORE INTO runtime_providers
+      (id, name, kind, preset, command, config_json, available, created_at, updated_at)
+      VALUES (?, 'Keyline 内置 API', 'builtin_api', NULL, NULL, '{}', 1, ?, ?)`)
+      .run(DEFAULT_RUNTIME_PROVIDER_ID, at, at);
+
+    const builtinAgents: {
+      id: string; slug: string; name: string; description: string; avatar: AgentAvatar;
+      workspacePolicy: WorkspacePolicy; skillIds: string[]; extensionIds: string[];
+      memoryMode: AgentMemoryMode;
+    }[] = [
+      {
+        id: DEFAULT_AGENT_ID, slug: "general", name: "通用助手",
+        description: "日常问答、信息整理与跨扩展桌面协助。",
+        avatar: { icon: "sparkles", color: "#5E6AD2" },
+        workspacePolicy: "isolated_dir", skillIds: ["data-charts", "mermaid-diagrams"],
+        extensionIds: ["*"], memoryMode: "shared_global",
+      },
+      {
+        id: "agent:coordinator", slug: "coordinator", name: "项目总控",
+        description: "拆解复杂目标、协调专职智能体分工、追踪任务依赖并汇总最终交付。",
+        avatar: { icon: "compass", color: "#0EA5E9" },
+        workspacePolicy: "isolated_dir", skillIds: ["data-charts", "mermaid-diagrams"],
+        extensionIds: ["*"], memoryMode: "shared_global",
+      },
+      {
+        id: "agent:coder", slug: "coder", name: "研发工程师",
+        description: "代码编写、调试重构、差异审阅与本机开发环境排障。",
+        avatar: { icon: "code", color: "#10B981" },
+        workspacePolicy: "git_worktree", skillIds: ["mermaid-diagrams"],
+        extensionIds: ["keyline.diff", "keyline.local-files", "keyline.homebrew", "keyline.hosts", "keyline.json-viewer"],
+        memoryMode: "read_global_write_private",
+      },
+      {
+        id: "agent:ppt", slug: "ppt", name: "PPT 设计师",
+        description: "演示文稿大纲策划、结构化排版、图表绘制与幻灯片生成。",
+        avatar: { icon: "presentation", color: "#F59E0B" },
+        workspacePolicy: "isolated_dir", skillIds: ["data-charts", "mermaid-diagrams"],
+        extensionIds: ["keyline.image-studio", "keyline.translation", "keyline.snippets"],
+        memoryMode: "read_global_write_private",
+      },
+      {
+        id: "agent:video", slug: "video", name: "视频制片",
+        description: "视频脚本、分镜设计、字幕整理与本地媒体处理流水线。",
+        avatar: { icon: "film", color: "#EC4899" },
+        workspacePolicy: "isolated_dir", skillIds: [],
+        extensionIds: ["keyline.image-studio", "keyline.local-files", "keyline.snippets"],
+        memoryMode: "read_global_write_private",
+      },
+      {
+        id: "agent:reviewer", slug: "reviewer", name: "质量审校",
+        description: "对代码、演示文稿与视频脚本执行独立审校，提出明确修改意见或放行。",
+        avatar: { icon: "shield-check", color: "#8B5CF6" },
+        workspacePolicy: "isolated_dir", skillIds: [],
+        extensionIds: ["keyline.diff", "keyline.json-viewer", "keyline.snippets"],
+        memoryMode: "read_global_write_private",
+      },
+    ];
+
+    const insertAgent = this.db.prepare(`INSERT OR IGNORE INTO agents
+      (id, slug, name, description, avatar_json, runtime_provider_id, system_prompt,
+       workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, memory_mode,
+       max_concurrency, is_builtin, archived, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, 2, 1, 0, ?, ?)`);
+    for (const agent of builtinAgents) {
+      insertAgent.run(
+        agent.id, agent.slug, agent.name, agent.description, JSON.stringify(agent.avatar),
+        DEFAULT_RUNTIME_PROVIDER_ID, agent.workspacePolicy, JSON.stringify(agent.skillIds),
+        JSON.stringify(agent.extensionIds), JSON.stringify(DEFAULT_MCP_POLICY),
+        agent.memoryMode, at, at,
+      );
+    }
+
+    this.db.prepare(`INSERT OR IGNORE INTO channels
+      (id, kind, title, description, primary_agent_id, guardrails_json, pinned, archived, last_activity_at, created_at, updated_at)
+      VALUES (?, 'direct', '通用助手', 'Keyline 默认个人对话频道', ?, ?, 1, 0, ?, ?, ?)`)
+      .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID, JSON.stringify(DEFAULT_CHANNEL_GUARDRAILS), at, at, at);
+
+    this.db.prepare(`INSERT OR IGNORE INTO agent_workspace_settings (key, value_json, updated_at)
+      VALUES ('light_brain', ?, ?)`).run(JSON.stringify(DEFAULT_LIGHT_BRAIN_CONFIG), at);
+  }
+
+  // --- Runtime Providers ---
+
+  listProviders(): RuntimeProviderRecord[] {
+    const rows = this.db.prepare("SELECT * FROM runtime_providers ORDER BY (id = ?) DESC, created_at ASC")
+      .all(DEFAULT_RUNTIME_PROVIDER_ID) as unknown as ProviderRow[];
+    return rows.map(providerFromRow);
+  }
+
+  getProvider(id: string): RuntimeProviderRecord {
+    const row = this.db.prepare("SELECT * FROM runtime_providers WHERE id = ?").get(assertId(id, "执行器标识")) as ProviderRow | undefined;
+    if (!row) throw new Error("找不到这个执行器。");
+    return providerFromRow(row);
+  }
+
+  upsertProvider(input: RuntimeProviderInput, at = Date.now()): RuntimeProviderRecord {
+    const id = input.id ? assertId(input.id, "执行器标识") : `rt:${randomUUID().slice(0, 12)}`;
+    const name = assertText(input.name, "执行器名称", 120);
+    if (!RUNTIME_KINDS.includes(input.kind)) throw new Error("执行器类型无效。");
+    if (input.preset !== undefined && !RUNTIME_PRESETS.includes(input.preset)) throw new Error("执行器预设无效。");
+    if (input.kind !== "builtin_api" && (!input.command || !input.command.trim())) {
+      throw new Error("本地执行器需要填写可执行命令。");
+    }
+    const command = input.kind === "builtin_api" ? null : assertOptionalPath(input.command, "执行命令");
+    const config = normalizeJsonObject(input.config, "执行器配置");
+    const available = input.available ?? (input.kind === "builtin_api");
+    const detectedVersion = input.detectedVersion ? assertText(input.detectedVersion, "版本号", 128) : null;
+    const lastCheckedAt = input.lastCheckedAt ?? null;
+
+    this.db.prepare(`INSERT INTO runtime_providers
+      (id, name, kind, preset, command, config_json, available, detected_version, last_checked_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name, kind = excluded.kind, preset = excluded.preset, command = excluded.command,
+        config_json = excluded.config_json, available = excluded.available,
+        detected_version = excluded.detected_version, last_checked_at = excluded.last_checked_at,
+        updated_at = excluded.updated_at`)
+      .run(id, name, input.kind, input.preset ?? null, command, JSON.stringify(config),
+        Number(Boolean(available)), detectedVersion, lastCheckedAt, at, at);
+    return this.getProvider(id);
+  }
+
+  deleteProvider(id: string): { id: string } {
+    const providerId = assertId(id, "执行器标识");
+    if (providerId === DEFAULT_RUNTIME_PROVIDER_ID) throw new Error("内置 API 执行器不能删除。");
+    const inUse = this.db.prepare("SELECT 1 FROM agents WHERE runtime_provider_id = ? LIMIT 1").get(providerId);
+    if (inUse) throw new Error("仍有智能体绑定了这个执行器，请先切换它们的执行器后再删除。");
+    const removed = this.db.prepare("DELETE FROM runtime_providers WHERE id = ?").run(providerId);
+    if (removed.changes !== 1) throw new Error("找不到这个执行器。");
+    return { id: providerId };
+  }
+
+  // --- Agents ---
+
+  listAgents(includeArchived = false): AgentProfile[] {
+    const rows = this.db.prepare(`SELECT * FROM agents
+      ${includeArchived ? "" : "WHERE archived = 0"}
+      ORDER BY (id = ?) DESC, is_builtin DESC, created_at ASC`).all(DEFAULT_AGENT_ID) as unknown as AgentRow[];
+    return rows.map(agentFromRow);
+  }
+
+  getAgent(id: string): AgentProfile {
+    const row = this.db.prepare("SELECT * FROM agents WHERE id = ?").get(assertId(id, "智能体标识")) as AgentRow | undefined;
+    if (!row) throw new Error("找不到这个智能体。");
+    return agentFromRow(row);
+  }
+
+  getAgentBySlug(slug: string): AgentProfile | undefined {
+    const normalized = typeof slug === "string" ? slug.trim().toLowerCase() : "";
+    if (!SAFE_SLUG.test(normalized)) return undefined;
+    const row = this.db.prepare("SELECT * FROM agents WHERE slug = ?").get(normalized) as AgentRow | undefined;
+    return row ? agentFromRow(row) : undefined;
+  }
+
+  upsertAgent(input: AgentProfileInput, at = Date.now()): AgentProfile {
+    const id = input.id ? assertId(input.id, "智能体标识") : `agent:${randomUUID().slice(0, 12)}`;
+    const slug = typeof input.slug === "string" ? input.slug.trim().toLowerCase() : "";
+    if (!SAFE_SLUG.test(slug)) throw new Error("智能体短名需由小写字母、数字、下划线或连字符组成（最多 32 字符）。");
+    const name = assertText(input.name, "智能体名称", 120);
+    const description = assertText(input.description ?? "", "智能体简介", 1_024, true);
+    const runtimeProviderId = assertId(input.runtimeProviderId ?? DEFAULT_RUNTIME_PROVIDER_ID, "执行器标识");
+    this.getProvider(runtimeProviderId);
+    const workspacePolicy = input.workspacePolicy ?? "isolated_dir";
+    if (!WORKSPACE_POLICIES.includes(workspacePolicy)) throw new Error("工作目录策略无效。");
+    const memoryMode = input.memoryMode ?? "shared_global";
+    if (!MEMORY_MODES.includes(memoryMode)) throw new Error("记忆模式无效。");
+    const maxConcurrency = input.maxConcurrency ?? 2;
+    if (!Number.isSafeInteger(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 8) {
+      throw new Error("并发上限需在 1 到 8 之间。");
+    }
+    const avatar: AgentAvatar = {
+      icon: typeof input.avatar?.icon === "string" && input.avatar.icon.trim() ? input.avatar.icon.trim().slice(0, 32) : "sparkles",
+      ...(typeof input.avatar?.color === "string" && /^#[0-9a-f]{6}$/i.test(input.avatar.color) ? { color: input.avatar.color } : {}),
+    };
+    const systemPrompt = assertText(input.systemPrompt ?? "", "角色指令", 32_768, true);
+    const defaultCwd = assertOptionalPath(input.defaultCwd, "默认工作目录");
+    const runtimeOverride = input.runtimeOverride ? JSON.stringify(normalizeJsonObject(input.runtimeOverride, "执行器覆盖参数")) : null;
+    const skillIds = assertStringArray(input.skillIds, "技能列表");
+    const extensionIds = assertStringArray(input.extensionIds, "扩展白名单");
+    const mcpPolicy = normalizeMcpPolicy(input.mcpPolicy);
+
+    const existingSlug = this.db.prepare("SELECT id FROM agents WHERE slug = ? AND id != ?").get(slug, id);
+    if (existingSlug) throw new Error(`短名 @${slug} 已被其他智能体使用。`);
+
+    this.db.prepare(`INSERT INTO agents
+      (id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
+       default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, memory_mode,
+       max_concurrency, is_builtin, archived, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        slug = excluded.slug, name = excluded.name, description = excluded.description,
+        avatar_json = excluded.avatar_json, runtime_provider_id = excluded.runtime_provider_id,
+        runtime_override_json = excluded.runtime_override_json, system_prompt = excluded.system_prompt,
+        default_cwd = excluded.default_cwd, workspace_policy = excluded.workspace_policy,
+        skill_ids_json = excluded.skill_ids_json, extension_ids_json = excluded.extension_ids_json,
+        mcp_policy_json = excluded.mcp_policy_json, memory_mode = excluded.memory_mode,
+        max_concurrency = excluded.max_concurrency, updated_at = excluded.updated_at`)
+      .run(id, slug, name, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
+        systemPrompt, defaultCwd, workspacePolicy, JSON.stringify(skillIds), JSON.stringify(extensionIds),
+        JSON.stringify(mcpPolicy), memoryMode, maxConcurrency, at, at);
+    return this.getAgent(id);
+  }
+
+  setAgentArchived(id: string, archived: boolean, at = Date.now()): AgentProfile {
+    const agentId = assertId(id, "智能体标识");
+    if (agentId === DEFAULT_AGENT_ID && archived) throw new Error("默认通用助手不能归档。");
+    if (typeof archived !== "boolean") throw new Error("归档状态无效。");
+    const updated = this.db.prepare("UPDATE agents SET archived = ?, updated_at = ? WHERE id = ?")
+      .run(Number(archived), at, agentId);
+    if (updated.changes !== 1) throw new Error("找不到这个智能体。");
+    return this.getAgent(agentId);
+  }
+
+  // --- Channels & Members ---
+
+  private attachMembers(row: ChannelRow): Channel {
+    const members = (this.db.prepare("SELECT * FROM channel_members WHERE channel_id = ? ORDER BY (role = 'leader') DESC, added_at ASC")
+      .all(row.id) as unknown as MemberRow[]).map(memberFromRow);
+    return {
+      id: row.id,
+      kind: row.kind,
+      title: row.title,
+      description: row.description,
+      ...(row.primary_agent_id ? { primaryAgentId: row.primary_agent_id } : {}),
+      ...(row.default_cwd ? { defaultCwd: row.default_cwd } : {}),
+      guardrails: normalizeGuardrails(parseJson<Partial<ChannelGuardrails>>(row.guardrails_json, {})),
+      pinned: Boolean(row.pinned),
+      archived: Boolean(row.archived),
+      ...(members.length ? { members } : {}),
+      lastActivityAt: row.last_activity_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listChannels(includeArchived = false): Channel[] {
+    const rows = this.db.prepare(`SELECT * FROM channels
+      ${includeArchived ? "" : "WHERE archived = 0"}
+      ORDER BY pinned DESC, (id = ?) DESC, last_activity_at DESC`).all(DEFAULT_CHANNEL_ID) as unknown as ChannelRow[];
+    return rows.map((row) => this.attachMembers(row));
+  }
+
+  getChannel(id: string): Channel {
+    const row = this.db.prepare("SELECT * FROM channels WHERE id = ?").get(assertId(id, "频道标识")) as ChannelRow | undefined;
+    if (!row) throw new Error("找不到这个频道。");
+    return this.attachMembers(row);
+  }
+
+  createChannel(input: ChannelInput, at = Date.now()): Channel {
+    const id = input.id ? assertId(input.id, "频道标识") : `channel:${randomUUID()}`;
+    if (!CHANNEL_KINDS.includes(input.kind)) throw new Error("频道类型无效。");
+    const title = assertText(input.title, "频道名称", 160);
+    const description = assertText(input.description ?? "", "频道说明", 1_024, true);
+    const primaryAgentId = input.primaryAgentId ? assertId(input.primaryAgentId, "主责智能体标识")
+      : input.kind === "direct" ? DEFAULT_AGENT_ID : "agent:coordinator";
+    this.getAgent(primaryAgentId);
+    const defaultCwd = assertOptionalPath(input.defaultCwd, "工作目录");
+    const guardrails = normalizeGuardrails(input.guardrails);
+
+    this.db.prepare(`INSERT INTO channels
+      (id, kind, title, description, primary_agent_id, default_cwd, guardrails_json, pinned, archived, last_activity_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
+      .run(id, input.kind, title, description, primaryAgentId, defaultCwd, JSON.stringify(guardrails),
+        Number(Boolean(input.pinned)), at, at, at);
+
+    if (input.kind === "team") {
+      const members = input.members?.length ? input.members : [{ agentId: primaryAgentId, role: "leader" as const }];
+      this.setChannelMembers(id, members, at);
+    }
+    return this.getChannel(id);
+  }
+
+  updateChannel(
+    id: string,
+    patch: Partial<Pick<ChannelInput, "title" | "description" | "primaryAgentId" | "defaultCwd" | "guardrails" | "pinned">> & { archived?: boolean },
+    at = Date.now(),
+  ): Channel {
+    const current = this.getChannel(id);
+    if (current.id === DEFAULT_CHANNEL_ID && patch.archived === true) throw new Error("默认频道不能归档。");
+    const title = patch.title !== undefined ? assertText(patch.title, "频道名称", 160) : current.title;
+    const description = patch.description !== undefined ? assertText(patch.description, "频道说明", 1_024, true) : current.description;
+    const primaryAgentId = patch.primaryAgentId !== undefined ? assertId(patch.primaryAgentId, "主责智能体标识") : current.primaryAgentId;
+    if (primaryAgentId) this.getAgent(primaryAgentId);
+    const defaultCwd = patch.defaultCwd !== undefined ? assertOptionalPath(patch.defaultCwd, "工作目录") : (current.defaultCwd ?? null);
+    const guardrails = patch.guardrails !== undefined ? normalizeGuardrails({ ...current.guardrails, ...patch.guardrails }) : current.guardrails;
+    const pinned = patch.pinned !== undefined ? Boolean(patch.pinned) : current.pinned;
+    const archived = patch.archived !== undefined ? Boolean(patch.archived) : current.archived;
+
+    this.db.prepare(`UPDATE channels SET
+      title = ?, description = ?, primary_agent_id = ?, default_cwd = ?, guardrails_json = ?,
+      pinned = ?, archived = ?, updated_at = ? WHERE id = ?`)
+      .run(title, description, primaryAgentId ?? null, defaultCwd, JSON.stringify(guardrails),
+        Number(pinned), Number(archived), at, current.id);
+    return this.getChannel(current.id);
+  }
+
+  setChannelMembers(channelId: string, members: ChannelMemberInput[], at = Date.now()): ChannelMember[] {
+    const channel = this.getChannel(channelId);
+    if (channel.kind !== "team") throw new Error("只有协作群聊才能设置成员列表。");
+    if (!Array.isArray(members) || members.length === 0 || members.length > 24) {
+      throw new Error("协作群聊需要 1 到 24 名成员。");
+    }
+    const deduped = new Map<string, ChannelMemberInput>();
+    for (const member of members) {
+      const agentId = assertId(member?.agentId, "成员智能体标识");
+      this.getAgent(agentId);
+      if (!CHANNEL_ROLES.includes(member.role)) throw new Error("成员职责无效。");
+      deduped.set(agentId, { agentId, role: member.role, autoParticipate: member.autoParticipate ?? true });
+    }
+    const leaders = [...deduped.values()].filter(({ role }) => role === "leader");
+    if (leaders.length !== 1) throw new Error("协作群聊必须有且仅有 1 位 leader。");
+
+    this.db.prepare("DELETE FROM channel_members WHERE channel_id = ?").run(channel.id);
+    const insert = this.db.prepare(`INSERT INTO channel_members (channel_id, agent_id, role, auto_participate, added_at)
+      VALUES (?, ?, ?, ?, ?)`);
+    for (const member of deduped.values()) {
+      insert.run(channel.id, member.agentId, member.role, Number(member.autoParticipate ?? true), at);
+    }
+    this.db.prepare("UPDATE channels SET primary_agent_id = ?, updated_at = ? WHERE id = ?")
+      .run(leaders[0]!.agentId, at, channel.id);
+    return this.getChannel(channel.id).members ?? [];
+  }
+
+  touchChannel(channelId: string, at = Date.now()) {
+    this.db.prepare("UPDATE channels SET last_activity_at = MAX(last_activity_at, ?), updated_at = MAX(updated_at, ?) WHERE id = ?")
+      .run(at, at, channelId);
+  }
+
+  // --- Channel Sessions (External CLI Resume Binding) ---
+
+  getActiveSession(channelId: string, agentId: string, taskId?: string): ChannelSession | undefined {
+    const row = this.db.prepare(`SELECT * FROM channel_sessions
+      WHERE channel_id = ? AND agent_id = ? AND task_id IS ? AND status = 'active'
+      ORDER BY updated_at DESC LIMIT 1`).get(channelId, agentId, taskId ?? null) as SessionRow | undefined;
+    return row ? sessionFromRow(row) : undefined;
+  }
+
+  listSessions(channelId: string): ChannelSession[] {
+    const rows = this.db.prepare("SELECT * FROM channel_sessions WHERE channel_id = ? ORDER BY updated_at DESC")
+      .all(assertId(channelId, "频道标识")) as unknown as SessionRow[];
+    return rows.map(sessionFromRow);
+  }
+
+  upsertSession(input: {
+    channelId: string; agentId: string; taskId?: string;
+    runtimeProviderId: string; externalSessionId: string; cwd: string;
+  }, at = Date.now()): ChannelSession {
+    this.getChannel(input.channelId);
+    this.getAgent(input.agentId);
+    this.getProvider(input.runtimeProviderId);
+    const externalSessionId = assertText(input.externalSessionId, "外部会话标识", 512);
+    const cwd = assertText(input.cwd, "工作目录", 2_048);
+
+    const existing = this.getActiveSession(input.channelId, input.agentId, input.taskId);
+    if (existing) {
+      this.db.prepare(`UPDATE channel_sessions
+        SET runtime_provider_id = ?, external_session_id = ?, cwd = ?, updated_at = ?
+        WHERE id = ?`).run(input.runtimeProviderId, externalSessionId, cwd, at, existing.id);
+      return this.getActiveSession(input.channelId, input.agentId, input.taskId)!;
+    }
+    const id = randomUUID();
+    this.db.prepare(`INSERT INTO channel_sessions
+      (id, channel_id, agent_id, task_id, runtime_provider_id, external_session_id, cwd, status, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
+      .run(id, input.channelId, input.agentId, input.taskId ?? null, input.runtimeProviderId, externalSessionId, cwd, at);
+    return this.getActiveSession(input.channelId, input.agentId, input.taskId)!;
+  }
+
+  resetChannelSessions(channelId: string, agentId?: string, at = Date.now()): { resetCount: number } {
+    const cid = assertId(channelId, "频道标识");
+    const result = agentId
+      ? this.db.prepare("UPDATE channel_sessions SET status = 'reset', updated_at = ? WHERE channel_id = ? AND agent_id = ? AND status = 'active'")
+          .run(at, cid, assertId(agentId, "智能体标识"))
+      : this.db.prepare("UPDATE channel_sessions SET status = 'reset', updated_at = ? WHERE channel_id = ? AND status = 'active'")
+          .run(at, cid);
+    return { resetCount: Number(result.changes) };
+  }
+
+  // --- Agent Mailbox ---
+
+  sendMail(input: MailboxMessageInput, at = Date.now()): MailboxMessage {
+    const channel = this.getChannel(input.channelId);
+    if (!MAILBOX_KINDS.includes(input.kind)) throw new Error("协作消息类型无效。");
+    if (input.fromAgentId) this.getAgent(input.fromAgentId);
+    if (input.toAgentId) this.getAgent(input.toAgentId);
+    const hopCount = input.hopCount ?? 0;
+    if (!Number.isSafeInteger(hopCount) || hopCount < 0) throw new Error("消息跳数无效。");
+    if (hopCount > channel.guardrails.maxHops) {
+      throw new Error(`协作传递次数已达上限（${channel.guardrails.maxHops}），已自动拦截以防死循环。`);
+    }
+    const subject = assertText(input.subject, "消息主题", 320);
+    const body = assertText(input.body, "消息内容", 32_768);
+    const artifactIds = assertStringArray(input.artifactIds, "产物列表", 32);
+    const id = randomUUID();
+    this.db.prepare(`INSERT INTO agent_mailbox
+      (id, channel_id, task_id, from_agent_id, to_agent_id, kind, subject, body, artifact_ids_json, hop_count, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, channel.id, input.taskId ?? null, input.fromAgentId ?? null, input.toAgentId ?? null,
+        input.kind, subject, body, JSON.stringify(artifactIds), hopCount, at);
+    this.touchChannel(channel.id, at);
+    const row = this.db.prepare("SELECT * FROM agent_mailbox WHERE id = ?").get(id) as MailboxRow;
+    return mailFromRow(row);
+  }
+
+  listMail(filter: { channelId: string; toAgentId?: string; taskId?: string; unreadOnly?: boolean; limit?: number }): MailboxMessage[] {
+    const channelId = assertId(filter.channelId, "频道标识");
+    const limit = Math.max(1, Math.min(100, filter.limit ?? 50));
+    const conditions = ["channel_id = ?"];
+    const params: (string | number)[] = [channelId];
+    if (filter.toAgentId) {
+      conditions.push("(to_agent_id = ? OR to_agent_id IS NULL)");
+      params.push(assertId(filter.toAgentId, "目标智能体标识"));
+    }
+    if (filter.taskId) {
+      conditions.push("task_id = ?");
+      params.push(assertId(filter.taskId, "任务标识"));
+    }
+    if (filter.unreadOnly) conditions.push("read_at IS NULL");
+    params.push(limit);
+    const rows = this.db.prepare(`SELECT * FROM agent_mailbox WHERE ${conditions.join(" AND ")}
+      ORDER BY created_at ASC LIMIT ?`).all(...params) as unknown as MailboxRow[];
+    return rows.map(mailFromRow);
+  }
+
+  markMailRead(ids: string[], at = Date.now()): { updated: number } {
+    const valid = assertStringArray(ids, "消息标识列表", 100);
+    if (!valid.length) return { updated: 0 };
+    const result = this.db.prepare(`UPDATE agent_mailbox SET read_at = COALESCE(read_at, ?)
+      WHERE id IN (SELECT value FROM json_each(?))`).run(at, JSON.stringify(valid));
+    return { updated: Number(result.changes) };
+  }
+
+  // --- Task DAG Dependencies (with cycle detection) ---
+
+  addDependency(taskId: string, dependsOnTaskId: string): { taskId: string; dependsOnTaskId: string } {
+    const child = assertId(taskId, "任务标识");
+    const parent = assertId(dependsOnTaskId, "前置任务标识");
+    if (child === parent) throw new Error("任务不能依赖自身。");
+    const exists = this.db.prepare("SELECT COUNT(*) AS n FROM background_tasks WHERE id IN (?, ?)").get(child, parent);
+    if (Number(exists?.n ?? 0) !== 2) throw new Error("任务或前置任务不存在。");
+
+    // Reject cycles: walk upward from `parent` to ensure `child` is not an ancestor.
+    const visited = new Set<string>([parent]);
+    const queue = [parent];
+    const query = this.db.prepare("SELECT depends_on_task_id AS id FROM task_dependencies WHERE task_id = ?");
+    while (queue.length) {
+      const current = queue.shift()!;
+      for (const row of query.all(current) as { id: string }[]) {
+        if (row.id === child) throw new Error("任务依赖存在循环，无法添加。");
+        if (!visited.has(row.id)) {
+          visited.add(row.id);
+          queue.push(row.id);
+        }
+      }
+    }
+    this.db.prepare("INSERT OR IGNORE INTO task_dependencies (task_id, depends_on_task_id) VALUES (?, ?)").run(child, parent);
+    return { taskId: child, dependsOnTaskId: parent };
+  }
+
+  removeDependency(taskId: string, dependsOnTaskId: string) {
+    this.db.prepare("DELETE FROM task_dependencies WHERE task_id = ? AND depends_on_task_id = ?")
+      .run(assertId(taskId, "任务标识"), assertId(dependsOnTaskId, "前置任务标识"));
+  }
+
+  listDependencies(taskId: string): string[] {
+    return (this.db.prepare("SELECT depends_on_task_id AS id FROM task_dependencies WHERE task_id = ? ORDER BY rowid")
+      .all(assertId(taskId, "任务标识")) as { id: string }[]).map(({ id }) => id);
+  }
+
+  areDependenciesMet(taskId: string): boolean {
+    const unmet = this.db.prepare(`SELECT 1 FROM task_dependencies d
+      JOIN background_tasks t ON t.id = d.depends_on_task_id
+      WHERE d.task_id = ? AND t.status != 'completed' LIMIT 1`).get(assertId(taskId, "任务标识"));
+    return !unmet;
+  }
+
+  // --- Task Reviews ---
+
+  createReview(input: { taskId: string; reviewerAgentId: string; reviewRunId?: string }, at = Date.now()): TaskReview {
+    const taskId = assertId(input.taskId, "任务标识");
+    const reviewerAgentId = assertId(input.reviewerAgentId, "审校智能体标识");
+    this.getAgent(reviewerAgentId);
+    const task = this.db.prepare("SELECT review_round AS reviewRound, max_review_rounds AS maxReviewRounds FROM background_tasks WHERE id = ?")
+      .get(taskId) as { reviewRound: number; maxReviewRounds: number } | undefined;
+    if (!task) throw new Error("找不到这项任务。");
+    const round = Number(task.reviewRound ?? 0) + 1;
+    const id = randomUUID();
+    this.db.prepare(`INSERT INTO task_reviews (id, task_id, round, reviewer_agent_id, review_run_id, verdict, summary, issues_json, created_at)
+      VALUES (?, ?, ?, ?, ?, 'pending', '', '[]', ?)`)
+      .run(id, taskId, round, reviewerAgentId, input.reviewRunId ?? null, at);
+    this.db.prepare("UPDATE background_tasks SET review_round = ?, updated_at = ? WHERE id = ?").run(round, at, taskId);
+    const row = this.db.prepare("SELECT * FROM task_reviews WHERE id = ?").get(id) as ReviewRow;
+    return reviewFromRow(row);
+  }
+
+  decideReview(
+    reviewId: string,
+    verdict: Exclude<ReviewVerdict, "pending">,
+    summary: string,
+    issues: string[] = [],
+    at = Date.now(),
+  ): TaskReview {
+    if (!DECIDED_REVIEW_VERDICTS.includes(verdict)) throw new Error("审校裁决无效。");
+    const existing = this.db.prepare("SELECT * FROM task_reviews WHERE id = ?").get(assertId(reviewId, "审校标识")) as ReviewRow | undefined;
+    if (!existing) throw new Error("找不到这条审校记录。");
+    const task = this.db.prepare("SELECT max_review_rounds AS maxReviewRounds FROM background_tasks WHERE id = ?")
+      .get(existing.task_id) as { maxReviewRounds: number } | undefined;
+    const effectiveVerdict: ReviewVerdict = verdict === "changes_requested" && task && existing.round >= task.maxReviewRounds
+      ? "escalated" : verdict;
+    const cleanSummary = boundText(assertText(summary, "审校总结", 8_192, true), 8_192);
+    const cleanIssues = assertStringArray(issues, "修改意见列表", 32);
+    this.db.prepare("UPDATE task_reviews SET verdict = ?, summary = ?, issues_json = ?, decided_at = ? WHERE id = ?")
+      .run(effectiveVerdict, cleanSummary, JSON.stringify(cleanIssues), at, existing.id);
+    const row = this.db.prepare("SELECT * FROM task_reviews WHERE id = ?").get(existing.id) as ReviewRow;
+    return reviewFromRow(row);
+  }
+
+  listReviews(taskId: string): TaskReview[] {
+    const rows = this.db.prepare("SELECT * FROM task_reviews WHERE task_id = ? ORDER BY round ASC")
+      .all(assertId(taskId, "任务标识")) as unknown as ReviewRow[];
+    return rows.map(reviewFromRow);
+  }
+
+  // --- Approval Queue ---
+
+  createApproval(input: ApprovalRequestInput, at = Date.now()): ApprovalRequest {
+    this.getChannel(input.channelId);
+    this.getAgent(input.agentId);
+    if (!APPROVAL_ACTIONS.includes(input.actionKind)) throw new Error("审批动作类型无效。");
+    const runId = assertId(input.runId, "运行标识");
+    const title = assertText(input.title, "审批标题", 320);
+    const detail = normalizeJsonObject(input.detail, "审批详情");
+    const id = randomUUID();
+    this.db.prepare(`INSERT INTO approval_requests
+      (id, channel_id, task_id, run_id, agent_id, action_kind, title, detail_json, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`)
+      .run(id, input.channelId, input.taskId ?? null, runId, input.agentId, input.actionKind, title, JSON.stringify(detail), at);
+    const row = this.db.prepare("SELECT * FROM approval_requests WHERE id = ?").get(id) as ApprovalRow;
+    return approvalFromRow(row);
+  }
+
+  resolveApproval(id: string, status: Exclude<ApprovalStatus, "pending">, note?: string, at = Date.now()): ApprovalRequest {
+    if (!RESOLVED_APPROVAL_STATUSES.includes(status)) throw new Error("审批状态无效。");
+    const approvalId = assertId(id, "审批标识");
+    const cleanNote = note ? assertText(note, "审批备注", 1_024) : null;
+    const updated = this.db.prepare(`UPDATE approval_requests
+      SET status = ?, decision_note = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`)
+      .run(status, cleanNote, at, approvalId);
+    if (updated.changes !== 1) throw new Error("这条审批不存在或已处理。");
+    const row = this.db.prepare("SELECT * FROM approval_requests WHERE id = ?").get(approvalId) as ApprovalRow;
+    return approvalFromRow(row);
+  }
+
+  listApprovals(filter: { channelId?: string; status?: ApprovalStatus; limit?: number } = {}): ApprovalRequest[] {
+    const conditions: string[] = [];
+    const params: (string | number)[] = [];
+    if (filter.channelId) {
+      conditions.push("channel_id = ?");
+      params.push(assertId(filter.channelId, "频道标识"));
+    }
+    if (filter.status) {
+      if (!APPROVAL_STATUSES.includes(filter.status)) throw new Error("审批状态无效。");
+      conditions.push("status = ?");
+      params.push(filter.status);
+    }
+    params.push(Math.max(1, Math.min(100, filter.limit ?? 50)));
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    const rows = this.db.prepare(`SELECT * FROM approval_requests ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params) as unknown as ApprovalRow[];
+    return rows.map(approvalFromRow);
+  }
+
+  // --- Workspace Settings (Dual-Track Light Brain) ---
+
+  getLightBrainConfig(): LightBrainConfig {
+    const row = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = 'light_brain'")
+      .get() as { value_json: string } | undefined;
+    if (!row) return { ...DEFAULT_LIGHT_BRAIN_CONFIG };
+    const parsed = parseJson<Partial<LightBrainConfig>>(row.value_json, {});
+    return {
+      mode: LIGHT_BRAIN_MODES.includes(parsed.mode as LightBrainMode) ? parsed.mode as LightBrainMode : DEFAULT_LIGHT_BRAIN_CONFIG.mode,
+      ...(typeof parsed.fallbackProviderId === "string" && parsed.fallbackProviderId.trim()
+        ? { fallbackProviderId: parsed.fallbackProviderId.trim() } : {}),
+      enableMemoryReview: typeof parsed.enableMemoryReview === "boolean" ? parsed.enableMemoryReview : DEFAULT_LIGHT_BRAIN_CONFIG.enableMemoryReview,
+      enableContextSummary: typeof parsed.enableContextSummary === "boolean" ? parsed.enableContextSummary : DEFAULT_LIGHT_BRAIN_CONFIG.enableContextSummary,
+      enableAutoRouting: typeof parsed.enableAutoRouting === "boolean" ? parsed.enableAutoRouting : DEFAULT_LIGHT_BRAIN_CONFIG.enableAutoRouting,
+    };
+  }
+
+  setLightBrainConfig(patch: Partial<LightBrainConfig>, at = Date.now()): LightBrainConfig {
+    const current = this.getLightBrainConfig();
+    const mode = patch.mode ?? current.mode;
+    if (!LIGHT_BRAIN_MODES.includes(mode)) throw new Error("轻脑模式无效。");
+    const fallbackProviderId = patch.fallbackProviderId !== undefined
+      ? (patch.fallbackProviderId ? assertId(patch.fallbackProviderId, "备选执行器标识") : undefined)
+      : current.fallbackProviderId;
+    if (fallbackProviderId) this.getProvider(fallbackProviderId);
+    const next: LightBrainConfig = {
+      mode,
+      ...(fallbackProviderId ? { fallbackProviderId } : {}),
+      enableMemoryReview: typeof patch.enableMemoryReview === "boolean" ? patch.enableMemoryReview : current.enableMemoryReview,
+      enableContextSummary: typeof patch.enableContextSummary === "boolean" ? patch.enableContextSummary : current.enableContextSummary,
+      enableAutoRouting: typeof patch.enableAutoRouting === "boolean" ? patch.enableAutoRouting : current.enableAutoRouting,
+    };
+    this.db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
+      VALUES ('light_brain', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+      .run(JSON.stringify(next), at);
+    return next;
+  }
+}

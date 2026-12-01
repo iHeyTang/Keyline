@@ -4,15 +4,16 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
 import { SkillStore } from "./skills.ts";
+import { WorkspaceStore } from "./workspace-store.ts";
 import { makeCheckpoint } from "./context.ts";
 import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.ts";
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import type { TopicEvidence } from "./topic-resolution.ts";
 import {
-  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
   type ExtensionHandoff, type Memory, type MessageReference, type Run,
-  type RunStatus, type Send, type SendReceipt, type Snapshot, type ThinkingStep, type ToolExecution,
+  type RunStatus, type RuntimeKind, type Send, type SendReceipt, type Snapshot, type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 
 interface ArtifactRecord extends Artifact {
@@ -84,9 +85,17 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const INLINE_SEARCH_OUTPUT_BYTES = 6_144;
 const CONVERSATION_PAGE_SIZE = 24;
 
-type MessageRow = Omit<ConversationMessage, "attachments" | "replyTo"> & { attachments: string; replyTo: string | null };
+type MessageRow = Omit<ConversationMessage, "attachments" | "replyTo" | "channelId" | "senderType" | "senderAgentId" | "mentions"> & {
+  attachments: string;
+  replyTo: string | null;
+  channelId: string | null;
+  senderType: "user" | "agent" | "system" | null;
+  senderAgentId: string | null;
+  mentions: string | null;
+};
 
-const messageColumns = `m.id, m.run_id AS runId, m.role, m.text, m.attachments, m.created_at AS createdAt, m.reply_to AS replyTo`;
+const messageColumns = `m.id, m.run_id AS runId, m.role, m.text, m.attachments, m.created_at AS createdAt, m.reply_to AS replyTo,
+  m.channel_id AS channelId, m.sender_type AS senderType, m.sender_agent_id AS senderAgentId, m.mentions_json AS mentions`;
 
 const REINJECTABLE_RUN = `r.reinject = 1 AND r.status != 'running' AND NOT EXISTS (
   SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
@@ -100,17 +109,27 @@ const LEGACY_MODEL_STATUS = new Set([
   "本轮分析未完成。",
 ]);
 
-type RunRow = Omit<Run, "tools" | "artifacts" | "error" | "restartAfter" | "backgroundTaskId" | "taskId" | "topicId"> & {
+type RunRow = Omit<Run,
+  "tools" | "artifacts" | "error" | "restartAfter" | "backgroundTaskId" | "taskId" | "topicId" |
+  "channelId" | "agentId" | "runtimeKind" | "externalSessionId" | "workspacePath" | "parentRunId"
+> & {
   error: string | null;
   restartAfter: number | null;
   backgroundTaskId: string | null;
   taskId: string | null;
   topicId: string | null;
+  channelId: string | null;
+  agentId: string | null;
+  runtimeKind: RuntimeKind | null;
+  externalSessionId: string | null;
+  workspacePath: string | null;
+  parentRunId: string | null;
 };
 
 const runFields = `r.id, r.status, r.error, r.created_at AS createdAt, r.updated_at AS updatedAt,
   r.background_task_id AS backgroundTaskId, COALESCE(r.foreground_task_id, r.background_task_id) AS taskId,
-  r.topic_id AS topicId`;
+  r.topic_id AS topicId, r.channel_id AS channelId, r.agent_id AS agentId, r.runtime_kind AS runtimeKind,
+  r.external_session_id AS externalSessionId, r.workspace_path AS workspacePath, r.parent_run_id AS parentRunId`;
 const runColumns = `${runFields}, marker.created_at AS restartAfter`;
 
 interface TaskRun {
@@ -197,6 +216,7 @@ export class AgentStore {
   private readonly background: BackgroundStore;
   readonly memory: MemoryStore;
   readonly skills: SkillStore;
+  readonly workspace: WorkspaceStore;
 
   constructor(directory: string) {
     this.blobs = join(directory, "artifacts");
@@ -207,6 +227,7 @@ export class AgentStore {
     this.memory = new MemoryStore(this.db);
     this.skills = new SkillStore(this.db);
     this.background = new BackgroundStore(this.db);
+    this.workspace = new WorkspaceStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
@@ -281,11 +302,38 @@ export class AgentStore {
         CREATE INDEX IF NOT EXISTS runs_topic_idx ON runs(topic_id);
       `);
       this.background.initialize();
+      this.workspace.initialize();
+      const runsV2Columns: [string, string][] = [
+        ["channel_id", "TEXT REFERENCES channels(id)"],
+        ["agent_id", "TEXT REFERENCES agents(id)"],
+        ["runtime_kind", "TEXT"],
+        ["external_session_id", "TEXT"],
+        ["workspace_path", "TEXT"],
+        ["parent_run_id", "TEXT REFERENCES runs(id)"],
+      ];
+      for (const [col, def] of runsV2Columns) {
+        if (!runColumns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${col} ${def}`);
+      }
+      const messagesV2Columns: [string, string][] = [
+        ["channel_id", "TEXT REFERENCES channels(id)"],
+        ["sender_type", "TEXT NOT NULL DEFAULT 'user'"],
+        ["sender_agent_id", "TEXT REFERENCES agents(id)"],
+        ["mentions_json", "TEXT NOT NULL DEFAULT '[]'"],
+      ];
+      for (const [col, def] of messagesV2Columns) {
+        if (!messageColumns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${col} ${def}`);
+      }
+      this.db.exec(`
+        CREATE INDEX IF NOT EXISTS runs_channel_idx ON runs(channel_id, created_at);
+        CREATE INDEX IF NOT EXISTS runs_agent_idx ON runs(agent_id, status);
+        CREATE INDEX IF NOT EXISTS messages_channel_idx ON messages(channel_id, created_at);
+      `);
       if (migrateTopics) this.db.exec(`UPDATE runs AS r SET topic_id = foreground_task_id
         WHERE foreground_task_id IS NOT NULL AND background_task_id IS NULL AND background_only = 0
           AND EXISTS (SELECT 1 FROM background_tasks t WHERE t.id = r.foreground_task_id AND t.mode = 'foreground'
             AND r.id != COALESCE(t.source_run_id, (SELECT run_id FROM messages WHERE id = t.source_message_id), t.run_id))`);
-      if (this.db.prepare("PRAGMA user_version").get()?.user_version === 0) {
+      const version = Number(this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+      if (version === 0) {
         // An explicit reply to a completed foreground task advances its run_id and updated_at.
         // The old automatic matcher could set both links on a later turn without touching that task.
         this.db.exec(`UPDATE runs AS r SET topic_id = NULL, foreground_task_id = NULL
@@ -296,6 +344,31 @@ export class AgentStore {
               AND t.run_id = t.source_run_id AND t.run_id != r.id AND t.status = 'completed'
               AND t.finished_at < r.created_at AND t.updated_at < r.created_at);
           PRAGMA user_version = 1;`);
+      }
+      if (version < 2) {
+        const at = Date.now();
+        this.workspace.seedDefaults(at);
+        this.db.prepare(`UPDATE runs SET channel_id = COALESCE(channel_id, ?),
+          agent_id = COALESCE(agent_id, ?), runtime_kind = COALESCE(runtime_kind, 'builtin_api')
+          WHERE channel_id IS NULL OR agent_id IS NULL OR runtime_kind IS NULL`)
+          .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+        this.db.prepare(`UPDATE messages SET channel_id = COALESCE(channel_id, ?),
+          sender_type = CASE WHEN role = 'assistant' THEN 'agent' ELSE 'user' END,
+          sender_agent_id = CASE WHEN role = 'assistant' THEN COALESCE(sender_agent_id, ?) ELSE sender_agent_id END
+          WHERE channel_id IS NULL`)
+          .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+        this.db.prepare(`UPDATE background_tasks SET channel_id = COALESCE(channel_id, ?),
+          assignee_agent_id = COALESCE(assignee_agent_id, ?)
+          WHERE channel_id IS NULL`)
+          .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+        this.db.prepare(`UPDATE task_schedules SET channel_id = COALESCE(channel_id, ?),
+          target_agent_id = COALESCE(target_agent_id, ?)
+          WHERE channel_id IS NULL`)
+          .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+        const latestActivity = this.db.prepare("SELECT MAX(updated_at) AS latest FROM runs WHERE channel_id = ?")
+          .get(DEFAULT_CHANNEL_ID) as { latest: number | null } | undefined;
+        if (latestActivity?.latest) this.workspace.touchChannel(DEFAULT_CHANNEL_ID, latestActivity.latest);
+        this.db.exec("PRAGMA user_version = 2;");
       }
     });
     this.recover();
@@ -363,13 +436,15 @@ export class AgentStore {
     return row ? { runId: row.runId, ...(row.topicId ? { topicId: row.topicId } : {}) } : undefined;
   }
 
-  restart() {
+  restart(channelId = DEFAULT_CHANNEL_ID) {
     this.transaction(() => {
-      if (this.db.prepare("SELECT 1 FROM runs WHERE status = 'running' AND background_task_id IS NULL LIMIT 1").get()) {
+      const channel = this.workspace.getChannel(channelId);
+      if (this.db.prepare("SELECT 1 FROM runs WHERE status = 'running' AND background_task_id IS NULL AND channel_id = ? LIMIT 1").get(channel.id)) {
         throw new Error("请等当前回复结束后再重新开始。");
       }
       this.db.prepare(`INSERT OR IGNORE INTO conversation_restarts (after_run_id, created_at)
-        SELECT r.id, ? FROM runs r WHERE ${MAIN_DISPLAY_RUN} ORDER BY r.rowid DESC LIMIT 1`).run(Date.now());
+        SELECT r.id, ? FROM runs r WHERE ${MAIN_DISPLAY_RUN} AND r.channel_id = ? ORDER BY r.rowid DESC LIMIT 1`)
+        .run(Date.now(), channel.id);
     });
   }
 
@@ -382,11 +457,17 @@ export class AgentStore {
       { topicId: string | null } | undefined)?.topicId ?? undefined;
   }
 
+  channelForRun(runId: string): string {
+    return (this.db.prepare("SELECT channel_id AS channelId FROM runs WHERE id = ?").get(runId) as
+      { channelId: string | null } | undefined)?.channelId ?? DEFAULT_CHANNEL_ID;
+  }
+
   contextStart(runId: string): number {
     if (this.isBackgroundOnly(runId)) return 0;
+    const channelId = this.channelForRun(runId);
     const row = this.db.prepare(`SELECT COALESCE(MAX(anchor.rowid), 0) AS boundary
       FROM conversation_restarts marker JOIN runs anchor ON anchor.id = marker.after_run_id
-      WHERE anchor.rowid < (SELECT rowid FROM runs WHERE id = ?)`).get(runId);
+      WHERE anchor.channel_id = ? AND anchor.rowid < (SELECT rowid FROM runs WHERE id = ?)`).get(channelId, runId);
     return Number(row?.boundary ?? 0);
   }
 
@@ -403,17 +484,28 @@ export class AgentStore {
         }
         const topic = request.topicAnchorId !== undefined ? this.ensureTopic(request.topicAnchorId, at)
           : request.taskId !== undefined ? this.workTask(request.taskId) : undefined;
+        const backgroundTask = backgroundTaskId ? this.background.task(backgroundTaskId) : undefined;
+        const channelId = request.channelId ?? backgroundTask?.channelId ?? topic?.channelId ?? DEFAULT_CHANNEL_ID;
+        const channel = this.workspace.getChannel(channelId);
+        const agentId = request.agentId ?? backgroundTask?.assigneeAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
+        const agent = this.workspace.getAgent(agentId);
+        const provider = this.workspace.getProvider(agent.runtimeProviderId);
+        const mentions = Array.isArray(request.mentions)
+          ? [...new Set(request.mentions.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).map((item) => item.trim()))]
+          : [];
         const original = request.replyTo === undefined ? undefined : this.messageReference(request.replyTo);
         const replyTo = original && JSON.stringify({
           id: original.id, role: original.role,
           excerpt: boundText(original.text.trim().replace(/\s+/g, " ") || original.attachments.map(({ name }) => name).join("、"), 480),
         } satisfies MessageReference);
         const topicId = !backgroundTaskId && topic?.mode === "foreground" && this.topicAnchorRunId(topic) ? topic.id : null;
+        const workspacePath = backgroundTask?.workspacePath ?? channel.defaultCwd ?? agent.defaultCwd ?? null;
         this.db.prepare(`INSERT INTO runs
-          (id, request_id, user_id, assistant_id, status, created_at, updated_at, background_task_id, background_only, foreground_task_id, topic_id)
-          VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`)
+          (id, request_id, user_id, assistant_id, status, created_at, updated_at, background_task_id, background_only, foreground_task_id, topic_id,
+           channel_id, agent_id, runtime_kind, workspace_path)
+          VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(id, request.requestId, userId, assistantId, at, at, backgroundTaskId ?? null, Number(Boolean(backgroundTaskId)),
-            topic?.id ?? null, topicId);
+            topic?.id ?? null, topicId, channel.id, agent.id, provider.kind, workspacePath);
         if (backgroundTaskId) this.background.start(backgroundTaskId, id, at);
         if (topic?.discussionOnly) this.background.recordDiscussionActivity(topic.id, at);
         else if (topic?.mode === "foreground") this.background.continueForegroundTask(topic.id, id, at);
@@ -421,10 +513,13 @@ export class AgentStore {
         if (request.topicAnchorId !== undefined && !text.trim() && !attachments.length) {
           throw new Error("请输入消息或添加附件。");
         }
-        this.db.prepare(`INSERT INTO messages (id, run_id, role, text, attachments, created_at, reply_to)
-          VALUES (?, ?, 'user', ?, ?, ?, ?)`).run(userId, id, text, JSON.stringify(attachments), at, replyTo ?? null);
-        this.event(id, "submitted", { userId, attachments: attachments.map(({ id }) => id) });
-        return { artifacts: attachments, ...(topicId ? { topicId } : {}) };
+        this.db.prepare(`INSERT INTO messages
+          (id, run_id, role, text, attachments, created_at, reply_to, channel_id, sender_type, mentions_json)
+          VALUES (?, ?, 'user', ?, ?, ?, ?, ?, 'user', ?)`)
+          .run(userId, id, text, JSON.stringify(attachments), at, replyTo ?? null, channel.id, JSON.stringify(mentions));
+        this.workspace.touchChannel(channel.id, at);
+        this.event(id, "submitted", { userId, channelId: channel.id, agentId: agent.id, attachments: attachments.map(({ id }) => id) });
+        return { artifacts: attachments, channelId: channel.id, agentId: agent.id, ...(topicId ? { topicId } : {}) };
       });
       return { id, userId, assistantId, at, ...posted };
     } catch (error) {
@@ -496,6 +591,7 @@ export class AgentStore {
       const task = this.background.createForegroundTask({
         requestId: `foreground:${runId}`, title: boundText(title.trim(), 320) || "正在处理",
         text: run.text, sourceRunId: runId, sourceMessageId: run.userId,
+        channelId: this.channelForRun(runId),
         attachments: unpack<Artifact[]>(run.attachments).map(({ id }) => id),
       }, run, at);
       this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, runId);
@@ -524,6 +620,7 @@ export class AgentStore {
       title: boundText(title?.trim() || message.text.trim().split(/\r?\n/, 1)[0] ||
         message.attachments[0]?.name || "新主题", 180),
       text: message.text, sourceRunId: run.id, sourceMessageId: message.id,
+      channelId: this.channelForRun(run.id),
       attachments: unpack<Artifact[]>(run.attachments).map(({ id }) => id),
     }, run, at);
     if (existing?.mode !== "foreground") {
@@ -544,7 +641,8 @@ export class AgentStore {
         ? this.background.moveForegroundTask(foreground.id, runId, { text: run.text, attachments }, at) : undefined;
       const title = taskTitle ?? boundText(run.text.trim().split(/\r?\n/, 1)[0] || "处理附件", 180);
       const task = moved ?? this.background.createTask({
-        requestId: `moved:${runId}`, sourceRunId: runId, sourceMessageId: run.userId, title, text: run.text, attachments,
+        requestId: `moved:${runId}`, sourceRunId: runId, sourceMessageId: run.userId, title, text: run.text,
+        channelId: this.channelForRun(runId), attachments,
       }, at);
       this.db.prepare("UPDATE runs SET background_task_id = ? WHERE id = ?").run(task.id, runId);
       if (!moved) this.background.start(task.id, runId, at);
@@ -575,12 +673,12 @@ export class AgentStore {
     }));
   }
 
-  backgroundSnapshot(beforeTaskId?: string) {
-    const { tasks, ...page } = this.background.taskPage(beforeTaskId);
+  backgroundSnapshot(beforeTaskId?: string, channelId?: string) {
+    const { tasks, ...page } = this.background.taskPage(beforeTaskId, channelId);
     return {
       ...page,
       tasks: tasks.map((task) => this.withTaskResults(task, true)),
-      schedules: beforeTaskId ? [] : this.background.schedules(),
+      schedules: beforeTaskId ? [] : this.background.schedules(channelId),
     };
   }
 
@@ -630,14 +728,19 @@ export class AgentStore {
     return !!run && hasFilteredReply(run.status, run.error);
   }
 
-  private presentMessage({ attachments, replyTo, ...message }: MessageRow, filtered?: boolean): ConversationMessage {
+  private presentMessage({ attachments, replyTo, channelId, senderType, senderAgentId, mentions, ...message }: MessageRow, filtered?: boolean): ConversationMessage {
     const reference = replyTo ? unpack<MessageReference>(replyTo) : undefined;
     if (reference?.role === "assistant" && this.isFilteredMessage(reference.id)) {
       reference.excerpt = "此回答已被模型服务过滤";
     }
     const hideText = message.role === "assistant" && (filtered ?? this.isFilteredMessage(message.id));
+    const parsedMentions = mentions ? unpack<string[]>(mentions) : [];
     return { ...message, text: hideText ? "" : message.text, attachments: unpack<Artifact[]>(attachments),
       ...(reference ? { replyTo: reference } : {}),
+      ...(channelId ? { channelId } : {}),
+      ...(senderType ? { senderType } : {}),
+      ...(senderAgentId ? { senderAgentId } : {}),
+      ...(parsedMentions.length ? { mentions: parsedMentions } : {}),
     };
   }
 
@@ -799,12 +902,13 @@ export class AgentStore {
     return this.mainAnchorSnapshot(run.id);
   }
 
-  private mainAnchorSnapshot(runId?: string): Snapshot {
-    if (!runId) return this.snapshot();
+  private mainAnchorSnapshot(runId?: string, channelId?: string): Snapshot {
+    if (!runId) return this.snapshot(undefined, channelId);
+    const resolvedChannel = channelId ?? this.channelForRun(runId);
     const cursor = this.db.prepare(`SELECT r.id FROM runs r
-      WHERE ${MAIN_DISPLAY_RUN} AND r.rowid > (SELECT rowid FROM runs WHERE id = ?)
-      ORDER BY r.rowid LIMIT 1 OFFSET ?`).get(runId, CONVERSATION_PAGE_SIZE / 2);
-    return this.snapshot(typeof cursor?.id === "string" ? cursor.id : undefined);
+      WHERE ${MAIN_DISPLAY_RUN} AND r.channel_id = ? AND r.rowid > (SELECT rowid FROM runs WHERE id = ?)
+      ORDER BY r.rowid LIMIT 1 OFFSET ?`).get(resolvedChannel, runId, CONVERSATION_PAGE_SIZE / 2);
+    return this.snapshot(typeof cursor?.id === "string" ? cursor.id : undefined, resolvedChannel);
   }
 
   createSchedule(input: ScheduleInput & { requestId: string }) {
@@ -869,8 +973,10 @@ export class AgentStore {
       ? Number(this.db.prepare(`SELECT COUNT(*) AS count FROM runs r JOIN messages m ON m.run_id = r.id
         WHERE r.topic_id = ? AND (trim(m.text) != '' OR m.attachments != '[]')`).get(task.id)?.count ?? 0)
       : undefined;
+    const dependsOn = this.workspace.listDependencies(task.id);
     return {
       ...task, ...(preview ? { text: boundText(task.text, 4 * 1024) } : {}),
+      ...(dependsOn.length ? { dependsOn } : {}),
       ...(result ? { result } : {}), ...(previousAttempts.length ? { previousAttempts } : {}),
       ...(topicReplyCount === undefined ? {} : { topicReplyCount }),
     };
@@ -959,9 +1065,11 @@ export class AgentStore {
       this.db.prepare("DELETE FROM messages WHERE id = ? AND run_id = ? AND role = 'assistant'").run(assistantId, runId);
       return;
     }
-    this.db.prepare(`INSERT INTO messages (id, run_id, role, text, attachments, created_at)
-      VALUES (?, ?, 'assistant', ?, '[]', ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text`)
-      .run(assistantId, runId, text, Date.now());
+    const owner = this.db.prepare("SELECT channel_id AS channelId, agent_id AS agentId FROM runs WHERE id = ?")
+      .get(runId) as { channelId: string | null; agentId: string | null } | undefined;
+    this.db.prepare(`INSERT INTO messages (id, run_id, role, text, attachments, created_at, channel_id, sender_type, sender_agent_id)
+      VALUES (?, ?, 'assistant', ?, '[]', ?, ?, 'agent', ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text`)
+      .run(assistantId, runId, text, Date.now(), owner?.channelId ?? DEFAULT_CHANNEL_ID, owner?.agentId ?? DEFAULT_AGENT_ID);
   }
 
   toolStart(runId: string, id: string, name: string, label?: string, input?: string) {
@@ -1046,8 +1154,12 @@ export class AgentStore {
     return row ? unpack<ContextSummary>(String(row.payload)) : undefined;
   }
 
-  private historyLane(topicId?: string) {
-    if (!topicId) return { condition: "r.topic_id IS NULL AND r.background_task_id IS NULL", params: [] };
+  private historyLane(topicId?: string, channelId?: string) {
+    if (!topicId) {
+      return channelId
+        ? { condition: "r.topic_id IS NULL AND r.background_task_id IS NULL AND r.channel_id = ?", params: [channelId] }
+        : { condition: "r.topic_id IS NULL AND r.background_task_id IS NULL", params: [] };
+    }
     return {
       condition: "(r.topic_id = ? OR r.id = ?)",
       params: [topicId, this.topicAnchorRunId(this.workTask(topicId)) ?? null],
@@ -1056,7 +1168,7 @@ export class AgentStore {
 
   precedingRuns(runId: string, limit: number, topicId = this.topicForRun(runId)) {
     if (this.isBackgroundOnly(runId)) return [];
-    const lane = this.historyLane(topicId);
+    const lane = this.historyLane(topicId, this.channelForRun(runId));
     return this.db.prepare(`SELECT r.id FROM runs r
       WHERE r.rowid > ? AND r.rowid < (SELECT rowid FROM runs WHERE id = ?) AND ${lane.condition}
       ORDER BY r.rowid DESC LIMIT ?`)
@@ -1065,9 +1177,10 @@ export class AgentStore {
 
   history(runId: string, limit: number, taskId?: string, includeRecent = true, topicId = this.topicForRun(runId)): HistoricalRun[] {
     if (this.isBackgroundOnly(runId)) return [];
-    const lane = this.historyLane(topicId);
+    const channelId = this.channelForRun(runId);
+    const lane = this.historyLane(topicId, channelId);
     const selectRecent = topicId ? "" : `AND (tr.task_id = ? OR (? AND r.rowid IN (
-      SELECT rowid FROM runs WHERE topic_id IS NULL AND background_task_id IS NULL ORDER BY rowid DESC LIMIT ?)))`;
+      SELECT rowid FROM runs WHERE topic_id IS NULL AND background_task_id IS NULL AND channel_id = ? ORDER BY rowid DESC LIMIT ?)))`;
     const rows = this.db.prepare(`
       SELECT r.id, r.status, r.error, r.rowid AS chronology, r.created_at AS createdAt, r.updated_at AS updatedAt,
              r.foreground_task_id AS taskId, r.topic_id AS topicId,
@@ -1080,7 +1193,7 @@ export class AgentStore {
         AND ${lane.condition} ${selectRecent}
       ORDER BY (tr.task_id = ?) DESC, r.rowid DESC LIMIT ?
     `).all(topicId ? 0 : this.contextStart(runId), runId, Date.now(), ...lane.params,
-      ...(topicId ? [] : [taskId ?? null, Number(includeRecent), limit + 1]), taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "inputRefs" | "refs" | "taskId" | "topicId"> & {
+      ...(topicId ? [] : [taskId ?? null, Number(includeRecent), channelId, limit + 1]), taskId ?? "", limit) as unknown as (Omit<HistoricalRun, "checkpoint" | "inputRefs" | "refs" | "taskId" | "topicId"> & {
       checkpoint: string | null;
       attachments: string; chronology: number; taskId: string | null; topicId: string | null;
     })[];
@@ -1106,15 +1219,16 @@ export class AgentStore {
   previousHistoryLookup(runId: string): string | undefined {
     if (this.isBackgroundOnly(runId)) return;
     const topicId = this.topicForRun(runId);
+    const channelId = this.channelForRun(runId);
     // Pick the immediately preceding visible turn first. An intervening turn
     // about something else must not revive a more distant history lookup.
     const prior = this.db.prepare(`WITH prior AS (
-      SELECT r.id FROM runs r WHERE r.background_only = 0 AND r.topic_id IS ? AND r.rowid > ?
+      SELECT r.id FROM runs r WHERE r.background_only = 0 AND r.topic_id IS ? AND r.channel_id = ? AND r.rowid > ?
         AND r.rowid < (SELECT rowid FROM runs WHERE id = ?) ORDER BY r.rowid DESC LIMIT 1
     ) SELECT u.text FROM prior JOIN runs r ON r.id = prior.id JOIN messages u ON u.id = r.user_id
       WHERE r.reinject = 1 AND r.background_task_id IS NULL AND history_safe(u.text)
         AND EXISTS (SELECT 1 FROM events e WHERE e.run_id = r.id AND e.kind = 'history_browse')`
-    ).get(topicId ?? null, topicId ? 0 : this.contextStart(runId), runId);
+    ).get(topicId ?? null, channelId, topicId ? 0 : this.contextStart(runId), runId);
     return typeof prior?.text === "string" ? prior.text : undefined;
   }
 
@@ -1165,7 +1279,9 @@ export class AgentStore {
     }
     // The SQL selects original messages, not model context. Expiry or a replacement
     // may retire a choice without retracting the conversation that recorded it.
-    const lane = topicId ? this.historyLane(topicId) : { condition: MAIN_DISPLAY_RUN, params: [] };
+    const channelId = this.channelForRun(runId);
+    const lane = topicId ? this.historyLane(topicId, channelId)
+      : { condition: `${MAIN_DISPLAY_RUN} AND r.channel_id = ?`, params: [channelId] };
     const lower = scope === "current" ? segment : 0;
     const upper = scope === "archive" ? Math.min(ceiling, segment) : ceiling;
     const searchSql = `WITH visible AS (
@@ -1308,29 +1424,31 @@ export class AgentStore {
     for (const { runId } of affected) this.excludeFromHistory(String(runId), removeIndex);
   }
 
-  snapshot(beforeRunId?: string): Snapshot {
+  snapshot(beforeRunId?: string, channelId = DEFAULT_CHANNEL_ID): Snapshot {
+    const channel = this.workspace.getChannel(channelId);
     const pageSize = CONVERSATION_PAGE_SIZE;
     // Legacy restart markers may be attached to a turn that now belongs inside its topic.
     // Project those onto the preceding visible turn without changing any stored boundary.
     const list = this.db.prepare(`SELECT ${runFields}, (
       SELECT MAX(marker.created_at) FROM conversation_restarts marker JOIN runs after ON after.id = marker.after_run_id
-      WHERE after.rowid >= r.rowid AND after.rowid < COALESCE((
-        SELECT next.rowid FROM runs next WHERE next.rowid > r.rowid AND next.background_only = 0 AND next.topic_id IS NULL
+      WHERE after.channel_id = r.channel_id AND after.rowid >= r.rowid AND after.rowid < COALESCE((
+        SELECT next.rowid FROM runs next WHERE next.channel_id = r.channel_id AND next.rowid > r.rowid AND next.background_only = 0 AND next.topic_id IS NULL
         ORDER BY next.rowid LIMIT 1
       ), 9223372036854775807)
     ) AS restartAfter FROM runs r
-      WHERE ${MAIN_DISPLAY_RUN} AND (? IS NULL OR r.rowid < (SELECT rowid FROM runs WHERE id = ?))
+      WHERE ${MAIN_DISPLAY_RUN} AND r.channel_id = ? AND (? IS NULL OR r.rowid < (SELECT rowid FROM runs WHERE id = ?))
       ORDER BY r.rowid DESC LIMIT ?`);
-    const rows = list.all(beforeRunId ?? null, beforeRunId ?? null, pageSize + 1) as unknown as RunRow[];
+    const rows = list.all(channel.id, beforeRunId ?? null, beforeRunId ?? null, pageSize + 1) as unknown as RunRow[];
     const page = rows.slice(0, pageSize);
     const { messages, runs } = this.readRuns(page.reverse(), true);
-    const background = beforeRunId ? undefined : this.backgroundSnapshot();
+    const background = beforeRunId ? undefined : this.backgroundSnapshot(undefined, channel.id);
     const activeTopicRows = beforeRunId ? [] : this.db.prepare(`SELECT ${runFields}, NULL AS restartAfter FROM runs r
-      WHERE r.topic_id IS NOT NULL AND r.status = 'running' AND r.background_task_id IS NULL
-      ORDER BY r.rowid DESC LIMIT 1`).all() as unknown as RunRow[];
+      WHERE r.channel_id = ? AND r.topic_id IS NOT NULL AND r.status = 'running' AND r.background_task_id IS NULL
+      ORDER BY r.rowid DESC LIMIT 1`).all(channel.id) as unknown as RunRow[];
     const activeTopicRun = activeTopicRows.length ? this.readRuns(activeTopicRows).runs[0] : undefined;
     const latest = beforeRunId ? undefined : this.db.prepare(`SELECT id AS runId, topic_id AS taskId
-      FROM runs WHERE background_only = 0 ORDER BY rowid DESC LIMIT 1`).get() as { runId: string; taskId: string | null } | undefined;
+      FROM runs WHERE channel_id = ? AND background_only = 0 ORDER BY rowid DESC LIMIT 1`)
+      .get(channel.id) as { runId: string; taskId: string | null } | undefined;
     const latestTopicReply = latest?.taskId ? { runId: latest.runId, taskId: latest.taskId } : undefined;
     const taskMap = new Map(background?.tasks.map((task) => [task.id, task]));
     for (const taskId of [...this.background.topicIdsForSourceRuns(page.map(({ id }) => id)),
@@ -1342,6 +1460,7 @@ export class AgentStore {
     }
     const tasks = [...taskMap.values()];
     return {
+      channelId: channel.id,
       messages, runs, memory: this.listMemory(), hasEarlier: rows.length > pageSize,
       ...(tasks.length ? { tasks } : {}),
       ...(background?.schedules.length ? { schedules: background.schedules } : {}),
@@ -1365,10 +1484,19 @@ export class AgentStore {
       ORDER BY seq`);
     const getMessages = this.db.prepare(`SELECT ${messageColumns} FROM messages m WHERE m.run_id = ? ORDER BY m.rowid`);
     const messages: ConversationMessage[] = [];
-    const runs = rows.map(({ error, restartAfter, backgroundTaskId, taskId, topicId, ...run }): Run => {
+    const runs = rows.map(({
+      error, restartAfter, backgroundTaskId, taskId, topicId,
+      channelId, agentId, runtimeKind, externalSessionId, workspacePath, parentRunId, ...run
+    }): Run => {
       const summary = {
         ...run, ...(backgroundTaskId ? { backgroundTaskId } : {}), ...(taskId ? { taskId } : {}), ...(error ? { error } : {}),
         ...(topicId ? { topicId } : {}),
+        ...(channelId ? { channelId } : {}),
+        ...(agentId ? { agentId } : {}),
+        ...(runtimeKind ? { runtimeKind } : {}),
+        ...(externalSessionId ? { externalSessionId } : {}),
+        ...(workspacePath ? { workspacePath } : {}),
+        ...(parentRunId ? { parentRunId } : {}),
         ...(restartAfter !== null ? { restartAfter } : {}),
       };
       const inputs = new Set<string>();
