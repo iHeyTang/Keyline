@@ -195,7 +195,9 @@ export function AgentWorkspaceWindow({
   const [stopping, setStopping] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [probing, setProbing] = useState(false);
+  const autoDiscoveredRef = useRef(false);
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [reviewsByTask, setReviewsByTask] = useState<Record<string, TaskReview[]>>({});
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
@@ -456,14 +458,79 @@ export function AgentWorkspaceWindow({
   const handleDiscoverCli = async () => {
     setProbing(true);
     setError("");
+    setNotice("");
     try {
-      await workspaceRpc("runtime_discover");
+      const providers = await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover");
       await loadBundle();
+      setPreviewArtifact(null);
+      setRightTab("team");
+      layout.show(true);
+      const localFound = providers.filter((p) => p.kind !== "builtin_api" && p.available);
+      if (localFound.length > 0) {
+        const names = localFound
+          .map((p) => (p.detectedVersion ? `${p.name} (${p.detectedVersion})` : p.name))
+          .join("、");
+        setNotice(`已发现 ${localFound.length} 个本地 CLI：${names}`);
+      } else {
+        setNotice("未在 PATH 中检测到已知本地 CLI（codex / claude / gemini / agy / dsh / opencode），可在「设置」中手动添加自定义命令。");
+      }
     } catch (failure) {
       setError(errorText(failure));
     } finally {
       setProbing(false);
     }
+  };
+
+  useEffect(() => {
+    if (!bundle || autoDiscoveredRef.current) return;
+    autoDiscoveredRef.current = true;
+    const hasLocal = bundle.providers.some((p) => p.kind !== "builtin_api");
+    if (!hasLocal) {
+      void workspaceRpc<RuntimeProviderRecord[]>("runtime_discover")
+        .then(() => loadBundle())
+        .catch(() => {});
+    }
+  }, [bundle, loadBundle]);
+
+  const bindProviderToPrimaryAgent = async (provider: RuntimeProviderRecord) => {
+    if (!primaryAgent) return;
+    setError("");
+    setNotice("");
+    try {
+      await workspaceRpc<AgentProfile>("agent_upsert", {
+        id: primaryAgent.id,
+        slug: primaryAgent.slug,
+        name: primaryAgent.name,
+        description: primaryAgent.description,
+        runtimeProviderId: provider.id,
+        defaultCwd: primaryAgent.defaultCwd,
+        workspacePolicy: primaryAgent.workspacePolicy,
+        memoryMode: primaryAgent.memoryMode,
+        maxConcurrency: primaryAgent.maxConcurrency,
+        avatar: primaryAgent.avatar,
+        systemPrompt: primaryAgent.systemPrompt,
+        runtimeOverride: primaryAgent.runtimeOverride,
+        skillIds: primaryAgent.skillIds,
+        extensionIds: primaryAgent.extensionIds,
+        mcpPolicy: primaryAgent.mcpPolicy,
+      });
+      await loadBundle();
+      setNotice(`已将「${primaryAgent.name}」的执行器切换为 ${provider.name}。`);
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
+  const openNewAgentWithProvider = (provider: RuntimeProviderRecord) => {
+    setAgentProviderId(provider.id);
+    if (!agentName.trim()) setAgentName(provider.name.replace(/\s*CLI$/i, " 助手"));
+    if (!agentSlug.trim()) {
+      const base = (provider.preset || provider.id.replace(/^rt:/, "") || "local")
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "");
+      setAgentSlug(base || "local");
+    }
+    setModal("agent");
   };
 
   const toggleAlwaysOnTop = async () => {
@@ -718,6 +785,12 @@ export function AgentWorkspaceWindow({
 
       <div className="agent-main-chat" inert={layout.compact && layout.open}>
         {error && <div className="agent-notice-banner" role="alert">{error}</div>}
+        {notice && (
+          <div className="agent-status-banner" role="status">
+            <span>{notice}</span>
+            <Button variant="text" size="small" aria-label="关闭提示" onClick={() => setNotice("")}>知道了</Button>
+          </div>
+        )}
 
         <div className="agent-conversation">
           <div className="agent-history" ref={historyRef} role="region" aria-label="对话记录" tabIndex={0}
@@ -1058,6 +1131,47 @@ export function AgentWorkspaceWindow({
                         <div className="agent-wb-card-meta">
                           执行器：{p?.name ?? a.runtimeProviderId} ({p?.available ? "可用" : "未就绪"}) · {WORKSPACE_POLICY_LABELS[a.workspacePolicy]}
                         </div>
+                      </Card>
+                    );
+                  })}
+
+                  <div className="agent-wb-section-head" style={{ marginTop: 6 }}>
+                    <span>本地执行器 ({(bundle?.providers ?? []).filter((p) => p.available).length}/{(bundle?.providers ?? []).length})</span>
+                    <Button variant="text" size="small" disabled={probing} onClick={() => { void handleDiscoverCli(); }}>
+                      {probing ? "扫描中…" : "重新扫描"}
+                    </Button>
+                  </div>
+                  {(bundle?.providers ?? []).map((provider) => {
+                    const isCurrent = Boolean(primaryAgent && primaryAgent.runtimeProviderId === provider.id);
+                    return (
+                      <Card key={provider.id} className="agent-wb-card">
+                        <div className="agent-wb-card-head">
+                          <span className="agent-wb-provider-name">
+                            <span className="agent-rail-dot" data-ready={provider.available ? "true" : "false"} aria-hidden="true" />
+                            <span className="agent-wb-card-title">{provider.name}</span>
+                          </span>
+                          <span className="agent-wb-role-pill" data-tone={isCurrent ? "accent" : undefined}>
+                            {isCurrent ? "当前使用" : (provider.available ? "可用" : "未检测到")}
+                          </span>
+                        </div>
+                        <div className="agent-wb-card-meta">
+                          {provider.detectedVersion ? `${provider.detectedVersion}` : provider.kind === "builtin_api" ? "Keyline 内置 AI 服务" : "本地命令"}
+                          {provider.command ? ` · ${provider.command}` : ""}
+                        </div>
+                        {provider.available && (
+                          <div className="agent-wb-card-actions">
+                            {primaryAgent && !isCurrent && (
+                              <Button variant="text" size="small" onClick={() => { void bindProviderToPrimaryAgent(provider); }}>
+                                用于「{primaryAgent.name}」
+                              </Button>
+                            )}
+                            {provider.kind !== "builtin_api" && (
+                              <Button variant="text" size="small" onClick={() => openNewAgentWithProvider(provider)}>
+                                新建角色
+                              </Button>
+                            )}
+                          </div>
+                        )}
                       </Card>
                     );
                   })}

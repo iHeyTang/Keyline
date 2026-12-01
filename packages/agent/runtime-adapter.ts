@@ -1,5 +1,5 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { accessSync, constants, existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -85,16 +85,59 @@ const MAX_OUTPUT_BYTES = 128 * 1024;
 const USER_BIN_DIRS = [
   "/opt/homebrew/bin",
   "/usr/local/bin",
+  join(homedir(), ".gemini", "antigravity", "bin"),
+  join(homedir(), "Library", "Application Support", "Antigravity", "bin"),
+  join(homedir(), ".antigravity", "bin"),
   join(homedir(), ".local", "bin"),
+  join(homedir(), ".bun", "bin"),
+  join(homedir(), ".volta", "bin"),
+  join(homedir(), ".fnm", "current", "bin"),
   join(homedir(), ".cargo", "bin"),
   join(homedir(), ".npm-global", "bin"),
   "/usr/bin",
   "/bin",
 ];
 
+let cachedLoginShellPaths: string[] | null = null;
+
+function readLoginShellPaths(): string[] {
+  if (cachedLoginShellPaths !== null) return cachedLoginShellPaths;
+  if (process.platform === "win32") {
+    cachedLoginShellPaths = [];
+    return cachedLoginShellPaths;
+  }
+  try {
+    const shell = process.env.SHELL || "/bin/zsh";
+    const output = execFileSync(shell, ["-lc", 'printf "%s" "$PATH"'], {
+      timeout: 1_500,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    cachedLoginShellPaths = output.split(":").map((p) => p.trim()).filter(Boolean);
+  } catch {
+    cachedLoginShellPaths = [];
+  }
+  return cachedLoginShellPaths;
+}
+
+function readNvmBinDirs(): string[] {
+  const nvmRoot = join(homedir(), ".nvm", "versions", "node");
+  if (!existsSync(nvmRoot)) return [];
+  try {
+    return readdirSync(nvmRoot)
+      .filter((name) => name.startsWith("v"))
+      .sort()
+      .reverse()
+      .map((name) => join(nvmRoot, name, "bin"));
+  } catch {
+    return [];
+  }
+}
+
 function searchPaths(): string[] {
-  const fromEnv = (process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":").filter(Boolean);
-  return [...new Set([...fromEnv, ...USER_BIN_DIRS])];
+  const sep = process.platform === "win32" ? ";" : ":";
+  const fromEnv = (process.env.PATH ?? "").split(sep).filter(Boolean);
+  return [...new Set([...fromEnv, ...readLoginShellPaths(), ...USER_BIN_DIRS, ...readNvmBinDirs()])];
 }
 
 function isExecutable(filePath: string): boolean {
@@ -129,7 +172,9 @@ function runVersionProbe(executable: string, args = ["--version"]): Promise<stri
         resolve(undefined);
         return;
       }
-      const line = `${stdout}\n${stderr}`.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+      const stdoutLine = stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+      const stderrLine = stderr.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !/^warning:/i.test(l));
+      const line = stdoutLine ?? stderrLine;
       resolve(line ? line.slice(0, 120) : undefined);
     });
   });
