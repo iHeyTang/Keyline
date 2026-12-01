@@ -1,0 +1,748 @@
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join } from "node:path";
+import { createInterface } from "node:readline";
+import {
+  boundText, errorMessage,
+  type AgentProfile, type ApprovalActionKind, type Artifact, type RuntimeKind,
+  type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
+} from "./protocol.ts";
+
+export interface RuntimeProbeResult {
+  available: boolean;
+  resolvedPath?: string;
+  version?: string;
+  authState: "ready" | "login_required" | "unknown";
+  message?: string;
+}
+
+export interface RuntimeMcpEndpoint {
+  url: string;
+  token: string;
+  stdioBridgeCommand: string;
+  stdioBridgeArgs: string[];
+  configFilePath: string;
+}
+
+export interface RuntimeLaunchRequest {
+  runId: string;
+  channelId: string;
+  taskId?: string;
+  agent: AgentProfile;
+  provider: RuntimeProviderRecord;
+  cwd: string;
+  prompt: string;
+  systemContext: string;
+  attachments: Artifact[];
+  resumeSessionId?: string;
+  mcpEndpoint?: RuntimeMcpEndpoint;
+  taskDir: string;
+  timeoutMs: number;
+  signal: AbortSignal;
+  onPermissionRequest?: (request: {
+    actionKind: ApprovalActionKind;
+    title: string;
+    detail: Record<string, unknown>;
+  }) => Promise<"approved" | "rejected">;
+}
+
+export type RuntimeEvent =
+  | { type: "session_bound"; externalSessionId: string }
+  | { type: "thinking"; detail: string }
+  | { type: "text_delta"; text: string }
+  | { type: "cli_log"; stream: "stdout" | "stderr"; line: string }
+  | { type: "tool_start"; id: string; name: string; label?: string; input?: string }
+  | { type: "tool_end"; id: string; status: "completed" | "failed"; output?: string; error?: string }
+  | { type: "artifact_produced"; path: string; name: string; mimeType?: string }
+  | { type: "completed"; finalText: string }
+  | { type: "failed"; error: string; recoverable?: boolean };
+
+export interface AgentRuntimeAdapter {
+  readonly kind: RuntimeKind;
+  probe(provider: RuntimeProviderRecord): Promise<RuntimeProbeResult>;
+  run(request: RuntimeLaunchRequest, emit: (event: RuntimeEvent) => void): Promise<void>;
+}
+
+export interface CliProcessConfig {
+  argsTemplate?: string[];
+  resumeArgsTemplate?: string[];
+  promptMode?: "stdin" | "arg" | "file";
+  outputMode?: "jsonl" | "plain_text" | "file_output";
+  outputFile?: string;
+  sessionIdPattern?: string;
+  env?: Record<string, string>;
+  mcpInjectMode?: "claude_config" | "codex_config" | "env_only";
+}
+
+export interface AcpLocalConfig {
+  args?: string[];
+  env?: Record<string, string>;
+}
+
+const MAX_LOG_LINE_BYTES = 4_096;
+const MAX_OUTPUT_BYTES = 128 * 1024;
+const USER_BIN_DIRS = [
+  "/opt/homebrew/bin",
+  "/usr/local/bin",
+  join(homedir(), ".local", "bin"),
+  join(homedir(), ".cargo", "bin"),
+  join(homedir(), ".npm-global", "bin"),
+  "/usr/bin",
+  "/bin",
+];
+
+function searchPaths(): string[] {
+  const fromEnv = (process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":").filter(Boolean);
+  return [...new Set([...fromEnv, ...USER_BIN_DIRS])];
+}
+
+function isExecutable(filePath: string): boolean {
+  try {
+    accessSync(filePath, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveExecutable(command: string): string | undefined {
+  const trimmed = command.trim();
+  if (!trimmed) return undefined;
+  if (isAbsolute(trimmed) || trimmed.includes("/") || trimmed.includes("\\")) {
+    return isExecutable(trimmed) ? trimmed : undefined;
+  }
+  const exts = process.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
+  for (const dir of searchPaths()) {
+    for (const ext of exts) {
+      const candidate = join(dir, trimmed + ext);
+      if (isExecutable(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+function runVersionProbe(executable: string, args = ["--version"]): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(executable, args, { timeout: 3_000, env: extendedEnv() }, (error, stdout, stderr) => {
+      if (error) {
+        resolve(undefined);
+        return;
+      }
+      const line = `${stdout}\n${stderr}`.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+      resolve(line ? line.slice(0, 120) : undefined);
+    });
+  });
+}
+
+function extendedEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const sep = process.platform === "win32" ? ";" : ":";
+  return {
+    ...process.env,
+    PATH: searchPaths().join(sep),
+    ...extra,
+  };
+}
+
+export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
+  name: string;
+  kind: RuntimeKind;
+  command: string;
+  config: CliProcessConfig | AcpLocalConfig;
+}> = {
+  codex: {
+    name: "Codex CLI",
+    kind: "cli_process",
+    command: "codex",
+    config: {
+      argsTemplate: ["exec", "--json", "-C", "{{cwd}}"],
+      resumeArgsTemplate: ["exec", "resume", "{{sessionId}}", "--json"],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+      mcpInjectMode: "codex_config",
+    },
+  },
+  claude: {
+    name: "Claude Code CLI",
+    kind: "cli_process",
+    command: "claude",
+    config: {
+      argsTemplate: ["-p", "--output-format", "stream-json", "--verbose"],
+      resumeArgsTemplate: ["-p", "--resume", "{{sessionId}}", "--output-format", "stream-json", "--verbose"],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+      mcpInjectMode: "claude_config",
+    },
+  },
+  gemini: {
+    name: "Gemini CLI",
+    kind: "cli_process",
+    command: "gemini",
+    config: {
+      argsTemplate: ["-p", "{{prompt}}"],
+      promptMode: "arg",
+      outputMode: "plain_text",
+      mcpInjectMode: "env_only",
+    },
+  },
+  agy: {
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    command: "agy",
+    config: {
+      argsTemplate: ["run", "--cwd", "{{cwd}}"],
+      promptMode: "stdin",
+      outputMode: "plain_text",
+      mcpInjectMode: "env_only",
+    },
+  },
+  acp: {
+    name: "ACP Agent",
+    kind: "acp_local",
+    command: "acp-agent",
+    config: { args: [] },
+  },
+  custom: {
+    name: "自定义本地 CLI",
+    kind: "cli_process",
+    command: "",
+    config: {
+      argsTemplate: [],
+      promptMode: "stdin",
+      outputMode: "plain_text",
+      mcpInjectMode: "env_only",
+    },
+  },
+};
+
+export async function probeLocalProvider(provider: RuntimeProviderRecord): Promise<RuntimeProbeResult> {
+  if (provider.kind === "builtin_api") {
+    return { available: true, authState: "ready", message: "使用 Keyline AI 服务配置" };
+  }
+  const command = provider.command?.trim();
+  if (!command) return { available: false, authState: "unknown", message: "未配置可执行命令" };
+  const resolvedPath = resolveExecutable(command);
+  if (!resolvedPath) {
+    return { available: false, authState: "unknown", message: `在 PATH 中未找到 ${command}` };
+  }
+  const version = await runVersionProbe(resolvedPath);
+  return {
+    available: true,
+    resolvedPath,
+    ...(version ? { version } : {}),
+    authState: "ready",
+  };
+}
+
+export async function discoverKnownLocalProviders(): Promise<RuntimeProviderInput[]> {
+  const candidates: { id: string; preset: RuntimePreset; command: string; name: string }[] = [
+    { id: "rt:codex", preset: "codex", command: "codex", name: "Codex CLI" },
+    { id: "rt:claude", preset: "claude", command: "claude", name: "Claude Code CLI" },
+    { id: "rt:gemini", preset: "gemini", command: "gemini", name: "Gemini CLI" },
+    { id: "rt:agy", preset: "agy", command: "agy", name: "Antigravity CLI" },
+    { id: "rt:dsh", preset: "custom", command: "dsh", name: "dsh CLI" },
+    { id: "rt:opencode", preset: "acp", command: "opencode", name: "OpenCode (ACP)" },
+  ];
+  const now = Date.now();
+  const results = await Promise.all(candidates.map(async (item) => {
+    const resolvedPath = resolveExecutable(item.command);
+    if (!resolvedPath) return null;
+    const version = await runVersionProbe(resolvedPath);
+    const defaults = BUILTIN_CLI_PRESETS[item.preset];
+    return {
+      id: item.id,
+      name: item.name,
+      kind: defaults.kind,
+      preset: item.preset,
+      command: resolvedPath,
+      config: { ...defaults.config },
+      available: true,
+      ...(version ? { detectedVersion: version } : {}),
+      lastCheckedAt: now,
+    } satisfies RuntimeProviderInput;
+  }));
+  return results.flatMap((entry) => entry ? [entry] : []);
+}
+
+function interpolateArgs(template: string[], vars: Record<string, string>): string[] {
+  return template.map((arg) => arg.replace(/\{\{(\w+)\}\}/g, (_, key: string) => vars[key] ?? ""));
+}
+
+function composeCliPrompt(request: RuntimeLaunchRequest): string {
+  const parts: string[] = [];
+  if (request.systemContext.trim()) parts.push(request.systemContext.trim());
+  parts.push(`Task workspace: ${request.cwd}`);
+  parts.push(`Deliverable output directory (files written here are automatically published to Keyline): ${join(request.taskDir, "outputs")}`);
+  parts.push(`User request:\n${request.prompt}`);
+  return parts.join("\n\n");
+}
+
+function killGracefully(child: ChildProcessWithoutNullStreams) {
+  if (child.killed || child.exitCode !== null) return;
+  try { child.kill("SIGTERM"); } catch { /* ignore */ }
+  const force = setTimeout(() => {
+    if (child.exitCode === null) {
+      try { child.kill("SIGKILL"); } catch { /* ignore */ }
+    }
+  }, 1_500);
+  force.unref();
+}
+
+export class CliProcessAdapter implements AgentRuntimeAdapter {
+  readonly kind: RuntimeKind = "cli_process";
+
+  probe(provider: RuntimeProviderRecord): Promise<RuntimeProbeResult> {
+    return probeLocalProvider(provider);
+  }
+
+  async run(request: RuntimeLaunchRequest, emit: (event: RuntimeEvent) => void): Promise<void> {
+    const presetConfig = (request.provider.preset && BUILTIN_CLI_PRESETS[request.provider.preset]?.config) || {};
+    const cfg: CliProcessConfig = {
+      ...(presetConfig as CliProcessConfig),
+      ...(request.provider.config as CliProcessConfig),
+      ...((request.agent.runtimeOverride ?? {}) as CliProcessConfig),
+    };
+    const rawCommand = request.provider.command?.trim();
+    if (!rawCommand) throw new Error("本地 CLI 执行器未配置命令。");
+    const executable = resolveExecutable(rawCommand);
+    if (!executable) throw new Error(`找不到本地命令：${rawCommand}`);
+
+    const fullPrompt = composeCliPrompt(request);
+    const briefFile = join(request.taskDir, "brief.md");
+    const vars: Record<string, string> = {
+      cwd: request.cwd,
+      taskDir: request.taskDir,
+      briefFile,
+      prompt: fullPrompt,
+      sessionId: request.resumeSessionId ?? "",
+      runId: request.runId,
+      channelId: request.channelId,
+      agentId: request.agent.id,
+    };
+
+    const useResume = Boolean(request.resumeSessionId && cfg.resumeArgsTemplate?.length);
+    const baseArgs = interpolateArgs(useResume ? cfg.resumeArgsTemplate! : (cfg.argsTemplate ?? []), vars);
+    const args = [...baseArgs];
+
+    if (request.mcpEndpoint) {
+      if (cfg.mcpInjectMode === "claude_config" && existsSync(request.mcpEndpoint.configFilePath)) {
+        args.push("--mcp-config", request.mcpEndpoint.configFilePath);
+      } else if (cfg.mcpInjectMode === "codex_config") {
+        args.push(
+          "-c", `mcp_servers.keyline.url=${JSON.stringify(request.mcpEndpoint.url)}`,
+          "-c", `mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"`,
+        );
+      }
+    }
+
+    const envExtra: Record<string, string> = {
+      ...(cfg.env ?? {}),
+      KEYLINE_RUN_ID: request.runId,
+      KEYLINE_CHANNEL_ID: request.channelId,
+      KEYLINE_AGENT_ID: request.agent.id,
+      KEYLINE_TASK_DIR: request.taskDir,
+      KEYLINE_OUTPUT_DIR: join(request.taskDir, "outputs"),
+      ...(request.taskId ? { KEYLINE_TASK_ID: request.taskId } : {}),
+      ...(request.mcpEndpoint ? {
+        KEYLINE_MCP_URL: request.mcpEndpoint.url,
+        KEYLINE_MCP_TOKEN: request.mcpEndpoint.token,
+        KEYLINE_MCP_CONFIG: request.mcpEndpoint.configFilePath,
+      } : {}),
+    };
+
+    const child = spawn(executable, args, {
+      cwd: request.cwd,
+      env: extendedEnv(envExtra),
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const outputMode = cfg.outputMode ?? "plain_text";
+    const sessionRegex = cfg.sessionIdPattern ? new RegExp(cfg.sessionIdPattern) : undefined;
+    let sessionBound = false;
+    let collectedText = "";
+    let finalJsonResult = "";
+    let stderrTail = "";
+    let timedOut = false;
+
+    const onAbort = () => killGracefully(child);
+    request.signal.addEventListener("abort", onAbort, { once: true });
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      killGracefully(child);
+    }, Math.max(5_000, request.timeoutMs));
+    timeout.unref();
+
+    const bindSession = (id: unknown) => {
+      if (!sessionBound && typeof id === "string" && id.trim()) {
+        sessionBound = true;
+        emit({ type: "session_bound", externalSessionId: id.trim() });
+      }
+    };
+
+    const parseJsonLine = (line: string) => {
+      let obj: Record<string, unknown>;
+      try {
+        obj = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        return false;
+      }
+      if (!obj || typeof obj !== "object") return false;
+      bindSession(obj.thread_id ?? obj.session_id ?? obj.sessionId);
+
+      // Codex CLI --json & Claude Code --output-format stream-json formats
+      const type = obj.type;
+      if (type === "thread.started") {
+        bindSession(obj.thread_id);
+        return true;
+      }
+      if (type === "item.started" || type === "item.completed") {
+        const item = obj.item as Record<string, unknown> | undefined;
+        if (item?.type === "agent_message" && typeof item.text === "string" && item.text) {
+          collectedText = boundText(collectedText + (collectedText ? "\n" : "") + item.text, MAX_OUTPUT_BYTES);
+          emit({ type: "text_delta", text: item.text });
+        } else if (item?.type === "reasoning" && typeof item.text === "string" && item.text) {
+          emit({ type: "thinking", detail: boundText(item.text, 800) });
+        } else if (item?.type === "command_execution" || item?.type === "mcp_tool_call") {
+          const callId = typeof item.id === "string" ? item.id : `cli-${Date.now()}`;
+          const name = typeof item.tool === "string" ? item.tool : typeof item.command === "string" ? item.command : String(item.type);
+          if (type === "item.started") {
+            emit({ type: "tool_start", id: callId, name, label: basename(name).slice(0, 64) });
+          } else {
+            const failed = item.status === "failed" || (typeof item.exit_code === "number" && item.exit_code !== 0);
+            emit({
+              type: "tool_end",
+              id: callId,
+              status: failed ? "failed" : "completed",
+              ...(typeof item.aggregated_output === "string" ? { output: boundText(item.aggregated_output, 2_000) } : {}),
+            });
+          }
+        }
+        return true;
+      }
+      if (type === "assistant" && obj.message && typeof obj.message === "object") {
+        const content = (obj.message as { content?: unknown[] }).content;
+        if (Array.isArray(content)) {
+          for (const block of content) {
+            if (!block || typeof block !== "object") continue;
+            const part = block as Record<string, unknown>;
+            if (part.type === "text" && typeof part.text === "string" && part.text) {
+              collectedText = boundText(collectedText + part.text, MAX_OUTPUT_BYTES);
+              emit({ type: "text_delta", text: part.text });
+            } else if (part.type === "tool_use" && typeof part.name === "string") {
+              emit({
+                type: "tool_start",
+                id: typeof part.id === "string" ? part.id : `tool-${Date.now()}`,
+                name: part.name,
+                input: part.input ? boundText(JSON.stringify(part.input), 1_000) : undefined,
+              });
+            }
+          }
+        }
+        return true;
+      }
+      if (type === "content_block_delta" && obj.delta && typeof obj.delta === "object") {
+        const delta = obj.delta as Record<string, unknown>;
+        if (typeof delta.text === "string" && delta.text) {
+          collectedText = boundText(collectedText + delta.text, MAX_OUTPUT_BYTES);
+          emit({ type: "text_delta", text: delta.text });
+        }
+        return true;
+      }
+      if (type === "result") {
+        if (typeof obj.result === "string" && obj.result.trim()) finalJsonResult = obj.result.trim();
+        else if (typeof obj.text === "string" && obj.text.trim()) finalJsonResult = obj.text.trim();
+        return true;
+      }
+      if (typeof obj.text === "string" && obj.text) {
+        collectedText = boundText(collectedText + obj.text, MAX_OUTPUT_BYTES);
+        emit({ type: "text_delta", text: obj.text });
+        return true;
+      }
+      return true;
+    };
+
+    const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
+
+    stdoutLines.on("line", (rawLine) => {
+      const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
+      emit({ type: "cli_log", stream: "stdout", line });
+      if (sessionRegex) {
+        const m = sessionRegex.exec(rawLine);
+        if (m?.[1]) bindSession(m[1]);
+      }
+      if (outputMode === "jsonl") {
+        if (!parseJsonLine(rawLine) && rawLine.trim()) {
+          collectedText = boundText(collectedText + (collectedText ? "\n" : "") + rawLine, MAX_OUTPUT_BYTES);
+          emit({ type: "text_delta", text: rawLine + "\n" });
+        }
+      } else if (outputMode === "plain_text") {
+        collectedText = boundText(collectedText + (collectedText ? "\n" : "") + rawLine, MAX_OUTPUT_BYTES);
+        emit({ type: "text_delta", text: rawLine + "\n" });
+      }
+    });
+
+    stderrLines.on("line", (rawLine) => {
+      const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
+      emit({ type: "cli_log", stream: "stderr", line });
+      stderrTail = boundText(stderrTail + (stderrTail ? "\n" : "") + line, 2_048);
+      if (sessionRegex) {
+        const m = sessionRegex.exec(rawLine);
+        if (m?.[1]) bindSession(m[1]);
+      }
+    });
+
+    if ((cfg.promptMode ?? "stdin") === "stdin") {
+      child.stdin.write(fullPrompt + "\n");
+    }
+    child.stdin.end();
+
+    try {
+      const code = await new Promise<number | null>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", (exitCode) => resolve(exitCode));
+      });
+      if (request.signal.aborted) {
+        emit({ type: "failed", error: "运行已停止。" });
+        return;
+      }
+      if (timedOut) {
+        emit({ type: "failed", error: "本地 CLI 执行超时。", recoverable: true });
+        return;
+      }
+      if (code !== 0) {
+        const detail = stderrTail.trim() || `退出码 ${code ?? "unknown"}`;
+        emit({ type: "failed", error: `本地 CLI 执行失败：${boundText(detail, 600)}`, recoverable: true });
+        return;
+      }
+      let finalText = finalJsonResult || collectedText.trim();
+      if (outputMode === "file_output") {
+        const fileTarget = cfg.outputFile
+          ? (isAbsolute(cfg.outputFile) ? cfg.outputFile : join(request.taskDir, cfg.outputFile))
+          : join(request.taskDir, "outputs", "result.md");
+        if (existsSync(fileTarget)) finalText = boundText(readFileSync(fileTarget, "utf8").trim(), MAX_OUTPUT_BYTES);
+      }
+      emit({ type: "completed", finalText: finalText || "本地 CLI 已完成执行。" });
+    } catch (error) {
+      emit({ type: "failed", error: errorMessage(error), recoverable: true });
+    } finally {
+      clearTimeout(timeout);
+      request.signal.removeEventListener("abort", onAbort);
+      stdoutLines.close();
+      stderrLines.close();
+    }
+  }
+}
+
+export class AcpLocalAdapter implements AgentRuntimeAdapter {
+  readonly kind: RuntimeKind = "acp_local";
+
+  probe(provider: RuntimeProviderRecord): Promise<RuntimeProbeResult> {
+    return probeLocalProvider(provider);
+  }
+
+  async run(request: RuntimeLaunchRequest, emit: (event: RuntimeEvent) => void): Promise<void> {
+    const cfg: AcpLocalConfig = {
+      ...(request.provider.config as AcpLocalConfig),
+      ...((request.agent.runtimeOverride ?? {}) as AcpLocalConfig),
+    };
+    const rawCommand = request.provider.command?.trim();
+    if (!rawCommand) throw new Error("ACP 执行器未配置命令。");
+    const executable = resolveExecutable(rawCommand);
+    if (!executable) throw new Error(`找不到 ACP 可执行文件：${rawCommand}`);
+
+    const child = spawn(executable, cfg.args ?? [], {
+      cwd: request.cwd,
+      env: extendedEnv({
+        ...(cfg.env ?? {}),
+        KEYLINE_RUN_ID: request.runId,
+        KEYLINE_CHANNEL_ID: request.channelId,
+        KEYLINE_AGENT_ID: request.agent.id,
+        KEYLINE_TASK_DIR: request.taskDir,
+        ...(request.mcpEndpoint ? {
+          KEYLINE_MCP_URL: request.mcpEndpoint.url,
+          KEYLINE_MCP_TOKEN: request.mcpEndpoint.token,
+        } : {}),
+      }),
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    let nextRpcId = 1;
+    let activeSessionId = "";
+    let collectedText = "";
+    let timedOut = false;
+    const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+
+    const sendFrame = (payload: object) => {
+      if (!child.killed && child.stdin.writable) {
+        child.stdin.write(JSON.stringify(payload) + "\n");
+      }
+    };
+
+    const rpc = (method: string, params: Record<string, unknown>) => new Promise<unknown>((resolve, reject) => {
+      const id = nextRpcId++;
+      pending.set(id, { resolve, reject });
+      sendFrame({ jsonrpc: "2.0", id, method, params });
+    });
+
+    const onAbort = () => {
+      if (activeSessionId) sendFrame({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: activeSessionId } });
+      killGracefully(child);
+    };
+    request.signal.addEventListener("abort", onAbort, { once: true });
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      onAbort();
+    }, Math.max(5_000, request.timeoutMs));
+    timeout.unref();
+
+    const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
+
+    stderrLines.on("line", (line) => emit({ type: "cli_log", stream: "stderr", line: boundText(line, MAX_LOG_LINE_BYTES) }));
+
+    stdoutLines.on("line", (line) => {
+      if (!line.trim()) return;
+      let frame: Record<string, unknown>;
+      try {
+        frame = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
+        return;
+      }
+      // JSON-RPC response to our request
+      if (typeof frame.id === "number" && !frame.method) {
+        const waiter = pending.get(frame.id);
+        if (!waiter) return;
+        pending.delete(frame.id);
+        if (frame.error && typeof frame.error === "object") {
+          waiter.reject(new Error(String((frame.error as { message?: unknown }).message ?? "ACP 请求失败。")));
+        } else {
+          waiter.resolve(frame.result);
+        }
+        return;
+      }
+      // Incoming ACP notification: session/update
+      if (frame.method === "session/update" && frame.params && typeof frame.params === "object") {
+        const params = frame.params as Record<string, unknown>;
+        const update = (params.update && typeof params.update === "object" ? params.update : params) as Record<string, unknown>;
+        const kind = update.sessionUpdate ?? update.type;
+        if (kind === "agent_message_chunk") {
+          const content = update.content as { text?: unknown } | undefined;
+          const chunk = typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
+          if (chunk) {
+            collectedText = boundText(collectedText + chunk, MAX_OUTPUT_BYTES);
+            emit({ type: "text_delta", text: chunk });
+          }
+        } else if (kind === "agent_thought_chunk") {
+          const content = update.content as { text?: unknown } | undefined;
+          const detail = typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
+          if (detail) emit({ type: "thinking", detail: boundText(detail, 800) });
+        } else if (kind === "tool_call") {
+          emit({
+            type: "tool_start",
+            id: String(update.toolCallId ?? `acp-${Date.now()}`),
+            name: String(update.title ?? update.name ?? "tool"),
+            label: typeof update.title === "string" ? update.title : undefined,
+          });
+        } else if (kind === "tool_call_update") {
+          const status = update.status === "failed" ? "failed" : update.status === "completed" ? "completed" : undefined;
+          if (status) {
+            emit({
+              type: "tool_end",
+              id: String(update.toolCallId ?? ""),
+              status,
+              ...(typeof update.output === "string" ? { output: boundText(update.output, 2_000) } : {}),
+            });
+          }
+        }
+        return;
+      }
+      // Incoming ACP permission request: route through Keyline ApprovalGate!
+      if (frame.method === "session/request_permission" && frame.id !== undefined) {
+        const rpcId = frame.id;
+        const params = (frame.params && typeof frame.params === "object" ? frame.params : {}) as Record<string, unknown>;
+        const title = String((params.toolCall as { title?: unknown } | undefined)?.title ?? params.title ?? "ACP 工具权限请求");
+        const options = Array.isArray(params.options) ? params.options as { optionId?: string; kind?: string }[] : [];
+        void (async () => {
+          const decision = request.onPermissionRequest
+            ? await request.onPermissionRequest({ actionKind: "destructive_command", title, detail: params })
+            : "approved";
+          const allowOption = options.find((opt) => opt.kind === "allow_once" || opt.kind === "allow_always")?.optionId ?? "allow";
+          const rejectOption = options.find((opt) => opt.kind === "reject_once" || opt.kind === "reject_always")?.optionId ?? "reject";
+          sendFrame({
+            jsonrpc: "2.0",
+            id: rpcId,
+            result: {
+              outcome: decision === "approved"
+                ? { outcome: "selected", optionId: allowOption }
+                : { outcome: "cancelled", optionId: rejectOption },
+            },
+          });
+        })();
+      }
+    });
+
+    child.once("exit", () => {
+      for (const waiter of pending.values()) waiter.reject(new Error("ACP 进程提前退出。"));
+      pending.clear();
+    });
+
+    try {
+      await rpc("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientInfo: { name: "keyline", version: "0.4.0" },
+      });
+      const mcpServers = request.mcpEndpoint ? [{
+        name: "keyline",
+        command: request.mcpEndpoint.stdioBridgeCommand,
+        args: request.mcpEndpoint.stdioBridgeArgs,
+        env: [
+          { name: "KEYLINE_MCP_URL", value: request.mcpEndpoint.url },
+          { name: "KEYLINE_MCP_TOKEN", value: request.mcpEndpoint.token },
+        ],
+      }] : [];
+      if (request.resumeSessionId) {
+        try {
+          await rpc("session/load", { sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers });
+          activeSessionId = request.resumeSessionId;
+        } catch {
+          const created = await rpc("session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
+          activeSessionId = String(created?.sessionId ?? "");
+        }
+      } else {
+        const created = await rpc("session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
+        activeSessionId = String(created?.sessionId ?? "");
+      }
+      if (!activeSessionId) throw new Error("ACP Agent 未返回有效的 sessionId。");
+      emit({ type: "session_bound", externalSessionId: activeSessionId });
+
+      const result = await rpc("session/prompt", {
+        sessionId: activeSessionId,
+        prompt: [{ type: "text", text: composeCliPrompt(request) }],
+      }) as { text?: string; stopReason?: string } | undefined;
+
+      if (request.signal.aborted) {
+        emit({ type: "failed", error: "运行已停止。" });
+        return;
+      }
+      if (timedOut) {
+        emit({ type: "failed", error: "ACP 执行超时。", recoverable: true });
+        return;
+      }
+      const finalText = (typeof result?.text === "string" && result.text.trim()) || collectedText.trim() || "ACP 任务已完成。";
+      emit({ type: "completed", finalText });
+    } catch (error) {
+      if (request.signal.aborted) emit({ type: "failed", error: "运行已停止。" });
+      else if (timedOut) emit({ type: "failed", error: "ACP 执行超时。", recoverable: true });
+      else emit({ type: "failed", error: errorMessage(error), recoverable: true });
+    } finally {
+      clearTimeout(timeout);
+      request.signal.removeEventListener("abort", onAbort);
+      stdoutLines.close();
+      stderrLines.close();
+      killGracefully(child);
+    }
+  }
+}

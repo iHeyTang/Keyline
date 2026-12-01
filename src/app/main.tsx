@@ -6,6 +6,7 @@ import "../shared/panel.css";
 import "../../packages/ui/segmented-capsule.css";
 import "../../packages/ui/menu.css";
 import { ContextPanel } from "../panels/ContextPanel";
+import { AgentWorkspaceWindow } from "../panels/AgentWorkspaceWindow";
 import { Launcher } from "../panels/Launcher";
 import { ExtensionManager } from "../settings/ExtensionManager";
 import { Settings } from "../settings/Settings";
@@ -116,5 +117,6 @@ if (isTauri()) {
 createRoot(root).render(
   pinned ? <PinnedExtensionView /> : label === "context" ? <ContextPanel /> : label === "settings" ? <Settings /> :
     label === "extensions" ? <ExtensionManager /> :
+    label === "agent-workspace" ? <AgentWorkspaceWindow /> :
     isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />,
 );

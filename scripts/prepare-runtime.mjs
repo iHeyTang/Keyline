@@ -86,7 +86,11 @@ const compiled = await Promise.all([
   }),
   build({
     ...runtimeBuildOptions,
-    entryPoints: { "agent-runner": "packages/agent/index.ts", "extension-command-runner": "runtime/extension-command-runner.mjs" },
+    entryPoints: {
+      "agent-runner": "packages/agent/index.ts",
+      "extension-command-runner": "runtime/extension-command-runner.mjs",
+      "mcp-stdio-bridge": "runtime/mcp-stdio-bridge.mjs",
+    },
     define: {
       ...runtimeBuildOptions.define,
       KEYLINE_BUILTIN_SKILLS: JSON.stringify(["data-charts", "mermaid-diagrams"].map((id) =>

@@ -6,6 +6,7 @@ import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSwi
 import { errorMessage, providers, type Provider } from "./Preferences";
 
 const AgentSkills = lazy(() => import("./AgentSkills"));
+const AgentRuntimeSettings = lazy(() => import("./AgentRuntimeSettings"));
 
 interface AgentSettings {
   gatewayId: string;
@@ -27,7 +28,7 @@ function createEditor(settings: AgentSettings): Editor {
 }
 
 export function AgentPreferences({ onOpenAi }: { onOpenAi: () => void }) {
-  const [section, setSection] = useState<"model" | "skills">("model");
+  const [section, setSection] = useState<"model" | "runtimes" | "skills">("model");
   const [editor, setEditor] = useState<Editor | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -105,10 +106,13 @@ export function AgentPreferences({ onOpenAi }: { onOpenAi: () => void }) {
       <SettingsHeading id="agent-settings-heading" title="Agent 设置" actions={
         <SegmentedCapsule aria-label="Agent 设置分类">
           <Button variant="capsule" aria-pressed={section === "model"} onClick={() => setSection("model")}>模型</Button>
+          <Button variant="capsule" aria-pressed={section === "runtimes"} onClick={() => setSection("runtimes")}>执行器与轻脑</Button>
           <Button variant="capsule" aria-pressed={section === "skills"} onClick={() => setSection("skills")}>技能</Button>
         </SegmentedCapsule>
       } />
-      {section === "skills" ? (
+      {section === "runtimes" ? (
+        <Suspense fallback={<p className="settings-note" role="status">正在读取执行器…</p>}><AgentRuntimeSettings /></Suspense>
+      ) : section === "skills" ? (
         <Suspense fallback={<p className="settings-note" role="status">正在读取技能…</p>}><AgentSkills /></Suspense>
       ) : editor ? (
         <form className="settings-form" onSubmit={(event) => { void save(event); }}>

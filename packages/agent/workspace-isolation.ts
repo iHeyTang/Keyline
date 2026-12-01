@@ -1,0 +1,156 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { extname, join, resolve } from "node:path";
+import { MAX_UPLOAD_BYTES, type Artifact, type WorkspacePolicy } from "./protocol.ts";
+import type { RuntimeMcpEndpoint } from "./runtime-adapter.ts";
+
+const MIME_BY_EXT: Record<string, string> = {
+  ".md": "text/markdown",
+  ".txt": "text/plain",
+  ".json": "application/json",
+  ".csv": "text/csv",
+  ".html": "text/html",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".pdf": "application/pdf",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".srt": "application/x-subrip",
+  ".diff": "text/x-diff",
+  ".patch": "text/x-diff",
+};
+
+export function inferMimeType(filename: string): string {
+  return MIME_BY_EXT[extname(filename).toLowerCase()] ?? "application/octet-stream";
+}
+
+export interface PreparedWorkspace {
+  taskDir: string;
+  cwd: string;
+  inputsDir: string;
+  outputsDir: string;
+  mcpConfigPath: string;
+  usedWorktree: boolean;
+  cleanup(): void;
+}
+
+function isGitRepository(dir: string): boolean {
+  try {
+    const out = execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], {
+      encoding: "utf8",
+      timeout: 3_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return out === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function prepareExecutionWorkspace(options: {
+  dataDir: string;
+  runId: string;
+  policy: WorkspacePolicy;
+  baseCwd?: string;
+  briefMarkdown: string;
+  attachments: { artifact: Artifact; readBytes: () => Buffer }[];
+  mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs">;
+}): PreparedWorkspace {
+  const root = join(options.dataDir, "workspaces");
+  const taskDir = join(root, options.runId);
+  const inputsDir = join(taskDir, "inputs");
+  const outputsDir = join(taskDir, "outputs");
+  const mcpConfigPath = join(taskDir, "mcp.json");
+
+  mkdirSync(inputsDir, { recursive: true, mode: 0o700 });
+  mkdirSync(outputsDir, { recursive: true, mode: 0o700 });
+
+  for (const { artifact, readBytes } of options.attachments) {
+    const safeName = artifact.name.replace(/[\\/:\u0000-\u001F\u007F]/g, "_").slice(0, 120) || artifact.id;
+    writeFileSync(join(inputsDir, `${artifact.id.slice(0, 8)}-${safeName}`), readBytes(), { mode: 0o600 });
+  }
+
+  writeFileSync(join(taskDir, "brief.md"), options.briefMarkdown, { encoding: "utf8", mode: 0o600 });
+
+  if (options.mcpEndpoint) {
+    const config = {
+      mcpServers: {
+        keyline: {
+          command: options.mcpEndpoint.stdioBridgeCommand,
+          args: options.mcpEndpoint.stdioBridgeArgs,
+          env: {
+            KEYLINE_MCP_URL: options.mcpEndpoint.url,
+            KEYLINE_MCP_TOKEN: options.mcpEndpoint.token,
+          },
+        },
+      },
+    };
+    writeFileSync(mcpConfigPath, JSON.stringify(config, null, 2), { encoding: "utf8", mode: 0o600 });
+  }
+
+  const normalizedBase = options.baseCwd && existsSync(options.baseCwd) ? resolve(options.baseCwd) : undefined;
+  let cwd = join(taskDir, "work");
+  let usedWorktree = false;
+  let cleanup = () => {};
+
+  if (options.policy === "shared" && normalizedBase) {
+    cwd = normalizedBase;
+  } else if (options.policy === "git_worktree" && normalizedBase && isGitRepository(normalizedBase)) {
+    const worktreePath = join(taskDir, "worktree");
+    try {
+      execFileSync("git", ["-C", normalizedBase, "worktree", "add", "--detach", worktreePath, "HEAD"], {
+        timeout: 15_000,
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      cwd = worktreePath;
+      usedWorktree = true;
+      cleanup = () => {
+        try {
+          execFileSync("git", ["-C", normalizedBase, "worktree", "remove", "--force", worktreePath], {
+            timeout: 10_000,
+            stdio: ["ignore", "ignore", "ignore"],
+          });
+        } catch {
+          rmSync(worktreePath, { recursive: true, force: true });
+        }
+      };
+    } catch {
+      mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    }
+  } else {
+    mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  }
+
+  return { taskDir, cwd, inputsDir, outputsDir, mcpConfigPath, usedWorktree, cleanup };
+}
+
+export function collectOutputArtifacts(
+  outputsDir: string,
+  register: (name: string, mimeType: string, bytes: Buffer) => Artifact,
+  maxFiles = 16,
+): Artifact[] {
+  if (!existsSync(outputsDir)) return [];
+  const artifacts: Artifact[] = [];
+  for (const entry of readdirSync(outputsDir).sort()) {
+    if (artifacts.length >= maxFiles) break;
+    if (entry.startsWith(".")) continue;
+    const full = join(outputsDir, entry);
+    let stat;
+    try {
+      stat = statSync(full);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_UPLOAD_BYTES) continue;
+    const bytes = readFileSync(full);
+    artifacts.push(register(entry, inferMimeType(entry), bytes));
+  }
+  return artifacts;
+}

@@ -18,13 +18,16 @@ import { describeMemoryScope, memoryScopeMatcher, memoryScopeMentions, normalize
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { assistantTemplate, connect } from "./model.ts";
 import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT, KEYLINE_PRODUCT_SUMMARY, KEYLINE_REPLY_GUIDANCE, KEYLINE_VOICE } from "./product-context.ts";
-import {
-  DEFAULT_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
-  type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
+  type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type ExtensionHandoff, type HostToolResult,
   type LightBrainConfig, type MailboxMessageInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
-  type RuntimeProviderInput, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
+  type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
 } from "./protocol.ts";
+import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { TeamOrchestrator } from "./orchestrator.ts";
+import { AcpLocalAdapter, CliProcessAdapter, discoverKnownLocalProviders, probeLocalProvider } from "./runtime-adapter.ts";
+import { collectOutputArtifacts, prepareExecutionWorkspace } from "./workspace-isolation.ts";
 import { AgentStore, decodeUpload } from "./store.ts";
 import { capabilityEvidenceScope, extensionInventoryEvidence, extensionList, hasDeclaredDesktopActions, toolCatalog, type ExtensionEntry } from "./tool-catalog.ts";
 import { BACKGROUND_TASK_LOOKUP, BACKGROUND_TASK_SCHEDULE, BACKGROUND_TASK_START, BUILTIN_NAMES, CAPABILITY_OVERVIEW, EXTENSION_LIST, EXTENSION_USE, HISTORY_SEARCH, MEMORY_MANAGE, MEMORY_READ, MEMORY_SEARCH, REFERENCE_READ, TOOL_CATALOG, WEB_READ, WEB_SEARCH_TOOL_NAME } from "./tool-names.ts";
@@ -46,6 +49,7 @@ interface ActiveRun {
   interactiveOperation?: boolean;
   agent?: Agent;
   review?: AbortController;
+  externalAbort?: AbortController;
 }
 
 const MAX_REQUESTS = 16;
@@ -233,8 +237,13 @@ export class AgentEngine {
   private readonly store: AgentStore;
   private readonly host: HostCall;
   private readonly publish: (snapshot: Snapshot) => void;
-  private active?: ActiveRun;
-  private background?: ActiveRun;
+  private readonly foregroundRuns = new Map<string, ActiveRun>();
+  private readonly backgroundRuns = new Map<string, ActiveRun>();
+  private readonly cliAdapter = new CliProcessAdapter();
+  private readonly acpAdapter = new AcpLocalAdapter();
+  private readonly orchestrator: TeamOrchestrator;
+  private readonly mcp: LocalMcpBridge;
+  private lastConnection?: Connection;
   private memoryJob?: NodeJS.Immediate;
   private closed = false;
 
@@ -242,7 +251,55 @@ export class AgentEngine {
     this.store = store;
     this.host = host;
     this.publish = publish;
+    this.orchestrator = new TeamOrchestrator(store, {
+      onStateChange: (channelId) => this.publish(this.snapshot(undefined, channelId)),
+      scheduleTick: () => setImmediate(() => {
+        if (!this.closed) this.tickBackground(this.lastConnection);
+      }),
+    });
+    this.mcp = new LocalMcpBridge(store, {
+      hostCall: host,
+      onTaskCreated: (_taskId, channelId) => {
+        this.publish(this.snapshot(undefined, channelId));
+        setImmediate(() => {
+          if (!this.closed) this.tickBackground(this.lastConnection);
+        });
+      },
+      onMailSent: (mailId, channelId, toAgentId, autoWake) => {
+        this.orchestrator.onMailSent(mailId, channelId, toAgentId, autoWake);
+      },
+      onSubmitReview: (args) => this.orchestrator.submitReview(args),
+      requestApproval: (input) => {
+        const active = this.activeByRunId(input.runId);
+        return this.orchestrator.requestApproval(input, active?.externalAbort?.signal);
+      },
+      listRunningAgentCounts: () => this.activeCounts().byAgent,
+    });
     this.scheduleMemoryJobs();
+  }
+
+  private allActiveRuns(): ActiveRun[] {
+    return [...this.foregroundRuns.values(), ...this.backgroundRuns.values()];
+  }
+
+  private activeByRunId(runId: string | undefined): ActiveRun | undefined {
+    if (!runId) return undefined;
+    for (const run of this.allActiveRuns()) {
+      if (run.id === runId) return run;
+    }
+    return undefined;
+  }
+
+  private isForegroundActive(active: ActiveRun): boolean {
+    return this.foregroundRuns.get(active.channelId) === active;
+  }
+
+  private activeCounts(): { total: number; byAgent: Record<string, number> } {
+    const byAgent: Record<string, number> = {};
+    for (const run of this.backgroundRuns.values()) {
+      byAgent[run.agentId] = (byAgent[run.agentId] ?? 0) + 1;
+    }
+    return { total: this.backgroundRuns.size, byAgent };
   }
 
   private scheduleMemoryJobs() {
@@ -263,7 +320,7 @@ export class AgentEngine {
 
   private snapshot(beforeRunId?: string, channelId = DEFAULT_CHANNEL_ID) {
     const snapshot = this.store.snapshot(beforeRunId, channelId);
-    const active = this.active;
+    const active = this.foregroundRuns.get(channelId);
     const run = active && snapshot.runs.find(({ id }) => id === active.id);
     if (active && run) snapshot.messages = this.liveMessages(run, snapshot.messages, active);
     const topicRun = snapshot.activeTopicRun;
@@ -383,10 +440,42 @@ export class AgentEngine {
         );
       case "task_reviews_list":
         return this.store.workspace.listReviews(validation(args.taskId, "任务标识", 64));
+      case "runtime_probe":
+        return this.probeRuntimes(typeof args.providerId === "string" ? args.providerId : undefined);
+      case "runtime_discover":
+        return this.discoverRuntimes();
+      case "run_logs":
+        return this.store.runCliLogs(
+          validation(args.runId, "运行标识", 64),
+          typeof args.limit === "number" ? args.limit : 200,
+        );
+      case "channel_workspace_bundle": {
+        const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
+        const channels = this.store.workspace.listChannels(Boolean(args.includeArchived));
+        const activeChannel = channels.some((c) => c.id === channelId) ? channelId : DEFAULT_CHANNEL_ID;
+        return {
+          channels,
+          agents: this.store.workspace.listAgents(Boolean(args.includeArchived)),
+          providers: this.store.workspace.listProviders(),
+          lightBrain: this.store.workspace.getLightBrainConfig(),
+          approvals: this.store.workspace.listApprovals({ status: "pending", limit: 50 }),
+          mailbox: this.store.workspace.listMail({ channelId: activeChannel, limit: 50 }),
+          activeRunCounts: this.activeCounts(),
+          snapshot: this.snapshot(undefined, activeChannel),
+        };
+      }
+      case "task_review_submit":
+        return this.orchestrator.submitReview({
+          taskId: validation(args.taskId, "任务标识", 64),
+          reviewerAgentId: validation(args.reviewerAgentId, "审校智能体标识", 64),
+          verdict: args.verdict as Exclude<ReviewVerdict, "pending">,
+          summary: typeof args.summary === "string" ? args.summary : "",
+          issues: Array.isArray(args.issues) ? args.issues as string[] : [],
+        });
       case "approval_create":
         return this.store.workspace.createApproval(args as unknown as ApprovalRequestInput);
       case "approval_resolve":
-        return this.store.workspace.resolveApproval(
+        return this.orchestrator.resolveApproval(
           validation(args.approvalId, "审批标识", 64),
           args.status as Exclude<ApprovalStatus, "pending">,
           typeof args.note === "string" ? args.note : undefined,
@@ -414,12 +503,13 @@ export class AgentEngine {
         );
       case "background_detail": {
         const detail = this.store.backgroundDetail(validation(args.taskId, "任务标识", 64));
-        const active = [this.active, this.background].find((run) => run && run.id === detail.run?.id);
+        const allActive = this.allActiveRuns();
+        const active = allActive.find((run) => run.id === detail.run?.id);
         if (active && detail.run) detail.messages = this.liveMessages(detail.run, detail.messages, active);
         if (detail.discussion) {
-          for (const topicActive of [this.active, this.background]) {
-            const run = topicActive && detail.discussion.runs.find(({ id }) => id === topicActive.id);
-            if (run && topicActive) detail.discussion.messages = this.liveMessages(run, detail.discussion.messages, topicActive);
+          for (const topicActive of allActive) {
+            const run = detail.discussion.runs.find(({ id }) => id === topicActive.id);
+            if (run) detail.discussion.messages = this.liveMessages(run, detail.discussion.messages, topicActive);
           }
         }
         return detail;
@@ -465,9 +555,10 @@ export class AgentEngine {
         return this.moveToBackground(validation(args.runId, "运行标识", 64));
       case "background_stop": {
         const id = validation(args.taskId, "任务标识", 64);
-        if (this.background?.backgroundTaskId === id) {
-          this.stopRun(this.background);
-          return { runId: this.background.id };
+        const running = [...this.backgroundRuns.values()].find((run) => run.backgroundTaskId === id);
+        if (running) {
+          this.stopRun(running);
+          return { runId: running.id };
         }
         if (this.store.backgroundDetail(id).task.status === "queued") {
           this.store.stopQueuedBackgroundTask(id);
@@ -503,16 +594,16 @@ export class AgentEngine {
         return null;
       case "restart": {
         const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
-        if (this.active && this.active.channelId === channelId) throw new Error("请等待当前回复结束后再重新开始。");
+        if (this.foregroundRuns.has(channelId)) throw new Error("请等待当前回复结束后再重新开始。");
         this.store.restart(channelId);
         const snapshot = this.snapshot(undefined, channelId);
         this.publish(snapshot);
         return snapshot;
       }
       case "stop": {
-        const run = [this.active, this.background].find((active) => active && active.id === args.runId);
+        const run = this.activeByRunId(typeof args.runId === "string" ? args.runId : undefined);
         if (run) this.stopRun(run);
-        return this.snapshot();
+        return this.snapshot(undefined, run?.channelId ?? (typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID));
       }
       case "attach":
         return this.store.putArtifact(null, validation(args.name, "文件名", 640),
@@ -561,9 +652,40 @@ export class AgentEngine {
     }
   }
 
+  private async probeRuntimes(providerId?: string) {
+    const targets = providerId ? [this.store.workspace.getProvider(providerId)] : this.store.workspace.listProviders();
+    const now = Date.now();
+    const results = [];
+    for (const provider of targets) {
+      const probe = await probeLocalProvider(provider);
+      const updated = this.store.workspace.upsertProvider({
+        id: provider.id,
+        name: provider.name,
+        kind: provider.kind,
+        preset: provider.preset,
+        command: probe.resolvedPath ?? provider.command,
+        config: provider.config,
+        available: probe.available,
+        detectedVersion: probe.version ?? provider.detectedVersion,
+        lastCheckedAt: now,
+      }, now);
+      results.push({ provider: updated, probe });
+    }
+    return results;
+  }
+
+  private async discoverRuntimes() {
+    const discovered = await discoverKnownLocalProviders();
+    const now = Date.now();
+    for (const entry of discovered) {
+      this.store.workspace.upsertProvider(entry, now);
+    }
+    return this.store.workspace.listProviders();
+  }
+
   private invalidateMemory(scope: string, key: string) {
-    for (const run of [this.active, this.background]) {
-      if (run && this.store.tracksMemory(run.id, scope, key)) this.stopRun(run);
+    for (const run of this.allActiveRuns()) {
+      if (this.store.tracksMemory(run.id, scope, key)) this.stopRun(run);
     }
   }
 
@@ -576,17 +698,18 @@ export class AgentEngine {
     active.route?.abort();
     active.review?.abort();
     active.agent?.abort();
+    active.externalAbort?.abort();
   }
 
   private async matchTopic(active: ActiveRun, api: ReturnType<typeof connect>, request: string) {
-    if (this.active !== active || !request.trim() || CREDENTIAL_IN_MEMORY.test(request) ||
+    if (!this.isForegroundActive(active) || !request.trim() || CREDENTIAL_IN_MEMORY.test(request) ||
         (api.apiKey.length >= 8 && request.includes(api.apiKey))) return;
     const controller = active.route = new AbortController();
     try {
       const evidence = this.store.topicEvidence(active.id, request);
       if (!evidence.candidates.length) return;
       const selected = await resolveTopic(api, request, evidence, controller.signal).catch(() => undefined);
-      if (this.active !== active || active.stopRequested || controller.signal.aborted) return;
+      if (!this.isForegroundActive(active) || active.stopRequested || controller.signal.aborted) return;
       if (selected?.kind === "ambiguous") {
         return { kind: "ambiguous" as const, candidates: evidence.candidates.slice(0, 4).map(({ id, title }) => ({ id, title })) };
       }
@@ -622,66 +745,118 @@ export class AgentEngine {
   }
 
   private moveToBackground(runId: string, title?: string) {
-    const active = this.active;
-    if (!active || active.id !== runId) {
-      if (this.background?.id === runId && this.background.backgroundTaskId) {
-        return this.store.backgroundDetail(this.background.backgroundTaskId).task;
+    const active = [...this.foregroundRuns.values()].find((run) => run.id === runId);
+    if (!active) {
+      const existingBg = this.backgroundRuns.get(runId);
+      if (existingBg?.backgroundTaskId) {
+        return this.store.backgroundDetail(existingBg.backgroundTaskId).task;
       }
       throw new Error("当前回复已结束。");
     }
-    if (this.background) throw new Error("已有一个后台任务正在运行。");
+    const channel = this.store.workspace.getChannel(active.channelId);
+    if (this.backgroundRuns.size >= channel.guardrails.maxParallelTasks) {
+      throw new Error("同时运行的后台任务已达上限。");
+    }
     if (active.interactiveOperation) throw new Error("请先完成当前操作，再转到后台。");
     if (active.stopRequested || active.phase === "answer") throw new Error("当前回复即将结束。");
     const task = this.store.moveRunToBackground(runId, title);
     active.route?.abort();
     active.backgroundTaskId = task.id;
-    this.background = active;
-    this.active = undefined;
-    this.publish(this.snapshot());
+    this.backgroundRuns.set(active.id, active);
+    this.foregroundRuns.delete(active.channelId);
+    this.publish(this.snapshot(undefined, active.channelId));
     return task;
   }
 
   private tickBackground(connection?: Connection) {
     if (this.closed) return { needsConnection: false };
+    if (connection) this.lastConnection = connection;
     const changed = this.store.materializeSchedules(Date.now());
     if (changed) this.publish(this.snapshot());
-    if (this.background) return { needsConnection: false };
-    const pending = this.store.nextBackgroundTask();
-    if (!pending || !connection) return { needsConnection: Boolean(pending) };
-    let api: ReturnType<typeof connect>;
-    try {
-      api = connect(connection);
-    } catch {
-      // Leave the task queued until a usable Agent configuration is available.
-      return { needsConnection: true };
+
+    const runnable = this.orchestrator.selectRunnableTasks(this.activeCounts(), 4);
+    if (!runnable.length) return { needsConnection: false };
+
+    let needsConnection = false;
+    for (const { task, attachments } of runnable) {
+      const channelId = task.channelId ?? DEFAULT_CHANNEL_ID;
+      const channel = this.store.workspace.getChannel(channelId);
+      const agentId = task.assigneeAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
+      const agent = this.store.workspace.getAgent(agentId);
+      const provider = this.store.workspace.getProvider(agent.runtimeProviderId);
+
+      if (provider.kind !== "builtin_api") {
+        try {
+          this.startExternalRun({
+            requestId: `background:${task.id}:${crypto.randomUUID()}`,
+            text: task.text,
+            attachments,
+            connection: connection ?? { provider: "compatible", model: "local-cli", apiKey: null, baseUrl: "http://127.0.0.1:1/v1" },
+            channelId,
+            agentId,
+          }, agent, provider, task.id);
+        } catch (error) {
+          this.store.failQueuedBackgroundTask(task.id, errorMessage(error));
+          this.publish(this.snapshot(undefined, channelId));
+        }
+        continue;
+      }
+
+      if (!connection) {
+        needsConnection = true;
+        continue;
+      }
+      let api: ReturnType<typeof connect>;
+      try {
+        api = connect(connection);
+      } catch {
+        needsConnection = true;
+        continue;
+      }
+      try {
+        this.startRun({
+          requestId: `background:${task.id}:${crypto.randomUUID()}`,
+          text: task.text, attachments, connection,
+          channelId,
+          agentId,
+        }, api, task.id);
+      } catch (error) {
+        this.store.failQueuedBackgroundTask(task.id, errorMessage(error, api.apiKey));
+        this.publish(this.snapshot(undefined, channelId));
+      }
     }
-    const { task, attachments } = pending;
-    try {
-      this.startRun({
-        requestId: `background:${task.id}:${crypto.randomUUID()}`,
-        text: task.text, attachments, connection,
-        ...(task.channelId ? { channelId: task.channelId } : {}),
-        ...(task.assigneeAgentId ? { agentId: task.assigneeAgentId } : {}),
-      }, api, task.id);
-    } catch (error) {
-      this.store.failQueuedBackgroundTask(task.id, errorMessage(error, api.apiKey));
-      this.publish(this.snapshot(undefined, task.channelId ?? DEFAULT_CHANNEL_ID));
-    }
-    return { needsConnection: false };
+    return { needsConnection };
   }
 
   private send(request: Send) {
     const requestId = validation(request.requestId, "发送标识", 128);
     const previous = this.store.findRequest(requestId);
     if (previous) return previous;
-    if (this.active) throw new Error("Agent 正在处理另一条消息。");
+    const channelId = request.channelId ?? DEFAULT_CHANNEL_ID;
+    const channel = this.store.workspace.getChannel(channelId);
+    if (this.foregroundRuns.has(channel.id)) throw new Error("当前频道正在处理另一条消息。");
     const text = validation(request.text, "消息", MAX_TEXT_BYTES, true);
     submissionAttachments(request.attachments, text);
     if (request.replyTo !== undefined) validation(request.replyTo, "引用消息", 64);
     if (request.taskId !== undefined) validation(request.taskId, "话题标识", 64);
     if (request.topicAnchorId !== undefined) validation(request.topicAnchorId, "话题原消息", 64);
-    if (!request.connection) throw new Error("请先在「AI 服务」中配置连接。");
-    return this.startRun({ ...request, text }, connect(request.connection));
+
+    // Resolve @slug mention in team channels when explicit agentId isn't provided
+    let resolvedAgentId = request.agentId;
+    if (!resolvedAgentId && Array.isArray(request.mentions) && request.mentions.length === 1) {
+      const mentioned = this.store.workspace.getAgentBySlug(request.mentions[0]!);
+      if (mentioned) resolvedAgentId = mentioned.id;
+    }
+    const agentId = resolvedAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
+    const agent = this.store.workspace.getAgent(agentId);
+    const provider = this.store.workspace.getProvider(agent.runtimeProviderId);
+
+    if (request.connection) this.lastConnection = request.connection;
+    if (provider.kind !== "builtin_api") {
+      return this.startExternalRun({ ...request, text, channelId: channel.id, agentId: agent.id }, agent, provider);
+    }
+    if (!request.connection) throw new Error("请先在「AI 服务」中配置连接，或为该智能体绑定本地 CLI 执行器。");
+    return this.startRun({ ...request, text, channelId: channel.id, agentId: agent.id }, connect(request.connection));
   }
 
   private startRun(request: Send, api: ReturnType<typeof connect>, backgroundTaskId?: string) {
@@ -691,13 +866,219 @@ export class AgentEngine {
       channelId: submission.channelId, agentId: submission.agentId,
       phase: "thinking", stopRequested: false, backgroundTaskId,
     };
-    if (backgroundTaskId) this.background = active;
-    else this.active = active;
+    if (backgroundTaskId) this.backgroundRuns.set(active.id, active);
+    else this.foregroundRuns.set(active.channelId, active);
     this.publish(this.snapshot(undefined, active.channelId));
     setImmediate(() => {
       void this.run(active, submission, api, request, backgroundTaskId !== undefined);
     });
     return { runId: active.id, ...(submission.topicId ? { topicId: submission.topicId } : {}) };
+  }
+
+  private startExternalRun(
+    request: Send,
+    agent: AgentProfile,
+    provider: RuntimeProviderRecord,
+    backgroundTaskId?: string,
+  ) {
+    const submission = this.store.begin(request, request.text, backgroundTaskId);
+    const abort = new AbortController();
+    const active: ActiveRun = {
+      id: submission.id, assistantId: submission.assistantId,
+      channelId: submission.channelId, agentId: submission.agentId,
+      phase: "thinking", stopRequested: false, backgroundTaskId,
+      externalAbort: abort,
+    };
+    if (backgroundTaskId) this.backgroundRuns.set(active.id, active);
+    else this.foregroundRuns.set(active.channelId, active);
+    this.publish(this.snapshot(undefined, active.channelId));
+    setImmediate(() => {
+      void this.runExternalRuntime(active, submission, agent, provider, request, backgroundTaskId);
+    });
+    return { runId: active.id, ...(submission.topicId ? { topicId: submission.topicId } : {}) };
+  }
+
+  private async runExternalRuntime(
+    active: ActiveRun,
+    submission: ReturnType<AgentStore["begin"]>,
+    agent: AgentProfile,
+    provider: RuntimeProviderRecord,
+    request: Send,
+    backgroundTaskId?: string,
+  ) {
+    const runId = submission.id;
+    const channel = this.store.workspace.getChannel(submission.channelId);
+    const task = backgroundTaskId ? this.store.backgroundDetail(backgroundTaskId, false).task : undefined;
+    const role = channel.members?.find((m) => m.agentId === agent.id)?.role
+      ?? (channel.primaryAgentId === agent.id ? "leader" : "worker");
+    const policy = task?.workspaceMode ?? (channel.kind === "direct" && !backgroundTaskId ? "shared" : agent.workspacePolicy);
+    const baseCwd = task?.workspacePath ?? channel.defaultCwd ?? agent.defaultCwd;
+    const resumeSession = !backgroundTaskId
+      ? this.store.workspace.getActiveSession(channel.id, agent.id)
+      : undefined;
+
+    let status: Exclude<RunStatus, "running"> = "completed";
+    let failure: string | undefined;
+    let answer = "";
+    let partial = "";
+    let lastPublish = 0;
+    let publishTimer: NodeJS.Timeout | undefined;
+    let workspaceCleanup = () => {};
+    let mcpToken: string | undefined;
+
+    const publish = () => {
+      clearTimeout(publishTimer);
+      publishTimer = undefined;
+      this.publish(this.snapshot(undefined, active.channelId));
+      lastPublish = Date.now();
+    };
+
+    try {
+      const briefLines = [
+        `# Keyline Task Brief`,
+        `- Channel: ${channel.title} (${channel.id}, ${channel.kind})`,
+        `- Agent: ${agent.name} (${agent.id}, role: ${role})`,
+        ...(task ? [`- Task: ${task.title} (${task.id})`] : []),
+        ...(agent.systemPrompt.trim() ? [`\n## Role Instructions\n${agent.systemPrompt.trim()}`] : []),
+        `\n## Request\n${request.text}`,
+      ];
+
+      // Issue per-run scoped MCP token before preparing workspace so mcp.json can embed it.
+      const provisionalWorkspace = prepareExecutionWorkspace({
+        dataDir: this.store.dataDir,
+        runId,
+        policy,
+        baseCwd,
+        briefMarkdown: briefLines.join("\n"),
+        attachments: submission.artifacts.map((artifact) => ({
+          artifact,
+          readBytes: () => this.store.readArtifactBytes(artifact.id),
+        })),
+      });
+      workspaceCleanup = provisionalWorkspace.cleanup;
+      this.store.setRunWorkspacePath(runId, provisionalWorkspace.cwd);
+
+      const issued = await this.mcp.issueToken({
+        runId,
+        channelId: channel.id,
+        agentId: agent.id,
+        taskId: backgroundTaskId,
+        role,
+        agent,
+        taskDir: provisionalWorkspace.taskDir,
+        cwd: provisionalWorkspace.cwd,
+      });
+      mcpToken = issued.token;
+
+      // Write mcp.json with real endpoint & token
+      const mcpEndpoint = { ...issued, configFilePath: provisionalWorkspace.mcpConfigPath };
+      prepareExecutionWorkspace({
+        dataDir: this.store.dataDir,
+        runId,
+        policy: "shared",
+        baseCwd: provisionalWorkspace.cwd,
+        briefMarkdown: briefLines.join("\n"),
+        attachments: [],
+        mcpEndpoint,
+      });
+
+      this.store.event(runId, "started", { provider: provider.id, runtimeKind: provider.kind, cwd: provisionalWorkspace.cwd });
+      const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+
+      await adapter.run({
+        runId,
+        channelId: channel.id,
+        taskId: backgroundTaskId,
+        agent,
+        provider,
+        cwd: provisionalWorkspace.cwd,
+        prompt: request.text,
+        systemContext: agent.systemPrompt,
+        attachments: submission.artifacts,
+        resumeSessionId: resumeSession?.externalSessionId,
+        mcpEndpoint,
+        taskDir: provisionalWorkspace.taskDir,
+        timeoutMs: channel.guardrails.taskTimeoutMs,
+        signal: active.externalAbort!.signal,
+        onPermissionRequest: (perm) => this.orchestrator.requestApproval({
+          channelId: channel.id,
+          taskId: backgroundTaskId,
+          runId,
+          agentId: agent.id,
+          actionKind: perm.actionKind,
+          title: perm.title,
+          detail: perm.detail,
+        }, active.externalAbort!.signal),
+      }, (event) => {
+        switch (event.type) {
+          case "session_bound":
+            this.store.setRunExternalSession(runId, event.externalSessionId);
+            this.store.workspace.upsertSession({
+              channelId: channel.id,
+              agentId: agent.id,
+              taskId: backgroundTaskId,
+              runtimeProviderId: provider.id,
+              externalSessionId: event.externalSessionId,
+              cwd: provisionalWorkspace.cwd,
+            });
+            break;
+          case "thinking":
+            this.store.thinkingEnd(runId, 1, event.detail);
+            publish();
+            break;
+          case "text_delta":
+            partial = boundText(partial + event.text, MAX_ANSWER_BYTES);
+            this.store.saveAssistant(runId, submission.assistantId, partial);
+            if (Date.now() - lastPublish >= 80) publish();
+            else publishTimer ??= setTimeout(publish, 80);
+            break;
+          case "cli_log":
+            this.store.event(runId, "cli_log", { stream: event.stream, line: event.line });
+            break;
+          case "tool_start":
+            active.phase = "tool";
+            this.store.toolStart(runId, event.id, event.name, event.label, event.input);
+            publish();
+            break;
+          case "tool_end":
+            this.store.toolEnd(runId, event.id, event.id, event.error, event.output);
+            publish();
+            break;
+          case "completed":
+            answer = boundText(event.finalText, MAX_ANSWER_BYTES);
+            active.phase = "answer";
+            this.store.saveAssistant(runId, submission.assistantId, answer);
+            status = "completed";
+            failure = undefined;
+            break;
+          case "failed":
+            status = active.stopRequested ? "stopped" : "failed";
+            failure = active.stopRequested ? undefined : event.error;
+            break;
+        }
+      });
+
+      // Auto-collect any deliverable files placed in taskDir/outputs/
+      collectOutputArtifacts(provisionalWorkspace.outputsDir, (name, mimeType, bytes) =>
+        this.store.putArtifact(runId, name, mimeType, bytes));
+    } catch (error) {
+      status = active.stopRequested ? "stopped" : "failed";
+      failure = active.stopRequested ? undefined : errorMessage(error);
+    } finally {
+      clearTimeout(publishTimer);
+      if (mcpToken) this.mcp.revokeToken(mcpToken);
+      workspaceCleanup();
+      const finalText = answer || partial;
+      if (active.phase !== "answer" && finalText) this.store.saveAssistant(runId, submission.assistantId, finalText);
+      this.store.checkpoint(runId, "run", makeCheckpoint(
+        submission, request.text, finalText, failure ? [failure] : [],
+        [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${provider.kind}: ${status}`]));
+      this.store.finish(runId, status, failure);
+      if (this.foregroundRuns.get(active.channelId) === active) this.foregroundRuns.delete(active.channelId);
+      this.backgroundRuns.delete(active.id);
+      this.publish(this.snapshot(undefined, active.channelId));
+      if (backgroundTaskId) this.orchestrator.onTaskRunFinished(backgroundTaskId, status, finalText);
+    }
   }
 
   private async run(
@@ -1100,7 +1481,7 @@ export class AgentEngine {
       let foregroundEpisodes: ReturnType<AgentStore["memory"]["taskEpisodes"]> = [];
       const routeIfNeeded = async (signal?: AbortSignal) => {
         if (lightBrain.mode === "disabled" || !lightBrain.enableAutoRouting) return;
-        if (routed || this.active !== active || active.stopRequested || active.delegatedTask ||
+        if (routed || !this.isForegroundActive(active) || active.stopRequested || active.delegatedTask ||
             standaloneOverview || preferenceOnly || comparison || recall || (request.taskId && !threadId) || request.replyTo || !requestText.trim() ||
             CREDENTIAL_IN_MEMORY.test(requestText) ||
             (submission.artifacts.length < 3 && workSteps < 4)) return;
@@ -1109,8 +1490,8 @@ export class AgentEngine {
         try {
           const route = await routeWork(api, requestText, submission.artifacts.length, workSteps,
             signal ? AbortSignal.any([signal, controller.signal]) : controller.signal);
-          if (!route || this.active !== active || active.stopRequested || controller.signal.aborted) return;
-          if (route.mode === "background" && !this.background) {
+          if (!route || !this.isForegroundActive(active) || active.stopRequested || controller.signal.aborted) return;
+          if (route.mode === "background" && this.backgroundRuns.size < 4) {
             this.moveToBackground(runId, route.title);
           } else if (route.mode === "split" && route.brief && route.immediate && route.immediate !== requestText.trim() &&
               requestText.includes(route.immediate) && toolCount === 0) {
@@ -1527,9 +1908,10 @@ export class AgentEngine {
         [...submission.artifacts, ...this.store.runArtifacts(runId)], toolSummaries));
       this.store.finish(runId, status, failure);
       this.scheduleMemoryJobs();
-      if (this.active === active) this.active = undefined;
-      if (this.background === active) this.background = undefined;
+      if (this.foregroundRuns.get(active.channelId) === active) this.foregroundRuns.delete(active.channelId);
+      this.backgroundRuns.delete(active.id);
       this.publish(this.snapshot(undefined, active.channelId));
+      if (active.backgroundTaskId) this.orchestrator.onTaskRunFinished(active.backgroundTaskId, status, finalText);
     }
   }
 
@@ -1545,7 +1927,7 @@ export class AgentEngine {
       `${operation}:${active.id}:${createHash("sha256").update(JSON.stringify(input)).digest("hex")}`;
     const requireForeground = (signal?: AbortSignal) => {
       signal?.throwIfAborted();
-      if (this.active !== active || active.stopRequested) throw new Error("请在主对话中安排后台任务。");
+      if (!this.isForegroundActive(active) || active.stopRequested) throw new Error("请在主对话中安排后台任务。");
     };
     return [
       {
@@ -1562,7 +1944,7 @@ export class AgentEngine {
           const args = raw as Record<string, unknown>;
           const title = validation(args.title, "任务名称", 320).trim();
           if (args.text === undefined) {
-            if (active.delegatedTask || this.background) {
+            if (active.delegatedTask || this.backgroundRuns.size >= 4) {
               return textReply(JSON.stringify({ status: "keep_current", reason: "Continue the current work here or queue only an independent part with a brief." }));
             }
             const task = this.moveToBackground(active.id, title);
@@ -1661,7 +2043,7 @@ export class AgentEngine {
       const { proposals, precedingUsers } = await reviewMemory({ api, request, at, history, memories, signal: review.signal });
       const memoryManager = makeMemoryManager(precedingUsers);
       for (const proposal of proposals) {
-        if (this.closed || review.signal.aborted || this.active !== active) break;
+        if (this.closed || review.signal.aborted || !this.isForegroundActive(active)) break;
         try {
           if (!["save", "update", "end", "correct"].includes(String(proposal.operation))) continue;
           const memory = this.store.memory;
@@ -2073,7 +2455,8 @@ export class AgentEngine {
   close() {
     this.closed = true;
     clearImmediate(this.memoryJob);
-    if (this.active) this.stopRun(this.active);
-    if (this.background) this.stopRun(this.background);
+    this.orchestrator.close();
+    for (const run of this.allActiveRuns()) this.stopRun(run);
+    void this.mcp.close();
   }
 }

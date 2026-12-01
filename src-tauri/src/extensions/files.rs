@@ -26,7 +26,10 @@ const WRITE_ERROR: &str = "无法写入所选文件。";
 pub(crate) struct FileSaveState(Arc<Mutex<BTreeSet<String>>>);
 
 pub(crate) fn window_slot(label: &str) -> Option<String> {
-    (super::custom_views::allowed_window(label) || is_pinned_label(label)).then(|| label.to_owned())
+    (super::custom_views::allowed_window(label)
+        || is_pinned_label(label)
+        || label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
+        .then(|| label.to_owned())
 }
 
 impl FileSaveState {

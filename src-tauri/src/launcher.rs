@@ -25,6 +25,11 @@ mod extension_agent;
 mod geometry;
 pub(crate) mod pinned;
 
+pub(crate) const AGENT_WORKSPACE_WINDOW_LABEL: &str = "agent-workspace";
+
+#[derive(Default)]
+struct AgentWorkspaceTarget(Mutex<Option<Value>>);
+
 #[cfg(target_os = "macos")]
 const PANEL_OPEN_DURATION: Duration = Duration::from_millis(170);
 const PANEL_CLOSE_DURATION: Duration = Duration::from_millis(110);
@@ -172,7 +177,9 @@ fn desktop_material(window: WebviewWindow) -> &'static str {
     match window.label() {
         "launcher" | "context" => platform::desktop_material(),
         #[cfg(target_os = "macos")]
-        "settings" | extensions::MANAGER_WINDOW_LABEL => platform::desktop_material(),
+        "settings" | extensions::MANAGER_WINDOW_LABEL | AGENT_WORKSPACE_WINDOW_LABEL => {
+            platform::desktop_material()
+        }
         #[cfg(target_os = "macos")]
         label if pinned::is_pinned_label(label) => platform::desktop_material(),
         _ => "native",
@@ -963,11 +970,96 @@ async fn show_extension_manager(app: AppHandle) -> Result<(), String> {
     }
 }
 
+fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let builder = WebviewWindowBuilder::new(app, AGENT_WORKSPACE_WINDOW_LABEL, WebviewUrl::default())
+        .title("Keyline 多智能体工作台")
+        .inner_size(1180.0, 760.0)
+        .min_inner_size(840.0, 560.0)
+        .center()
+        .visible(false)
+        .focused(false);
+    #[cfg(target_os = "macos")]
+    {
+        let window = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(19.0, 26.0))
+            .transparent(true)
+            .build()?;
+        if let Err(error) = platform::configure_management_sidebar(&window) {
+            let _ = window.destroy();
+            return Err(error);
+        }
+        Ok(window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    builder.build()
+}
+
+fn show_agent_workspace_window(app: &AppHandle, target: Option<Value>) -> tauri::Result<()> {
+    let window = match app.get_webview_window(AGENT_WORKSPACE_WINDOW_LABEL) {
+        Some(window) => window,
+        None => build_agent_workspace_window(app)?,
+    };
+    if let Some(payload) = target {
+        *app.state::<AgentWorkspaceTarget>().0.lock().unwrap() = Some(payload.clone());
+        let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "agent-workspace-open", payload);
+    }
+    reveal_management_window(app, &window)
+}
+
+#[tauri::command]
+async fn agent_workspace_open(app: AppHandle, target: Option<Value>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (send, mut result) = tauri::async_runtime::channel(1);
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = send.try_send(show_agent_workspace_window(&handle, target));
+        })
+        .map_err(|error| error.to_string())?;
+        result
+            .recv()
+            .await
+            .ok_or("多智能体工作台窗口未能打开。")?
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            show_agent_workspace_window(&app, target).map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+}
+
+#[tauri::command]
+fn agent_workspace_take_target(window: WebviewWindow) -> Option<Value> {
+    if window.label() != AGENT_WORKSPACE_WINDOW_LABEL {
+        return None;
+    }
+    window.state::<AgentWorkspaceTarget>().0.lock().unwrap().take()
+}
+
+#[tauri::command]
+fn agent_workspace_set_always_on_top(
+    window: WebviewWindow,
+    always_on_top: bool,
+) -> Result<(), String> {
+    if window.label() != AGENT_WORKSPACE_WINDOW_LABEL {
+        return Err("只能在多智能体工作台窗口切换置顶。".into());
+    }
+    window
+        .set_always_on_top(always_on_top)
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 fn dismiss_settings(window: WebviewWindow) -> Result<(), String> {
     if !matches!(
         window.label(),
-        "settings" | extensions::MANAGER_WINDOW_LABEL
+        "settings" | extensions::MANAGER_WINDOW_LABEL | AGENT_WORKSPACE_WINDOW_LABEL
     ) {
         return Err("管理窗口当前未打开。".into());
     }
@@ -1056,6 +1148,7 @@ pub fn run() {
         .manage(ContextPanel::default())
         .manage(CommandPreferenceStore::default())
         .manage(LauncherContext::default())
+        .manage(AgentWorkspaceTarget::default())
         .manage(extension_agent::PendingDraft::default())
         .manage(ClosingPanels::default())
         .manage(pinned::PinnedExtensions::default())
@@ -1116,6 +1209,9 @@ pub fn run() {
             set_context_panel_height,
             show_settings,
             show_extension_manager,
+            agent_workspace_open,
+            agent_workspace_take_target,
+            agent_workspace_set_always_on_top,
             dismiss_settings,
             context::context_permission_status,
             context::open_context_permissions,
@@ -1133,6 +1229,7 @@ pub fn run() {
             agent::agent_open_link,
             agent::agent_pick_files,
             agent::agent_send,
+            agent::agent_workspace_rpc,
             extensions::agent_plugins::agent_extension_match_reply,
             agent::agent_stop,
             agent::agent_task_list,
@@ -1231,6 +1328,13 @@ pub fn run() {
             build_management_window(app.handle(), "settings", "Keyline 设置")?;
 
             let open = MenuItem::with_id(app, "open", "打开 Keyline", true, None::<&str>)?;
+            let workspace_item = MenuItem::with_id(
+                app,
+                AGENT_WORKSPACE_WINDOW_LABEL,
+                "多智能体工作台…",
+                true,
+                None::<&str>,
+            )?;
             let settings = MenuItem::with_id(app, "settings", "Keyline 设置…", true, None::<&str>)?;
             let extensions = MenuItem::with_id(
                 app,
@@ -1240,7 +1344,7 @@ pub fn run() {
                 None::<&str>,
             )?;
             let quit = MenuItem::with_id(app, "quit", "退出 Keyline", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &settings, &extensions, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &workspace_item, &settings, &extensions, &quit])?;
             #[cfg(target_os = "macos")]
             let icon = tauri::include_image!("icons/status-template@2x.png");
             #[cfg(not(target_os = "macos"))]
@@ -1254,6 +1358,14 @@ pub fn run() {
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => request_show(app),
+                    AGENT_WORKSPACE_WINDOW_LABEL => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(error) = agent_workspace_open(handle, None).await {
+                                eprintln!("Could not show agent workspace: {error}");
+                            }
+                        });
+                    }
                     "settings" => {
                         let handle = app.clone();
                         let _ = app.run_on_main_thread(move || {
@@ -1307,7 +1419,7 @@ pub fn run() {
                 }
             }
             (
-                "settings" | extensions::MANAGER_WINDOW_LABEL,
+                "settings" | extensions::MANAGER_WINDOW_LABEL | AGENT_WORKSPACE_WINDOW_LABEL,
                 WindowEvent::CloseRequested { api, .. },
             ) => {
                 api.prevent_close();
