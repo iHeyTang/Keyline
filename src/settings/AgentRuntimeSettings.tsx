@@ -2,8 +2,21 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Button } from "../../packages/ui/index.js";
 import type { LightBrainConfig, LightBrainMode, RuntimeKind, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
-import { SettingsGroup, SettingsInput, SettingsRow, SettingsSwitch } from "./controls";
+import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { errorMessage } from "./Preferences";
+
+const RUNTIME_KIND_LABELS: Record<RuntimeKind, string> = {
+  builtin_api: "内置 API",
+  cli_process: "通用 CLI 进程",
+  acp_local: "ACP 协议代理",
+};
+
+const LIGHT_BRAIN_LABELS: Record<LightBrainMode, string> = {
+  auto: "自动（优先 API，无 Key 自动降级）",
+  api: "仅用 HTTP API",
+  local_cli: "使用本地 CLI 执行器",
+  disabled: "禁用轻脑（纯显式路由）",
+};
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -81,7 +94,9 @@ export default function AgentRuntimeSettings() {
         kind: customKind,
         preset: customKind === "acp_local" ? "acp" : "custom",
         command: customCommand.trim(),
-        config: customKind === "acp_local" ? { args: argsList } : { argsTemplate: argsList, promptMode: "stdin", outputMode: "plain_text" },
+        config: customKind === "acp_local"
+          ? { args: argsList }
+          : { argsTemplate: argsList, promptMode: "stdin", outputMode: "plain_text" },
       });
       await workspaceRpc("runtime_probe");
       setCustomName("");
@@ -111,25 +126,27 @@ export default function AgentRuntimeSettings() {
 
   return (
     <div className="settings-form">
-      <SettingsGroup>
-        <SettingsRow label="本地 CLI 执行器" description="自动探测本机已登录的 Codex、Claude Code、Gemini、Antigravity (agy)、dsh 与 ACP 工具，免额外 API Key。">
+      <SettingsGroup title="本地 CLI 执行器">
+        <SettingsRow label="自动探测执行器" description="探测本机已登录的 Codex、Claude Code、Gemini、Antigravity (agy)、dsh 与 ACP 工具，免额外 API Key。">
           <div className="settings-inline-controls">
             <Button variant="capsule" disabled={busy} onClick={() => { void discover(); }}>
               {busy ? "扫描中…" : "扫描本机 CLI"}
             </Button>
             <Button variant="text" onClick={() => { void invoke("agent_workspace_open").catch(() => {}); }}>
-              打开多智能体工作台
+              在独立窗口打开
             </Button>
           </div>
         </SettingsRow>
         {providers.map((provider) => (
           <SettingsRow
             key={provider.id}
-            label={`${provider.name} (${provider.kind})`}
+            label={`${provider.name} · ${RUNTIME_KIND_LABELS[provider.kind]}`}
             description={provider.command ? `${provider.command}${provider.detectedVersion ? ` · ${provider.detectedVersion}` : ""}` : "使用 Keyline AI 服务凭据"}
           >
             <div className="settings-inline-controls">
-              <span>{provider.available ? "可用" : "未检测到"}</span>
+              <span style={{ color: provider.available ? "var(--settings-positive)" : "var(--settings-muted)" }}>
+                {provider.available ? "可用" : "未检测到"}
+              </span>
               {provider.id !== "builtin-api" && (
                 <Button variant="text" disabled={busy} onClick={() => { void removeProvider(provider.id); }}>删除</Button>
               )}
@@ -139,32 +156,49 @@ export default function AgentRuntimeSettings() {
       </SettingsGroup>
 
       <form onSubmit={(event) => { void addCustomProvider(event); }}>
-        <SettingsGroup>
-          <SettingsRow label="添加自定义 CLI" description="接入 agy、dsh 或任意本地自动化命令行脚本。">
-            <div className="settings-inline-controls" style={{ flexWrap: "wrap" }}>
-              <SettingsInput value={customName} placeholder="名称（如 dsh）" onChange={(e) => setCustomName(e.target.value)} />
-              <select value={customKind} onChange={(e) => setCustomKind(e.target.value as RuntimeKind)}>
-                <option value="cli_process">通用 CLI 进程</option>
-                <option value="acp_local">ACP 协议代理</option>
-              </select>
-              <SettingsInput value={customCommand} placeholder="命令或绝对路径" onChange={(e) => setCustomCommand(e.target.value)} />
-              <SettingsInput value={customArgs} placeholder="参数模板（空格分隔）" onChange={(e) => setCustomArgs(e.target.value)} />
-              <Button variant="capsule" type="submit" disabled={busy || !customName.trim() || !customCommand.trim()}>添加</Button>
+        <SettingsGroup title="添加自定义 CLI">
+          <SettingsRow label="名称" htmlFor="custom-cli-name" description="在新建专职智能体时显示的执行器名称。">
+            <SettingsInput id="custom-cli-name" value={customName} placeholder="例如：dsh / agy"
+              onChange={(e) => setCustomName(e.target.value)} />
+          </SettingsRow>
+          <SettingsRow label="协议类型" htmlFor="custom-cli-kind">
+            <SettingsSelect id="custom-cli-kind"
+              selectedLabel={RUNTIME_KIND_LABELS[customKind]}
+              value={customKind}
+              onChange={(e) => setCustomKind(e.target.value as RuntimeKind)}>
+              <option value="cli_process">{RUNTIME_KIND_LABELS.cli_process}</option>
+              <option value="acp_local">{RUNTIME_KIND_LABELS.acp_local}</option>
+            </SettingsSelect>
+          </SettingsRow>
+          <SettingsRow label="命令或路径" htmlFor="custom-cli-cmd" description="可执行文件名（需在 PATH 中）或绝对路径。">
+            <SettingsInput id="custom-cli-cmd" value={customCommand} placeholder="例如：dsh 或 /usr/local/bin/agy"
+              onChange={(e) => setCustomCommand(e.target.value)} />
+          </SettingsRow>
+          <SettingsRow label="参数模板（可选）" htmlFor="custom-cli-args" description="空格分隔，支持 {{prompt}} / {{cwd}} / {{sessionId}} 占位符。">
+            <div className="settings-inline-controls">
+              <SettingsInput id="custom-cli-args" value={customArgs} placeholder="例如：exec --json"
+                onChange={(e) => setCustomArgs(e.target.value)} />
+              <Button variant="capsule" type="submit" disabled={busy || !customName.trim() || !customCommand.trim()}>
+                添加
+              </Button>
             </div>
           </SettingsRow>
         </SettingsGroup>
       </form>
 
       {lightBrain && (
-        <SettingsGroup>
-          <SettingsRow label="双轨轻脑模式" description="无 API Key 时可设为本地 CLI 或禁用，由专职智能体直接接管。">
-            <select value={lightBrain.mode} disabled={busy}
+        <SettingsGroup title="双轨轻脑与调度">
+          <SettingsRow label="轻脑模式" htmlFor="lb-mode" description="无 API Key 时可设为本地 CLI 或禁用，由专职智能体直接接管。">
+            <SettingsSelect id="lb-mode"
+              selectedLabel={LIGHT_BRAIN_LABELS[lightBrain.mode]}
+              value={lightBrain.mode}
+              disabled={busy}
               onChange={(e) => { void updateLightBrain({ mode: e.target.value as LightBrainMode }); }}>
-              <option value="auto">自动（优先 API，无 Key 自动降级）</option>
-              <option value="api">仅用 HTTP API</option>
-              <option value="local_cli">使用本地 CLI 执行器</option>
-              <option value="disabled">禁用轻脑（纯显式路由）</option>
-            </select>
+              <option value="auto">{LIGHT_BRAIN_LABELS.auto}</option>
+              <option value="api">{LIGHT_BRAIN_LABELS.api}</option>
+              <option value="local_cli">{LIGHT_BRAIN_LABELS.local_cli}</option>
+              <option value="disabled">{LIGHT_BRAIN_LABELS.disabled}</option>
+            </SettingsSelect>
           </SettingsRow>
           <SettingsRow label="自动任务路由" htmlFor="lb-auto-routing" description="自动将耗时请求拆分或转移到后台任务。">
             <SettingsSwitch id="lb-auto-routing" checked={lightBrain.enableAutoRouting} disabled={busy}

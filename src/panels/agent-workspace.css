@@ -1,466 +1,470 @@
-.maw-shell {
+@import "../../packages/ui/card.css";
+@import "../../packages/ui/modal.css";
+@import "../../packages/ui/selection-list.css";
+@import "../../packages/ui/disclosure.css";
+@import "../../packages/ui/tooltip.css";
+@import "./agent.css";
+@import "./agent-workbench.css";
+
+/* Standalone window bridges Keyline surface tokens to the agent glass tokens so all
+   native AgentView / AgentComposer / WorkbenchPanel classes adapt seamlessly in light & dark mode. */
+:root[data-window="agent-workspace"] {
+  --glass-label: var(--keyline-text-primary);
+  --glass-secondary: var(--keyline-text-secondary);
+  --glass-control: var(--keyline-surface-control);
+  --glass-selection: var(--keyline-state-hover);
+  --glass-separator: var(--keyline-surface-border);
+  --system-accent: var(--keyline-accent);
+  --system-destructive: var(--keyline-status-destructive);
+  --launcher-corner-radius: var(--keyline-radius-surface);
+  --agent-inline: 24px;
+}
+
+.agent-multi-view {
+  --agent-rail-width: 204px;
+  --agent-inline: 20px;
+}
+
+/* Standalone macOS window shell (mirrors ManagementWindow / settings-shell geometry) */
+.agent-standalone-shell {
   display: grid;
-  grid-template-columns: 248px minmax(360px, 1fr) 336px;
-  height: 100vh;
-  width: 100vw;
-  overflow: hidden;
-  color: var(--text);
-  font-size: 13px;
-  background: var(--window-bg, transparent);
-}
-
-.maw-shell[data-right-open="false"] {
-  grid-template-columns: 248px minmax(360px, 1fr);
-}
-
-.maw-sidebar {
-  display: flex;
-  flex-direction: column;
-  border-right: 1px solid var(--keyline-card-border, rgba(128, 128, 128, 0.18));
-  background: color-mix(in srgb, var(--panel-surface, rgba(128, 128, 128, 0.06)) 65%, transparent);
+  grid-template-columns: 224px minmax(0, 1fr);
+  height: 100%;
   min-height: 0;
-}
-
-.maw-titlebar-drag {
-  height: 44px;
-  padding: 0 12px 0 84px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-shrink: 0;
-  user-select: none;
-  -webkit-app-region: drag;
-}
-
-.maw-titlebar-drag button {
-  -webkit-app-region: no-drag;
-}
-
-.maw-brand {
-  font-size: 12px;
-  font-weight: 600;
-  opacity: 0.72;
-  letter-spacing: 0.01em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.maw-sidebar-scroll {
-  flex: 1;
-  overflow-y: auto;
-  padding: 6px 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.maw-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 6px;
-  margin-bottom: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.maw-channel-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.maw-channel-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 9px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background 120ms ease;
-}
-
-.maw-channel-item:hover {
-  background: color-mix(in srgb, var(--text) 7%, transparent);
-}
-
-.maw-channel-item[data-active="true"] {
-  background: color-mix(in srgb, var(--desktop-accent, #3478f6) 16%, transparent);
-  font-weight: 500;
-}
-
-.maw-channel-meta {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.maw-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  flex-shrink: 0;
-  background: var(--muted);
-}
-
-.maw-dot[data-ready="true"] {
-  background: #10b981;
-}
-
-.maw-channel-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.maw-badge {
-  font-size: 11px;
-  line-height: 1;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text) 10%, transparent);
-  color: var(--muted);
-  flex-shrink: 0;
-}
-
-.maw-badge[data-tone="alert"] {
-  background: rgba(239, 68, 68, 0.16);
-  color: #ef4444;
-}
-
-.maw-badge[data-tone="accent"] {
-  background: color-mix(in srgb, var(--desktop-accent, #3478f6) 16%, transparent);
-  color: var(--desktop-accent, #3478f6);
-}
-
-.maw-sidebar-footer {
-  padding: 10px;
-  border-top: 1px solid var(--keyline-card-border, rgba(128, 128, 128, 0.16));
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-/* Center Conversation Column */
-.maw-main {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-
-.maw-header {
-  height: 48px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--keyline-card-border, rgba(128, 128, 128, 0.16));
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  padding: 12px 12px 12px 12px;
   gap: 12px;
-  flex-shrink: 0;
-  -webkit-app-region: drag;
+  background: var(--keyline-surface-canvas);
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-sans);
+  font-size: var(--keyline-font-size-body);
+  line-height: var(--keyline-line-height-body);
 }
 
-.maw-header button {
-  -webkit-app-region: no-drag;
-}
-
-.maw-header-title {
+.agent-standalone-sidebar {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  min-height: 0;
+  padding: 36px 8px 10px;
+  border-radius: var(--keyline-radius-surface);
+  background: var(--keyline-surface-sidebar);
+  position: relative;
+}
+
+.agent-standalone-drag {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 36px;
+}
+
+.agent-standalone-main {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  min-height: 0;
 }
 
-.maw-header-title h1 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.maw-header-sub {
-  font-size: 11px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.maw-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.maw-stream {
-  flex: 1;
-  overflow-y: auto;
-  padding: 16px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.maw-empty {
-  margin: auto;
-  max-width: 420px;
-  text-align: center;
-  color: var(--muted);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 24px;
-}
-
-.maw-turn {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.maw-msg {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 13px;
-  border-radius: 12px;
-  border: 1px solid var(--keyline-card-border, rgba(128, 128, 128, 0.16));
-  background: color-mix(in srgb, var(--panel-surface, rgba(128, 128, 128, 0.06)) 85%, transparent);
-}
-
-.maw-msg[data-role="user"] {
-  align-self: flex-end;
-  max-width: 82%;
-  background: color-mix(in srgb, var(--desktop-accent, #3478f6) 13%, transparent);
-  border-color: color-mix(in srgb, var(--desktop-accent, #3478f6) 24%, transparent);
-}
-
-.maw-msg-head {
+.agent-standalone-header {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--muted);
+  gap: var(--keyline-space-12);
+  min-height: 46px;
+  padding: 0 var(--keyline-space-12) var(--keyline-space-6);
+  border-bottom: 1px solid var(--keyline-surface-border);
 }
 
-.maw-msg-body {
-  line-height: 1.55;
-  word-break: break-word;
-  user-select: text;
+.agent-standalone-heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--keyline-space-8);
+  min-width: 0;
 }
 
-.maw-log-box {
-  margin-top: 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.22);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  line-height: 1.45;
-  max-height: 220px;
+.agent-standalone-heading h1 {
+  margin: 0;
+  font-size: var(--keyline-font-size-subtitle);
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-standalone-meta {
+  font-size: var(--keyline-font-size-caption);
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Embedded channel rail inside Launcher's .agent-workspace */
+.agent-channel-rail {
+  flex: none;
+  width: var(--agent-rail-width);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--keyline-space-6) var(--keyline-space-8) var(--keyline-space-12) var(--keyline-space-10);
+  border-inline-end: 1px solid var(--glass-separator);
+  transition: width 180ms cubic-bezier(.25, .8, .25, 1), opacity 160ms ease-out;
+}
+
+.agent-channel-rail[data-open="false"] {
+  width: 0;
+  padding-inline: 0;
+  border-inline-end-color: transparent;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.agent-rail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  gap: var(--keyline-space-12);
+}
+
+.agent-rail-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--keyline-space-8) var(--keyline-space-4);
+  font-size: var(--keyline-font-size-micro);
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--glass-secondary);
+}
+
+.agent-rail-group-head .keyline-button {
+  --keyline-button-icon-size: 22px;
+  color: var(--glass-secondary);
+}
+
+.agent-rail-group-head .keyline-button:hover {
+  color: var(--glass-label);
+}
+
+.agent-rail-list.keyline-selection-list {
+  padding: 0;
+  gap: 2px;
+  --keyline-selection-list-item-padding: 6px 8px;
+  --keyline-selection-list-item-gap: 8px;
+}
+
+.agent-rail-list .keyline-selection-list-item {
+  width: 100%;
+  min-height: 30px;
+  font-size: var(--keyline-font-size-label);
+  color: var(--glass-label);
+}
+
+.agent-rail-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-rail-item-meta {
+  flex: none;
+  font-size: var(--keyline-font-size-micro);
+  color: var(--glass-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-rail-item-meta[data-active="true"] {
+  color: var(--system-accent);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.agent-rail-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--keyline-radius-pill);
+  background: color-mix(in srgb, var(--glass-secondary) 45%, transparent);
+}
+
+.agent-rail-dot[data-ready="true"] {
+  background: var(--keyline-status-success);
+}
+
+.agent-rail-dot[data-kind="team"] {
+  background: var(--system-accent);
+}
+
+.agent-rail-empty {
+  padding: var(--keyline-space-4) var(--keyline-space-8);
+  font-size: var(--keyline-font-size-caption);
+  color: var(--glass-secondary);
+}
+
+.agent-rail-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--keyline-space-4);
+  padding-top: var(--keyline-space-8);
+  margin-top: var(--keyline-space-6);
+  border-top: 1px solid var(--glass-separator);
+}
+
+/* Subtle context bar & team mentions above/inside chat */
+.agent-channel-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--keyline-space-8);
+  padding: var(--keyline-space-6) var(--agent-inline);
+  font-size: var(--keyline-font-size-caption);
+  color: var(--glass-secondary);
+  border-bottom: 1px solid var(--glass-separator);
+}
+
+.agent-channel-strip-pill {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: var(--keyline-radius-pill);
+  background: var(--glass-selection);
+  color: var(--glass-label);
+  font-size: var(--keyline-font-size-micro);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.agent-channel-strip-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--keyline-font-mono);
+  font-size: var(--keyline-font-size-micro);
+}
+
+.agent-mentions-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--keyline-space-4);
+  max-width: var(--agent-column-width);
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 var(--agent-inline) var(--keyline-space-4);
+}
+
+.agent-mentions-label {
+  font-size: var(--keyline-font-size-micro);
+  color: var(--glass-secondary);
+  margin-inline-end: var(--keyline-space-2);
+}
+
+.agent-mentions-bar .keyline-button {
+  font-size: var(--keyline-font-size-caption);
+  min-height: 22px;
+  padding: 0 7px;
+}
+
+/* Multi-agent sender meta inside native borderless assistant messages */
+.agent-msg-sender {
+  display: flex;
+  align-items: baseline;
+  gap: var(--keyline-space-6);
+  margin-block-end: 2px;
+  font-size: var(--keyline-font-size-caption);
+  color: var(--glass-secondary);
+}
+
+.agent-msg-sender strong {
+  color: var(--glass-label);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.agent-msg-sender time {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-cli-log {
+  margin: var(--keyline-space-6) 0 0;
+  padding: var(--keyline-space-8) var(--keyline-space-10);
+  border-radius: var(--keyline-radius-control);
+  background: var(--agent-code-fill);
+  color: var(--glass-label);
+  font-family: var(--keyline-font-mono);
+  font-size: var(--keyline-font-size-micro);
+  line-height: 1.5;
+  max-height: 200px;
   overflow: auto;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
   user-select: text;
 }
 
-.maw-restart-divider {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 11px;
-  color: var(--muted);
-  margin: 4px 0;
+.agent-notice-banner {
+  margin: var(--keyline-space-8) var(--agent-inline) 0;
+  padding: var(--keyline-space-8) var(--keyline-space-12);
+  border-radius: var(--keyline-radius-control);
+  background: color-mix(in srgb, var(--keyline-status-error) 12%, transparent);
+  color: var(--keyline-status-error);
+  font-size: var(--keyline-font-size-label);
 }
 
-.maw-restart-divider::before,
-.maw-restart-divider::after {
-  content: "";
+/* Workbench content cards inside Keyline's frosted WorkbenchPanel */
+.agent-workbench-scroll {
   flex: 1;
-  height: 1px;
-  background: var(--keyline-card-border, rgba(128, 128, 128, 0.2));
-}
-
-.maw-composer-wrap {
-  padding: 12px 16px 14px;
-  border-top: 1px solid var(--keyline-card-border, rgba(128, 128, 128, 0.16));
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.maw-mentions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.maw-composer-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.maw-textarea {
-  flex: 1;
-  resize: none;
-  min-height: 40px;
-  max-height: 140px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--keyline-card-border, rgba(128, 128, 128, 0.24));
-  background: color-mix(in srgb, var(--panel-surface, rgba(128, 128, 128, 0.08)) 90%, transparent);
-  color: inherit;
-  font: inherit;
-  line-height: 1.45;
-}
-
-.maw-textarea:focus {
-  outline: 2px solid color-mix(in srgb, var(--desktop-accent, #3478f6) 45%, transparent);
-  outline-offset: -1px;
-}
-
-/* Right Workbench Column */
-.maw-right {
-  display: flex;
-  flex-direction: column;
-  border-left: 1px solid var(--keyline-card-border, rgba(128, 128, 128, 0.18));
-  background: color-mix(in srgb, var(--panel-surface, rgba(128, 128, 128, 0.05)) 75%, transparent);
-  min-width: 0;
   min-height: 0;
-}
-
-.maw-right-head {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--keyline-card-border, rgba(128, 128, 128, 0.16));
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.maw-right-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px;
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: var(--keyline-space-8) var(--keyline-space-12) var(--keyline-space-16);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--keyline-space-10);
 }
 
-.maw-card {
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--keyline-card-border, rgba(128, 128, 128, 0.18));
-  background: color-mix(in srgb, var(--panel-surface, rgba(128, 128, 128, 0.07)) 85%, transparent);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.maw-card-row {
+.agent-wb-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  padding: 0 var(--keyline-space-4);
+  font-size: var(--keyline-font-size-caption);
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--glass-secondary);
 }
 
-.maw-card-title {
-  font-weight: 600;
-  font-size: 12.5px;
-}
-
-.maw-card-sub {
-  font-size: 11.5px;
-  color: var(--muted);
-  line-height: 1.45;
-}
-
-.maw-form-stack {
+.agent-wb-card.keyline-card {
+  --keyline-card-fill: color-mix(in srgb, var(--glass-control) 72%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--keyline-space-6);
+  padding: var(--keyline-space-10) var(--keyline-space-12);
+  border-radius: var(--keyline-radius-overlay);
+  border: 1px solid var(--glass-separator);
 }
 
-.maw-field {
+.agent-wb-card-head {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--keyline-space-8);
 }
 
-.maw-field input,
-.maw-field select,
-.maw-field textarea {
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--keyline-card-border, rgba(128, 128, 128, 0.25));
-  background: color-mix(in srgb, var(--panel-surface, rgba(128, 128, 128, 0.08)) 95%, transparent);
-  color: inherit;
-  font: inherit;
+.agent-wb-card-title {
+  font-size: var(--keyline-font-size-label);
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--glass-label);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.maw-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.42);
+.agent-wb-card-meta {
+  font-size: var(--keyline-font-size-caption);
+  color: var(--glass-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.agent-wb-card-actions {
   display: flex;
   align-items: center;
-  justify-content: center;
-  z-index: 40;
-  padding: 20px;
+  justify-content: flex-end;
+  gap: var(--keyline-space-6);
+  padding-top: var(--keyline-space-2);
 }
 
-.maw-modal {
-  width: min(520px, 100%);
-  max-height: 86vh;
-  overflow-y: auto;
-  padding: 18px;
-  border-radius: 14px;
-  border: 1px solid var(--keyline-card-border, rgba(128, 128, 128, 0.28));
-  background: var(--window-solid-bg, #1f2024);
-  color: var(--text);
+.agent-wb-role-pill {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: var(--keyline-radius-pill);
+  background: var(--glass-selection);
+  color: var(--glass-secondary);
+  font-size: var(--keyline-font-size-micro);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.agent-wb-role-pill[data-tone="accent"] {
+  background: color-mix(in srgb, var(--system-accent) 16%, transparent);
+  color: var(--system-accent);
+}
+
+.agent-wb-approval-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  margin-inline-start: 4px;
+  border-radius: var(--keyline-radius-pill);
+  background: var(--system-accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: var(--keyline-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-wb-review-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  gap: var(--keyline-space-4);
+  margin-top: var(--keyline-space-6);
+  padding-inline-start: var(--keyline-space-8);
+  border-inline-start: 2px solid var(--glass-separator);
+  font-size: var(--keyline-font-size-caption);
+  color: var(--glass-secondary);
 }
 
-@media (prefers-color-scheme: light) {
-  .maw-modal {
-    background: #ffffff;
-  }
+/* Native @keyline/ui Modal form layout */
+.agent-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--keyline-space-12);
 }
 
-.maw-error {
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: rgba(239, 68, 68, 0.14);
-  color: #ef4444;
-  font-size: 12px;
+.agent-modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--keyline-space-4);
 }
 
-@media (max-width: 960px) {
-  .maw-shell {
-    grid-template-columns: 210px minmax(300px, 1fr);
-  }
-  .maw-right {
-    display: none;
-  }
+.agent-modal-field > label,
+.agent-modal-field-label {
+  font-size: var(--keyline-font-size-label);
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+}
+
+.agent-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--keyline-space-10);
+}
+
+.agent-modal-textarea.keyline-input {
+  height: auto;
+  min-height: 76px;
+  padding: var(--keyline-space-8) var(--keyline-space-10);
+  resize: vertical;
+  line-height: var(--keyline-line-height-body);
+}
+
+.agent-modal-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--keyline-space-6);
+}
+
+/* Compact launcher layout: channel rail becomes an overlay sheet or collapses cleanly */
+.agent-workspace[data-compact="true"] .agent-channel-rail {
+  width: 176px;
+}
+
+.agent-workspace[data-compact="true"] .agent-channel-rail[data-open="false"] {
+  width: 0;
 }

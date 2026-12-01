@@ -1,12 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import "../shared/panel.css";
 import "../../packages/ui/segmented-capsule.css";
 import "../../packages/ui/menu.css";
 import { ContextPanel } from "../panels/ContextPanel";
-import { AgentWorkspaceWindow } from "../panels/AgentWorkspaceWindow";
 import { Launcher } from "../panels/Launcher";
 import { ExtensionManager } from "../settings/ExtensionManager";
 import { Settings } from "../settings/Settings";
@@ -14,6 +14,10 @@ import { LauncherFrame } from "./LauncherFrame";
 import { startWebCommands } from "../extensions/custom/web-commands";
 import { PinnedExtensionView } from "../extensions/PinnedExtensionView";
 import { PINNED_EXTENSION_PREFIX } from "../extensions/pinned-extension";
+
+const AgentWorkspaceWindow = lazy(() =>
+  import("../panels/AgentWorkspaceWindow").then(({ AgentWorkspaceWindow }) => ({ default: AgentWorkspaceWindow })),
+);
 
 type PanelPhase = "opening" | "closing";
 
@@ -97,7 +101,7 @@ const root = document.getElementById("root")!;
 const label = isTauri() ? getCurrentWindow().label : "launcher";
 const pinned = label.startsWith(PINNED_EXTENSION_PREFIX);
 document.documentElement.dataset.window = pinned ? "pinned-extension" : label;
-if (label === "launcher" || pinned) {
+if (label === "launcher" || pinned || label === "agent-workspace") {
   const preventFileNavigation = (event: DragEvent) => {
     if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
   };
@@ -117,6 +121,6 @@ if (isTauri()) {
 createRoot(root).render(
   pinned ? <PinnedExtensionView /> : label === "context" ? <ContextPanel /> : label === "settings" ? <Settings /> :
     label === "extensions" ? <ExtensionManager /> :
-    label === "agent-workspace" ? <AgentWorkspaceWindow /> :
+    label === "agent-workspace" ? <Suspense fallback={null}><AgentWorkspaceWindow /></Suspense> :
     isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />,
 );
