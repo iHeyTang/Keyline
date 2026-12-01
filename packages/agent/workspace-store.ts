@@ -453,7 +453,7 @@ export class WorkspaceStore {
         description: "代码编写、调试重构、差异审阅与本机开发环境排障。",
         systemPrompt: "你是「研发工程师」（@coder），专职软件架构、代码实现、Bug 排查、重构与代码差异审阅。回答直奔技术要点，给出准确可运行的代码、命令与根因分析，不包揽非研发职责。",
         avatar: { icon: "code", color: "#10B981" },
-        workspacePolicy: "git_worktree", skillIds: ["mermaid-diagrams"],
+        workspacePolicy: "isolated_dir", skillIds: ["mermaid-diagrams"],
         extensionIds: ["keyline.diff", "keyline.local-files", "keyline.homebrew", "keyline.hosts", "keyline.json-viewer"],
         memoryMode: "read_global_write_private",
       },
@@ -503,6 +503,9 @@ export class WorkspaceStore {
       );
       backfillPrompt.run(agent.systemPrompt, agent.id);
     }
+    this.db.prepare(`UPDATE agents
+      SET workspace_policy = 'isolated_dir'
+      WHERE id = 'agent:coder' AND is_builtin = 1 AND workspace_policy = 'git_worktree'`).run();
 
     this.db.prepare(`INSERT OR IGNORE INTO channels
       (id, kind, title, description, primary_agent_id, guardrails_json, pinned, archived, last_activity_at, created_at, updated_at)

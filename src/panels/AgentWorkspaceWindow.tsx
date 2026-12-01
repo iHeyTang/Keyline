@@ -69,9 +69,9 @@ const RAIL_OPEN_KEY = "keyline.agent.channelRailOpen";
 const clockFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 const WORKSPACE_POLICY_LABELS: Record<WorkspacePolicy, string> = {
-  isolated_dir: "独立目录隔离",
-  git_worktree: "Git Worktree 隔离",
-  shared: "共享工作目录",
+  isolated_dir: "安全隔离（自动）",
+  git_worktree: "安全隔离（自动）",
+  shared: "直接修改原目录",
 };
 
 const MEMORY_MODE_LABELS: Record<AgentMemoryMode, string> = {
@@ -597,7 +597,7 @@ export function AgentWorkspaceWindow({
     setAgentDesc(agent.description);
     setAgentProviderId(agent.runtimeProviderId);
     setAgentCwd(agent.defaultCwd ?? "");
-    setAgentPolicy(agent.workspacePolicy);
+    setAgentPolicy(agent.workspacePolicy === "git_worktree" ? "isolated_dir" : agent.workspacePolicy);
     setAgentMemoryMode(agent.memoryMode);
     setAgentPrompt(agent.systemPrompt);
     setModal("agent");
@@ -1408,13 +1408,12 @@ export function AgentWorkspaceWindow({
               </CapsuleSelect>
             </div>
             <div className="agent-modal-field">
-              <label htmlFor="agent-policy">工作区隔离策略</label>
+              <label htmlFor="agent-policy">工作区方式</label>
               <CapsuleSelect id="agent-policy" className="agent-modal-select" variant="compact"
                 selectedLabel={WORKSPACE_POLICY_LABELS[agentPolicy]}
-                value={agentPolicy}
+                value={agentPolicy === "git_worktree" ? "isolated_dir" : agentPolicy}
                 onChange={(e) => setAgentPolicy(e.target.value as WorkspacePolicy)}>
                 <option value="isolated_dir">{WORKSPACE_POLICY_LABELS.isolated_dir}</option>
-                <option value="git_worktree">{WORKSPACE_POLICY_LABELS.git_worktree}</option>
                 <option value="shared">{WORKSPACE_POLICY_LABELS.shared}</option>
               </CapsuleSelect>
             </div>
