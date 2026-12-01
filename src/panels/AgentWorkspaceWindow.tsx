@@ -65,6 +65,7 @@ type RightTab = "tasks" | "team" | "approvals" | "artifacts";
 
 const DEFAULT_CHANNEL = "channel:general";
 const LAST_CHANNEL_KEY = "keyline.agent.lastChannelId";
+const RAIL_OPEN_KEY = "keyline.agent.channelRailOpen";
 const clockFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 const WORKSPACE_POLICY_LABELS: Record<WorkspacePolicy, string> = {
@@ -118,6 +119,20 @@ function readStoredChannel() {
   try { return localStorage.getItem(LAST_CHANNEL_KEY) || DEFAULT_CHANNEL; } catch { return DEFAULT_CHANNEL; }
 }
 
+function readRailPreference() {
+  try { return localStorage.getItem(RAIL_OPEN_KEY) !== "false"; } catch { return true; }
+}
+
+function SidebarIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.25" strokeLinejoin="round" aria-hidden="true">
+      <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+      <path d="M6.25 3v10" />
+    </svg>
+  );
+}
+
 function PlusIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
@@ -149,6 +164,8 @@ export function AgentWorkspaceWindow({
 }: AgentWorkspaceProps = {}) {
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
   const [channelId, setChannelIdState] = useState<string>(() => initialChannelId || readStoredChannel());
+  const [railOpen, setRailOpen] = useState<boolean>(readRailPreference);
+  const [embeddedWorkbenchOpen, setEmbeddedWorkbenchOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightTab>("tasks");
   const [pinnedTop, setPinnedTop] = useState(false);
   const [localDraft, setLocalDraft] = useState<AgentDraft>(emptyAgentDraft);
@@ -163,7 +180,20 @@ export function AgentWorkspaceWindow({
     try { localStorage.setItem(LAST_CHANNEL_KEY, id); } catch { /* ignore */ }
   }, []);
 
+  const toggleRail = useCallback(() => {
+    setRailOpen((prev) => {
+      const next = !prev;
+      try { localStorage.setItem(RAIL_OPEN_KEY, String(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
   const layout = useWorkbenchLayout();
+  const workbenchOpen = embedded ? embeddedWorkbenchOpen : layout.open;
+  const setWorkbenchOpen = useCallback((open: boolean, remember = false) => {
+    if (embedded) setEmbeddedWorkbenchOpen(open);
+    else layout.show(open, remember);
+  }, [embedded, layout.show]);
   const workbenchId = useId();
   const [resizingWorkbench, setResizingWorkbench] = useState(false);
   const dragStart = useRef<{ x: number; width: number } | null>(null);
@@ -309,8 +339,8 @@ export function AgentWorkspaceWindow({
 
   const openArtifactInWorkbench = useCallback((artifact: Artifact) => {
     setPreviewArtifact(artifact);
-    layout.show(true);
-  }, [layout]);
+    setWorkbenchOpen(true);
+  }, [setWorkbenchOpen]);
 
   const followLatest = useCallback(() => {
     pinnedToBottom.current = true;
@@ -475,7 +505,7 @@ export function AgentWorkspaceWindow({
     setCliFeedback(null);
     setPreviewArtifact(null);
     setRightTab("team");
-    layout.show(true);
+    setWorkbenchOpen(true);
     try {
       const providers = await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover");
       await loadBundle();
@@ -696,8 +726,8 @@ export function AgentWorkspaceWindow({
     event.preventDefault();
     if (previewArtifact) {
       setPreviewArtifact(null);
-    } else if (layout.open && layout.compact) {
-      layout.show(false);
+    } else if (workbenchOpen && (embedded || layout.compact)) {
+      setWorkbenchOpen(false);
     } else if (embedded && onBack) {
       onBack();
     }
@@ -783,7 +813,7 @@ export function AgentWorkspaceWindow({
         </Button>
         {pendingCount > 0 && (
           <Button variant="capsule" size="small"
-            onClick={() => { setRightTab("approvals"); setPreviewArtifact(null); layout.show(true); }}>
+            onClick={() => { setRightTab("approvals"); setPreviewArtifact(null); setWorkbenchOpen(true); }}>
             审批 {pendingCount}
           </Button>
         )}
@@ -793,7 +823,13 @@ export function AgentWorkspaceWindow({
 
   const chatAndWorkbench = (
     <div className="agent-workspace" data-compact={layout.compact} ref={layout.container}>
-      <div className="agent-main-chat" inert={!embedded && layout.compact && layout.open}>
+      {embedded && (
+        <aside className="agent-channel-rail" data-open={railOpen} aria-label="频道与智能体">
+          {channelListContent}
+        </aside>
+      )}
+
+      <div className="agent-main-chat" inert={layout.compact && workbenchOpen}>
         <div className="agent-conversation">
           <div className="agent-history" ref={historyRef} role="region" aria-label="对话记录" tabIndex={0}
             onScroll={(event) => {
@@ -963,7 +999,7 @@ export function AgentWorkspaceWindow({
           notice={error || undefined}
           showStop={Boolean(runningRun)}
           onSubmit={handleComposerSubmit}
-          onOpenTask={() => { setRightTab("tasks"); setPreviewArtifact(null); layout.show(true); }}
+          onOpenTask={() => { setRightTab("tasks"); setPreviewArtifact(null); setWorkbenchOpen(true); }}
           onOpenMessage={() => {}}
           leadingAction={(
             <>
@@ -999,10 +1035,10 @@ export function AgentWorkspaceWindow({
         />
       </div>
 
-      {/* Right Column: Native Frosted WorkbenchPanel (standalone window always; embedded popup only when previewing an artifact) */}
-      {(!embedded || previewArtifact) && <aside className="agent-workbench" id={workbenchId} aria-label="协作工作台"
-        data-open={embedded ? Boolean(previewArtifact) : layout.open} data-resizing={resizingWorkbench || undefined}
-        inert={embedded ? !previewArtifact : !layout.open}
+      {/* Right Column: Native Frosted WorkbenchPanel */}
+      <aside className="agent-workbench" id={workbenchId} aria-label="协作工作台"
+        data-open={workbenchOpen} data-resizing={resizingWorkbench || undefined}
+        inert={!workbenchOpen}
         style={{ "--workbench-width": `${layout.width}px` } as CSSProperties}>
         {!layout.compact && (
           <div className="agent-workbench-divider" role="separator" aria-label="调整工作台宽度"
@@ -1261,7 +1297,7 @@ export function AgentWorkspaceWindow({
             </div>
           )}
         </WorkbenchPanel>
-      </aside>}
+      </aside>
     </div>
   );
 
@@ -1488,67 +1524,33 @@ export function AgentWorkspaceWindow({
     </>
   );
 
-  const switcherValue = currentChannel?.kind === "team"
-    ? `channel:${currentChannel.id}`
-    : primaryAgent
-      ? `agent:${primaryAgent.id}`
-      : `channel:${currentChannel?.id ?? DEFAULT_CHANNEL}`;
-
-  const switcherLabel = currentChannel?.kind === "team"
-    ? `群聊 · ${currentChannel.title}`
-    : primaryAgent
-      ? `${primaryAgent.name}${primaryProvider && primaryProvider.kind !== "builtin_api" ? ` · ${primaryProvider.preset ?? "CLI"}` : ""}`
-      : (currentChannel?.title ?? "通用助手");
-
-  const handleQuickSwitch = (value: string) => {
-    if (value.startsWith("channel:")) {
-      setChannelId(value.slice("channel:".length));
-    } else if (value.startsWith("agent:")) {
-      const targetId = value.slice("agent:".length);
-      const agent = agentsById.get(targetId);
-      if (agent) void openDirectForAgent(agent);
-    }
-  };
-
   if (embedded) {
     return (
       <main className="launcher agent-view agent-multi-view" onKeyDown={handleShellKeyDown}>
         <ExtensionViewHeader title={currentChannel?.title ?? "Agent"} onBack={onBack ?? (() => {})}>
           <div className="agent-header-actions">
-            <CapsuleSelect variant="compact" aria-label="切换智能体或群聊"
-              selectedLabel={switcherLabel}
-              value={switcherValue}
-              onChange={(event) => handleQuickSwitch(event.target.value)}>
-              {teamChannels.length > 0 && (
-                <optgroup label="协作群聊">
-                  {teamChannels.map((ch) => (
-                    <option key={ch.id} value={`channel:${ch.id}`}>群聊 · {ch.title}</option>
-                  ))}
-                </optgroup>
-              )}
-              <optgroup label="专职智能体">
-                {(bundle?.agents ?? []).map((agent) => {
-                  const provider = providersById.get(agent.runtimeProviderId);
-                  const suffix = provider && provider.kind !== "builtin_api" ? ` · ${provider.preset ?? "CLI"}` : "";
-                  return <option key={agent.id} value={`agent:${agent.id}`}>{agent.name}{suffix}</option>;
-                })}
-              </optgroup>
-            </CapsuleSelect>
-            {pendingCount > 0 && (
-              <Button variant="capsule" size="small"
-                onClick={() => { void popOutWindow(); }}>
-                审批 {pendingCount}
+            <Tooltip content={railOpen ? "收起侧边栏" : "展开侧边栏"} renderAnchor={(props) => (
+              <Button {...props} variant="text" aria-label="侧边栏" aria-pressed={railOpen} onClick={toggleRail}>
+                <SidebarIcon />频道
               </Button>
-            )}
-            <Tooltip content="在独立大窗管理多角色团队、任务板与本地 CLI" renderAnchor={(props) => (
+            )} />
+            <Tooltip content="在独立大窗打开工作台" renderAnchor={(props) => (
               <Button {...props} variant="text" aria-label="大窗工作台" onClick={() => { void popOutWindow(); }}>
-                <PopOutIcon />大窗工作台
+                <PopOutIcon />独立窗口
               </Button>
             )} />
             <Button variant="text"
               onClick={() => { void invoke("show_settings", { page: "agent" }).catch((f) => setError(errorText(f))); }}>
               设置
             </Button>
+            <Tooltip content={workbenchOpen ? "收起工作台" : "展开工作台"} renderAnchor={(props) => (
+              <Button {...props} className="agent-workbench-toggle" variant="text"
+                aria-label="工作台" aria-expanded={workbenchOpen} aria-controls={workbenchId}
+                onClick={() => setWorkbenchOpen(!workbenchOpen, true)}>
+                <WorkbenchIcon />工作台
+                {pendingCount > 0 && <span className="agent-wb-approval-count">{pendingCount}</span>}
+              </Button>
+            )} />
           </div>
         </ExtensionViewHeader>
         {chatAndWorkbench}
