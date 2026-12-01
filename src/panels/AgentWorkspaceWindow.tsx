@@ -9,7 +9,7 @@ import {
   SelectionList, SelectionListGroup, SelectionListItem, TextField, Tooltip,
 } from "../../packages/ui/index.js";
 import type {
-  AgentProfile, ApprovalRequest, Artifact, BackgroundTask, Channel, ChannelRole,
+  AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact, BackgroundTask, Channel, ChannelRole,
   ExtensionHandoff, LightBrainConfig, MailboxMessage, Run, RuntimeProviderRecord, Snapshot, TaskReview,
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
@@ -72,6 +72,12 @@ const WORKSPACE_POLICY_LABELS: Record<WorkspacePolicy, string> = {
   isolated_dir: "独立目录隔离",
   git_worktree: "Git Worktree 隔离",
   shared: "共享工作目录",
+};
+
+const MEMORY_MODE_LABELS: Record<AgentMemoryMode, string> = {
+  read_global_write_private: "读全局偏好 · 写私有记忆",
+  private_only: "完全隔离（仅私有记忆）",
+  shared_global: "共享全局记忆",
 };
 
 const ROLE_LABELS: Record<ChannelRole, string> = {
@@ -214,13 +220,15 @@ export function AgentWorkspaceWindow({
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [modal, setModal] = useState<"agent" | "team" | "task" | null>(null);
 
-  // Agent creation form state
+  // Agent create/edit form state
+  const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
   const [agentName, setAgentName] = useState("");
   const [agentSlug, setAgentSlug] = useState("");
   const [agentDesc, setAgentDesc] = useState("");
   const [agentProviderId, setAgentProviderId] = useState("builtin-api");
   const [agentCwd, setAgentCwd] = useState("");
   const [agentPolicy, setAgentPolicy] = useState<WorkspacePolicy>("isolated_dir");
+  const [agentMemoryMode, setAgentMemoryMode] = useState<AgentMemoryMode>("read_global_write_private");
   const [agentPrompt, setAgentPrompt] = useState("");
 
   // Team creation form state
@@ -567,16 +575,36 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const openNewAgentWithProvider = (provider: RuntimeProviderRecord) => {
-    setAgentProviderId(provider.id);
-    if (!agentName.trim()) setAgentName(provider.name.replace(/\s*CLI$/i, " 助手"));
-    if (!agentSlug.trim()) {
-      const base = (provider.preset || provider.id.replace(/^rt:/, "") || "local")
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]/g, "");
-      setAgentSlug(base || "local");
-    }
+  const openCreateAgentModal = (provider?: RuntimeProviderRecord) => {
+    setEditingAgentId(null);
+    setAgentName(provider ? provider.name.replace(/\s*CLI$/i, " 助手") : "");
+    setAgentSlug(provider
+      ? ((provider.preset || provider.id.replace(/^rt:/, "") || "local").toLowerCase().replace(/[^a-z0-9_-]/g, "") || "local")
+      : "");
+    setAgentDesc("");
+    setAgentProviderId(provider?.id ?? "builtin-api");
+    setAgentCwd("");
+    setAgentPolicy("isolated_dir");
+    setAgentMemoryMode("read_global_write_private");
+    setAgentPrompt("");
     setModal("agent");
+  };
+
+  const openEditAgentModal = (agent: AgentProfile) => {
+    setEditingAgentId(agent.id);
+    setAgentName(agent.name);
+    setAgentSlug(agent.slug);
+    setAgentDesc(agent.description);
+    setAgentProviderId(agent.runtimeProviderId);
+    setAgentCwd(agent.defaultCwd ?? "");
+    setAgentPolicy(agent.workspacePolicy);
+    setAgentMemoryMode(agent.memoryMode);
+    setAgentPrompt(agent.systemPrompt);
+    setModal("agent");
+  };
+
+  const openNewAgentWithProvider = (provider: RuntimeProviderRecord) => {
+    openCreateAgentModal(provider);
   };
 
   const toggleAlwaysOnTop = async () => {
@@ -619,24 +647,41 @@ export function AgentWorkspaceWindow({
   const submitAgentForm = async (event?: FormEvent) => {
     event?.preventDefault();
     if (!agentName.trim() || !agentSlug.trim()) return;
+    const existing = editingAgentId ? agentsById.get(editingAgentId) : undefined;
     try {
-      const created = await workspaceRpc<AgentProfile>("agent_upsert", {
+      const saved = await workspaceRpc<AgentProfile>("agent_upsert", {
+        ...(editingAgentId ? { id: editingAgentId } : {}),
         name: agentName.trim(),
         slug: agentSlug.trim().toLowerCase(),
         description: agentDesc.trim(),
         runtimeProviderId: agentProviderId,
         defaultCwd: agentCwd.trim() || undefined,
         workspacePolicy: agentPolicy,
+        memoryMode: agentMemoryMode,
         systemPrompt: agentPrompt.trim(),
+        ...(existing ? {
+          avatar: existing.avatar,
+          maxConcurrency: existing.maxConcurrency,
+          runtimeOverride: existing.runtimeOverride,
+          skillIds: existing.skillIds,
+          extensionIds: existing.extensionIds,
+          mcpPolicy: existing.mcpPolicy,
+        } : {}),
       });
+      const wasEditing = Boolean(editingAgentId);
       setModal(null);
+      setEditingAgentId(null);
       setAgentName("");
       setAgentSlug("");
       setAgentDesc("");
       setAgentCwd("");
       setAgentPrompt("");
       await loadBundle();
-      await openDirectForAgent(created);
+      if (wasEditing) {
+        setCliFeedback({ tone: "success", text: `已保存「${saved.name}」的独立角色设定。` });
+      } else {
+        await openDirectForAgent(saved);
+      }
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -779,7 +824,7 @@ export function AgentWorkspaceWindow({
             <span>专职智能体</span>
             <Tooltip content="新建专职智能体" renderAnchor={(props) => (
               <Button {...props} variant="text" size="small" iconOnly aria-label="新建专职智能体"
-                onClick={() => setModal("agent")}>
+                onClick={() => openCreateAgentModal()}>
                 <PlusIcon />
               </Button>
             )} />
@@ -1179,6 +1224,14 @@ export function AgentWorkspaceWindow({
                         <div className="agent-wb-card-meta">
                           执行器：{p?.name ?? a.runtimeProviderId} ({p?.available ? "可用" : "未就绪"}) · {WORKSPACE_POLICY_LABELS[a.workspacePolicy]}
                         </div>
+                        <div className="agent-wb-card-meta">
+                          记忆：{MEMORY_MODE_LABELS[a.memoryMode]}
+                        </div>
+                        <div className="agent-wb-card-actions">
+                          <Button variant="text" size="small" onClick={() => openEditAgentModal(a)}>
+                            编辑设定
+                          </Button>
+                        </div>
                       </Card>
                     );
                   })}
@@ -1306,16 +1359,16 @@ export function AgentWorkspaceWindow({
       {modal === "agent" && <Modal
         open
         className="agent-form-modal"
-        title="新建专职智能体"
-        description="绑定本机已登录的 CLI / ACP 工具或内置 API，定制专属角色与工作区隔离策略。"
-        onCancel={() => setModal(null)}
+        title={editingAgentId ? `编辑「${agentName || "智能体"}」设定` : "新建专职智能体"}
+        description="每个智能体拥有独立的执行器、工作区隔离策略、记忆隔离模式与专属角色提示词。"
+        onCancel={() => { setModal(null); setEditingAgentId(null); }}
         actions={(
           <>
-            <Button variant="text" onClick={() => setModal(null)}>取消</Button>
+            <Button variant="text" onClick={() => { setModal(null); setEditingAgentId(null); }}>取消</Button>
             <Button variant="filled" className="agent-modal-primary"
               disabled={!agentName.trim() || !agentSlug.trim()}
               onClick={() => { void submitAgentForm(); }}>
-              创建
+              {editingAgentId ? "保存设定" : "创建"}
             </Button>
           </>
         )}
@@ -1342,7 +1395,7 @@ export function AgentWorkspaceWindow({
 
           <div className="agent-modal-grid">
             <div className="agent-modal-field">
-              <label htmlFor="agent-provider">执行器</label>
+              <label htmlFor="agent-provider">独立执行器</label>
               <CapsuleSelect id="agent-provider" className="agent-modal-select" variant="compact"
                 selectedLabel={selectedProvider ? `${selectedProvider.name}${selectedProvider.available ? "" : " (未就绪)"}` : "选择执行器"}
                 value={agentProviderId}
@@ -1367,16 +1420,29 @@ export function AgentWorkspaceWindow({
             </div>
           </div>
 
-          <div className="agent-modal-field">
-            <label htmlFor="agent-cwd">默认工作目录（可选）</label>
-            <TextField id="agent-cwd" value={agentCwd} placeholder="/path/to/workspace"
-              onChange={(e) => setAgentCwd(e.target.value)} />
+          <div className="agent-modal-grid">
+            <div className="agent-modal-field">
+              <label htmlFor="agent-memory-mode">记忆隔离模式</label>
+              <CapsuleSelect id="agent-memory-mode" className="agent-modal-select" variant="compact"
+                selectedLabel={MEMORY_MODE_LABELS[agentMemoryMode]}
+                value={agentMemoryMode}
+                onChange={(e) => setAgentMemoryMode(e.target.value as AgentMemoryMode)}>
+                <option value="read_global_write_private">{MEMORY_MODE_LABELS.read_global_write_private}</option>
+                <option value="private_only">{MEMORY_MODE_LABELS.private_only}</option>
+                <option value="shared_global">{MEMORY_MODE_LABELS.shared_global}</option>
+              </CapsuleSelect>
+            </div>
+            <div className="agent-modal-field">
+              <label htmlFor="agent-cwd">默认工作目录（可选）</label>
+              <TextField id="agent-cwd" value={agentCwd} placeholder="/path/to/workspace"
+                onChange={(e) => setAgentCwd(e.target.value)} />
+            </div>
           </div>
 
           <div className="agent-modal-field">
-            <label htmlFor="agent-prompt">角色提示词</label>
-            <textarea id="agent-prompt" className="keyline-input agent-modal-textarea" rows={3}
-              value={agentPrompt} placeholder="定义输出规范、审校标准与协作偏好…"
+            <label htmlFor="agent-prompt">专属角色提示词</label>
+            <textarea id="agent-prompt" className="keyline-input agent-modal-textarea" rows={4}
+              value={agentPrompt} placeholder="定义该智能体的身份、专业方向、输出规范与边界…"
               onChange={(e) => setAgentPrompt(e.target.value)} />
           </div>
         </form>
