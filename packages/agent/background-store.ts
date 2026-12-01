@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { BackgroundTask, RunStatus, TaskSchedule, TaskScheduleInput } from "./protocol.ts";
+import {
+  DEFAULT_CHANNEL_ID,
+  type BackgroundTask, type RunStatus, type ScheduleWorkflowMode,
+  type TaskSchedule, type TaskScheduleInput, type WorkspacePolicy,
+} from "./protocol.ts";
 
-export type BackgroundTaskInput = Pick<BackgroundTask, "title" | "text" | "sourceRunId" | "sourceMessageId"> & {
+export type BackgroundTaskInput = Pick<BackgroundTask,
+  "title" | "text" | "sourceRunId" | "sourceMessageId" | "channelId" | "assigneeAgentId" |
+  "creatorAgentId" | "reviewerAgentId" | "parentTaskId" | "workspaceMode" | "workspacePath" |
+  "maxReviewRounds" | "priority"
+> & {
   requestId: string;
   attachments?: string[];
 };
@@ -16,26 +24,51 @@ interface WorkRun {
   error?: string | null;
 }
 
-type TaskRow = Omit<BackgroundTask, "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" | "scheduleId" | "scheduledAt" | "finishedAt" | "error"> & {
+type TaskRow = Omit<BackgroundTask,
+  "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
+  "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
+  "workspaceMode" | "workspacePath" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
+  "scheduleId" | "scheduledAt" | "finishedAt" | "error"
+> & {
   mode: "foreground" | null;
   discussionOnly: number;
   topicId: string | null;
   sourceMessageId: string | null;
   runId: string | null;
   sourceRunId: string | null;
+  channelId: string | null;
+  assigneeAgentId: string | null;
+  creatorAgentId: string | null;
+  reviewerAgentId: string | null;
+  parentTaskId: string | null;
+  workspaceMode: WorkspacePolicy | null;
+  workspacePath: string | null;
+  reviewRound: number | null;
+  maxReviewRounds: number | null;
+  priority: number | null;
   scheduleId: string | null;
   scheduledAt: number | null;
   finishedAt: number | null;
   error: string | null;
 };
 
-type ScheduleRow = Omit<TaskSchedule, "enabled" | "nextAt"> & {
+type ScheduleRow = Omit<TaskSchedule,
+  "enabled" | "nextAt" | "channelId" | "targetAgentId" | "workflowMode" | "requireApprovalOnWrite"
+> & {
   enabled: number;
   nextAt: number | null;
+  channelId: string | null;
+  targetAgentId: string | null;
+  workflowMode: ScheduleWorkflowMode | null;
+  requireApprovalOnWrite: number | null;
 };
 
 const DISCUSSION_ONLY = "(background_tasks.mode IS 'foreground' AND substr(background_tasks.request_id, 1, 6) = 'topic:')";
 const taskColumns = `id, title, text, status, run_id AS runId, source_run_id AS sourceRunId,
+  channel_id AS channelId, assignee_agent_id AS assigneeAgentId, creator_agent_id AS creatorAgentId,
+  reviewer_agent_id AS reviewerAgentId, parent_task_id AS parentTaskId, workspace_mode AS workspaceMode,
+  workspace_path AS workspacePath, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
+  priority,
   mode, COALESCE(source_message_id, (SELECT user_id FROM runs WHERE id = background_tasks.source_run_id)) AS sourceMessageId,
   ${DISCUSSION_ONLY} AS discussionOnly,
   (SELECT topic_id FROM runs WHERE id = background_tasks.source_run_id) AS topicId,
@@ -48,9 +81,16 @@ const HAS_VISIBLE_WORK = `NOT (
   )
 )`;
 const scheduleColumns = `id, title, text, starts_at AS startsAt, time_zone AS timeZone, cadence, enabled,
+  channel_id AS channelId, target_agent_id AS targetAgentId, workflow_mode AS workflowMode,
+  require_approval_on_write AS requireApprovalOnWrite,
   next_at AS nextAt, created_at AS createdAt, updated_at AS updatedAt`;
 
-function taskFromRow({ mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId, scheduleId, scheduledAt, finishedAt, error, ...task }: TaskRow): BackgroundTask {
+function taskFromRow({
+  mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
+  channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId,
+  workspaceMode, workspacePath, reviewRound, maxReviewRounds, priority,
+  scheduleId, scheduledAt, finishedAt, error, ...task
+}: TaskRow): BackgroundTask {
   return {
     ...task,
     ...(mode ? { mode } : {}),
@@ -59,6 +99,16 @@ function taskFromRow({ mode, discussionOnly, topicId, runId, sourceRunId, source
     ...(sourceMessageId ? { sourceMessageId } : {}),
     ...(runId ? { runId } : {}),
     ...(sourceRunId ? { sourceRunId } : {}),
+    ...(channelId ? { channelId } : {}),
+    ...(assigneeAgentId ? { assigneeAgentId } : {}),
+    ...(creatorAgentId ? { creatorAgentId } : {}),
+    ...(reviewerAgentId ? { reviewerAgentId } : {}),
+    ...(parentTaskId ? { parentTaskId } : {}),
+    ...(workspaceMode ? { workspaceMode } : {}),
+    ...(workspacePath ? { workspacePath } : {}),
+    ...(reviewRound ? { reviewRound } : {}),
+    ...(maxReviewRounds !== null ? { maxReviewRounds } : {}),
+    ...(priority ? { priority } : {}),
     ...(scheduleId ? { scheduleId } : {}),
     ...(scheduledAt !== null ? { scheduledAt } : {}),
     ...(finishedAt !== null ? { finishedAt } : {}),
@@ -66,8 +116,18 @@ function taskFromRow({ mode, discussionOnly, topicId, runId, sourceRunId, source
   };
 }
 
-function scheduleFromRow({ enabled, nextAt, ...schedule }: ScheduleRow): TaskSchedule {
-  return { ...schedule, enabled: Boolean(enabled), ...(nextAt !== null ? { nextAt } : {}) };
+function scheduleFromRow({
+  enabled, nextAt, channelId, targetAgentId, workflowMode, requireApprovalOnWrite, ...schedule
+}: ScheduleRow): TaskSchedule {
+  return {
+    ...schedule,
+    enabled: Boolean(enabled),
+    ...(channelId ? { channelId } : {}),
+    ...(targetAgentId ? { targetAgentId } : {}),
+    ...(workflowMode ? { workflowMode } : {}),
+    ...(requireApprovalOnWrite !== null ? { requireApprovalOnWrite: Boolean(requireApprovalOnWrite) } : {}),
+    ...(nextAt !== null ? { nextAt } : {}),
+  };
 }
 
 const PAGE_SIZE = 48;
@@ -160,6 +220,37 @@ export class BackgroundStore {
     const columns = this.db.prepare("PRAGMA table_info(background_tasks)").all();
     if (!columns.some(({ name }) => name === "mode")) this.db.exec("ALTER TABLE background_tasks ADD COLUMN mode TEXT");
     if (!columns.some(({ name }) => name === "source_message_id")) this.db.exec("ALTER TABLE background_tasks ADD COLUMN source_message_id TEXT");
+    const taskV2Columns: [string, string][] = [
+      ["channel_id", "TEXT"],
+      ["assignee_agent_id", "TEXT"],
+      ["creator_agent_id", "TEXT"],
+      ["reviewer_agent_id", "TEXT"],
+      ["parent_task_id", "TEXT"],
+      ["workspace_mode", "TEXT NOT NULL DEFAULT 'isolated_dir'"],
+      ["workspace_path", "TEXT"],
+      ["review_round", "INTEGER NOT NULL DEFAULT 0"],
+      ["max_review_rounds", "INTEGER NOT NULL DEFAULT 3"],
+      ["priority", "INTEGER NOT NULL DEFAULT 0"],
+    ];
+    for (const [col, def] of taskV2Columns) {
+      if (!columns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE background_tasks ADD COLUMN ${col} ${def}`);
+    }
+    const scheduleCols = this.db.prepare("PRAGMA table_info(task_schedules)").all();
+    const scheduleV2Columns: [string, string][] = [
+      ["channel_id", "TEXT"],
+      ["target_agent_id", "TEXT"],
+      ["workflow_mode", "TEXT NOT NULL DEFAULT 'single'"],
+      ["require_approval_on_write", "INTEGER NOT NULL DEFAULT 1"],
+    ];
+    for (const [col, def] of scheduleV2Columns) {
+      if (!scheduleCols.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE task_schedules ADD COLUMN ${col} ${def}`);
+    }
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS background_tasks_channel_idx ON background_tasks(channel_id, status, updated_at);
+      CREATE INDEX IF NOT EXISTS background_tasks_assignee_idx ON background_tasks(assignee_agent_id, status);
+      CREATE INDEX IF NOT EXISTS background_tasks_parent_idx ON background_tasks(parent_task_id);
+      CREATE INDEX IF NOT EXISTS task_schedules_channel_idx ON task_schedules(channel_id, enabled, next_at);
+    `);
     // Earlier discussion replies could take ownership of the original task record.
     this.db.exec(`UPDATE background_tasks
       SET run_id = source.id, status = source.status, error = source.error,
@@ -194,13 +285,22 @@ export class BackgroundStore {
   }
 
   createTask(input: BackgroundTaskInput, at: number, schedule?: { id: string; at: number }) {
-    const { requestId, title, text, sourceRunId, sourceMessageId, attachments = [] } = input;
+    const {
+      requestId, title, text, sourceRunId, sourceMessageId, attachments = [],
+      channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, creatorAgentId, reviewerAgentId,
+      parentTaskId, workspaceMode = "isolated_dir", workspacePath, maxReviewRounds = 3, priority = 0,
+    } = input;
     this.db.prepare(`INSERT INTO background_tasks
-      (id, request_id, title, text, attachments, status, source_run_id, source_message_id, schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)
+      (id, request_id, title, text, attachments, status, source_run_id, source_message_id,
+       channel_id, assignee_agent_id, creator_agent_id, reviewer_agent_id, parent_task_id,
+       workspace_mode, workspace_path, max_review_rounds, priority,
+       schedule_id, scheduled_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(randomUUID(), requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
-        sourceMessageId ?? null, schedule?.id ?? null, schedule?.at ?? null, at, at);
+        sourceMessageId ?? null, channelId, assigneeAgentId ?? null, creatorAgentId ?? null,
+        reviewerAgentId ?? null, parentTaskId ?? null, workspaceMode, workspacePath ?? null,
+        maxReviewRounds, priority, schedule?.id ?? null, schedule?.at ?? null, at, at);
     return this.findRequest(requestId)!;
   }
 
@@ -324,25 +424,32 @@ export class BackgroundStore {
       ORDER BY updated_at DESC, rowid DESC LIMIT 3`).all() as Pick<BackgroundTask, "title" | "status">[];
   }
 
-  taskPage(beforeTaskId?: string) {
+  taskPage(beforeTaskId?: string, channelId?: string) {
+    const channelFilter = channelId ? "AND channel_id = ?" : "";
+    const channelParams = channelId ? [channelId] : [];
     const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
-      WHERE ${HAS_VISIBLE_WORK} AND (? IS NULL OR (updated_at, rowid) < (SELECT updated_at, rowid FROM background_tasks WHERE id = ?))
+      WHERE ${HAS_VISIBLE_WORK} ${channelFilter}
+        AND (? IS NULL OR (updated_at, rowid) < (SELECT updated_at, rowid FROM background_tasks WHERE id = ?))
       ORDER BY updated_at DESC, rowid DESC LIMIT ?`)
-      .all(beforeTaskId ?? null, beforeTaskId ?? null, PAGE_SIZE + 1) as unknown as TaskRow[];
+      .all(...channelParams, beforeTaskId ?? null, beforeTaskId ?? null, PAGE_SIZE + 1) as unknown as TaskRow[];
     const hasEarlierTasks = rows.length > PAGE_SIZE;
     const page = rows.slice(0, PAGE_SIZE).map(taskFromRow);
     const tasks = new Map(page.map((task) => [task.id, task]));
     if (!beforeTaskId) {
       const active = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
-        WHERE status IN ('queued', 'running') AND ${HAS_VISIBLE_WORK} ORDER BY updated_at DESC, rowid DESC`).all() as unknown as TaskRow[];
+        WHERE status IN ('queued', 'running') ${channelFilter} AND ${HAS_VISIBLE_WORK} ORDER BY updated_at DESC, rowid DESC`)
+        .all(...channelParams) as unknown as TaskRow[];
       for (const row of active) if (!tasks.has(row.id)) tasks.set(row.id, taskFromRow(row));
     }
     return { tasks: [...tasks.values()], hasEarlierTasks, ...(hasEarlierTasks ? { nextTaskCursor: page.at(-1)!.id } : {}) };
   }
 
-  schedules() {
-    const rows = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules
-      ORDER BY enabled DESC, next_at, rowid DESC`).all() as unknown as ScheduleRow[];
+  schedules(channelId?: string) {
+    const rows = (channelId
+      ? this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE channel_id = ?
+          ORDER BY enabled DESC, next_at, rowid DESC`).all(channelId)
+      : this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules
+          ORDER BY enabled DESC, next_at, rowid DESC`).all()) as unknown as ScheduleRow[];
     return rows.map(scheduleFromRow);
   }
 
@@ -353,7 +460,10 @@ export class BackgroundStore {
   }
 
   createSchedule(input: ScheduleInput & { requestId: string }, at: number) {
-    const { requestId, title, text, startsAt, timeZone, cadence } = input;
+    const {
+      requestId, title, text, startsAt, timeZone, cadence,
+      channelId = DEFAULT_CHANNEL_ID, targetAgentId, workflowMode = "single", requireApprovalOnWrite = true,
+    } = input;
     const existing = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE request_id = ?`)
       .get(requestId) as ScheduleRow | undefined;
     if (existing) return scheduleFromRow(existing);
@@ -361,9 +471,11 @@ export class BackgroundStore {
     const count = this.db.prepare("SELECT count(*) AS count FROM task_schedules").get();
     if (Number(count?.count ?? 0) >= MAX_SCHEDULES) throw new Error("定时任务已达上限，删除不再需要的任务后可以继续添加。");
     this.db.prepare(`INSERT INTO task_schedules
-      (id, request_id, title, text, starts_at, time_zone, cadence, enabled, next_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
-      .run(randomUUID(), requestId, title, text, startsAt, timeZone, cadence, startsAt, at, at);
+      (id, request_id, title, text, starts_at, time_zone, cadence, enabled, next_at,
+       channel_id, target_agent_id, workflow_mode, require_approval_on_write, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
+      .run(randomUUID(), requestId, title, text, startsAt, timeZone, cadence, startsAt,
+        channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite), at, at);
     const row = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE request_id = ?`).get(requestId) as ScheduleRow;
     return scheduleFromRow(row);
   }
@@ -392,9 +504,16 @@ export class BackgroundStore {
     const timingChanged = schedule.startsAt !== input.startsAt || schedule.timeZone !== input.timeZone ||
       schedule.cadence !== input.cadence;
     const nextAt = schedule.enabled && timingChanged ? input.startsAt : schedule.nextAt;
+    const channelId = input.channelId ?? schedule.channelId ?? DEFAULT_CHANNEL_ID;
+    const targetAgentId = input.targetAgentId !== undefined ? input.targetAgentId : schedule.targetAgentId;
+    const workflowMode = input.workflowMode ?? schedule.workflowMode ?? "single";
+    const requireApprovalOnWrite = input.requireApprovalOnWrite ?? schedule.requireApprovalOnWrite ?? true;
     this.db.prepare(`UPDATE task_schedules SET title = ?, text = ?, starts_at = ?, time_zone = ?, cadence = ?,
+      channel_id = ?, target_agent_id = ?, workflow_mode = ?, require_approval_on_write = ?,
       next_at = ?, updated_at = ? WHERE id = ?`)
-      .run(input.title, input.text, input.startsAt, input.timeZone, input.cadence, nextAt ?? null, at, id);
+      .run(input.title, input.text, input.startsAt, input.timeZone, input.cadence,
+        channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
+        nextAt ?? null, at, id);
     return this.schedule(id);
   }
 
@@ -419,6 +538,8 @@ export class BackgroundStore {
       if (dueAt !== undefined && dueAt >= row.nextAt!) {
         this.createTask({
           requestId: this.occurrenceKey(schedule.id, dueAt), title: schedule.title, text: schedule.text,
+          channelId: schedule.channelId ?? DEFAULT_CHANNEL_ID,
+          assigneeAgentId: schedule.targetAgentId,
         }, now, { id: schedule.id, at: dueAt });
       }
       this.db.prepare("UPDATE task_schedules SET enabled = ?, next_at = ?, updated_at = ? WHERE id = ?")

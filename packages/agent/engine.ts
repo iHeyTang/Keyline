@@ -19,9 +19,11 @@ import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALI
 import { assistantTemplate, connect } from "./model.ts";
 import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT, KEYLINE_PRODUCT_SUMMARY, KEYLINE_REPLY_GUIDANCE, KEYLINE_VOICE } from "./product-context.ts";
 import {
-  MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
+  DEFAULT_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
+  type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type ExtensionHandoff, type HostToolResult,
-  type Run, type RunPhase, type RunStatus, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
+  type LightBrainConfig, type MailboxMessageInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
+  type RuntimeProviderInput, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
 } from "./protocol.ts";
 import { AgentStore, decodeUpload } from "./store.ts";
 import { capabilityEvidenceScope, extensionInventoryEvidence, extensionList, hasDeclaredDesktopActions, toolCatalog, type ExtensionEntry } from "./tool-catalog.ts";
@@ -34,6 +36,8 @@ type HostCall = (method: string, args: object) => Promise<unknown>;
 interface ActiveRun {
   id: string;
   assistantId: string;
+  channelId: string;
+  agentId: string;
   phase: RunPhase;
   stopRequested: boolean;
   backgroundTaskId?: string;
@@ -210,7 +214,19 @@ function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
   } catch {
     throw new Error("计划时区无效。");
   }
-  return { title, text, startsAt, timeZone, cadence };
+  const workflowMode = args.workflowMode === undefined ? undefined
+    : args.workflowMode === "single" || args.workflowMode === "team_pipeline" ? args.workflowMode
+    : (() => { throw new Error("定时任务执行模式无效。"); })();
+  const requireApprovalOnWrite = args.requireApprovalOnWrite === undefined ? undefined
+    : typeof args.requireApprovalOnWrite === "boolean" ? args.requireApprovalOnWrite
+    : (() => { throw new Error("定时任务审批选项无效。"); })();
+  return {
+    title, text, startsAt, timeZone, cadence,
+    ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
+    ...(typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? { targetAgentId: args.targetAgentId.trim() } : {}),
+    ...(workflowMode ? { workflowMode } : {}),
+    ...(requireApprovalOnWrite !== undefined ? { requireApprovalOnWrite } : {}),
+  };
 }
 
 export class AgentEngine {
@@ -245,8 +261,8 @@ export class AgentEngine {
     });
   }
 
-  private snapshot(beforeRunId?: string) {
-    const snapshot = this.store.snapshot(beforeRunId);
+  private snapshot(beforeRunId?: string, channelId = DEFAULT_CHANNEL_ID) {
+    const snapshot = this.store.snapshot(beforeRunId, channelId);
     const active = this.active;
     const run = active && snapshot.runs.find(({ id }) => id === active.id);
     if (active && run) snapshot.messages = this.liveMessages(run, snapshot.messages, active);
@@ -276,7 +292,111 @@ export class AgentEngine {
       case "skill_remove":
         return this.store.skills.remove(validation(args.id, "技能标识", 64));
       case "snapshot":
-        return this.snapshot(typeof args.beforeRunId === "string" ? args.beforeRunId : undefined);
+        return this.snapshot(
+          typeof args.beforeRunId === "string" ? args.beforeRunId : undefined,
+          typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID,
+        );
+      case "workspace_light_brain_get":
+        return this.store.workspace.getLightBrainConfig();
+      case "workspace_light_brain_set":
+        return this.store.workspace.setLightBrainConfig(args as Partial<LightBrainConfig>);
+      case "runtime_providers_list":
+        return this.store.workspace.listProviders();
+      case "runtime_provider_upsert":
+        return this.store.workspace.upsertProvider(args as unknown as RuntimeProviderInput);
+      case "runtime_provider_delete":
+        return this.store.workspace.deleteProvider(validation(args.id, "执行器标识", 64));
+      case "agents_list":
+        return this.store.workspace.listAgents(Boolean(args.includeArchived));
+      case "agent_get":
+        return this.store.workspace.getAgent(validation(args.id, "智能体标识", 64));
+      case "agent_upsert":
+        return this.store.workspace.upsertAgent(args as unknown as AgentProfileInput);
+      case "agent_archive":
+        return this.store.workspace.setAgentArchived(validation(args.id, "智能体标识", 64), Boolean(args.archived));
+      case "channels_list":
+        return this.store.workspace.listChannels(Boolean(args.includeArchived));
+      case "channel_get":
+        return this.store.workspace.getChannel(validation(args.id, "频道标识", 64));
+      case "channel_create":
+        return this.store.workspace.createChannel(args as unknown as ChannelInput);
+      case "channel_update":
+        return this.store.workspace.updateChannel(validation(args.id, "频道标识", 64), args as Partial<ChannelInput> & { archived?: boolean });
+      case "channel_members_set":
+        return this.store.workspace.setChannelMembers(
+          validation(args.channelId, "频道标识", 64),
+          args.members as ChannelMemberInput[],
+        );
+      case "channel_sessions_list":
+        return this.store.workspace.listSessions(validation(args.channelId, "频道标识", 64));
+      case "channel_session_upsert":
+        return this.store.workspace.upsertSession({
+          channelId: validation(args.channelId, "频道标识", 64),
+          agentId: validation(args.agentId, "智能体标识", 64),
+          ...(typeof args.taskId === "string" ? { taskId: args.taskId } : {}),
+          runtimeProviderId: validation(args.runtimeProviderId, "执行器标识", 64),
+          externalSessionId: validation(args.externalSessionId, "外部会话标识", 512),
+          cwd: validation(args.cwd, "工作目录", 2_048),
+        });
+      case "channel_session_reset":
+        return this.store.workspace.resetChannelSessions(
+          validation(args.channelId, "频道标识", 64),
+          typeof args.agentId === "string" ? args.agentId : undefined,
+        );
+      case "mailbox_send":
+        return this.store.workspace.sendMail(args as unknown as MailboxMessageInput);
+      case "mailbox_list":
+        return this.store.workspace.listMail({
+          channelId: validation(args.channelId, "频道标识", 64),
+          ...(typeof args.toAgentId === "string" ? { toAgentId: args.toAgentId } : {}),
+          ...(typeof args.taskId === "string" ? { taskId: args.taskId } : {}),
+          ...(typeof args.unreadOnly === "boolean" ? { unreadOnly: args.unreadOnly } : {}),
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
+      case "mailbox_mark_read":
+        return this.store.workspace.markMailRead(args.ids as string[]);
+      case "task_dependency_add":
+        return this.store.workspace.addDependency(
+          validation(args.taskId, "任务标识", 64),
+          validation(args.dependsOnTaskId, "前置任务标识", 64),
+        );
+      case "task_dependency_remove":
+        this.store.workspace.removeDependency(
+          validation(args.taskId, "任务标识", 64),
+          validation(args.dependsOnTaskId, "前置任务标识", 64),
+        );
+        return null;
+      case "task_dependencies_list":
+        return this.store.workspace.listDependencies(validation(args.taskId, "任务标识", 64));
+      case "task_review_create":
+        return this.store.workspace.createReview({
+          taskId: validation(args.taskId, "任务标识", 64),
+          reviewerAgentId: validation(args.reviewerAgentId, "审校智能体标识", 64),
+          ...(typeof args.reviewRunId === "string" ? { reviewRunId: args.reviewRunId } : {}),
+        });
+      case "task_review_decide":
+        return this.store.workspace.decideReview(
+          validation(args.reviewId, "审校标识", 64),
+          args.verdict as Exclude<ReviewVerdict, "pending">,
+          typeof args.summary === "string" ? args.summary : "",
+          Array.isArray(args.issues) ? args.issues as string[] : [],
+        );
+      case "task_reviews_list":
+        return this.store.workspace.listReviews(validation(args.taskId, "任务标识", 64));
+      case "approval_create":
+        return this.store.workspace.createApproval(args as unknown as ApprovalRequestInput);
+      case "approval_resolve":
+        return this.store.workspace.resolveApproval(
+          validation(args.approvalId, "审批标识", 64),
+          args.status as Exclude<ApprovalStatus, "pending">,
+          typeof args.note === "string" ? args.note : undefined,
+        );
+      case "approvals_list":
+        return this.store.workspace.listApprovals({
+          ...(typeof args.channelId === "string" ? { channelId: args.channelId } : {}),
+          ...(typeof args.status === "string" ? { status: args.status as ApprovalStatus } : {}),
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
       case "tool_output":
         return this.store.webSearchOutput(validation(args.runId, "运行标识", 64),
           validation(args.toolCallId, "工具调用标识", 8_192));
@@ -288,8 +408,10 @@ export class AgentEngine {
       case "background_request_lookup":
         return this.store.findBackgroundRequest(validation(args.requestId, "发送标识", 128)) ?? null;
       case "background_snapshot":
-        return this.store.backgroundSnapshot(args.beforeTaskId === undefined ? undefined
-          : validation(args.beforeTaskId, "任务标识", 64));
+        return this.store.backgroundSnapshot(
+          args.beforeTaskId === undefined ? undefined : validation(args.beforeTaskId, "任务标识", 64),
+          typeof args.channelId === "string" ? args.channelId : undefined,
+        );
       case "background_detail": {
         const detail = this.store.backgroundDetail(validation(args.taskId, "任务标识", 64));
         const active = [this.active, this.background].find((run) => run && run.id === detail.run?.id);
@@ -318,8 +440,24 @@ export class AgentEngine {
         const attachments = submissionAttachments(args.attachments as Send["attachments"], text);
         const title = args.title === undefined ? this.taskTitle(text, attachments[0])
           : validation(args.title, "任务名称", 320).trim();
-        const task = this.store.createBackgroundTask({ requestId, title, text, attachments });
-        this.publish(this.snapshot());
+        const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
+        this.store.workspace.getChannel(channelId);
+        const assigneeAgentId = typeof args.assigneeAgentId === "string" ? args.assigneeAgentId : undefined;
+        if (assigneeAgentId) this.store.workspace.getAgent(assigneeAgentId);
+        const reviewerAgentId = typeof args.reviewerAgentId === "string" ? args.reviewerAgentId : undefined;
+        if (reviewerAgentId) this.store.workspace.getAgent(reviewerAgentId);
+        const task = this.store.createBackgroundTask({
+          requestId, title, text, attachments, channelId,
+          ...(assigneeAgentId ? { assigneeAgentId } : {}),
+          ...(typeof args.creatorAgentId === "string" ? { creatorAgentId: args.creatorAgentId } : {}),
+          ...(reviewerAgentId ? { reviewerAgentId } : {}),
+          ...(typeof args.parentTaskId === "string" ? { parentTaskId: args.parentTaskId } : {}),
+          ...(typeof args.workspaceMode === "string" ? { workspaceMode: args.workspaceMode as "shared" | "isolated_dir" | "git_worktree" } : {}),
+          ...(typeof args.workspacePath === "string" ? { workspacePath: args.workspacePath } : {}),
+          ...(typeof args.maxReviewRounds === "number" ? { maxReviewRounds: args.maxReviewRounds } : {}),
+          ...(typeof args.priority === "number" ? { priority: args.priority } : {}),
+        });
+        this.publish(this.snapshot(undefined, channelId));
         this.tickBackground(args.connection as Connection | undefined);
         return task;
       }
@@ -364,9 +502,10 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return null;
       case "restart": {
-        if (this.active) throw new Error("请等待当前回复结束后再重新开始。");
-        this.store.restart();
-        const snapshot = this.snapshot();
+        const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
+        if (this.active && this.active.channelId === channelId) throw new Error("请等待当前回复结束后再重新开始。");
+        this.store.restart(channelId);
+        const snapshot = this.snapshot(undefined, channelId);
         this.publish(snapshot);
         return snapshot;
       }
@@ -518,11 +657,15 @@ export class AgentEngine {
     }
     const { task, attachments } = pending;
     try {
-      this.startRun({ requestId: `background:${task.id}:${crypto.randomUUID()}`,
-        text: task.text, attachments, connection }, api, task.id);
+      this.startRun({
+        requestId: `background:${task.id}:${crypto.randomUUID()}`,
+        text: task.text, attachments, connection,
+        ...(task.channelId ? { channelId: task.channelId } : {}),
+        ...(task.assigneeAgentId ? { agentId: task.assigneeAgentId } : {}),
+      }, api, task.id);
     } catch (error) {
       this.store.failQueuedBackgroundTask(task.id, errorMessage(error, api.apiKey));
-      this.publish(this.snapshot());
+      this.publish(this.snapshot(undefined, task.channelId ?? DEFAULT_CHANNEL_ID));
     }
     return { needsConnection: false };
   }
@@ -544,11 +687,13 @@ export class AgentEngine {
   private startRun(request: Send, api: ReturnType<typeof connect>, backgroundTaskId?: string) {
     const submission = this.store.begin(request, request.text, backgroundTaskId);
     const active: ActiveRun = {
-      id: submission.id, assistantId: submission.assistantId, phase: "thinking", stopRequested: false, backgroundTaskId,
+      id: submission.id, assistantId: submission.assistantId,
+      channelId: submission.channelId, agentId: submission.agentId,
+      phase: "thinking", stopRequested: false, backgroundTaskId,
     };
     if (backgroundTaskId) this.background = active;
     else this.active = active;
-    this.publish(this.snapshot());
+    this.publish(this.snapshot(undefined, active.channelId));
     setImmediate(() => {
       void this.run(active, submission, api, request, backgroundTaskId !== undefined);
     });
@@ -832,7 +977,7 @@ export class AgentEngine {
       const publish = () => {
         clearTimeout(publishTimer);
         publishTimer = undefined;
-        this.publish(this.snapshot());
+        this.publish(this.snapshot(undefined, active.channelId));
         lastPublish = Date.now();
       };
       const enterToolPhase = () => {
@@ -928,6 +1073,10 @@ export class AgentEngine {
       const defaultLanguage = primaryLanguage && /^[a-z]{2}(?:-[A-Z]{2})?$/.test(primaryLanguage)
         ? languageLabel(primaryLanguage) : "the language of the latest request";
       const replyLanguage = `Write user-facing replies in ${defaultLanguage}, including replies to an attachment alone. Follow an explicit request for a different language.`;
+      const agentProfile = this.store.workspace.getAgent(submission.agentId);
+      const lightBrain = this.store.workspace.getLightBrainConfig();
+      const roleDirective = agentProfile.systemPrompt.trim()
+        ? [`Role profile (${agentProfile.name}):\n${agentProfile.systemPrompt.trim()}`] : [];
       const systemPrompt = (preferenceOnly ? [
         `You are Keyline Agent. The user is telling you how to work with them. Consult ${MEMORY_SEARCH} for their earlier choice in the relevant scope. If it already agrees, you're ready to reply. For a new or different choice, use ${MEMORY_MANAGE} with the user's exact words as evidence, scope "global" for a general default.`,
         KEYLINE_VOICE,
@@ -935,6 +1084,7 @@ export class AgentEngine {
         replyLanguage,
       ] : [
         "You are Keyline Agent.",
+        ...roleDirective,
         ...(standaloneOverview ? KEYLINE_PRODUCT_SUMMARY : KEYLINE_PRODUCT_CONTEXT),
         ...KEYLINE_REPLY_GUIDANCE,
         ...(!standaloneOverview ? [
@@ -949,6 +1099,7 @@ export class AgentEngine {
       let foregroundHistory: ReturnType<AgentStore["history"]> = [];
       let foregroundEpisodes: ReturnType<AgentStore["memory"]["taskEpisodes"]> = [];
       const routeIfNeeded = async (signal?: AbortSignal) => {
+        if (lightBrain.mode === "disabled" || !lightBrain.enableAutoRouting) return;
         if (routed || this.active !== active || active.stopRequested || active.delegatedTask ||
             standaloneOverview || preferenceOnly || comparison || recall || (request.taskId && !threadId) || request.replyTo || !requestText.trim() ||
             CREDENTIAL_IN_MEMORY.test(requestText) ||
@@ -1007,7 +1158,8 @@ export class AgentEngine {
         const activeHistory = rollup && result.summaryIncluded ? applyRollup(input, rollup).history : input.history;
         const underPressure = attempt > 0 || result.compacted.length > 0 || result.compactedToolCalls.length > 0 ||
           result.fullHistory.length < activeHistory.length;
-        if (underPressure && !comparison && !standaloneOverview) {
+        if (underPressure && !comparison && !standaloneOverview &&
+            lightBrain.mode !== "disabled" && lightBrain.enableContextSummary) {
           const records = rollupRecords({ ...input, history: input.history.filter(({ id }) => eligible.includes(id)) }, rollup);
           const key = JSON.stringify(records.map(({ source }) => source));
           if (records.some(({ source }) => source !== "previous-summary") && key !== lastSummarySources) {
@@ -1341,7 +1493,8 @@ export class AgentEngine {
       await agent.prompt(prompt);
       const overviewOnly = standaloneOverview || overviewCoverage === "whole_request" && !usedPublicTool;
       if (status === "completed" && answer && memoryManager && !threadId && !comparison && !recall && !active.backgroundTaskId &&
-          !overviewOnly && !preferenceWriteAttempted && !this.closed && !active.stopRequested) {
+          !overviewOnly && !preferenceWriteAttempted && !this.closed && !active.stopRequested &&
+          lightBrain.mode !== "disabled" && lightBrain.enableMemoryReview) {
         publish();
         await this.reviewTurn(active, api, requestText, submission.at, reviewDialogue, reviewMemories, (precedingUsers) => {
           const memory = this.store.memory;
@@ -1376,7 +1529,7 @@ export class AgentEngine {
       this.scheduleMemoryJobs();
       if (this.active === active) this.active = undefined;
       if (this.background === active) this.background = undefined;
-      this.publish(this.snapshot());
+      this.publish(this.snapshot(undefined, active.channelId));
     }
   }
 

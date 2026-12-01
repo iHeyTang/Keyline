@@ -5,10 +5,11 @@ export function normalizeMemoryName(value: string) {
 export function describeMemoryScope(scope: string) {
   const normalized = normalizeMemoryName(scope);
   if (normalized === "global") return { id: "global", name: "", priority: 0 };
-  const match = /^(project|topic|task):(.+)$/.exec(normalized);
+  const match = /^(project|topic|task|agent|channel):(.+)$/.exec(normalized);
   const kind = match?.[1] ?? "topic";
   const name = (match?.[2] ?? normalized).trim();
-  return { id: `${kind}:${name}`, name, priority: kind === "task" ? 3 : kind === "project" ? 2 : 1 };
+  const priority = kind === "task" ? 3 : kind === "project" || kind === "agent" || kind === "channel" ? 2 : 1;
+  return { id: `${kind}:${name}`, name, priority };
 }
 
 function mentions(text: string, name: string) {
