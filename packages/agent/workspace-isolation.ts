@@ -102,7 +102,11 @@ export function prepareExecutionWorkspace(options: {
 
   if (options.policy === "shared" && normalizedBase) {
     cwd = normalizedBase;
-  } else if (options.policy === "git_worktree" && normalizedBase && isGitRepository(normalizedBase)) {
+  } else if (
+    (options.policy === "isolated_dir" || options.policy === "git_worktree")
+    && normalizedBase
+    && isGitRepository(normalizedBase)
+  ) {
     const worktreePath = join(taskDir, "worktree");
     try {
       execFileSync("git", ["-C", normalizedBase, "worktree", "add", "--detach", worktreePath, "HEAD"], {
