@@ -282,26 +282,20 @@
   user-select: text;
 }
 
-.agent-notice-banner {
-  margin: var(--keyline-space-8) var(--agent-inline) 0;
-  padding: var(--keyline-space-8) var(--keyline-space-12);
-  border-radius: var(--keyline-radius-control);
-  background: color-mix(in srgb, var(--keyline-status-error) 12%, transparent);
-  color: var(--keyline-status-error);
-  font-size: var(--keyline-font-size-label);
+.agent-wb-feedback {
+  margin: 0;
+  padding: 0 var(--keyline-space-4);
+  font-size: var(--keyline-font-size-caption);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
-.agent-status-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--keyline-space-8);
-  margin: var(--keyline-space-8) var(--agent-inline) 0;
-  padding: var(--keyline-space-6) var(--keyline-space-12);
-  border-radius: var(--keyline-radius-control);
-  background: color-mix(in srgb, var(--keyline-status-success) 11%, transparent);
+.agent-wb-feedback[data-tone="success"] {
   color: var(--keyline-status-success);
-  font-size: var(--keyline-font-size-label);
+}
+
+.agent-wb-feedback[data-tone="error"] {
+  color: var(--keyline-status-error);
 }
 
 .agent-wb-provider-name {

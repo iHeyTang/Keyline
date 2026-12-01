@@ -66,11 +66,13 @@ function isPathInside(root: string, candidate: string): boolean {
 }
 
 function resolveBridgeScript(): string {
+  const besideRunner = resolve(fileURLToPath(new URL("./mcp-stdio-bridge.mjs", import.meta.url)));
+  if (existsSync(besideRunner)) return besideRunner;
   const bundled = resolve(process.cwd(), "src-tauri", "runtime-dist", "mcp-stdio-bridge.mjs");
   if (existsSync(bundled)) return bundled;
   const sibling = resolve(fileURLToPath(new URL("../../runtime/mcp-stdio-bridge.mjs", import.meta.url)));
   if (existsSync(sibling)) return sibling;
-  return bundled;
+  return besideRunner;
 }
 
 export class LocalMcpBridge {
