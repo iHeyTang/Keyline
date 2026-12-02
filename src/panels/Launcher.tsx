@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { Button } from "../../packages/ui/index.js";
+import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Channel, RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
@@ -408,7 +408,7 @@ export function Launcher() {
             if (feedback) setFeedback(null);
           }}
         />
-        <Button variant="filled" size="small" disabled={busy}
+        <Button variant="glass" disabled={busy}
           onClick={() => { void dispatch(false); }}>
           {mode === "task" ? "派单" : "发送"} <ShortcutKeys keys={["↵"]} aria-hidden />
         </Button>
@@ -435,27 +435,30 @@ export function Launcher() {
 
       <footer className="dispatch-footer launcher-status-bar">
         <div className="dispatch-footer-left">
-          <button type="button" className="dispatch-mode-toggle"
-            title="按 Tab 切换后台派单 / 立即对话"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setMode((m) => (m === "task" ? "chat" : "task"))}>
-            {mode === "task" ? "后台派单" : "立即对话"} · Tab 切换
-          </button>
+          <SegmentedCapsule aria-label="派发方式（按 Tab 切换）" onMouseDown={(e) => e.preventDefault()}>
+            <Button variant="capsule" aria-pressed={mode === "task"} onClick={() => setMode("task")}>
+              后台派单
+            </Button>
+            <Button variant="capsule" aria-pressed={mode === "chat"} onClick={() => setMode("chat")}>
+              立即对话
+            </Button>
+          </SegmentedCapsule>
+          <span className="dispatch-tab-hint">Tab</span>
           {feedback && (
             <span className="dispatch-feedback" data-tone={feedback.tone} role="status">{feedback.text}</span>
           )}
         </div>
         <div className="dispatch-footer-right">
           {(activeRuns > 0 || pendingApprovals > 0) && (
-            <button type="button" className="dispatch-status-link"
+            <Button variant="glass"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => { void openDesk({ section: pendingApprovals > 0 ? "dashboard" : "tasks" }); }}>
               {pendingApprovals > 0 ? `${pendingApprovals} 待批` : ""}
               {pendingApprovals > 0 && activeRuns > 0 ? " · " : ""}
               {activeRuns > 0 ? `${activeRuns} 运行中` : ""}
-            </button>
+            </Button>
           )}
-          <Button variant="text" size="small"
+          <Button variant="glass"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => { void openDesk({ section: "dashboard" }); }}>
             指挥台 <ShortcutKeys keys={[mac ? "⌘" : "Ctrl", "O"]} aria-hidden />
