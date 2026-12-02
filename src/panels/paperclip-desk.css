@@ -12,6 +12,7 @@
 
 :root[data-window="agent-workspace"] {
   --pp-sidebar-width: 262px;
+  --pp-topbar-height: 54px;
   --pp-inspector-width: 288px;
   --pp-hairline: color-mix(in srgb, var(--keyline-text-primary) 6%, transparent);
   --pp-hairline-strong: color-mix(in srgb, var(--keyline-text-primary) 11%, transparent);
@@ -76,9 +77,11 @@
 }
 
 /* ============================================================================
-   Full-Window Native Liquid Glass Shell
-   - Left sidebar floats directly on pure native NSGlassEffectView (no card box)
-   - Right primary content floats as a clean translucent frosted sheet
+   Full-Window Native Liquid Glass Shell (L-Shaped Top Bar + Left Sidebar)
+   - Top 54px Liquid Glass status/titlebar carries traffic lights, page header &
+     window drag region across the entire width
+   - Left sidebar floats directly on pure native NSGlassEffectView
+   - Content cards sit cleanly below y = 54px, flush-aligned with left sidebar nav
    ============================================================================ */
 
 .pp-desk {
@@ -86,7 +89,7 @@
   display: grid;
   grid-template-columns: var(--pp-sidebar-width) minmax(0, 1fr);
   gap: 0;
-  padding: 8px 8px 8px 0;
+  padding: 0 8px 8px 0;
   box-sizing: border-box;
   height: 100%;
   width: 100%;
@@ -100,13 +103,6 @@
 
 :root[data-window="agent-workspace"]:not([data-material="liquid-glass"], [data-material="vibrancy"]) .pp-desk {
   background: var(--keyline-surface-sidebar);
-}
-
-.pp-title-drag {
-  position: absolute;
-  z-index: 6;
-  inset: 0 0 auto var(--pp-sidebar-width);
-  height: 20px;
 }
 
 /* Frameless Native Liquid Glass Sidebar (Traffic Lights + Menu + Chats) */
@@ -126,7 +122,7 @@
 .pp-sidebar-head {
   position: relative;
   flex: none;
-  height: 38px;
+  height: var(--pp-topbar-height);
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -189,7 +185,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 4px 10px 0;
+  padding: 0 10px;
 }
 
 .pp-nav-item {
@@ -309,6 +305,14 @@
   overflow: visible;
 }
 
+.pp-view-shell {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .pp-master-detail {
   flex: 1;
   min-height: 0;
@@ -329,39 +333,59 @@
   overflow: hidden;
 }
 
+/* Lifted 54px Native Liquid Glass Window Status / Header Bar (Full Drag Support) */
 .pp-topbar {
+  position: relative;
   flex: none;
+  height: var(--pp-topbar-height);
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--keyline-space-12);
-  padding: 16px 22px 10px;
+  padding: 0 4px 0 6px;
+  user-select: none;
 }
 
 .pp-topbar-copy {
+  position: relative;
+  z-index: 1;
   min-width: 0;
+  pointer-events: none;
 }
 
 .pp-topbar-title {
   margin: 0;
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 660;
   letter-spacing: -0.02em;
-  line-height: 1.25;
+  line-height: 1.2;
   color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pp-topbar-sub {
-  margin: 3px 0 0;
-  font-size: var(--keyline-font-size-label);
-  color: var(--keyline-text-secondary);
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--pp-glass-ink-muted);
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 4px 8px;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-topbar-sub button {
+  pointer-events: auto;
 }
 
 .pp-topbar-actions {
+  position: relative;
+  z-index: 1;
   flex: none;
   display: flex;
   align-items: center;
@@ -374,7 +398,7 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
-  padding: 12px 22px 24px;
+  padding: 18px 22px 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -1276,20 +1300,19 @@ button.pp-list-row[aria-selected="true"] {
   overflow: hidden;
 }
 
-.pp-chat-main > .pp-topbar {
-  padding: 14px 20px 8px;
-}
-
 .pp-chat-main .agent-history {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 12px), transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 12px), transparent 100%);
 }
 
 .pp-chat-head-lead {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   min-width: 0;
+  pointer-events: none;
 }
 
 .pp-chat-approval-bar {
@@ -1298,7 +1321,7 @@ button.pp-list-row[aria-selected="true"] {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin: 0 20px 4px;
+  margin: 12px 18px 0;
   padding: 9px 14px;
   border-radius: 12px;
   border: 1px solid color-mix(in srgb, var(--keyline-status-warning) 20%, transparent);
