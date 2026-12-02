@@ -250,6 +250,26 @@
   background: var(--pp-accent-soft);
 }
 
+.pp-foot-btn[aria-current="page"] {
+  background: var(--pp-nav-active-bg);
+  box-shadow: var(--pp-nav-active-shadow);
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pp-foot-btn[aria-current="page"] svg {
+  color: var(--keyline-accent);
+  opacity: 1;
+}
+
+.pp-foot-shortcut {
+  margin-left: auto;
+  font-family: var(--keyline-font-mono);
+  font-size: 10.5px;
+  color: var(--keyline-text-secondary);
+  opacity: 0.72;
+}
+
 /* ============================================================================
    Floating Translucent Workspace Sheet (Right 80%)
    ============================================================================ */
@@ -1125,6 +1145,73 @@ button.pp-list-row[aria-selected="true"] {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* ============================================================================
+   Integrated Settings View — Harmonized with Desk Liquid Glass Sheet
+   ============================================================================ */
+
+.pp-settings-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pp-settings-body {
+  width: min(100%, 680px);
+  margin-inline: auto;
+  padding-bottom: 18px;
+}
+
+.pp-settings-body .settings-page {
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+}
+
+/* Topbar already displays the page title; hide duplicate inner h1 headings while
+   preserving AgentPreferences' sub-section SegmentedCapsule when present. */
+.pp-settings-body .settings-heading:not(:has(.settings-heading-actions)) {
+  display: none;
+}
+
+.pp-settings-body .settings-heading:has(.settings-heading-actions) {
+  min-height: 0;
+  margin-bottom: 14px;
+  justify-content: flex-start;
+}
+
+.pp-settings-body .settings-heading:has(.settings-heading-actions) .settings-heading-copy {
+  display: none;
+}
+
+.pp-settings-body .settings-group.keyline-card {
+  border-color: var(--pp-hairline);
+  border-radius: var(--pp-radius-card);
+  background-color: var(--pp-surface);
+}
+
+.pp-settings-body .settings-row + .settings-row {
+  border-top-color: var(--pp-hairline);
+}
+
+.pp-settings-body .settings-section > h2,
+.pp-settings-body .settings-section-heading > h2 {
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-secondary);
+  margin: 0 0 8px 2px;
+}
+
+.pp-settings-body .ai-settings-page {
+  height: auto;
+}
+
+.pp-settings-body .ai-settings-fields {
+  overflow: visible;
 }
 
 /* Modal form helper styles */

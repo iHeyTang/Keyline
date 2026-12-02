@@ -1,15 +1,20 @@
-import { Fragment, useMemo, useState, type FormEvent } from "react";
+import { Fragment, useMemo, useState, type FormEvent, type RefObject } from "react";
 import { Button, Modal, SegmentedCapsule, Switch } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact, BackgroundTask,
   GoalRecord, RuntimeProviderRecord, TaskReview, TaskSchedule, WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
+import { AgentPreferences } from "../settings/AgentPreferences";
+import { AiPreferences, ContextPreferences } from "../settings/Preferences";
+import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { ShortcutKeys } from "../shared/ShortcutKeys";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentGlyph } from "./AgentGlyph";
 import { AgentTaskStatus } from "./AgentTasks";
+
+export type SettingsPageId = "shortcuts" | "context" | "ai" | "agent";
 
 export interface CapabilityItem {
   id: string;
@@ -111,6 +116,7 @@ export function DashboardView({
   activity,
   activeRunCounts,
   probing,
+  quickInputRef,
   onDiscoverCli,
   onQuickDispatch,
   onResolveApproval,
@@ -128,6 +134,7 @@ export function DashboardView({
   activity: ActivityFeedItem[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   probing: boolean;
+  quickInputRef?: RefObject<HTMLInputElement | null>;
   onDiscoverCli: () => void;
   onQuickDispatch: (text: string) => Promise<void>;
   onResolveApproval: (id: string, status: "approved" | "rejected") => void;
@@ -135,7 +142,7 @@ export function DashboardView({
   onOpenNewTask: (assigneeId?: string, goalId?: string) => void;
   onOpenAgentChat: (agentId: string) => void;
   onInspectTask: (taskId: string) => void;
-  onNavigate: (section: "dashboard" | "tasks" | "chat" | "team" | "capabilities") => void;
+  onNavigate: (section: "dashboard" | "tasks" | "chat" | "team" | "capabilities" | "settings") => void;
 }) {
   const [quickText, setQuickText] = useState("");
   const [dispatching, setDispatching] = useState(false);
@@ -190,6 +197,7 @@ export function DashboardView({
           <form className="pp-inline-dispatch" onSubmit={(e) => { void submitQuick(e); }}>
             <span className="pp-inline-dispatch-glyph" aria-hidden="true"><AgentGlyph size={18} /></span>
             <input
+              ref={quickInputRef}
               value={quickText}
               aria-label="向 AI 团队下达目标或任务"
               placeholder="下达新目标或派发任务，输入 @coder / @ppt / @coordinator 指定成员…"
@@ -1093,5 +1101,56 @@ export function CapabilitiesView({
         )}
       </aside>
     </div>
+  );
+}
+
+/* ============================================================================
+   5. Integrated Settings View — Unified Full-Window Liquid Glass Settings
+   ============================================================================ */
+
+const SETTINGS_TABS: readonly [SettingsPageId, string, string][] = [
+  ["shortcuts", "快捷键", "配置全局唤出闪派指令框与进入指挥台的快捷键"],
+  ["context", "随境面板", "配置右键长按触发随境智能体路由手势"],
+  ["ai", "AI 服务", "配置默认模型服务商、API 密钥与主语言"],
+  ["agent", "Agent 设置", "配置模型覆盖、本机 CLI 执行引擎、轻脑与技能"],
+];
+
+export function SettingsView({
+  page,
+  onChangePage,
+}: {
+  page: SettingsPageId;
+  onChangePage: (next: SettingsPageId) => void;
+}) {
+  const currentTab = SETTINGS_TABS.find(([id]) => id === page) ?? SETTINGS_TABS[0]!;
+
+  return (
+    <section className="pp-settings-stage" aria-label="系统设置">
+      <header className="pp-topbar">
+        <div className="pp-topbar-copy">
+          <h1 className="pp-topbar-title">系统设置</h1>
+          <p className="pp-topbar-sub">{currentTab[2]}</p>
+        </div>
+        <div className="pp-topbar-actions">
+          <SegmentedCapsule aria-label="系统设置分类">
+            {SETTINGS_TABS.map(([id, label]) => (
+              <Button key={id} variant="capsule" aria-pressed={page === id}
+                onClick={() => onChangePage(id)}>
+                {label}
+              </Button>
+            ))}
+          </SegmentedCapsule>
+        </div>
+      </header>
+
+      <div className="pp-scroll">
+        <div className="pp-settings-body">
+          {page === "shortcuts" && <ShortcutPreferences />}
+          {page === "context" && <ContextPreferences />}
+          {page === "ai" && <AiPreferences />}
+          {page === "agent" && <AgentPreferences onOpenAi={() => onChangePage("ai")} />}
+        </div>
+      </div>
+    </section>
   );
 }

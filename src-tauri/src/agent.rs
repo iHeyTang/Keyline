@@ -1292,7 +1292,10 @@ pub(crate) async fn agent_skills_list(window: WebviewWindow) -> Reply {
 }
 
 fn skill_settings_window(window: &WebviewWindow) -> Result<AppHandle, String> {
-    if window.label() != "settings" {
+    if !matches!(
+        window.label(),
+        "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    ) {
         return Err("请在 Agent 设置中管理技能。".into());
     }
     Ok(window.app_handle().clone())

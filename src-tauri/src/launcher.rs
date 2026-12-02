@@ -980,18 +980,37 @@ fn reveal_management_window(app: &AppHandle, window: &WebviewWindow) -> tauri::R
 }
 
 fn show_settings_window(app: &AppHandle, page: Option<&str>) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window("settings") {
-        reveal_management_window(app, &window)?;
-        if let Some(page) = page {
-            app.emit_to("settings", "settings-page", page)?;
-        }
+    let mut payload = serde_json::json!({ "section": "settings" });
+    if let Some(page) = page {
+        payload["settingsPage"] = serde_json::Value::String(page.to_owned());
     }
-    Ok(())
+    show_agent_workspace_window(app, Some(payload))
 }
 
 #[tauri::command]
-fn show_settings(app: AppHandle, page: Option<String>) -> Result<(), String> {
-    show_settings_window(&app, page.as_deref()).map_err(|error| error.to_string())
+async fn show_settings(app: AppHandle, page: Option<String>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (send, mut result) = tauri::async_runtime::channel(1);
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = send.try_send(show_settings_window(&handle, page.as_deref()));
+        })
+        .map_err(|error| error.to_string())?;
+        result
+            .recv()
+            .await
+            .ok_or("Keyline 设置未能打开。")?
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            show_settings_window(&app, page.as_deref()).map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
 }
 
 fn show_extension_manager_window(app: &AppHandle) -> tauri::Result<()> {
@@ -1389,7 +1408,6 @@ pub fn run() {
                 .transparent(cfg!(target_os = "macos"))
                 .build()?;
             platform::configure_window(&context_window)?;
-            build_management_window(app.handle(), "settings", "Keyline 设置")?;
 
             let workspace_item = MenuItem::with_id(
                 app,
