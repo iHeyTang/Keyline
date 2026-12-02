@@ -11,24 +11,24 @@
    ============================================================================ */
 
 :root[data-window="agent-workspace"] {
-  --pp-sidebar-width: 82px;
-  --pp-inspector-width: 288px;
+  --pp-header-height: 52px;
+  --pp-inspector-width: 296px;
   --pp-hairline: color-mix(in srgb, var(--keyline-text-primary) 8%, transparent);
   --pp-hairline-strong: color-mix(in srgb, var(--keyline-text-primary) 14%, transparent);
-  --pp-sheet-bg: rgb(255 255 255 / 72%);
-  --pp-sheet-border: rgb(255 255 255 / 74%);
+  --pp-sheet-bg: rgb(255 255 255 / 76%);
+  --pp-sheet-border: rgb(255 255 255 / 76%);
   --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 90%), 0 4px 20px rgb(18 24 38 / 6%);
   --pp-inspector-bg: color-mix(in srgb, var(--keyline-text-primary) 2.2%, rgb(255 255 255 / 26%));
   --pp-surface: rgb(255 255 255 / 66%);
   --pp-surface-strong: rgb(255 255 255 / 86%);
   --pp-surface-subtle: color-mix(in srgb, var(--keyline-text-primary) 3.5%, transparent);
-  --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 11%, transparent);
-  --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 26%, transparent);
+  --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
+  --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
   --pp-nav-active-bg: linear-gradient(155deg, rgb(255 255 255 / 92%), rgb(255 255 255 / 58%));
   --pp-nav-active-shadow: inset 0 1px 0 rgb(255 255 255 / 96%), 0 2px 10px rgb(18 24 38 / 9%);
   --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 12%, transparent);
   --pp-accent-fg: #ffffff;
-  --pp-radius-sheet: 18px;
+  --pp-radius-sheet: 16px;
   --pp-radius-card: 14px;
   --pp-radius-row: 10px;
 }
@@ -37,15 +37,15 @@
   :root[data-window="agent-workspace"] {
     --pp-hairline: rgb(255 255 255 / 8%);
     --pp-hairline-strong: rgb(255 255 255 / 15%);
-    --pp-sheet-bg: rgb(28 29 34 / 72%);
+    --pp-sheet-bg: rgb(28 29 34 / 76%);
     --pp-sheet-border: rgb(255 255 255 / 11%);
     --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 13%), 0 6px 26px rgb(0 0 0 / 32%);
     --pp-inspector-bg: rgb(18 19 23 / 36%);
     --pp-surface: rgb(255 255 255 / 5.5%);
     --pp-surface-strong: rgb(255 255 255 / 9%);
     --pp-surface-subtle: rgb(255 255 255 / 4%);
-    --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 19%, transparent);
-    --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 34%, transparent);
+    --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 18%, transparent);
+    --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 24%, transparent);
     --pp-nav-active-bg: linear-gradient(155deg, rgb(255 255 255 / 17%), rgb(255 255 255 / 9%));
     --pp-nav-active-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), 0 2px 10px rgb(0 0 0 / 28%);
     --pp-accent-fg: #ffffff;
@@ -53,13 +53,13 @@
 }
 
 /* ============================================================================
-   Full-Window Native Liquid Glass Shell
+   Full-Window Native Liquid Glass Shell (Top Unified Glass Bar + 2-Pane Sheet)
    ============================================================================ */
 
 .pp-desk {
   position: relative;
-  display: grid;
-  grid-template-columns: var(--pp-sidebar-width) minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   height: 100%;
   width: 100%;
   color: var(--keyline-text-primary);
@@ -74,213 +74,157 @@
   background: var(--keyline-surface-sidebar);
 }
 
-.pp-title-drag {
-  position: absolute;
-  z-index: 6;
-  inset: 0 0 auto 82px;
-  height: 20px;
-}
-
-/* Slim 82px Feishu / WeChat-style Liquid Glass Icon Rail */
-.pp-sidebar-slot {
-  padding: 0;
-  height: 100%;
-  display: flex;
-  min-height: 0;
-}
-
-.pp-sidebar {
-  width: var(--pp-sidebar-width);
-  height: 100%;
-  display: flex;
-  flex-direction: column;
+/* Unified 52px macOS Tahoe Liquid Glass Titlebar */
+.pp-window-header {
+  position: relative;
+  flex: none;
+  height: var(--pp-header-height);
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  min-height: 0;
-  padding: 50px 10px 12px;
-  background: transparent;
+  gap: 12px;
+  padding: 0 14px 0 88px;
   user-select: none;
 }
 
-.pp-rail-brand {
-  position: relative;
-  appearance: none;
-  border: 0;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  margin-bottom: 14px;
-  border-radius: 12px;
-  background: var(--pp-nav-active-bg);
-  box-shadow: var(--pp-nav-active-shadow);
-  color: var(--keyline-text-primary);
-  cursor: pointer;
-  transition: transform 130ms ease, box-shadow 130ms ease;
-}
-
-.pp-rail-brand:hover {
-  transform: scale(1.03);
-}
-
-.pp-rail-brand:active {
-  transform: scale(0.97);
-}
-
-.pp-rail-brand-dot {
+.pp-header-drag {
   position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  border: 2px solid var(--keyline-surface-canvas);
-  background: var(--keyline-status-success);
+  inset: 0;
+  z-index: 0;
 }
 
-.pp-rail-brand-dot[data-busy="true"] {
-  background: var(--keyline-accent);
-}
-
-.pp-nav {
-  flex: 1;
-  width: 100%;
-  min-height: 0;
-  overflow-y: auto;
+.pp-header-left,
+.pp-header-center,
+.pp-header-right {
+  position: relative;
+  z-index: 1;
   display: flex;
-  flex-direction: column;
   align-items: center;
+  pointer-events: none;
+}
+
+.pp-header-left > *,
+.pp-header-center > *,
+.pp-header-right > * {
+  pointer-events: auto;
+}
+
+.pp-header-left {
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.pp-header-center {
+  justify-content: center;
+}
+
+.pp-header-right {
+  justify-content: flex-end;
   gap: 6px;
 }
 
-/* Slim Vertical Icon + Tiny Label Navigation Pill */
-.pp-nav-item {
-  position: relative;
+.pp-brand-btn {
   appearance: none;
-  width: 60px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  padding: 8px 4px 7px;
   border: 0;
-  border-radius: 13px;
+  padding: 5px 9px;
+  border-radius: 999px;
   background: transparent;
-  color: var(--keyline-text-secondary);
-  font-size: 10.5px;
-  font-weight: var(--keyline-font-weight-medium);
-  line-height: 1.15;
-  text-align: center;
+  color: var(--keyline-text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   cursor: pointer;
-  transition: background 140ms ease, box-shadow 140ms ease, color 140ms ease;
+  transition: background-color 130ms ease;
 }
 
-.pp-nav-item svg {
+.pp-brand-btn:hover {
+  background: color-mix(in srgb, var(--keyline-text-primary) 6%, transparent);
+}
+
+.pp-brand-word {
+  font-size: 13.5px;
+  font-weight: 660;
+  letter-spacing: -0.02em;
+}
+
+.pp-brand-busy {
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+  color: var(--keyline-accent);
+}
+
+/* Center Liquid Glass Navigation Capsule (Same DNA as Quick Dispatch Bar!) */
+.pp-top-capsule.keyline-segmented-capsule {
+  padding: 3px;
+}
+
+.pp-top-capsule > button.keyline-button[data-variant="capsule"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-top-capsule > button.keyline-button[data-variant="capsule"] svg {
   flex: none;
-  opacity: 0.86;
+  opacity: 0.82;
   transition: color 140ms ease, opacity 140ms ease;
 }
 
-.pp-nav-item:hover {
-  background: color-mix(in srgb, var(--keyline-text-primary) 5.5%, transparent);
-  color: var(--keyline-text-primary);
-}
-
-.pp-nav-item[aria-current="page"] {
-  background: var(--pp-nav-active-bg);
-  box-shadow: var(--pp-nav-active-shadow);
+.pp-top-capsule > button.keyline-button[data-variant="capsule"][aria-pressed="true"] {
   color: var(--keyline-text-primary);
   font-weight: var(--keyline-font-weight-semibold);
 }
 
-.pp-nav-item[aria-current="page"] svg {
+.pp-top-capsule > button.keyline-button[data-variant="capsule"][aria-pressed="true"] svg {
   color: var(--keyline-accent);
   opacity: 1;
 }
 
-.pp-nav-label {
-  white-space: nowrap;
-}
-
-.pp-nav-badge {
-  position: absolute;
-  top: 4px;
-  right: 5px;
+.pp-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 16px;
   height: 16px;
-  padding: 0 4px;
+  padding: 0 4.5px;
   border-radius: 999px;
   background: var(--keyline-accent);
   color: #ffffff;
   font-family: var(--keyline-font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: var(--keyline-font-weight-semibold);
-  line-height: 16px;
-  text-align: center;
+  line-height: 1;
 }
 
-.pp-nav-badge[data-tone="warn"] {
+.pp-tab-badge[data-tone="warn"] {
   background: var(--keyline-status-warning);
 }
 
-.pp-sidebar-foot {
-  flex: none;
-  width: 100%;
-  margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px solid var(--pp-hairline);
-  display: flex;
-  flex-direction: column;
+.pp-header-tool.keyline-button {
+  min-height: 32px;
+  --keyline-button-icon-size: 32px;
+}
+
+.pp-header-tool.keyline-button[aria-pressed="true"] {
+  color: var(--keyline-accent);
+}
+
+.pp-header-settings.keyline-button {
+  display: inline-flex;
   align-items: center;
   gap: 5px;
-}
-
-.pp-foot-btn {
-  appearance: none;
-  width: 60px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  padding: 7px 4px 6px;
-  border: 0;
-  border-radius: 12px;
-  background: transparent;
-  color: var(--keyline-text-secondary);
-  font-size: 10px;
-  font-weight: var(--keyline-font-weight-medium);
-  line-height: 1.15;
-  text-align: center;
-  cursor: pointer;
-  transition: background-color 130ms ease, box-shadow 130ms ease, color 130ms ease;
-}
-
-.pp-foot-btn:hover {
-  background: color-mix(in srgb, var(--keyline-text-primary) 5.5%, transparent);
-  color: var(--keyline-text-primary);
-}
-
-.pp-foot-btn[aria-pressed="true"] {
-  color: var(--keyline-accent);
-  background: var(--pp-accent-soft);
-}
-
-.pp-foot-btn[aria-current="page"] {
-  background: var(--pp-nav-active-bg);
-  box-shadow: var(--pp-nav-active-shadow);
-  color: var(--keyline-text-primary);
-  font-weight: var(--keyline-font-weight-semibold);
-}
-
-.pp-foot-btn[aria-current="page"] svg {
-  color: var(--keyline-accent);
-  opacity: 1;
+  padding: 0 12px;
+  font-size: 12.5px;
 }
 
 /* ============================================================================
-   Floating Translucent Workspace Sheet (Right 80%)
+   Floating Translucent Workspace Sheet (Uniform 8px Liquid Glass Framing)
    ============================================================================ */
 
 .pp-main {
@@ -289,7 +233,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  margin: 8px 8px 8px 0;
+  margin: 0 8px 8px 8px;
   border-radius: var(--pp-radius-sheet);
   border: 1px solid var(--pp-sheet-border);
   background: var(--pp-sheet-bg);
@@ -1020,7 +964,7 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-chat-rail {
-  width: 248px;
+  width: 260px;
   flex: none;
   border-right: 1px solid var(--pp-hairline);
   background: var(--pp-inspector-bg);
@@ -1032,7 +976,7 @@ button.pp-list-row[aria-selected="true"] {
 
 .pp-chat-rail-head {
   flex: none;
-  height: 60px;
+  height: 58px;
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -1283,7 +1227,7 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-chat-main > .pp-topbar {
-  height: 60px;
+  height: 58px;
   box-sizing: border-box;
   padding: 0 20px;
 }
