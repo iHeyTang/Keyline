@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type FormEvent, type RefObject } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Button, Modal, SegmentedCapsule, Switch } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact, BackgroundTask,
@@ -9,9 +9,7 @@ import { AgentPreferences } from "../settings/AgentPreferences";
 import { AiPreferences, ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
-import { ShortcutKeys } from "../shared/ShortcutKeys";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
-import { AgentGlyph } from "./AgentGlyph";
 import { AgentTaskStatus } from "./AgentTasks";
 
 export type SettingsPageId = "shortcuts" | "context" | "ai" | "agent";
@@ -73,7 +71,7 @@ function formatShortTime(ts: number): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-function agentCode(agent: AgentProfile): string {
+export function agentCode(agent: AgentProfile): string {
   const slug = agent.slug.replace(/[^a-z0-9]/gi, "").toUpperCase();
   if (slug === "COORDINATOR") return "PM";
   if (slug === "CODER") return "RD";
@@ -82,6 +80,17 @@ function agentCode(agent: AgentProfile): string {
   if (slug === "VIDEO") return "VD";
   if (slug === "PPT") return "PT";
   return slug.slice(0, 2) || "AG";
+}
+
+const AGENT_TONES = ["general", "coordinator", "coder", "ppt", "video", "reviewer"] as const;
+
+export function agentTone(agent?: AgentProfile): string {
+  if (!agent) return "general";
+  const slug = agent.slug.toLowerCase();
+  if ((AGENT_TONES as readonly string[]).includes(slug)) return slug;
+  let hash = 0;
+  for (let i = 0; i < slug.length; i++) hash = (hash * 31 + slug.charCodeAt(i)) | 0;
+  return AGENT_TONES[Math.abs(hash) % AGENT_TONES.length]!;
 }
 
 function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
@@ -104,27 +113,34 @@ function AgentCapsule({ agent, state }: { agent: AgentProfile; state: "busy" | "
 }
 
 /* ============================================================================
-   1. Dashboard View — Inline Glass Dispatch + 2-Col Roster + Runtime & Activity Rail
+   1. Goals & Tasks View — Metrics + Approvals + Goals + Linear List + Inspector
    ============================================================================ */
 
-export function DashboardView({
+export function GoalsTasksView({
   goals,
   tasks,
   agents,
   providers,
   approvals,
   activity,
-  activeRunCounts,
   probing,
-  quickInputRef,
+  selectedTaskId,
+  logsByRun,
+  reviewsByTask,
+  artifactsByTask,
+  onSelectTask,
   onDiscoverCli,
-  onQuickDispatch,
   onResolveApproval,
   onOpenNewGoal,
+  onEditGoal,
+  onToggleGoalStatus,
+  onDeleteGoal,
   onOpenNewTask,
-  onOpenAgentChat,
-  onInspectTask,
-  onNavigate,
+  onStopTask,
+  onRetryTask,
+  onLoadLogs,
+  onLoadReviews,
+  onOpenLink,
 }: {
   goals: GoalRecord[];
   tasks: BackgroundTask[];
@@ -132,108 +148,106 @@ export function DashboardView({
   providers: RuntimeProviderRecord[];
   approvals: ApprovalRequest[];
   activity: ActivityFeedItem[];
-  activeRunCounts: { total: number; byAgent: Record<string, number> };
   probing: boolean;
-  quickInputRef?: RefObject<HTMLInputElement | null>;
+  selectedTaskId: string | null;
+  logsByRun: Record<string, CliLogEntry[]>;
+  reviewsByTask: Record<string, TaskReview[]>;
+  artifactsByTask: Record<string, Artifact[]>;
+  onSelectTask: (taskId: string | null) => void;
   onDiscoverCli: () => void;
-  onQuickDispatch: (text: string) => Promise<void>;
   onResolveApproval: (id: string, status: "approved" | "rejected") => void;
   onOpenNewGoal: () => void;
+  onEditGoal: (goal: GoalRecord) => void;
+  onToggleGoalStatus: (goal: GoalRecord) => void;
+  onDeleteGoal: (goalId: string) => void;
   onOpenNewTask: (assigneeId?: string, goalId?: string) => void;
-  onOpenAgentChat: (agentId: string) => void;
-  onInspectTask: (taskId: string) => void;
-  onNavigate: (section: "dashboard" | "tasks" | "chat" | "team" | "capabilities" | "settings") => void;
+  onStopTask: (taskId: string) => void;
+  onRetryTask: (taskId: string) => void;
+  onLoadLogs: (runId: string) => void;
+  onLoadReviews: (taskId: string) => void;
+  onOpenLink: (url: string) => void;
 }) {
-  const [quickText, setQuickText] = useState("");
-  const [dispatching, setDispatching] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "completed" | "failed">("all");
+  const [goalFilter, setGoalFilter] = useState<string>("all");
+  const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
-  const providersById = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers]);
   const goalsById = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals]);
-  const activeTasks = useMemo(
-    () => tasks.filter((t) => t.status === "running" || t.status === "queued"),
+
+  const activeTaskCount = useMemo(
+    () => tasks.filter((t) => t.status === "running" || t.status === "queued").length,
     [tasks],
   );
-  const shownTasks = activeTasks.length > 0 ? activeTasks.slice(0, 6) : tasks.slice(0, 4);
-  const activeGoals = useMemo(() => goals.filter((g) => g.status === "active"), [goals]);
+  const completedTaskCount = useMemo(
+    () => tasks.filter((t) => t.status === "completed").length,
+    [tasks],
+  );
+  const activeGoalCount = useMemo(() => goals.filter((g) => g.status === "active").length, [goals]);
   const readyRuntimes = providers.filter((p) => p.available).length;
 
-  async function submitQuick(event: FormEvent) {
-    event.preventDefault();
-    const trimmed = quickText.trim();
-    if (!trimmed || dispatching) return;
-    setDispatching(true);
-    try {
-      await onQuickDispatch(trimmed);
-      setQuickText("");
-    } finally {
-      setDispatching(false);
-    }
-  }
+  const filteredTasks = useMemo(() => tasks.filter((t) => {
+    if (goalFilter !== "all" && t.goalId !== goalFilter) return false;
+    if (statusFilter === "active") return t.status === "running" || t.status === "queued";
+    if (statusFilter === "completed") return t.status === "completed";
+    if (statusFilter === "failed") return t.status === "failed" || t.status === "stopped" || t.status === "interrupted";
+    return true;
+  }), [tasks, statusFilter, goalFilter]);
+
+  const selectedTask = useMemo(
+    () => tasks.find((t) => t.id === selectedTaskId) ?? filteredTasks[0] ?? null,
+    [tasks, selectedTaskId, filteredTasks],
+  );
+  const activeGoal = goalFilter !== "all" ? goalsById.get(goalFilter) : undefined;
+  const selectedLogs = selectedTask?.runId ? logsByRun[selectedTask.runId] : undefined;
+  const selectedReviews = selectedTask ? reviewsByTask[selectedTask.id] : undefined;
 
   return (
     <div className="pp-master-detail">
       <section className="pp-stage">
         <header className="pp-topbar">
           <div className="pp-topbar-copy">
-            <h1 className="pp-topbar-title">总览</h1>
+            <h1 className="pp-topbar-title">任务与目标</h1>
             <p className="pp-topbar-sub">
-              <span className="pp-dot" data-state={approvals.length > 0 ? "warn" : "ready"} />
-              <span>{approvals.length > 0 ? `${approvals.length} 项高风险写入待批` : "无待批写入"}</span>
-              <span className="pp-runtime-sep">·</span>
-              <span>{activeTasks.length > 0 ? `${activeTasks.length} 项任务推进中` : "团队待命就绪"}</span>
+              {activeGoal
+                ? `${activeGoal.title} · ${activeGoal.completedTasks}/${activeGoal.totalTasks} 已完成`
+                : `共 ${goals.length} 个目标 · ${tasks.length} 项任务记录${approvals.length > 0 ? ` · ${approvals.length} 项待审批` : ""}`}
             </p>
           </div>
           <div className="pp-topbar-actions">
             <Button variant="glass" onClick={onOpenNewGoal}>新建目标</Button>
-            <button type="button" className="pp-btn-primary" onClick={() => onOpenNewTask()}>
+            <button type="button" className="pp-btn-primary"
+              onClick={() => onOpenNewTask(undefined, goalFilter !== "all" ? goalFilter : undefined)}>
               + 派发任务
             </button>
           </div>
         </header>
 
         <div className="pp-scroll">
-          {/* Inline Glass Command Input — Same DNA as Quick Dispatch Bar */}
-          <form className="pp-inline-dispatch" onSubmit={(e) => { void submitQuick(e); }}>
-            <span className="pp-inline-dispatch-glyph" aria-hidden="true"><AgentGlyph size={18} /></span>
-            <input
-              ref={quickInputRef}
-              value={quickText}
-              aria-label="向 AI 团队下达目标或任务"
-              placeholder="下达新目标或派发任务，输入 @coder / @ppt / @coordinator 指定成员…"
-              disabled={dispatching}
-              onChange={(e) => setQuickText(e.target.value)}
-            />
-            <button type="submit" className="pp-btn-primary" disabled={dispatching || !quickText.trim()}>
-              {dispatching ? "派发中…" : "派单"} <ShortcutKeys keys={["↵"]} aria-hidden />
-            </button>
-          </form>
-
-          {/* Compact Frosted Metric Tiles */}
+          {/* Compact Frosted Metrics Strip */}
           <div className="pp-metrics-grid">
-            <button type="button" className="pp-metric-tile" onClick={() => onNavigate("tasks")}>
+            <button type="button" className="pp-metric-tile" onClick={() => setStatusFilter("active")}>
               <span className="pp-metric-label">活跃任务</span>
-              <span className="pp-metric-num" data-tone={activeTasks.length > 0 ? "accent" : undefined}>
-                {activeTasks.length}
+              <span className="pp-metric-num" data-tone={activeTaskCount > 0 ? "accent" : undefined}>
+                {activeTaskCount}
               </span>
             </button>
-            <button type="button" className="pp-metric-tile" onClick={() => onNavigate("dashboard")}>
+            <button type="button" className="pp-metric-tile" onClick={() => setStatusFilter("all")}>
               <span className="pp-metric-label">待你审批</span>
               <span className="pp-metric-num" data-tone={approvals.length > 0 ? "warn" : undefined}>
                 {approvals.length}
               </span>
             </button>
-            <button type="button" className="pp-metric-tile" onClick={() => onNavigate("team")}>
-              <span className="pp-metric-label">在线成员</span>
-              <span className="pp-metric-num">{agents.length}</span>
-            </button>
-            <button type="button" className="pp-metric-tile" onClick={() => onNavigate("tasks")}>
+            <button type="button" className="pp-metric-tile" onClick={() => setGoalFilter("all")}>
               <span className="pp-metric-label">进行中目标</span>
-              <span className="pp-metric-num">{activeGoals.length}</span>
+              <span className="pp-metric-num">{activeGoalCount}</span>
+            </button>
+            <button type="button" className="pp-metric-tile" onClick={() => setStatusFilter("completed")}>
+              <span className="pp-metric-label">累计完成</span>
+              <span className="pp-metric-num">{completedTaskCount}</span>
             </button>
           </div>
 
-          {/* Approvals only occupy space when there is actual work waiting */}
+          {/* Pending Approvals Queue (only rendered when items exist) */}
           {approvals.length > 0 && (
             <div>
               <div className="pp-section-label">
@@ -265,214 +279,6 @@ export function DashboardView({
               </div>
             </div>
           )}
-
-          {/* Active or Recent Tasks (only renders when tasks exist — zero barren empty rectangles!) */}
-          {shownTasks.length > 0 && (
-            <div>
-              <div className="pp-section-label">
-                <span>{activeTasks.length > 0 ? "正在推进的任务" : "最近任务"}</span>
-                <button type="button" className="pp-text-link" onClick={() => onNavigate("tasks")}>全部任务 →</button>
-              </div>
-              <div className="pp-section-card">
-                {shownTasks.map((task) => {
-                  const assignee = task.assigneeAgentId ? agentsById.get(task.assigneeAgentId) : undefined;
-                  const goal = task.goalId ? goalsById.get(task.goalId) : undefined;
-                  const dotState = task.status === "running" ? "busy"
-                    : task.status === "completed" ? "ready"
-                    : task.status === "failed" ? "error" : "warn";
-                  return (
-                    <button key={task.id} type="button" className="pp-list-row"
-                      onClick={() => onInspectTask(task.id)}>
-                      <div className="pp-row-lead">
-                        <span className="pp-dot" data-state={dotState} />
-                        <div className="pp-row-copy">
-                          <span className="pp-row-title">{task.title}</span>
-                          <span className="pp-row-sub">
-                            {assignee ? `@${assignee.slug}` : "@general"}
-                            {goal ? ` · ${goal.title}` : ""}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="pp-row-trail">
-                        <AgentTaskStatus status={task.status} />
-                        <span className="pp-mono">{formatShortTime(task.updatedAt)}</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Symmetric 2-Column Frosted Glass Agent Grid */}
-          <div>
-            <div className="pp-section-label">
-              <span>AI 团队成员</span>
-              <button type="button" className="pp-text-link" onClick={() => onNavigate("team")}>组织架构与规则 →</button>
-            </div>
-            <div className="pp-roster-grid">
-              {agents.map((a) => {
-                const p = providersById.get(a.runtimeProviderId);
-                const busy = (activeRunCounts.byAgent[a.id] ?? 0) > 0;
-                const state: "busy" | "ready" | "offline" = busy ? "busy" : p?.available ? "ready" : "offline";
-                return (
-                  <button key={a.id} type="button" className="pp-roster-tile"
-                    onClick={() => onOpenAgentChat(a.id)}>
-                    <AgentCapsule agent={a} state={state} />
-                    <div className="pp-roster-copy">
-                      <div className="pp-roster-name">
-                        <span>{a.name}</span>
-                        <span className="pp-mono">@{a.slug}</span>
-                      </div>
-                      <div className="pp-roster-role">{a.roleTitle || a.description || "专职智能体"}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Purposeful Right Rail: Local Runtime Engines + Live Activity Timeline */}
-      <aside className="pp-inspector-pane" aria-label="引擎与动态">
-        <div className="pp-insp-group">
-          <div className="pp-insp-heading">
-            <span>本机执行引擎 ({readyRuntimes}/{providers.length})</span>
-            <button type="button" className="pp-text-link" disabled={probing} onClick={onDiscoverCli}>
-              {probing ? "扫描中…" : "刷新"}
-            </button>
-          </div>
-          {providers.map((p) => (
-            <div key={p.id} className="pp-kv-row">
-              <span className="pp-row-lead" style={{ gap: 7 }}>
-                <span className="pp-dot" data-state={p.available ? "ready" : "offline"} />
-                <span style={{ fontWeight: 500, color: "var(--keyline-text-primary)" }}>{p.name}</span>
-              </span>
-              <span className="pp-mono">
-                {p.kind === "builtin_api"
-                  ? "内置"
-                  : p.detectedVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ?? (p.available ? "就绪" : "离线")}
-              </span>
-            </div>
-          ))}
-        </div>
-
-        <div className="pp-insp-group">
-          <div className="pp-insp-heading">
-            <span>最近动态</span>
-            <span className="pp-mono">{activity.length}</span>
-          </div>
-          {activity.length === 0 ? (
-            <div className="pp-empty-note" style={{ textAlign: "left", padding: "8px 0" }}>
-              在上方输入第一条指令后，所有执行与审校记录将在此实时更新。
-            </div>
-          ) : (
-            <div className="pp-timeline">
-              {activity.slice(0, 12).map((item) => (
-                <div key={item.id} className="pp-timeline-item">
-                  <div className="pp-timeline-title">{item.title}</div>
-                  <div className="pp-timeline-meta">
-                    {item.detail ? `${item.detail} · ` : ""}{formatShortTime(item.createdAt)}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </aside>
-    </div>
-  );
-}
-
-/* ============================================================================
-   2. Goals & Tasks View — Progress Strip + Hairline Table + Right Inspector
-   ============================================================================ */
-
-export function GoalsTasksView({
-  goals,
-  tasks,
-  agents,
-  selectedTaskId,
-  logsByRun,
-  reviewsByTask,
-  artifactsByTask,
-  onSelectTask,
-  onOpenNewGoal,
-  onEditGoal,
-  onToggleGoalStatus,
-  onDeleteGoal,
-  onOpenNewTask,
-  onStopTask,
-  onRetryTask,
-  onLoadLogs,
-  onLoadReviews,
-  onOpenLink,
-}: {
-  goals: GoalRecord[];
-  tasks: BackgroundTask[];
-  agents: AgentProfile[];
-  selectedTaskId: string | null;
-  logsByRun: Record<string, CliLogEntry[]>;
-  reviewsByTask: Record<string, TaskReview[]>;
-  artifactsByTask: Record<string, Artifact[]>;
-  onSelectTask: (taskId: string | null) => void;
-  onOpenNewGoal: () => void;
-  onEditGoal: (goal: GoalRecord) => void;
-  onToggleGoalStatus: (goal: GoalRecord) => void;
-  onDeleteGoal: (goalId: string) => void;
-  onOpenNewTask: (assigneeId?: string, goalId?: string) => void;
-  onStopTask: (taskId: string) => void;
-  onRetryTask: (taskId: string) => void;
-  onLoadLogs: (runId: string) => void;
-  onLoadReviews: (taskId: string) => void;
-  onOpenLink: (url: string) => void;
-}) {
-  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "completed" | "failed">("all");
-  const [goalFilter, setGoalFilter] = useState<string>("all");
-  const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
-
-  const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
-  const goalsById = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals]);
-
-  const filteredTasks = useMemo(() => tasks.filter((t) => {
-    if (goalFilter !== "all" && t.goalId !== goalFilter) return false;
-    if (statusFilter === "active") return t.status === "running" || t.status === "queued";
-    if (statusFilter === "completed") return t.status === "completed";
-    if (statusFilter === "failed") return t.status === "failed" || t.status === "stopped" || t.status === "interrupted";
-    return true;
-  }), [tasks, statusFilter, goalFilter]);
-
-  const selectedTask = useMemo(
-    () => tasks.find((t) => t.id === selectedTaskId) ?? filteredTasks[0] ?? null,
-    [tasks, selectedTaskId, filteredTasks],
-  );
-  const activeGoal = goalFilter !== "all" ? goalsById.get(goalFilter) : undefined;
-  const selectedLogs = selectedTask?.runId ? logsByRun[selectedTask.runId] : undefined;
-  const selectedReviews = selectedTask ? reviewsByTask[selectedTask.id] : undefined;
-
-  return (
-    <div className="pp-master-detail">
-      <section className="pp-stage">
-        <header className="pp-topbar">
-          <div className="pp-topbar-copy">
-            <h1 className="pp-topbar-title">目标与任务</h1>
-            <p className="pp-topbar-sub">
-              {activeGoal
-                ? `${activeGoal.title} · ${activeGoal.completedTasks}/${activeGoal.totalTasks} 已完成`
-                : `共 ${goals.length} 个目标 · ${tasks.length} 项任务记录`}
-            </p>
-          </div>
-          <div className="pp-topbar-actions">
-            <Button variant="glass" onClick={onOpenNewGoal}>新建目标</Button>
-            <button type="button" className="pp-btn-primary"
-              onClick={() => onOpenNewTask(undefined, goalFilter !== "all" ? goalFilter : undefined)}>
-              + 派发任务
-            </button>
-          </div>
-        </header>
-
-        <div className="pp-scroll">
           {goals.length > 0 && (
             <div>
               <div className="pp-section-label">
@@ -574,9 +380,54 @@ export function GoalsTasksView({
         </div>
       </section>
 
-      <aside className="pp-inspector-pane" aria-label="任务详情检查器">
+      <aside className="pp-inspector-pane" aria-label="任务详情与引擎动态">
         {!selectedTask ? (
-          <div className="pp-empty-note">点击左侧任意任务查看指令、审校记录、运行日志与交付产物。</div>
+          <>
+            <div className="pp-insp-group">
+              <div className="pp-insp-heading">
+                <span>本机执行引擎 ({readyRuntimes}/{providers.length})</span>
+                <button type="button" className="pp-text-link" disabled={probing} onClick={onDiscoverCli}>
+                  {probing ? "扫描中…" : "刷新"}
+                </button>
+              </div>
+              {providers.map((p) => (
+                <div key={p.id} className="pp-kv-row">
+                  <span className="pp-row-lead" style={{ gap: 7 }}>
+                    <span className="pp-dot" data-state={p.available ? "ready" : "offline"} />
+                    <span style={{ fontWeight: 500, color: "var(--keyline-text-primary)" }}>{p.name}</span>
+                  </span>
+                  <span className="pp-mono">
+                    {p.kind === "builtin_api"
+                      ? "内置"
+                      : p.detectedVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ?? (p.available ? "就绪" : "离线")}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="pp-insp-group">
+              <div className="pp-insp-heading">
+                <span>最近动态</span>
+                <span className="pp-mono">{activity.length}</span>
+              </div>
+              {activity.length === 0 ? (
+                <div className="pp-empty-note" style={{ textAlign: "left", padding: "8px 0" }}>
+                  在消息页对话或派发任务后，所有执行与审校记录将在此实时更新。
+                </div>
+              ) : (
+                <div className="pp-timeline">
+                  {activity.slice(0, 12).map((item) => (
+                    <div key={item.id} className="pp-timeline-item">
+                      <div className="pp-timeline-title">{item.title}</div>
+                      <div className="pp-timeline-meta">
+                        {item.detail ? `${item.detail} · ` : ""}{formatShortTime(item.createdAt)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
         ) : (
           <>
             <div className="pp-insp-top">

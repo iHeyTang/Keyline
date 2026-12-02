@@ -242,7 +242,7 @@ export function Launcher() {
     if (busy) return;
     const { body, agentId, channelId, label } = resolveRecipient(text);
     if (!body && !image) {
-      await openDesk({ section: "dashboard" });
+      await openDesk({ section: "chat" });
       return;
     }
     setBusy(true);
@@ -387,7 +387,7 @@ export function Launcher() {
           title={`打开 Keyline 指挥台 (${mac ? "⌘↵" : "Ctrl+↵"})`}
           aria-label="打开 Keyline 指挥台"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => { void openDesk({ section: "dashboard" }); }}>
+          onClick={() => { void openDesk({ section: "chat" }); }}>
           <AgentGlyph size={21} />
         </button>
         {selectedTarget.label && (
@@ -459,7 +459,7 @@ export function Launcher() {
           {(activeRuns > 0 || pendingApprovals > 0) && (
             <Button variant="glass"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => { void openDesk({ section: pendingApprovals > 0 ? "dashboard" : "tasks" }); }}>
+              onClick={() => { void openDesk({ section: "tasks" }); }}>
               {pendingApprovals > 0 ? `${pendingApprovals} 待批` : ""}
               {pendingApprovals > 0 && activeRuns > 0 ? " · " : ""}
               {activeRuns > 0 ? `${activeRuns} 运行中` : ""}
@@ -467,7 +467,7 @@ export function Launcher() {
           )}
           <Button variant="glass"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => { void openDesk({ section: "dashboard" }); }}>
+            onClick={() => { void openDesk({ section: "chat" }); }}>
             指挥台 <ShortcutKeys keys={[mac ? "⌘" : "Ctrl", "↵"]} aria-hidden />
           </Button>
         </div>
