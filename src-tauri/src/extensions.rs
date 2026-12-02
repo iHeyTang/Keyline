@@ -235,8 +235,11 @@ pub async fn import_extension(window: WebviewWindow) -> Result<Option<Imported>,
 }
 
 pub(crate) fn ensure_manager_window(window: &WebviewWindow) -> Result<(), String> {
-    if window.label() != MANAGER_WINDOW_LABEL {
-        return Err("请在扩展管理中操作。".into());
+    if !matches!(
+        window.label(),
+        MANAGER_WINDOW_LABEL | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    ) {
+        return Err("请在扩展管理或指挥台中操作。".into());
     }
     Ok(())
 }

@@ -8,7 +8,7 @@ import {
 
 export type BackgroundTaskInput = Pick<BackgroundTask,
   "title" | "text" | "sourceRunId" | "sourceMessageId" | "channelId" | "assigneeAgentId" |
-  "creatorAgentId" | "reviewerAgentId" | "parentTaskId" | "workspaceMode" | "workspacePath" |
+  "creatorAgentId" | "reviewerAgentId" | "parentTaskId" | "goalId" | "workspaceMode" | "workspacePath" |
   "maxReviewRounds" | "priority"
 > & {
   requestId: string;
@@ -26,7 +26,7 @@ interface WorkRun {
 
 type TaskRow = Omit<BackgroundTask,
   "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
-  "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
+  "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" | "goalId" |
   "workspaceMode" | "workspacePath" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "finishedAt" | "error"
 > & {
@@ -41,6 +41,7 @@ type TaskRow = Omit<BackgroundTask,
   creatorAgentId: string | null;
   reviewerAgentId: string | null;
   parentTaskId: string | null;
+  goalId: string | null;
   workspaceMode: WorkspacePolicy | null;
   workspacePath: string | null;
   reviewRound: number | null;
@@ -66,7 +67,8 @@ type ScheduleRow = Omit<TaskSchedule,
 const DISCUSSION_ONLY = "(background_tasks.mode IS 'foreground' AND substr(background_tasks.request_id, 1, 6) = 'topic:')";
 const taskColumns = `id, title, text, status, run_id AS runId, source_run_id AS sourceRunId,
   channel_id AS channelId, assignee_agent_id AS assigneeAgentId, creator_agent_id AS creatorAgentId,
-  reviewer_agent_id AS reviewerAgentId, parent_task_id AS parentTaskId, workspace_mode AS workspaceMode,
+  reviewer_agent_id AS reviewerAgentId, parent_task_id AS parentTaskId, goal_id AS goalId,
+  workspace_mode AS workspaceMode,
   workspace_path AS workspacePath, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
   priority,
   mode, COALESCE(source_message_id, (SELECT user_id FROM runs WHERE id = background_tasks.source_run_id)) AS sourceMessageId,
@@ -87,7 +89,7 @@ const scheduleColumns = `id, title, text, starts_at AS startsAt, time_zone AS ti
 
 function taskFromRow({
   mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
-  channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId,
+  channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId, goalId,
   workspaceMode, workspacePath, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, ...task
 }: TaskRow): BackgroundTask {
@@ -104,6 +106,7 @@ function taskFromRow({
     ...(creatorAgentId ? { creatorAgentId } : {}),
     ...(reviewerAgentId ? { reviewerAgentId } : {}),
     ...(parentTaskId ? { parentTaskId } : {}),
+    ...(goalId ? { goalId } : {}),
     ...(workspaceMode ? { workspaceMode } : {}),
     ...(workspacePath ? { workspacePath } : {}),
     ...(reviewRound ? { reviewRound } : {}),
@@ -226,6 +229,7 @@ export class BackgroundStore {
       ["creator_agent_id", "TEXT"],
       ["reviewer_agent_id", "TEXT"],
       ["parent_task_id", "TEXT"],
+      ["goal_id", "TEXT"],
       ["workspace_mode", "TEXT NOT NULL DEFAULT 'isolated_dir'"],
       ["workspace_path", "TEXT"],
       ["review_round", "INTEGER NOT NULL DEFAULT 0"],
@@ -249,6 +253,7 @@ export class BackgroundStore {
       CREATE INDEX IF NOT EXISTS background_tasks_channel_idx ON background_tasks(channel_id, status, updated_at);
       CREATE INDEX IF NOT EXISTS background_tasks_assignee_idx ON background_tasks(assignee_agent_id, status);
       CREATE INDEX IF NOT EXISTS background_tasks_parent_idx ON background_tasks(parent_task_id);
+      CREATE INDEX IF NOT EXISTS background_tasks_goal_idx ON background_tasks(goal_id);
       CREATE INDEX IF NOT EXISTS task_schedules_channel_idx ON task_schedules(channel_id, enabled, next_at);
     `);
     // Earlier discussion replies could take ownership of the original task record.
@@ -288,20 +293,28 @@ export class BackgroundStore {
     const {
       requestId, title, text, sourceRunId, sourceMessageId, attachments = [],
       channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, creatorAgentId, reviewerAgentId,
-      parentTaskId, workspaceMode = "isolated_dir", workspacePath, maxReviewRounds = 3, priority = 0,
+      parentTaskId, goalId, workspaceMode = "isolated_dir", workspacePath, maxReviewRounds = 3, priority = 0,
     } = input;
     this.db.prepare(`INSERT INTO background_tasks
       (id, request_id, title, text, attachments, status, source_run_id, source_message_id,
-       channel_id, assignee_agent_id, creator_agent_id, reviewer_agent_id, parent_task_id,
+       channel_id, assignee_agent_id, creator_agent_id, reviewer_agent_id, parent_task_id, goal_id,
        workspace_mode, workspace_path, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(randomUUID(), requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, assigneeAgentId ?? null, creatorAgentId ?? null,
-        reviewerAgentId ?? null, parentTaskId ?? null, workspaceMode, workspacePath ?? null,
+        reviewerAgentId ?? null, parentTaskId ?? null, goalId ?? null, workspaceMode, workspacePath ?? null,
         maxReviewRounds, priority, schedule?.id ?? null, schedule?.at ?? null, at, at);
     return this.findRequest(requestId)!;
+  }
+
+  listAllTasks(limit = 80): BackgroundTask[] {
+    const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE ${HAS_VISIBLE_WORK}
+      ORDER BY CASE WHEN status = 'running' THEN 0 WHEN status = 'queued' THEN 1 ELSE 2 END, updated_at DESC
+      LIMIT ?`).all(Math.max(1, Math.min(200, limit))) as unknown as TaskRow[];
+    return rows.map(taskFromRow);
   }
 
   createForegroundTask(input: BackgroundTaskInput, run: WorkRun, at: number) {

@@ -377,26 +377,77 @@ fn handoff_context(
         return Err("随境面板当前未打开。".into());
     }
     let state = app.state::<ContextPanel>();
+    if let HandoffTarget::Agent {
+        agent_id,
+        channel_id,
+        prompt_text,
+        send_immediately,
+    } = target
+    {
+        let snapshot = {
+            let mut active = state.0.lock().unwrap();
+            let context = active
+                .as_mut()
+                .filter(|context| context.id == context_id && !context.handing_off)
+                .ok_or("随境内容已更新，请重新打开。")?;
+            if prompt_text.as_deref().is_none_or(|t| t.trim().is_empty())
+                && context.snapshot.selected_image.is_none()
+                && context.snapshot.selected_files.is_empty()
+                && context
+                    .snapshot
+                    .selected_text
+                    .as_deref()
+                    .is_none_or(|text| text.trim().is_empty())
+            {
+                return Err("当前没有可交给 Agent 的选中内容。".into());
+            }
+            context.handing_off = true;
+            context.snapshot.clone()
+        };
+        app.state::<agent::AgentState>()
+            .remember_context(&context_id, &snapshot);
+        let mut attachments = Vec::new();
+        if !(snapshot.app_id == "com.apple.finder" && !snapshot.selected_files.is_empty()) {
+            if let Some(image) = &snapshot.selected_image {
+                attachments.push(serde_json::json!({
+                    "id": image.id,
+                    "name": image.name,
+                    "type": image.mime,
+                    "contextId": context_id,
+                }));
+            }
+        }
+        for file in &snapshot.selected_files {
+            attachments.push(serde_json::json!({
+                "id": file.id,
+                "name": file.name,
+                "type": file.mime,
+                "contextId": context_id,
+            }));
+        }
+        let draft_text = prompt_text
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| snapshot.selected_text.clone())
+            .unwrap_or_default();
+        let payload = serde_json::json!({
+            "section": "chat",
+            "agentId": agent_id,
+            "channelId": channel_id,
+            "draftText": draft_text,
+            "sendImmediately": send_immediately.unwrap_or(false),
+            "attachments": attachments,
+        });
+        if let Err(error) = close_panel(window, false) {
+            eprintln!("Could not close context after agent handoff: {error}");
+        }
+        return show_agent_workspace_window(app, Some(payload)).map_err(|error| error.to_string());
+    }
     let (source_focus, inherits_launcher_focus) = {
         let mut active = state.0.lock().unwrap();
         let context = active
             .as_mut()
             .filter(|context| context.id == context_id && !context.handing_off)
             .ok_or("随境内容已更新，请重新打开。")?;
-        if matches!(
-            &target,
-            HandoffTarget::Agent { prompt_text, .. }
-                if prompt_text.as_deref().is_none_or(|text| text.trim().is_empty())
-        ) && context.snapshot.selected_image.is_none()
-            && context.snapshot.selected_files.is_empty()
-            && context
-                .snapshot
-                .selected_text
-                .as_deref()
-                .is_none_or(|text| text.trim().is_empty())
-        {
-            return Err("当前没有可交给 Agent 的选中内容。".into());
-        }
         // Showing the launcher can deliver a native focus-loss event synchronously.
         context.handing_off = true;
         (
@@ -984,9 +1035,9 @@ async fn show_extension_manager(app: AppHandle) -> Result<(), String> {
 
 fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let builder = WebviewWindowBuilder::new(app, AGENT_WORKSPACE_WINDOW_LABEL, WebviewUrl::default())
-        .title("Keyline 多智能体工作台")
-        .inner_size(1180.0, 760.0)
-        .min_inner_size(840.0, 560.0)
+        .title("Keyline 指挥台")
+        .inner_size(1220.0, 780.0)
+        .min_inner_size(880.0, 580.0)
         .center()
         .visible(false)
         .focused(false);
@@ -1340,24 +1391,17 @@ pub fn run() {
             platform::configure_window(&context_window)?;
             build_management_window(app.handle(), "settings", "Keyline 设置")?;
 
-            let open = MenuItem::with_id(app, "open", "打开 Keyline", true, None::<&str>)?;
             let workspace_item = MenuItem::with_id(
                 app,
                 AGENT_WORKSPACE_WINDOW_LABEL,
-                "多智能体工作台…",
+                "打开 Keyline 指挥台",
                 true,
                 None::<&str>,
             )?;
+            let open = MenuItem::with_id(app, "open", "唤出闪派指令框", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Keyline 设置…", true, None::<&str>)?;
-            let extensions = MenuItem::with_id(
-                app,
-                extensions::MANAGER_WINDOW_LABEL,
-                "扩展管理…",
-                true,
-                None::<&str>,
-            )?;
             let quit = MenuItem::with_id(app, "quit", "退出 Keyline", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &workspace_item, &settings, &extensions, &quit])?;
+            let menu = Menu::with_items(app, &[&workspace_item, &open, &settings, &quit])?;
             #[cfg(target_os = "macos")]
             let icon = tauri::include_image!("icons/status-template@2x.png");
             #[cfg(not(target_os = "macos"))]
@@ -1536,14 +1580,26 @@ pub fn run() {
                     eprintln!("Could not start Agent scheduler: {error}");
                 }
                 if std::env::args_os().any(|arg| arg == "--show") {
-                    request_show(app);
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Err(error) = show_agent_workspace_window(&handle, None) {
+                            eprintln!("Could not show Keyline workspace: {error}");
+                        }
+                    });
                 }
             }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen {
                 has_visible_windows: false,
                 ..
-            } => request_show(app),
+            } => {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Err(error) = show_agent_workspace_window(&handle, None) {
+                        eprintln!("Could not show Keyline workspace on reopen: {error}");
+                    }
+                });
+            }
             _ => {}
         });
 }

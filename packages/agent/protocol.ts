@@ -61,10 +61,60 @@ export interface AgentMcpPolicy {
   extensions: boolean;
 }
 
+export type AgentContextResource = "text" | "code" | "image" | "file" | "url";
+
+export interface AgentContextRules {
+  enabled: boolean;
+  resources: AgentContextResource[];
+  extensions?: string[];
+  keywords?: string[];
+  actionLabel?: string;
+  promptTemplate?: string;
+}
+
+export type GoalStatus = "active" | "paused" | "completed" | "archived";
+
+export interface GoalRecord {
+  id: string;
+  title: string;
+  description: string;
+  status: GoalStatus;
+  ownerAgentId?: string;
+  parentGoalId?: string;
+  totalTasks: number;
+  completedTasks: number;
+  runningTasks: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GoalInput {
+  id?: string;
+  title: string;
+  description?: string;
+  status?: GoalStatus;
+  ownerAgentId?: string;
+  parentGoalId?: string;
+}
+
+export interface ActivityFeedItem {
+  id: string;
+  kind: "task" | "approval" | "review" | "mail";
+  title: string;
+  detail?: string;
+  status: string;
+  agentId?: string;
+  channelId?: string;
+  taskId?: string;
+  createdAt: number;
+}
+
 export interface AgentProfile {
   id: string;
   slug: string;
   name: string;
+  roleTitle?: string;
+  reportsToAgentId?: string;
   description: string;
   avatar: AgentAvatar;
   runtimeProviderId: string;
@@ -75,6 +125,7 @@ export interface AgentProfile {
   skillIds: string[];
   extensionIds: string[];
   mcpPolicy: AgentMcpPolicy;
+  contextRules?: AgentContextRules;
   memoryMode: AgentMemoryMode;
   maxConcurrency: number;
   isBuiltin: boolean;
@@ -87,6 +138,8 @@ export interface AgentProfileInput {
   id?: string;
   slug: string;
   name: string;
+  roleTitle?: string;
+  reportsToAgentId?: string;
   description?: string;
   avatar?: AgentAvatar;
   runtimeProviderId?: string;
@@ -97,6 +150,7 @@ export interface AgentProfileInput {
   skillIds?: string[];
   extensionIds?: string[];
   mcpPolicy?: Partial<AgentMcpPolicy>;
+  contextRules?: AgentContextRules;
   memoryMode?: AgentMemoryMode;
   maxConcurrency?: number;
 }
@@ -451,6 +505,7 @@ export interface BackgroundTask {
   creatorAgentId?: string;
   reviewerAgentId?: string;
   parentTaskId?: string;
+  goalId?: string;
   workspaceMode?: WorkspacePolicy;
   workspacePath?: string;
   reviewRound?: number;
