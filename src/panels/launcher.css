@@ -70,6 +70,38 @@
   opacity: .84;
 }
 
+.dispatch-submit-btn {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: var(--keyline-radius-pill);
+  background: var(--system-accent);
+  color: #ffffff;
+  font-size: var(--keyline-font-size-label);
+  font-weight: var(--keyline-font-weight-medium);
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+.dispatch-submit-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.dispatch-submit-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dispatch-submit-btn kbd {
+  color: inherit;
+  opacity: 0.85;
+}
+
 .dispatch-mentions {
   flex: 1;
   min-height: 0;

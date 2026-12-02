@@ -408,10 +408,10 @@ export function Launcher() {
             if (feedback) setFeedback(null);
           }}
         />
-        <Button variant="glass" disabled={busy}
+        <button type="button" className="dispatch-submit-btn" disabled={busy}
           onClick={() => { void dispatch(false); }}>
           {mode === "task" ? "派单" : "发送"} <ShortcutKeys keys={["↵"]} aria-hidden />
-        </Button>
+        </button>
       </div>
 
       {pickerOpen && (
