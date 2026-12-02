@@ -197,7 +197,6 @@ export function Launcher() {
   const openDesk = useCallback(async (target: Record<string, unknown> = {}) => {
     try {
       await invoke("agent_workspace_open", { target });
-      await invoke("dismiss_launcher").catch(() => {});
     } catch (failure) {
       setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开指挥台。" });
     }

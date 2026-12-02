@@ -696,6 +696,8 @@ fn open_panel(window: &WebviewWindow, new_session: bool) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     let shown = if window.label() == "context" {
         platform::show_context_menu(window)
+    } else if window.label() == "launcher" {
+        platform::focus_interactive_window(window)
     } else {
         window.show().and_then(|()| window.set_focus())
     };
@@ -972,10 +974,10 @@ fn reveal_management_window(app: &AppHandle, window: &WebviewWindow) -> tauri::R
             close_panel(&window, false)?;
         }
     }
-    window.show()?;
     if window.is_minimized()? {
         window.unminimize()?;
     }
+    window.show()?;
     window.set_focus()
 }
 
@@ -1052,9 +1054,35 @@ async fn show_extension_manager(app: AppHandle) -> Result<(), String> {
     }
 }
 
+fn workspace_window_title(app: &AppHandle) -> &'static str {
+    if app.config().identifier == "dev.keyline.launcher.dev" {
+        "Keyline Dev"
+    } else {
+        "Keyline 指挥台"
+    }
+}
+
+fn should_show_workspace_on_launch<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut explicit_show = false;
+    let mut background = false;
+    for arg in args {
+        let value = arg.as_ref();
+        if value == "--show" {
+            explicit_show = true;
+        } else if value == "--background" || value == "--hidden" {
+            background = true;
+        }
+    }
+    explicit_show || !background
+}
+
 fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let builder = WebviewWindowBuilder::new(app, AGENT_WORKSPACE_WINDOW_LABEL, WebviewUrl::default())
-        .title("Keyline 指挥台")
+        .title(workspace_window_title(app))
         .inner_size(1220.0, 780.0)
         .min_inner_size(880.0, 580.0)
         .center()
@@ -1380,7 +1408,9 @@ pub fn run() {
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            app.set_activation_policy(tauri::ActivationPolicy::Regular);
+
+            let _workspace = build_agent_workspace_window(app.handle())?;
 
             let window = app
                 .get_webview_window("launcher")
@@ -1597,7 +1627,7 @@ pub fn run() {
                 {
                     eprintln!("Could not start Agent scheduler: {error}");
                 }
-                if std::env::args_os().any(|arg| arg == "--show") {
+                if should_show_workspace_on_launch(std::env::args_os()) {
                     let handle = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         if let Err(error) = show_agent_workspace_window(&handle, None) {
@@ -1607,10 +1637,7 @@ pub fn run() {
                 }
             }
             #[cfg(target_os = "macos")]
-            RunEvent::Reopen {
-                has_visible_windows: false,
-                ..
-            } => {
+            RunEvent::Reopen { .. } => {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     if let Err(error) = show_agent_workspace_window(&handle, None) {
@@ -1620,4 +1647,22 @@ pub fn run() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_show_workspace_on_launch;
+
+    #[test]
+    fn opens_command_center_by_default_and_respects_background_flags() {
+        assert!(should_show_workspace_on_launch(["keyline"]));
+        assert!(should_show_workspace_on_launch(["keyline", "--show"]));
+        assert!(!should_show_workspace_on_launch(["keyline", "--background"]));
+        assert!(!should_show_workspace_on_launch(["keyline", "--hidden"]));
+        assert!(should_show_workspace_on_launch([
+            "keyline",
+            "--background",
+            "--show"
+        ]));
+    }
 }
