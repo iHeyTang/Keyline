@@ -15,24 +15,29 @@
   --pp-inspector-width: 288px;
   --pp-hairline: color-mix(in srgb, var(--keyline-text-primary) 6%, transparent);
   --pp-hairline-strong: color-mix(in srgb, var(--keyline-text-primary) 11%, transparent);
-  --pp-sheet-bg: rgb(255 255 255 / 80%);
-  --pp-sheet-border: rgb(255 255 255 / 82%);
-  --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 94%), 0 2px 14px rgb(18 24 38 / 5%);
-  --pp-rail-bg: rgb(255 255 255 / 50%);
-  --pp-rail-border: rgb(255 255 255 / 66%);
-  --pp-rail-shadow: inset 0 1px 0 rgb(255 255 255 / 88%), 0 2px 12px rgb(18 24 38 / 4%);
-  --pp-insp-card-bg: rgb(255 255 255 / 54%);
-  --pp-surface: color-mix(in srgb, var(--keyline-text-primary) 2.5%, rgb(255 255 255 / 64%));
-  --pp-surface-strong: rgb(255 255 255 / 88%);
-  --pp-surface-subtle: color-mix(in srgb, var(--keyline-text-primary) 3.8%, transparent);
-  --pp-card-active-bg: rgb(255 255 255 / 90%);
-  --pp-card-active-shadow: inset 0 1px 0 rgb(255 255 255 / 98%), 0 2px 10px rgb(18 24 38 / 7%);
-  --pp-card-hover-bg: rgb(255 255 255 / 46%);
-  --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 9.5%, transparent);
-  --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 14%, transparent);
+  --pp-sheet-bg: rgb(255 255 255 / 64%);
+  --pp-sheet-border: rgb(255 255 255 / 72%);
+  --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 92%), 0 4px 20px rgb(18 24 38 / 6%);
+  --pp-rail-bg: linear-gradient(160deg, rgb(255 255 255 / 12%), transparent 52%, rgb(255 255 255 / 4%));
+  --pp-rail-border: rgb(255 255 255 / 46%);
+  --pp-rail-shadow: inset 0 1px 0 rgb(255 255 255 / 76%), 0 2px 12px rgb(18 24 38 / 5%);
+  --pp-insp-card-bg: rgb(255 255 255 / 42%);
+  --pp-insp-card-border: rgb(255 255 255 / 50%);
+  --pp-surface: rgb(255 255 255 / 46%);
+  --pp-surface-strong: linear-gradient(155deg, rgb(255 255 255 / 88%), rgb(255 255 255 / 62%));
+  --pp-surface-subtle: color-mix(in srgb, var(--keyline-text-primary) 4%, transparent);
+  --pp-search-bg: rgb(255 255 255 / 26%);
+  --pp-search-border: rgb(255 255 255 / 44%);
+  --pp-search-focus-bg: rgb(255 255 255 / 76%);
+  --pp-card-active-bg: linear-gradient(155deg, rgb(255 255 255 / 88%), rgb(255 255 255 / 54%));
+  --pp-card-active-shadow: inset 0 1px 0 rgb(255 255 255 / 96%), 0 3px 12px rgb(18 24 38 / 10%);
+  --pp-card-hover-bg: rgb(255 255 255 / 28%);
+  --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 11%, transparent);
+  --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 18%, transparent);
   --pp-nav-active-bg: linear-gradient(155deg, rgb(255 255 255 / 92%), rgb(255 255 255 / 58%));
   --pp-nav-active-shadow: inset 0 1px 0 rgb(255 255 255 / 96%), 0 2px 10px rgb(18 24 38 / 8%);
-  --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 11%, transparent);
+  --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 13%, rgb(255 255 255 / 22%));
+  --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 72%, transparent);
   --pp-accent-fg: #ffffff;
   --pp-radius-sheet: 18px;
   --pp-radius-card: 13px;
@@ -41,25 +46,31 @@
 
 @media (prefers-color-scheme: dark) {
   :root[data-window="agent-workspace"] {
-    --pp-hairline: rgb(255 255 255 / 7%);
-    --pp-hairline-strong: rgb(255 255 255 / 13%);
-    --pp-sheet-bg: rgb(28 30 36 / 78%);
+    --pp-hairline: rgb(255 255 255 / 8%);
+    --pp-hairline-strong: rgb(255 255 255 / 14%);
+    --pp-sheet-bg: rgb(24 26 32 / 64%);
     --pp-sheet-border: rgb(255 255 255 / 11%);
-    --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 13%), 0 4px 20px rgb(0 0 0 / 28%);
-    --pp-rail-bg: rgb(24 26 32 / 54%);
-    --pp-rail-border: rgb(255 255 255 / 8.5%);
-    --pp-rail-shadow: inset 0 1px 0 rgb(255 255 255 / 9%), 0 4px 18px rgb(0 0 0 / 22%);
-    --pp-insp-card-bg: rgb(255 255 255 / 5.5%);
-    --pp-surface: rgb(255 255 255 / 5%);
-    --pp-surface-strong: rgb(255 255 255 / 9.5%);
-    --pp-surface-subtle: rgb(255 255 255 / 4%);
-    --pp-card-active-bg: rgb(255 255 255 / 13%);
-    --pp-card-active-shadow: inset 0 1px 0 rgb(255 255 255 / 16%), 0 2px 10px rgb(0 0 0 / 24%);
-    --pp-card-hover-bg: rgb(255 255 255 / 6%);
-    --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 18%, transparent);
-    --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 22%, transparent);
+    --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), 0 6px 24px rgb(0 0 0 / 30%);
+    --pp-rail-bg: linear-gradient(160deg, rgb(255 255 255 / 7%), transparent 52%, rgb(255 255 255 / 2%));
+    --pp-rail-border: rgb(255 255 255 / 12%);
+    --pp-rail-shadow: inset 0 1px 0 rgb(255 255 255 / 16%), 0 4px 18px rgb(0 0 0 / 24%);
+    --pp-insp-card-bg: rgb(255 255 255 / 6%);
+    --pp-insp-card-border: rgb(255 255 255 / 9%);
+    --pp-surface: rgb(255 255 255 / 5.5%);
+    --pp-surface-strong: linear-gradient(155deg, rgb(255 255 255 / 13%), rgb(255 255 255 / 7%));
+    --pp-surface-subtle: rgb(255 255 255 / 4.5%);
+    --pp-search-bg: rgb(255 255 255 / 7%);
+    --pp-search-border: rgb(255 255 255 / 11%);
+    --pp-search-focus-bg: rgb(255 255 255 / 13%);
+    --pp-card-active-bg: linear-gradient(155deg, rgb(255 255 255 / 17%), rgb(255 255 255 / 9%));
+    --pp-card-active-shadow: inset 0 1px 0 rgb(255 255 255 / 19%), 0 3px 12px rgb(0 0 0 / 28%);
+    --pp-card-hover-bg: rgb(255 255 255 / 7%);
+    --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 20%, transparent);
+    --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 26%, transparent);
     --pp-nav-active-bg: linear-gradient(155deg, rgb(255 255 255 / 17%), rgb(255 255 255 / 9%));
     --pp-nav-active-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), 0 2px 10px rgb(0 0 0 / 28%);
+    --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 22%, transparent);
+    --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 76%, transparent);
     --pp-accent-fg: #ffffff;
   }
 }
@@ -192,7 +203,7 @@
   border: 0;
   border-radius: 10px;
   background: transparent;
-  color: var(--keyline-text-secondary);
+  color: var(--pp-glass-ink-muted);
   font-size: 13px;
   font-weight: var(--keyline-font-weight-medium);
   text-align: left;
@@ -707,6 +718,7 @@ button.pp-list-row[aria-selected="true"] {
   margin-top: 10px;
   padding: 11px 12px;
   border-radius: 12px;
+  border: 1px solid var(--pp-insp-card-border);
   background: var(--pp-insp-card-bg);
 }
 
@@ -1022,16 +1034,16 @@ button.pp-list-row[aria-selected="true"] {
   height: 30px;
   padding: 0 10px;
   border-radius: var(--keyline-radius-pill);
-  border: 1px solid transparent;
-  background: color-mix(in srgb, var(--keyline-text-primary) 5%, transparent);
-  color: var(--keyline-text-secondary);
+  border: 1px solid var(--pp-search-border);
+  background: var(--pp-search-bg);
+  color: var(--pp-glass-ink-muted);
   transition: border-color 130ms ease, background-color 130ms ease, box-shadow 130ms ease;
 }
 
 .pp-chat-search:focus-within {
-  border-color: color-mix(in srgb, var(--keyline-accent) 34%, transparent);
-  background: var(--pp-surface-strong);
-  box-shadow: 0 1px 6px rgb(18 24 38 / 5%);
+  border-color: color-mix(in srgb, var(--keyline-accent) 36%, transparent);
+  background: var(--pp-search-focus-bg);
+  box-shadow: 0 2px 8px rgb(18 24 38 / 6%);
 }
 
 .pp-chat-search input {
@@ -1120,7 +1132,7 @@ button.pp-list-row[aria-selected="true"] {
   padding: 2px 8px 4px;
   font-size: 11px;
   font-weight: var(--keyline-font-weight-semibold);
-  color: var(--keyline-text-secondary);
+  color: var(--pp-glass-ink-muted);
 }
 
 .pp-conv-row {
@@ -1156,7 +1168,8 @@ button.pp-list-row[aria-selected="true"] {
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--keyline-text-primary) 9%, transparent);
+  background: color-mix(in srgb, var(--keyline-text-primary) 10%, transparent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 45%);
   color: var(--keyline-text-primary);
   font-family: var(--keyline-font-mono);
   font-size: 11.5px;
@@ -1171,22 +1184,23 @@ button.pp-list-row[aria-selected="true"] {
   font-size: 10.5px;
 }
 
-.pp-conv-avatar[data-tone="team"] { background: color-mix(in srgb, #3b82f6 15%, transparent); color: #2563eb; }
-.pp-conv-avatar[data-tone="general"] { background: color-mix(in srgb, #6366f1 14%, transparent); color: #4f46e5; }
-.pp-conv-avatar[data-tone="coordinator"] { background: color-mix(in srgb, #0ea5e9 14%, transparent); color: #0284c7; }
-.pp-conv-avatar[data-tone="coder"] { background: color-mix(in srgb, #10b981 15%, transparent); color: #059669; }
-.pp-conv-avatar[data-tone="ppt"] { background: color-mix(in srgb, #f59e0b 16%, transparent); color: #b45309; }
-.pp-conv-avatar[data-tone="video"] { background: color-mix(in srgb, #a855f7 15%, transparent); color: #7e22ce; }
-.pp-conv-avatar[data-tone="reviewer"] { background: color-mix(in srgb, #ec4899 14%, transparent); color: #be185d; }
+.pp-conv-avatar[data-tone="team"] { background: color-mix(in srgb, #3b82f6 20%, rgb(255 255 255 / 26%)); color: #2563eb; }
+.pp-conv-avatar[data-tone="general"] { background: color-mix(in srgb, #6366f1 19%, rgb(255 255 255 / 26%)); color: #4f46e5; }
+.pp-conv-avatar[data-tone="coordinator"] { background: color-mix(in srgb, #0ea5e9 19%, rgb(255 255 255 / 26%)); color: #0284c7; }
+.pp-conv-avatar[data-tone="coder"] { background: color-mix(in srgb, #10b981 20%, rgb(255 255 255 / 26%)); color: #059669; }
+.pp-conv-avatar[data-tone="ppt"] { background: color-mix(in srgb, #f59e0b 21%, rgb(255 255 255 / 26%)); color: #b45309; }
+.pp-conv-avatar[data-tone="video"] { background: color-mix(in srgb, #a855f7 20%, rgb(255 255 255 / 26%)); color: #7e22ce; }
+.pp-conv-avatar[data-tone="reviewer"] { background: color-mix(in srgb, #ec4899 19%, rgb(255 255 255 / 26%)); color: #be185d; }
 
 @media (prefers-color-scheme: dark) {
-  .pp-conv-avatar[data-tone="team"] { color: #93c5fd; }
-  .pp-conv-avatar[data-tone="general"] { color: #a5b4fc; }
-  .pp-conv-avatar[data-tone="coordinator"] { color: #7dd3fc; }
-  .pp-conv-avatar[data-tone="coder"] { color: #6ee7b7; }
-  .pp-conv-avatar[data-tone="ppt"] { color: #fcd34d; }
-  .pp-conv-avatar[data-tone="video"] { color: #d8b4fe; }
-  .pp-conv-avatar[data-tone="reviewer"] { color: #f9a8d4; }
+  .pp-conv-avatar { box-shadow: inset 0 1px 0 rgb(255 255 255 / 14%); }
+  .pp-conv-avatar[data-tone="team"] { background: color-mix(in srgb, #3b82f6 22%, transparent); color: #93c5fd; }
+  .pp-conv-avatar[data-tone="general"] { background: color-mix(in srgb, #6366f1 22%, transparent); color: #a5b4fc; }
+  .pp-conv-avatar[data-tone="coordinator"] { background: color-mix(in srgb, #0ea5e9 22%, transparent); color: #7dd3fc; }
+  .pp-conv-avatar[data-tone="coder"] { background: color-mix(in srgb, #10b981 22%, transparent); color: #6ee7b7; }
+  .pp-conv-avatar[data-tone="ppt"] { background: color-mix(in srgb, #f59e0b 22%, transparent); color: #fcd34d; }
+  .pp-conv-avatar[data-tone="video"] { background: color-mix(in srgb, #a855f7 22%, transparent); color: #d8b4fe; }
+  .pp-conv-avatar[data-tone="reviewer"] { background: color-mix(in srgb, #ec4899 22%, transparent); color: #f9a8d4; }
 }
 
 .pp-conv-dot {
@@ -1241,7 +1255,7 @@ button.pp-list-row[aria-selected="true"] {
 
 .pp-conv-sub {
   font-size: 11.5px;
-  color: var(--keyline-text-secondary);
+  color: var(--pp-glass-ink-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
