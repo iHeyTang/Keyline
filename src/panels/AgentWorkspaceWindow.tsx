@@ -1016,22 +1016,29 @@ export function AgentWorkspaceWindow({
         <div className="pp-sidebar-head">
           <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
           <div className="pp-sidebar-head-tools">
-            <span className="pp-sidebar-status" title={totalRunning > 0 ? `${totalRunning} 个智能体运行中` : "团队待命就绪"}>
-              <span className="pp-dot" data-state={totalRunning > 0 ? "busy" : "ready"} />
-              <span>{totalRunning > 0 ? `${totalRunning} 运行` : "Keyline"}</span>
-            </span>
-            <button
-              type="button"
-              className="pp-sidebar-icon-btn"
+            {totalRunning > 0 ? (
+              <span className="pp-sidebar-status" data-busy="true" title={`${totalRunning} 个智能体运行中`}>
+                <span className="pp-dot" data-state="busy" />
+                <span>{totalRunning} 运行中</span>
+              </span>
+            ) : (
+              <span className="pp-sidebar-status" title="Keyline · 团队待命就绪">
+                <span>Keyline</span>
+              </span>
+            )}
+            <Button
+              variant="glass"
+              iconOnly
+              className="pp-sidebar-pin"
               title={pinnedTop ? "取消窗口置顶" : "窗口置顶"}
               aria-label={pinnedTop ? "取消窗口置顶" : "窗口置顶"}
               aria-pressed={pinnedTop}
               onClick={() => { void toggleAlwaysOnTop(); }}
             >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M5.2 2.5h5.6l-.8 4 2 2v1.2H4V8.5l2-2-.8-4ZM8 9.7v3.8" />
               </svg>
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -1147,7 +1154,6 @@ export function AgentWorkspaceWindow({
                       }}>
                       <span className="pp-conv-avatar" data-tone="team" aria-hidden="true">
                         <TeamAvatarIcon />
-                        <span className="pp-conv-dot" data-state="ready" />
                       </span>
                       <span className="pp-conv-copy">
                         <span className="pp-conv-top">
@@ -1189,7 +1195,7 @@ export function AgentWorkspaceWindow({
                     }}>
                     <span className="pp-conv-avatar" data-tone={agentTone(ag)} aria-hidden="true">
                       <span>{agentCode(ag)}</span>
-                      <span className="pp-conv-dot" data-state={dotState} />
+                      {dotState !== "ready" && <span className="pp-conv-dot" data-state={dotState} />}
                     </span>
                     <span className="pp-conv-copy">
                       <span className="pp-conv-top">
@@ -1326,12 +1332,11 @@ export function AgentWorkspaceWindow({
                 {currentChannel?.kind === "team" ? (
                   <span className="pp-conv-avatar" data-size="sm" data-tone="team" aria-hidden="true">
                     <TeamAvatarIcon />
-                    <span className="pp-conv-dot" data-state="ready" />
                   </span>
                 ) : (
                   <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(primaryAgent)} aria-hidden="true">
                     <span>{primaryAgent ? agentCode(primaryAgent) : "AI"}</span>
-                    <span className="pp-conv-dot" data-state={primaryAgentDotState} />
+                    {primaryAgentDotState !== "ready" && <span className="pp-conv-dot" data-state={primaryAgentDotState} />}
                   </span>
                 )}
                 <div className="pp-topbar-copy">
