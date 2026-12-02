@@ -331,9 +331,9 @@ export function Launcher() {
       dismiss();
       return;
     }
-    if ((mac ? event.metaKey : event.ctrlKey) && event.key.toLowerCase() === "o") {
+    if ((mac ? event.metaKey : event.ctrlKey) && event.key === ",") {
       event.preventDefault();
-      void openDesk({ section: "dashboard" });
+      void openDesk({ section: "settings" });
       return;
     }
     if (pickerOpen) {
@@ -378,11 +378,18 @@ export function Launcher() {
 
   const activeRuns = overview?.activeRunCounts.total ?? 0;
   const pendingApprovals = overview?.approvals.length ?? 0;
+  const isEmptyInput = !text.trim() && !image;
 
   return (
     <main className="launcher dispatch-bar" onKeyDown={handleKeyDown}>
       <div className="dispatch-input-row search-field">
-        <span className="dispatch-glyph" aria-hidden="true"><AgentGlyph size={21} /></span>
+        <button type="button" className="dispatch-glyph-btn"
+          title={`打开 Keyline 指挥台 (${mac ? "⌘↵" : "Ctrl+↵"})`}
+          aria-label="打开 Keyline 指挥台"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => { void openDesk({ section: "dashboard" }); }}>
+          <AgentGlyph size={21} />
+        </button>
         {selectedTarget.label && (
           <button type="button" className="dispatch-target-pill" title="点击清除指定对象"
             onClick={() => setSelectedTarget({})}>
@@ -396,7 +403,7 @@ export function Launcher() {
           aria-label="向 AI 团队下达指令"
           placeholder={selectedTarget.label
             ? `给 ${selectedTarget.label} 下达指令…`
-            : "下达目标或派发任务，输入 @选择智能体…"}
+            : "下达目标、输入 @选择成员，或直接 ↵ 进入指挥台…"}
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}
@@ -410,7 +417,7 @@ export function Launcher() {
         />
         <button type="button" className="dispatch-submit-btn" disabled={busy}
           onClick={() => { void dispatch(false); }}>
-          {mode === "task" ? "派单" : "发送"} <ShortcutKeys keys={["↵"]} aria-hidden />
+          {isEmptyInput ? "进入指挥台" : mode === "task" ? "派单" : "发送"} <ShortcutKeys keys={["↵"]} aria-hidden />
         </button>
       </div>
 
@@ -461,7 +468,7 @@ export function Launcher() {
           <Button variant="glass"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => { void openDesk({ section: "dashboard" }); }}>
-            指挥台 <ShortcutKeys keys={[mac ? "⌘" : "Ctrl", "O"]} aria-hidden />
+            指挥台 <ShortcutKeys keys={[mac ? "⌘" : "Ctrl", "↵"]} aria-hidden />
           </Button>
         </div>
       </footer>

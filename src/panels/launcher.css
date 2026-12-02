@@ -16,10 +16,26 @@
   flex: none;
 }
 
-.dispatch-glyph {
-  display: flex;
+.dispatch-glyph-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
   color: var(--glass-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.dispatch-glyph-btn:hover {
+  background: var(--glass-selection);
+  color: var(--glass-label);
 }
 
 .dispatch-target-pill {

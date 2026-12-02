@@ -21,13 +21,13 @@ import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentRunError } from "./AgentRunError";
 import {
-  CapabilitiesView, DashboardView, GoalsTasksView, TeamOrgView,
-  type CapabilityItem, type CliLogEntry,
+  CapabilitiesView, DashboardView, GoalsTasksView, SettingsView, TeamOrgView,
+  type CapabilityItem, type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
-export type DeskSection = "dashboard" | "tasks" | "chat" | "team" | "capabilities";
+export type DeskSection = "dashboard" | "tasks" | "chat" | "team" | "capabilities" | "settings";
 
 export interface AgentWorkspaceProps {
   embedded?: boolean;
@@ -58,6 +58,7 @@ interface WorkspaceBundle {
 
 interface WorkspaceOpenTarget {
   section?: DeskSection;
+  settingsPage?: SettingsPageId;
   channelId?: string;
   agentId?: string;
   taskId?: string;
@@ -134,12 +135,15 @@ function readStoredChannel() {
 function readStoredSection(): DeskSection {
   try {
     const raw = localStorage.getItem(LAST_SECTION_KEY);
-    if (raw === "dashboard" || raw === "tasks" || raw === "chat" || raw === "team" || raw === "capabilities") return raw;
+    if (
+      raw === "dashboard" || raw === "tasks" || raw === "chat"
+      || raw === "team" || raw === "capabilities" || raw === "settings"
+    ) return raw;
   } catch { /* ignore */ }
   return "dashboard";
 }
 
-function NavIcon({ kind }: { kind: DeskSection }) {
+function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
   switch (kind) {
     case "dashboard":
       return <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round"><rect x="2" y="2" width="5" height="5" rx="1.2" /><rect x="9" y="2" width="5" height="5" rx="1.2" /><rect x="2" y="9" width="5" height="5" rx="1.2" /><rect x="9" y="9" width="5" height="5" rx="1.2" /></svg>;
@@ -161,6 +165,8 @@ export function AgentWorkspaceWindow({
   onDraftChange,
 }: AgentWorkspaceProps = {}) {
   const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : readStoredSection()));
+  const [settingsPage, setSettingsPage] = useState<SettingsPageId>("shortcuts");
+  const quickInputRef = useRef<HTMLInputElement | null>(null);
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
   const [capabilities, setCapabilities] = useState<CapabilityItem[]>([]);
   const [channelId, setChannelIdState] = useState<string>(() => initialChannelId || readStoredChannel());
@@ -403,7 +409,15 @@ export function AgentWorkspaceWindow({
         setSection("tasks");
         return;
       }
-      if (target.section) setSection(target.section);
+      if (target.settingsPage) {
+        setSettingsPage(target.settingsPage);
+        setSection("settings");
+        return;
+      }
+      if (target.section) {
+        setSection(target.section);
+        if (target.section === "settings") return;
+      }
       let resolvedChannelId = target.channelId;
       if (!resolvedChannelId && target.agentId) {
         const ag = bundle.agents.find((a) => a.id === target.agentId);
@@ -839,7 +853,43 @@ export function AgentWorkspaceWindow({
   const selectedReportsTo = (bundle?.agents ?? []).find((a) => a.id === agentReportsTo);
   const selectedSchedAgent = (bundle?.agents ?? []).find((a) => a.id === schedAgentId);
 
+  useEffect(() => {
+    const mac = navigator.platform.toLowerCase().includes("mac");
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || modal) return;
+      const mod = mac ? event.metaKey : event.ctrlKey;
+      if (!mod || event.altKey || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key === ",") {
+        event.preventDefault();
+        setSection("settings");
+      } else if (key === "1") {
+        event.preventDefault();
+        setSection("dashboard");
+      } else if (key === "2") {
+        event.preventDefault();
+        setSection("tasks");
+      } else if (key === "3") {
+        event.preventDefault();
+        setSection("chat");
+      } else if (key === "4") {
+        event.preventDefault();
+        setSection("team");
+      } else if (key === "5") {
+        event.preventDefault();
+        setSection("capabilities");
+      } else if (key === "k") {
+        event.preventDefault();
+        setSection("dashboard");
+        requestAnimationFrame(() => quickInputRef.current?.focus());
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [modal, setSection]);
+
   const totalRunning = bundle?.activeRunCounts.total ?? 0;
+  const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
 
   return (
     <div className="pp-desk">
@@ -860,6 +910,7 @@ export function AgentWorkspaceWindow({
 
           <nav className="pp-nav">
             <button type="button" className="pp-nav-item"
+              title={`总览 (${macShortcut}1)`}
               aria-current={section === "dashboard" ? "page" : undefined}
               onClick={() => setSection("dashboard")}>
               <NavIcon kind="dashboard" />
@@ -868,6 +919,7 @@ export function AgentWorkspaceWindow({
             </button>
 
             <button type="button" className="pp-nav-item"
+              title={`目标与任务 (${macShortcut}2)`}
               aria-current={section === "tasks" ? "page" : undefined}
               onClick={() => setSection("tasks")}>
               <NavIcon kind="tasks" />
@@ -876,6 +928,7 @@ export function AgentWorkspaceWindow({
             </button>
 
             <button type="button" className="pp-nav-item"
+              title={`对话 (${macShortcut}3)`}
               aria-current={section === "chat" ? "page" : undefined}
               onClick={() => setSection("chat")}>
               <NavIcon kind="chat" />
@@ -883,6 +936,7 @@ export function AgentWorkspaceWindow({
             </button>
 
             <button type="button" className="pp-nav-item"
+              title={`团队架构 (${macShortcut}4)`}
               aria-current={section === "team" ? "page" : undefined}
               onClick={() => setSection("team")}>
               <NavIcon kind="team" />
@@ -891,6 +945,7 @@ export function AgentWorkspaceWindow({
             </button>
 
             <button type="button" className="pp-nav-item"
+              title={`能力连接器 (${macShortcut}5)`}
               aria-current={section === "capabilities" ? "page" : undefined}
               onClick={() => setSection("capabilities")}>
               <NavIcon kind="capabilities" />
@@ -907,12 +962,15 @@ export function AgentWorkspaceWindow({
               <span>{pinnedTop ? "已置顶窗口" : "窗口置顶"}</span>
             </button>
             <button type="button" className="pp-foot-btn"
-              onClick={() => { void invoke("show_settings").catch(() => {}); }}>
+              title={`系统设置 (${macShortcut},)`}
+              aria-current={section === "settings" ? "page" : undefined}
+              onClick={() => setSection("settings")}>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <circle cx="8" cy="8" r="2.2" />
                 <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
               </svg>
               <span>系统设置</span>
+              <span className="pp-foot-shortcut">{macShortcut},</span>
             </button>
           </div>
         </aside>
@@ -930,6 +988,7 @@ export function AgentWorkspaceWindow({
             activity={bundle?.activity ?? []}
             activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
             probing={probing}
+            quickInputRef={quickInputRef}
             onDiscoverCli={() => { void handleDiscoverCli(); }}
             onQuickDispatch={async (rawText) => {
               const leading = rawText.match(/^@([a-z0-9_-]{1,32})\s+([\s\S]*)$/i);
@@ -1037,6 +1096,10 @@ export function AgentWorkspaceWindow({
             onToggleAgentAccess={(agent, extId, grant) => { void handleToggleAgentCapability(agent, extId, grant); }}
             onImportCapability={() => { void handleImportCapability(); }}
           />
+        )}
+
+        {section === "settings" && (
+          <SettingsView page={settingsPage} onChangePage={setSettingsPage} />
         )}
 
         {section === "chat" && (
