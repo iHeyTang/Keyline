@@ -11,7 +11,7 @@
    ============================================================================ */
 
 :root[data-window="agent-workspace"] {
-  --pp-sidebar-width: 204px;
+  --pp-sidebar-width: 82px;
   --pp-inspector-width: 288px;
   --pp-hairline: color-mix(in srgb, var(--keyline-text-primary) 8%, transparent);
   --pp-hairline-strong: color-mix(in srgb, var(--keyline-text-primary) 14%, transparent);
@@ -77,11 +77,11 @@
 .pp-title-drag {
   position: absolute;
   z-index: 6;
-  inset: 0 0 auto 92px;
-  height: 24px;
+  inset: 0 0 auto 82px;
+  height: 20px;
 }
 
-/* Pure Transparent Liquid Glass Left Sidebar */
+/* Slim 82px Feishu / WeChat-style Liquid Glass Icon Rail */
 .pp-sidebar-slot {
   padding: 0;
   height: 100%;
@@ -94,77 +94,91 @@
   height: 100%;
   display: flex;
   flex-direction: column;
+  align-items: center;
   min-height: 0;
-  padding: 58px 12px 14px;
+  padding: 50px 10px 12px;
   background: transparent;
   user-select: none;
 }
 
-.pp-brand {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 2px 10px 12px;
-  margin-bottom: 6px;
-}
-
-.pp-brand-left {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.pp-brand-name {
-  font-size: var(--keyline-font-size-reading);
-  font-weight: 660;
-  letter-spacing: -0.02em;
+.pp-rail-brand {
+  position: relative;
+  appearance: none;
+  border: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: var(--pp-nav-active-bg);
+  box-shadow: var(--pp-nav-active-shadow);
   color: var(--keyline-text-primary);
+  cursor: pointer;
+  transition: transform 130ms ease, box-shadow 130ms ease;
 }
 
-.pp-brand-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-family: var(--keyline-font-mono);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--keyline-status-success);
+.pp-rail-brand:hover {
+  transform: scale(1.03);
+}
+
+.pp-rail-brand:active {
+  transform: scale(0.97);
+}
+
+.pp-rail-brand-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 2px solid var(--keyline-surface-canvas);
+  background: var(--keyline-status-success);
+}
+
+.pp-rail-brand-dot[data-busy="true"] {
+  background: var(--keyline-accent);
 }
 
 .pp-nav {
   flex: 1;
+  width: 100%;
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  gap: 6px;
 }
 
-/* Frosted Liquid Glass Navigation Pill (No harsh solid electric blue bar!) */
+/* Slim Vertical Icon + Tiny Label Navigation Pill */
 .pp-nav-item {
+  position: relative;
   appearance: none;
-  width: 100%;
+  width: 60px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 9px;
-  min-height: 35px;
-  padding: 6px 11px;
+  justify-content: center;
+  gap: 3px;
+  padding: 8px 4px 7px;
   border: 0;
-  border-radius: var(--keyline-radius-pill);
+  border-radius: 13px;
   background: transparent;
   color: var(--keyline-text-secondary);
-  font-size: var(--keyline-font-size-body);
+  font-size: 10.5px;
   font-weight: var(--keyline-font-weight-medium);
-  text-align: left;
+  line-height: 1.15;
+  text-align: center;
   cursor: pointer;
   transition: background 140ms ease, box-shadow 140ms ease, color 140ms ease;
 }
 
 .pp-nav-item svg {
   flex: none;
-  opacity: 0.82;
+  opacity: 0.86;
   transition: color 140ms ease, opacity 140ms ease;
 }
 
@@ -186,58 +200,61 @@
 }
 
 .pp-nav-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pp-nav-count {
-  flex: none;
+.pp-nav-badge {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--keyline-accent);
+  color: #ffffff;
   font-family: var(--keyline-font-mono);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--keyline-text-secondary);
+  font-size: 9.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  line-height: 16px;
+  text-align: center;
 }
 
-.pp-nav-count[data-tone="warn"] {
-  color: var(--keyline-status-warning);
-  font-weight: var(--keyline-font-weight-semibold);
-}
-
-.pp-nav-count[data-tone="accent"] {
-  color: var(--keyline-accent);
-  font-weight: var(--keyline-font-weight-semibold);
+.pp-nav-badge[data-tone="warn"] {
+  background: var(--keyline-status-warning);
 }
 
 .pp-sidebar-foot {
   flex: none;
+  width: 100%;
   margin-top: auto;
   padding-top: 10px;
   border-top: 1px solid var(--pp-hairline);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 5px;
 }
 
 .pp-foot-btn {
   appearance: none;
-  width: 100%;
+  width: 60px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 8px;
-  min-height: 31px;
-  padding: 5px 11px;
+  justify-content: center;
+  gap: 2px;
+  padding: 7px 4px 6px;
   border: 0;
-  border-radius: var(--keyline-radius-pill);
+  border-radius: 12px;
   background: transparent;
   color: var(--keyline-text-secondary);
-  font-size: var(--keyline-font-size-label);
+  font-size: 10px;
   font-weight: var(--keyline-font-weight-medium);
-  text-align: left;
+  line-height: 1.15;
+  text-align: center;
   cursor: pointer;
-  transition: background-color 130ms ease, color 130ms ease;
+  transition: background-color 130ms ease, box-shadow 130ms ease, color 130ms ease;
 }
 
 .pp-foot-btn:hover {
@@ -260,14 +277,6 @@
 .pp-foot-btn[aria-current="page"] svg {
   color: var(--keyline-accent);
   opacity: 1;
-}
-
-.pp-foot-shortcut {
-  margin-left: auto;
-  font-family: var(--keyline-font-mono);
-  font-size: 10.5px;
-  color: var(--keyline-text-secondary);
-  opacity: 0.72;
 }
 
 /* ============================================================================
@@ -433,48 +442,6 @@
 
 .pp-text-link[data-destructive="true"] {
   color: var(--keyline-status-destructive);
-}
-
-/* ============================================================================
-   Inline Quick Dispatch Bar inside Dashboard (Same DNA as Launcher Bar!)
-   ============================================================================ */
-
-.pp-inline-dispatch {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px 8px 14px;
-  border-radius: 16px;
-  border: 1px solid var(--pp-sheet-border);
-  background: var(--pp-surface-strong);
-  box-shadow: var(--pp-nav-active-shadow);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
-}
-
-.pp-inline-dispatch:focus-within {
-  border-color: color-mix(in srgb, var(--keyline-accent) 44%, transparent);
-}
-
-.pp-inline-dispatch-glyph {
-  display: flex;
-  flex: none;
-  color: var(--keyline-text-secondary);
-}
-
-.pp-inline-dispatch input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--keyline-text-primary);
-  caret-color: var(--keyline-accent);
-  font-size: 14px;
-  outline: none;
-}
-
-.pp-inline-dispatch input::placeholder {
-  color: var(--keyline-text-secondary);
-  opacity: 0.82;
 }
 
 /* ============================================================================
@@ -688,57 +655,6 @@ button.pp-list-row[aria-selected="true"] {
 
 .pp-metric-num[data-tone="accent"] { color: var(--keyline-accent); }
 .pp-metric-num[data-tone="warn"] { color: var(--keyline-status-warning); }
-
-/* 2-Column Symmetric Agent Roster Cards (No repetitive Keyline API spam!) */
-.pp-roster-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.pp-roster-tile {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 12px 13px;
-  border: 1px solid var(--pp-hairline);
-  border-radius: var(--pp-radius-card);
-  background: var(--pp-surface);
-  color: var(--keyline-text-primary);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
-}
-
-.pp-roster-tile:hover {
-  background: var(--pp-surface-strong);
-  border-color: var(--pp-hairline-strong);
-  box-shadow: 0 2px 10px rgb(18 24 38 / 5%);
-}
-
-.pp-roster-copy {
-  flex: 1;
-  min-width: 0;
-}
-
-.pp-roster-name {
-  font-size: 13.5px;
-  font-weight: var(--keyline-font-weight-semibold);
-  color: var(--keyline-text-primary);
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.pp-roster-role {
-  margin-top: 2px;
-  font-size: 11.5px;
-  color: var(--keyline-text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /* ============================================================================
    Inspector Content Grammar
@@ -1093,7 +1009,7 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 /* ============================================================================
-   Chat Two-Pane Inside Desk
+   Feishu / WeChat-style Core Chat Workspace (Conversation List + Chat Canvas)
    ============================================================================ */
 
 .pp-chat-layout {
@@ -1104,21 +1020,122 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-chat-rail {
-  width: 216px;
+  width: 248px;
   flex: none;
   border-right: 1px solid var(--pp-hairline);
   background: var(--pp-inspector-bg);
   display: flex;
   flex-direction: column;
-  padding: 16px 10px 12px;
-  overflow-y: auto;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.pp-chat-rail .agent-channel-list.keyline-selection-list {
-  --keyline-selection-list-surface: transparent;
-  --keyline-selection-list-inset: 0;
-  --keyline-selection-list-radius: 0;
-  --keyline-selection-list-group-gap: 14px;
+.pp-chat-rail-head {
+  flex: none;
+  height: 60px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--pp-hairline);
+}
+
+.pp-chat-search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 9px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface);
+  color: var(--keyline-text-secondary);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.pp-chat-search:focus-within {
+  border-color: color-mix(in srgb, var(--keyline-accent) 42%, transparent);
+  background: var(--pp-surface-strong);
+}
+
+.pp-chat-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.pp-chat-search input::placeholder {
+  color: var(--keyline-text-secondary);
+  opacity: 0.82;
+}
+
+.pp-chat-search-clear {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--keyline-text-primary) 12%, transparent);
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pp-chat-search-clear:hover {
+  background: color-mix(in srgb, var(--keyline-text-primary) 20%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.pp-conv-empty-cta {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 9px;
+  border: 1px dashed var(--pp-hairline-strong);
+  border-radius: 11px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.pp-conv-empty-cta:hover {
+  background: var(--keyline-state-hover);
+  border-color: color-mix(in srgb, var(--keyline-accent) 36%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.pp-chat-rail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pp-hairline-strong) transparent;
+  padding: 10px 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pp-conv-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .pp-rail-group-head {
@@ -1131,12 +1148,128 @@ button.pp-list-row[aria-selected="true"] {
   color: var(--keyline-text-secondary);
 }
 
-.pp-chat-rail .keyline-selection-list-item {
+.pp-conv-row {
+  appearance: none;
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  padding: 8px 9px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--keyline-text-primary);
   text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.pp-conv-row:hover {
+  background: var(--keyline-state-hover);
+}
+
+.pp-conv-row[aria-current="true"] {
+  background: var(--pp-row-selected);
+  border-color: var(--pp-row-selected-border);
+}
+
+.pp-conv-avatar {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--keyline-text-primary) 9%, transparent);
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-mono);
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  letter-spacing: 0.02em;
+}
+
+.pp-conv-avatar[data-size="sm"] {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  font-size: 10.5px;
+}
+
+.pp-conv-avatar[data-tone="team"] { background: color-mix(in srgb, #3b82f6 15%, transparent); color: #2563eb; }
+.pp-conv-avatar[data-tone="general"] { background: color-mix(in srgb, #6366f1 14%, transparent); color: #4f46e5; }
+.pp-conv-avatar[data-tone="coordinator"] { background: color-mix(in srgb, #0ea5e9 14%, transparent); color: #0284c7; }
+.pp-conv-avatar[data-tone="coder"] { background: color-mix(in srgb, #10b981 15%, transparent); color: #059669; }
+.pp-conv-avatar[data-tone="ppt"] { background: color-mix(in srgb, #f59e0b 16%, transparent); color: #b45309; }
+.pp-conv-avatar[data-tone="video"] { background: color-mix(in srgb, #a855f7 15%, transparent); color: #7e22ce; }
+.pp-conv-avatar[data-tone="reviewer"] { background: color-mix(in srgb, #ec4899 14%, transparent); color: #be185d; }
+
+@media (prefers-color-scheme: dark) {
+  .pp-conv-avatar[data-tone="team"] { color: #93c5fd; }
+  .pp-conv-avatar[data-tone="general"] { color: #a5b4fc; }
+  .pp-conv-avatar[data-tone="coordinator"] { color: #7dd3fc; }
+  .pp-conv-avatar[data-tone="coder"] { color: #6ee7b7; }
+  .pp-conv-avatar[data-tone="ppt"] { color: #fcd34d; }
+  .pp-conv-avatar[data-tone="video"] { color: #d8b4fe; }
+  .pp-conv-avatar[data-tone="reviewer"] { color: #f9a8d4; }
+}
+
+.pp-conv-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 2px solid var(--keyline-surface-canvas);
+  background: color-mix(in srgb, var(--keyline-text-secondary) 45%, transparent);
+}
+
+.pp-conv-dot[data-state="ready"] { background: var(--keyline-status-success); }
+.pp-conv-dot[data-state="busy"] { background: var(--keyline-accent); }
+
+.pp-conv-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-conv-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pp-conv-name {
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-conv-meta {
+  flex: none;
+  font-family: var(--keyline-font-mono);
+  font-size: 10px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-conv-meta[data-active="true"] {
+  color: var(--keyline-accent);
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pp-conv-sub {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pp-chat-main {
@@ -1149,14 +1282,93 @@ button.pp-list-row[aria-selected="true"] {
   flex-direction: column;
 }
 
+.pp-chat-main > .pp-topbar {
+  height: 60px;
+  box-sizing: border-box;
+  padding: 0 20px;
+}
+
+.pp-chat-head-lead {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.pp-chat-approval-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 20px;
+  border-bottom: 1px solid color-mix(in srgb, var(--keyline-status-warning) 24%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-warning) 9%, transparent);
+  font-size: 12.5px;
+}
+
+.pp-chat-approval-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pp-chat-approval-title {
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-chat-approval-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pp-chat-main .agent-empty .pp-conv-avatar {
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 10px;
+  border-radius: 13px;
+  font-size: 14px;
+}
+
+.pp-starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 14px auto 0;
+  max-width: 560px;
+}
+
+.pp-starter-chip {
+  appearance: none;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: var(--keyline-radius-pill);
+  padding: 6px 13px;
+  background: var(--pp-surface);
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pp-starter-chip:hover {
+  background: var(--pp-surface-strong);
+  border-color: color-mix(in srgb, var(--keyline-accent) 36%, transparent);
+  color: var(--keyline-text-primary);
+}
+
 .pp-chat-main .agent-composer-box {
   border-color: var(--pp-hairline-strong);
   background: var(--pp-surface-strong);
   box-shadow: var(--pp-nav-active-shadow);
-}
-
-.pp-chat-rail .keyline-selection-list-item[aria-pressed="true"] {
-  --selection-list-item-fill: var(--pp-row-selected);
 }
 
 /* ============================================================================
@@ -1246,9 +1458,11 @@ button.pp-list-row[aria-selected="true"] {
   .pp-master-detail {
     grid-template-columns: minmax(0, 1fr);
   }
-  .pp-metrics-grid,
-  .pp-roster-grid {
-    grid-template-columns: 1fr;
+  .pp-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pp-chat-rail {
+    width: 216px;
   }
   .pp-inspector-pane {
     border-left: 0;
