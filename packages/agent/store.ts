@@ -376,6 +376,10 @@ export class AgentStore {
         this.workspace.seedQuickActions(Date.now());
         this.db.exec("PRAGMA user_version = 3;");
       }
+      if (version < 4) {
+        this.workspace.backfillPaperclipFields();
+        this.db.exec("PRAGMA user_version = 4;");
+      }
     });
     this.recover();
   }
@@ -723,6 +727,14 @@ export class AgentStore {
       tasks: tasks.map((task) => this.withTaskResults(task, true)),
       schedules: beforeTaskId ? [] : this.background.schedules(channelId),
     };
+  }
+
+  listAllBackgroundTasks(limit = 80) {
+    return this.background.listAllTasks(limit).map((task) => this.withTaskResults(task, true));
+  }
+
+  listTaskSchedules(channelId?: string) {
+    return this.background.schedules(channelId);
   }
 
   backgroundDetail(id: string, includeDiscussion = true): BackgroundTaskDetail {

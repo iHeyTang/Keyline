@@ -104,6 +104,9 @@ pub(crate) struct BackgroundRequest {
     #[serde(flatten)]
     message: SendRequest,
     title: Option<String>,
+    assignee_agent_id: Option<String>,
+    reviewer_agent_id: Option<String>,
+    goal_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -122,6 +125,10 @@ pub(crate) struct ScheduleDefinition {
     starts_at: i64,
     time_zone: String,
     cadence: ScheduleCadence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -815,6 +822,12 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "quick_action_delete",
     "launcher_pins_get",
     "launcher_pins_set",
+    "goals_list",
+    "goal_upsert",
+    "goal_delete",
+    "activity_feed",
+    "agent_set_extensions",
+    "all_tasks_list",
 ];
 
 #[tauri::command]
@@ -827,7 +840,7 @@ pub(crate) async fn agent_workspace_rpc(
     let allowed_window = matches!(
         label,
         "launcher" | "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
-    ) || (label == "context" && matches!(method.as_str(), "channels_list" | "quick_actions_list"));
+    ) || (label == "context" && matches!(method.as_str(), "channels_list" | "agents_list" | "quick_actions_list"));
     if !allowed_window {
         return Err("当前窗口无权调用工作台接口。".into());
     }
@@ -1132,7 +1145,13 @@ pub(crate) async fn agent_task_move(window: WebviewWindow, run_id: String) -> Re
 #[tauri::command]
 pub(crate) async fn agent_task_submit(window: WebviewWindow, request: BackgroundRequest) -> Reply {
     let app = launcher_only(&window)?;
-    let BackgroundRequest { message, title } = request;
+    let BackgroundRequest {
+        message,
+        title,
+        assignee_agent_id,
+        reviewer_agent_id,
+        goal_id,
+    } = request;
     message.validate()?;
     if title.as_ref().is_some_and(|title| title.len() > 480) {
         return Err("后台任务标题过长。".into());
@@ -1161,6 +1180,18 @@ pub(crate) async fn agent_task_submit(window: WebviewWindow, request: Background
         });
         if let Some(title) = title {
             args["title"] = json!(title);
+        }
+        if let Some(channel_id) = message.channel_id {
+            args["channelId"] = json!(channel_id);
+        }
+        if let Some(assignee) = assignee_agent_id.or(message.agent_id) {
+            args["assigneeAgentId"] = json!(assignee);
+        }
+        if let Some(reviewer) = reviewer_agent_id {
+            args["reviewerAgentId"] = json!(reviewer);
+        }
+        if let Some(goal_id) = goal_id {
+            args["goalId"] = json!(goal_id);
         }
         let response = agent.call_client(&client, "background_submit", args)?;
         agent.consume_attachments(&message.attachments);

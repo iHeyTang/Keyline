@@ -5,10 +5,10 @@ use tauri::{AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewW
 
 use crate::{extensions, platform};
 
-const DEFAULT_WIDTH: f64 = 760.0;
-const DEFAULT_HEIGHT: f64 = 500.0;
-const MIN_WIDTH: f64 = 560.0;
-const MIN_HEIGHT: f64 = 360.0;
+const DEFAULT_WIDTH: f64 = 680.0;
+const DEFAULT_HEIGHT: f64 = 116.0;
+const MIN_WIDTH: f64 = 520.0;
+const MIN_HEIGHT: f64 = 84.0;
 const SAVE_INTERVAL: Duration = Duration::from_millis(250);
 const GEOMETRY_LIMIT: u64 = 8_192;
 
@@ -164,7 +164,7 @@ pub(super) fn restore(window: &WebviewWindow) -> tauri::Result<()> {
         MIN_HEIGHT.min(available.height),
     )))?;
     let size = saved
-        .map(|saved| LogicalSize::new(saved.placement.width, saved.placement.height))
+        .map(|saved| LogicalSize::new(saved.placement.width.clamp(MIN_WIDTH, 820.0), DEFAULT_HEIGHT))
         .unwrap_or(LogicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT));
     apply(window, &monitor, fit(available, size, offsets))?;
     let observed = current(window)?;

@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_RUNTIME_PROVIDER_ID, boundText,
-  type AgentAvatar, type AgentMcpPolicy, type AgentMemoryMode, type AgentProfile, type AgentProfileInput,
+  type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
+  type AgentMcpPolicy, type AgentMemoryMode, type AgentProfile, type AgentProfileInput,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type Channel, type ChannelGuardrails, type ChannelInput, type ChannelKind, type ChannelMember,
   type ChannelMemberInput, type ChannelRole, type ChannelSession, type ChannelSessionStatus,
+  type GoalInput, type GoalRecord, type GoalStatus,
   type LightBrainConfig, type LightBrainMode, type MailboxKind, type MailboxMessage, type MailboxMessageInput,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
@@ -29,6 +31,122 @@ const QUICK_ACTION_TRANSFORMS: QuickActionTransform[] = [
   "strip_formatting", "json_format", "json_minify", "url_decode", "url_encode",
 ];
 const QUICK_ACTION_ACCEPTS: QuickActionAcceptsInput[] = ["any", "text", "image", "none"];
+const GOAL_STATUSES: GoalStatus[] = ["active", "paused", "completed", "archived"];
+const CONTEXT_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "url"];
+
+function normalizeContextRules(value: unknown): AgentContextRules | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const resources = Array.isArray(raw.resources)
+    ? [...new Set(raw.resources.filter((r): r is AgentContextResource =>
+      typeof r === "string" && CONTEXT_RESOURCES.includes(r as AgentContextResource)))]
+    : [];
+  const enabled = typeof raw.enabled === "boolean" ? raw.enabled : resources.length > 0;
+  const extensions = Array.isArray(raw.extensions)
+    ? [...new Set(raw.extensions
+      .filter((s): s is string => typeof s === "string")
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.length > 0 && s.length <= 24)
+      .map((s) => (s.startsWith(".") ? s : `.${s}`)))]
+      .slice(0, 32)
+    : undefined;
+  const keywords = Array.isArray(raw.keywords)
+    ? [...new Set(raw.keywords
+      .filter((s): s is string => typeof s === "string")
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.length > 0 && s.length <= 48))]
+      .slice(0, 32)
+    : undefined;
+  const actionLabel = typeof raw.actionLabel === "string" && raw.actionLabel.trim()
+    ? boundText(raw.actionLabel.trim(), 120)
+    : undefined;
+  const promptTemplate = typeof raw.promptTemplate === "string" && raw.promptTemplate.trim()
+    ? boundText(raw.promptTemplate.trim(), 4_000)
+    : undefined;
+  if (!enabled && resources.length === 0 && !actionLabel && !promptTemplate) return undefined;
+  return {
+    enabled,
+    resources,
+    ...(extensions?.length ? { extensions } : {}),
+    ...(keywords?.length ? { keywords } : {}),
+    ...(actionLabel ? { actionLabel } : {}),
+    ...(promptTemplate ? { promptTemplate } : {}),
+  };
+}
+
+const BUILTIN_PAPERCLIP_META: Record<string, {
+  roleTitle: string;
+  reportsToAgentId?: string;
+  contextRules: AgentContextRules;
+}> = {
+  [DEFAULT_AGENT_ID]: {
+    roleTitle: "全能个人助手",
+    contextRules: {
+      enabled: true,
+      resources: ["text", "url", "image", "file"],
+      actionLabel: "总结要点或解答",
+      promptTemplate: "请阅读并处理以下内容，给出清晰简洁的结果：\n\n{{input}}",
+    },
+  },
+  "agent:coordinator": {
+    roleTitle: "项目总控 (CEO)",
+    contextRules: {
+      enabled: true,
+      resources: ["text", "file", "url"],
+      keywords: ["计划", "方案", "需求", "拆解", "项目", "目标", "roadmap", "spec", "prd"],
+      actionLabel: "拆解目标并分派团队",
+      promptTemplate: "请把以下内容拆解为可执行的目标与团队任务分工：\n\n{{input}}",
+    },
+  },
+  "agent:coder": {
+    roleTitle: "软件研发工程师",
+    reportsToAgentId: "agent:coordinator",
+    contextRules: {
+      enabled: true,
+      resources: ["code", "file"],
+      extensions: [".ts", ".tsx", ".js", ".jsx", ".rs", ".py", ".go", ".java", ".json", ".toml", ".yaml", ".yml", ".sh", ".sql", ".css", ".html", ".diff", ".patch"],
+      keywords: ["error", "exception", "stack", "traceback", "failed", "bug", "panic", "typeerror", "syntaxerror", "报错", "异常"],
+      actionLabel: "分析代码 / 排查报错",
+      promptTemplate: "请分析以下代码或报错的根因，并给出清晰、可直接执行的修复方案：\n\n{{input}}",
+    },
+  },
+  "agent:ppt": {
+    roleTitle: "演示文稿设计师",
+    reportsToAgentId: "agent:coordinator",
+    contextRules: {
+      enabled: true,
+      resources: ["text", "image", "file"],
+      extensions: [".ppt", ".pptx", ".pdf", ".md", ".docx", ".png", ".jpg", ".jpeg", ".webp"],
+      keywords: ["ppt", "汇报", "演示", "大纲", "方案", "slides", "deck"],
+      actionLabel: "提炼 PPT 大纲与版式",
+      promptTemplate: "请基于以下素材整理结构化的 PPT 分页大纲与视觉建议：\n\n{{input}}",
+    },
+  },
+  "agent:video": {
+    roleTitle: "视频策划与制片",
+    reportsToAgentId: "agent:coordinator",
+    contextRules: {
+      enabled: true,
+      resources: ["image", "file", "text"],
+      extensions: [".mp4", ".mov", ".mkv", ".mp3", ".wav", ".srt", ".vtt"],
+      keywords: ["视频", "分镜", "脚本", "口播", "剪辑", "字幕", "video", "script"],
+      actionLabel: "生成视频脚本与分镜",
+      promptTemplate: "请根据以下素材生成视频脚本、镜头分镜与口播建议：\n\n{{input}}",
+    },
+  },
+  "agent:reviewer": {
+    roleTitle: "独立质量审校",
+    reportsToAgentId: "agent:coordinator",
+    contextRules: {
+      enabled: true,
+      resources: ["code", "text", "file"],
+      extensions: [".diff", ".patch", ".md", ".ts", ".rs", ".py"],
+      keywords: ["review", "审校", "检查", "评审", "对比", "diff"],
+      actionLabel: "执行独立质量审校",
+      promptTemplate: "请对以下内容执行独立质量审校，指出逻辑漏洞、风险与修改清单：\n\n{{input}}",
+    },
+  },
+};
 
 const SAFE_ID = /^[a-z0-9][a-z0-9:._-]{0,63}$/i;
 const SAFE_SLUG = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -127,10 +245,12 @@ type ProviderRow = {
 };
 
 type AgentRow = {
-  id: string; slug: string; name: string; description: string; avatar_json: string;
+  id: string; slug: string; name: string; role_title?: string | null; reports_to_agent_id?: string | null;
+  description: string; avatar_json: string;
   runtime_provider_id: string; runtime_override_json: string | null; system_prompt: string;
   default_cwd: string | null; workspace_policy: WorkspacePolicy; skill_ids_json: string;
-  extension_ids_json: string; mcp_policy_json: string; memory_mode: AgentMemoryMode;
+  extension_ids_json: string; mcp_policy_json: string; context_rules_json?: string | null;
+  memory_mode: AgentMemoryMode;
   max_concurrency: number; is_builtin: number; archived: number; created_at: number; updated_at: number;
 };
 
@@ -184,10 +304,15 @@ function providerFromRow(row: ProviderRow): RuntimeProviderRecord {
 }
 
 function agentFromRow(row: AgentRow): AgentProfile {
+  const contextRules = row.context_rules_json
+    ? normalizeContextRules(parseJson<unknown>(row.context_rules_json, null))
+    : undefined;
   return {
     id: row.id,
     slug: row.slug,
     name: row.name,
+    ...(row.role_title ? { roleTitle: row.role_title } : {}),
+    ...(row.reports_to_agent_id ? { reportsToAgentId: row.reports_to_agent_id } : {}),
     description: row.description,
     avatar: parseJson<AgentAvatar>(row.avatar_json, { icon: "sparkles" }),
     runtimeProviderId: row.runtime_provider_id,
@@ -198,6 +323,7 @@ function agentFromRow(row: AgentRow): AgentProfile {
     skillIds: parseJson<string[]>(row.skill_ids_json, []),
     extensionIds: parseJson<string[]>(row.extension_ids_json, []),
     mcpPolicy: normalizeMcpPolicy(parseJson<Partial<AgentMcpPolicy>>(row.mcp_policy_json, {})),
+    ...(contextRules ? { contextRules } : {}),
     memoryMode: row.memory_mode,
     maxConcurrency: row.max_concurrency,
     isBuiltin: Boolean(row.is_builtin),
@@ -441,6 +567,19 @@ export class WorkspaceStore {
         updated_at INTEGER NOT NULL
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS goals (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'completed', 'archived')),
+        owner_agent_id TEXT REFERENCES agents(id),
+        parent_goal_id TEXT REFERENCES goals(id) ON DELETE SET NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS goals_status_idx ON goals(status, updated_at DESC);
+
       CREATE INDEX IF NOT EXISTS quick_actions_order_idx ON quick_actions(pinned DESC, sort_order ASC, created_at ASC);
 
       CREATE INDEX IF NOT EXISTS channels_activity_idx ON channels(archived, pinned DESC, last_activity_at DESC);
@@ -449,6 +588,16 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS task_reviews_task_idx ON task_reviews(task_id, round);
       CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
     `);
+    const agentCols = this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[];
+    if (!agentCols.some(({ name }) => name === "role_title")) {
+      this.db.exec("ALTER TABLE agents ADD COLUMN role_title TEXT NOT NULL DEFAULT ''");
+    }
+    if (!agentCols.some(({ name }) => name === "reports_to_agent_id")) {
+      this.db.exec("ALTER TABLE agents ADD COLUMN reports_to_agent_id TEXT");
+    }
+    if (!agentCols.some(({ name }) => name === "context_rules_json")) {
+      this.db.exec("ALTER TABLE agents ADD COLUMN context_rules_json TEXT NOT NULL DEFAULT '{}'");
+    }
   }
 
   seedDefaults(at: number) {
@@ -546,6 +695,18 @@ export class WorkspaceStore {
       VALUES ('light_brain', ?, ?)`).run(JSON.stringify(DEFAULT_LIGHT_BRAIN_CONFIG), at);
 
     this.seedQuickActions(at);
+    this.backfillPaperclipFields();
+  }
+
+  backfillPaperclipFields() {
+    const updateMeta = this.db.prepare(`UPDATE agents
+      SET role_title = CASE WHEN trim(COALESCE(role_title, '')) = '' THEN ? ELSE role_title END,
+          reports_to_agent_id = CASE WHEN reports_to_agent_id IS NULL THEN ? ELSE reports_to_agent_id END,
+          context_rules_json = CASE WHEN COALESCE(context_rules_json, '{}') IN ('', '{}') THEN ? ELSE context_rules_json END
+      WHERE id = ? AND is_builtin = 1`);
+    for (const [agentId, meta] of Object.entries(BUILTIN_PAPERCLIP_META)) {
+      updateMeta.run(meta.roleTitle, meta.reportsToAgentId ?? null, JSON.stringify(meta.contextRules), agentId);
+    }
   }
 
   seedQuickActions(at: number) {
@@ -760,31 +921,53 @@ export class WorkspaceStore {
       ...(typeof input.avatar?.color === "string" && /^#[0-9a-f]{6}$/i.test(input.avatar.color) ? { color: input.avatar.color } : {}),
     };
     const systemPrompt = assertText(input.systemPrompt ?? "", "角色指令", 32_768, true);
+    const roleTitle = assertText(input.roleTitle ?? "", "职位头衔", 80, true);
+    const reportsToAgentId = input.reportsToAgentId && input.reportsToAgentId !== id
+      ? assertId(input.reportsToAgentId, "汇报对象标识")
+      : null;
     const defaultCwd = assertOptionalPath(input.defaultCwd, "默认工作目录");
     const runtimeOverride = input.runtimeOverride ? JSON.stringify(normalizeJsonObject(input.runtimeOverride, "执行器覆盖参数")) : null;
     const skillIds = assertStringArray(input.skillIds, "技能列表");
     const extensionIds = assertStringArray(input.extensionIds, "扩展白名单");
     const mcpPolicy = normalizeMcpPolicy(input.mcpPolicy);
+    const contextRules = normalizeContextRules(input.contextRules);
+    const existingRow = this.db.prepare("SELECT role_title, reports_to_agent_id, context_rules_json FROM agents WHERE id = ?")
+      .get(id) as { role_title?: string | null; reports_to_agent_id?: string | null; context_rules_json?: string | null } | undefined;
+    const finalRoleTitle = input.roleTitle !== undefined ? roleTitle : (existingRow?.role_title ?? "");
+    const finalReportsTo = input.reportsToAgentId !== undefined ? reportsToAgentId : (existingRow?.reports_to_agent_id ?? null);
+    const finalContextRulesJson = input.contextRules !== undefined
+      ? JSON.stringify(contextRules ?? {})
+      : (existingRow?.context_rules_json ?? "{}");
 
     const existingSlug = this.db.prepare("SELECT id FROM agents WHERE slug = ? AND id != ?").get(slug, id);
     if (existingSlug) throw new Error(`短名 @${slug} 已被其他智能体使用。`);
 
     this.db.prepare(`INSERT INTO agents
-      (id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
-       default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, memory_mode,
+      (id, slug, name, role_title, reports_to_agent_id, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
+       default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, memory_mode,
        max_concurrency, is_builtin, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
-        slug = excluded.slug, name = excluded.name, description = excluded.description,
+        slug = excluded.slug, name = excluded.name, role_title = excluded.role_title,
+        reports_to_agent_id = excluded.reports_to_agent_id, description = excluded.description,
         avatar_json = excluded.avatar_json, runtime_provider_id = excluded.runtime_provider_id,
         runtime_override_json = excluded.runtime_override_json, system_prompt = excluded.system_prompt,
         default_cwd = excluded.default_cwd, workspace_policy = excluded.workspace_policy,
         skill_ids_json = excluded.skill_ids_json, extension_ids_json = excluded.extension_ids_json,
-        mcp_policy_json = excluded.mcp_policy_json, memory_mode = excluded.memory_mode,
-        max_concurrency = excluded.max_concurrency, updated_at = excluded.updated_at`)
-      .run(id, slug, name, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
+        mcp_policy_json = excluded.mcp_policy_json, context_rules_json = excluded.context_rules_json,
+        memory_mode = excluded.memory_mode, max_concurrency = excluded.max_concurrency, updated_at = excluded.updated_at`)
+      .run(id, slug, name, finalRoleTitle, finalReportsTo, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
         systemPrompt, defaultCwd, workspacePolicy, JSON.stringify(skillIds), JSON.stringify(extensionIds),
-        JSON.stringify(mcpPolicy), memoryMode, maxConcurrency, at, at);
+        JSON.stringify(mcpPolicy), finalContextRulesJson, memoryMode, maxConcurrency, at, at);
+    return this.getAgent(id);
+  }
+
+  setAgentExtensions(agentId: string, extensionIds: string[], at = Date.now()): AgentProfile {
+    const id = assertId(agentId, "智能体标识");
+    this.getAgent(id);
+    const clean = [...new Set(assertStringArray(extensionIds, "扩展白名单"))];
+    this.db.prepare("UPDATE agents SET extension_ids_json = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(clean), at, id);
     return this.getAgent(id);
   }
 
@@ -1296,6 +1479,164 @@ export class WorkspaceStore {
     const result = this.db.prepare("DELETE FROM quick_actions WHERE id = ?").run(cleanId);
     return { deleted: Number(result.changes) > 0 };
   }
+
+  // --- Paperclip Goals & Activity Feed ---
+
+  listGoals(includeArchived = false): GoalRecord[] {
+    const where = includeArchived ? "" : "WHERE g.status != 'archived'";
+    const rows = this.db.prepare(`SELECT g.*,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id) AS total_tasks,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.status = 'completed') AS completed_tasks,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.status IN ('running', 'queued')) AS running_tasks
+      FROM goals g ${where}
+      ORDER BY CASE g.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 WHEN 'completed' THEN 2 ELSE 3 END, g.updated_at DESC`)
+      .all() as unknown as GoalRow[];
+    return rows.map(goalFromRow);
+  }
+
+  getGoal(id: string): GoalRecord {
+    const cleanId = assertId(id, "目标标识");
+    const row = this.db.prepare(`SELECT g.*,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id) AS total_tasks,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.status = 'completed') AS completed_tasks,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.status IN ('running', 'queued')) AS running_tasks
+      FROM goals g WHERE g.id = ?`).get(cleanId) as unknown as GoalRow | undefined;
+    if (!row) throw new Error("找不到这个目标。");
+    return goalFromRow(row);
+  }
+
+  upsertGoal(input: GoalInput, at = Date.now()): GoalRecord {
+    const id = input.id ? assertId(input.id, "目标标识") : `goal:${randomUUID().slice(0, 10)}`;
+    const title = assertText(input.title, "目标标题", 160);
+    const description = assertText(input.description ?? "", "目标描述", 2_000, true);
+    const status = input.status ?? "active";
+    if (!GOAL_STATUSES.includes(status)) throw new Error("目标状态无效。");
+    const ownerAgentId = input.ownerAgentId ? assertId(input.ownerAgentId, "负责智能体标识") : null;
+    if (ownerAgentId) this.getAgent(ownerAgentId);
+    const parentGoalId = input.parentGoalId && input.parentGoalId !== id
+      ? assertId(input.parentGoalId, "上级目标标识")
+      : null;
+    this.db.prepare(`INSERT INTO goals
+      (id, title, description, status, owner_agent_id, parent_goal_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title, description = excluded.description, status = excluded.status,
+        owner_agent_id = excluded.owner_agent_id, parent_goal_id = excluded.parent_goal_id,
+        updated_at = excluded.updated_at`)
+      .run(id, title, description, status, ownerAgentId, parentGoalId, at, at);
+    return this.getGoal(id);
+  }
+
+  deleteGoal(id: string): { deleted: boolean } {
+    const cleanId = assertId(id, "目标标识");
+    this.db.prepare("UPDATE background_tasks SET goal_id = NULL WHERE goal_id = ?").run(cleanId);
+    const result = this.db.prepare("DELETE FROM goals WHERE id = ?").run(cleanId);
+    return { deleted: Number(result.changes) > 0 };
+  }
+
+  listActivityFeed(limit = 40): ActivityFeedItem[] {
+    const cap = Math.max(1, Math.min(100, limit));
+    const items: ActivityFeedItem[] = [];
+    const tasks = this.db.prepare(`SELECT id, title, status, assignee_agent_id, channel_id, updated_at, error
+      FROM background_tasks ORDER BY updated_at DESC LIMIT ?`).all(cap) as {
+      id: string; title: string; status: string; assignee_agent_id: string | null;
+      channel_id: string | null; updated_at: number; error: string | null;
+    }[];
+    for (const t of tasks) {
+      items.push({
+        id: `task:${t.id}`,
+        kind: "task",
+        title: t.title,
+        ...(t.error ? { detail: t.error } : {}),
+        status: t.status,
+        ...(t.assignee_agent_id ? { agentId: t.assignee_agent_id } : {}),
+        ...(t.channel_id ? { channelId: t.channel_id } : {}),
+        taskId: t.id,
+        createdAt: t.updated_at,
+      });
+    }
+    const approvals = this.db.prepare(`SELECT id, title, status, agent_id, channel_id, task_id, created_at
+      FROM approval_requests ORDER BY created_at DESC LIMIT ?`).all(cap) as {
+      id: string; title: string; status: string; agent_id: string; channel_id: string; task_id: string | null; created_at: number;
+    }[];
+    for (const ap of approvals) {
+      items.push({
+        id: `approval:${ap.id}`,
+        kind: "approval",
+        title: ap.title,
+        status: ap.status,
+        agentId: ap.agent_id,
+        channelId: ap.channel_id,
+        ...(ap.task_id ? { taskId: ap.task_id } : {}),
+        createdAt: ap.created_at,
+      });
+    }
+    const reviews = this.db.prepare(`SELECT r.id, r.task_id, r.verdict, r.summary, r.reviewer_agent_id, r.created_at, t.title AS task_title
+      FROM task_reviews r LEFT JOIN background_tasks t ON t.id = r.task_id
+      ORDER BY r.created_at DESC LIMIT ?`).all(cap) as {
+      id: string; task_id: string; verdict: string; summary: string; reviewer_agent_id: string; created_at: number; task_title: string | null;
+    }[];
+    for (const rv of reviews) {
+      items.push({
+        id: `review:${rv.id}`,
+        kind: "review",
+        title: rv.task_title ? `审校「${rv.task_title}」` : "任务审校",
+        ...(rv.summary ? { detail: rv.summary } : {}),
+        status: rv.verdict,
+        agentId: rv.reviewer_agent_id,
+        taskId: rv.task_id,
+        createdAt: rv.created_at,
+      });
+    }
+    const mail = this.db.prepare(`SELECT id, subject, kind, from_agent_id, channel_id, task_id, created_at
+      FROM agent_mailbox ORDER BY created_at DESC LIMIT ?`).all(cap) as {
+      id: string; subject: string; kind: string; from_agent_id: string | null; channel_id: string; task_id: string | null; created_at: number;
+    }[];
+    for (const m of mail) {
+      items.push({
+        id: `mail:${m.id}`,
+        kind: "mail",
+        title: m.subject,
+        status: m.kind,
+        ...(m.from_agent_id ? { agentId: m.from_agent_id } : {}),
+        channelId: m.channel_id,
+        ...(m.task_id ? { taskId: m.task_id } : {}),
+        createdAt: m.created_at,
+      });
+    }
+    items.sort((a, b) => b.createdAt - a.createdAt);
+    return items.slice(0, cap);
+  }
+}
+
+interface GoalRow {
+  id: string;
+  title: string;
+  description: string;
+  status: GoalStatus;
+  owner_agent_id: string | null;
+  parent_goal_id: string | null;
+  total_tasks: number;
+  completed_tasks: number;
+  running_tasks: number;
+  created_at: number;
+  updated_at: number;
+}
+
+function goalFromRow(row: GoalRow): GoalRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    status: row.status,
+    ...(row.owner_agent_id ? { ownerAgentId: row.owner_agent_id } : {}),
+    ...(row.parent_goal_id ? { parentGoalId: row.parent_goal_id } : {}),
+    totalTasks: Number(row.total_tasks ?? 0),
+    completedTasks: Number(row.completed_tasks ?? 0),
+    runningTasks: Number(row.running_tasks ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 interface QuickActionRow {

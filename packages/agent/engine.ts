@@ -21,7 +21,7 @@ import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT,
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type MailboxMessageInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
+  type LightBrainConfig, type MailboxMessageInput, type GoalInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
   type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
 } from "./protocol.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
@@ -462,10 +462,39 @@ export class AgentEngine {
           mailbox: this.store.workspace.listMail({ channelId: activeChannel, limit: 50 }),
           quickActions: this.store.workspace.listQuickActions(),
           launcherPins: this.store.workspace.getLauncherPins(),
+          goals: this.store.workspace.listGoals(),
+          allTasks: this.store.listAllBackgroundTasks(80),
+          schedules: this.store.listTaskSchedules(),
+          activity: this.store.workspace.listActivityFeed(40),
           activeRunCounts: this.activeCounts(),
           snapshot: this.snapshot(undefined, activeChannel),
         };
       }
+      case "goals_list":
+        return this.store.workspace.listGoals(Boolean(args.includeArchived));
+      case "goal_upsert": {
+        const saved = this.store.workspace.upsertGoal(args as unknown as GoalInput);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "goal_delete": {
+        const res = this.store.workspace.deleteGoal(validation(args.id, "目标标识", 64));
+        this.publish(this.snapshot());
+        return res;
+      }
+      case "activity_feed":
+        return this.store.workspace.listActivityFeed(typeof args.limit === "number" ? args.limit : 40);
+      case "agent_set_extensions": {
+        const agentId = validation(args.agentId, "智能体标识", 64);
+        const extensionIds = Array.isArray(args.extensionIds)
+          ? args.extensionIds.filter((v): v is string => typeof v === "string")
+          : [];
+        const saved = this.store.workspace.setAgentExtensions(agentId, extensionIds);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "all_tasks_list":
+        return this.store.listAllBackgroundTasks(typeof args.limit === "number" ? args.limit : 80);
       case "quick_actions_list": {
         const surface = args.surface === "launcher" || args.surface === "context" ? args.surface : undefined;
         return this.store.workspace.listQuickActions(surface ? { surface } : {});
@@ -566,6 +595,7 @@ export class AgentEngine {
           ...(typeof args.creatorAgentId === "string" ? { creatorAgentId: args.creatorAgentId } : {}),
           ...(reviewerAgentId ? { reviewerAgentId } : {}),
           ...(typeof args.parentTaskId === "string" ? { parentTaskId: args.parentTaskId } : {}),
+          ...(typeof args.goalId === "string" && args.goalId.trim() ? { goalId: args.goalId.trim() } : {}),
           ...(typeof args.workspaceMode === "string" ? { workspaceMode: args.workspaceMode as "shared" | "isolated_dir" | "git_worktree" } : {}),
           ...(typeof args.workspacePath === "string" ? { workspacePath: args.workspacePath } : {}),
           ...(typeof args.maxReviewRounds === "number" ? { maxReviewRounds: args.maxReviewRounds } : {}),
