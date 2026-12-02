@@ -5,7 +5,7 @@ import {
   type FormEvent,
 } from "react";
 import {
-  ActionCapsule, Button, CapsuleSelect, Modal, SelectionList, SelectionListGroup, SelectionListItem, TextField, Tooltip,
+  Button, CapsuleSelect, Modal, SelectionList, SelectionListGroup, SelectionListItem, TextField, Tooltip,
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentContextResource, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact,
@@ -142,15 +142,15 @@ function readStoredSection(): DeskSection {
 function NavIcon({ kind }: { kind: DeskSection }) {
   switch (kind) {
     case "dashboard":
-      return <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"><rect x="2" y="2" width="5" height="5" rx="1.2" /><rect x="9" y="2" width="5" height="5" rx="1.2" /><rect x="2" y="9" width="5" height="5" rx="1.2" /><rect x="9" y="9" width="5" height="5" rx="1.2" /></svg>;
+      return <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round"><rect x="2" y="2" width="5" height="5" rx="1.2" /><rect x="9" y="2" width="5" height="5" rx="1.2" /><rect x="2" y="9" width="5" height="5" rx="1.2" /><rect x="9" y="9" width="5" height="5" rx="1.2" /></svg>;
     case "tasks":
-      return <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 4.2h11M2.5 8h11M2.5 11.8h7.5" /></svg>;
+      return <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 4.2h11M2.5 8h11M2.5 11.8h7.5" /></svg>;
     case "chat":
-      return <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.2L3 13.8v-2.1h-.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" /></svg>;
+      return <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.2L3 13.8v-2.1h-.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" /></svg>;
     case "team":
-      return <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="4.2" r="2" /><circle cx="3.8" cy="11.8" r="1.7" /><circle cx="12.2" cy="11.8" r="1.7" /><path d="M8 6.2v2.2m0 0H3.8v1.6m4.2-1.6h4.2v1.6" /></svg>;
+      return <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="4.2" r="2" /><circle cx="3.8" cy="11.8" r="1.7" /><circle cx="12.2" cy="11.8" r="1.7" /><path d="M8 6.2v2.2m0 0H3.8v1.6m4.2-1.6h4.2v1.6" /></svg>;
     case "capabilities":
-      return <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2.5v3m4-3v3M4 5.5h8v2.2a4 4 0 0 1-8 0V5.5ZM8 11.7v2.3" /></svg>;
+      return <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2.5v3m4-3v3M4 5.5h8v2.2a4 4 0 0 1-8 0V5.5ZM8 11.7v2.3" /></svg>;
   }
 }
 
@@ -845,86 +845,78 @@ export function AgentWorkspaceWindow({
     <div className="pp-desk">
       <div className="pp-title-drag" data-tauri-drag-region aria-hidden="true" />
       {/* Left Floating Native Liquid Glass Sidebar */}
-      <aside className="pp-sidebar" aria-label="Keyline 指挥台导航">
-        <div className="pp-brand">
-          <div className="pp-brand-left">
-            <AgentGlyph size={16} />
-            <span className="pp-brand-name">Keyline</span>
+      <div className="pp-sidebar-slot">
+        <aside className="pp-sidebar" aria-label="Keyline 指挥台导航">
+          <div className="pp-brand">
+            <div className="pp-brand-left">
+              <AgentGlyph size={15} />
+              <span className="pp-brand-name">Keyline</span>
+            </div>
+            <span className="pp-brand-status">
+              <span className="pp-dot" data-state={totalRunning > 0 ? "busy" : "ready"} />
+              {totalRunning > 0 ? `${totalRunning} 运行` : "就绪"}
+            </span>
           </div>
-          <span className="pp-brand-pulse" data-active={totalRunning > 0 || undefined}>
-            <span className="pp-dot" data-state={totalRunning > 0 ? "busy" : "ready"} />
-            {totalRunning > 0 ? `${totalRunning} 运行` : "就绪"}
-          </span>
-        </div>
 
-        <nav className="pp-nav">
-          <button type="button" className="pp-nav-item"
-            aria-current={section === "dashboard" ? "page" : undefined}
-            onClick={() => setSection("dashboard")}>
-            <span className="pp-nav-mark" data-section="dashboard" aria-hidden="true">
+          <nav className="pp-nav">
+            <button type="button" className="pp-nav-item"
+              aria-current={section === "dashboard" ? "page" : undefined}
+              onClick={() => setSection("dashboard")}>
               <NavIcon kind="dashboard" />
-            </span>
-            <span className="pp-nav-label">总览</span>
-            {pendingCount > 0 && <span className="pp-nav-count" data-tone="warn">{pendingCount}</span>}
-          </button>
+              <span className="pp-nav-label">总览</span>
+              {pendingCount > 0 && <span className="pp-nav-count" data-tone="warn">{pendingCount}</span>}
+            </button>
 
-          <button type="button" className="pp-nav-item"
-            aria-current={section === "tasks" ? "page" : undefined}
-            onClick={() => setSection("tasks")}>
-            <span className="pp-nav-mark" data-section="tasks" aria-hidden="true">
+            <button type="button" className="pp-nav-item"
+              aria-current={section === "tasks" ? "page" : undefined}
+              onClick={() => setSection("tasks")}>
               <NavIcon kind="tasks" />
-            </span>
-            <span className="pp-nav-label">目标与任务</span>
-            {activeTaskCount > 0 && <span className="pp-nav-count" data-tone="accent">{activeTaskCount}</span>}
-          </button>
+              <span className="pp-nav-label">目标与任务</span>
+              {activeTaskCount > 0 && <span className="pp-nav-count" data-tone="accent">{activeTaskCount}</span>}
+            </button>
 
-          <button type="button" className="pp-nav-item"
-            aria-current={section === "chat" ? "page" : undefined}
-            onClick={() => setSection("chat")}>
-            <span className="pp-nav-mark" data-section="chat" aria-hidden="true">
+            <button type="button" className="pp-nav-item"
+              aria-current={section === "chat" ? "page" : undefined}
+              onClick={() => setSection("chat")}>
               <NavIcon kind="chat" />
-            </span>
-            <span className="pp-nav-label">对话</span>
-          </button>
+              <span className="pp-nav-label">对话</span>
+            </button>
 
-          <button type="button" className="pp-nav-item"
-            aria-current={section === "team" ? "page" : undefined}
-            onClick={() => setSection("team")}>
-            <span className="pp-nav-mark" data-section="team" aria-hidden="true">
+            <button type="button" className="pp-nav-item"
+              aria-current={section === "team" ? "page" : undefined}
+              onClick={() => setSection("team")}>
               <NavIcon kind="team" />
-            </span>
-            <span className="pp-nav-label">团队</span>
-            {bundle && <span className="pp-nav-count">{bundle.agents.length}</span>}
-          </button>
+              <span className="pp-nav-label">团队架构</span>
+              {bundle && <span className="pp-nav-count">{bundle.agents.length}</span>}
+            </button>
 
-          <button type="button" className="pp-nav-item"
-            aria-current={section === "capabilities" ? "page" : undefined}
-            onClick={() => setSection("capabilities")}>
-            <span className="pp-nav-mark" data-section="capabilities" aria-hidden="true">
+            <button type="button" className="pp-nav-item"
+              aria-current={section === "capabilities" ? "page" : undefined}
+              onClick={() => setSection("capabilities")}>
               <NavIcon kind="capabilities" />
-            </span>
-            <span className="pp-nav-label">能力连接器</span>
-          </button>
-        </nav>
+              <span className="pp-nav-label">能力连接器</span>
+            </button>
+          </nav>
 
-        <div className="pp-sidebar-foot">
-          <button type="button" className="pp-foot-btn" aria-pressed={pinnedTop}
-            onClick={() => { void toggleAlwaysOnTop(); }}>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M5.2 2.5h5.6l-.8 4 2 2v1.2H4V8.5l2-2-.8-4ZM8 9.7v3.8" />
-            </svg>
-            <span>{pinnedTop ? "已置顶窗口" : "窗口置顶"}</span>
-          </button>
-          <button type="button" className="pp-foot-btn"
-            onClick={() => { void invoke("show_settings").catch(() => {}); }}>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="8" cy="8" r="2.2" />
-              <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
-            </svg>
-            <span>系统设置</span>
-          </button>
-        </div>
-      </aside>
+          <div className="pp-sidebar-foot">
+            <button type="button" className="pp-foot-btn" aria-pressed={pinnedTop}
+              onClick={() => { void toggleAlwaysOnTop(); }}>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M5.2 2.5h5.6l-.8 4 2 2v1.2H4V8.5l2-2-.8-4ZM8 9.7v3.8" />
+              </svg>
+              <span>{pinnedTop ? "已置顶窗口" : "窗口置顶"}</span>
+            </button>
+            <button type="button" className="pp-foot-btn"
+              onClick={() => { void invoke("show_settings").catch(() => {}); }}>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="2.2" />
+                <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
+              </svg>
+              <span>系统设置</span>
+            </button>
+          </div>
+        </aside>
+      </div>
 
       {/* Main Content Stage */}
       <main className="pp-main">
@@ -1084,26 +1076,25 @@ export function AgentWorkspaceWindow({
             </aside>
 
             <div className="pp-chat-main">
-              <header className="pp-chat-head">
-                <div>
-                  <h2 className="pp-chat-head-title">{currentChannel?.title ?? "通用助手"}</h2>
-                  <p className="pp-chat-head-sub">
+              <header className="pp-topbar">
+                <div className="pp-topbar-copy">
+                  <h2 className="pp-topbar-title">{currentChannel?.title ?? "通用助手"}</h2>
+                  <p className="pp-topbar-sub">
                     {currentChannel?.kind === "team"
                       ? `协作群聊 · ${currentChannel.members?.length ?? 1} 位成员 · 支持 @slug 点名分工`
                       : `${primaryAgent?.roleTitle || primaryAgent?.description || "智能体对话"} · ${primaryProvider?.name ?? "Keyline 内置 API"}`}
                   </p>
                 </div>
-                <div className="pp-page-actions">
-                  <ActionCapsule role="group" aria-label="频道操作">
-                    {primaryAgent && (
-                      <Button variant="capsule" onClick={() => openEditAgentModal(primaryAgent)}>
-                        编辑角色
-                      </Button>
-                    )}
-                    <Button variant="filled" onClick={() => openNewTaskModal(primaryAgent?.id)}>
-                      + 派为任务
-                    </Button>
-                  </ActionCapsule>
+                <div className="pp-topbar-actions">
+                  {primaryAgent && (
+                    <button type="button" className="pp-pill-btn" onClick={() => openEditAgentModal(primaryAgent)}>
+                      编辑角色
+                    </button>
+                  )}
+                  <button type="button" className="pp-pill-btn" data-primary="true"
+                    onClick={() => openNewTaskModal(primaryAgent?.id)}>
+                    + 派为任务
+                  </button>
                 </div>
               </header>
 
