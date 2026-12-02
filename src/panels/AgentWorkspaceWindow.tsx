@@ -1115,14 +1115,14 @@ export function AgentWorkspaceWindow({
                     </Button>
                   </div>
                   {teamChannels.length === 0 ? (
-                    <div className="agent-sidebar-empty">点击 + 组建协作群聊</div>
+                    <div className="agent-rail-empty">点击 + 组建协作群聊</div>
                   ) : (
                     teamChannels.map((ch) => (
                       <SelectionListItem key={ch.id} aria-pressed={ch.id === currentChannel?.id}
                         onClick={() => setChannelId(ch.id)}>
-                        <span className="agent-sidebar-dot" data-kind="team" aria-hidden="true" />
-                        <span className="agent-sidebar-item-label">{ch.title}</span>
-                        <span className="agent-sidebar-item-meta">{ch.members?.length ?? 1}人</span>
+                        <span className="agent-rail-dot" data-kind="team" aria-hidden="true" />
+                        <span className="agent-rail-item-name">{ch.title}</span>
+                        <span className="agent-rail-item-meta">{ch.members?.length ?? 1}人</span>
                       </SelectionListItem>
                     ))
                   )}
@@ -1147,9 +1147,9 @@ export function AgentWorkspaceWindow({
                     return (
                       <SelectionListItem key={ag.id} aria-pressed={isSelected}
                         onClick={() => { void ensureDirectChannel(ag); }}>
-                        <span className="agent-sidebar-dot" data-ready={provider?.available ? "true" : "false"} aria-hidden="true" />
-                        <span className="agent-sidebar-item-label">{ag.name}</span>
-                        <span className="agent-sidebar-item-meta" data-active={busy || undefined}>
+                        <span className="agent-rail-dot" data-ready={provider?.available ? "true" : "false"} aria-hidden="true" />
+                        <span className="agent-rail-item-name">{ag.name}</span>
+                        <span className="agent-rail-item-meta" data-active={busy || undefined}>
                           {busy ? "运行" : shortRuntime}
                         </span>
                       </SelectionListItem>
@@ -1159,7 +1159,7 @@ export function AgentWorkspaceWindow({
               </SelectionList>
             </aside>
 
-            <div className="pp-chat-main">
+            <div className="pp-chat-main agent-view">
               <header className="pp-topbar">
                 <div className="pp-topbar-copy">
                   <h2 className="pp-topbar-title">{currentChannel?.title ?? "通用助手"}</h2>
