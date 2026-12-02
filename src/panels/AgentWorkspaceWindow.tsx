@@ -5,7 +5,7 @@ import {
   type FormEvent,
 } from "react";
 import {
-  Button, CapsuleSelect, Modal, TextField, Tooltip,
+  Button, CapsuleSelect, Modal, SegmentedCapsule, TextField, Tooltip,
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentContextResource, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact,
@@ -217,21 +217,21 @@ function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
   switch (kind) {
     case "chat":
       return (
-        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M3.2 5.2A2.2 2.2 0 0 1 5.4 3h9.2a2.2 2.2 0 0 1 2.2 2.2v6.6A2.2 2.2 0 0 1 14.6 14H8.2l-3.6 2.8V14h-.2a1.2 1.2 0 0 1-1.2-1.2V5.2Z" />
           <path d="M6.8 7.5h6.4M6.8 10.4h4.2" />
         </svg>
       );
     case "tasks":
       return (
-        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <rect x="3.2" y="3.2" width="13.6" height="13.6" rx="3" />
           <path d="M6.8 10.1 9 12.3l4.4-4.6" />
         </svg>
       );
     case "team":
       return (
-        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="10" cy="5.2" r="2.3" />
           <circle cx="4.8" cy="14.2" r="2" />
           <circle cx="15.2" cy="14.2" r="2" />
@@ -240,7 +240,7 @@ function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
       );
     case "capabilities":
       return (
-        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M7.5 3.2v3.6m5-3.6v3.6M5 6.8h10v2.6a5 5 0 0 1-10 0V6.8ZM10 14.4v2.6" />
         </svg>
       );
@@ -1012,80 +1012,82 @@ export function AgentWorkspaceWindow({
 
   return (
     <div className="pp-desk">
-      <div className="pp-title-drag" data-tauri-drag-region aria-hidden="true" />
-      {/* Slim 82px Feishu / WeChat-style Liquid Glass Icon Rail */}
-      <div className="pp-sidebar-slot">
-        <aside className="pp-sidebar" aria-label="Keyline 指挥台导航">
+      {/* Unified 52px macOS Tahoe Liquid Glass Topbar */}
+      <header className="pp-window-header" aria-label="Keyline 顶栏导航">
+        <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
+        <div className="pp-header-left">
           <button
             type="button"
-            className="pp-rail-brand"
-            title={totalRunning > 0 ? `Keyline · ${totalRunning} 个智能体运行中` : "Keyline · 团队待命就绪"}
-            aria-label="回到消息首页"
+            className="pp-brand-btn"
+            title={totalRunning > 0 ? `Keyline · ${totalRunning} 个智能体运行中` : "Keyline · 回到消息"}
             onClick={() => setSection("chat")}
           >
-            <AgentGlyph size={19} />
-            <span className="pp-rail-brand-dot" data-busy={totalRunning > 0 ? "true" : undefined} aria-hidden="true" />
+            <AgentGlyph size={16} />
+            <span className="pp-brand-word">Keyline</span>
+            <span className="pp-dot" data-state={totalRunning > 0 ? "busy" : "ready"} aria-hidden="true" />
+            {totalRunning > 0 && <span className="pp-brand-busy">{totalRunning} 运行中</span>}
           </button>
+        </div>
 
-          <nav className="pp-nav">
-            <button type="button" className="pp-nav-item"
-              title={`消息 (${macShortcut}1)`}
-              aria-current={section === "chat" ? "page" : undefined}
-              onClick={() => setSection("chat")}>
+        <nav className="pp-header-center" aria-label="主功能切换">
+          <SegmentedCapsule className="pp-top-capsule">
+            <Button variant="capsule" title={`消息 (${macShortcut}1)`}
+              aria-pressed={section === "chat"} onClick={() => setSection("chat")}>
               <NavIcon kind="chat" />
-              <span className="pp-nav-label">消息</span>
-              {pendingCount > 0 && <span className="pp-nav-badge" data-tone="warn">{pendingCount}</span>}
-            </button>
+              <span>消息</span>
+              {pendingCount > 0 && <span className="pp-tab-badge" data-tone="warn">{pendingCount}</span>}
+            </Button>
 
-            <button type="button" className="pp-nav-item"
-              title={`任务与目标 (${macShortcut}2)`}
-              aria-current={section === "tasks" ? "page" : undefined}
-              onClick={() => setSection("tasks")}>
+            <Button variant="capsule" title={`任务与目标 (${macShortcut}2)`}
+              aria-pressed={section === "tasks"} onClick={() => setSection("tasks")}>
               <NavIcon kind="tasks" />
-              <span className="pp-nav-label">任务</span>
-              {activeTaskCount > 0 && <span className="pp-nav-badge">{activeTaskCount}</span>}
-            </button>
+              <span>任务</span>
+              {activeTaskCount > 0 && <span className="pp-tab-badge">{activeTaskCount}</span>}
+            </Button>
 
-            <button type="button" className="pp-nav-item"
-              title={`团队架构 (${macShortcut}3)`}
-              aria-current={section === "team" ? "page" : undefined}
-              onClick={() => setSection("team")}>
+            <Button variant="capsule" title={`团队架构 (${macShortcut}3)`}
+              aria-pressed={section === "team"} onClick={() => setSection("team")}>
               <NavIcon kind="team" />
-              <span className="pp-nav-label">团队</span>
-            </button>
+              <span>团队</span>
+            </Button>
 
-            <button type="button" className="pp-nav-item"
-              title={`能力连接器 (${macShortcut}4)`}
-              aria-current={section === "capabilities" ? "page" : undefined}
-              onClick={() => setSection("capabilities")}>
+            <Button variant="capsule" title={`能力连接器 (${macShortcut}4)`}
+              aria-pressed={section === "capabilities"} onClick={() => setSection("capabilities")}>
               <NavIcon kind="capabilities" />
-              <span className="pp-nav-label">能力</span>
-            </button>
-          </nav>
+              <span>能力</span>
+            </Button>
+          </SegmentedCapsule>
+        </nav>
 
-          <div className="pp-sidebar-foot">
-            <button type="button" className="pp-foot-btn"
-              title={pinnedTop ? "取消窗口置顶" : "窗口置顶"}
-              aria-pressed={pinnedTop}
-              onClick={() => { void toggleAlwaysOnTop(); }}>
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M5.2 2.5h5.6l-.8 4 2 2v1.2H4V8.5l2-2-.8-4ZM8 9.7v3.8" />
-              </svg>
-              <span>{pinnedTop ? "已置顶" : "置顶"}</span>
-            </button>
-            <button type="button" className="pp-foot-btn"
-              title={`系统设置 (${macShortcut},)`}
-              aria-current={section === "settings" ? "page" : undefined}
-              onClick={() => setSection("settings")}>
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="8" cy="8" r="2.2" />
-                <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
-              </svg>
-              <span>设置</span>
-            </button>
-          </div>
-        </aside>
-      </div>
+        <div className="pp-header-right">
+          <Button
+            variant="glass"
+            iconOnly
+            className="pp-header-tool"
+            title={pinnedTop ? "取消窗口置顶" : "窗口置顶"}
+            aria-label={pinnedTop ? "取消窗口置顶" : "窗口置顶"}
+            aria-pressed={pinnedTop}
+            onClick={() => { void toggleAlwaysOnTop(); }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5.2 2.5h5.6l-.8 4 2 2v1.2H4V8.5l2-2-.8-4ZM8 9.7v3.8" />
+            </svg>
+          </Button>
+          <Button
+            variant="glass"
+            className="pp-header-tool pp-header-settings"
+            title={`系统设置 (${macShortcut},)`}
+            aria-pressed={section === "settings"}
+            onClick={() => setSection(section === "settings" ? "chat" : "settings")}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.2" />
+              <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
+            </svg>
+            <span>设置</span>
+          </Button>
+        </div>
+      </header>
 
       {/* Main Content Stage */}
       <main className="pp-main">
@@ -1195,7 +1197,7 @@ export function AgentWorkspaceWindow({
                     </button>
                   )}
                 </label>
-                <Button variant="glass" size="small" iconOnly aria-label="新建协作群聊" title="新建协作群聊"
+                <Button variant="glass" iconOnly aria-label="新建协作群聊" title="新建协作群聊"
                   onClick={() => setModal("team")}>
                   +
                 </Button>
