@@ -1049,7 +1049,7 @@ fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow>
             .traffic_light_position(tauri::LogicalPosition::new(19.0, 28.0))
             .transparent(true)
             .build()?;
-        if let Err(error) = platform::configure_management_sidebar(&window) {
+        if let Err(error) = platform::configure_workspace_glass(&window) {
             let _ = window.destroy();
             return Err(error);
         }

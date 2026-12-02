@@ -297,6 +297,38 @@ pub fn configure_management_sidebar(window: &tauri::WebviewWindow) -> tauri::Res
     Ok(())
 }
 
+pub fn configure_workspace_glass(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let marker = MainThreadMarker::new().expect("window setup must run on the main thread");
+    let pointer = window.ns_window()?;
+    // The caller owns the NSWindow on the main thread.
+    let window = unsafe { &*pointer.cast::<NSWindow>() };
+    let Some(content) = window.contentView() else {
+        return Err(std::io::Error::other("workspace window has no content view").into());
+    };
+    window.setOpaque(false);
+    window.setBackgroundColor(Some(&NSColor::clearColor()));
+    content.setAutoresizesSubviews(true);
+    let bounds = content.bounds();
+    let resizing =
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
+
+    // Leave the webview and the system title bar in their original view hierarchy.
+    if desktop_material() == "liquid-glass" {
+        let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(marker), bounds);
+        glass.setStyle(NSGlassEffectViewStyle::Regular);
+        glass.setAutoresizingMask(resizing);
+        content.addSubview_positioned_relativeTo(&glass, NSWindowOrderingMode::Below, None);
+    } else {
+        let glass = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(marker), bounds);
+        glass.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+        glass.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        glass.setState(NSVisualEffectState::Active);
+        glass.setAutoresizingMask(resizing);
+        content.addSubview_positioned_relativeTo(&glass, NSWindowOrderingMode::Below, None);
+    }
+    Ok(())
+}
+
 pub fn reduce_panel_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }

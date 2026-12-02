@@ -2,50 +2,64 @@
 @import "../settings/settings.css";
 
 /* ============================================================================
-   Keyline Control Plane — Apple Tahoe Liquid Glass + Master-Detail Architecture
-   Strict HIG Layer Economy:
-   - Liquid Glass lives ONLY on the native floating sidebar & floating controls.
-   - Main content canvas stays ultra-clean, border-disciplined, 2 levels max.
-   - Secondary metadata & edit controls live in the edge-to-edge Right Inspector.
+   Keyline Control Plane — Full-Window Apple Tahoe Liquid Glass
+   Matches the exact optical glass craft of the Quick Dispatch Bar (Launcher):
+   - Full-window native NSGlassEffectView behind a transparent webview
+   - Pure translucent Liquid Glass left navigation with frosted white active pill
+   - Elevated translucent frosted workspace sheet on the right for crisp reading
+   - Real @keyline/ui glass buttons, SegmentedCapsule, and Switch controls
    ============================================================================ */
 
 :root[data-window="agent-workspace"] {
-  --pp-sidebar-inset: 8px;
-  --pp-sidebar-width: 200px;
-  --pp-sidebar-radius: 21px;
-  --pp-inspector-width: 296px;
-  --pp-hairline: var(--keyline-surface-border);
-  --pp-hairline-strong: color-mix(in srgb, var(--keyline-text-primary) 15%, transparent);
-  --pp-inspector-bg: color-mix(in srgb, var(--keyline-text-primary) 2.4%, transparent);
-  --pp-surface: color-mix(in srgb, var(--keyline-surface-canvas) 82%, transparent);
-  --pp-surface-subtle: color-mix(in srgb, var(--keyline-text-primary) 3%, transparent);
+  --pp-sidebar-width: 204px;
+  --pp-inspector-width: 288px;
+  --pp-hairline: color-mix(in srgb, var(--keyline-text-primary) 8%, transparent);
+  --pp-hairline-strong: color-mix(in srgb, var(--keyline-text-primary) 14%, transparent);
+  --pp-sheet-bg: rgb(255 255 255 / 72%);
+  --pp-sheet-border: rgb(255 255 255 / 74%);
+  --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 90%), 0 4px 20px rgb(18 24 38 / 6%);
+  --pp-inspector-bg: color-mix(in srgb, var(--keyline-text-primary) 2.2%, rgb(255 255 255 / 26%));
+  --pp-surface: rgb(255 255 255 / 66%);
+  --pp-surface-strong: rgb(255 255 255 / 86%);
+  --pp-surface-subtle: color-mix(in srgb, var(--keyline-text-primary) 3.5%, transparent);
+  --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 11%, transparent);
+  --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 26%, transparent);
+  --pp-nav-active-bg: linear-gradient(155deg, rgb(255 255 255 / 92%), rgb(255 255 255 / 58%));
+  --pp-nav-active-shadow: inset 0 1px 0 rgb(255 255 255 / 96%), 0 2px 10px rgb(18 24 38 / 9%);
   --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 12%, transparent);
   --pp-accent-fg: #ffffff;
-  --pp-pill-bg: linear-gradient(155deg, var(--keyline-capsule-glint), transparent 68%), var(--keyline-surface-control);
-  --pp-pill-shadow: inset 0 1px 0 rgb(255 255 255 / 42%), 0 1px 4px rgb(18 24 38 / 6%);
+  --pp-radius-sheet: 18px;
   --pp-radius-card: 14px;
-  --pp-radius-row: 9px;
+  --pp-radius-row: 10px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-window="agent-workspace"] {
-    --pp-hairline-strong: color-mix(in srgb, #ffffff 16%, transparent);
-    --pp-inspector-bg: color-mix(in srgb, #000000 18%, transparent);
-    --pp-surface: color-mix(in srgb, #ffffff 4.2%, transparent);
-    --pp-surface-subtle: color-mix(in srgb, #ffffff 3.5%, transparent);
-    --pp-accent-fg: #0b1320;
-    --pp-pill-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), 0 2px 8px rgb(0 0 0 / 22%);
+    --pp-hairline: rgb(255 255 255 / 8%);
+    --pp-hairline-strong: rgb(255 255 255 / 15%);
+    --pp-sheet-bg: rgb(28 29 34 / 72%);
+    --pp-sheet-border: rgb(255 255 255 / 11%);
+    --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 13%), 0 6px 26px rgb(0 0 0 / 32%);
+    --pp-inspector-bg: rgb(18 19 23 / 36%);
+    --pp-surface: rgb(255 255 255 / 5.5%);
+    --pp-surface-strong: rgb(255 255 255 / 9%);
+    --pp-surface-subtle: rgb(255 255 255 / 4%);
+    --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 19%, transparent);
+    --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 34%, transparent);
+    --pp-nav-active-bg: linear-gradient(155deg, rgb(255 255 255 / 17%), rgb(255 255 255 / 9%));
+    --pp-nav-active-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), 0 2px 10px rgb(0 0 0 / 28%);
+    --pp-accent-fg: #ffffff;
   }
 }
 
 /* ============================================================================
-   Window Shell (Pixel-locked to platform/macos.rs NSGlassEffectView)
+   Full-Window Native Liquid Glass Shell
    ============================================================================ */
 
 .pp-desk {
   position: relative;
   display: grid;
-  grid-template-columns: calc(var(--pp-sidebar-width) + var(--pp-sidebar-inset)) minmax(0, 1fr);
+  grid-template-columns: var(--pp-sidebar-width) minmax(0, 1fr);
   height: 100%;
   width: 100%;
   color: var(--keyline-text-primary);
@@ -57,19 +71,19 @@
 }
 
 :root[data-window="agent-workspace"]:not([data-material="liquid-glass"], [data-material="vibrancy"]) .pp-desk {
-  background: var(--keyline-surface-canvas);
+  background: var(--keyline-surface-sidebar);
 }
 
 .pp-title-drag {
   position: absolute;
   z-index: 6;
-  inset: 0 0 auto 96px;
-  height: 22px;
+  inset: 0 0 auto 92px;
+  height: 24px;
 }
 
-/* Floating Native Liquid Glass Sidebar Slot (x=8, y=8, w=200, R=21) */
+/* Pure Transparent Liquid Glass Left Sidebar */
 .pp-sidebar-slot {
-  padding: var(--pp-sidebar-inset) 0 var(--pp-sidebar-inset) var(--pp-sidebar-inset);
+  padding: 0;
   height: 100%;
   display: flex;
   min-height: 0;
@@ -81,15 +95,9 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 53px 10px 10px;
-  border-radius: var(--pp-sidebar-radius);
+  padding: 58px 12px 14px;
   background: transparent;
   user-select: none;
-}
-
-:root[data-window="agent-workspace"]:not([data-material="liquid-glass"], [data-material="vibrancy"]) .pp-sidebar {
-  background: var(--keyline-surface-sidebar);
-  border-radius: var(--keyline-radius-surface);
 }
 
 .pp-brand {
@@ -97,9 +105,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 8px 12px;
+  padding: 2px 10px 12px;
   margin-bottom: 6px;
-  border-bottom: 1px solid var(--pp-hairline);
 }
 
 .pp-brand-left {
@@ -110,9 +117,9 @@
 }
 
 .pp-brand-name {
-  font-size: var(--keyline-font-size-body);
-  font-weight: 650;
-  letter-spacing: -0.015em;
+  font-size: var(--keyline-font-size-reading);
+  font-weight: 660;
+  letter-spacing: -0.02em;
   color: var(--keyline-text-primary);
 }
 
@@ -121,7 +128,7 @@
   align-items: center;
   gap: 5px;
   font-family: var(--keyline-font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   color: var(--keyline-status-success);
 }
@@ -132,50 +139,49 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
-/* Apple Tahoe HIG: neutral monochrome icons adapting cleanly to selection ink */
+/* Frosted Liquid Glass Navigation Pill (No harsh solid electric blue bar!) */
 .pp-nav-item {
   appearance: none;
   width: 100%;
   display: flex;
   align-items: center;
   gap: 9px;
-  min-height: 33px;
-  padding: 6px 9px;
+  min-height: 35px;
+  padding: 6px 11px;
   border: 0;
-  border-radius: var(--pp-radius-row);
+  border-radius: var(--keyline-radius-pill);
   background: transparent;
   color: var(--keyline-text-secondary);
   font-size: var(--keyline-font-size-body);
   font-weight: var(--keyline-font-weight-medium);
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background 140ms ease, box-shadow 140ms ease, color 140ms ease;
 }
 
 .pp-nav-item svg {
   flex: none;
-  opacity: 0.85;
+  opacity: 0.82;
+  transition: color 140ms ease, opacity 140ms ease;
 }
 
 .pp-nav-item:hover {
-  background: var(--keyline-state-hover);
+  background: color-mix(in srgb, var(--keyline-text-primary) 5.5%, transparent);
   color: var(--keyline-text-primary);
 }
 
 .pp-nav-item[aria-current="page"] {
-  background-color: var(--settings-selected);
-  color: var(--settings-accent-ink);
+  background: var(--pp-nav-active-bg);
+  box-shadow: var(--pp-nav-active-shadow);
+  color: var(--keyline-text-primary);
   font-weight: var(--keyline-font-weight-semibold);
 }
 
-.pp-nav-item[aria-current="page"]:hover {
-  background-color: var(--settings-selected-feedback);
-}
-
 .pp-nav-item[aria-current="page"] svg {
+  color: var(--keyline-accent);
   opacity: 1;
 }
 
@@ -192,17 +198,15 @@
   font-family: var(--keyline-font-mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  opacity: 0.72;
+  color: var(--keyline-text-secondary);
 }
 
 .pp-nav-count[data-tone="warn"] {
-  opacity: 1;
   color: var(--keyline-status-warning);
   font-weight: var(--keyline-font-weight-semibold);
 }
 
 .pp-nav-count[data-tone="accent"] {
-  opacity: 1;
   color: var(--keyline-accent);
   font-weight: var(--keyline-font-weight-semibold);
 }
@@ -210,7 +214,7 @@
 .pp-sidebar-foot {
   flex: none;
   margin-top: auto;
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--pp-hairline);
   display: flex;
   flex-direction: column;
@@ -223,21 +227,21 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 30px;
-  padding: 5px 9px;
+  min-height: 31px;
+  padding: 5px 11px;
   border: 0;
-  border-radius: var(--pp-radius-row);
+  border-radius: var(--keyline-radius-pill);
   background: transparent;
   color: var(--keyline-text-secondary);
   font-size: var(--keyline-font-size-label);
   font-weight: var(--keyline-font-weight-medium);
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 130ms ease, color 130ms ease;
 }
 
 .pp-foot-btn:hover {
-  background: var(--keyline-state-hover);
+  background: color-mix(in srgb, var(--keyline-text-primary) 5.5%, transparent);
   color: var(--keyline-text-primary);
 }
 
@@ -247,7 +251,7 @@
 }
 
 /* ============================================================================
-   Main Control Stage & Edge-to-Edge Master-Detail Grid
+   Floating Translucent Workspace Sheet (Right 80%)
    ============================================================================ */
 
 .pp-main {
@@ -256,8 +260,12 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  margin: 8px 8px 8px 0;
+  border-radius: var(--pp-radius-sheet);
+  border: 1px solid var(--pp-sheet-border);
+  background: var(--pp-sheet-bg);
+  box-shadow: var(--pp-sheet-shadow);
   overflow: hidden;
-  padding-left: 8px;
 }
 
 .pp-master-detail {
@@ -282,7 +290,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--keyline-space-12);
-  padding: 20px 24px 14px;
+  padding: 18px 22px 13px;
   border-bottom: 1px solid var(--pp-hairline);
 }
 
@@ -293,7 +301,7 @@
 .pp-topbar-title {
   margin: 0;
   font-size: 17px;
-  font-weight: 650;
+  font-weight: 660;
   letter-spacing: -0.02em;
   line-height: 1.25;
   color: var(--keyline-text-primary);
@@ -322,13 +330,13 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
-  padding: 18px 24px 28px;
+  padding: 18px 22px 24px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
 }
 
-/* Edge-to-Edge Native Right Inspector Pane */
+/* Softly Tinted Right Inspector Column inside the Floating Glass Sheet */
 .pp-inspector-pane {
   display: flex;
   flex-direction: column;
@@ -336,69 +344,59 @@
   height: 100%;
   border-left: 1px solid var(--pp-hairline);
   background: var(--pp-inspector-bg);
-  padding: 20px 18px 18px;
+  padding: 18px 18px 18px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
 }
 
 /* ============================================================================
-   Restrained Apple Liquid Glass Pill Controls (Zero noisy card shadows!)
+   Sculpted Primary Button (matches Quick Bar's Apple Blue `派单 Enter` pill!)
+   Secondary buttons use Keyline's real <Button variant="glass">!
    ============================================================================ */
 
-.pp-pill-btn {
+.pp-btn-primary {
   appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 12px;
-  border: 1px solid var(--pp-hairline);
+  min-height: 29px;
+  padding: 0 13px;
+  border: 0;
   border-radius: var(--keyline-radius-pill);
-  background: var(--pp-pill-bg);
-  box-shadow: var(--pp-pill-shadow);
-  color: var(--keyline-text-primary);
+  background: var(--keyline-accent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 26%), 0 2px 10px color-mix(in srgb, var(--keyline-accent) 28%, transparent);
+  color: var(--pp-accent-fg);
   font-size: var(--keyline-font-size-label);
   font-weight: var(--keyline-font-weight-medium);
   white-space: nowrap;
   cursor: pointer;
-  transition: opacity 120ms ease, background-color 120ms ease;
+  transition: opacity 120ms ease, transform 120ms ease;
 }
 
-.pp-pill-btn:hover:not(:disabled) {
-  background: var(--keyline-state-hover);
+.pp-btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
 }
 
-.pp-pill-btn:disabled {
-  opacity: 0.45;
+.pp-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.pp-btn-primary:disabled {
+  opacity: 0.42;
   cursor: default;
 }
 
-.pp-pill-btn[data-primary="true"] {
-  border-color: transparent;
-  background: var(--keyline-accent);
-  color: var(--pp-accent-fg);
-  box-shadow: none;
-}
-
-.pp-pill-btn[data-primary="true"]:hover:not(:disabled) {
-  opacity: 0.9;
-  background: var(--keyline-accent);
-}
-
-.pp-pill-btn[data-destructive="true"] {
-  color: var(--keyline-status-destructive);
-}
-
-.pp-pill-btn[data-full="true"] {
-  width: 100%;
+.pp-btn-primary kbd {
+  color: inherit;
+  opacity: 0.85;
 }
 
 .pp-text-link {
   appearance: none;
   border: 0;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 6px;
   background: transparent;
   color: var(--keyline-text-secondary);
@@ -415,6 +413,48 @@
 
 .pp-text-link[data-destructive="true"] {
   color: var(--keyline-status-destructive);
+}
+
+/* ============================================================================
+   Inline Quick Dispatch Bar inside Dashboard (Same DNA as Launcher Bar!)
+   ============================================================================ */
+
+.pp-inline-dispatch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--pp-sheet-border);
+  background: var(--pp-surface-strong);
+  box-shadow: var(--pp-nav-active-shadow);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.pp-inline-dispatch:focus-within {
+  border-color: color-mix(in srgb, var(--keyline-accent) 44%, transparent);
+}
+
+.pp-inline-dispatch-glyph {
+  display: flex;
+  flex: none;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-inline-dispatch input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  caret-color: var(--keyline-accent);
+  font-size: 14px;
+  outline: none;
+}
+
+.pp-inline-dispatch input::placeholder {
+  color: var(--keyline-text-secondary);
+  opacity: 0.82;
 }
 
 /* ============================================================================
@@ -444,19 +484,19 @@
   color: var(--keyline-text-secondary);
 }
 
-/* Paperclip 1:2 Capsule Motif — Ultra Clean */
+/* Paperclip 1:2 Capsule Motif */
 .pp-capsule {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 21px;
+  height: 22px;
   min-width: 42px;
   padding: 0 7px;
   border-radius: var(--keyline-radius-pill);
   border: 1px solid var(--pp-hairline-strong);
-  background: var(--pp-surface);
+  background: var(--pp-surface-strong);
   font-family: var(--keyline-font-mono);
   font-size: 10px;
   font-weight: var(--keyline-font-weight-semibold);
@@ -469,10 +509,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: var(--keyline-font-weight-semibold);
   color: var(--keyline-text-secondary);
-  letter-spacing: 0.02em;
   margin-bottom: 8px;
 }
 
@@ -488,8 +527,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 14px;
-  min-height: 46px;
+  padding: 10px 14px;
+  min-height: 44px;
   transition: background-color 110ms ease;
 }
 
@@ -517,7 +556,7 @@ button.pp-list-row:hover {
 }
 
 button.pp-list-row[aria-selected="true"] {
-  background: var(--settings-selected);
+  background: var(--pp-row-selected);
 }
 
 .pp-row-lead {
@@ -561,7 +600,7 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-empty-note {
-  padding: 18px 16px;
+  padding: 16px;
   font-size: var(--keyline-font-size-label);
   color: var(--keyline-text-secondary);
   line-height: 1.5;
@@ -571,20 +610,118 @@ button.pp-list-row[aria-selected="true"] {
 .pp-feedback-banner {
   padding: 8px 12px;
   border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--keyline-status-success) 25%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-success) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--keyline-status-success) 26%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-success) 10%, transparent);
   color: var(--keyline-status-success);
   font-size: var(--keyline-font-size-label);
 }
 
 .pp-feedback-banner[data-tone="error"] {
   border-color: color-mix(in srgb, var(--keyline-status-error) 28%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-error) 9%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-error) 10%, transparent);
   color: var(--keyline-status-error);
 }
 
 /* ============================================================================
-   Inspector Content Grammar (Shared across Team, Tasks, Dashboard, Capabilities)
+   Dashboard: Compact Metric Tiles + 2-Column Frosted Roster Grid
+   ============================================================================ */
+
+.pp-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pp-metric-tile {
+  appearance: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--pp-hairline);
+  border-radius: var(--pp-radius-card);
+  background: var(--pp-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.pp-metric-tile:hover {
+  background: var(--pp-surface-strong);
+  border-color: var(--pp-hairline-strong);
+}
+
+.pp-metric-label {
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-metric-num {
+  font-size: 20px;
+  font-weight: 660;
+  line-height: 1;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--keyline-text-primary);
+}
+
+.pp-metric-num[data-tone="accent"] { color: var(--keyline-accent); }
+.pp-metric-num[data-tone="warn"] { color: var(--keyline-status-warning); }
+
+/* 2-Column Symmetric Agent Roster Cards (No repetitive Keyline API spam!) */
+.pp-roster-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pp-roster-tile {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 13px;
+  border: 1px solid var(--pp-hairline);
+  border-radius: var(--pp-radius-card);
+  background: var(--pp-surface);
+  color: var(--keyline-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.pp-roster-tile:hover {
+  background: var(--pp-surface-strong);
+  border-color: var(--pp-hairline-strong);
+  box-shadow: 0 2px 10px rgb(18 24 38 / 5%);
+}
+
+.pp-roster-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.pp-roster-name {
+  font-size: 13.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.pp-roster-role {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ============================================================================
+   Inspector Content Grammar
    ============================================================================ */
 
 .pp-insp-top {
@@ -598,7 +735,7 @@ button.pp-list-row[aria-selected="true"] {
 .pp-insp-title {
   margin: 0;
   font-size: 16px;
-  font-weight: 650;
+  font-weight: 660;
   letter-spacing: -0.015em;
   line-height: 1.3;
   color: var(--keyline-text-primary);
@@ -621,19 +758,27 @@ button.pp-list-row[aria-selected="true"] {
   margin-bottom: 16px;
 }
 
-.pp-insp-actions > .pp-pill-btn {
+.pp-insp-actions > * {
   flex: 1;
+  justify-content: center;
 }
 
 .pp-insp-group {
-  margin-top: 14px;
+  margin-top: 16px;
+}
+
+.pp-insp-group:first-child {
+  margin-top: 0;
 }
 
 .pp-insp-heading {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: var(--keyline-font-weight-semibold);
   color: var(--keyline-text-secondary);
-  margin-bottom: 4px;
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .pp-kv-row {
@@ -663,7 +808,7 @@ button.pp-list-row[aria-selected="true"] {
 .pp-insp-callout {
   margin-top: 10px;
   padding: 9px 11px;
-  border-radius: 9px;
+  border-radius: 10px;
   border: 1px solid var(--pp-hairline);
   background: var(--pp-surface);
   font-size: 12px;
@@ -678,50 +823,11 @@ button.pp-list-row[aria-selected="true"] {
   padding-top: 16px;
 }
 
-/* ============================================================================
-   Dashboard: Quiet Typographic Telemetry Strip + Activity Timeline
-   ============================================================================ */
-
-.pp-telemetry-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--pp-hairline);
+.pp-insp-foot > .keyline-button,
+.pp-insp-foot > .pp-btn-primary {
+  width: 100%;
+  justify-content: center;
 }
-
-.pp-telemetry-cell {
-  appearance: none;
-  border: 0;
-  padding: 4px 6px;
-  border-radius: var(--pp-radius-row);
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 110ms ease;
-}
-
-.pp-telemetry-cell:hover {
-  background: var(--keyline-state-hover);
-}
-
-.pp-telemetry-label {
-  font-size: 11px;
-  color: var(--keyline-text-secondary);
-}
-
-.pp-telemetry-num {
-  margin-top: 2px;
-  font-size: 26px;
-  font-weight: 650;
-  line-height: 1.12;
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
-  color: var(--keyline-text-primary);
-}
-
-.pp-telemetry-num[data-tone="accent"] { color: var(--keyline-accent); }
-.pp-telemetry-num[data-tone="warn"] { color: var(--keyline-status-warning); }
 
 .pp-timeline {
   display: flex;
@@ -729,7 +835,7 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-timeline-item {
-  padding: 10px 0;
+  padding: 9px 0;
 }
 
 .pp-timeline-item + .pp-timeline-item {
@@ -814,7 +920,7 @@ button.pp-list-row[aria-selected="true"] {
   color: var(--keyline-text-primary);
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .pp-tree-branch .pp-agent-row::before {
@@ -832,7 +938,8 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-agent-row[aria-selected="true"] {
-  background: var(--settings-selected);
+  background: var(--pp-row-selected);
+  border-color: var(--pp-row-selected-border);
 }
 
 .pp-agent-row-copy {
@@ -888,8 +995,8 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-goal-pill-card[data-selected="true"] {
-  background: var(--settings-selected);
-  border-color: color-mix(in srgb, var(--keyline-accent) 36%, transparent);
+  background: var(--pp-row-selected);
+  border-color: var(--pp-row-selected-border);
 }
 
 .pp-progress-bar {
@@ -938,7 +1045,7 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 /* ============================================================================
-   Capabilities Native Artwork Row + Permission Switches in Inspector
+   Capabilities Artwork Row
    ============================================================================ */
 
 .pp-cap-icon {
@@ -977,12 +1084,13 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-chat-rail {
-  width: 220px;
+  width: 216px;
   flex: none;
   border-right: 1px solid var(--pp-hairline);
+  background: var(--pp-inspector-bg);
   display: flex;
   flex-direction: column;
-  padding: 18px 10px 12px 12px;
+  padding: 16px 10px 12px;
   overflow-y: auto;
 }
 
@@ -1038,6 +1146,10 @@ button.pp-list-row[aria-selected="true"] {
 @media (max-width: 960px) {
   .pp-master-detail {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .pp-metrics-grid,
+  .pp-roster-grid {
+    grid-template-columns: 1fr;
   }
   .pp-inspector-pane {
     border-left: 0;

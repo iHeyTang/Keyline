@@ -929,6 +929,27 @@ export function AgentWorkspaceWindow({
             approvals={bundle?.approvals ?? []}
             activity={bundle?.activity ?? []}
             activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
+            probing={probing}
+            onDiscoverCli={() => { void handleDiscoverCli(); }}
+            onQuickDispatch={async (rawText) => {
+              const leading = rawText.match(/^@([a-z0-9_-]{1,32})\s+([\s\S]*)$/i);
+              const matched = leading
+                ? (bundle?.agents ?? []).find((a) => a.slug.toLowerCase() === leading[1]!.toLowerCase())
+                : undefined;
+              const body = matched ? (leading?.[2] ?? "").trim() || rawText : rawText;
+              const assigneeId = matched?.id ?? "agent:general";
+              const created = await invoke<{ id: string }>("agent_task_submit", {
+                request: {
+                  requestId: crypto.randomUUID(),
+                  title: body.slice(0, 48),
+                  text: body,
+                  attachments: [],
+                  assigneeAgentId: assigneeId,
+                },
+              });
+              await loadBundle();
+              if (created?.id) setSelectedTaskId(created.id);
+            }}
             onResolveApproval={(id, status) => { void resolveApproval(id, status); }}
             onOpenNewGoal={() => openNewGoalModal()}
             onOpenNewTask={(assigneeId, goalId) => openNewTaskModal(assigneeId, goalId)}
@@ -1087,11 +1108,11 @@ export function AgentWorkspaceWindow({
                 </div>
                 <div className="pp-topbar-actions">
                   {primaryAgent && (
-                    <button type="button" className="pp-pill-btn" onClick={() => openEditAgentModal(primaryAgent)}>
+                    <Button variant="glass" onClick={() => openEditAgentModal(primaryAgent)}>
                       编辑角色
-                    </button>
+                    </Button>
                   )}
-                  <button type="button" className="pp-pill-btn" data-primary="true"
+                  <button type="button" className="pp-btn-primary"
                     onClick={() => openNewTaskModal(primaryAgent?.id)}>
                     + 派为任务
                   </button>
