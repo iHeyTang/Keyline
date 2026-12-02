@@ -204,9 +204,10 @@ export function ShortcutPreferences() {
       {settings && draft ? (
         <form onSubmit={(event) => { void save(event); }} onKeyDown={handleEditorKeys}>
           <SettingsGroup>
-            <SettingsRow className="shortcut-settings-row" label="主面板快捷键"
+            <SettingsRow className="shortcut-settings-row" label="闪派指令框快捷键"
               description={settings.fallback ? "当前使用备用快捷键。"
-                : !settings.ready ? "快捷键当前不可用，可从菜单栏或系统托盘打开。" : undefined}>
+                : !settings.ready ? "快捷键当前不可用，可从菜单栏或系统托盘唤出。"
+                  : "在任意应用中随时唤出附带的闪派指令框；指挥台可直接从程序坞打开。"}>
               {editing ? (
                 <div className="shortcut-settings-editor">
                   <SettingsSelect autoFocus id="launcher-shortcut-preset" aria-label="快捷键预设" disabled={saving}

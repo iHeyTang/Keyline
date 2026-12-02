@@ -186,6 +186,14 @@ pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
             );
             behavior.insert(NSWindowCollectionBehavior::Stationary);
             window.setHidesOnDeactivate(false);
+        } else if matches!(window_label, "launcher" | "context") {
+            // Treat quick-dispatch and context overlays as transient auxiliary panels so
+            // they stay out of the Window menu, Dock window list, and Mission Control.
+            behavior.remove(NSWindowCollectionBehavior::Managed);
+            behavior.insert(
+                NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle,
+            );
+            window.setExcludedFromWindowsMenu(true);
         }
         window.setCollectionBehavior(behavior);
         window.setOpaque(false);
@@ -373,14 +381,22 @@ pub fn focus_interactive_window(window: &tauri::WebviewWindow) -> tauri::Result<
     let marker = MainThreadMarker::new()
         .ok_or_else(|| std::io::Error::other("window must be focused on the main thread"))?;
     let pointer = window.ns_window()?;
-    let app = NSApplication::sharedApplication(marker);
-    if app.respondsToSelector(sel!(activate)) {
-        app.activate();
-    } else {
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
-    }
     let native = unsafe { &*pointer.cast::<NSWindow>() };
+    // Order and promote ONLY this target panel onto the active Space (including
+    // full-screen Spaces) before activating without ActivateAllWindows, so the
+    // primary Command Center window stays undisturbed behind the user's current app.
+    native.orderFrontRegardless();
+    native.makeMainWindow();
+    native.makeKeyAndOrderFront(None);
+    #[allow(deprecated)]
+    let activated = NSRunningApplication::currentApplication()
+        .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+    if !activated {
+        let app = NSApplication::sharedApplication(marker);
+        if app.respondsToSelector(sel!(activate)) {
+            app.activate();
+        }
+    }
     native.makeKeyAndOrderFront(None);
     Ok(())
 }
