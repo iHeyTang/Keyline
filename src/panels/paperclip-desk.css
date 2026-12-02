@@ -13,39 +13,51 @@
 :root[data-window="agent-workspace"] {
   --pp-header-height: 52px;
   --pp-inspector-width: 296px;
-  --pp-hairline: color-mix(in srgb, var(--keyline-text-primary) 8%, transparent);
-  --pp-hairline-strong: color-mix(in srgb, var(--keyline-text-primary) 14%, transparent);
-  --pp-sheet-bg: rgb(255 255 255 / 76%);
-  --pp-sheet-border: rgb(255 255 255 / 76%);
-  --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 90%), 0 4px 20px rgb(18 24 38 / 6%);
-  --pp-inspector-bg: color-mix(in srgb, var(--keyline-text-primary) 2.2%, rgb(255 255 255 / 26%));
-  --pp-surface: rgb(255 255 255 / 66%);
-  --pp-surface-strong: rgb(255 255 255 / 86%);
-  --pp-surface-subtle: color-mix(in srgb, var(--keyline-text-primary) 3.5%, transparent);
-  --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
-  --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
+  --pp-hairline: color-mix(in srgb, var(--keyline-text-primary) 6%, transparent);
+  --pp-hairline-strong: color-mix(in srgb, var(--keyline-text-primary) 11%, transparent);
+  --pp-sheet-bg: rgb(255 255 255 / 80%);
+  --pp-sheet-border: rgb(255 255 255 / 82%);
+  --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 94%), 0 2px 14px rgb(18 24 38 / 5%);
+  --pp-rail-bg: rgb(255 255 255 / 50%);
+  --pp-rail-border: rgb(255 255 255 / 66%);
+  --pp-rail-shadow: inset 0 1px 0 rgb(255 255 255 / 88%), 0 2px 12px rgb(18 24 38 / 4%);
+  --pp-insp-card-bg: rgb(255 255 255 / 54%);
+  --pp-surface: color-mix(in srgb, var(--keyline-text-primary) 2.5%, rgb(255 255 255 / 64%));
+  --pp-surface-strong: rgb(255 255 255 / 88%);
+  --pp-surface-subtle: color-mix(in srgb, var(--keyline-text-primary) 3.8%, transparent);
+  --pp-card-active-bg: rgb(255 255 255 / 90%);
+  --pp-card-active-shadow: inset 0 1px 0 rgb(255 255 255 / 98%), 0 2px 10px rgb(18 24 38 / 7%);
+  --pp-card-hover-bg: rgb(255 255 255 / 46%);
+  --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 9.5%, transparent);
+  --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 14%, transparent);
   --pp-nav-active-bg: linear-gradient(155deg, rgb(255 255 255 / 92%), rgb(255 255 255 / 58%));
-  --pp-nav-active-shadow: inset 0 1px 0 rgb(255 255 255 / 96%), 0 2px 10px rgb(18 24 38 / 9%);
+  --pp-nav-active-shadow: inset 0 1px 0 rgb(255 255 255 / 96%), 0 2px 10px rgb(18 24 38 / 8%);
   --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 12%, transparent);
   --pp-accent-fg: #ffffff;
   --pp-radius-sheet: 16px;
-  --pp-radius-card: 14px;
+  --pp-radius-card: 13px;
   --pp-radius-row: 10px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-window="agent-workspace"] {
-    --pp-hairline: rgb(255 255 255 / 8%);
-    --pp-hairline-strong: rgb(255 255 255 / 15%);
-    --pp-sheet-bg: rgb(28 29 34 / 76%);
+    --pp-hairline: rgb(255 255 255 / 7%);
+    --pp-hairline-strong: rgb(255 255 255 / 13%);
+    --pp-sheet-bg: rgb(28 30 36 / 78%);
     --pp-sheet-border: rgb(255 255 255 / 11%);
-    --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 13%), 0 6px 26px rgb(0 0 0 / 32%);
-    --pp-inspector-bg: rgb(18 19 23 / 36%);
-    --pp-surface: rgb(255 255 255 / 5.5%);
-    --pp-surface-strong: rgb(255 255 255 / 9%);
+    --pp-sheet-shadow: inset 0 1px 0 rgb(255 255 255 / 13%), 0 4px 20px rgb(0 0 0 / 28%);
+    --pp-rail-bg: rgb(24 26 32 / 54%);
+    --pp-rail-border: rgb(255 255 255 / 8.5%);
+    --pp-rail-shadow: inset 0 1px 0 rgb(255 255 255 / 9%), 0 4px 18px rgb(0 0 0 / 22%);
+    --pp-insp-card-bg: rgb(255 255 255 / 5.5%);
+    --pp-surface: rgb(255 255 255 / 5%);
+    --pp-surface-strong: rgb(255 255 255 / 9.5%);
     --pp-surface-subtle: rgb(255 255 255 / 4%);
+    --pp-card-active-bg: rgb(255 255 255 / 13%);
+    --pp-card-active-shadow: inset 0 1px 0 rgb(255 255 255 / 16%), 0 2px 10px rgb(0 0 0 / 24%);
+    --pp-card-hover-bg: rgb(255 255 255 / 6%);
     --pp-row-selected: color-mix(in srgb, var(--keyline-accent) 18%, transparent);
-    --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 24%, transparent);
+    --pp-row-selected-border: color-mix(in srgb, var(--keyline-accent) 22%, transparent);
     --pp-nav-active-bg: linear-gradient(155deg, rgb(255 255 255 / 17%), rgb(255 255 255 / 9%));
     --pp-nav-active-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), 0 2px 10px rgb(0 0 0 / 28%);
     --pp-accent-fg: #ffffff;
@@ -84,7 +96,7 @@
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 12px;
-  padding: 0 14px 0 88px;
+  padding: 0 10px 0 86px;
   user-select: none;
 }
 
@@ -224,7 +236,12 @@
 }
 
 /* ============================================================================
-   Floating Translucent Workspace Sheet (Uniform 8px Liquid Glass Framing)
+   Modular Cohesive Glass Cards (Zero Cross-Hair Divider Lines)
+   - .pp-main is a transparent outer gutter so native Tahoe glass flows smoothly
+     between sibling cards with an even 8px rhythm
+   - Primary work cards (.pp-stage, .pp-chat-main, .pp-settings-stage) use the
+     bright luminous glass sheet; secondary rails (.pp-chat-rail, .pp-inspector-pane)
+     use the quieter, more translucent sibling glass card
    ============================================================================ */
 
 .pp-main {
@@ -233,12 +250,9 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  margin: 0 8px 8px 8px;
-  border-radius: var(--pp-radius-sheet);
-  border: 1px solid var(--pp-sheet-border);
-  background: var(--pp-sheet-bg);
-  box-shadow: var(--pp-sheet-shadow);
-  overflow: hidden;
+  padding: 0 10px 10px 10px;
+  background: transparent;
+  overflow: visible;
 }
 
 .pp-master-detail {
@@ -246,7 +260,7 @@
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--pp-inspector-width);
-  overflow: hidden;
+  gap: 8px;
 }
 
 .pp-stage {
@@ -254,6 +268,10 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  border-radius: var(--pp-radius-sheet);
+  border: 1px solid var(--pp-sheet-border);
+  background: var(--pp-sheet-bg);
+  box-shadow: var(--pp-sheet-shadow);
   overflow: hidden;
 }
 
@@ -263,8 +281,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--keyline-space-12);
-  padding: 18px 22px 13px;
-  border-bottom: 1px solid var(--pp-hairline);
+  padding: 16px 22px 10px;
 }
 
 .pp-topbar-copy {
@@ -303,21 +320,26 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
-  padding: 18px 22px 24px;
+  padding: 12px 22px 24px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 100%);
 }
 
-/* Softly Tinted Right Inspector Column inside the Floating Glass Sheet */
+/* Quieter Translucent Sibling Glass Card for Inspector */
 .pp-inspector-pane {
   display: flex;
   flex-direction: column;
   min-height: 0;
   height: 100%;
-  border-left: 1px solid var(--pp-hairline);
-  background: var(--pp-inspector-bg);
-  padding: 18px 18px 18px;
+  box-sizing: border-box;
+  border-radius: var(--pp-radius-sheet);
+  border: 1px solid var(--pp-rail-border);
+  background: var(--pp-rail-bg);
+  box-shadow: var(--pp-rail-shadow);
+  padding: 16px 15px 16px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
@@ -447,10 +469,13 @@
 }
 
 .pp-section-card {
+  padding: 5px;
   border: 1px solid var(--pp-hairline);
   border-radius: var(--pp-radius-card);
   background: var(--pp-surface);
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .pp-list-row {
@@ -458,28 +483,20 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 14px;
+  padding: 9px 11px;
   min-height: 44px;
+  border-radius: var(--pp-radius-row);
   transition: background-color 110ms ease;
-}
-
-.pp-list-row + .pp-list-row {
-  border-top: 1px solid var(--pp-hairline);
 }
 
 button.pp-list-row {
   appearance: none;
   width: 100%;
-  border-inline: 0;
-  border-bottom: 0;
+  border: 0;
   background: transparent;
   color: var(--keyline-text-primary);
   text-align: left;
   cursor: pointer;
-}
-
-button.pp-list-row:first-child {
-  border-top: 0;
 }
 
 button.pp-list-row:hover {
@@ -644,7 +661,10 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-insp-group {
-  margin-top: 16px;
+  margin-top: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: var(--pp-insp-card-bg);
 }
 
 .pp-insp-group:first-child {
@@ -666,8 +686,7 @@ button.pp-list-row[aria-selected="true"] {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--pp-hairline);
+  padding: 5.5px 0;
   font-size: 12px;
 }
 
@@ -686,11 +705,10 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-insp-callout {
-  margin-top: 10px;
+  margin-top: 8px;
   padding: 9px 11px;
   border-radius: 10px;
-  border: 1px solid var(--pp-hairline);
-  background: var(--pp-surface);
+  background: var(--pp-surface-subtle);
   font-size: 12px;
   line-height: 1.5;
   color: var(--keyline-text-secondary);
@@ -700,7 +718,7 @@ button.pp-list-row[aria-selected="true"] {
 
 .pp-insp-foot {
   margin-top: auto;
-  padding-top: 16px;
+  padding-top: 14px;
 }
 
 .pp-insp-foot > .keyline-button,
@@ -712,14 +730,11 @@ button.pp-list-row[aria-selected="true"] {
 .pp-timeline {
   display: flex;
   flex-direction: column;
+  gap: 8px;
 }
 
 .pp-timeline-item {
-  padding: 9px 0;
-}
-
-.pp-timeline-item + .pp-timeline-item {
-  border-top: 1px solid var(--pp-hairline);
+  padding: 2px 0;
 }
 
 .pp-timeline-title {
@@ -917,8 +932,7 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-review-item {
-  padding: 8px 0;
-  border-bottom: 1px solid var(--pp-hairline);
+  padding: 6px 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -953,21 +967,23 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 /* ============================================================================
-   Feishu / WeChat-style Core Chat Workspace (Conversation List + Chat Canvas)
+   Feishu / WeChat-style Core Chat Workspace (2 Cohesive Glass Cards, No Dividers)
    ============================================================================ */
 
 .pp-chat-layout {
   display: flex;
+  gap: 8px;
   flex: 1;
   min-height: 0;
-  overflow: hidden;
 }
 
 .pp-chat-rail {
-  width: 260px;
+  width: 262px;
   flex: none;
-  border-right: 1px solid var(--pp-hairline);
-  background: var(--pp-inspector-bg);
+  border-radius: var(--pp-radius-sheet);
+  border: 1px solid var(--pp-rail-border);
+  background: var(--pp-rail-bg);
+  box-shadow: var(--pp-rail-shadow);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -976,13 +992,10 @@ button.pp-list-row[aria-selected="true"] {
 
 .pp-chat-rail-head {
   flex: none;
-  height: 58px;
-  box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--pp-hairline);
+  gap: 7px;
+  padding: 13px 12px 6px;
 }
 
 .pp-chat-search {
@@ -992,17 +1005,18 @@ button.pp-list-row[aria-selected="true"] {
   align-items: center;
   gap: 6px;
   height: 32px;
-  padding: 0 9px;
-  border-radius: 9px;
-  border: 1px solid var(--pp-hairline);
-  background: var(--pp-surface);
+  padding: 0 11px;
+  border-radius: var(--keyline-radius-pill);
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--keyline-text-primary) 5%, transparent);
   color: var(--keyline-text-secondary);
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: border-color 130ms ease, background-color 130ms ease, box-shadow 130ms ease;
 }
 
 .pp-chat-search:focus-within {
-  border-color: color-mix(in srgb, var(--keyline-accent) 42%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-accent) 34%, transparent);
   background: var(--pp-surface-strong);
+  box-shadow: 0 1px 6px rgb(18 24 38 / 5%);
 }
 
 .pp-chat-search input {
@@ -1049,7 +1063,7 @@ button.pp-list-row[aria-selected="true"] {
   gap: 9px;
   padding: 8px 9px;
   border: 1px dashed var(--pp-hairline-strong);
-  border-radius: 11px;
+  border-radius: 12px;
   background: transparent;
   color: var(--keyline-text-secondary);
   font-size: 12px;
@@ -1059,7 +1073,7 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-conv-empty-cta:hover {
-  background: var(--keyline-state-hover);
+  background: var(--pp-card-hover-bg);
   border-color: color-mix(in srgb, var(--keyline-accent) 36%, transparent);
   color: var(--keyline-text-primary);
 }
@@ -1070,10 +1084,12 @@ button.pp-list-row[aria-selected="true"] {
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
-  padding: 10px 8px 14px;
+  padding: 8px 9px 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 100%);
 }
 
 .pp-conv-group {
@@ -1099,22 +1115,22 @@ button.pp-list-row[aria-selected="true"] {
   align-items: center;
   gap: 10px;
   padding: 8px 9px;
-  border: 1px solid transparent;
-  border-radius: 11px;
+  border: 0;
+  border-radius: 12px;
   background: transparent;
   color: var(--keyline-text-primary);
   text-align: left;
   cursor: pointer;
-  transition: background-color 110ms ease, border-color 110ms ease;
+  transition: background-color 130ms ease, box-shadow 130ms ease;
 }
 
 .pp-conv-row:hover {
-  background: var(--keyline-state-hover);
+  background: var(--pp-card-hover-bg);
 }
 
 .pp-conv-row[aria-current="true"] {
-  background: var(--pp-row-selected);
-  border-color: var(--pp-row-selected-border);
+  background: var(--pp-card-active-bg);
+  box-shadow: var(--pp-card-active-shadow);
 }
 
 .pp-conv-avatar {
@@ -1224,12 +1240,20 @@ button.pp-list-row[aria-selected="true"] {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  border-radius: var(--pp-radius-sheet);
+  border: 1px solid var(--pp-sheet-border);
+  background: var(--pp-sheet-bg);
+  box-shadow: var(--pp-sheet-shadow);
+  overflow: hidden;
 }
 
 .pp-chat-main > .pp-topbar {
-  height: 58px;
-  box-sizing: border-box;
-  padding: 0 20px;
+  padding: 14px 20px 8px;
+}
+
+.pp-chat-main .agent-history {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 12px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 12px), transparent 100%);
 }
 
 .pp-chat-head-lead {
@@ -1245,9 +1269,11 @@ button.pp-list-row[aria-selected="true"] {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 9px 20px;
-  border-bottom: 1px solid color-mix(in srgb, var(--keyline-status-warning) 24%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-warning) 9%, transparent);
+  margin: 0 20px 4px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--keyline-status-warning) 20%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-warning) 10%, transparent);
   font-size: 12.5px;
 }
 
@@ -1293,7 +1319,7 @@ button.pp-list-row[aria-selected="true"] {
 
 .pp-starter-chip {
   appearance: none;
-  border: 1px solid var(--pp-hairline-strong);
+  border: 1px solid var(--pp-hairline);
   border-radius: var(--keyline-radius-pill);
   padding: 6px 13px;
   background: var(--pp-surface);
@@ -1305,14 +1331,14 @@ button.pp-list-row[aria-selected="true"] {
 
 .pp-starter-chip:hover {
   background: var(--pp-surface-strong);
-  border-color: color-mix(in srgb, var(--keyline-accent) 36%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-accent) 30%, transparent);
   color: var(--keyline-text-primary);
 }
 
 .pp-chat-main .agent-composer-box {
   border-color: var(--pp-hairline-strong);
   background: var(--pp-surface-strong);
-  box-shadow: var(--pp-nav-active-shadow);
+  box-shadow: var(--pp-sheet-shadow);
 }
 
 /* ============================================================================
@@ -1325,6 +1351,10 @@ button.pp-list-row[aria-selected="true"] {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  border-radius: var(--pp-radius-sheet);
+  border: 1px solid var(--pp-sheet-border);
+  background: var(--pp-sheet-bg);
+  box-shadow: var(--pp-sheet-shadow);
   overflow: hidden;
 }
 
@@ -1406,11 +1436,9 @@ button.pp-list-row[aria-selected="true"] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .pp-chat-rail {
-    width: 216px;
+    width: 224px;
   }
   .pp-inspector-pane {
-    border-left: 0;
-    border-top: 1px solid var(--pp-hairline);
     max-height: 280px;
   }
 }
