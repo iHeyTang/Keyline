@@ -257,7 +257,7 @@
 .settings-title-drag { display: none; }
 
 /* The transparent rail follows the AppKit view's frame in platform/macos.rs. */
-:root:is([data-window="settings"], [data-window="extensions"]):is([data-material="liquid-glass"], [data-material="vibrancy"]) {
+:root:is([data-window="settings"], [data-window="extensions"], [data-window="agent-workspace"]):is([data-material="liquid-glass"], [data-material="vibrancy"]) {
   --settings-native-sidebar-inset: 8px;
   background: transparent;
 }
