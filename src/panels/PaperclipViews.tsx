@@ -1,8 +1,9 @@
 import { Fragment, useMemo, useState } from "react";
 import { Button, Modal, SegmentedCapsule, Switch } from "../../packages/ui/index.js";
 import type {
-  ActivityFeedItem, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact, BackgroundTask,
-  GoalRecord, RuntimeProviderRecord, TaskReview, TaskSchedule, WorkspacePolicy,
+  ActivityFeedItem, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact,
+  DecisionOption, GoalRecord, MatterPhase, MatterSummary, MatterXray,
+  RuntimeProviderRecord, TaskSchedule, WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
 import { AgentPreferences } from "../settings/AgentPreferences";
@@ -10,7 +11,6 @@ import { AiPreferences, ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
-import { AgentTaskStatus } from "./AgentTasks";
 
 export type SettingsPageId = "shortcuts" | "context" | "ai" | "agent";
 
@@ -112,25 +112,160 @@ function AgentCapsule({ agent, state }: { agent: AgentProfile; state: "busy" | "
   );
 }
 
+export const MATTER_PHASE_META: Record<MatterPhase, { label: string; tone: "busy" | "warn" | "ready" | "muted" }> = {
+  triaged: { label: "已立项", tone: "busy" },
+  planning: { label: "规划分工中", tone: "busy" },
+  running: { label: "推进中", tone: "busy" },
+  recovering: { label: "负责人排查中", tone: "busy" },
+  needs_boss: { label: "待你拍板", tone: "warn" },
+  finalizing: { label: "汇总交付中", tone: "busy" },
+  completed: { label: "已完成", tone: "ready" },
+  cancelled: { label: "已终止", tone: "muted" },
+};
+
+const MAIL_KIND_LABELS: Record<string, string> = {
+  delegate: "任务委派",
+  question: "内部求助",
+  answer: "内部答复",
+  handoff: "产物交接",
+  review_request: "提交审校",
+  review_verdict: "审校结论",
+  status: "进度同步",
+  failure_report: "异常回报",
+  recovery_action: "负责人自救",
+  escalation: "呈报老板",
+  boss_instruction: "老板指示",
+};
+
+const SUBTASK_STATUS_LABELS: Record<string, string> = {
+  queued: "排队中",
+  running: "执行中",
+  completed: "已完成",
+  failed: "受阻",
+  stopped: "已停止",
+  interrupted: "中断",
+};
+
+export function DecisionCard({
+  approval,
+  agent,
+  compact = false,
+  onResolve,
+  onOpenMatter,
+}: {
+  approval: ApprovalRequest;
+  agent?: AgentProfile;
+  compact?: boolean;
+  onResolve: (approvalId: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
+  onOpenMatter?: (rootTaskId: string) => void;
+}) {
+  const [note, setNote] = useState("");
+  const options: DecisionOption[] = approval.options?.length
+    ? approval.options
+    : [
+        { id: "approve", label: "批准执行", tone: "primary" },
+        { id: "reject", label: "驳回", tone: "destructive" },
+      ];
+
+  const triggerOption = (opt: DecisionOption) => {
+    const isReject = opt.id === "cancel" || opt.id === "reject" || opt.tone === "destructive";
+    onResolve(approval.id, isReject ? "rejected" : "approved", opt.id, note.trim() || undefined);
+    setNote("");
+  };
+
+  return (
+    <div className="pp-decision-card" data-compact={compact || undefined}>
+      <div className="pp-decision-head">
+        <div className="pp-decision-title-wrap">
+          <span className="pp-dot" data-state="warn" />
+          <span className="pp-decision-title">{approval.title}</span>
+        </div>
+        <div className="pp-decision-meta">
+          <span className="pp-mono">{agent ? agent.name : approval.agentId}</span>
+          <span>·</span>
+          <span className="pp-mono">{formatShortTime(approval.createdAt)}</span>
+          {approval.rootTaskId && onOpenMatter && (
+            <button type="button" className="pp-text-link" onClick={() => onOpenMatter(approval.rootTaskId!)}>
+              查看事项 →
+            </button>
+          )}
+        </div>
+      </div>
+
+      {approval.summary && (
+        <p className="pp-decision-summary">{approval.summary}</p>
+      )}
+
+      {!compact && approval.attempted && approval.attempted.length > 0 && (
+        <details className="pp-decision-attempted">
+          <summary>负责人已尝试 {approval.attempted.length} 次内部自救</summary>
+          <ul>
+            {approval.attempted.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {!compact && (
+        <input
+          type="text"
+          className="pp-decision-note-input"
+          value={note}
+          placeholder="可选：附一句补充要求给负责人…"
+          onChange={(e) => setNote(e.target.value)}
+        />
+      )}
+
+      <div className="pp-decision-options">
+        {options.map((opt) => (
+          opt.tone === "primary" ? (
+            <button
+              key={opt.id}
+              type="button"
+              className="pp-btn-primary"
+              title={opt.description}
+              onClick={() => triggerOption(opt)}
+            >
+              {opt.label}
+            </button>
+          ) : (
+            <Button
+              key={opt.id}
+              variant="glass"
+              data-destructive={opt.tone === "destructive" ? "" : undefined}
+              title={opt.description}
+              onClick={() => triggerOption(opt)}
+            >
+              {opt.label}
+            </Button>
+          )
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /* ============================================================================
-   1. Goals & Tasks View — Metrics + Approvals + Goals + Linear List + Inspector
+   1. Boss Matters View — Top-Level Matters ONLY + Structured Decision Cards +
+      Lead Owner Brief & On-Demand Backstage Preview
    ============================================================================ */
 
 export function GoalsTasksView({
   goals,
-  tasks,
+  matters,
   agents,
   providers,
   approvals,
   activity,
   probing,
   selectedTaskId,
-  logsByRun,
-  reviewsByTask,
-  artifactsByTask,
+  xrayByMatter,
   onSelectTask,
+  onLoadXray,
   onDiscoverCli,
   onResolveApproval,
+  onInstructMatter,
   onOpenNewGoal,
   onEditGoal,
   onToggleGoalStatus,
@@ -138,24 +273,22 @@ export function GoalsTasksView({
   onOpenNewTask,
   onStopTask,
   onRetryTask,
-  onLoadLogs,
-  onLoadReviews,
   onOpenLink,
 }: {
   goals: GoalRecord[];
-  tasks: BackgroundTask[];
+  matters: MatterSummary[];
   agents: AgentProfile[];
   providers: RuntimeProviderRecord[];
   approvals: ApprovalRequest[];
   activity: ActivityFeedItem[];
   probing: boolean;
   selectedTaskId: string | null;
-  logsByRun: Record<string, CliLogEntry[]>;
-  reviewsByTask: Record<string, TaskReview[]>;
-  artifactsByTask: Record<string, Artifact[]>;
+  xrayByMatter: Record<string, MatterXray>;
   onSelectTask: (taskId: string | null) => void;
+  onLoadXray: (rootTaskId: string) => void;
   onDiscoverCli: () => void;
-  onResolveApproval: (id: string, status: "approved" | "rejected") => void;
+  onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
+  onInstructMatter: (rootTaskId: string, instruction: string) => Promise<void> | void;
   onOpenNewGoal: () => void;
   onEditGoal: (goal: GoalRecord) => void;
   onToggleGoalStatus: (goal: GoalRecord) => void;
@@ -163,43 +296,69 @@ export function GoalsTasksView({
   onOpenNewTask: (assigneeId?: string, goalId?: string) => void;
   onStopTask: (taskId: string) => void;
   onRetryTask: (taskId: string) => void;
-  onLoadLogs: (runId: string) => void;
-  onLoadReviews: (taskId: string) => void;
   onOpenLink: (url: string) => void;
 }) {
-  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "completed" | "failed">("all");
+  const [phaseFilter, setPhaseFilter] = useState<"all" | "needs_boss" | "active" | "completed">("all");
   const [goalFilter, setGoalFilter] = useState<string>("all");
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
+  const [instructionText, setInstructionText] = useState("");
+  const [instructing, setInstructing] = useState(false);
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const goalsById = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals]);
 
-  const activeTaskCount = useMemo(
-    () => tasks.filter((t) => t.status === "running" || t.status === "queued").length,
-    [tasks],
+  const isActivePhase = (phase: MatterPhase) =>
+    phase === "triaged" || phase === "planning" || phase === "running" || phase === "recovering" || phase === "finalizing";
+
+  const needsBossCount = useMemo(
+    () => matters.filter((m) => m.matterPhase === "needs_boss" || m.pendingDecisionCount > 0).length,
+    [matters],
   );
-  const completedTaskCount = useMemo(
-    () => tasks.filter((t) => t.status === "completed").length,
-    [tasks],
+  const activeCount = useMemo(
+    () => matters.filter((m) => isActivePhase(m.matterPhase)).length,
+    [matters],
   );
-  const activeGoalCount = useMemo(() => goals.filter((g) => g.status === "active").length, [goals]);
+  const recoveringCount = useMemo(
+    () => matters.filter((m) => m.matterPhase === "recovering").length,
+    [matters],
+  );
+  const completedCount = useMemo(
+    () => matters.filter((m) => m.matterPhase === "completed").length,
+    [matters],
+  );
   const readyRuntimes = providers.filter((p) => p.available).length;
 
-  const filteredTasks = useMemo(() => tasks.filter((t) => {
-    if (goalFilter !== "all" && t.goalId !== goalFilter) return false;
-    if (statusFilter === "active") return t.status === "running" || t.status === "queued";
-    if (statusFilter === "completed") return t.status === "completed";
-    if (statusFilter === "failed") return t.status === "failed" || t.status === "stopped" || t.status === "interrupted";
+  const filteredMatters = useMemo(() => matters.filter((m) => {
+    if (goalFilter !== "all" && m.task.goalId !== goalFilter) return false;
+    if (phaseFilter === "needs_boss") return m.matterPhase === "needs_boss" || m.pendingDecisionCount > 0;
+    if (phaseFilter === "active") return isActivePhase(m.matterPhase);
+    if (phaseFilter === "completed") return m.matterPhase === "completed" || m.matterPhase === "cancelled";
     return true;
-  }), [tasks, statusFilter, goalFilter]);
+  }), [matters, phaseFilter, goalFilter]);
 
-  const selectedTask = useMemo(
-    () => tasks.find((t) => t.id === selectedTaskId) ?? filteredTasks[0] ?? null,
-    [tasks, selectedTaskId, filteredTasks],
+  const selectedMatter = useMemo(
+    () => matters.find((m) => m.task.id === selectedTaskId) ?? filteredMatters[0] ?? null,
+    [matters, selectedTaskId, filteredMatters],
   );
   const activeGoal = goalFilter !== "all" ? goalsById.get(goalFilter) : undefined;
-  const selectedLogs = selectedTask?.runId ? logsByRun[selectedTask.runId] : undefined;
-  const selectedReviews = selectedTask ? reviewsByTask[selectedTask.id] : undefined;
+  const selectedXray = selectedMatter ? xrayByMatter[selectedMatter.task.id] : undefined;
+  const selectedPendingDecisions = useMemo(() => {
+    if (!selectedMatter) return [];
+    const fromXray = selectedXray?.decisions.filter((d) => d.status === "pending");
+    if (fromXray) return fromXray;
+    return approvals.filter((a) => a.rootTaskId === selectedMatter.task.id || a.taskId === selectedMatter.task.id);
+  }, [selectedMatter, selectedXray, approvals]);
+
+  const sendInstruction = async () => {
+    if (!selectedMatter || !instructionText.trim() || instructing) return;
+    setInstructing(true);
+    try {
+      await onInstructMatter(selectedMatter.task.id, instructionText.trim());
+      setInstructionText("");
+    } finally {
+      setInstructing(false);
+    }
+  };
 
   return (
     <div className="pp-view-shell">
@@ -208,335 +367,425 @@ export function GoalsTasksView({
           <header className="pp-pane-head">
             <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
             <div className="pp-pane-head-copy">
-              <h1 className="pp-pane-head-title">任务与目标</h1>
+              <h1 className="pp-pane-head-title">任务总览</h1>
               <p className="pp-pane-head-sub">
                 {activeGoal
-                  ? `${activeGoal.title} · ${activeGoal.completedTasks}/${activeGoal.totalTasks} 已完成`
-                  : `共 ${goals.length} 个目标 · ${tasks.length} 项任务记录${approvals.length > 0 ? ` · ${approvals.length} 项待审批` : ""}`}
+                  ? `${activeGoal.title} · ${activeGoal.completedTasks}/${activeGoal.totalTasks} 项已完成`
+                  : `共 ${matters.length} 件顶层事项 · ${activeCount} 件推进中${approvals.length > 0 ? ` · ${approvals.length} 项待你拍板` : ""}`}
               </p>
             </div>
             <div className="pp-pane-head-actions">
               <Button variant="glass" onClick={onOpenNewGoal}>新建目标</Button>
               <button type="button" className="pp-btn-primary"
                 onClick={() => onOpenNewTask(undefined, goalFilter !== "all" ? goalFilter : undefined)}>
-                + 派发任务
+                + 交代新任务
               </button>
             </div>
           </header>
           <div className="pp-scroll">
-          {/* Compact Frosted Metrics Strip */}
-          <div className="pp-metrics-grid">
-            <button type="button" className="pp-metric-tile" onClick={() => setStatusFilter("active")}>
-              <span className="pp-metric-label">活跃任务</span>
-              <span className="pp-metric-num" data-tone={activeTaskCount > 0 ? "accent" : undefined}>
-                {activeTaskCount}
-              </span>
-            </button>
-            <button type="button" className="pp-metric-tile" onClick={() => setStatusFilter("all")}>
-              <span className="pp-metric-label">待你审批</span>
-              <span className="pp-metric-num" data-tone={approvals.length > 0 ? "warn" : undefined}>
-                {approvals.length}
-              </span>
-            </button>
-            <button type="button" className="pp-metric-tile" onClick={() => setGoalFilter("all")}>
-              <span className="pp-metric-label">进行中目标</span>
-              <span className="pp-metric-num">{activeGoalCount}</span>
-            </button>
-            <button type="button" className="pp-metric-tile" onClick={() => setStatusFilter("completed")}>
-              <span className="pp-metric-label">累计完成</span>
-              <span className="pp-metric-num">{completedTaskCount}</span>
-            </button>
-          </div>
-
-          {/* Pending Approvals Queue (only rendered when items exist) */}
-          {approvals.length > 0 && (
-            <div>
-              <div className="pp-section-label">
-                <span>需要你拍板</span>
-                <span className="pp-mono">{approvals.length}</span>
-              </div>
-              <div className="pp-section-card">
-                {approvals.map((ap) => {
-                  const agent = agentsById.get(ap.agentId);
-                  return (
-                    <div key={ap.id} className="pp-list-row">
-                      <div className="pp-row-lead">
-                        <span className="pp-dot" data-state="warn" />
-                        <div className="pp-row-copy">
-                          <span className="pp-row-title">{ap.title}</span>
-                          <span className="pp-row-sub">
-                            由 {agent ? `@${agent.slug}` : ap.agentId} 发起 · {ap.actionKind} · {formatShortTime(ap.createdAt)}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="pp-row-trail">
-                        <button type="button" className="pp-btn-primary"
-                          onClick={() => onResolveApproval(ap.id, "approved")}>批准</button>
-                        <Button variant="glass" onClick={() => onResolveApproval(ap.id, "rejected")}>驳回</Button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-          {goals.length > 0 && (
-            <div>
-              <div className="pp-section-label">
-                <span>目标进度</span>
-                {goalFilter !== "all" && (
-                  <button type="button" className="pp-text-link" onClick={() => setGoalFilter("all")}>显示全部</button>
-                )}
-              </div>
-              <div className="pp-goals-row">
-                {goals.map((g) => {
-                  const pct = g.totalTasks > 0 ? Math.round((g.completedTasks / g.totalTasks) * 100) : 0;
-                  const selected = goalFilter === g.id;
-                  return (
-                    <div key={g.id} className="pp-goal-pill-card" data-selected={selected || undefined}
-                      onClick={() => setGoalFilter(selected ? "all" : g.id)}>
-                      <div className="pp-insp-top" style={{ marginBottom: 0 }}>
-                        <span className="pp-row-title">{g.title}</span>
-                        <span className="pp-mono">{pct}%</span>
-                      </div>
-                      <div className="pp-progress-bar">
-                        <div className="pp-progress-fill" style={{ width: `${pct}%` }} />
-                      </div>
-                      <div className="pp-toolbar-inline">
-                        <span className="pp-mono">{g.completedTasks}/{g.totalTasks} · {GOAL_STATUS_LABELS[g.status]}</span>
-                        <div onClick={(e) => e.stopPropagation()} style={{ display: "flex", gap: 2 }}>
-                          <button type="button" className="pp-text-link" onClick={() => onEditGoal(g)}>编辑</button>
-                          <button type="button" className="pp-text-link" onClick={() => onToggleGoalStatus(g)}>
-                            {g.status === "completed" ? "重启" : "完成"}
-                          </button>
-                          <button type="button" className="pp-text-link" data-destructive="true"
-                            onClick={() => onDeleteGoal(g.id)}>删除</button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <div>
-            <div className="pp-toolbar-inline" style={{ marginBottom: 10 }}>
-              <SegmentedCapsule aria-label="按任务状态筛选">
-                {([
-                  ["all", "全部"],
-                  ["active", "进行中"],
-                  ["completed", "已完成"],
-                  ["failed", "失败/停止"],
-                ] as const).map(([key, label]) => (
-                  <Button key={key} variant="capsule" aria-pressed={statusFilter === key}
-                    onClick={() => setStatusFilter(key)}>
-                    {label}
-                  </Button>
-                ))}
-              </SegmentedCapsule>
-              <span className="pp-mono">{filteredTasks.length} 项</span>
+            {/* Compact Frosted Boss Metrics Strip */}
+            <div className="pp-metrics-grid">
+              <button type="button" className="pp-metric-tile" onClick={() => setPhaseFilter("needs_boss")}>
+                <span className="pp-metric-label">待你拍板</span>
+                <span className="pp-metric-num" data-tone={needsBossCount > 0 || approvals.length > 0 ? "warn" : undefined}>
+                  {Math.max(needsBossCount, approvals.length)}
+                </span>
+              </button>
+              <button type="button" className="pp-metric-tile" onClick={() => setPhaseFilter("active")}>
+                <span className="pp-metric-label">推进中</span>
+                <span className="pp-metric-num" data-tone={activeCount > 0 ? "accent" : undefined}>
+                  {activeCount}
+                </span>
+              </button>
+              <button type="button" className="pp-metric-tile" onClick={() => setPhaseFilter("active")}>
+                <span className="pp-metric-label">负责人排查中</span>
+                <span className="pp-metric-num">{recoveringCount}</span>
+              </button>
+              <button type="button" className="pp-metric-tile" onClick={() => setPhaseFilter("completed")}>
+                <span className="pp-metric-label">已完成</span>
+                <span className="pp-metric-num">{completedCount}</span>
+              </button>
             </div>
 
-            <div className="pp-section-card">
-              {filteredTasks.length === 0 ? (
-                <div className="pp-empty-note">当前筛选条件下暂无任务记录。</div>
-              ) : (
-                filteredTasks.map((task) => {
-                  const assignee = task.assigneeAgentId ? agentsById.get(task.assigneeAgentId) : undefined;
-                  const goal = task.goalId ? goalsById.get(task.goalId) : undefined;
-                  const isSelected = selectedTask?.id === task.id;
-                  const dotState = task.status === "running" ? "busy"
-                    : task.status === "completed" ? "ready"
-                    : task.status === "failed" ? "error" : "warn";
-                  return (
-                    <button key={task.id} type="button" className="pp-list-row"
-                      aria-selected={isSelected}
-                      onClick={() => {
-                        onSelectTask(task.id);
-                        if (task.runId && !logsByRun[task.runId]) onLoadLogs(task.runId);
-                        if (!reviewsByTask[task.id]) onLoadReviews(task.id);
-                      }}>
-                      <div className="pp-row-lead">
-                        <span className="pp-dot" data-state={dotState} />
-                        <div className="pp-row-copy">
-                          <span className="pp-row-title">{task.title}</span>
-                          <span className="pp-row-sub">
-                            {assignee ? `@${assignee.slug}` : "@general"}
-                            {goal ? ` · ${goal.title}` : ""}
-                            {task.dependsOn?.length ? ` · ${task.dependsOn.length} 项前置` : ""}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="pp-row-trail">
-                        <AgentTaskStatus status={task.status} />
-                        <span className="pp-mono">{formatShortTime(task.updatedAt)}</span>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <aside className="pp-inspector-pane" aria-label="任务详情与引擎动态">
-        {!selectedTask ? (
-          <>
-            <div className="pp-insp-group">
-              <div className="pp-insp-heading">
-                <span>本机执行引擎 ({readyRuntimes}/{providers.length})</span>
-                <button type="button" className="pp-text-link" disabled={probing} onClick={onDiscoverCli}>
-                  {probing ? "扫描中…" : "刷新"}
-                </button>
-              </div>
-              {providers.map((p) => (
-                <div key={p.id} className="pp-kv-row">
-                  <span className="pp-row-lead" style={{ gap: 7 }}>
-                    <span className="pp-dot" data-state={p.available ? "ready" : "offline"} />
-                    <span style={{ fontWeight: 500, color: "var(--keyline-text-primary)" }}>{p.name}</span>
-                  </span>
-                  <span className="pp-mono">
-                    {p.kind === "builtin_api"
-                      ? "内置"
-                      : p.detectedVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ?? (p.available ? "就绪" : "离线")}
-                  </span>
+            {/* Structured Boss Decision Cards Queue */}
+            {approvals.length > 0 && (
+              <div>
+                <div className="pp-section-label">
+                  <span>需要你拍板</span>
+                  <span className="pp-mono">{approvals.length}</span>
                 </div>
-              ))}
-            </div>
-
-            <div className="pp-insp-group">
-              <div className="pp-insp-heading">
-                <span>最近动态</span>
-                <span className="pp-mono">{activity.length}</span>
-              </div>
-              {activity.length === 0 ? (
-                <div className="pp-empty-note" style={{ textAlign: "left", padding: "8px 0" }}>
-                  在消息页对话或派发任务后，所有执行与审校记录将在此实时更新。
-                </div>
-              ) : (
-                <div className="pp-timeline">
-                  {activity.slice(0, 12).map((item) => (
-                    <div key={item.id} className="pp-timeline-item">
-                      <div className="pp-timeline-title">{item.title}</div>
-                      <div className="pp-timeline-meta">
-                        {item.detail ? `${item.detail} · ` : ""}{formatShortTime(item.createdAt)}
-                      </div>
-                    </div>
+                <div className="pp-decision-stack">
+                  {approvals.map((ap) => (
+                    <DecisionCard
+                      key={ap.id}
+                      approval={ap}
+                      agent={agentsById.get(ap.agentId)}
+                      onResolve={onResolveApproval}
+                      onOpenMatter={(rootId) => {
+                        onSelectTask(rootId);
+                        onLoadXray(rootId);
+                      }}
+                    />
                   ))}
                 </div>
-              )}
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="pp-insp-top">
-              <AgentTaskStatus status={selectedTask.status} />
-              <span className="pp-mono">{formatShortTime(selectedTask.updatedAt)}</span>
-            </div>
-            <h3 className="pp-insp-title">{selectedTask.title}</h3>
-
-            <div className="pp-insp-group">
-              <div className="pp-kv-row">
-                <span className="pp-kv-key">负责人</span>
-                <span className="pp-kv-val pp-mono">
-                  {selectedTask.assigneeAgentId
-                    ? `@${agentsById.get(selectedTask.assigneeAgentId)?.slug ?? selectedTask.assigneeAgentId}`
-                    : "@general"}
-                </span>
-              </div>
-              <div className="pp-kv-row">
-                <span className="pp-kv-key">审校人</span>
-                <span className="pp-kv-val">
-                  {selectedTask.reviewerAgentId
-                    ? (agentsById.get(selectedTask.reviewerAgentId)?.name ?? selectedTask.reviewerAgentId)
-                    : "无"}
-                </span>
-              </div>
-              <div className="pp-kv-row">
-                <span className="pp-kv-key">所属目标</span>
-                <span className="pp-kv-val">
-                  {selectedTask.goalId ? (goalsById.get(selectedTask.goalId)?.title ?? "—") : "未归组"}
-                </span>
-              </div>
-              <div className="pp-kv-row">
-                <span className="pp-kv-key">前置依赖</span>
-                <span className="pp-kv-val">{selectedTask.dependsOn?.length ? `${selectedTask.dependsOn.length} 项` : "无"}</span>
-              </div>
-            </div>
-
-            <div className="pp-insp-group">
-              <div className="pp-insp-heading">任务指令</div>
-              <div className="pp-insp-callout">{selectedTask.text}</div>
-            </div>
-
-            {selectedTask.result?.text && (
-              <div className="pp-insp-group">
-                <div className="pp-insp-heading">交付摘要</div>
-                <div className="pp-insp-callout">{selectedTask.result.text}</div>
               </div>
             )}
 
-            {selectedTask.error && (
-              <div className="pp-insp-group">
-                <div className="pp-insp-heading">错误信息</div>
-                <div className="pp-insp-callout keyline-error-text">{selectedTask.error}</div>
+            {goals.length > 0 && (
+              <div>
+                <div className="pp-section-label">
+                  <span>目标进度</span>
+                  {goalFilter !== "all" && (
+                    <button type="button" className="pp-text-link" onClick={() => setGoalFilter("all")}>显示全部</button>
+                  )}
+                </div>
+                <div className="pp-goals-row">
+                  {goals.map((g) => {
+                    const pct = g.totalTasks > 0 ? Math.round((g.completedTasks / g.totalTasks) * 100) : 0;
+                    const selected = goalFilter === g.id;
+                    return (
+                      <div key={g.id} className="pp-goal-pill-card" data-selected={selected || undefined}
+                        onClick={() => setGoalFilter(selected ? "all" : g.id)}>
+                        <div className="pp-insp-top" style={{ marginBottom: 0 }}>
+                          <span className="pp-row-title">{g.title}</span>
+                          <span className="pp-mono">{pct}%</span>
+                        </div>
+                        <div className="pp-progress-bar">
+                          <div className="pp-progress-fill" style={{ width: `${pct}%` }} />
+                        </div>
+                        <div className="pp-toolbar-inline">
+                          <span className="pp-mono">{g.completedTasks}/{g.totalTasks} · {GOAL_STATUS_LABELS[g.status]}</span>
+                          <div onClick={(e) => e.stopPropagation()} style={{ display: "flex", gap: 2 }}>
+                            <button type="button" className="pp-text-link" onClick={() => onEditGoal(g)}>编辑</button>
+                            <button type="button" className="pp-text-link" onClick={() => onToggleGoalStatus(g)}>
+                              {g.status === "completed" ? "重启" : "完成"}
+                            </button>
+                            <button type="button" className="pp-text-link" data-destructive="true"
+                              onClick={() => onDeleteGoal(g.id)}>删除</button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
-            {(artifactsByTask[selectedTask.id] ?? []).length > 0 && (
-              <div className="pp-insp-group">
-                <div className="pp-insp-heading">交付产物</div>
-                {(artifactsByTask[selectedTask.id] ?? []).map((art) => (
-                  <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
-                ))}
+            {/* Strictly Top-Level Matters List (ZERO Flat Subtasks!) */}
+            <div>
+              <div className="pp-toolbar-inline" style={{ marginBottom: 10 }}>
+                <SegmentedCapsule aria-label="按事项状态筛选">
+                  {([
+                    ["all", "全部事项"],
+                    ["needs_boss", "待拍板"],
+                    ["active", "进行中"],
+                    ["completed", "已完成"],
+                  ] as const).map(([key, label]) => (
+                    <Button key={key} variant="capsule" aria-pressed={phaseFilter === key}
+                      onClick={() => setPhaseFilter(key)}>
+                      {label}
+                    </Button>
+                  ))}
+                </SegmentedCapsule>
+                <span className="pp-mono">{filteredMatters.length} 件</span>
               </div>
-            )}
 
-            {selectedReviews && selectedReviews.length > 0 && (
+              <div className="pp-section-card">
+                {filteredMatters.length === 0 ? (
+                  <div className="pp-empty-note">
+                    暂无符合条件的事项。直接在「秘书」页说出需求，复杂事项会自动立项并在这里追踪负责人与总进度。
+                  </div>
+                ) : (
+                  filteredMatters.map((matter) => {
+                    const owner = agentsById.get(matter.ownerAgentId);
+                    const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
+                    const isSelected = selectedMatter?.task.id === matter.task.id;
+                    const pct = matter.progressTotal > 0
+                      ? Math.round((matter.progressDone / matter.progressTotal) * 100)
+                      : (matter.matterPhase === "completed" ? 100 : 0);
+
+                    return (
+                      <button
+                        key={matter.task.id}
+                        type="button"
+                        className="pp-matter-row"
+                        aria-selected={isSelected}
+                        onClick={() => {
+                          onSelectTask(matter.task.id);
+                          onLoadXray(matter.task.id);
+                        }}
+                      >
+                        <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(owner)} aria-hidden="true">
+                          <span>{owner ? agentCode(owner) : "PM"}</span>
+                        </span>
+                        <div className="pp-matter-copy">
+                          <div className="pp-matter-top">
+                            <span className="pp-row-title">{matter.task.title}</span>
+                            <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
+                              <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
+                              <span>{phaseMeta.label}</span>
+                            </span>
+                          </div>
+                          <div className="pp-matter-meta">
+                            <span>负责人：{owner?.name ?? "总控"}</span>
+                            {matter.collaboratorIds.length > 0 && (
+                              <span>· +{matter.collaboratorIds.length} 位协助</span>
+                            )}
+                            <span>· {matter.bossSummary}</span>
+                          </div>
+                          <div className="pp-matter-progress-line">
+                            <div className="pp-progress-bar">
+                              <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
+                            </div>
+                            <span className="pp-mono">{matter.progressDone}/{matter.progressTotal}</span>
+                            <span className="pp-mono">{formatShortTime(matter.task.updatedAt)}</span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Right Pane: Lead Owner Brief + On-Demand Backstage Details Preview */}
+        <aside className="pp-inspector-pane" aria-label="事项简报与详情透视">
+          {!selectedMatter ? (
+            <>
               <div className="pp-insp-group">
-                <div className="pp-insp-heading">审校历史 ({selectedReviews.length})</div>
-                {selectedReviews.map((rev) => (
-                  <div key={rev.id} className="pp-review-item">
-                    <div className="pp-toolbar-inline">
-                      <span className="pp-mono">第 {rev.round} 轮 · {rev.verdict}</span>
-                      <span className="pp-mono">{formatShortTime(rev.createdAt)}</span>
-                    </div>
-                    {rev.summary && <div style={{ fontSize: 12, color: "var(--keyline-text-secondary)" }}>{rev.summary}</div>}
+                <div className="pp-insp-heading">
+                  <span>本机执行引擎 ({readyRuntimes}/{providers.length})</span>
+                  <button type="button" className="pp-text-link" disabled={probing} onClick={onDiscoverCli}>
+                    {probing ? "扫描中…" : "刷新"}
+                  </button>
+                </div>
+                {providers.map((p) => (
+                  <div key={p.id} className="pp-kv-row">
+                    <span className="pp-row-lead" style={{ gap: 7 }}>
+                      <span className="pp-dot" data-state={p.available ? "ready" : "offline"} />
+                      <span style={{ fontWeight: 500, color: "var(--keyline-text-primary)" }}>{p.name}</span>
+                    </span>
+                    <span className="pp-mono">
+                      {p.kind === "builtin_api"
+                        ? "内置"
+                        : p.detectedVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ?? (p.available ? "就绪" : "离线")}
+                    </span>
                   </div>
                 ))}
               </div>
-            )}
 
-            {selectedLogs && selectedLogs.length > 0 && (
               <div className="pp-insp-group">
-                <div className="pp-insp-heading">CLI 运行日志 ({selectedLogs.length})</div>
-                <pre className="pp-log-box">
-                  {selectedLogs.slice(-60).map((l) => `[${l.stream}] ${l.line}`).join("\n")}
-                </pre>
+                <div className="pp-insp-heading">
+                  <span>最近幕后动态</span>
+                  <span className="pp-mono">{activity.length}</span>
+                </div>
+                {activity.length === 0 ? (
+                  <div className="pp-empty-note" style={{ textAlign: "left", padding: "8px 0" }}>
+                    在「秘书」页交代任务后，负责人的推进与交付进度将在这里实时同步。
+                  </div>
+                ) : (
+                  <div className="pp-timeline">
+                    {activity.slice(0, 10).map((item) => (
+                      <div key={item.id} className="pp-timeline-item">
+                        <div className="pp-timeline-title">{item.title}</div>
+                        <div className="pp-timeline-meta">
+                          {item.detail ? `${item.detail} · ` : ""}{formatShortTime(item.createdAt)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
+            </>
+          ) : (() => {
+            const owner = agentsById.get(selectedMatter.ownerAgentId);
+            const phaseMeta = MATTER_PHASE_META[selectedMatter.matterPhase] ?? MATTER_PHASE_META.running;
+            const pct = selectedMatter.progressTotal > 0
+              ? Math.round((selectedMatter.progressDone / selectedMatter.progressTotal) * 100)
+              : 0;
+            const collaborators = selectedMatter.collaboratorIds
+              .map((id) => agentsById.get(id)?.name)
+              .filter(Boolean);
+            const deliverables = selectedXray?.artifacts ?? selectedMatter.task.result?.artifacts ?? [];
+            const subtasks = selectedXray?.subtasks ?? [];
+            const edges = selectedXray?.edges ?? [];
+            const timeline = selectedXray?.timeline ?? [];
+            const subtaskById = new Map(subtasks.map((s) => [s.id, s]));
 
-            <div className="pp-insp-foot">
-              <div className="pp-insp-actions" style={{ marginBottom: 8 }}>
-                {(selectedTask.status === "running" || selectedTask.status === "queued") && (
-                  <Button variant="glass" data-destructive=""
-                    onClick={() => onStopTask(selectedTask.id)}>停止任务</Button>
+            return (
+              <>
+                <div className="pp-insp-top">
+                  <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
+                    <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
+                    <span>{phaseMeta.label}</span>
+                  </span>
+                  <span className="pp-mono">{formatShortTime(selectedMatter.task.updatedAt)}</span>
+                </div>
+                <h3 className="pp-insp-title">{selectedMatter.task.title}</h3>
+
+                <div className="pp-insp-group">
+                  <div className="pp-insp-heading">
+                    <span>牵头负责人与总进度</span>
+                    <span className="pp-mono">{selectedMatter.progressDone}/{selectedMatter.progressTotal} ({pct}%)</span>
+                  </div>
+                  <div className="pp-progress-bar" style={{ marginBottom: 8 }}>
+                    <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
+                  </div>
+                  <div className="pp-kv-row">
+                    <span className="pp-kv-key">牵头人</span>
+                    <span className="pp-kv-val">{owner?.name ?? selectedMatter.ownerAgentId}</span>
+                  </div>
+                  <div className="pp-kv-row">
+                    <span className="pp-kv-key">协助专家</span>
+                    <span className="pp-kv-val">{collaborators.length ? collaborators.join("、") : "负责人独立推进"}</span>
+                  </div>
+                  <div className="pp-insp-callout">{selectedMatter.bossSummary}</div>
+                </div>
+
+                {selectedPendingDecisions.length > 0 && (
+                  <div className="pp-insp-group">
+                    <div className="pp-insp-heading">待你拍板</div>
+                    <div className="pp-decision-stack">
+                      {selectedPendingDecisions.map((ap) => (
+                        <DecisionCard
+                          key={ap.id}
+                          approval={ap}
+                          agent={agentsById.get(ap.agentId)}
+                          onResolve={onResolveApproval}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 )}
-                {(selectedTask.status === "failed" || selectedTask.status === "stopped" || selectedTask.status === "interrupted") && (
-                  <button type="button" className="pp-btn-primary"
-                    onClick={() => onRetryTask(selectedTask.id)}>重试任务</button>
+
+                {selectedMatter.task.result?.text && (
+                  <div className="pp-insp-group">
+                    <div className="pp-insp-heading">负责人交付摘要</div>
+                    <div className="pp-insp-callout">{selectedMatter.task.result.text}</div>
+                  </div>
                 )}
-                {selectedTask.runId && (
-                  <Button variant="glass" onClick={() => onLoadLogs(selectedTask.runId!)}>刷新日志</Button>
+
+                {deliverables.length > 0 && (
+                  <div className="pp-insp-group">
+                    <div className="pp-insp-heading">交付产物 ({deliverables.length})</div>
+                    {deliverables.map((art) => (
+                      <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
+                    ))}
+                  </div>
                 )}
-              </div>
-              <Button variant="glass" onClick={() => onLoadReviews(selectedTask.id)}>刷新审校记录</Button>
-            </div>
-          </>
-        )}
-      </aside>
+
+                {/* Boss Follow-up Instruction to Lead Owner */}
+                {selectedMatter.matterPhase !== "cancelled" && (
+                  <div className="pp-insp-group">
+                    <div className="pp-insp-heading">给负责人补充指示</div>
+                    <div className="pp-instruct-box">
+                      <textarea
+                        rows={2}
+                        className="pp-instruct-input"
+                        value={instructionText}
+                        placeholder={`直接补充要求给 ${owner?.name ?? "牵头负责人"}…`}
+                        onChange={(e) => setInstructionText(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="pp-btn-primary"
+                        disabled={!instructionText.trim() || instructing}
+                        onClick={() => { void sendInstruction(); }}
+                      >
+                        {instructing ? "发送中…" : "传达给负责人"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Collapsed-by-Default On-Demand X-Ray Preview */}
+                <details
+                  className="pp-xray-disclosure"
+                  onToggle={(e) => {
+                    if (e.currentTarget.open && !selectedXray) onLoadXray(selectedMatter.task.id);
+                  }}
+                >
+                  <summary>
+                    查看幕后详情（{selectedMatter.subtaskCount} 项子任务 · {edges.length} 条依赖 · {timeline.length} 条协作）
+                  </summary>
+                  <div className="pp-xray-body">
+                    <div className="pp-insp-heading">子任务与依赖关系</div>
+                    {subtasks.length === 0 ? (
+                      <div className="pp-empty-note" style={{ textAlign: "left", padding: "6px 0" }}>
+                        当前由牵头负责人直接执行，未拆分子任务。
+                      </div>
+                    ) : (
+                      <div className="pp-xray-list">
+                        {subtasks.map((sub) => {
+                          const subAgent = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : undefined;
+                          const deps = edges
+                            .filter((e) => e.toTaskId === sub.id)
+                            .map((e) => subtaskById.get(e.fromTaskId)?.title)
+                            .filter(Boolean);
+                          return (
+                            <div key={sub.id} className="pp-xray-subtask">
+                              <div className="pp-xray-subtask-top">
+                                <span className="pp-row-title">{sub.title}</span>
+                                <span className="pp-mono">{SUBTASK_STATUS_LABELS[sub.status] ?? sub.status}</span>
+                              </div>
+                              <div className="pp-xray-subtask-meta">
+                                <span>{subAgent?.name ?? "专家"}</span>
+                                {deps.length > 0 && <span>· 依赖：{deps.join("、")}</span>}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="pp-insp-heading" style={{ marginTop: 12 }}>Agent 沟通与 Handoff 实录</div>
+                    {timeline.length === 0 ? (
+                      <div className="pp-empty-note" style={{ textAlign: "left", padding: "6px 0" }}>
+                        暂无内部协作与交接记录。
+                      </div>
+                    ) : (
+                      <div className="pp-xray-list">
+                        {timeline.map((ev) => {
+                          const from = ev.fromAgentId ? agentsById.get(ev.fromAgentId)?.name : "老板";
+                          const to = ev.toAgentId ? agentsById.get(ev.toAgentId)?.name : undefined;
+                          return (
+                            <div key={ev.id} className="pp-xray-event">
+                              <div className="pp-xray-subtask-top">
+                                <span className="pp-mono">{MAIL_KIND_LABELS[ev.subKind] ?? ev.subKind}</span>
+                                <span className="pp-mono">{formatShortTime(ev.at)}</span>
+                              </div>
+                              <div className="pp-xray-event-title">{ev.title}</div>
+                              <div className="pp-xray-subtask-meta">
+                                {from}{to ? ` → ${to}` : ""}
+                              </div>
+                              {ev.body && <div className="pp-xray-event-body">{ev.body}</div>}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </details>
+
+                <div className="pp-insp-foot">
+                  <div className="pp-insp-actions" style={{ marginBottom: 8 }}>
+                    {isActivePhase(selectedMatter.matterPhase) && (
+                      <Button variant="glass" data-destructive=""
+                        onClick={() => onStopTask(selectedMatter.task.id)}>停止事项</Button>
+                    )}
+                    {(selectedMatter.matterPhase === "cancelled" || selectedMatter.task.status === "failed" || selectedMatter.task.status === "stopped") && (
+                      <button type="button" className="pp-btn-primary"
+                        onClick={() => onRetryTask(selectedMatter.task.id)}>重启推进</button>
+                    )}
+                    <Button variant="glass" onClick={() => onLoadXray(selectedMatter.task.id)}>刷新详情</Button>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+        </aside>
       </div>
 
       <Modal open={Boolean(previewArtifact)} title={previewArtifact?.name ?? ""}
@@ -561,6 +810,7 @@ export function TeamOrgView({
   onDiscoverCli,
   onCreateAgent,
   onEditAgent,
+  onSetSecretary,
   onOpenAgentChat,
   onOpenNewTask,
   onCreateSchedule,
@@ -576,6 +826,7 @@ export function TeamOrgView({
   onDiscoverCli: () => void;
   onCreateAgent: (provider?: RuntimeProviderRecord) => void;
   onEditAgent: (agent: AgentProfile) => void;
+  onSetSecretary: (agentId: string) => void;
   onOpenAgentChat: (agentId: string) => void;
   onOpenNewTask: (agentId: string) => void;
   onCreateSchedule: () => void;
@@ -626,6 +877,7 @@ export function TeamOrgView({
         <div className="pp-agent-row-copy">
           <div className="pp-agent-row-top">
             <span className="pp-agent-row-name">{a.name}</span>
+            {a.isSecretary && <span className="pp-secretary-pill">总秘书</span>}
             <span className="pp-mono">@{a.slug}</span>
           </div>
           <div className="pp-agent-row-role">{a.roleTitle || a.description || "专职智能体"}</div>
@@ -749,7 +1001,10 @@ export function TeamOrgView({
               </span>
             </div>
 
-            <h2 className="pp-insp-title">{selectedAgent.name}</h2>
+            <h2 className="pp-insp-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span>{selectedAgent.name}</span>
+              {selectedAgent.isSecretary && <span className="pp-secretary-pill">总秘书</span>}
+            </h2>
             <div className="pp-mono pp-insp-sub">
               @{selectedAgent.slug}{selectedAgent.roleTitle ? ` · ${selectedAgent.roleTitle}` : ""}
             </div>
@@ -758,9 +1013,14 @@ export function TeamOrgView({
             </p>
 
             <div className="pp-insp-actions">
-              <button type="button" className="pp-btn-primary"
-                onClick={() => onOpenAgentChat(selectedAgent.id)}>立即对话</button>
-              <Button variant="glass" onClick={() => onOpenNewTask(selectedAgent.id)}>派发任务</Button>
+              {!selectedAgent.isSecretary ? (
+                <button type="button" className="pp-btn-primary"
+                  onClick={() => onSetSecretary(selectedAgent.id)}>设为总秘书</button>
+              ) : (
+                <button type="button" className="pp-btn-primary"
+                  onClick={() => onOpenAgentChat(selectedAgent.id)}>进入秘书台</button>
+              )}
+              <Button variant="glass" onClick={() => onOpenNewTask(selectedAgent.id)}>交代事项</Button>
             </div>
 
             <div className="pp-insp-group">
@@ -855,9 +1115,9 @@ export function CapabilitiesView({
           <header className="pp-pane-head">
             <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
             <div className="pp-pane-head-copy">
-              <h1 className="pp-pane-head-title">能力连接器</h1>
+              <h1 className="pp-pane-head-title">工具与能力</h1>
               <p className="pp-pane-head-sub">
-                原 Keyline 桌面工具全部内嵌为底层能力，共 {enabledCount}/{capabilities.length} 项启用
+                人机共用桌面工具与能力连接器，共 {enabledCount}/{capabilities.length} 项启用
               </p>
             </div>
             <div className="pp-pane-head-actions">

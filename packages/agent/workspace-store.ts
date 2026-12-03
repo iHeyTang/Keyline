@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_RUNTIME_PROVIDER_ID, boundText,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_RUNTIME_PROVIDER_ID,
+  DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, boundText,
   type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
   type AgentMcpPolicy, type AgentMemoryMode, type AgentProfile, type AgentProfileInput,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type Channel, type ChannelGuardrails, type ChannelInput, type ChannelKind, type ChannelMember,
   type ChannelMemberInput, type ChannelRole, type ChannelSession, type ChannelSessionStatus,
-  type GoalInput, type GoalRecord, type GoalStatus,
+  type DecisionOption, type GoalInput, type GoalRecord, type GoalStatus,
   type LightBrainConfig, type LightBrainMode, type MailboxKind, type MailboxMessage, type MailboxMessageInput,
+  type MatterEdge,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type TaskReview, type WorkspacePolicy,
@@ -20,10 +22,16 @@ const WORKSPACE_POLICIES: WorkspacePolicy[] = ["shared", "isolated_dir", "git_wo
 const MEMORY_MODES: AgentMemoryMode[] = ["shared_global", "private_only", "read_global_write_private"];
 const CHANNEL_KINDS: ChannelKind[] = ["direct", "team"];
 const CHANNEL_ROLES: ChannelRole[] = ["leader", "worker", "reviewer"];
-const MAILBOX_KINDS: MailboxKind[] = ["delegate", "question", "answer", "handoff", "review_request", "review_verdict", "status"];
+const MAILBOX_KINDS: MailboxKind[] = [
+  "delegate", "question", "answer", "handoff", "review_request", "review_verdict", "status",
+  "failure_report", "recovery_action", "escalation", "boss_instruction",
+];
 const DECIDED_REVIEW_VERDICTS: Exclude<ReviewVerdict, "pending">[] = ["approved", "changes_requested", "escalated"];
 const RESOLVED_APPROVAL_STATUSES: Exclude<ApprovalStatus, "pending">[] = ["approved", "rejected", "expired"];
-const APPROVAL_ACTIONS: ApprovalActionKind[] = ["outside_cwd_write", "system_change", "destructive_command", "extension_write", "schedule_write"];
+const APPROVAL_ACTIONS: ApprovalActionKind[] = [
+  "outside_cwd_write", "system_change", "destructive_command", "extension_write", "schedule_write",
+  "owner_escalation", "tool_publish", "plan_approval", "budget_override",
+];
 const APPROVAL_STATUSES: ApprovalStatus[] = ["pending", "approved", "rejected", "expired"];
 const LIGHT_BRAIN_MODES: LightBrainMode[] = ["auto", "api", "local_cli", "disabled"];
 const QUICK_ACTION_KINDS: QuickActionKind[] = ["agent_prompt", "extension", "transform_copy"];
@@ -251,7 +259,8 @@ type AgentRow = {
   default_cwd: string | null; workspace_policy: WorkspacePolicy; skill_ids_json: string;
   extension_ids_json: string; mcp_policy_json: string; context_rules_json?: string | null;
   memory_mode: AgentMemoryMode;
-  max_concurrency: number; is_builtin: number; archived: number; created_at: number; updated_at: number;
+  max_concurrency: number; is_secretary?: number; monthly_budget_usd?: number | null;
+  is_builtin: number; archived: number; created_at: number; updated_at: number;
 };
 
 type ChannelRow = {
@@ -271,9 +280,11 @@ type SessionRow = {
 };
 
 type MailboxRow = {
-  id: string; channel_id: string; task_id: string | null; from_agent_id: string | null;
+  id: string; channel_id: string; task_id: string | null; root_task_id?: string | null;
+  from_agent_id: string | null;
   to_agent_id: string | null; kind: MailboxKind; subject: string; body: string;
-  artifact_ids_json: string; read_at: number | null; hop_count: number; created_at: number;
+  artifact_ids_json: string; metadata_json?: string | null;
+  read_at: number | null; hop_count: number; created_at: number;
 };
 
 type ReviewRow = {
@@ -282,8 +293,12 @@ type ReviewRow = {
 };
 
 type ApprovalRow = {
-  id: string; channel_id: string; task_id: string | null; run_id: string; agent_id: string;
-  action_kind: ApprovalActionKind; title: string; detail_json: string; status: ApprovalStatus;
+  id: string; channel_id: string; task_id: string | null; root_task_id?: string | null;
+  run_id: string | null; agent_id: string;
+  action_kind: ApprovalActionKind; title: string;
+  summary?: string | null; attempted_json?: string | null; options_json?: string | null;
+  chosen_option_id?: string | null;
+  detail_json: string; status: ApprovalStatus;
   decision_note: string | null; created_at: number; resolved_at: number | null;
 };
 
@@ -326,6 +341,8 @@ function agentFromRow(row: AgentRow): AgentProfile {
     ...(contextRules ? { contextRules } : {}),
     memoryMode: row.memory_mode,
     maxConcurrency: row.max_concurrency,
+    ...(row.is_secretary ? { isSecretary: true } : {}),
+    ...(typeof row.monthly_budget_usd === "number" ? { monthlyBudgetUsd: row.monthly_budget_usd } : {}),
     isBuiltin: Boolean(row.is_builtin),
     archived: Boolean(row.archived),
     createdAt: row.created_at,
@@ -358,16 +375,19 @@ function sessionFromRow(row: SessionRow): ChannelSession {
 }
 
 function mailFromRow(row: MailboxRow): MailboxMessage {
+  const metadata = row.metadata_json ? parseJson<Record<string, unknown>>(row.metadata_json, {}) : {};
   return {
     id: row.id,
     channelId: row.channel_id,
     ...(row.task_id ? { taskId: row.task_id } : {}),
+    ...(row.root_task_id ? { rootTaskId: row.root_task_id } : {}),
     ...(row.from_agent_id ? { fromAgentId: row.from_agent_id } : {}),
     ...(row.to_agent_id ? { toAgentId: row.to_agent_id } : {}),
     kind: row.kind,
     subject: row.subject,
     body: row.body,
     artifactIds: parseJson<string[]>(row.artifact_ids_json, []),
+    ...(Object.keys(metadata).length ? { metadata } : {}),
     ...(row.read_at !== null ? { readAt: row.read_at } : {}),
     hopCount: row.hop_count,
     createdAt: row.created_at,
@@ -389,15 +409,40 @@ function reviewFromRow(row: ReviewRow): TaskReview {
   };
 }
 
+function normalizeDecisionOptions(raw: unknown): DecisionOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DecisionOption[] = [];
+  for (const item of raw.slice(0, 8)) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 64) : "";
+    const label = typeof obj.label === "string" && obj.label.trim() ? boundText(obj.label.trim(), 120) : "";
+    if (!id || !label) continue;
+    const description = typeof obj.description === "string" && obj.description.trim()
+      ? boundText(obj.description.trim(), 320) : undefined;
+    const tone = obj.tone === "primary" || obj.tone === "destructive" || obj.tone === "default"
+      ? obj.tone : undefined;
+    out.push({ id, label, ...(description ? { description } : {}), ...(tone ? { tone } : {}) });
+  }
+  return out;
+}
+
 function approvalFromRow(row: ApprovalRow): ApprovalRequest {
+  const attempted = row.attempted_json ? parseJson<string[]>(row.attempted_json, []) : [];
+  const options = row.options_json ? normalizeDecisionOptions(parseJson<unknown>(row.options_json, [])) : [];
   return {
     id: row.id,
     channelId: row.channel_id,
     ...(row.task_id ? { taskId: row.task_id } : {}),
-    runId: row.run_id,
+    ...(row.root_task_id ? { rootTaskId: row.root_task_id } : {}),
+    ...(row.run_id ? { runId: row.run_id } : {}),
     agentId: row.agent_id,
     actionKind: row.action_kind,
     title: row.title,
+    ...(row.summary ? { summary: row.summary } : {}),
+    ...(attempted.length ? { attempted } : {}),
+    ...(options.length ? { options } : {}),
+    ...(row.chosen_option_id ? { chosenOptionId: row.chosen_option_id } : {}),
     detail: parseJson<Record<string, unknown>>(row.detail_json, {}),
     status: row.status,
     ...(row.decision_note ? { decisionNote: row.decision_note } : {}),
@@ -493,12 +538,14 @@ export class WorkspaceStore {
         id TEXT PRIMARY KEY,
         channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
         task_id TEXT REFERENCES background_tasks(id),
+        root_task_id TEXT REFERENCES background_tasks(id),
         from_agent_id TEXT REFERENCES agents(id),
         to_agent_id TEXT REFERENCES agents(id),
-        kind TEXT NOT NULL CHECK(kind IN ('delegate', 'question', 'answer', 'handoff', 'review_request', 'review_verdict', 'status')),
+        kind TEXT NOT NULL CHECK(kind IN ('delegate', 'question', 'answer', 'handoff', 'review_request', 'review_verdict', 'status', 'failure_report', 'recovery_action', 'escalation', 'boss_instruction')),
         subject TEXT NOT NULL,
         body TEXT NOT NULL,
         artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
         read_at INTEGER,
         hop_count INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
@@ -528,10 +575,15 @@ export class WorkspaceStore {
         id TEXT PRIMARY KEY,
         channel_id TEXT NOT NULL REFERENCES channels(id),
         task_id TEXT REFERENCES background_tasks(id),
-        run_id TEXT NOT NULL REFERENCES runs(id),
+        root_task_id TEXT REFERENCES background_tasks(id),
+        run_id TEXT REFERENCES runs(id),
         agent_id TEXT NOT NULL REFERENCES agents(id),
-        action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write')),
+        action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override')),
         title TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        attempted_json TEXT NOT NULL DEFAULT '[]',
+        options_json TEXT NOT NULL DEFAULT '[]',
+        chosen_option_id TEXT,
         detail_json TEXT NOT NULL,
         status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected', 'expired')),
         decision_note TEXT,
@@ -598,6 +650,154 @@ export class WorkspaceStore {
     if (!agentCols.some(({ name }) => name === "context_rules_json")) {
       this.db.exec("ALTER TABLE agents ADD COLUMN context_rules_json TEXT NOT NULL DEFAULT '{}'");
     }
+    if (!agentCols.some(({ name }) => name === "is_secretary")) {
+      this.db.exec("ALTER TABLE agents ADD COLUMN is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1))");
+    }
+    if (!agentCols.some(({ name }) => name === "monthly_budget_usd")) {
+      this.db.exec("ALTER TABLE agents ADD COLUMN monthly_budget_usd REAL");
+    }
+
+    // Upgrade legacy agent_mailbox table to v5 CHECK constraint & root_task_id/metadata_json columns.
+    const mailboxDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_mailbox'").get() as { sql?: string } | undefined)?.sql ?? "");
+    if (mailboxDdl && (!mailboxDdl.includes("failure_report") || !mailboxDdl.includes("root_task_id"))) {
+      this.db.exec(`
+        CREATE TABLE agent_mailbox_v5 (
+          id TEXT PRIMARY KEY,
+          channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+          task_id TEXT REFERENCES background_tasks(id),
+          root_task_id TEXT REFERENCES background_tasks(id),
+          from_agent_id TEXT REFERENCES agents(id),
+          to_agent_id TEXT REFERENCES agents(id),
+          kind TEXT NOT NULL CHECK(kind IN ('delegate', 'question', 'answer', 'handoff', 'review_request', 'review_verdict', 'status', 'failure_report', 'recovery_action', 'escalation', 'boss_instruction')),
+          subject TEXT NOT NULL,
+          body TEXT NOT NULL,
+          artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+          metadata_json TEXT NOT NULL DEFAULT '{}',
+          read_at INTEGER,
+          hop_count INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        ) STRICT;
+        INSERT INTO agent_mailbox_v5
+          (id, channel_id, task_id, root_task_id, from_agent_id, to_agent_id, kind, subject, body, artifact_ids_json, metadata_json, read_at, hop_count, created_at)
+        SELECT id, channel_id, task_id, NULL, from_agent_id, to_agent_id, kind, subject, body, artifact_ids_json, '{}', read_at, hop_count, created_at
+        FROM agent_mailbox;
+        DROP TABLE agent_mailbox;
+        ALTER TABLE agent_mailbox_v5 RENAME TO agent_mailbox;
+      `);
+    }
+
+    // Upgrade legacy approval_requests table to v5 structured Decision Cards.
+    const approvalDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approval_requests'").get() as { sql?: string } | undefined)?.sql ?? "");
+    if (approvalDdl && (!approvalDdl.includes("owner_escalation") || !approvalDdl.includes("options_json"))) {
+      this.db.exec(`
+        CREATE TABLE approval_requests_v5 (
+          id TEXT PRIMARY KEY,
+          channel_id TEXT NOT NULL REFERENCES channels(id),
+          task_id TEXT REFERENCES background_tasks(id),
+          root_task_id TEXT REFERENCES background_tasks(id),
+          run_id TEXT REFERENCES runs(id),
+          agent_id TEXT NOT NULL REFERENCES agents(id),
+          action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override')),
+          title TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          attempted_json TEXT NOT NULL DEFAULT '[]',
+          options_json TEXT NOT NULL DEFAULT '[]',
+          chosen_option_id TEXT,
+          detail_json TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected', 'expired')),
+          decision_note TEXT,
+          created_at INTEGER NOT NULL,
+          resolved_at INTEGER
+        ) STRICT;
+        INSERT INTO approval_requests_v5
+          (id, channel_id, task_id, root_task_id, run_id, agent_id, action_kind, title, summary, attempted_json, options_json, chosen_option_id, detail_json, status, decision_note, created_at, resolved_at)
+        SELECT id, channel_id, task_id, NULL, run_id, agent_id, action_kind, title, '', '[]', '[]', NULL, detail_json, status, decision_note, created_at, resolved_at
+        FROM approval_requests;
+        DROP TABLE approval_requests;
+        ALTER TABLE approval_requests_v5 RENAME TO approval_requests;
+      `);
+    }
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS tool_registry (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        source_kind TEXT NOT NULL CHECK(source_kind IN ('builtin', 'agent_authored', 'community_package', 'community_mcp')),
+        version TEXT NOT NULL DEFAULT '1.0.0',
+        author_agent_id TEXT REFERENCES agents(id),
+        source_ref TEXT,
+        package_dir TEXT,
+        has_custom_view INTEGER NOT NULL DEFAULT 0 CHECK(has_custom_view IN (0, 1)),
+        input_schema_json TEXT NOT NULL DEFAULT '{}',
+        output_schema_json TEXT NOT NULL DEFAULT '{}',
+        permissions_json TEXT NOT NULL DEFAULT '[]',
+        context_rules_json TEXT,
+        show_in_launcher INTEGER NOT NULL DEFAULT 1 CHECK(show_in_launcher IN (0, 1)),
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+        human_run_count INTEGER NOT NULL DEFAULT 0,
+        agent_run_count INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS tool_drafts (
+        id TEXT PRIMARY KEY,
+        target_tool_id TEXT,
+        root_task_id TEXT REFERENCES background_tasks(id),
+        author_agent_id TEXT NOT NULL REFERENCES agents(id),
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        staging_dir TEXT NOT NULL,
+        manifest_json TEXT NOT NULL,
+        test_report_json TEXT,
+        status TEXT NOT NULL CHECK(status IN ('drafting', 'tested', 'awaiting_approval', 'published', 'rejected')),
+        approval_id TEXT REFERENCES approval_requests(id),
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS mcp_servers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        transport TEXT NOT NULL CHECK(transport IN ('stdio', 'sse', 'streamable_http')),
+        command TEXT,
+        args_json TEXT NOT NULL DEFAULT '[]',
+        url TEXT,
+        env_keys_json TEXT NOT NULL DEFAULT '[]',
+        require_approval_on_write INTEGER NOT NULL DEFAULT 1 CHECK(require_approval_on_write IN (0, 1)),
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+        status TEXT NOT NULL DEFAULT 'disconnected',
+        last_synced_at INTEGER,
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS usage_ledger (
+        id TEXT PRIMARY KEY,
+        run_id TEXT REFERENCES runs(id),
+        root_task_id TEXT REFERENCES background_tasks(id),
+        agent_id TEXT REFERENCES agents(id),
+        tool_id TEXT,
+        provider_id TEXT,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        estimated_cost_usd REAL NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
+      CREATE INDEX IF NOT EXISTS agent_mailbox_root_idx ON agent_mailbox(root_task_id, created_at ASC);
+      CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
+      CREATE INDEX IF NOT EXISTS approval_requests_root_idx ON approval_requests(root_task_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS tool_registry_source_idx ON tool_registry(source_kind, enabled, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS tool_drafts_status_idx ON tool_drafts(status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS usage_ledger_root_idx ON usage_ledger(root_task_id, created_at DESC);
+    `);
   }
 
   seedDefaults(at: number) {
@@ -707,6 +907,95 @@ export class WorkspaceStore {
     for (const [agentId, meta] of Object.entries(BUILTIN_PAPERCLIP_META)) {
       updateMeta.run(meta.roleTitle, meta.reportsToAgentId ?? null, JSON.stringify(meta.contextRules), agentId);
     }
+  }
+
+  backfillV2SecretaryAndMatters(at: number) {
+    // 1. Ensure one default Secretary exists (defaults to agent:coordinator, fallback agent:general).
+    const hasSecretary = this.db.prepare("SELECT id FROM agents WHERE is_secretary = 1 LIMIT 1").get() as { id: string } | undefined;
+    if (!hasSecretary) {
+      const preferred = this.db.prepare("SELECT id FROM agents WHERE id = ? LIMIT 1").get(DEFAULT_SECRETARY_AGENT_ID) as { id: string } | undefined;
+      const targetId = preferred?.id ?? DEFAULT_AGENT_ID;
+      this.db.prepare("UPDATE agents SET is_secretary = 1 WHERE id = ?").run(targetId);
+    }
+    const secretary = this.getSecretaryAgent();
+
+    // 2. Ensure default pinned Secretary desk channel exists alongside legacy channel:general.
+    this.db.prepare(`INSERT OR IGNORE INTO channels
+      (id, kind, title, description, primary_agent_id, guardrails_json, pinned, archived, last_activity_at, created_at, updated_at)
+      VALUES (?, 'direct', '日常交代', '专属总秘书前台：轻事当场答复，复杂事项自动立项分工并跟进交付。', ?, ?, 1, 0, ?, ?, ?)`)
+      .run(DEFAULT_SECRETARY_CHANNEL_ID, secretary.id, JSON.stringify(DEFAULT_CHANNEL_GUARDRAILS), at, at, at);
+
+    // 3. Classify existing background_tasks into matter / subtask / review and backfill root_task_id.
+    this.db.exec(`
+      UPDATE background_tasks
+      SET task_kind = 'review'
+      WHERE substr(request_id, 1, 7) = 'review:' AND task_kind != 'review';
+
+      UPDATE background_tasks
+      SET task_kind = 'subtask'
+      WHERE parent_task_id IS NOT NULL AND task_kind = 'matter';
+    `);
+
+    const allTasks = this.db.prepare("SELECT id, parent_task_id AS parentTaskId, task_kind AS taskKind, root_task_id AS rootTaskId, status, assignee_agent_id AS assigneeAgentId, owner_agent_id AS ownerAgentId, matter_phase AS matterPhase FROM background_tasks")
+      .all() as {
+        id: string; parentTaskId: string | null; taskKind: string; rootTaskId: string | null;
+        status: string; assigneeAgentId: string | null; ownerAgentId: string | null; matterPhase: string | null;
+      }[];
+    const parentById = new Map(allTasks.map((t) => [t.id, t.parentTaskId]));
+    const resolveRoot = (id: string) => {
+      let cur = id;
+      const seen = new Set<string>([cur]);
+      while (true) {
+        const parent = parentById.get(cur);
+        if (!parent || seen.has(parent) || !parentById.has(parent)) break;
+        seen.add(parent);
+        cur = parent;
+      }
+      return cur;
+    };
+
+    const updateTaskRoot = this.db.prepare(`UPDATE background_tasks
+      SET root_task_id = ?,
+          owner_agent_id = CASE WHEN task_kind = 'matter' THEN COALESCE(owner_agent_id, assignee_agent_id, ?) ELSE owner_agent_id END,
+          matter_phase = CASE WHEN task_kind = 'matter' THEN COALESCE(matter_phase, ?) ELSE matter_phase END
+      WHERE id = ?`);
+    for (const t of allTasks) {
+      const rootId = t.rootTaskId ?? resolveRoot(t.id);
+      const inferredPhase = t.status === "completed" ? "completed"
+        : t.status === "stopped" ? "cancelled"
+        : t.status === "failed" ? "needs_boss"
+        : t.status === "interrupted" ? "recovering"
+        : "running";
+      updateTaskRoot.run(rootId, secretary.id, inferredPhase, t.id);
+    }
+
+    // 4. Recompute progress_done / progress_total for every top-level matter.
+    const matters = this.db.prepare("SELECT id, status FROM background_tasks WHERE task_kind = 'matter'")
+      .all() as { id: string; status: string }[];
+    const countSubs = this.db.prepare(`SELECT COUNT(*) AS total,
+      SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done
+      FROM background_tasks WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`);
+    const updateProgress = this.db.prepare("UPDATE background_tasks SET progress_done = ?, progress_total = ? WHERE id = ?");
+    for (const m of matters) {
+      const counts = countSubs.get(m.id, m.id) as { total: number; done: number | null };
+      const total = Number(counts.total ?? 0);
+      if (total > 0) {
+        updateProgress.run(Number(counts.done ?? 0), total, m.id);
+      } else {
+        updateProgress.run(m.status === "completed" ? 1 : 0, 1, m.id);
+      }
+    }
+
+    // 5. Backfill root_task_id onto agent_mailbox and approval_requests.
+    this.db.exec(`
+      UPDATE agent_mailbox
+      SET root_task_id = (SELECT COALESCE(root_task_id, id) FROM background_tasks WHERE id = agent_mailbox.task_id)
+      WHERE task_id IS NOT NULL AND root_task_id IS NULL;
+
+      UPDATE approval_requests
+      SET root_task_id = (SELECT COALESCE(root_task_id, id) FROM background_tasks WHERE id = approval_requests.task_id)
+      WHERE task_id IS NOT NULL AND root_task_id IS NULL;
+    `);
   }
 
   seedQuickActions(at: number) {
@@ -931,22 +1220,33 @@ export class WorkspaceStore {
     const extensionIds = assertStringArray(input.extensionIds, "扩展白名单");
     const mcpPolicy = normalizeMcpPolicy(input.mcpPolicy);
     const contextRules = normalizeContextRules(input.contextRules);
-    const existingRow = this.db.prepare("SELECT role_title, reports_to_agent_id, context_rules_json FROM agents WHERE id = ?")
-      .get(id) as { role_title?: string | null; reports_to_agent_id?: string | null; context_rules_json?: string | null } | undefined;
+    const existingRow = this.db.prepare("SELECT role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd FROM agents WHERE id = ?")
+      .get(id) as {
+        role_title?: string | null; reports_to_agent_id?: string | null; context_rules_json?: string | null;
+        is_secretary?: number; monthly_budget_usd?: number | null;
+      } | undefined;
     const finalRoleTitle = input.roleTitle !== undefined ? roleTitle : (existingRow?.role_title ?? "");
     const finalReportsTo = input.reportsToAgentId !== undefined ? reportsToAgentId : (existingRow?.reports_to_agent_id ?? null);
     const finalContextRulesJson = input.contextRules !== undefined
       ? JSON.stringify(contextRules ?? {})
       : (existingRow?.context_rules_json ?? "{}");
+    const finalIsSecretary = input.isSecretary !== undefined ? Number(Boolean(input.isSecretary)) : (existingRow?.is_secretary ?? 0);
+    const finalMonthlyBudget = input.monthlyBudgetUsd !== undefined
+      ? (typeof input.monthlyBudgetUsd === "number" && Number.isFinite(input.monthlyBudgetUsd) && input.monthlyBudgetUsd >= 0 ? input.monthlyBudgetUsd : null)
+      : (existingRow?.monthly_budget_usd ?? null);
 
     const existingSlug = this.db.prepare("SELECT id FROM agents WHERE slug = ? AND id != ?").get(slug, id);
     if (existingSlug) throw new Error(`短名 @${slug} 已被其他智能体使用。`);
 
+    if (finalIsSecretary === 1) {
+      this.db.prepare("UPDATE agents SET is_secretary = 0 WHERE id != ? AND is_secretary = 1").run(id);
+    }
+
     this.db.prepare(`INSERT INTO agents
       (id, slug, name, role_title, reports_to_agent_id, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
        default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, memory_mode,
-       max_concurrency, is_builtin, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+       max_concurrency, is_secretary, monthly_budget_usd, is_builtin, archived, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         slug = excluded.slug, name = excluded.name, role_title = excluded.role_title,
         reports_to_agent_id = excluded.reports_to_agent_id, description = excluded.description,
@@ -955,11 +1255,55 @@ export class WorkspaceStore {
         default_cwd = excluded.default_cwd, workspace_policy = excluded.workspace_policy,
         skill_ids_json = excluded.skill_ids_json, extension_ids_json = excluded.extension_ids_json,
         mcp_policy_json = excluded.mcp_policy_json, context_rules_json = excluded.context_rules_json,
-        memory_mode = excluded.memory_mode, max_concurrency = excluded.max_concurrency, updated_at = excluded.updated_at`)
+        memory_mode = excluded.memory_mode, max_concurrency = excluded.max_concurrency,
+        is_secretary = excluded.is_secretary, monthly_budget_usd = excluded.monthly_budget_usd,
+        updated_at = excluded.updated_at`)
       .run(id, slug, name, finalRoleTitle, finalReportsTo, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
         systemPrompt, defaultCwd, workspacePolicy, JSON.stringify(skillIds), JSON.stringify(extensionIds),
-        JSON.stringify(mcpPolicy), finalContextRulesJson, memoryMode, maxConcurrency, at, at);
+        JSON.stringify(mcpPolicy), finalContextRulesJson, memoryMode, maxConcurrency, finalIsSecretary, finalMonthlyBudget, at, at);
+    if (finalIsSecretary === 1) {
+      this.syncSecretaryChannels(id, at);
+    }
     return this.getAgent(id);
+  }
+
+  private syncSecretaryChannels(secretaryAgentId: string, at: number) {
+    this.db.prepare(`UPDATE channels SET primary_agent_id = ?, updated_at = ?
+      WHERE id = ? OR substr(id, 1, 12) = 'channel:sec:'`).run(secretaryAgentId, at, DEFAULT_SECRETARY_CHANNEL_ID);
+  }
+
+  getSecretaryAgent(): AgentProfile {
+    const row = this.db.prepare("SELECT * FROM agents WHERE is_secretary = 1 AND archived = 0 LIMIT 1").get() as AgentRow | undefined;
+    if (row) return agentFromRow(row);
+    const fallback = this.db.prepare("SELECT * FROM agents WHERE id IN (?, ?) ORDER BY (id = ?) DESC LIMIT 1")
+      .get(DEFAULT_SECRETARY_AGENT_ID, DEFAULT_AGENT_ID, DEFAULT_SECRETARY_AGENT_ID) as AgentRow | undefined;
+    if (fallback) return agentFromRow(fallback);
+    const first = this.db.prepare("SELECT * FROM agents WHERE archived = 0 ORDER BY created_at ASC LIMIT 1").get() as AgentRow | undefined;
+    if (!first) throw new Error("尚未配置任何可用智能体。");
+    return agentFromRow(first);
+  }
+
+  setSecretaryAgent(agentId: string, at = Date.now()): AgentProfile {
+    const id = assertId(agentId, "总秘书智能体标识");
+    const target = this.getAgent(id);
+    if (target.archived) throw new Error("已归档的智能体不能设为总秘书。");
+    this.db.prepare("UPDATE agents SET is_secretary = 0, updated_at = ? WHERE is_secretary = 1 AND id != ?").run(at, id);
+    this.db.prepare("UPDATE agents SET is_secretary = 1, updated_at = ? WHERE id = ?").run(at, id);
+    this.syncSecretaryChannels(id, at);
+    return this.getAgent(id);
+  }
+
+  createSecretaryTopic(title?: string, at = Date.now()): Channel {
+    const secretary = this.getSecretaryAgent();
+    const cleanTitle = title?.trim() ? assertText(title, "对话主题", 160) : `新对话 · ${new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}`;
+    return this.createChannel({
+      id: `channel:sec:${randomUUID().slice(0, 12)}`,
+      kind: "direct",
+      title: cleanTitle,
+      description: `与总秘书「${secretary.name}」的对话主题`,
+      primaryAgentId: secretary.id,
+      defaultCwd: secretary.defaultCwd,
+    }, at);
   }
 
   setAgentExtensions(agentId: string, extensionIds: string[], at = Date.now()): AgentProfile {
@@ -1148,6 +1492,14 @@ export class WorkspaceStore {
 
   // --- Agent Mailbox ---
 
+  private resolveRootTaskId(taskId?: string | null, explicitRootTaskId?: string | null): string | null {
+    if (explicitRootTaskId) return explicitRootTaskId;
+    if (!taskId) return null;
+    const row = this.db.prepare("SELECT COALESCE(root_task_id, id) AS rootId FROM background_tasks WHERE id = ?")
+      .get(taskId) as { rootId: string } | undefined;
+    return row?.rootId ?? taskId;
+  }
+
   sendMail(input: MailboxMessageInput, at = Date.now()): MailboxMessage {
     const channel = this.getChannel(input.channelId);
     if (!MAILBOX_KINDS.includes(input.kind)) throw new Error("协作消息类型无效。");
@@ -1161,22 +1513,27 @@ export class WorkspaceStore {
     const subject = assertText(input.subject, "消息主题", 320);
     const body = assertText(input.body, "消息内容", 32_768);
     const artifactIds = assertStringArray(input.artifactIds, "产物列表", 32);
+    const metadata = normalizeJsonObject(input.metadata, "消息元数据");
+    const rootTaskId = this.resolveRootTaskId(input.taskId, input.rootTaskId);
     const id = randomUUID();
     this.db.prepare(`INSERT INTO agent_mailbox
-      (id, channel_id, task_id, from_agent_id, to_agent_id, kind, subject, body, artifact_ids_json, hop_count, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, channel.id, input.taskId ?? null, input.fromAgentId ?? null, input.toAgentId ?? null,
-        input.kind, subject, body, JSON.stringify(artifactIds), hopCount, at);
+      (id, channel_id, task_id, root_task_id, from_agent_id, to_agent_id, kind, subject, body, artifact_ids_json, metadata_json, hop_count, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, channel.id, input.taskId ?? null, rootTaskId, input.fromAgentId ?? null, input.toAgentId ?? null,
+        input.kind, subject, body, JSON.stringify(artifactIds), JSON.stringify(metadata), hopCount, at);
     this.touchChannel(channel.id, at);
     const row = this.db.prepare("SELECT * FROM agent_mailbox WHERE id = ?").get(id) as MailboxRow;
     return mailFromRow(row);
   }
 
-  listMail(filter: { channelId: string; toAgentId?: string; taskId?: string; unreadOnly?: boolean; limit?: number }): MailboxMessage[] {
-    const channelId = assertId(filter.channelId, "频道标识");
-    const limit = Math.max(1, Math.min(100, filter.limit ?? 50));
-    const conditions = ["channel_id = ?"];
-    const params: (string | number)[] = [channelId];
+  listMail(filter: { channelId?: string; toAgentId?: string; taskId?: string; rootTaskId?: string; unreadOnly?: boolean; limit?: number }): MailboxMessage[] {
+    const limit = Math.max(1, Math.min(200, filter.limit ?? 50));
+    const conditions: string[] = [];
+    const params: (string | number)[] = [];
+    if (filter.channelId) {
+      conditions.push("channel_id = ?");
+      params.push(assertId(filter.channelId, "频道标识"));
+    }
     if (filter.toAgentId) {
       conditions.push("(to_agent_id = ? OR to_agent_id IS NULL)");
       params.push(assertId(filter.toAgentId, "目标智能体标识"));
@@ -1185,7 +1542,13 @@ export class WorkspaceStore {
       conditions.push("task_id = ?");
       params.push(assertId(filter.taskId, "任务标识"));
     }
+    if (filter.rootTaskId) {
+      conditions.push("(root_task_id = ? OR task_id = ?)");
+      const rid = assertId(filter.rootTaskId, "顶层任务标识");
+      params.push(rid, rid);
+    }
     if (filter.unreadOnly) conditions.push("read_at IS NULL");
+    if (!conditions.length) throw new Error("请提供频道或任务筛选条件。");
     params.push(limit);
     const rows = this.db.prepare(`SELECT * FROM agent_mailbox WHERE ${conditions.join(" AND ")}
       ORDER BY created_at ASC LIMIT ?`).all(...params) as unknown as MailboxRow[];
@@ -1235,6 +1598,16 @@ export class WorkspaceStore {
   listDependencies(taskId: string): string[] {
     return (this.db.prepare("SELECT depends_on_task_id AS id FROM task_dependencies WHERE task_id = ? ORDER BY rowid")
       .all(assertId(taskId, "任务标识")) as { id: string }[]).map(({ id }) => id);
+  }
+
+  listDependenciesForTasks(taskIds: string[]): MatterEdge[] {
+    if (!taskIds.length) return [];
+    const rows = this.db.prepare(`SELECT depends_on_task_id AS fromTaskId, task_id AS toTaskId
+      FROM task_dependencies
+      WHERE task_id IN (SELECT value FROM json_each(?))
+      ORDER BY rowid ASC`)
+      .all(JSON.stringify(taskIds)) as { fromTaskId: string; toTaskId: string }[];
+    return rows.map(({ fromTaskId, toTaskId }) => ({ fromTaskId, toTaskId }));
   }
 
   areDependenciesMet(taskId: string): boolean {
@@ -1291,42 +1664,71 @@ export class WorkspaceStore {
     return rows.map(reviewFromRow);
   }
 
-  // --- Approval Queue ---
+  listReviewsForTasks(taskIds: string[]): TaskReview[] {
+    if (!taskIds.length) return [];
+    const rows = this.db.prepare(`SELECT * FROM task_reviews
+      WHERE task_id IN (SELECT value FROM json_each(?))
+      ORDER BY created_at ASC, round ASC`)
+      .all(JSON.stringify(taskIds)) as unknown as ReviewRow[];
+    return rows.map(reviewFromRow);
+  }
+
+  // --- Approval Queue & Structured Decision Cards ---
 
   createApproval(input: ApprovalRequestInput, at = Date.now()): ApprovalRequest {
     this.getChannel(input.channelId);
     this.getAgent(input.agentId);
     if (!APPROVAL_ACTIONS.includes(input.actionKind)) throw new Error("审批动作类型无效。");
-    const runId = assertId(input.runId, "运行标识");
+    const runId = input.runId ? assertId(input.runId, "运行标识") : null;
     const title = assertText(input.title, "审批标题", 320);
+    const summary = input.summary ? boundText(assertText(input.summary, "决策摘要", 4_096, true), 4_096) : "";
+    const attempted = Array.isArray(input.attempted)
+      ? input.attempted.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => boundText(x.trim(), 480)).slice(0, 12)
+      : [];
+    const options = normalizeDecisionOptions(input.options);
     const detail = normalizeJsonObject(input.detail, "审批详情");
+    const rootTaskId = this.resolveRootTaskId(input.taskId, input.rootTaskId);
     const id = randomUUID();
     this.db.prepare(`INSERT INTO approval_requests
-      (id, channel_id, task_id, run_id, agent_id, action_kind, title, detail_json, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`)
-      .run(id, input.channelId, input.taskId ?? null, runId, input.agentId, input.actionKind, title, JSON.stringify(detail), at);
+      (id, channel_id, task_id, root_task_id, run_id, agent_id, action_kind, title, summary, attempted_json, options_json, detail_json, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`)
+      .run(id, input.channelId, input.taskId ?? null, rootTaskId, runId, input.agentId, input.actionKind,
+        title, summary, JSON.stringify(attempted), JSON.stringify(options), JSON.stringify(detail), at);
     const row = this.db.prepare("SELECT * FROM approval_requests WHERE id = ?").get(id) as ApprovalRow;
     return approvalFromRow(row);
   }
 
-  resolveApproval(id: string, status: Exclude<ApprovalStatus, "pending">, note?: string, at = Date.now()): ApprovalRequest {
+  resolveApproval(
+    id: string,
+    status: Exclude<ApprovalStatus, "pending">,
+    note?: string,
+    at = Date.now(),
+    chosenOptionId?: string,
+  ): ApprovalRequest {
     if (!RESOLVED_APPROVAL_STATUSES.includes(status)) throw new Error("审批状态无效。");
     const approvalId = assertId(id, "审批标识");
     const cleanNote = note ? assertText(note, "审批备注", 1_024) : null;
+    const cleanChoice = chosenOptionId && chosenOptionId.trim() ? chosenOptionId.trim().slice(0, 64) : null;
     const updated = this.db.prepare(`UPDATE approval_requests
-      SET status = ?, decision_note = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`)
-      .run(status, cleanNote, at, approvalId);
+      SET status = ?, decision_note = ?, chosen_option_id = COALESCE(?, chosen_option_id), resolved_at = ?
+      WHERE id = ? AND status = 'pending'`)
+      .run(status, cleanNote, cleanChoice, at, approvalId);
     if (updated.changes !== 1) throw new Error("这条审批不存在或已处理。");
     const row = this.db.prepare("SELECT * FROM approval_requests WHERE id = ?").get(approvalId) as ApprovalRow;
     return approvalFromRow(row);
   }
 
-  listApprovals(filter: { channelId?: string; status?: ApprovalStatus; limit?: number } = {}): ApprovalRequest[] {
+  listApprovals(filter: { channelId?: string; rootTaskId?: string; status?: ApprovalStatus; limit?: number } = {}): ApprovalRequest[] {
     const conditions: string[] = [];
     const params: (string | number)[] = [];
     if (filter.channelId) {
       conditions.push("channel_id = ?");
       params.push(assertId(filter.channelId, "频道标识"));
+    }
+    if (filter.rootTaskId) {
+      conditions.push("(root_task_id = ? OR task_id = ?)");
+      const rid = assertId(filter.rootTaskId, "顶层任务标识");
+      params.push(rid, rid);
     }
     if (filter.status) {
       if (!APPROVAL_STATUSES.includes(filter.status)) throw new Error("审批状态无效。");
@@ -1485,9 +1887,9 @@ export class WorkspaceStore {
   listGoals(includeArchived = false): GoalRecord[] {
     const where = includeArchived ? "" : "WHERE g.status != 'archived'";
     const rows = this.db.prepare(`SELECT g.*,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id) AS total_tasks,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.status = 'completed') AS completed_tasks,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.status IN ('running', 'queued')) AS running_tasks
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter') AS total_tasks,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter' AND t.status = 'completed') AS completed_tasks,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter' AND t.status IN ('running', 'queued')) AS running_tasks
       FROM goals g ${where}
       ORDER BY CASE g.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 WHEN 'completed' THEN 2 ELSE 3 END, g.updated_at DESC`)
       .all() as unknown as GoalRow[];
@@ -1497,9 +1899,9 @@ export class WorkspaceStore {
   getGoal(id: string): GoalRecord {
     const cleanId = assertId(id, "目标标识");
     const row = this.db.prepare(`SELECT g.*,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id) AS total_tasks,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.status = 'completed') AS completed_tasks,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.status IN ('running', 'queued')) AS running_tasks
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter') AS total_tasks,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter' AND t.status = 'completed') AS completed_tasks,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter' AND t.status IN ('running', 'queued')) AS running_tasks
       FROM goals g WHERE g.id = ?`).get(cleanId) as unknown as GoalRow | undefined;
     if (!row) throw new Error("找不到这个目标。");
     return goalFromRow(row);

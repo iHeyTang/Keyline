@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  DEFAULT_CHANNEL_ID,
-  type BackgroundTask, type RunStatus, type ScheduleWorkflowMode,
-  type TaskSchedule, type TaskScheduleInput, type WorkspacePolicy,
+  DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_AGENT_ID,
+  type BackgroundTask, type MatterPhase, type RunStatus, type ScheduleWorkflowMode,
+  type TaskKind, type TaskSchedule, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
 
 export type BackgroundTaskInput = Pick<BackgroundTask,
   "title" | "text" | "sourceRunId" | "sourceMessageId" | "channelId" | "assigneeAgentId" |
-  "creatorAgentId" | "reviewerAgentId" | "parentTaskId" | "goalId" | "workspaceMode" | "workspacePath" |
-  "maxReviewRounds" | "priority"
+  "creatorAgentId" | "reviewerAgentId" | "parentTaskId" | "goalId" |
+  "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
+  "maxRecoveryAttempts" | "bossSummary" |
+  "workspaceMode" | "workspacePath" | "maxReviewRounds" | "priority"
 > & {
   requestId: string;
   attachments?: string[];
@@ -27,6 +29,8 @@ interface WorkRun {
 type TaskRow = Omit<BackgroundTask,
   "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
   "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" | "goalId" |
+  "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
+  "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "finishedAt" | "error"
 > & {
@@ -42,6 +46,16 @@ type TaskRow = Omit<BackgroundTask,
   reviewerAgentId: string | null;
   parentTaskId: string | null;
   goalId: string | null;
+  taskKind: TaskKind | null;
+  rootTaskId: string | null;
+  ownerAgentId: string | null;
+  collaboratorIdsJson: string | null;
+  matterPhase: MatterPhase | null;
+  progressDone: number | null;
+  progressTotal: number | null;
+  recoveryAttempts: number | null;
+  maxRecoveryAttempts: number | null;
+  bossSummary: string | null;
   workspaceMode: WorkspacePolicy | null;
   workspacePath: string | null;
   reviewRound: number | null;
@@ -68,6 +82,11 @@ const DISCUSSION_ONLY = "(background_tasks.mode IS 'foreground' AND substr(backg
 const taskColumns = `id, title, text, status, run_id AS runId, source_run_id AS sourceRunId,
   channel_id AS channelId, assignee_agent_id AS assigneeAgentId, creator_agent_id AS creatorAgentId,
   reviewer_agent_id AS reviewerAgentId, parent_task_id AS parentTaskId, goal_id AS goalId,
+  task_kind AS taskKind, root_task_id AS rootTaskId, owner_agent_id AS ownerAgentId,
+  collaborator_ids_json AS collaboratorIdsJson, matter_phase AS matterPhase,
+  progress_done AS progressDone, progress_total AS progressTotal,
+  recovery_attempts AS recoveryAttempts, max_recovery_attempts AS maxRecoveryAttempts,
+  boss_summary AS bossSummary,
   workspace_mode AS workspaceMode,
   workspace_path AS workspacePath, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
   priority,
@@ -87,12 +106,25 @@ const scheduleColumns = `id, title, text, starts_at AS startsAt, time_zone AS ti
   require_approval_on_write AS requireApprovalOnWrite,
   next_at AS nextAt, created_at AS createdAt, updated_at AS updatedAt`;
 
+function parseStringList(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
 function taskFromRow({
   mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
   channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId, goalId,
+  taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
+  progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
   workspaceMode, workspacePath, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, ...task
 }: TaskRow): BackgroundTask {
+  const collaboratorIds = parseStringList(collaboratorIdsJson);
   return {
     ...task,
     ...(mode ? { mode } : {}),
@@ -107,6 +139,16 @@ function taskFromRow({
     ...(reviewerAgentId ? { reviewerAgentId } : {}),
     ...(parentTaskId ? { parentTaskId } : {}),
     ...(goalId ? { goalId } : {}),
+    ...(taskKind ? { taskKind } : {}),
+    ...(rootTaskId ? { rootTaskId } : {}),
+    ...(ownerAgentId ? { ownerAgentId } : {}),
+    ...(collaboratorIds.length ? { collaboratorIds } : {}),
+    ...(matterPhase ? { matterPhase } : {}),
+    ...(progressDone !== null ? { progressDone } : {}),
+    ...(progressTotal !== null ? { progressTotal } : {}),
+    ...(recoveryAttempts ? { recoveryAttempts } : {}),
+    ...(maxRecoveryAttempts !== null ? { maxRecoveryAttempts } : {}),
+    ...(bossSummary ? { bossSummary } : {}),
     ...(workspaceMode ? { workspaceMode } : {}),
     ...(workspacePath ? { workspacePath } : {}),
     ...(reviewRound ? { reviewRound } : {}),
@@ -235,6 +277,16 @@ export class BackgroundStore {
       ["review_round", "INTEGER NOT NULL DEFAULT 0"],
       ["max_review_rounds", "INTEGER NOT NULL DEFAULT 3"],
       ["priority", "INTEGER NOT NULL DEFAULT 0"],
+      ["task_kind", "TEXT NOT NULL DEFAULT 'matter'"],
+      ["root_task_id", "TEXT"],
+      ["owner_agent_id", "TEXT"],
+      ["collaborator_ids_json", "TEXT NOT NULL DEFAULT '[]'"],
+      ["matter_phase", "TEXT"],
+      ["progress_done", "INTEGER NOT NULL DEFAULT 0"],
+      ["progress_total", "INTEGER NOT NULL DEFAULT 0"],
+      ["recovery_attempts", "INTEGER NOT NULL DEFAULT 0"],
+      ["max_recovery_attempts", "INTEGER NOT NULL DEFAULT 3"],
+      ["boss_summary", "TEXT"],
     ];
     for (const [col, def] of taskV2Columns) {
       if (!columns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE background_tasks ADD COLUMN ${col} ${def}`);
@@ -254,6 +306,8 @@ export class BackgroundStore {
       CREATE INDEX IF NOT EXISTS background_tasks_assignee_idx ON background_tasks(assignee_agent_id, status);
       CREATE INDEX IF NOT EXISTS background_tasks_parent_idx ON background_tasks(parent_task_id);
       CREATE INDEX IF NOT EXISTS background_tasks_goal_idx ON background_tasks(goal_id);
+      CREATE INDEX IF NOT EXISTS background_tasks_kind_root_idx ON background_tasks(task_kind, root_task_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS background_tasks_owner_idx ON background_tasks(owner_agent_id, matter_phase);
       CREATE INDEX IF NOT EXISTS task_schedules_channel_idx ON task_schedules(channel_id, enabled, next_at);
     `);
     // Earlier discussion replies could take ownership of the original task record.
@@ -294,19 +348,47 @@ export class BackgroundStore {
       requestId, title, text, sourceRunId, sourceMessageId, attachments = [],
       channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, creatorAgentId, reviewerAgentId,
       parentTaskId, goalId, workspaceMode = "isolated_dir", workspacePath, maxReviewRounds = 3, priority = 0,
+      maxRecoveryAttempts = 3, bossSummary,
     } = input;
-    this.db.prepare(`INSERT INTO background_tasks
+    const id = randomUUID();
+    const taskKind: TaskKind = input.taskKind ?? (parentTaskId ? "subtask" : "matter");
+    let resolvedRootTaskId = input.rootTaskId ?? null;
+    if (!resolvedRootTaskId && parentTaskId) {
+      const parent = this.db.prepare("SELECT root_task_id AS rootTaskId, id FROM background_tasks WHERE id = ?")
+        .get(parentTaskId) as { rootTaskId: string | null; id: string } | undefined;
+      resolvedRootTaskId = parent?.rootTaskId ?? parent?.id ?? parentTaskId;
+    }
+    if (!resolvedRootTaskId && taskKind === "matter") {
+      resolvedRootTaskId = id;
+    }
+    const ownerAgentId = taskKind === "matter"
+      ? (input.ownerAgentId ?? assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID)
+      : (input.ownerAgentId ?? null);
+    const collaborators = [...new Set((input.collaboratorIds ?? []).filter((c) => c && c !== ownerAgentId))];
+    const matterPhase: MatterPhase | null = taskKind === "matter" ? (input.matterPhase ?? "running") : null;
+    const progressTotal = taskKind === "matter" ? 1 : 0;
+
+    const inserted = this.db.prepare(`INSERT INTO background_tasks
       (id, request_id, title, text, attachments, status, source_run_id, source_message_id,
        channel_id, assignee_agent_id, creator_agent_id, reviewer_agent_id, parent_task_id, goal_id,
+       task_kind, root_task_id, owner_agent_id, collaborator_ids_json, matter_phase,
+       progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
        workspace_mode, workspace_path, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
-      .run(randomUUID(), requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
+      .run(id, requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, assigneeAgentId ?? null, creatorAgentId ?? null,
-        reviewerAgentId ?? null, parentTaskId ?? null, goalId ?? null, workspaceMode, workspacePath ?? null,
+        reviewerAgentId ?? null, parentTaskId ?? null, goalId ?? null,
+        taskKind, resolvedRootTaskId, ownerAgentId, JSON.stringify(collaborators), matterPhase,
+        progressTotal, Math.max(1, Math.min(10, Math.round(maxRecoveryAttempts))), bossSummary ?? null,
+        workspaceMode, workspacePath ?? null,
         maxReviewRounds, priority, schedule?.id ?? null, schedule?.at ?? null, at, at);
-    return this.findRequest(requestId)!;
+    const created = this.findRequest(requestId)!;
+    if (inserted.changes === 1 && created.taskKind === "subtask" && created.rootTaskId && created.rootTaskId !== created.id) {
+      this.recomputeMatterProgress(created.rootTaskId, at);
+    }
+    return created;
   }
 
   listAllTasks(limit = 80): BackgroundTask[] {
@@ -315,6 +397,173 @@ export class BackgroundStore {
       ORDER BY CASE WHEN status = 'running' THEN 0 WHEN status = 'queued' THEN 1 ELSE 2 END, updated_at DESC
       LIMIT ?`).all(Math.max(1, Math.min(200, limit))) as unknown as TaskRow[];
     return rows.map(taskFromRow);
+  }
+
+  listMatters(filter: { phase?: MatterPhase; goalId?: string; channelId?: string; limit?: number } = {}): BackgroundTask[] {
+    const conditions = ["task_kind = 'matter'", HAS_VISIBLE_WORK];
+    const params: (string | number)[] = [];
+    if (filter.phase) {
+      conditions.push("matter_phase = ?");
+      params.push(filter.phase);
+    }
+    if (filter.goalId) {
+      conditions.push("goal_id = ?");
+      params.push(filter.goalId);
+    }
+    if (filter.channelId) {
+      conditions.push("channel_id = ?");
+      params.push(filter.channelId);
+    }
+    params.push(Math.max(1, Math.min(200, filter.limit ?? 80)));
+    const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE ${conditions.join(" AND ")}
+      ORDER BY CASE matter_phase
+        WHEN 'needs_boss' THEN 0
+        WHEN 'recovering' THEN 1
+        WHEN 'running' THEN 2
+        WHEN 'planning' THEN 3
+        WHEN 'triaged' THEN 4
+        WHEN 'finalizing' THEN 5
+        WHEN 'completed' THEN 6
+        ELSE 7
+      END, updated_at DESC
+      LIMIT ?`).all(...params) as unknown as TaskRow[];
+    return rows.map(taskFromRow);
+  }
+
+  listSubtasksForMatter(rootTaskId: string, includeInternal = false): BackgroundTask[] {
+    const kindFilter = includeInternal
+      ? "task_kind IN ('subtask', 'review', 'recovery')"
+      : "task_kind IN ('subtask', 'review')";
+    const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE root_task_id = ? AND id != ? AND ${kindFilter}
+      ORDER BY created_at ASC, rowid ASC`).all(rootTaskId, rootTaskId) as unknown as TaskRow[];
+    return rows.map(taskFromRow);
+  }
+
+  updateMatterMeta(
+    rootTaskId: string,
+    patch: {
+      ownerAgentId?: string;
+      collaboratorIds?: string[];
+      matterPhase?: MatterPhase;
+      bossSummary?: string | null;
+      recoveryAttempts?: number;
+      maxRecoveryAttempts?: number;
+      status?: BackgroundTask["status"];
+      error?: string | null;
+      finishedAt?: number | null;
+    },
+    at: number,
+  ): BackgroundTask | undefined {
+    const existing = this.findTask(rootTaskId);
+    if (!existing) return undefined;
+    const sets: string[] = ["updated_at = ?"];
+    const params: (string | number | null)[] = [at];
+    if (patch.ownerAgentId !== undefined) {
+      sets.push("owner_agent_id = ?");
+      params.push(patch.ownerAgentId);
+    }
+    if (patch.collaboratorIds !== undefined) {
+      const owner = patch.ownerAgentId ?? existing.ownerAgentId;
+      const clean = [...new Set(patch.collaboratorIds.filter((c) => c && c !== owner))];
+      sets.push("collaborator_ids_json = ?");
+      params.push(JSON.stringify(clean));
+    }
+    if (patch.matterPhase !== undefined) {
+      sets.push("matter_phase = ?");
+      params.push(patch.matterPhase);
+    }
+    if (patch.bossSummary !== undefined) {
+      sets.push("boss_summary = ?");
+      params.push(patch.bossSummary);
+    }
+    if (patch.recoveryAttempts !== undefined) {
+      sets.push("recovery_attempts = ?");
+      params.push(Math.max(0, Math.round(patch.recoveryAttempts)));
+    }
+    if (patch.maxRecoveryAttempts !== undefined) {
+      sets.push("max_recovery_attempts = ?");
+      params.push(Math.max(1, Math.min(10, Math.round(patch.maxRecoveryAttempts))));
+    }
+    if (patch.status !== undefined) {
+      sets.push("status = ?");
+      params.push(patch.status);
+    }
+    if (patch.error !== undefined) {
+      sets.push("error = ?");
+      params.push(patch.error);
+    }
+    if (patch.finishedAt !== undefined) {
+      sets.push("finished_at = ?");
+      params.push(patch.finishedAt);
+    }
+    params.push(rootTaskId);
+    this.db.prepare(`UPDATE background_tasks SET ${sets.join(", ")} WHERE id = ?`).run(...params);
+    return this.findTask(rootTaskId);
+  }
+
+  incrementRecoveryAttempts(rootTaskId: string, at: number): { attempts: number; maxAttempts: number; exceeded: boolean } {
+    const existing = this.findTask(rootTaskId);
+    if (!existing) return { attempts: 1, maxAttempts: 3, exceeded: false };
+    const attempts = (existing.recoveryAttempts ?? 0) + 1;
+    const maxAttempts = existing.maxRecoveryAttempts ?? 3;
+    this.db.prepare("UPDATE background_tasks SET recovery_attempts = ?, updated_at = ? WHERE id = ?")
+      .run(attempts, at, rootTaskId);
+    return { attempts, maxAttempts, exceeded: attempts > maxAttempts };
+  }
+
+  recomputeMatterProgress(rootTaskId: string, at: number): BackgroundTask | undefined {
+    const matter = this.findTask(rootTaskId);
+    if (!matter || matter.taskKind !== "matter") return matter;
+    const subtasks = this.db.prepare(`SELECT status, assignee_agent_id AS assigneeAgentId, reviewer_agent_id AS reviewerAgentId
+      FROM background_tasks
+      WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`)
+      .all(rootTaskId, rootTaskId) as { status: string; assigneeAgentId: string | null; reviewerAgentId: string | null }[];
+
+    const collaboratorSet = new Set(matter.collaboratorIds ?? []);
+    let progressTotal = 1;
+    let progressDone = matter.status === "completed" ? 1 : 0;
+
+    if (subtasks.length > 0) {
+      progressTotal = subtasks.length;
+      progressDone = subtasks.filter((s) => s.status === "completed").length;
+      for (const s of subtasks) {
+        if (s.assigneeAgentId && s.assigneeAgentId !== matter.ownerAgentId) collaboratorSet.add(s.assigneeAgentId);
+        if (s.reviewerAgentId && s.reviewerAgentId !== matter.ownerAgentId) collaboratorSet.add(s.reviewerAgentId);
+      }
+    }
+
+    this.db.prepare(`UPDATE background_tasks
+      SET progress_done = ?, progress_total = ?, collaborator_ids_json = ?, updated_at = MAX(updated_at, ?)
+      WHERE id = ?`)
+      .run(progressDone, progressTotal, JSON.stringify([...collaboratorSet]), at, rootTaskId);
+    return this.findTask(rootTaskId);
+  }
+
+  reassignTask(id: string, assigneeAgentId: string, feedback: string | undefined, at: number): BackgroundTask {
+    const task = this.task(id);
+    const updatedText = feedback ? `${task.text}\n\n---\n${feedback}` : task.text;
+    this.db.prepare(`UPDATE background_tasks
+      SET assignee_agent_id = ?, status = 'queued', run_id = NULL, error = NULL, finished_at = NULL,
+          text = ?, updated_at = ?
+      WHERE id = ?`).run(assigneeAgentId, updatedText, at, id);
+    const updated = this.task(id);
+    if (updated.rootTaskId && updated.rootTaskId !== updated.id) {
+      this.recomputeMatterProgress(updated.rootTaskId, at);
+    }
+    return updated;
+  }
+
+  markSkipped(id: string, note: string, at: number): BackgroundTask {
+    this.db.prepare(`UPDATE background_tasks
+      SET status = 'completed', error = ?, finished_at = ?, updated_at = ?
+      WHERE id = ?`).run(note || "已按老板决定跳过该步骤", at, at, id);
+    const updated = this.task(id);
+    if (updated.rootTaskId && updated.rootTaskId !== updated.id) {
+      this.recomputeMatterProgress(updated.rootTaskId, at);
+    }
+    return updated;
   }
 
   createForegroundTask(input: BackgroundTaskInput, run: WorkRun, at: number) {

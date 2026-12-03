@@ -6,7 +6,9 @@ export const WEB_SEARCH_TOOL_NAME = "web_search";
 export const CONTENT_FILTER_REASON = "provider finish_reason: content_filter";
 export const DEFAULT_RUNTIME_PROVIDER_ID = "builtin-api";
 export const DEFAULT_AGENT_ID = "agent:general";
+export const DEFAULT_SECRETARY_AGENT_ID = "agent:coordinator";
 export const DEFAULT_CHANNEL_ID = "channel:general";
+export const DEFAULT_SECRETARY_CHANNEL_ID = "channel:secretary";
 
 export type RuntimeKind = "builtin_api" | "acp_local" | "cli_process";
 export type RuntimePreset = "codex" | "claude" | "gemini" | "agy" | "acp" | "custom";
@@ -15,12 +17,124 @@ export type AgentMemoryMode = "shared_global" | "private_only" | "read_global_wr
 export type ChannelKind = "direct" | "team";
 export type ChannelRole = "leader" | "worker" | "reviewer";
 export type ChannelSessionStatus = "active" | "reset" | "expired";
-export type MailboxKind = "delegate" | "question" | "answer" | "handoff" | "review_request" | "review_verdict" | "status";
+export type TaskKind = "matter" | "subtask" | "review" | "recovery";
+export type MatterPhase =
+  | "triaged"
+  | "planning"
+  | "running"
+  | "recovering"
+  | "needs_boss"
+  | "finalizing"
+  | "completed"
+  | "cancelled";
+export type MailboxKind =
+  | "delegate"
+  | "question"
+  | "answer"
+  | "handoff"
+  | "review_request"
+  | "review_verdict"
+  | "status"
+  | "failure_report"
+  | "recovery_action"
+  | "escalation"
+  | "boss_instruction";
 export type ReviewVerdict = "pending" | "approved" | "changes_requested" | "escalated";
-export type ApprovalActionKind = "outside_cwd_write" | "system_change" | "destructive_command" | "extension_write" | "schedule_write";
+export type ApprovalActionKind =
+  | "outside_cwd_write"
+  | "system_change"
+  | "destructive_command"
+  | "extension_write"
+  | "schedule_write"
+  | "owner_escalation"
+  | "tool_publish"
+  | "plan_approval"
+  | "budget_override";
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
 export type LightBrainMode = "auto" | "api" | "local_cli" | "disabled";
 export type ScheduleWorkflowMode = "single" | "team_pipeline";
+
+export interface DecisionOption {
+  id: string;
+  label: string;
+  description?: string;
+  tone?: "primary" | "default" | "destructive";
+}
+
+export type ToolSourceKind = "builtin" | "agent_authored" | "community_package" | "community_mcp";
+export type ToolDraftStatus = "drafting" | "tested" | "awaiting_approval" | "published" | "rejected";
+export type McpServerTransport = "stdio" | "sse" | "streamable_http";
+
+export interface ToolRegistryRecord {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  sourceKind: ToolSourceKind;
+  version: string;
+  authorAgentId?: string;
+  sourceRef?: string;
+  packageDir?: string;
+  hasCustomView: boolean;
+  inputSchema: Record<string, unknown>;
+  outputSchema: Record<string, unknown>;
+  permissions: string[];
+  contextRules?: AgentContextRules;
+  showInLauncher: boolean;
+  enabled: boolean;
+  humanRunCount: number;
+  agentRunCount: number;
+  lastError?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ToolDraftRecord {
+  id: string;
+  targetToolId?: string;
+  rootTaskId?: string;
+  authorAgentId: string;
+  title: string;
+  description: string;
+  stagingDir: string;
+  manifest: Record<string, unknown>;
+  testReport?: Record<string, unknown>;
+  status: ToolDraftStatus;
+  approvalId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface McpServerRecord {
+  id: string;
+  name: string;
+  transport: McpServerTransport;
+  command?: string;
+  args: string[];
+  url?: string;
+  envKeys: string[];
+  requireApprovalOnWrite: boolean;
+  enabled: boolean;
+  status: string;
+  lastSyncedAt?: number;
+  lastError?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface UsageLedgerRecord {
+  id: string;
+  runId?: string;
+  rootTaskId?: string;
+  agentId?: string;
+  toolId?: string;
+  providerId?: string;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+  durationMs: number;
+  createdAt: number;
+}
 
 export interface RuntimeProviderRecord {
   id: string;
@@ -128,6 +242,8 @@ export interface AgentProfile {
   contextRules?: AgentContextRules;
   memoryMode: AgentMemoryMode;
   maxConcurrency: number;
+  isSecretary?: boolean;
+  monthlyBudgetUsd?: number;
   isBuiltin: boolean;
   archived: boolean;
   createdAt: number;
@@ -153,6 +269,8 @@ export interface AgentProfileInput {
   contextRules?: AgentContextRules;
   memoryMode?: AgentMemoryMode;
   maxConcurrency?: number;
+  isSecretary?: boolean;
+  monthlyBudgetUsd?: number;
 }
 
 export interface ChannelGuardrails {
@@ -220,12 +338,14 @@ export interface MailboxMessage {
   id: string;
   channelId: string;
   taskId?: string;
+  rootTaskId?: string;
   fromAgentId?: string;
   toAgentId?: string;
   kind: MailboxKind;
   subject: string;
   body: string;
   artifactIds: string[];
+  metadata?: Record<string, unknown>;
   readAt?: number;
   hopCount: number;
   createdAt: number;
@@ -234,12 +354,14 @@ export interface MailboxMessage {
 export interface MailboxMessageInput {
   channelId: string;
   taskId?: string;
+  rootTaskId?: string;
   fromAgentId?: string;
   toAgentId?: string;
   kind: MailboxKind;
   subject: string;
   body: string;
   artifactIds?: string[];
+  metadata?: Record<string, unknown>;
   hopCount?: number;
 }
 
@@ -260,10 +382,15 @@ export interface ApprovalRequest {
   id: string;
   channelId: string;
   taskId?: string;
-  runId: string;
+  rootTaskId?: string;
+  runId?: string;
   agentId: string;
   actionKind: ApprovalActionKind;
   title: string;
+  summary?: string;
+  attempted?: string[];
+  options?: DecisionOption[];
+  chosenOptionId?: string;
   detail: Record<string, unknown>;
   status: ApprovalStatus;
   decisionNote?: string;
@@ -274,10 +401,14 @@ export interface ApprovalRequest {
 export interface ApprovalRequestInput {
   channelId: string;
   taskId?: string;
-  runId: string;
+  rootTaskId?: string;
+  runId?: string;
   agentId: string;
   actionKind: ApprovalActionKind;
   title: string;
+  summary?: string;
+  attempted?: string[];
+  options?: DecisionOption[];
   detail?: Record<string, unknown>;
 }
 
@@ -506,6 +637,16 @@ export interface BackgroundTask {
   reviewerAgentId?: string;
   parentTaskId?: string;
   goalId?: string;
+  taskKind?: TaskKind;
+  rootTaskId?: string;
+  ownerAgentId?: string;
+  collaboratorIds?: string[];
+  matterPhase?: MatterPhase;
+  progressDone?: number;
+  progressTotal?: number;
+  recoveryAttempts?: number;
+  maxRecoveryAttempts?: number;
+  bossSummary?: string;
   workspaceMode?: WorkspacePolicy;
   workspacePath?: string;
   reviewRound?: number;
@@ -541,6 +682,47 @@ export interface BackgroundTaskDetail {
     messages: ConversationMessage[];
     tasks?: BackgroundTask[];
   };
+}
+
+export interface MatterSummary {
+  task: BackgroundTask;
+  ownerAgentId: string;
+  collaboratorIds: string[];
+  matterPhase: MatterPhase;
+  progressDone: number;
+  progressTotal: number;
+  bossSummary: string;
+  pendingDecisionCount: number;
+  subtaskCount: number;
+  artifactCount: number;
+}
+
+export interface MatterEdge {
+  fromTaskId: string;
+  toTaskId: string;
+}
+
+export interface MatterTimelineItem {
+  id: string;
+  kind: "mail" | "review" | "decision" | "subtask_event";
+  at: number;
+  taskId?: string;
+  fromAgentId?: string;
+  toAgentId?: string;
+  subKind: string;
+  title: string;
+  body: string;
+  artifactIds?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface MatterXray {
+  matter: MatterSummary;
+  subtasks: BackgroundTask[];
+  edges: MatterEdge[];
+  timeline: MatterTimelineItem[];
+  decisions: ApprovalRequest[];
+  artifacts: Artifact[];
 }
 
 export type TaskScheduleCadence = "once" | "daily" | "weekly";

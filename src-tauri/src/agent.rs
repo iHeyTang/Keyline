@@ -827,6 +827,12 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "goal_delete",
     "activity_feed",
     "agent_set_extensions",
+    "agent_set_secretary",
+    "secretary_topic_create",
+    "matter_list",
+    "matter_xray",
+    "matter_create",
+    "matter_instruct",
     "all_tasks_list",
 ];
 

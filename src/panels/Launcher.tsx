@@ -5,6 +5,9 @@ import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Channel, RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
+
+const DEFAULT_SECRETARY_AGENT_ID = "agent:coordinator";
+const DEFAULT_SECRETARY_CHANNEL_ID = "channel:secretary";
 import { getClipboardImage } from "../shared/clipboard-image";
 import { matchExtensionInput } from "../extensions/registry";
 import { ShortcutKeys } from "../shared/ShortcutKeys";
@@ -14,6 +17,7 @@ import "./launcher.css";
 interface DispatchOverview {
   channels: Channel[];
   agents: AgentProfile[];
+  secretaryAgentId?: string;
   providers: RuntimeProviderRecord[];
   approvals: ApprovalRequest[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
@@ -231,10 +235,12 @@ export function Launcher() {
       }
     }
     if (!agentId && !channelId) {
-      agentId = "agent:general";
-      label = "通用助手";
+      const secretary = overview?.agents.find((a) => a.id === overview.secretaryAgentId || a.isSecretary);
+      agentId = secretary?.id ?? DEFAULT_SECRETARY_AGENT_ID;
+      channelId = DEFAULT_SECRETARY_CHANNEL_ID;
+      label = secretary?.name ?? "总秘书";
     }
-    return { body, agentId, channelId, label: label ?? "通用助手" };
+    return { body, agentId, channelId, label: label ?? "总秘书" };
   };
 
   const dispatch = async (forceOpenDesk = false) => {

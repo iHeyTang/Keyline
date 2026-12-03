@@ -10,9 +10,11 @@ import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.t
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import type { TopicEvidence } from "./topic-resolution.ts";
 import {
-  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_AGENT_ID,
+  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
-  type ExtensionHandoff, type Memory, type MessageReference, type Run,
+  type ExtensionHandoff, type MatterPhase, type MatterSummary, type MatterTimelineItem, type MatterXray,
+  type Memory, type MessageReference, type Run,
   type RunStatus, type RuntimeKind, type Send, type SendReceipt, type Snapshot, type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 
@@ -214,7 +216,7 @@ export class AgentStore {
   private readonly db: DatabaseSync;
   readonly dataDir: string;
   private readonly blobs: string;
-  private readonly background: BackgroundStore;
+  readonly background: BackgroundStore;
   readonly memory: MemoryStore;
   readonly skills: SkillStore;
   readonly workspace: WorkspaceStore;
@@ -379,6 +381,10 @@ export class AgentStore {
       if (version < 4) {
         this.workspace.backfillPaperclipFields();
         this.db.exec("PRAGMA user_version = 4;");
+      }
+      if (version < 5) {
+        this.workspace.backfillV2SecretaryAndMatters(Date.now());
+        this.db.exec("PRAGMA user_version = 5;");
       }
     });
     this.recover();
@@ -672,8 +678,173 @@ export class AgentStore {
     return this.transaction(() => this.background.requeueWithFeedback(id, feedback, Date.now()));
   }
 
+  reassignBackgroundTask(id: string, assigneeAgentId: string, feedback?: string) {
+    return this.transaction(() => this.background.reassignTask(id, assigneeAgentId, feedback, Date.now()));
+  }
+
+  skipBackgroundTask(id: string, note: string) {
+    return this.transaction(() => this.background.markSkipped(id, note, Date.now()));
+  }
+
   markTaskEscalated(id: string, reason: string) {
     return this.transaction(() => this.background.markEscalated(id, reason, Date.now()));
+  }
+
+  updateMatterMeta(
+    rootTaskId: string,
+    patch: Parameters<BackgroundStore["updateMatterMeta"]>[1],
+  ) {
+    return this.transaction(() => this.background.updateMatterMeta(rootTaskId, patch, Date.now()));
+  }
+
+  recomputeMatterProgress(rootTaskId: string) {
+    return this.transaction(() => this.background.recomputeMatterProgress(rootTaskId, Date.now()));
+  }
+
+  incrementMatterRecoveryAttempts(rootTaskId: string) {
+    return this.transaction(() => this.background.incrementRecoveryAttempts(rootTaskId, Date.now()));
+  }
+
+  listSubtasksForMatter(rootTaskId: string, includeInternal = false) {
+    return this.background.listSubtasksForMatter(rootTaskId, includeInternal).map((t) => this.withTaskResults(t, true));
+  }
+
+  private buildMatterSummary(task: BackgroundTask, preview = true): MatterSummary {
+    const enriched = this.withTaskResults(task, preview);
+    const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID;
+    const matterPhase: MatterPhase = enriched.matterPhase ?? (
+      enriched.status === "completed" ? "completed"
+        : enriched.status === "stopped" ? "cancelled"
+        : enriched.status === "failed" ? "needs_boss"
+        : enriched.status === "interrupted" ? "recovering"
+        : "running"
+    );
+    const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
+      WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(task.id, task.id) as { n: number };
+    const subRow = this.db.prepare(`SELECT COUNT(*) AS n FROM background_tasks
+      WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`).get(task.id, task.id) as { n: number };
+    const subtaskCount = Number(subRow?.n ?? 0);
+    const pendingDecisionCount = Number(pendingRow?.n ?? 0);
+    const progressTotal = enriched.progressTotal ?? (subtaskCount > 0 ? subtaskCount : 1);
+    const progressDone = enriched.progressDone ?? (enriched.status === "completed" ? progressTotal : 0);
+
+    const artifactIds = new Set<string>((enriched.result?.artifacts ?? []).map((a) => a.id));
+    if (subtaskCount > 0) {
+      const subRuns = this.db.prepare(`SELECT run_id AS runId FROM background_tasks
+        WHERE root_task_id = ? AND id != ? AND run_id IS NOT NULL`).all(task.id, task.id) as { runId: string }[];
+      for (const { runId } of subRuns) {
+        for (const art of this.taskResult(runId)?.artifacts ?? []) artifactIds.add(art.id);
+      }
+    }
+
+    const fallbackSummary = (() => {
+      if (matterPhase === "needs_boss" || pendingDecisionCount > 0) return "负责人已整理决策方案，待你拍板确认";
+      if (matterPhase === "recovering") return "负责人正在排查内部异常并重新调度";
+      if (matterPhase === "completed") {
+        const excerpt = enriched.result?.text?.trim().split(/\r?\n/, 1)[0];
+        return excerpt ? boundText(excerpt, 140) : "已全部完成并整理最终交付";
+      }
+      if (matterPhase === "cancelled") return "已按你的指令终止该事项";
+      if (matterPhase === "finalizing") return "所有子步骤已完成，负责人正在汇总交付";
+      if (subtaskCount > 0) return `已完成 ${progressDone}/${progressTotal} 项内部协作步骤`;
+      if (matterPhase === "triaged" || matterPhase === "planning") return "负责人已接单，正在制定执行计划";
+      return "负责人正在推进执行";
+    })();
+
+    return {
+      task: enriched,
+      ownerAgentId,
+      collaboratorIds: enriched.collaboratorIds ?? [],
+      matterPhase: pendingDecisionCount > 0 && matterPhase !== "completed" && matterPhase !== "cancelled"
+        ? "needs_boss" : matterPhase,
+      progressDone,
+      progressTotal,
+      bossSummary: enriched.bossSummary?.trim() || fallbackSummary,
+      pendingDecisionCount,
+      subtaskCount,
+      artifactCount: artifactIds.size,
+    };
+  }
+
+  listMatters(filter: { phase?: MatterPhase; goalId?: string; channelId?: string; limit?: number } = {}): MatterSummary[] {
+    return this.background.listMatters(filter).map((t) => this.buildMatterSummary(t, true));
+  }
+
+  getMatterXray(taskOrRootId: string): MatterXray {
+    const target = this.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = this.background.task(rootId);
+    const matter = this.buildMatterSummary(rootTask, false);
+    const subtasks = this.background.listSubtasksForMatter(rootTask.id, false).map((s) => this.withTaskResults(s, false));
+    const allIds = [rootTask.id, ...subtasks.map((s) => s.id)];
+    const edges = this.workspace.listDependenciesForTasks(allIds);
+    const decisions = this.workspace.listApprovals({ rootTaskId: rootTask.id, limit: 50 });
+    const mails = this.workspace.listMail({ rootTaskId: rootTask.id, limit: 200 });
+    const reviews = this.workspace.listReviewsForTasks(allIds);
+
+    const timeline: MatterTimelineItem[] = [];
+    for (const m of mails) {
+      timeline.push({
+        id: `mail:${m.id}`,
+        kind: "mail",
+        at: m.createdAt,
+        ...(m.taskId ? { taskId: m.taskId } : {}),
+        ...(m.fromAgentId ? { fromAgentId: m.fromAgentId } : {}),
+        ...(m.toAgentId ? { toAgentId: m.toAgentId } : {}),
+        subKind: m.kind,
+        title: m.subject,
+        body: m.body,
+        ...(m.artifactIds.length ? { artifactIds: m.artifactIds } : {}),
+        ...(m.metadata ? { metadata: m.metadata } : {}),
+      });
+    }
+    for (const r of reviews) {
+      timeline.push({
+        id: `review:${r.id}`,
+        kind: "review",
+        at: r.decidedAt ?? r.createdAt,
+        taskId: r.taskId,
+        fromAgentId: r.reviewerAgentId,
+        subKind: r.verdict,
+        title: `第 ${r.round} 轮质量审校`,
+        body: r.summary || (r.issues.length ? r.issues.join("\n") : "等待审校结果"),
+        metadata: { round: r.round, issues: r.issues, verdict: r.verdict },
+      });
+    }
+    for (const d of decisions) {
+      timeline.push({
+        id: `decision:${d.id}`,
+        kind: "decision",
+        at: d.resolvedAt ?? d.createdAt,
+        ...(d.taskId ? { taskId: d.taskId } : {}),
+        fromAgentId: d.agentId,
+        subKind: d.status,
+        title: d.title,
+        body: [d.summary, d.decisionNote ? `老板批注：${d.decisionNote}` : ""].filter(Boolean).join("\n"),
+        metadata: {
+          actionKind: d.actionKind,
+          chosenOptionId: d.chosenOptionId,
+          options: d.options,
+          attempted: d.attempted,
+        },
+      });
+    }
+    timeline.sort((a, b) => a.at - b.at);
+
+    const artifactMap = new Map<string, Artifact>();
+    for (const art of matter.task.result?.artifacts ?? []) artifactMap.set(art.id, art);
+    for (const sub of subtasks) {
+      for (const art of sub.result?.artifacts ?? []) artifactMap.set(art.id, art);
+    }
+
+    return {
+      matter,
+      subtasks,
+      edges,
+      timeline,
+      decisions,
+      artifacts: [...artifactMap.values()],
+    };
   }
 
   setRunExternalSession(runId: string, externalSessionId: string) {

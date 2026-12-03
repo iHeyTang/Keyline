@@ -5,9 +5,9 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import {
-  MAX_UPLOAD_BYTES, boundText, errorMessage,
-  type AgentProfile, type ApprovalActionKind, type ChannelRole, type HostToolResult,
-  type ReviewVerdict, type ToolDefinition,
+  DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
+  type AgentProfile, type ApprovalActionKind, type ChannelRole, type DecisionOption,
+  type HostToolResult, type ReviewVerdict, type ToolDefinition,
 } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
 import { inferMimeType } from "./workspace-isolation.ts";
@@ -44,6 +44,16 @@ export interface McpBridgeCallbacks {
     title: string;
     detail: Record<string, unknown>;
   }) => Promise<"approved" | "rejected">;
+  onEscalateToBoss?: (params: {
+    rootTaskId: string;
+    taskId?: string;
+    ownerAgentId: string;
+    title: string;
+    summary: string;
+    attempted?: string[];
+    options?: DecisionOption[];
+  }) => unknown;
+  onMatterChanged?: (channelId: string) => void;
   listRunningAgentCounts: () => Record<string, number>;
 }
 
@@ -279,7 +289,122 @@ export class LocalMcpBridge {
             additionalProperties: false,
           },
         },
+        {
+          name: "team_handoff",
+          description: "Perform an explicit structured handoff of context and artifacts to another specialist agent, logged on the Matter timeline.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              toAgentId: { type: "string" },
+              taskId: { type: "string" },
+              rootTaskId: { type: "string" },
+              subject: { type: "string" },
+              summary: { type: "string" },
+              nextAction: { type: "string" },
+              artifactIds: { type: "array", items: { type: "string" } },
+              autoWake: { type: "boolean" },
+            },
+            required: ["toAgentId", "subject", "summary"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "team_plan_subtasks",
+          description: "Split the current Matter into ordered/parallel subtasks with explicit DAG dependencies (dependsOnKeys) and collaborator assignments.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              rootTaskId: { type: "string" },
+              bossSummary: { type: "string" },
+              steps: {
+                type: "array",
+                minItems: 1,
+                maxItems: 16,
+                items: {
+                  type: "object",
+                  properties: {
+                    key: { type: "string" },
+                    title: { type: "string" },
+                    text: { type: "string" },
+                    assigneeAgentId: { type: "string" },
+                    reviewerAgentId: { type: "string" },
+                    dependsOnKeys: { type: "array", items: { type: "string" } },
+                    priority: { type: "integer" },
+                  },
+                  required: ["key", "title", "text"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["steps"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "team_retry_subtask",
+          description: "Owner recovery tool: retry a blocked or failed subtask with improved instructions, or reassign it to another specialist.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              taskId: { type: "string" },
+              feedback: { type: "string" },
+              reassignToAgentId: { type: "string" },
+              bossSummary: { type: "string" },
+            },
+            required: ["taskId", "feedback"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "team_escalate_to_boss",
+          description: "Escalate a blocked Matter to the Boss with 1 clean structured Decision Card containing summary, attempted recovery steps, and clickable options.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              rootTaskId: { type: "string" },
+              taskId: { type: "string" },
+              title: { type: "string" },
+              summary: { type: "string" },
+              attempted: { type: "array", items: { type: "string" } },
+              options: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    label: { type: "string" },
+                    description: { type: "string" },
+                    tone: { type: "string", enum: ["primary", "default", "destructive"] },
+                  },
+                  required: ["id", "label"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["title", "summary"],
+            additionalProperties: false,
+          },
+        },
       );
+      if (grant.agent.isSecretary || grant.role === "leader") {
+        tools.push({
+          name: "secretary_create_matter",
+          description: "Create 1 top-level Matter for complex/async/multi-expert work, appoint a single Lead Owner and collaborators, and wake the Lead Owner in the background.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              brief: { type: "string" },
+              ownerAgentId: { type: "string" },
+              collaboratorAgentIds: { type: "array", items: { type: "string" } },
+              bossSummary: { type: "string" },
+              goalId: { type: "string" },
+            },
+            required: ["title", "brief"],
+            additionalProperties: false,
+          },
+        });
+      }
       if (grant.role === "reviewer" || grant.role === "leader") {
         tools.push({
           name: "team_submit_review",
@@ -533,6 +658,231 @@ export class LocalMcpBridge {
           summary: String(args.summary ?? ""),
           issues: Array.isArray(args.issues) ? args.issues.map(String) : [],
         });
+      }
+
+      case "secretary_create_matter": {
+        const title = String(args.title ?? "").trim();
+        const brief = String(args.brief ?? "").trim();
+        if (!title || !brief) throw new Error("事项标题和任务说明不能为空。");
+        const agents = ws.listAgents();
+        const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
+          ? args.ownerAgentId.trim() : undefined;
+        let ownerAgent = requestedOwner ? ws.getAgent(requestedOwner) : undefined;
+        if (!ownerAgent) {
+          ownerAgent = agents.find((a) => !a.isSecretary && a.id !== "agent:general") ?? agents.find((a) => a.id === DEFAULT_SECRETARY_AGENT_ID) ?? grant.agent;
+        }
+        const collaboratorIds = Array.isArray(args.collaboratorAgentIds)
+          ? [...new Set(args.collaboratorAgentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id !== ownerAgent!.id))]
+          : [];
+        for (const cid of collaboratorIds) ws.getAgent(cid);
+        const bossSummary = typeof args.bossSummary === "string" && args.bossSummary.trim()
+          ? boundText(args.bossSummary.trim(), 180)
+          : `已交由 ${ownerAgent.name} 牵头推进`;
+        const matter = this.store.createBackgroundTask({
+          requestId: `matter:${grant.runId}:${randomBytes(6).toString("hex")}`,
+          title: boundText(title, 240),
+          text: brief,
+          sourceRunId: grant.runId,
+          channelId: grant.channelId,
+          creatorAgentId: grant.agentId,
+          assigneeAgentId: ownerAgent.id,
+          ownerAgentId: ownerAgent.id,
+          collaboratorIds,
+          taskKind: "matter",
+          matterPhase: "planning",
+          bossSummary,
+          ...(typeof args.goalId === "string" && args.goalId.trim() ? { goalId: args.goalId.trim() } : {}),
+        });
+        ws.sendMail({
+          channelId: grant.channelId,
+          taskId: matter.id,
+          rootTaskId: matter.id,
+          fromAgentId: grant.agentId,
+          toAgentId: ownerAgent.id,
+          kind: "delegate",
+          subject: `秘书立项委派：${matter.title}`,
+          body: brief,
+          metadata: { collaboratorIds },
+        });
+        this.callbacks.onTaskCreated(matter.id, grant.channelId);
+        return {
+          matterId: matter.id,
+          title: matter.title,
+          ownerAgentId: ownerAgent.id,
+          ownerName: ownerAgent.name,
+          collaboratorIds,
+          matterPhase: matter.matterPhase,
+        };
+      }
+
+      case "team_plan_subtasks": {
+        const currentTask = grant.taskId ? this.store.background.findTask(grant.taskId) : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim()
+          : (currentTask?.rootTaskId ?? currentTask?.id);
+        if (!rootTaskId) throw new Error("请指定需要拆解的顶层事项标识（rootTaskId）。");
+        const matter = this.store.background.task(rootTaskId);
+        const steps = Array.isArray(args.steps) ? args.steps as Record<string, unknown>[] : [];
+        if (!steps.length) throw new Error("至少需要拆解 1 个子步骤。");
+        const channel = ws.getChannel(grant.channelId);
+        const keyToTaskId = new Map<string, string>();
+        const created: { key: string; taskId: string; title: string; assigneeAgentId: string; dependsOn: string[] }[] = [];
+
+        for (const step of steps) {
+          const key = String(step.key ?? "").trim();
+          const title = String(step.title ?? "").trim();
+          const text = String(step.text ?? "").trim();
+          if (!key || !title || !text) throw new Error("每个子步骤必须包含 key、title 和 text。");
+          const assigneeAgentId = typeof step.assigneeAgentId === "string" && step.assigneeAgentId.trim()
+            ? step.assigneeAgentId.trim() : grant.agentId;
+          ws.getAgent(assigneeAgentId);
+          const reviewerAgentId = typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim()
+            ? step.reviewerAgentId.trim() : undefined;
+          if (reviewerAgentId) ws.getAgent(reviewerAgentId);
+          const sub = this.store.createBackgroundTask({
+            requestId: `plan:${rootTaskId}:${key}:${randomBytes(4).toString("hex")}`,
+            title, text,
+            channelId: grant.channelId,
+            creatorAgentId: grant.agentId,
+            assigneeAgentId,
+            reviewerAgentId,
+            parentTaskId: matter.id,
+            rootTaskId: matter.id,
+            taskKind: "subtask",
+            maxReviewRounds: channel.guardrails.maxReviewRounds,
+            priority: typeof step.priority === "number" ? step.priority : 0,
+          });
+          keyToTaskId.set(key, sub.id);
+          ws.sendMail({
+            channelId: grant.channelId,
+            taskId: sub.id,
+            rootTaskId: matter.id,
+            fromAgentId: grant.agentId,
+            toAgentId: assigneeAgentId,
+            kind: "delegate",
+            subject: `分工子任务：${title}`,
+            body: text,
+            metadata: { stepKey: key, reviewerAgentId },
+          });
+          created.push({ key, taskId: sub.id, title, assigneeAgentId, dependsOn: [] });
+        }
+
+        for (let i = 0; i < steps.length; i++) {
+          const depKeys = Array.isArray(steps[i]?.dependsOnKeys) ? steps[i]!.dependsOnKeys as unknown[] : [];
+          const entry = created[i]!;
+          for (const dk of depKeys) {
+            if (typeof dk === "string" && keyToTaskId.has(dk.trim())) {
+              const depId = keyToTaskId.get(dk.trim())!;
+              ws.addDependency(entry.taskId, depId);
+              entry.dependsOn.push(depId);
+            }
+          }
+        }
+
+        this.store.recomputeMatterProgress(matter.id);
+        this.store.updateMatterMeta(matter.id, {
+          matterPhase: "running",
+          bossSummary: typeof args.bossSummary === "string" && args.bossSummary.trim()
+            ? boundText(args.bossSummary.trim(), 180)
+            : `已拆解为 ${created.length} 项步骤并启动协作`,
+        });
+        this.callbacks.onTaskCreated(created[0]!.taskId, grant.channelId);
+        return { rootTaskId: matter.id, created };
+      }
+
+      case "team_handoff": {
+        const toAgentId = String(args.toAgentId ?? "").trim();
+        const subject = String(args.subject ?? "").trim();
+        const summary = String(args.summary ?? "").trim();
+        if (!toAgentId || !subject || !summary) throw new Error("交接对象、主题与摘要不能为空。");
+        ws.getAgent(toAgentId);
+        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : grant.taskId;
+        const currentTask = taskId ? this.store.background.findTask(taskId) : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim() : (currentTask?.rootTaskId ?? currentTask?.id);
+        const nextAction = typeof args.nextAction === "string" && args.nextAction.trim() ? args.nextAction.trim() : undefined;
+        const mail = ws.sendMail({
+          channelId: grant.channelId,
+          taskId,
+          rootTaskId,
+          fromAgentId: grant.agentId,
+          toAgentId,
+          kind: "handoff",
+          subject,
+          body: nextAction ? `${summary}\n\n下一步期望动作：${nextAction}` : summary,
+          artifactIds: Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [],
+          metadata: { ...(nextAction ? { nextAction } : {}) },
+          hopCount: 1,
+        });
+        this.callbacks.onMailSent(mail.id, grant.channelId, toAgentId, args.autoWake === true);
+        return mail;
+      }
+
+      case "team_retry_subtask": {
+        const taskId = String(args.taskId ?? "").trim();
+        const feedback = String(args.feedback ?? "").trim();
+        if (!taskId || !feedback) throw new Error("请提供需要自救的子任务标识与修正说明。");
+        const target = this.store.background.task(taskId);
+        const rootTaskId = target.rootTaskId ?? target.id;
+        const reassignTo = typeof args.reassignToAgentId === "string" && args.reassignToAgentId.trim()
+          ? args.reassignToAgentId.trim() : undefined;
+        if (reassignTo) ws.getAgent(reassignTo);
+        const updated = reassignTo
+          ? this.store.reassignBackgroundTask(taskId, reassignTo, feedback)
+          : this.store.requeueTaskWithFeedback(taskId, feedback);
+        ws.sendMail({
+          channelId: grant.channelId,
+          taskId: updated.id,
+          rootTaskId,
+          fromAgentId: grant.agentId,
+          toAgentId: updated.assigneeAgentId,
+          kind: "recovery_action",
+          subject: reassignTo ? `负责人自救（更换执行人）：${updated.title}` : `负责人自救（补充思路重试）：${updated.title}`,
+          body: feedback,
+          metadata: { reassignTo },
+        });
+        this.store.updateMatterMeta(rootTaskId, {
+          matterPhase: "running",
+          bossSummary: typeof args.bossSummary === "string" && args.bossSummary.trim()
+            ? boundText(args.bossSummary.trim(), 180)
+            : `负责人已完成内部排查并重新调度「${boundText(updated.title, 48)}」`,
+        });
+        this.callbacks.onTaskCreated(updated.id, grant.channelId);
+        return { taskId: updated.id, status: updated.status, assigneeAgentId: updated.assigneeAgentId };
+      }
+
+      case "team_escalate_to_boss": {
+        const currentTask = grant.taskId ? this.store.background.findTask(grant.taskId) : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim() : (currentTask?.rootTaskId ?? currentTask?.id);
+        if (!rootTaskId) throw new Error("找不到关联的顶层事项。");
+        const title = String(args.title ?? "").trim();
+        const summary = String(args.summary ?? "").trim();
+        if (!title || !summary) throw new Error("决策卡标题和摘要不能为空。");
+        const attempted = Array.isArray(args.attempted) ? args.attempted.map(String) : undefined;
+        const options = Array.isArray(args.options) ? args.options as DecisionOption[] : undefined;
+        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : grant.taskId;
+        if (this.callbacks.onEscalateToBoss) {
+          return this.callbacks.onEscalateToBoss({
+            rootTaskId, taskId, ownerAgentId: grant.agentId, title, summary, attempted, options,
+          });
+        }
+        const approval = ws.createApproval({
+          channelId: grant.channelId,
+          taskId,
+          rootTaskId,
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "owner_escalation",
+          title,
+          summary,
+          attempted,
+          options,
+          detail: { rootTaskId, taskId },
+        });
+        this.store.updateMatterMeta(rootTaskId, { matterPhase: "needs_boss", bossSummary: `待你拍板：${boundText(title, 120)}` });
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return approval;
       }
 
       case "artifact_list": {

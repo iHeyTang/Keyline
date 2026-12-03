@@ -1485,6 +1485,429 @@ button.pp-list-row[aria-selected="true"] {
   cursor: pointer;
 }
 
+/* ============================================================================
+   Keyline V2: Secretary Desk, Top-Level Matters, Decision Cards & X-Ray Preview
+   ============================================================================ */
+
+.pp-secretary-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--pp-glass-soft-accent-bg);
+  box-shadow: var(--pp-glass-soft-accent-shadow);
+  color: var(--keyline-accent);
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  letter-spacing: 0.01em;
+}
+
+.pp-phase-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-surface-strong);
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium);
+  white-space: nowrap;
+}
+
+.pp-phase-pill[data-tone="busy"] {
+  border-color: color-mix(in srgb, var(--keyline-accent) 26%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 10%, var(--pp-surface));
+  color: var(--keyline-accent);
+}
+
+.pp-phase-pill[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--keyline-status-warning) 30%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-warning) 12%, var(--pp-surface));
+  color: var(--keyline-status-warning);
+}
+
+.pp-phase-pill[data-tone="ready"] {
+  border-color: color-mix(in srgb, var(--keyline-status-success) 26%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-success) 10%, var(--pp-surface));
+  color: var(--keyline-status-success);
+}
+
+.pp-rail-matter-foot {
+  flex: none;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-rail-matter-btn {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border: 1px solid var(--pp-hairline);
+  border-radius: 11px;
+  background: var(--pp-surface);
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.pp-rail-matter-btn:hover {
+  background: var(--pp-surface-strong);
+  border-color: var(--pp-hairline-strong);
+}
+
+.pp-rail-matter-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Inline Matter Progress Card inside Secretary Chat */
+.pp-inline-matter-card {
+  appearance: none;
+  width: 100%;
+  max-width: 560px;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 14px;
+  background: var(--pp-surface-strong);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 62%), 0 2px 10px rgb(18 24 38 / 5%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, transform 120ms ease, box-shadow 140ms ease;
+}
+
+.pp-inline-matter-card:hover {
+  border-color: color-mix(in srgb, var(--keyline-accent) 34%, transparent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 72%), 0 4px 16px rgb(18 24 38 / 8%);
+}
+
+.pp-inline-matter-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pp-inline-matter-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pp-inline-matter-summary {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-inline-matter-link {
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-accent);
+  white-space: nowrap;
+}
+
+/* Top-Level Matter Rows (4-Element Boss Overview) */
+.pp-matter-row {
+  appearance: none;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 11px 12px;
+  border-radius: var(--pp-radius-row);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.pp-matter-row:hover {
+  background: var(--keyline-state-hover);
+}
+
+.pp-matter-row[aria-selected="true"] {
+  background: var(--pp-row-selected);
+}
+
+.pp-matter-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pp-matter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pp-matter-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-matter-progress-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-matter-progress-line .pp-progress-bar {
+  flex: 1;
+  height: 5px;
+}
+
+.pp-progress-fill[data-tone="warn"] {
+  background: var(--keyline-status-warning);
+}
+
+.pp-progress-fill[data-tone="ready"] {
+  background: var(--keyline-status-success);
+}
+
+.pp-progress-fill[data-tone="muted"] {
+  background: color-mix(in srgb, var(--keyline-text-secondary) 45%, transparent);
+}
+
+/* Structured Boss Decision Cards */
+.pp-chat-decision-wrap {
+  flex: none;
+  margin: 10px 18px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-chat-decision-more {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.pp-decision-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pp-decision-card {
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--keyline-status-warning) 26%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-warning) 8%, var(--pp-surface));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pp-decision-card[data-compact="true"] {
+  padding: 10px 13px;
+  gap: 6px;
+}
+
+.pp-decision-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pp-decision-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pp-decision-title {
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+}
+
+.pp-decision-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-decision-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-decision-attempted {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-decision-attempted summary {
+  cursor: pointer;
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-decision-attempted ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pp-decision-note-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 9px;
+  background: var(--pp-surface-strong);
+  color: var(--keyline-text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.pp-decision-note-input:focus {
+  border-color: color-mix(in srgb, var(--keyline-accent) 45%, transparent);
+}
+
+.pp-decision-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Boss Follow-up Instruction Box & Collapsed X-Ray Preview */
+.pp-instruct-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pp-instruct-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 10px;
+  background: var(--pp-surface-strong);
+  color: var(--keyline-text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  outline: none;
+}
+
+.pp-instruct-input:focus {
+  border-color: color-mix(in srgb, var(--keyline-accent) 45%, transparent);
+}
+
+.pp-xray-disclosure {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--pp-insp-card-border);
+  background: var(--pp-insp-card-bg);
+}
+
+.pp-xray-disclosure > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+  user-select: none;
+}
+
+.pp-xray-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-xray-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-xray-subtask,
+.pp-xray-event {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--pp-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pp-xray-subtask-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-xray-subtask-meta {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pp-xray-event-title {
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+}
+
+.pp-xray-event-body {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 @media (max-width: 960px) {
   :root[data-window="agent-workspace"] {
     --pp-sidebar-width: 124px;
