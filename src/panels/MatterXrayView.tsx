@@ -25,6 +25,14 @@ const exactClockFormatter = new Intl.DateTimeFormat("zh-CN", {
   hour12: false,
 });
 
+function formatThreadTime(ts: number): string {
+  const diff = Date.now() - ts;
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return exactClockFormatter.format(ts);
+}
+
 const SUBTASK_STATUS_META: Record<BackgroundTask["status"], { label: string; tone: "ready" | "busy" | "warn" | "error" | "muted" }> = {
   completed: { label: "已完成", tone: "ready" },
   running: { label: "执行中", tone: "busy" },
@@ -117,6 +125,7 @@ export function MatterXrayView({
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [docSidebarOpen, setDocSidebarOpen] = useState(false);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const matter = xray?.matter ?? fallbackMatter;
   const matterId = matter?.task.id;
@@ -203,6 +212,11 @@ export function MatterXrayView({
     return true;
   }), [timeline, handoffCategory, timelineTaskFilter, participantFilter]);
 
+  const threadTimeline = useMemo(
+    () => [...timeline].sort((a, b) => a.at - b.at),
+    [timeline],
+  );
+
   if (!matter) {
     return (
       <div className="pp-view-shell">
@@ -256,15 +270,25 @@ export function MatterXrayView({
     setDocSidebarOpen(true);
   };
 
+  const handleCopyText = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => {
+        setCopiedId((curr) => (curr === id ? null : curr));
+      }, 1500);
+    } catch { /* ignore clipboard failures */ }
+  };
+
   return (
     <div className="pp-view-shell">
       <div className="pp-xray-split-wrap" data-doc-open={docSidebarOpen || undefined}>
-      <section className="pp-xray-shell" aria-label={`事项 X 光透视：${matter.task.title}`}>
+      <section className="pp-xray-shell" aria-label={`任务详情：${matter.task.title}`}>
         {/* Full-Width In-Panel Header with Back Button + 3-Tab Switcher */}
         <header className="pp-pane-head pp-xray-head">
           <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
           <div className="pp-xray-head-lead">
-            <Button variant="glass" onClick={onBack} title="返回任务总览 (Esc)">
+            <Button variant="glass" onClick={onBack} title="返回任务列表 (Esc)">
               ← 返回
             </Button>
             <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(owner)} aria-hidden="true">
@@ -288,9 +312,9 @@ export function MatterXrayView({
           </div>
 
           <div className="pp-pane-head-actions">
-            <SegmentedCapsule aria-label="事项详情视角切换">
+            <SegmentedCapsule aria-label="任务详情视角切换">
               <Button variant="capsule" aria-pressed={tab === "overview"} onClick={() => setTab("overview")}>
-                总览与交付
+                对话与进展
               </Button>
               <Button variant="capsule" aria-pressed={tab === "dag"} onClick={() => setTab("dag")}>
                 子任务与依赖 ({subtasks.length})
@@ -311,18 +335,15 @@ export function MatterXrayView({
         </header>
 
         {/* ============================================================
-            TAB 1: Overview & Deliverables + Boss Instruction
+            TAB 1: Paperclip Live Task Thread + Properties Rail
             ============================================================ */}
         {tab === "overview" && (
-          <div className="pp-scroll">
-            <div className="pp-xray-overview-grid">
-              <div className="pp-xray-col-main">
-                {pendingDecisions.length > 0 && (
-                  <div className="pp-xray-card">
-                    <div className="pp-section-label">
-                      <span>待你拍板</span>
-                      <span className="pp-mono">{pendingDecisions.length}</span>
-                    </div>
+          <div className="pp-xray-thread-layout">
+            {/* Main Column: Live Conversational Task Thread + Pinned Composer */}
+            <div className="pp-task-thread-col">
+              <div className="pp-task-thread-stream" role="region" aria-label="任务对话与进展记录">
+                <div className="pp-task-thread-inner">
+                  {pendingDecisions.length > 0 && (
                     <div className="pp-decision-stack">
                       {pendingDecisions.map((ap) => (
                         <DecisionCard
@@ -333,54 +354,10 @@ export function MatterXrayView({
                         />
                       ))}
                     </div>
-                  </div>
-                )}
-
-                <div className="pp-xray-card">
-                  <div className="pp-section-label">
-                    <span>牵头负责人进展简报</span>
-                    <span className="pp-mono">{matter.progressDone}/{matter.progressTotal} ({pct}%)</span>
-                  </div>
-                  <div className="pp-progress-bar" style={{ height: 6, marginBottom: 12 }}>
-                    <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
-                  </div>
-                  <div className="pp-xray-owner-strip">
-                    <div className="pp-xray-owner-chip">
-                      <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(owner)} aria-hidden="true">
-                        <span>{owner ? agentCode(owner) : "PM"}</span>
-                      </span>
-                      <div>
-                        <div className="pp-row-title">{owner?.name ?? matter.ownerAgentId}</div>
-                        <div className="pp-row-sub">牵头负责人 · 对最终交付负全责</div>
-                      </div>
-                    </div>
-                    {collaborators.length > 0 && (
-                      <div className="pp-xray-collab-pills">
-                        <span className="pp-mono">协助：</span>
-                        {collaborators.map((ag) => (
-                          <span key={ag.id} className="pp-xray-mini-chip">{ag.name}</span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div className="pp-insp-callout" style={{ marginTop: 12 }}>
-                    {matter.bossSummary}
-                  </div>
-                  {matter.task.result?.text && (
-                    <div className="pp-xray-result-md">
-                      <div className="pp-insp-heading" style={{ marginTop: 14 }}>最终汇报正文</div>
-                      <AgentMarkdown text={matter.task.result.text} incomplete={false} onOpenLink={onOpenLink} />
-                    </div>
                   )}
-                </div>
 
-                {matterDocs.length > 0 && (
-                  <div className="pp-xray-card">
-                    <div className="pp-section-label">
-                      <span>计划与协作文档</span>
-                      <span className="pp-mono">{matterDocs.length} 份</span>
-                    </div>
-                    <div className="pp-inline-doc-stack">
+                  {matterDocs.length > 0 && (
+                    <div className="pp-inline-doc-stack" aria-label="任务关联的计划与文档">
                       {matterDocs.map((doc) => (
                         doc.kind === "plan" ? (
                           <InlinePlanSidebarButton
@@ -399,117 +376,266 @@ export function MatterXrayView({
                         )
                       ))}
                     </div>
-                  </div>
-                )}
-
-                <div className="pp-xray-card">
-                  <div className="pp-section-label">
-                    <span>最终交付产物</span>
-                    <span className="pp-mono">{artifacts.length} 项</span>
-                  </div>
-                  {artifacts.length === 0 ? (
-                    <div className="pp-empty-note" style={{ textAlign: "left", padding: "6px 2px" }}>
-                      暂未生成文件型交付产物；子任务或负责人发布文件后将自动汇总于此。
-                    </div>
-                  ) : (
-                    <div className="pp-xray-artifacts-grid">
-                      {artifacts.map((art) => (
-                        <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
-                      ))}
-                    </div>
                   )}
-                </div>
 
-                <div className="pp-xray-card">
-                  <div className="pp-section-label">
-                    <span>原始交代说明</span>
-                    <span className="pp-mono">{exactClockFormatter.format(matter.task.createdAt)}</span>
-                  </div>
-                  <div className="pp-insp-callout" style={{ marginTop: 0 }}>{matter.task.text}</div>
+                  {/* Initial Task Brief as Right-Aligned Tahoe Blue Bubble */}
+                  <article className="pp-user-msg-wrap" aria-label="初始任务交代">
+                    <div className="pp-chat-user-bubble">
+                      <p className="pp-user-bubble-text">{matter.task.text}</p>
+                    </div>
+                    <time className="pp-msg-rel-time">{formatThreadTime(matter.task.createdAt)}</time>
+                  </article>
+
+                  {/* Lead Owner Current Progress Summary (when no timeline updates exist yet) */}
+                  {threadTimeline.length === 0 && !matter.task.result?.text && (
+                    <article className="pp-assistant-msg" aria-label={owner?.name ?? "牵头负责人"}>
+                      <div className="pp-assistant-header">
+                        <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(owner)} aria-hidden="true">
+                          <span>{owner ? agentCode(owner) : "PM"}</span>
+                        </span>
+                        <strong className="pp-assistant-name">{owner?.name ?? matter.ownerAgentId}</strong>
+                        <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
+                          <span>{phaseMeta.label}</span>
+                        </span>
+                      </div>
+                      <div className="pp-assistant-body">
+                        <AgentMarkdown text={matter.bossSummary} incomplete={isActiveMatterPhase(matter.matterPhase)} onOpenLink={onOpenLink} />
+                      </div>
+                      <div className="pp-assistant-foot">
+                        <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
+                      </div>
+                    </article>
+                  )}
+
+                  {/* Chronological Thread Stream (Boss Instructions + Agent Updates / Handoffs / Reviews) */}
+                  {threadTimeline.map((ev) => {
+                    const isBossMsg = ev.subKind === "boss_instruction" || !ev.fromAgentId;
+                    if (isBossMsg) {
+                      return (
+                        <article key={ev.id} className="pp-user-msg-wrap" aria-label="你的补充指示">
+                          <div className="pp-chat-user-bubble">
+                            <p className="pp-user-bubble-text">{ev.body || ev.title}</p>
+                          </div>
+                          <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
+                        </article>
+                      );
+                    }
+                    const fromAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : owner;
+                    const toAgent = ev.toAgentId ? agentsById.get(ev.toAgentId) : undefined;
+                    const kindMeta = TIMELINE_SUBKIND_META[ev.subKind] ?? { label: ev.subKind, tone: "muted" as const };
+                    const linkedArtifacts = (ev.artifactIds ?? [])
+                      .map((id) => artifactsById.get(id))
+                      .filter((a): a is Artifact => Boolean(a));
+                    const bodyText = ev.body || ev.title;
+                    return (
+                      <article key={ev.id} className="pp-assistant-msg" aria-label={fromAgent?.name ?? "专家"}>
+                        <div className="pp-assistant-header">
+                          <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(fromAgent)} aria-hidden="true">
+                            <span>{fromAgent ? agentCode(fromAgent) : "AI"}</span>
+                          </span>
+                          <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? "专家"}</strong>
+                          {toAgent && (
+                            <span className="pp-thread-to-chip">→ {toAgent.name}</span>
+                          )}
+                          <span className="pp-handoff-kind-pill" data-tone={kindMeta.tone}>
+                            {kindMeta.label}
+                          </span>
+                        </div>
+                        {ev.title && ev.body && ev.title !== ev.body && (
+                          <div className="pp-thread-item-title">{ev.title}</div>
+                        )}
+                        <div className="pp-assistant-body">
+                          <AgentMarkdown text={bodyText} incomplete={false} onOpenLink={onOpenLink} />
+                        </div>
+                        {linkedArtifacts.length > 0 && (
+                          <div className="pp-handoff-artifacts">
+                            {linkedArtifacts.map((art) => (
+                              <button key={art.id} type="button" className="pp-xray-mini-btn"
+                                onClick={() => setPreviewArtifact(art)}>
+                                📎 {art.name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <div className="pp-assistant-foot">
+                          <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
+                          <div className="pp-assistant-actions">
+                            <button
+                              type="button"
+                              className="pp-msg-action-btn"
+                              onClick={() => { void handleCopyText(ev.id, bodyText); }}
+                            >
+                              {copiedId === ev.id ? "已复制" : "复制"}
+                            </button>
+                            {ev.taskId && subtaskById.has(ev.taskId) && (
+                              <button
+                                type="button"
+                                className="pp-msg-action-btn"
+                                onClick={() => openNodeInDag(ev.taskId!)}
+                              >
+                                查看子任务
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+
+                  {/* Final Lead Owner Delivery Report */}
+                  {matter.task.result?.text && (
+                    <article className="pp-assistant-msg pp-thread-final-report" aria-label={`${owner?.name ?? "牵头负责人"}最终汇报`}>
+                      <div className="pp-assistant-header">
+                        <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(owner)} aria-hidden="true">
+                          <span>{owner ? agentCode(owner) : "PM"}</span>
+                        </span>
+                        <strong className="pp-assistant-name">{owner?.name ?? matter.ownerAgentId}</strong>
+                        <span className="pp-handoff-kind-pill" data-tone="ready">最终交付汇报</span>
+                      </div>
+                      <div className="pp-assistant-body">
+                        <AgentMarkdown text={matter.task.result.text} incomplete={false} onOpenLink={onOpenLink} />
+                      </div>
+                      <div className="pp-assistant-foot">
+                        <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
+                        <div className="pp-assistant-actions">
+                          <button
+                            type="button"
+                            className="pp-msg-action-btn"
+                            onClick={() => { void handleCopyText("final-report", matter.task.result?.text ?? ""); }}
+                          >
+                            {copiedId === "final-report" ? "已复制" : "复制正文"}
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  )}
                 </div>
               </div>
 
-              <div className="pp-xray-col-side">
-                {matter.matterPhase !== "cancelled" && (
-                  <div className="pp-xray-card">
-                    <div className="pp-section-label">
-                      <span>给负责人补充指示</span>
-                    </div>
-                    <div className="pp-instruct-box">
-                      <textarea
-                        rows={3}
-                        className="pp-instruct-input"
-                        value={instructionText}
-                        placeholder={`直接补充新约束或调整方向，系统会立即唤醒 ${owner?.name ?? "牵头负责人"} 跟进…`}
-                        onChange={(e) => setInstructionText(e.target.value)}
-                      />
+              {/* Live Pinned Thread Composer */}
+              {matter.matterPhase !== "cancelled" && (
+                <div className="pp-task-thread-composer">
+                  <div className="pp-task-composer-shell">
+                    <textarea
+                      rows={2}
+                      className="pp-task-composer-input"
+                      value={instructionText}
+                      placeholder={`直接回复 ${owner?.name ?? "牵头负责人"}，补充约束、追问进度或调整方向（Enter 发送，Shift+Enter 换行）…`}
+                      onChange={(e) => setInstructionText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          void sendInstruction();
+                        }
+                      }}
+                    />
+                    <div className="pp-task-composer-bar">
+                      <span className="pp-task-composer-hint">
+                        发送后会立即唤醒牵头负责人 {owner?.name ?? "总控"} 跟进
+                      </span>
                       <button
                         type="button"
                         className="pp-btn-primary"
                         disabled={!instructionText.trim() || instructing}
                         onClick={() => { void sendInstruction(); }}
                       >
-                        {instructing ? "正在传达…" : "传达给负责人"}
+                        {instructing ? "传达中…" : "发送指示"}
                       </button>
                     </div>
                   </div>
-                )}
-
-                <div className="pp-xray-card">
-                  <div className="pp-section-label"><span>幕后透视入口</span></div>
-                  <div className="pp-xray-jump-stack">
-                    <button type="button" className="pp-xray-jump-tile" onClick={() => setTab("dag")}>
-                      <div>
-                        <div className="pp-row-title">子任务与 DAG 依赖图</div>
-                        <div className="pp-row-sub">
-                          {subtasks.length} 项子任务 · {edges.length} 条依赖边 · {dagLayout.layerCount || 1} 层拓扑
-                        </div>
-                      </div>
-                      <span className="pp-inline-matter-link">展开 →</span>
-                    </button>
-                    <button type="button" className="pp-xray-jump-tile" onClick={() => setTab("handoff")}>
-                      <div>
-                        <div className="pp-row-title">Agent 沟通与 Handoff 实录</div>
-                        <div className="pp-row-sub">
-                          {timeline.length} 条内部交接、审校、自救与决策记录
-                        </div>
-                      </div>
-                      <span className="pp-inline-matter-link">展开 →</span>
-                    </button>
-                  </div>
                 </div>
+              )}
+            </div>
 
-                <div className="pp-xray-card">
-                  <div className="pp-section-label"><span>运行与兜底指标</span></div>
-                  <div className="pp-kv-row">
-                    <span className="pp-kv-key">内部自救计数</span>
-                    <span className="pp-kv-val pp-mono">
-                      {matter.task.recoveryAttempts ?? 0} / {matter.task.maxRecoveryAttempts ?? 3} 次
-                    </span>
-                  </div>
-                  <div className="pp-kv-row">
-                    <span className="pp-kv-key">子任务总数</span>
-                    <span className="pp-kv-val pp-mono">{matter.subtaskCount} 项</span>
-                  </div>
-                  <div className="pp-kv-row">
-                    <span className="pp-kv-key">交付产物</span>
-                    <span className="pp-kv-val pp-mono">{artifacts.length} 件</span>
-                  </div>
-                  <div className="pp-insp-actions" style={{ marginTop: 12, marginBottom: 0 }}>
-                    {isActiveMatterPhase(matter.matterPhase) && (
-                      <Button variant="glass" data-destructive="" onClick={() => onStopTask(matter.task.id)}>
-                        停止事项
-                      </Button>
-                    )}
-                    {(matter.matterPhase === "cancelled" || matter.task.status === "failed" || matter.task.status === "stopped") && (
-                      <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
-                        重启推进
-                      </button>
-                    )}
-                  </div>
+            {/* Right Properties Rail: Owner, Progress, Deliverables & Quick X-Ray Jumps */}
+            <aside className="pp-task-props-rail" aria-label="任务属性与产物">
+              <div className="pp-xray-card">
+                <div className="pp-section-label">
+                  <span>任务属性</span>
+                  <span className="pp-mono">{matter.progressDone}/{matter.progressTotal} ({pct}%)</span>
+                </div>
+                <div className="pp-progress-bar" style={{ height: 6, marginBottom: 10 }}>
+                  <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
+                </div>
+                <div className="pp-kv-row">
+                  <span className="pp-kv-key">牵头负责人</span>
+                  <span className="pp-kv-val">{owner?.name ?? matter.ownerAgentId}</span>
+                </div>
+                <div className="pp-kv-row">
+                  <span className="pp-kv-key">协助专家</span>
+                  <span className="pp-kv-val">
+                    {collaborators.length > 0 ? collaborators.map((ag) => ag.name).join("、") : "负责人独立推进"}
+                  </span>
+                </div>
+                <div className="pp-kv-row">
+                  <span className="pp-kv-key">子任务总数</span>
+                  <span className="pp-kv-val pp-mono">{matter.subtaskCount} 项</span>
+                </div>
+                <div className="pp-kv-row">
+                  <span className="pp-kv-key">内部自救计数</span>
+                  <span className="pp-kv-val pp-mono">
+                    {matter.task.recoveryAttempts ?? 0} / {matter.task.maxRecoveryAttempts ?? 3} 次
+                  </span>
+                </div>
+                <div className="pp-insp-callout" style={{ marginTop: 10 }}>
+                  {matter.bossSummary}
+                </div>
+                <div className="pp-insp-actions" style={{ marginTop: 10, marginBottom: 0 }}>
+                  {isActiveMatterPhase(matter.matterPhase) && (
+                    <Button variant="glass" data-destructive="" onClick={() => onStopTask(matter.task.id)}>
+                      停止任务
+                    </Button>
+                  )}
+                  {(matter.matterPhase === "cancelled" || matter.task.status === "failed" || matter.task.status === "stopped") && (
+                    <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
+                      重启推进
+                    </button>
+                  )}
                 </div>
               </div>
-            </div>
+
+              <div className="pp-xray-card">
+                <div className="pp-section-label">
+                  <span>交付产物</span>
+                  <span className="pp-mono">{artifacts.length} 项</span>
+                </div>
+                {artifacts.length === 0 ? (
+                  <div className="pp-empty-note" style={{ textAlign: "left", padding: "4px 2px" }}>
+                    暂未生成文件型交付产物；专家发布后将自动汇总于此。
+                  </div>
+                ) : (
+                  <div className="pp-xray-list">
+                    {artifacts.map((art) => (
+                      <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="pp-xray-card">
+                <div className="pp-section-label"><span>幕后透视</span></div>
+                <div className="pp-xray-jump-stack">
+                  <button type="button" className="pp-xray-jump-tile" onClick={() => setTab("dag")}>
+                    <div>
+                      <div className="pp-row-title">子任务与 DAG 依赖图</div>
+                      <div className="pp-row-sub">
+                        {subtasks.length} 项子任务 · {edges.length} 条依赖边 · {dagLayout.layerCount || 1} 层拓扑
+                      </div>
+                    </div>
+                    <span className="pp-inline-matter-link">展开 →</span>
+                  </button>
+                  <button type="button" className="pp-xray-jump-tile" onClick={() => setTab("handoff")}>
+                    <div>
+                      <div className="pp-row-title">协作与 Handoff 实录</div>
+                      <div className="pp-row-sub">
+                        {timeline.length} 条交接、审校、自救与决策记录
+                      </div>
+                    </div>
+                    <span className="pp-inline-matter-link">展开 →</span>
+                  </button>
+                </div>
+              </div>
+            </aside>
           </div>
         )}
 

@@ -15,7 +15,7 @@ import {
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
   type ExtensionHandoff, type InboxItem, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterXray,
   type Memory, type MessageReference, type Run,
-  type RunStatus, type RuntimeKind, type Send, type SendReceipt, type Snapshot, type TaskReview,
+  type RunStatus, type RuntimeKind, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskReview,
   type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 
@@ -755,6 +755,19 @@ export class AgentStore {
       return "负责人正在推进执行";
     })();
 
+    const subtasksPreview = (this.db.prepare(`SELECT id, title, status, task_kind AS taskKind, assignee_agent_id AS assigneeAgentId
+      FROM background_tasks
+      WHERE root_task_id = ? AND id != ? AND task_kind IN ('subtask', 'review')
+      ORDER BY created_at ASC LIMIT 24`).all(task.id, task.id) as {
+      id: string; title: string; status: BackgroundTask["status"]; taskKind: TaskKind | null; assigneeAgentId: string | null;
+    }[]).map((row) => ({
+      id: row.id,
+      title: row.title,
+      status: row.status,
+      ...(row.taskKind ? { taskKind: row.taskKind } : {}),
+      ...(row.assigneeAgentId ? { assigneeAgentId: row.assigneeAgentId } : {}),
+    }));
+
     return {
       task: enriched,
       ownerAgentId,
@@ -767,6 +780,7 @@ export class AgentStore {
       pendingDecisionCount,
       subtaskCount,
       artifactCount: artifactIds.size,
+      ...(subtasksPreview.length ? { subtasksPreview } : {}),
     };
   }
 
