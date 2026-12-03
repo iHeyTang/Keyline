@@ -261,7 +261,6 @@ export function AgentWorkspaceWindow({
   const [capabilities, setCapabilities] = useState<CapabilityItem[]>([]);
   const [channelId, setChannelIdState] = useState<string>(() => initialChannelId || readStoredChannel());
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [pinnedTop, setPinnedTop] = useState(false);
   const [localDraft, setLocalDraft] = useState<AgentDraft>(emptyAgentDraft);
   const activeDraft = controlledDraft ?? localDraft;
   const updateDraft: DraftUpdate = useCallback((next) => {
@@ -634,16 +633,6 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const toggleAlwaysOnTop = async () => {
-    const next = !pinnedTop;
-    try {
-      await invoke("agent_workspace_set_always_on_top", { alwaysOnTop: next });
-      setPinnedTop(next);
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
-
   const loadRunLogs = async (runId: string) => {
     try {
       const entries = await workspaceRpc<CliLogEntry[]>("run_logs", { runId, limit: 200 });
@@ -1009,7 +998,6 @@ export function AgentWorkspaceWindow({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [modal, setSection]);
 
-  const totalRunning = bundle?.activeRunCounts.total ?? 0;
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
 
   return (
@@ -1018,31 +1006,6 @@ export function AgentWorkspaceWindow({
       <aside className="pp-sidebar" aria-label="Keyline 主导航">
         <div className="pp-sidebar-head">
           <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-          <div className="pp-sidebar-head-tools">
-            {totalRunning > 0 ? (
-              <span className="pp-sidebar-status" data-busy="true" title={`${totalRunning} 个智能体运行中`}>
-                <span className="pp-dot" data-state="busy" />
-                <span>{totalRunning} 运行中</span>
-              </span>
-            ) : (
-              <span className="pp-sidebar-status" title="Keyline · 团队待命就绪">
-                <span>Keyline</span>
-              </span>
-            )}
-            <Button
-              variant="glass"
-              iconOnly
-              className="pp-sidebar-pin"
-              title={pinnedTop ? "取消窗口置顶" : "窗口置顶"}
-              aria-label={pinnedTop ? "取消窗口置顶" : "窗口置顶"}
-              aria-pressed={pinnedTop}
-              onClick={() => { void toggleAlwaysOnTop(); }}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M5.2 2.5h5.6l-.8 4 2 2v1.2H4V8.5l2-2-.8-4ZM8 9.7v3.8" />
-              </svg>
-            </Button>
-          </div>
         </div>
 
         {/* Primary App Navigation (消息 / 任务 / 团队 / 能力) */}
@@ -1107,7 +1070,7 @@ export function AgentWorkspaceWindow({
               <circle cx="8" cy="8" r="2.2" />
               <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
             </svg>
-            <span className="pp-nav-label">系统设置</span>
+            <span className="pp-nav-label">设置</span>
             <span className="pp-foot-shortcut">{macShortcut},</span>
           </button>
         </div>
