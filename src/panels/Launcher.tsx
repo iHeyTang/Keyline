@@ -298,9 +298,9 @@ export function Launcher() {
       const secretary = overview?.agents.find((a) => a.id === overview.secretaryAgentId || a.isSecretary);
       agentId = secretary?.id ?? DEFAULT_SECRETARY_AGENT_ID;
       channelId = DEFAULT_SECRETARY_CHANNEL_ID;
-      label = secretary?.name ?? "总秘书";
+      label = secretary?.name ?? "总控";
     }
-    return { body, agentId, channelId, label: label ?? "总秘书" };
+    return { body, agentId, channelId, label: label ?? "总控" };
   };
 
   const dispatch = async (forceOpenDesk = false) => {
@@ -492,7 +492,7 @@ export function Launcher() {
           aria-label="向 AI 团队下达指令"
           placeholder={selectedTarget.label
             ? `给 ${selectedTarget.label} 下达指令…`
-            : "交代事情、输入 @选择专家，或搜小工具名直达…"}
+            : "交代任务、输入 @选择专家，或搜小工具名直达…"}
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}
@@ -533,7 +533,7 @@ export function Launcher() {
         <div className="dispatch-mentions dispatch-tools-strip" role="listbox" aria-label="匹配的小工具（按 ↓ 选择）">
           <div className="dispatch-tools-heading">
             <span>小工具直达</span>
-            <span className="dispatch-tools-hint">按 ↓ 选择 · ↵ 打开运行 · 默认 ↵ 发给秘书</span>
+            <span className="dispatch-tools-hint">按 ↓ 选择 · ↵ 打开运行 · 默认 ↵ 派发任务</span>
           </div>
           {toolMatches.map((tool, idx) => (
             <div

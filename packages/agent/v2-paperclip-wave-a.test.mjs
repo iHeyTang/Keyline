@@ -295,3 +295,65 @@ test("unified Inbox aggregates decisions, proposed plans, and completed matters 
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("listMatters returns strictly top-level tasks with nested subtasksPreview (zero flattened subtasks)", () => {
+  const dataDir = makeTempDir("keyline-paperclip-tree-");
+  const store = new AgentStore(dataDir);
+  try {
+    const parent = store.createBackgroundTask({
+      requestId: "req:parent-tree",
+      title: "多风格动效画廊上线",
+      text: "制作并复核动效画廊",
+      channelId: "channel:secretary",
+      creatorAgentId: "agent:coordinator",
+      assigneeAgentId: "agent:coder",
+      ownerAgentId: "agent:coder",
+      taskKind: "matter",
+      matterPhase: "running",
+    });
+
+    const sub1 = store.createBackgroundTask({
+      requestId: "req:sub-1",
+      title: "初始化动效库并制作上岗验证样片",
+      text: "初始化动效库",
+      channelId: "channel:secretary",
+      creatorAgentId: "agent:coder",
+      assigneeAgentId: "agent:video",
+      parentTaskId: parent.id,
+      rootTaskId: parent.id,
+      taskKind: "subtask",
+    });
+    store.skipBackgroundTask(sub1.id, "样片就绪");
+
+    const sub2 = store.createBackgroundTask({
+      requestId: "req:sub-2",
+      title: "独立复核多风格动效画廊",
+      text: "执行浏览器复核",
+      channelId: "channel:secretary",
+      creatorAgentId: "agent:coder",
+      assigneeAgentId: "agent:reviewer",
+      parentTaskId: parent.id,
+      rootTaskId: parent.id,
+      taskKind: "review",
+    });
+    store.failQueuedBackgroundTask(sub2.id, "等待浏览器复核结果");
+
+    const matters = store.listMatters({ limit: 20 });
+    // Top-level list must ONLY include parent matter (strictly zero flat subtasks!)
+    assert.equal(matters.length, 1);
+    assert.equal(matters[0].task.id, parent.id);
+    assert.equal(matters[0].subtaskCount, 1);
+    assert.ok(Array.isArray(matters[0].subtasksPreview));
+    assert.equal(matters[0].subtasksPreview.length, 2);
+    assert.deepEqual(
+      matters[0].subtasksPreview.map((s) => ({ id: s.id, status: s.status, taskKind: s.taskKind })),
+      [
+        { id: sub1.id, status: "completed", taskKind: "subtask" },
+        { id: sub2.id, status: "failed", taskKind: "review" },
+      ],
+    );
+  } finally {
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

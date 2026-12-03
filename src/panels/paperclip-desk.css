@@ -3679,3 +3679,396 @@ button.pp-list-row[aria-selected="true"] {
     display: none;
   }
 }
+
+/* ============================================================================
+   Paperclip Architecture Alignment:
+   + New Task CTA, Top-Level-Only RECENTS, Expandable Task Tree & Live Thread
+   ============================================================================ */
+
+/* Sidebar "+ 新建任务" CTA */
+.pp-sidebar-cta-wrap {
+  flex: none;
+  padding: 2px 10px 8px;
+}
+
+.pp-sidebar-new-task-btn {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--keyline-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--keyline-accent) 26%, var(--pp-hairline-strong));
+  background: var(--pp-glass-pill-bg);
+  -webkit-backdrop-filter: blur(16px) saturate(165%);
+  backdrop-filter: blur(16px) saturate(165%);
+  box-shadow: var(--pp-glass-pill-shadow);
+  color: var(--keyline-text-primary);
+  font-size: 12.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.pp-sidebar-new-task-btn:hover {
+  border-color: color-mix(in srgb, var(--keyline-accent) 52%, transparent);
+  color: var(--keyline-accent);
+}
+
+.pp-sidebar-new-task-btn:active {
+  transform: scale(0.985);
+}
+
+/* Sidebar Top-Level RECENTS (Strictly Top-Level Tasks, Zero Flat Subtasks) */
+.pp-sidebar-recents {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 10px 6px;
+  overflow: hidden;
+}
+
+.pp-sidebar-recents-head {
+  flex: none;
+  padding: 0 10px 6px;
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--keyline-text-secondary);
+  opacity: 0.78;
+}
+
+.pp-sidebar-recents-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pp-hairline-strong) transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-recent-item {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--pp-glass-ink-muted);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.pp-recent-item:hover {
+  background: var(--pp-glass-hover-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-recent-item[aria-current="page"] {
+  background: var(--pp-glass-pill-bg);
+  box-shadow: var(--pp-glass-pill-shadow);
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pp-recent-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Expandable Parent -> Child Task Tree in Tasks List */
+.pp-matter-tree-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.pp-matter-tree-group + .pp-matter-tree-group {
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-matter-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px 2px 4px;
+  border-radius: var(--pp-radius-row);
+  transition: background-color 120ms ease;
+}
+
+.pp-matter-row-wrap:hover {
+  background: var(--keyline-state-hover);
+}
+
+.pp-matter-row-wrap[data-selected="true"] {
+  background: var(--pp-row-selected);
+}
+
+.pp-matter-row-wrap > .pp-matter-row {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 6px;
+}
+
+.pp-matter-row-wrap > .pp-matter-row:hover,
+.pp-matter-row-wrap > .pp-matter-row[aria-selected="true"] {
+  background: transparent;
+}
+
+.pp-tree-chevron {
+  appearance: none;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.pp-tree-chevron:hover {
+  background: var(--pp-surface-strong);
+  color: var(--keyline-text-primary);
+}
+
+.pp-tree-chevron-spacer {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
+.pp-matter-open-btn {
+  appearance: none;
+  flex: none;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-strong);
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium);
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pp-matter-row-wrap:hover .pp-matter-open-btn,
+.pp-matter-row-wrap[data-selected="true"] .pp-matter-open-btn {
+  opacity: 1;
+}
+
+.pp-matter-open-btn:hover {
+  border-color: color-mix(in srgb, var(--keyline-accent) 44%, transparent);
+  color: var(--keyline-accent);
+}
+
+.pp-subtask-tree-list {
+  position: relative;
+  margin: 0 12px 10px 38px;
+  padding-left: 14px;
+  border-left: 1.5px solid var(--pp-hairline-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-subtask-tree-row {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.pp-subtask-tree-row:hover {
+  background: var(--keyline-state-hover);
+}
+
+.pp-subtask-status-icon {
+  flex: none;
+}
+
+.pp-subtask-status-icon[data-tone="ready"] { color: var(--keyline-status-success); }
+.pp-subtask-status-icon[data-tone="busy"] { color: var(--keyline-accent); }
+.pp-subtask-status-icon[data-tone="error"] { color: var(--keyline-status-error); }
+.pp-subtask-status-icon[data-tone="muted"] { color: var(--keyline-text-secondary); opacity: 0.65; }
+
+.pp-subtask-tree-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-subtask-tree-agent {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-subtask-tree-state {
+  flex: none;
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+/* Live Paperclip Task Thread Inside MatterXrayView Tab 1 */
+.pp-xray-thread-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 304px;
+  overflow: hidden;
+}
+
+.pp-task-thread-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pp-task-thread-stream {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pp-hairline-strong) transparent;
+  padding: 18px 24px 24px;
+}
+
+.pp-task-thread-inner {
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.pp-thread-to-chip {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-thread-item-title {
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+}
+
+.pp-thread-final-report {
+  padding-top: 12px;
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-task-thread-composer {
+  flex: none;
+  padding: 10px 24px 16px;
+  border-top: 1px solid var(--pp-hairline);
+  background: color-mix(in srgb, var(--pp-sheet-bg) 86%, transparent);
+}
+
+.pp-task-composer-shell {
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
+  padding: 10px 12px 8px;
+  border-radius: 14px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-surface-strong);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 55%), 0 2px 10px rgb(18 24 38 / 5%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pp-task-composer-shell:focus-within {
+  border-color: color-mix(in srgb, var(--keyline-accent) 48%, transparent);
+}
+
+.pp-task-composer-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+}
+
+.pp-task-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pp-task-composer-hint {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-task-props-rail {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pp-hairline-strong) transparent;
+  border-left: 1px solid var(--pp-hairline);
+  background: var(--pp-rail-bg);
+  padding: 14px 14px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .pp-task-composer-shell {
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), 0 4px 16px rgb(0 0 0 / 24%);
+  }
+}
+
+@media (max-width: 1040px) {
+  .pp-xray-thread-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pp-task-props-rail {
+    display: none;
+  }
+}

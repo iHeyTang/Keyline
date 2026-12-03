@@ -149,14 +149,14 @@ function normalizeSection(raw?: string | null): DeskSection {
   if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "team" || raw === "capabilities" || raw === "settings") {
     return raw;
   }
-  return "chat";
+  return "tasks";
 }
 
 function readStoredSection(): DeskSection {
   try {
     return normalizeSection(localStorage.getItem(LAST_SECTION_KEY));
   } catch { /* ignore */ }
-  return "chat";
+  return "tasks";
 }
 
 function starterPromptsFor(channel?: Channel, agent?: AgentProfile): string[] {
@@ -1066,28 +1066,35 @@ export function AgentWorkspaceWindow({
   };
 
   const normalizedQuery = convQuery.trim().toLowerCase();
-  const secretaryTopics = useMemo(() => {
-    const secId = secretaryAgent?.id;
+  const teamAndTopicChannels = useMemo(() => {
     const all = (bundle?.channels ?? []).filter((ch) => {
       if (ch.id === DEFAULT_SECRETARY_CHANNEL_ID) return true;
+      if (ch.kind === "team") return true;
       if (ch.id.startsWith("channel:sec:")) return true;
-      if (ch.kind === "direct" && secId && ch.primaryAgentId === secId) return true;
       if (ch.id === "channel:general" && (ch.lastActivityAt > ch.createdAt || ch.id === channelId)) return true;
       return false;
     });
     all.sort((a, b) => {
       if (a.id === DEFAULT_SECRETARY_CHANNEL_ID) return -1;
       if (b.id === DEFAULT_SECRETARY_CHANNEL_ID) return 1;
+      if (a.kind !== b.kind) return a.kind === "team" ? -1 : 1;
       return b.lastActivityAt - a.lastActivityAt;
     });
-    return all;
-  }, [bundle?.channels, secretaryAgent?.id, channelId]);
-  const filteredSecretaryTopics = useMemo(() => {
-    if (!normalizedQuery) return secretaryTopics;
-    return secretaryTopics.filter((ch) =>
+    if (!normalizedQuery) return all;
+    return all.filter((ch) =>
       `${ch.title} ${ch.description ?? ""}`.toLowerCase().includes(normalizedQuery),
     );
-  }, [secretaryTopics, normalizedQuery]);
+  }, [bundle?.channels, channelId, normalizedQuery]);
+
+  const directChatAgents = useMemo(() => {
+    const list = (bundle?.agents ?? []).filter((a) => !a.archived);
+    if (!normalizedQuery) return list;
+    return list.filter((a) =>
+      `${a.name} ${a.slug} ${a.roleTitle ?? ""} ${a.description}`.toLowerCase().includes(normalizedQuery),
+    );
+  }, [bundle?.agents, normalizedQuery]);
+
+  const recentTopMatters = useMemo(() => matters.slice(0, 6), [matters]);
   const pendingApprovals = bundle?.approvals ?? [];
   const pendingCount = pendingApprovals.length;
   const inboxItems = bundle?.inbox ?? [];
@@ -1194,13 +1201,13 @@ export function AgentWorkspaceWindow({
         setSection("settings");
       } else if (key === "1") {
         event.preventDefault();
-        setSection("chat");
+        setSection("tasks");
       } else if (key === "2") {
         event.preventDefault();
         setSection("inbox");
       } else if (key === "3") {
         event.preventDefault();
-        setSection("tasks");
+        setSection("chat");
       } else if (key === "4") {
         event.preventDefault();
         setSection("capabilities");
@@ -1232,28 +1239,44 @@ export function AgentWorkspaceWindow({
           <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
         </div>
 
-        {/* Primary App Navigation (秘书 / 待办 / 任务 / 工具 / 团队) */}
+        {/* Paperclip-Aligned Primary App Navigation (+ New Task / Tasks / Inbox / Chat / Tools / Team + Top-Level Recents) */}
+        <div className="pp-sidebar-cta-wrap">
+          <button
+            type="button"
+            className="pp-sidebar-new-task-btn"
+            title="新建顶层任务"
+            onClick={() => openNewTaskModal()}
+          >
+            <span aria-hidden="true">+</span>
+            <span>新建任务</span>
+          </button>
+        </div>
+
         <nav className="pp-sidebar-nav" aria-label="主功能导航">
           <button
             type="button"
             className="pp-nav-item"
-            title={`总秘书 (${macShortcut}1)`}
-            aria-current={section === "chat" ? "page" : undefined}
-            onClick={() => setSection("chat")}
+            title={`任务列表 (${macShortcut}1)`}
+            aria-current={section === "tasks" ? "page" : undefined}
+            onClick={() => {
+              setXrayMatterId(null);
+              setSection("tasks");
+            }}
           >
-            <NavIcon kind="chat" />
-            <span className="pp-nav-label">秘书</span>
+            <NavIcon kind="tasks" />
+            <span className="pp-nav-label">任务</span>
+            {activeMatterCount > 0 && <span className="pp-tab-badge">{activeMatterCount}</span>}
           </button>
 
           <button
             type="button"
             className="pp-nav-item"
-            title={`待办收件箱 (${macShortcut}2)`}
+            title={`收件箱 (${macShortcut}2)`}
             aria-current={section === "inbox" ? "page" : undefined}
             onClick={() => setSection("inbox")}
           >
             <NavIcon kind="inbox" />
-            <span className="pp-nav-label">待办</span>
+            <span className="pp-nav-label">收件箱</span>
             {inboxPendingCount > 0 && (
               <span className="pp-tab-badge" data-tone={inboxUrgentCount > 0 ? "warn" : undefined}>
                 {inboxPendingCount}
@@ -1264,16 +1287,12 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`任务总览 (${macShortcut}3)`}
-            aria-current={section === "tasks" ? "page" : undefined}
-            onClick={() => {
-              setXrayMatterId(null);
-              setSection("tasks");
-            }}
+            title={`对话与专家 (${macShortcut}3)`}
+            aria-current={section === "chat" ? "page" : undefined}
+            onClick={() => setSection("chat")}
           >
-            <NavIcon kind="tasks" />
-            <span className="pp-nav-label">任务</span>
-            {activeMatterCount > 0 && <span className="pp-tab-badge">{activeMatterCount}</span>}
+            <NavIcon kind="chat" />
+            <span className="pp-nav-label">对话</span>
           </button>
 
           <button
@@ -1290,7 +1309,7 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`幕后专家团 (${macShortcut}5)`}
+            title={`组织与专家 (${macShortcut}5)`}
             aria-current={section === "team" ? "page" : undefined}
             onClick={() => setSection("team")}
           >
@@ -1299,6 +1318,36 @@ export function AgentWorkspaceWindow({
           </button>
         </nav>
 
+        {/* Top-Level RECENTS Only (Strictly ZERO flattened subtasks!) */}
+        {recentTopMatters.length > 0 && (
+          <div className="pp-sidebar-recents" aria-label="最近任务（仅顶层）">
+            <div className="pp-sidebar-recents-head">最近</div>
+            <div className="pp-sidebar-recents-list">
+              {recentTopMatters.map((matter) => {
+                const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
+                const isActive = section === "tasks" && xrayMatterId === matter.task.id;
+                return (
+                  <button
+                    key={matter.task.id}
+                    type="button"
+                    className="pp-recent-item"
+                    aria-current={isActive ? "page" : undefined}
+                    title={`${matter.task.title} (${phaseMeta.label})`}
+                    onClick={() => openMatterXray(matter.task.id, "overview")}
+                  >
+                    <span
+                      className="pp-dot"
+                      data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone}
+                      aria-hidden="true"
+                    />
+                    <span className="pp-recent-title">{matter.task.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Bottom Settings Entry */}
         <div className="pp-sidebar-foot">
           <button
@@ -1306,7 +1355,7 @@ export function AgentWorkspaceWindow({
             className="pp-nav-item"
             title={`系统设置 (${macShortcut},)`}
             aria-current={section === "settings" ? "page" : undefined}
-            onClick={() => setSection(section === "settings" ? "chat" : "settings")}
+            onClick={() => setSection(section === "settings" ? "tasks" : "settings")}
           >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <circle cx="8" cy="8" r="2.2" />
@@ -1463,8 +1512,8 @@ export function AgentWorkspaceWindow({
         {section === "chat" && (
           <div className="pp-view-shell">
             <div className="pp-chat-layout" data-doc-open={docSidebarOpen || undefined}>
-              {/* Lightweight Secretary Topic Rail (Option A: Boss <-> Secretary topics only) */}
-              <aside className="pp-chat-sessions-pane" aria-label="与秘书的对话记录">
+              {/* Paperclip-Aligned Chat Rail: Conversations, Teams & Direct Agents */}
+              <aside className="pp-chat-sessions-pane" aria-label="对话与专家列表">
                 <div className="pp-chat-sessions-search">
                   <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
                   <label className="pp-chat-search">
@@ -1476,8 +1525,8 @@ export function AgentWorkspaceWindow({
                       ref={convSearchRef}
                       type="text"
                       value={convQuery}
-                      aria-label="搜索对话"
-                      placeholder={`搜索对话 (${macShortcut}K)`}
+                      aria-label="搜索对话或专家"
+                      placeholder={`搜索对话或专家 (${macShortcut}K)`}
                       onChange={(e) => setConvQuery(e.target.value)}
                     />
                     {convQuery && (
@@ -1487,7 +1536,7 @@ export function AgentWorkspaceWindow({
                       </button>
                     )}
                   </label>
-                  <Button variant="glass" iconOnly aria-label="与秘书开启新对话" title="与秘书开启新对话"
+                  <Button variant="glass" iconOnly aria-label="开启新话题" title="开启新话题"
                     onClick={() => { void handleNewSecretaryTopic(); }}>
                     +
                   </Button>
@@ -1496,19 +1545,25 @@ export function AgentWorkspaceWindow({
                 <div className="pp-chat-rail-scroll">
                   <div className="pp-conv-group">
                     <div className="pp-rail-group-head">
-                      <span>秘书对话</span>
-                      <Button variant="text" size="small" aria-label="新对话"
-                        onClick={() => { void handleNewSecretaryTopic(); }}>
-                        + 新对话
-                      </Button>
+                      <span>对话与群组</span>
+                      <div style={{ display: "flex", gap: 4 }}>
+                        <Button variant="text" size="small" onClick={() => setModal("team")}>
+                          + 群组
+                        </Button>
+                        <Button variant="text" size="small" onClick={() => { void handleNewSecretaryTopic(); }}>
+                          + 话题
+                        </Button>
+                      </div>
                     </div>
-                    {filteredSecretaryTopics.length === 0 ? (
-                      <div className="pp-empty-note">未找到匹配的对话主题</div>
+                    {teamAndTopicChannels.length === 0 ? (
+                      <div className="pp-empty-note">未找到匹配的对话</div>
                     ) : (
-                      filteredSecretaryTopics.map((ch) => {
+                      teamAndTopicChannels.map((ch) => {
                         const isSelected = ch.id === currentChannel?.id;
                         const isDefaultSec = ch.id === DEFAULT_SECRETARY_CHANNEL_ID;
+                        const isTeam = ch.kind === "team";
                         const isLegacy = ch.id === "channel:general";
+                        const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : secretaryAgent;
                         return (
                           <button
                             key={ch.id}
@@ -1517,23 +1572,34 @@ export function AgentWorkspaceWindow({
                             aria-current={isSelected ? "true" : undefined}
                             onClick={() => setChannelId(ch.id)}
                           >
-                            <span
-                              className="pp-conv-avatar"
-                              data-size="sm"
-                              data-tone={isLegacy ? "general" : agentTone(secretaryAgent)}
-                              aria-hidden="true"
-                            >
-                              <span>{isLegacy ? "AI" : (secretaryAgent ? agentCode(secretaryAgent) : "PM")}</span>
-                            </span>
+                            {isTeam ? (
+                              <span className="pp-conv-avatar" data-size="sm" data-tone="team" aria-hidden="true">
+                                <TeamAvatarIcon />
+                              </span>
+                            ) : (
+                              <span
+                                className="pp-conv-avatar"
+                                data-size="sm"
+                                data-tone={isLegacy ? "general" : agentTone(chAgent)}
+                                aria-hidden="true"
+                              >
+                                <span>{isLegacy ? "AI" : (chAgent ? agentCode(chAgent) : "PM")}</span>
+                              </span>
+                            )}
                             <span className="pp-conv-copy">
                               <span className="pp-conv-top">
-                                <span className="pp-conv-name">{isLegacy ? "历史对话（通用助手）" : ch.title}</span>
+                                <span className="pp-conv-name">
+                                  {isDefaultSec ? (chAgent?.name || "总控") : (isLegacy ? "通用助手" : ch.title)}
+                                </span>
                                 {isDefaultSec && <span className="pp-conv-meta">默认</span>}
+                                {isTeam && <span className="pp-conv-meta">{ch.members?.length ?? 1}人</span>}
                               </span>
                               <span className="pp-conv-sub">
-                                {isDefaultSec
-                                  ? `直连总秘书 · 幕后 ${backstageExpertCount} 位专家`
-                                  : (ch.description || "与总秘书的专题对话")}
+                                {isTeam
+                                  ? (ch.description || "多专家协作群组")
+                                  : isDefaultSec
+                                    ? `${chAgent?.roleTitle || "Chief of Staff"} · 可分流派单`
+                                    : (ch.description || "专题对话")}
                               </span>
                             </span>
                           </button>
@@ -1541,16 +1607,66 @@ export function AgentWorkspaceWindow({
                       })
                     )}
                   </div>
+
+                  <div className="pp-conv-group">
+                    <div className="pp-rail-group-head">
+                      <span>专家直连 ({directChatAgents.length})</span>
+                      <Button variant="text" size="small" onClick={() => openCreateAgentModal()}>
+                        + 招募
+                      </Button>
+                    </div>
+                    {directChatAgents.map((ag) => {
+                      const isDirectSelected = currentChannel?.kind === "direct"
+                        && currentChannel.id !== DEFAULT_SECRETARY_CHANNEL_ID
+                        && currentChannel.primaryAgentId === ag.id;
+                      const busyCount = bundle?.activeRunCounts.byAgent[ag.id] ?? 0;
+                      const p = providersById.get(ag.runtimeProviderId);
+                      const dotState: "busy" | "ready" | "offline" = busyCount > 0 ? "busy" : p?.available ? "ready" : "offline";
+                      return (
+                        <button
+                          key={ag.id}
+                          type="button"
+                          className="pp-conv-row"
+                          aria-current={isDirectSelected ? "true" : undefined}
+                          onClick={() => {
+                            if (ag.isSecretary) {
+                              setChannelId(DEFAULT_SECRETARY_CHANNEL_ID);
+                            } else {
+                              void ensureDirectChannel(ag);
+                            }
+                          }}
+                        >
+                          <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(ag)} aria-hidden="true">
+                            <span>{agentCode(ag)}</span>
+                            <span className="pp-conv-dot" data-state={dotState} />
+                          </span>
+                          <span className="pp-conv-copy">
+                            <span className="pp-conv-top">
+                              <span className="pp-conv-name">{ag.name}</span>
+                              <span className="pp-conv-meta">@{ag.slug}</span>
+                            </span>
+                            <span className="pp-conv-sub">
+                              {ag.roleTitle || ag.description}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                {(activeMatterCount > 0 || pendingCount > 0) && (
+                {(activeMatterCount > 0 || inboxPendingCount > 0) && (
                   <div className="pp-rail-matter-foot">
-                    <button type="button" className="pp-rail-matter-btn" onClick={() => setSection("tasks")}>
-                      <span className="pp-dot" data-state={pendingCount > 0 ? "warn" : "busy"} />
+                    <button
+                      type="button"
+                      className="pp-rail-matter-btn"
+                      onClick={() => setSection(inboxPendingCount > 0 ? "inbox" : "tasks")}
+                    >
+                      <span className="pp-dot" data-state={inboxUrgentCount > 0 ? "warn" : "busy"} />
                       <span className="pp-rail-matter-text">
-                        {pendingCount > 0
-                          ? `${pendingCount} 项待拍板 · ${activeMatterCount} 件推进中`
-                          : `${activeMatterCount} 件事项后台推进中`}
+                        {inboxPendingCount > 0
+                          ? `${inboxPendingCount} 项待处理 · ${activeMatterCount} 件进行中`
+                          : `${activeMatterCount} 件任务推进中`}
                       </span>
                       <span className="pp-mono">→</span>
                     </button>
@@ -1574,24 +1690,23 @@ export function AgentWorkspaceWindow({
                     )}
                     <div className="pp-pane-head-copy">
                       <h2 className="pp-pane-head-title" style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                        <span>{primaryAgent?.isSecretary ? (secretaryAgent?.name ?? "总秘书") : (currentChannel?.title ?? "总秘书")}</span>
-                        {primaryAgent?.isSecretary && <span className="pp-secretary-pill">总秘书</span>}
+                        <span>
+                          {currentChannel?.kind === "team"
+                            ? currentChannel.title
+                            : (primaryAgent?.name ?? currentChannel?.title ?? "总控")}
+                        </span>
+                        {primaryAgent?.isSecretary && (
+                          <span className="pp-secretary-pill">Chief of Staff</span>
+                        )}
                       </h2>
                       <p className="pp-pane-head-sub">
-                        {primaryAgent?.isSecretary
-                          ? `${currentChannel?.title ?? "日常交代"} · 幕后 ${backstageExpertCount} 位专家待命${primaryProvider && primaryProvider.kind !== "builtin_api" ? ` · ${primaryProvider.name}` : ""}`
-                          : (currentChannel?.kind === "team"
-                            ? `协作群聊 · ${currentChannel.members?.length ?? 1} 位成员`
-                            : `${primaryAgent?.roleTitle || primaryAgent?.description || "个人助手"}`)}
+                        {currentChannel?.kind === "team"
+                          ? `协作群组 · ${currentChannel.members?.length ?? 1} 位成员`
+                          : `${primaryAgent?.roleTitle || primaryAgent?.description || "AI 成员"}${primaryProvider && primaryProvider.kind !== "builtin_api" ? ` · ${primaryProvider.name}` : ""}`}
                       </p>
                     </div>
                   </div>
                   <div className="pp-pane-head-actions">
-                    {currentChannel && !primaryAgent?.isSecretary && (
-                      <Button variant="glass" onClick={() => setChannelId(DEFAULT_SECRETARY_CHANNEL_ID)}>
-                        返回总秘书
-                      </Button>
-                    )}
                     <Button
                       variant="glass"
                       aria-pressed={docSidebarOpen}
@@ -1604,11 +1719,11 @@ export function AgentWorkspaceWindow({
                           : "计划侧栏"}
                     </Button>
                     <Button variant="glass" onClick={() => { void handleNewSecretaryTopic(); }}>
-                      新对话
+                      新话题
                     </Button>
                     <button type="button" className="pp-btn-primary"
-                      onClick={() => openNewTaskModal()}>
-                      + 直接立项
+                      onClick={() => openNewTaskModal(primaryAgent?.id)}>
+                      + 转为任务
                     </button>
                   </div>
                 </header>
@@ -1625,15 +1740,13 @@ export function AgentWorkspaceWindow({
                         void resolveApproval(id, status, chosenOptionId, note);
                       }}
                       onOpenMatter={(rootId) => {
-                        setSelectedTaskId(rootId);
-                        setSection("tasks");
-                        void loadMatterXray(rootId);
+                        openMatterXray(rootId, "overview");
                       }}
                     />
                     {pendingApprovals.length > 1 && (
                       <div className="pp-chat-decision-more">
-                        <button type="button" className="pp-text-link" onClick={() => setSection("tasks")}>
-                          还有 {pendingApprovals.length - 1} 项待你拍板，前往任务总览处理 →
+                        <button type="button" className="pp-text-link" onClick={() => setSection("inbox")}>
+                          还有 {pendingApprovals.length - 1} 项待处理，前往收件箱查看 →
                         </button>
                       </div>
                     )}
@@ -1672,7 +1785,7 @@ export function AgentWorkspaceWindow({
                     )}
 
                     {!bundle && !error ? (
-                      <AgentLoading label="正在连接总秘书…" />
+                      <AgentLoading label="正在连接工作区…" />
                     ) : !hasRuns ? (
                       <div className="agent-empty">
                         <span className="pp-conv-avatar" data-tone={agentTone(primaryAgent ?? secretaryAgent)} aria-hidden="true">
@@ -1680,13 +1793,13 @@ export function AgentWorkspaceWindow({
                         </span>
                         <h2>
                           {primaryAgent?.isSecretary
-                            ? `向 ${secretaryAgent?.name ?? "总秘书"} 交代事情`
+                            ? `向 ${secretaryAgent?.name ?? "总控"} 交代任务或提问`
                             : (currentChannel?.title ?? "你好，有什么可以帮你？")}
                         </h2>
                         <p>
                           {primaryAgent?.isSecretary
-                            ? "随手小事直接回复；复杂或跨专业任务会自动立项并安排牵头负责人推进，只在需要你拍板时汇报。"
-                            : (currentChannel?.description || primaryAgent?.description || "说出你的想法，助手会自动处理并整理交付结果。")}
+                            ? "轻量提问直接回复；复杂或跨专业需求会自动立项并安排牵头负责人推进，只在需要你拍板时通知。"
+                            : (currentChannel?.description || primaryAgent?.description || "说出你的想法，专家会自动处理并整理交付结果。")}
                         </p>
                         <div className="pp-starter-chips">
                           {starterPrompts.map((prompt) => (
@@ -1733,12 +1846,12 @@ export function AgentWorkspaceWindow({
                               <div className="agent-reply pp-assistant-turn">
                                 {replies.map((msg) => (
                                   <article key={msg.id} className="pp-assistant-msg"
-                                    aria-label={runAgent?.name ?? "总秘书"}>
+                                    aria-label={runAgent?.name ?? "总控"}>
                                     <div className="pp-assistant-header">
                                       <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(runAgent)} aria-hidden="true">
                                         <span>{runAgent ? agentCode(runAgent) : "PM"}</span>
                                       </span>
-                                      <strong className="pp-assistant-name">{runAgent?.name ?? "总秘书"}</strong>
+                                      <strong className="pp-assistant-name">{runAgent?.name ?? "总控"}</strong>
                                       {run.runtimeKind && run.runtimeKind !== "builtin_api" && (
                                         <span className="pp-assistant-runtime">{run.runtimeKind}</span>
                                       )}
@@ -1905,8 +2018,8 @@ export function AgentWorkspaceWindow({
                 onDraftChange={updateDraft}
                 label="消息"
                 placeholder={primaryAgent?.isSecretary
-                  ? `直接告诉 ${secretaryAgent?.name ?? "总秘书"} 你要做什么，轻事秒答、复杂事项自动立项推进…`
-                  : `向 ${primaryAgent?.name ?? "智能体"} 下达指令，或拖入文件 / 粘贴图片…`}
+                  ? `向 ${secretaryAgent?.name ?? "总控"} 交代任务、讨论方案，或拖入文件 / 粘贴图片…`
+                  : `向 ${primaryAgent?.name ?? "专家"} 下达指令，或拖入文件 / 粘贴图片…`}
                 pending={sending}
                 available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
                 notice={error || undefined}

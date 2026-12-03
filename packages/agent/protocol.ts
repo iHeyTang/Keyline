@@ -801,6 +801,14 @@ export interface BackgroundTaskDetail {
   };
 }
 
+export interface MatterSubtaskPreview {
+  id: string;
+  title: string;
+  status: BackgroundTask["status"];
+  taskKind?: TaskKind;
+  assigneeAgentId?: string;
+}
+
 export interface MatterSummary {
   task: BackgroundTask;
   ownerAgentId: string;
@@ -812,6 +820,7 @@ export interface MatterSummary {
   pendingDecisionCount: number;
   subtaskCount: number;
   artifactCount: number;
+  subtasksPreview?: MatterSubtaskPreview[];
 }
 
 export interface MatterEdge {
