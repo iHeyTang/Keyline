@@ -716,6 +716,21 @@ export interface MatterTimelineItem {
   metadata?: Record<string, unknown>;
 }
 
+export interface MatterRunSummary {
+  runId: string;
+  taskId: string;
+  agentId?: string;
+  status: RunStatus;
+  runtimeKind?: RuntimeKind;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+  durationMs: number;
+  error?: string;
+  tools: ToolExecution[];
+  cliLogCount: number;
+}
+
 export interface MatterXray {
   matter: MatterSummary;
   subtasks: BackgroundTask[];
@@ -723,6 +738,8 @@ export interface MatterXray {
   timeline: MatterTimelineItem[];
   decisions: ApprovalRequest[];
   artifacts: Artifact[];
+  runsByTask?: Record<string, MatterRunSummary>;
+  reviewsByTask?: Record<string, TaskReview[]>;
 }
 
 export type TaskScheduleCadence = "once" | "daily" | "weekly";
