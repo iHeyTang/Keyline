@@ -9,15 +9,14 @@ import {
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentContextResource, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact,
-  BackgroundTask, Channel, ExtensionHandoff, GoalRecord, GoalStatus, LightBrainConfig,
-  MailboxMessage, MatterSummary, MatterXray,
+  BackgroundTask, Channel, ExtensionHandoff, GoalRecord, GoalStatus, InboxItem, LightBrainConfig,
+  MailboxMessage, MatterDocument, MatterSummary, MatterXray,
   Run, RuntimeProviderRecord, Snapshot, TaskSchedule, ToolRegistryRecord, WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentComposer, MAX_ATTACHMENT_BYTES, type DraftUpdate } from "./AgentComposer";
-import { AgentGlyph } from "./AgentGlyph";
 import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentRunError } from "./AgentRunError";
@@ -27,10 +26,14 @@ import {
 } from "./PaperclipViews";
 import { MatterXrayView, type XrayTab } from "./MatterXrayView";
 import { ToolsCenterView } from "./ToolsCenterView";
+import {
+  DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
+} from "./DocumentSidebar";
+import { InboxView } from "./InboxView";
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
-export type DeskSection = "chat" | "tasks" | "team" | "capabilities" | "settings";
+export type DeskSection = "chat" | "inbox" | "tasks" | "team" | "capabilities" | "settings";
 
 export interface AgentWorkspaceProps {
   embedded?: boolean;
@@ -58,6 +61,8 @@ interface WorkspaceBundle {
   schedules?: TaskSchedule[];
   activity?: ActivityFeedItem[];
   tools?: ToolRegistryRecord[];
+  documents?: MatterDocument[];
+  inbox?: InboxItem[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   snapshot: Snapshot;
 }
@@ -141,7 +146,7 @@ function readStoredChannel() {
 }
 
 function normalizeSection(raw?: string | null): DeskSection {
-  if (raw === "tasks" || raw === "chat" || raw === "team" || raw === "capabilities" || raw === "settings") {
+  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "team" || raw === "capabilities" || raw === "settings") {
     return raw;
   }
   return "chat";
@@ -227,6 +232,13 @@ function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
         <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M3.2 5.2A2.2 2.2 0 0 1 5.4 3h9.2a2.2 2.2 0 0 1 2.2 2.2v6.6A2.2 2.2 0 0 1 14.6 14H8.2l-3.6 2.8V14h-.2a1.2 1.2 0 0 1-1.2-1.2V5.2Z" />
           <path d="M6.8 7.5h6.4M6.8 10.4h4.2" />
+        </svg>
+      );
+    case "inbox":
+      return (
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3.4 11.4 5.2 4.8A1.8 1.8 0 0 1 6.9 3.5h6.2a1.8 1.8 0 0 1 1.7 1.3l1.8 6.6v3.5a1.6 1.6 0 0 1-1.6 1.6H5a1.6 1.6 0 0 1-1.6-1.6v-3.5Z" />
+          <path d="M3.5 11.4h3.9l1.2 2h2.8l1.2-2h3.9" />
         </svg>
       );
     case "tasks":
@@ -354,6 +366,21 @@ export function AgentWorkspaceWindow({
 
   const [pendingTarget, setPendingTarget] = useState<WorkspaceOpenTarget | null>(null);
   const [initialToolId, setInitialToolId] = useState<string | null>(null);
+  const [docSidebarOpen, setDocSidebarOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem("keyline.paperclip.docSidebar") === "1"; } catch { return false; }
+  });
+  const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+
+  const setDocSidebarVisible = useCallback((open: boolean) => {
+    setDocSidebarOpen(open);
+    try { localStorage.setItem("keyline.paperclip.docSidebar", open ? "1" : "0"); } catch { /* ignore */ }
+  }, []);
+
+  const openDocumentInSidebar = useCallback((doc: MatterDocument) => {
+    setActiveDocId(doc.id);
+    setDocSidebarVisible(true);
+  }, [setDocSidebarVisible]);
 
   const loadBundle = useCallback(async (targetChannel?: string) => {
     const cid = targetChannel ?? channelId;
@@ -1063,6 +1090,63 @@ export function AgentWorkspaceWindow({
   }, [secretaryTopics, normalizedQuery]);
   const pendingApprovals = bundle?.approvals ?? [];
   const pendingCount = pendingApprovals.length;
+  const inboxItems = bundle?.inbox ?? [];
+  const inboxPendingCount = inboxItems.length;
+  const inboxUrgentCount = useMemo(
+    () => inboxItems.filter((item) => item.kind === "decision" || item.kind === "plan_review").length,
+    [inboxItems],
+  );
+  const channelDocs = bundle?.documents ?? [];
+  const docsBySourceRun = useMemo(() => {
+    const map = new Map<string, MatterDocument[]>();
+    for (const doc of channelDocs) {
+      if (!doc.sourceRunId) continue;
+      const list = map.get(doc.sourceRunId) ?? [];
+      list.push(doc);
+      map.set(doc.sourceRunId, list);
+    }
+    return map;
+  }, [channelDocs]);
+  const visibleRunIdSet = useMemo(
+    () => new Set((bundle?.snapshot.runs ?? []).map((r) => r.id)),
+    [bundle?.snapshot.runs],
+  );
+  const standaloneChannelDocs = useMemo(
+    () => channelDocs.filter((d) => !d.sourceRunId || !visibleRunIdSet.has(d.sourceRunId)),
+    [channelDocs, visibleRunIdSet],
+  );
+
+  const handleCopyMessage = useCallback(async (msgId: string, text: string) => {
+    try {
+      await invoke("copy_text", { text });
+    } catch {
+      try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
+    }
+    setCopiedMsgId(msgId);
+    window.setTimeout(() => setCopiedMsgId((prev) => (prev === msgId ? null : prev)), 1500);
+  }, []);
+
+  const handleSaveReplyAsDoc = useCallback(async (runId: string, text: string) => {
+    if (!text.trim()) return;
+    const firstHeading = text.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean) ?? "方案文档";
+    const looksLikePlan = /计划|方案|步骤|plan|roadmap|里程碑/i.test(firstHeading);
+    try {
+      const saved = await workspaceRpc<MatterDocument>("doc_upsert", {
+        channelId: currentChannel?.id ?? DEFAULT_SECRETARY_CHANNEL_ID,
+        docKey: looksLikePlan ? "plan" : `note-${runId.slice(0, 8)}.md`,
+        title: looksLikePlan ? firstHeading.slice(0, 48) : `${firstHeading.slice(0, 36)}.md`,
+        kind: looksLikePlan ? "plan" : "doc",
+        content: text,
+        sourceRunId: runId,
+        authorType: "user",
+        summary: "从秘书回复沉淀到侧栏文档",
+      });
+      await loadBundle();
+      openDocumentInSidebar(saved);
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [currentChannel?.id, loadBundle, openDocumentInSidebar]);
   const activeMatterCount = useMemo(
     () => matters.filter((m) => (
       m.matterPhase === "triaged" || m.matterPhase === "planning" || m.matterPhase === "running"
@@ -1113,11 +1197,14 @@ export function AgentWorkspaceWindow({
         setSection("chat");
       } else if (key === "2") {
         event.preventDefault();
-        setSection("tasks");
+        setSection("inbox");
       } else if (key === "3") {
         event.preventDefault();
-        setSection("capabilities");
+        setSection("tasks");
       } else if (key === "4") {
+        event.preventDefault();
+        setSection("capabilities");
+      } else if (key === "5") {
         event.preventDefault();
         setSection("team");
       } else if (key === "k") {
@@ -1145,7 +1232,7 @@ export function AgentWorkspaceWindow({
           <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
         </div>
 
-        {/* Primary App Navigation (秘书 / 任务 / 工具 / 团队) */}
+        {/* Primary App Navigation (秘书 / 待办 / 任务 / 工具 / 团队) */}
         <nav className="pp-sidebar-nav" aria-label="主功能导航">
           <button
             type="button"
@@ -1156,13 +1243,28 @@ export function AgentWorkspaceWindow({
           >
             <NavIcon kind="chat" />
             <span className="pp-nav-label">秘书</span>
-            {pendingCount > 0 && <span className="pp-tab-badge" data-tone="warn">{pendingCount}</span>}
           </button>
 
           <button
             type="button"
             className="pp-nav-item"
-            title={`任务总览 (${macShortcut}2)`}
+            title={`待办收件箱 (${macShortcut}2)`}
+            aria-current={section === "inbox" ? "page" : undefined}
+            onClick={() => setSection("inbox")}
+          >
+            <NavIcon kind="inbox" />
+            <span className="pp-nav-label">待办</span>
+            {inboxPendingCount > 0 && (
+              <span className="pp-tab-badge" data-tone={inboxUrgentCount > 0 ? "warn" : undefined}>
+                {inboxPendingCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="pp-nav-item"
+            title={`任务总览 (${macShortcut}3)`}
             aria-current={section === "tasks" ? "page" : undefined}
             onClick={() => {
               setXrayMatterId(null);
@@ -1177,7 +1279,7 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`工具与能力 (${macShortcut}3)`}
+            title={`小工具中心 (${macShortcut}4)`}
             aria-current={section === "capabilities" ? "page" : undefined}
             onClick={() => setSection("capabilities")}
           >
@@ -1188,7 +1290,7 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`幕后专家团 (${macShortcut}4)`}
+            title={`幕后专家团 (${macShortcut}5)`}
             aria-current={section === "team" ? "page" : undefined}
             onClick={() => setSection("team")}
           >
@@ -1218,6 +1320,17 @@ export function AgentWorkspaceWindow({
 
       {/* Main Content Stage */}
       <main className="pp-main">
+        {section === "inbox" && (
+          <InboxView
+            pendingItems={inboxItems}
+            agents={bundle?.agents ?? []}
+            onRefresh={() => loadBundle()}
+            onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
+            onOpenMatter={(rootTaskId) => openMatterXray(rootTaskId, "overview")}
+            onOpenLink={openExternalLink}
+          />
+        )}
+
         {section === "tasks" && xrayMatterId && (
           <MatterXrayView
             xray={xrayByMatter[xrayMatterId]}
@@ -1349,7 +1462,7 @@ export function AgentWorkspaceWindow({
 
         {section === "chat" && (
           <div className="pp-view-shell">
-            <div className="pp-chat-layout">
+            <div className="pp-chat-layout" data-doc-open={docSidebarOpen || undefined}>
               {/* Lightweight Secretary Topic Rail (Option A: Boss <-> Secretary topics only) */}
               <aside className="pp-chat-sessions-pane" aria-label="与秘书的对话记录">
                 <div className="pp-chat-sessions-search">
@@ -1479,6 +1592,17 @@ export function AgentWorkspaceWindow({
                         返回总秘书
                       </Button>
                     )}
+                    <Button
+                      variant="glass"
+                      aria-pressed={docSidebarOpen}
+                      onClick={() => setDocSidebarVisible(!docSidebarOpen)}
+                    >
+                      {docSidebarOpen
+                        ? "收起文档"
+                        : channelDocs.length > 0
+                          ? `计划与文档 (${channelDocs.length})`
+                          : "计划侧栏"}
+                    </Button>
                     <Button variant="glass" onClick={() => { void handleNewSecretaryTopic(); }}>
                       新对话
                     </Button>
@@ -1525,6 +1649,28 @@ export function AgentWorkspaceWindow({
                     setShowLatest(!pinnedToBottom.current);
                   }}>
                   <div className="agent-history-inner">
+                    {standaloneChannelDocs.length > 0 && (
+                      <div className="pp-chat-doc-strip" aria-label="本对话关联的计划与文档">
+                        {standaloneChannelDocs.map((doc) => (
+                          doc.kind === "plan" ? (
+                            <InlinePlanSidebarButton
+                              key={doc.id}
+                              doc={doc}
+                              active={docSidebarOpen && activeDocId === doc.id}
+                              onOpen={openDocumentInSidebar}
+                            />
+                          ) : (
+                            <InlineDocAttachmentCard
+                              key={doc.id}
+                              doc={doc}
+                              active={docSidebarOpen && activeDocId === doc.id}
+                              onOpen={openDocumentInSidebar}
+                            />
+                          )
+                        ))}
+                      </div>
+                    )}
+
                     {!bundle && !error ? (
                       <AgentLoading label="正在连接总秘书…" />
                     ) : !hasRuns ? (
@@ -1563,46 +1709,92 @@ export function AgentWorkspaceWindow({
                         const runMessages = bundle!.snapshot.messages.filter((m) => m.runId === run.id);
                         const prompts = runMessages.filter((m) => m.role === "user");
                         const replies = runMessages.filter((m) => m.role === "assistant");
-                        const runAgent = run.agentId ? agentsById.get(run.agentId) : undefined;
+                        const runAgent = (run.agentId ? agentsById.get(run.agentId) : undefined) ?? primaryAgent ?? secretaryAgent;
                         const runMatters = mattersBySourceRun.get(run.id) ?? [];
+                        const runDocs = docsBySourceRun.get(run.id) ?? [];
                         const logs = logsByRun[run.id];
-                        const showSender = currentChannel?.kind === "team" || Boolean(run.runtimeKind && run.runtimeKind !== "builtin_api");
                         return (
-                          <div key={run.id} className="agent-turn">
+                          <div key={run.id} className="agent-turn pp-paperclip-turn">
                             {prompts.map((msg) => (
-                              <article key={msg.id} className="agent-message" data-role="user" aria-label="你">
-                                <div className="agent-message-body">
-                                  {msg.text && <p className="agent-user-text">{msg.text}</p>}
+                              <article key={msg.id} className="pp-user-msg-wrap" aria-label="你">
+                                <div className="pp-chat-user-bubble">
+                                  {msg.text && <p className="pp-user-bubble-text">{msg.text}</p>}
                                   {Boolean(msg.attachments?.length) && (
-                                    <div className="agent-attachments">
-                                      {msg.attachments.map((att) => <span key={att.id}><b>{att.name}</b></span>)}
+                                    <div className="pp-user-bubble-atts">
+                                      {msg.attachments.map((att) => <span key={att.id}>{att.name}</span>)}
                                     </div>
                                   )}
                                 </div>
+                                <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
                               </article>
                             ))}
 
-                            {(replies.length > 0 || runMatters.length > 0 || run.status === "failed" || run.status === "stopped" || run.artifacts.length > 0 || (run.runtimeKind && run.runtimeKind !== "builtin_api")) && (
-                              <div className="agent-reply">
+                            {(replies.length > 0 || runMatters.length > 0 || runDocs.length > 0 || run.status === "failed" || run.status === "stopped" || run.artifacts.length > 0 || (run.runtimeKind && run.runtimeKind !== "builtin_api")) && (
+                              <div className="agent-reply pp-assistant-turn">
                                 {replies.map((msg) => (
-                                  <article key={msg.id} className="agent-message" data-role="assistant"
+                                  <article key={msg.id} className="pp-assistant-msg"
                                     aria-label={runAgent?.name ?? "总秘书"}>
-                                    <AgentGlyph size={18} />
-                                    <div className="agent-message-body">
-                                      {showSender && (
-                                        <div className="agent-msg-sender">
-                                          <strong>{runAgent?.name ?? "总秘书"}</strong>
-                                          {run.runtimeKind && run.runtimeKind !== "builtin_api" && (
-                                            <span>{run.runtimeKind}</span>
-                                          )}
-                                          <time>{clockFormatter.format(msg.createdAt)}</time>
-                                        </div>
+                                    <div className="pp-assistant-header">
+                                      <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(runAgent)} aria-hidden="true">
+                                        <span>{runAgent ? agentCode(runAgent) : "PM"}</span>
+                                      </span>
+                                      <strong className="pp-assistant-name">{runAgent?.name ?? "总秘书"}</strong>
+                                      {run.runtimeKind && run.runtimeKind !== "builtin_api" && (
+                                        <span className="pp-assistant-runtime">{run.runtimeKind}</span>
                                       )}
+                                    </div>
+                                    <div className="pp-assistant-body">
                                       <AgentMarkdown text={msg.text} incomplete={run.status === "running"}
                                         onOpenLink={openExternalLink} />
                                     </div>
+                                    <div className="pp-assistant-foot">
+                                      <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
+                                      <div className="pp-assistant-actions">
+                                        <button
+                                          type="button"
+                                          className="pp-msg-action-btn"
+                                          title="复制回复"
+                                          onClick={() => { void handleCopyMessage(msg.id, msg.text); }}
+                                        >
+                                          {copiedMsgId === msg.id ? "已复制" : "复制"}
+                                        </button>
+                                        {msg.text.trim().length > 40 && (
+                                          <button
+                                            type="button"
+                                            className="pp-msg-action-btn"
+                                            title="将此回复保存为右侧计划/文档"
+                                            onClick={() => { void handleSaveReplyAsDoc(run.id, msg.text); }}
+                                          >
+                                            存为侧栏文档
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
                                   </article>
                                 ))}
+
+                                {/* Inline Paperclip-style Plan Pill & DOC Attachment Cards */}
+                                {runDocs.length > 0 && (
+                                  <div className="pp-inline-doc-stack">
+                                    {runDocs.map((doc) => (
+                                      doc.kind === "plan" ? (
+                                        <InlinePlanSidebarButton
+                                          key={doc.id}
+                                          doc={doc}
+                                          active={docSidebarOpen && activeDocId === doc.id}
+                                          onOpen={openDocumentInSidebar}
+                                        />
+                                      ) : (
+                                        <InlineDocAttachmentCard
+                                          key={doc.id}
+                                          doc={doc}
+                                          active={docSidebarOpen && activeDocId === doc.id}
+                                          onOpen={openDocumentInSidebar}
+                                        />
+                                      )
+                                    ))}
+                                  </div>
+                                )}
 
                                 {/* Inline Top-Level Matter Progress Cards Spawned by Secretary Triage */}
                                 {runMatters.map((matter) => {
@@ -1755,6 +1947,22 @@ export function AgentWorkspaceWindow({
                 ) : undefined}
               />
               </div>
+
+              {docSidebarOpen && (
+                <DocumentSidebar
+                  documents={channelDocs}
+                  activeDocId={activeDocId}
+                  agentsById={agentsById}
+                  defaultChannelId={currentChannel?.id ?? DEFAULT_SECRETARY_CHANNEL_ID}
+                  onSelectDoc={setActiveDocId}
+                  onClose={() => setDocSidebarVisible(false)}
+                  onDocumentChanged={async (saved) => {
+                    setActiveDocId(saved.id);
+                    await loadBundle();
+                  }}
+                  onOpenLink={openExternalLink}
+                />
+              )}
             </div>
           </div>
         )}

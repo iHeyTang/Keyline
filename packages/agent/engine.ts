@@ -24,13 +24,16 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
   type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type GoalInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
   type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
-  type BuiltinToolSyncItem, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
+  type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
+  type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
 } from "./protocol.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { importMicroToolPackage, runMicroToolSandbox } from "./micro-tool-runner.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
 import { AcpLocalAdapter, CliProcessAdapter, discoverKnownLocalProviders, probeLocalProvider } from "./runtime-adapter.ts";
-import { collectOutputArtifacts, prepareExecutionWorkspace } from "./workspace-isolation.ts";
+import {
+  collectOutputArtifacts, ensureMatterSharedDir, materializeArtifactToDir, prepareExecutionWorkspace,
+} from "./workspace-isolation.ts";
 import { AgentStore, decodeUpload } from "./store.ts";
 import { capabilityEvidenceScope, extensionInventoryEvidence, extensionList, hasDeclaredDesktopActions, toolCatalog, type ExtensionEntry } from "./tool-catalog.ts";
 import { BACKGROUND_TASK_LOOKUP, BACKGROUND_TASK_SCHEDULE, BACKGROUND_TASK_START, BUILTIN_NAMES, CAPABILITY_OVERVIEW, EXTENSION_LIST, EXTENSION_USE, HISTORY_SEARCH, MEMORY_MANAGE, MEMORY_READ, MEMORY_SEARCH, REFERENCE_READ, TOOL_CATALOG, WEB_READ, WEB_SEARCH_TOOL_NAME } from "./tool-names.ts";
@@ -475,9 +478,70 @@ export class AgentEngine {
           schedules: this.store.listTaskSchedules(),
           activity: this.store.workspace.listActivityFeed(40),
           tools: this.store.workspace.listTools(),
+          documents: this.store.workspace.listDocuments({ channelId: activeChannel, limit: 60 }),
+          inbox: this.store.listInboxItems(false),
           activeRunCounts: this.activeCounts(),
           snapshot: this.snapshot(undefined, activeChannel),
         };
+      }
+      case "doc_list": {
+        const rawKind = typeof args.kind === "string" ? args.kind : undefined;
+        const kind = rawKind === "plan" || rawKind === "review" || rawKind === "spec" || rawKind === "doc"
+          ? rawKind as MatterDocumentKind : undefined;
+        const rawStatus = typeof args.status === "string" ? args.status : undefined;
+        const status = rawStatus === "draft" || rawStatus === "proposed" || rawStatus === "approved"
+          || rawStatus === "changes_requested" || rawStatus === "archived"
+          ? rawStatus as MatterDocumentStatus : undefined;
+        return this.store.workspace.listDocuments({
+          ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
+          ...(typeof args.rootTaskId === "string" && args.rootTaskId.trim() ? { rootTaskId: args.rootTaskId.trim() } : {}),
+          ...(kind ? { kind } : {}),
+          ...(status ? { status } : {}),
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
+      }
+      case "doc_get":
+        return this.store.workspace.getDocument(validation(args.id, "文档标识", 120));
+      case "doc_upsert": {
+        const saved = this.store.workspace.upsertDocument({
+          ...(args as unknown as MatterDocumentInput),
+          authorType: args.authorType === "agent" || args.authorType === "system" ? args.authorType : "user",
+        });
+        this.publish(this.snapshot(undefined, saved.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID));
+        return saved;
+      }
+      case "doc_revisions":
+        return this.store.workspace.listDocumentRevisions(
+          validation(args.documentId, "文档标识", 120),
+          typeof args.limit === "number" ? args.limit : 30,
+        );
+      case "doc_set_status": {
+        const documentId = validation(args.documentId, "文档标识", 120);
+        const status = args.status as MatterDocumentStatus;
+        const note = typeof args.note === "string" ? args.note.trim() : "";
+        const updated = this.store.workspace.setDocumentStatus(documentId, status);
+        if (updated.rootTaskId && (status === "approved" || status === "changes_requested")) {
+          const instruction = status === "approved"
+            ? `老板已批准文档「${updated.title}」(v${updated.currentRevision})${note ? `，补充说明：${note}` : "，请按此计划推进执行。"}`
+            : `老板退回修改文档「${updated.title}」(v${updated.currentRevision})${note ? `，修改意见：${note}` : "，请修订后重新提交审阅。"}`;
+          try {
+            this.orchestrator.instructMatter(updated.rootTaskId, instruction);
+          } catch { /* non-fatal if matter already finished */ }
+        }
+        this.publish(this.snapshot(undefined, updated.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID));
+        return updated;
+      }
+      case "doc_delete": {
+        const res = this.store.workspace.deleteDocument(validation(args.documentId, "文档标识", 120));
+        this.publish(this.snapshot());
+        return res;
+      }
+      case "inbox_list":
+        return this.store.listInboxItems(args.includeResolved === true);
+      case "inbox_dismiss": {
+        const res = this.store.workspace.dismissInboxItem(validation(args.itemId, "收件箱条目标识", 160));
+        this.publish(this.snapshot());
+        return res;
       }
       case "tools_list": {
         const rawSource = typeof args.sourceKind === "string" ? args.sourceKind : undefined;
@@ -1140,12 +1204,16 @@ export class AgentEngine {
     };
 
     try {
+      const rootTaskId = task?.rootTaskId ?? (task?.taskKind === "matter" ? task.id : undefined);
+      const sharedDir = rootTaskId ? ensureMatterSharedDir(this.store.dataDir, rootTaskId) : undefined;
       const v2Guidance = this.v2PromptLines(agent, Boolean(backgroundTaskId), backgroundTaskId);
       const briefLines = [
         `# Keyline Task Brief`,
         `- Channel: ${channel.title} (${channel.id}, ${channel.kind})`,
         `- Agent: ${agent.name} (${agent.id}, role: ${role})`,
         ...(task ? [`- Task: ${task.title} (${task.id})`] : []),
+        ...(rootTaskId ? [`- Root Matter ID: ${rootTaskId}`] : []),
+        ...(sharedDir ? [`- Shared Matter Directory: ${sharedDir} (read/write files shared across all subtasks & sibling experts on this Matter; use artifact_materialize with scope="shared" or scope="cwd" to save any binary/ZIP attachments directly to disk)`] : []),
         ...(agent.systemPrompt.trim() ? [`\n## Role Instructions\n${agent.systemPrompt.trim()}`] : []),
         ...(v2Guidance.length ? [`\n## Keyline Team Protocol\n${v2Guidance.join("\n")}`] : []),
         `\n## Request\n${request.text}`,
@@ -1157,6 +1225,7 @@ export class AgentEngine {
         runId,
         policy,
         baseCwd,
+        rootTaskId,
         briefMarkdown: briefLines.join("\n"),
         attachments: submission.artifacts.map((artifact) => ({
           artifact,
@@ -1171,10 +1240,12 @@ export class AgentEngine {
         channelId: channel.id,
         agentId: agent.id,
         taskId: backgroundTaskId,
+        rootTaskId,
         role,
         agent,
         taskDir: provisionalWorkspace.taskDir,
         cwd: provisionalWorkspace.cwd,
+        sharedDir: provisionalWorkspace.sharedDir,
       });
       mcpToken = issued.token;
 
@@ -2181,10 +2252,11 @@ export class AgentEngine {
 
     if (agentProfile.isSecretary && !startedInBackground) {
       return [
-        "【总秘书前台协议】你是老板的唯一日常前台对接总秘书。老板只向你交代意图，不关心后台拆单与内部角色切换。",
+        "【总秘书前台协议】你是老板的唯一日常前台对接总秘书（Chief of Staff）。老板只向你交代意图，不关心后台拆单与内部角色切换。",
         "收到老板消息后，静默完成分流判断：",
         "1. 轻事/即时问答/单次改写或速算：直接在当前对话回答，绝不创建顶层任务（Matter）。",
-        "2. 复杂/多步骤/耗时后台执行/需专家协作或产出工程文件：调用 secretary_create_matter 一次性立项 1 个顶层事项，从下方专家团自动挑选 1 位最合适的牵头负责人（ownerAgentId）与协助专家（collaboratorAgentIds），并在回复中用 1~2 句话简洁向老板汇报已交由谁牵头、预计怎么推进（不要让老板自己去建任务或挑人）。",
+        "2. 需要方案评审/计划确认或长文档汇报：调用 matter_doc_write（如 docKey='plan', kind='plan', status='proposed' 或 docKey='review.md', kind='review'）写入版本化文档，让老板在右侧文档侧栏直接阅读并批复。",
+        "3. 复杂/多步骤/耗时后台执行/需专家协作或产出工程文件：调用 secretary_create_matter 一次性立项 1 个顶层事项，从下方专家团自动挑选 1 位最合适的牵头负责人（ownerAgentId）与协助专家（collaboratorAgentIds），并在回复中用 1~2 句话简洁向老板汇报已交由谁牵头、预计怎么推进（不要让老板自己去建任务或挑人）。",
         "幕后专家团名单：\n" + rosterLines.join("\n"),
       ];
     }
@@ -2195,6 +2267,7 @@ export class AgentEngine {
         return [
           `【牵头负责人协议】你是顶层事项「${task.title}」（rootTaskId: ${task.id}）的唯一牵头负责人，对最终结果负全责。`,
           "若事项可由你独立一步完成，请直接产出最终结果；若涉及多步骤或多专长协作，请先调用 team_plan_subtasks 拆分为清晰的子任务并声明 dependsOnKeys 依赖关系，指定各步骤执行专家与可选审校人。",
+          "重要方案或审校报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏；需要读取上游/附件的二进制或压缩包文件时，直接调用 artifact_materialize 将附件落盘到工作区或事项共享目录，绝不要求老板手动下载搬运文件。",
           "子任务之间传递产物请调用 team_handoff；只有在确需老板提供业务决策、审批或外部凭据时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
           "可用专家团名单：\n" + rosterLines.join("\n"),
         ];
@@ -2515,6 +2588,133 @@ export class AgentEngine {
           },
         },
       );
+    }
+
+    const canUseMatterDocs = (agentProfile.isSecretary && !startedInBackground)
+      || Boolean(startedInBackground && active.backgroundTaskId);
+    if (canUseMatterDocs) {
+      const currentTask = active.backgroundTaskId ? this.store.background.findTask(active.backgroundTaskId) : undefined;
+      const defaultRootId = currentTask?.rootTaskId ?? (currentTask?.taskKind === "matter" ? currentTask.id : undefined);
+      tools.push(
+        {
+          name: "matter_doc_list",
+          label: "查看计划与文档列表",
+          description: "List versioned Markdown documents (Plan, review.md, spec.md) attached to the current conversation or Matter.",
+          parameters: toolSchema({
+            rootTaskId: { type: "string" },
+            kind: { type: "string", enum: ["plan", "review", "spec", "doc"] },
+          }),
+          execute: async (_id, raw, signal) => {
+            signal?.throwIfAborted();
+            const args = raw as Record<string, unknown>;
+            const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+              ? args.rootTaskId.trim() : defaultRootId;
+            const docs = this.store.workspace.listDocuments({
+              channelId: active.channelId,
+              ...(rootTaskId ? { rootTaskId } : {}),
+              ...(typeof args.kind === "string" ? { kind: args.kind as MatterDocumentKind } : {}),
+            });
+            return textReply(JSON.stringify({
+              documents: docs.map((d) => ({
+                id: d.id, docKey: d.docKey, title: d.title, kind: d.kind,
+                status: d.status, currentRevision: d.currentRevision, updatedAt: d.updatedAt,
+              })),
+            }));
+          },
+        },
+        {
+          name: "matter_doc_read",
+          label: "读取计划与文档",
+          description: "Read a versioned Plan or Matter document by documentId or docKey.",
+          parameters: toolSchema({
+            documentId: { type: "string" },
+            docKey: { type: "string" },
+            rootTaskId: { type: "string" },
+          }),
+          execute: async (_id, raw, signal) => {
+            signal?.throwIfAborted();
+            const args = raw as Record<string, unknown>;
+            const docId = typeof args.documentId === "string" && args.documentId.trim() ? args.documentId.trim() : undefined;
+            const docKey = typeof args.docKey === "string" && args.docKey.trim() ? args.docKey.trim() : undefined;
+            const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+              ? args.rootTaskId.trim() : defaultRootId;
+            const doc = docId
+              ? this.store.workspace.getDocument(docId)
+              : docKey
+                ? this.store.workspace.findDocumentByScopeKey({ channelId: active.channelId, rootTaskId }, docKey)
+                : undefined;
+            if (!doc) throw new Error("找不到指定文档。");
+            return textReply(JSON.stringify(doc));
+          },
+        },
+        {
+          name: "matter_doc_write",
+          label: "写入侧栏计划或文档",
+          description: "Create or update a versioned Markdown document (such as docKey='plan', kind='plan', status='proposed' or docKey='review.md', kind='review') that immediately appears in the Boss's chat stream and right-hand Document Sidebar.",
+          parameters: toolSchema({
+            docKey: { type: "string", description: "Stable key like 'plan', 'review.md', or 'spec.md'." },
+            title: { type: "string" },
+            kind: { type: "string", enum: ["plan", "review", "spec", "doc"] },
+            format: { type: "string", enum: ["markdown", "text", "json"] },
+            content: { type: "string" },
+            status: { type: "string", enum: ["draft", "proposed", "approved", "changes_requested", "archived"] },
+            summary: { type: "string" },
+            baseRevision: { type: "integer" },
+            rootTaskId: { type: "string" },
+          }, ["docKey", "title", "content"]),
+          replay: "never",
+          execute: async (_id, raw, signal) => {
+            signal?.throwIfAborted();
+            const args = raw as Record<string, unknown>;
+            const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+              ? args.rootTaskId.trim() : defaultRootId;
+            const saved = this.store.workspace.upsertDocument({
+              channelId: active.channelId,
+              ...(rootTaskId ? { rootTaskId } : {}),
+              docKey: String(args.docKey ?? "").trim(),
+              title: String(args.title ?? "").trim(),
+              ...(typeof args.kind === "string" ? { kind: args.kind as MatterDocumentKind } : {}),
+              ...(typeof args.format === "string" ? { format: args.format as MatterDocumentFormat } : {}),
+              content: String(args.content ?? ""),
+              ...(typeof args.status === "string" ? { status: args.status as MatterDocumentStatus } : {}),
+              ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+              ...(typeof args.baseRevision === "number" ? { baseRevision: args.baseRevision } : {}),
+              authorType: "agent",
+              authorAgentId: agentProfile.id,
+              sourceRunId: active.id,
+            });
+            this.publish(this.snapshot(undefined, active.channelId));
+            return textReply(JSON.stringify(saved));
+          },
+        },
+      );
+      if (defaultRootId) {
+        tools.push({
+          name: "artifact_materialize",
+          label: "将附件落盘到事项共享目录",
+          description: "Save any authorized artifact (including ZIP, PDF, images, or sibling-task files) directly into the Matter's shared workspace directory.",
+          parameters: toolSchema({
+            artifactId: { type: "string" },
+            destPath: { type: "string" },
+          }, ["artifactId"]),
+          replay: "never",
+          execute: async (_id, raw, signal) => {
+            signal?.throwIfAborted();
+            const args = raw as Record<string, unknown>;
+            const artifactId = validation(args.artifactId, "附件标识", 64).trim();
+            const artifact = this.store.artifact(artifactId);
+            const bytes = this.store.readArtifactBytes(artifactId);
+            const sharedDir = ensureMatterSharedDir(this.store.dataDir, defaultRootId);
+            const result = materializeArtifactToDir(
+              sharedDir,
+              artifact,
+              bytes,
+              typeof args.destPath === "string" ? args.destPath : undefined,
+            );
+            return textReply(JSON.stringify(result));
+          },
+        });
+      }
     }
 
     const hasCustomMicroTools = agentProfile.mcpPolicy.extensions !== false

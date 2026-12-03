@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { MAX_UPLOAD_BYTES, type Artifact, type WorkspacePolicy } from "./protocol.ts";
 import type { RuntimeMcpEndpoint } from "./runtime-adapter.ts";
 
@@ -17,6 +18,9 @@ const MIME_BY_EXT: Record<string, string> = {
   ".webp": "image/webp",
   ".gif": "image/gif",
   ".pdf": "application/pdf",
+  ".zip": "application/zip",
+  ".tar": "application/x-tar",
+  ".gz": "application/gzip",
   ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -36,9 +40,122 @@ export interface PreparedWorkspace {
   cwd: string;
   inputsDir: string;
   outputsDir: string;
+  sharedDir?: string;
   mcpConfigPath: string;
   usedWorktree: boolean;
   cleanup(): void;
+}
+
+export function ensureMatterSharedDir(dataDir: string, rootTaskId: string): string {
+  const safeId = rootTaskId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 96);
+  if (!safeId) throw new Error("无效的顶层事项标识。");
+  const dir = join(dataDir, "matters", safeId, "shared");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return realpathSync(dir);
+}
+
+export interface MaterializedArtifactResult {
+  path: string;
+  relativePath: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+}
+
+/**
+ * Safely write raw binary bytes of an authorized artifact into a workspace root
+ * (cwd / inputsDir / sharedDir), rejecting absolute paths, path traversal, and symlinks.
+ */
+export function materializeArtifactToDir(
+  rootDir: string,
+  artifact: Pick<Artifact, "name" | "mimeType">,
+  bytes: Buffer,
+  destRelativePath?: string,
+): MaterializedArtifactResult {
+  if (!existsSync(rootDir)) {
+    mkdirSync(rootDir, { recursive: true, mode: 0o700 });
+  }
+  const resolvedRoot = realpathSync(rootDir);
+  const rawRel = (destRelativePath && destRelativePath.trim())
+    ? destRelativePath.trim().replaceAll("\\", "/")
+    : artifact.name.replace(/[\\/:\u0000-\u001F\u007F]/g, "_").slice(0, 140) || "artifact.bin";
+
+  if (isAbsolute(rawRel) || rawRel.startsWith("/") || rawRel.includes("\0")) {
+    throw new Error("落盘目标路径必须是工作区内的相对路径。");
+  }
+  const segments = rawRel.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.length > 8 || segments.some((s) => s === "." || s === "..")) {
+    throw new Error("落盘目标路径不能包含上级目录跳转（..）或超过 8 层深度。");
+  }
+
+  const targetPath = resolve(resolvedRoot, ...segments);
+  if (targetPath !== resolvedRoot && !targetPath.startsWith(resolvedRoot + sep)) {
+    throw new Error("落盘目标路径越出了允许的工作目录范围。");
+  }
+
+  // Ensure no ancestor or existing target inside root is a symlink
+  let cursor = resolvedRoot;
+  for (let i = 0; i < segments.length; i += 1) {
+    cursor = join(cursor, segments[i]!);
+    if (existsSync(cursor)) {
+      if (lstatSync(cursor).isSymbolicLink()) {
+        throw new Error(`安全校验失败：路径中存在符号链接（${segments[i]}）。`);
+      }
+    }
+  }
+
+  mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
+  writeFileSync(targetPath, bytes, { mode: 0o600 });
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  return {
+    path: targetPath,
+    relativePath: relative(resolvedRoot, targetPath).replaceAll("\\", "/"),
+    name: artifact.name,
+    mimeType: artifact.mimeType,
+    size: bytes.length,
+    sha256,
+  };
+}
+
+export interface SharedFileEntry {
+  relativePath: string;
+  size: number;
+  mimeType: string;
+  updatedAt: number;
+}
+
+export function listSharedWorkspaceFiles(sharedDir: string, maxFiles = 100): SharedFileEntry[] {
+  if (!existsSync(sharedDir)) return [];
+  const root = realpathSync(sharedDir);
+  const results: SharedFileEntry[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 4 || results.length >= maxFiles) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (results.length >= maxFiles) break;
+      if (entry.name.startsWith(".")) continue;
+      const full = join(dir, entry.name);
+      let stat;
+      try {
+        stat = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (stat.isFile()) {
+        results.push({
+          relativePath: relative(root, full).replaceAll("\\", "/"),
+          size: stat.size,
+          mimeType: inferMimeType(entry.name),
+          updatedAt: Math.round(stat.mtimeMs),
+        });
+      }
+    }
+  };
+  walk(root, 0);
+  return results;
 }
 
 function isGitRepository(dir: string): boolean {
@@ -59,6 +176,7 @@ export function prepareExecutionWorkspace(options: {
   runId: string;
   policy: WorkspacePolicy;
   baseCwd?: string;
+  rootTaskId?: string;
   briefMarkdown: string;
   attachments: { artifact: Artifact; readBytes: () => Buffer }[];
   mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs">;
@@ -67,6 +185,7 @@ export function prepareExecutionWorkspace(options: {
   const taskDir = join(root, options.runId);
   const inputsDir = join(taskDir, "inputs");
   const outputsDir = join(taskDir, "outputs");
+  const sharedDir = options.rootTaskId ? ensureMatterSharedDir(options.dataDir, options.rootTaskId) : undefined;
   const mcpConfigPath = join(taskDir, "mcp.json");
 
   mkdirSync(inputsDir, { recursive: true, mode: 0o700 });
@@ -132,7 +251,7 @@ export function prepareExecutionWorkspace(options: {
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
   }
 
-  return { taskDir, cwd, inputsDir, outputsDir, mcpConfigPath, usedWorktree, cleanup };
+  return { taskDir, cwd, inputsDir, outputsDir, ...(sharedDir ? { sharedDir } : {}), mcpConfigPath, usedWorktree, cleanup };
 }
 
 export function collectOutputArtifacts(

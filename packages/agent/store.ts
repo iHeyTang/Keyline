@@ -13,7 +13,7 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_AGENT_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
-  type ExtensionHandoff, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterXray,
+  type ExtensionHandoff, type InboxItem, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterXray,
   type Memory, type MessageReference, type Run,
   type RunStatus, type RuntimeKind, type Send, type SendReceipt, type Snapshot, type TaskReview,
   type ThinkingStep, type ToolExecution,
@@ -386,6 +386,9 @@ export class AgentStore {
       if (version < 5) {
         this.workspace.backfillV2SecretaryAndMatters(Date.now());
         this.db.exec("PRAGMA user_version = 5;");
+      }
+      if (version < 6) {
+        this.db.exec("PRAGMA user_version = 6;");
       }
     });
     this.recover();
@@ -931,9 +934,102 @@ export class AgentStore {
       timeline,
       decisions,
       artifacts: [...artifactMap.values()],
+      documents: this.workspace.listDocuments({ rootTaskId: matter.task.id }),
       runsByTask,
       reviewsByTask,
     };
+  }
+
+  listMatterArtifacts(rootTaskId: string): Artifact[] {
+    const xray = this.getMatterXray(rootTaskId);
+    return xray.artifacts;
+  }
+
+  listInboxItems(includeResolved = false): InboxItem[] {
+    const dismissed = this.workspace.listDismissedInboxIds();
+    const items: InboxItem[] = [];
+
+    // 1. Decisions (pending approvals + optional resolved history)
+    const approvals = this.workspace.listApprovals({
+      ...(includeResolved ? {} : { status: "pending" }),
+      limit: 60,
+    });
+    for (const ap of approvals) {
+      const id = `inbox:decision:${ap.id}`;
+      const isPending = ap.status === "pending";
+      if (!includeResolved && (!isPending || dismissed.has(id))) continue;
+      items.push({
+        id,
+        kind: "decision",
+        title: ap.title,
+        summary: ap.summary || "需要你确认后继续推进",
+        status: isPending ? "pending" : "resolved",
+        channelId: ap.channelId,
+        ...(ap.rootTaskId ? { rootTaskId: ap.rootTaskId } : {}),
+        agentId: ap.agentId,
+        approval: ap,
+        createdAt: ap.createdAt,
+        updatedAt: ap.resolvedAt ?? ap.createdAt,
+      });
+    }
+
+    // 2. Plan documents awaiting Boss review (or approved/changes_requested history)
+    const plans = this.workspace.listDocuments({ kind: "plan", limit: 40 });
+    for (const doc of plans) {
+      const id = `inbox:plan:${doc.id}:v${doc.currentRevision}`;
+      const isPending = doc.status === "proposed";
+      if (!includeResolved && (!isPending || dismissed.has(id))) continue;
+      if (!isPending && doc.status !== "approved" && doc.status !== "changes_requested") continue;
+      const firstLine = doc.content
+        .split("\n")
+        .map((line) => line.replace(/^#+\s*/, "").trim())
+        .find(Boolean) ?? "点击在右侧栏审阅执行计划";
+      items.push({
+        id,
+        kind: "plan_review",
+        title: `审阅计划：${doc.title}`,
+        summary: boundText(firstLine, 160),
+        status: isPending ? "pending" : "resolved",
+        ...(doc.channelId ? { channelId: doc.channelId } : {}),
+        ...(doc.rootTaskId ? { rootTaskId: doc.rootTaskId } : {}),
+        ...(doc.authorAgentId ? { agentId: doc.authorAgentId } : {}),
+        document: doc,
+        createdAt: doc.createdAt,
+        updatedAt: doc.updatedAt,
+      });
+    }
+
+    // 3. Recently completed Matters ready for Boss inspection (last 7 days)
+    const recentCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const completedMatters = this.listMatters({ phase: "completed", limit: 25 });
+    for (const matter of completedMatters) {
+      const updatedAt = matter.task.finishedAt ?? matter.task.updatedAt;
+      if (updatedAt < recentCutoff) continue;
+      const id = `inbox:matter:${matter.task.id}`;
+      const isDismissed = dismissed.has(id);
+      if (!includeResolved && isDismissed) continue;
+      items.push({
+        id,
+        kind: "matter_completed",
+        title: `已交付：${matter.task.title}`,
+        summary: matter.bossSummary || "负责人已完成该事项，点击查看交付产物",
+        status: isDismissed ? "resolved" : "pending",
+        ...(matter.task.channelId ? { channelId: matter.task.channelId } : {}),
+        rootTaskId: matter.task.id,
+        agentId: matter.ownerAgentId,
+        matter,
+        createdAt: matter.task.createdAt,
+        updatedAt,
+      });
+    }
+
+    items.sort((a, b) => {
+      if (a.status !== b.status) return a.status === "pending" ? -1 : 1;
+      const rank = { decision: 0, plan_review: 1, matter_completed: 2 } as const;
+      if (a.status === "pending" && rank[a.kind] !== rank[b.kind]) return rank[a.kind] - rank[b.kind];
+      return b.updatedAt - a.updatedAt;
+    });
+    return items;
   }
 
   setRunExternalSession(runId: string, externalSessionId: string) {
