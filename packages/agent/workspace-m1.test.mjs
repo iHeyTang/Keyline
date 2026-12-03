@@ -137,9 +137,9 @@ test("migrates a populated v1 agent.sqlite to v2 without data loss and stays ide
     store.close();
   }
 
-  // Re-opening must be idempotent and report user_version = 4.
+  // Re-opening must be idempotent and report user_version = 5.
   const verify = new DatabaseSync(dbPath);
-  assert.equal(verify.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.equal(verify.prepare("PRAGMA user_version").get().user_version, 5);
   verify.close();
   const reopened = new AgentStore(dir);
   assert.equal(reopened.snapshot().runs.length, 1);

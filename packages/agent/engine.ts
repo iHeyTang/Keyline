@@ -18,10 +18,10 @@ import { describeMemoryScope, memoryScopeMatcher, memoryScopeMentions, normalize
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { assistantTemplate, connect } from "./model.ts";
 import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT, KEYLINE_PRODUCT_SUMMARY, KEYLINE_REPLY_GUIDANCE, KEYLINE_VOICE } from "./product-context.ts";
-import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
-  type Checkpoint, type Connection, type ConversationMessage, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type MailboxMessageInput, type GoalInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
+  type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
+  type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type GoalInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
   type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
 } from "./protocol.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
@@ -273,6 +273,8 @@ export class AgentEngine {
         const active = this.activeByRunId(input.runId);
         return this.orchestrator.requestApproval(input, active?.externalAbort?.signal);
       },
+      onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
+      onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       listRunningAgentCounts: () => this.activeCounts().byAgent,
     });
     this.scheduleMemoryJobs();
@@ -453,9 +455,11 @@ export class AgentEngine {
         const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
         const channels = this.store.workspace.listChannels(Boolean(args.includeArchived));
         const activeChannel = channels.some((c) => c.id === channelId) ? channelId : DEFAULT_CHANNEL_ID;
+        const secretary = this.store.workspace.getSecretaryAgent();
         return {
           channels,
           agents: this.store.workspace.listAgents(Boolean(args.includeArchived)),
+          secretaryAgentId: secretary.id,
           providers: this.store.workspace.listProviders(),
           lightBrain: this.store.workspace.getLightBrainConfig(),
           approvals: this.store.workspace.listApprovals({ status: "pending", limit: 50 }),
@@ -463,6 +467,7 @@ export class AgentEngine {
           quickActions: this.store.workspace.listQuickActions(),
           launcherPins: this.store.workspace.getLauncherPins(),
           goals: this.store.workspace.listGoals(),
+          matters: this.store.listMatters({ limit: 80 }),
           allTasks: this.store.listAllBackgroundTasks(80),
           schedules: this.store.listTaskSchedules(),
           activity: this.store.workspace.listActivityFeed(40),
@@ -470,6 +475,86 @@ export class AgentEngine {
           snapshot: this.snapshot(undefined, activeChannel),
         };
       }
+      case "agent_set_secretary": {
+        const saved = this.store.workspace.setSecretaryAgent(validation(args.agentId, "总秘书智能体标识", 64));
+        this.publish(this.snapshot(undefined, DEFAULT_SECRETARY_CHANNEL_ID));
+        return saved;
+      }
+      case "secretary_topic_create": {
+        const title = typeof args.title === "string" ? args.title : undefined;
+        const created = this.store.workspace.createSecretaryTopic(title);
+        this.publish(this.snapshot(undefined, created.id));
+        return created;
+      }
+      case "matter_list":
+        return this.store.listMatters({
+          ...(typeof args.phase === "string" ? { phase: args.phase as MatterPhase } : {}),
+          ...(typeof args.goalId === "string" && args.goalId.trim() ? { goalId: args.goalId.trim() } : {}),
+          ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
+      case "matter_xray":
+        return this.store.getMatterXray(validation(args.taskId, "事项标识", 64));
+      case "matter_create": {
+        const requestId = typeof args.requestId === "string" && args.requestId.trim()
+          ? validation(args.requestId, "发送标识", 128)
+          : `matter:${crypto.randomUUID()}`;
+        const existing = this.store.findBackgroundRequest(requestId);
+        if (existing) return this.store.getMatterXray(existing.id).matter;
+        const title = validation(args.title, "事项标题", 240).trim();
+        const text = validation(args.text, "事项说明", MAX_TEXT_BYTES).trim();
+        const channelId = typeof args.channelId === "string" && args.channelId.trim()
+          ? args.channelId.trim() : DEFAULT_SECRETARY_CHANNEL_ID;
+        this.store.workspace.getChannel(channelId);
+        const secretary = this.store.workspace.getSecretaryAgent();
+        const agents = this.store.workspace.listAgents();
+        const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
+          ? args.ownerAgentId.trim() : undefined;
+        const owner = requestedOwner
+          ? this.store.workspace.getAgent(requestedOwner)
+          : (agents.find((a) => !a.isSecretary && a.id !== DEFAULT_AGENT_ID) ?? secretary);
+        const collaboratorIds = Array.isArray(args.collaboratorIds)
+          ? [...new Set(args.collaboratorIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id !== owner.id))]
+          : [];
+        for (const cid of collaboratorIds) this.store.workspace.getAgent(cid);
+        const task = this.store.createBackgroundTask({
+          requestId,
+          title,
+          text,
+          channelId,
+          creatorAgentId: secretary.id,
+          assigneeAgentId: owner.id,
+          ownerAgentId: owner.id,
+          collaboratorIds,
+          taskKind: "matter",
+          matterPhase: "planning",
+          bossSummary: typeof args.bossSummary === "string" && args.bossSummary.trim()
+            ? boundText(args.bossSummary.trim(), 180)
+            : `已交由 ${owner.name} 牵头推进`,
+          ...(typeof args.goalId === "string" && args.goalId.trim() ? { goalId: args.goalId.trim() } : {}),
+          ...(typeof args.sourceRunId === "string" && args.sourceRunId.trim() ? { sourceRunId: args.sourceRunId.trim() } : {}),
+          ...(typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim() ? { reviewerAgentId: args.reviewerAgentId.trim() } : {}),
+        });
+        this.store.workspace.sendMail({
+          channelId,
+          taskId: task.id,
+          rootTaskId: task.id,
+          fromAgentId: secretary.id,
+          toAgentId: owner.id,
+          kind: "delegate",
+          subject: `秘书立项委派：${task.title}`,
+          body: text,
+          metadata: { collaboratorIds },
+        });
+        this.publish(this.snapshot(undefined, channelId));
+        this.tickBackground(args.connection as Connection | undefined);
+        return this.store.getMatterXray(task.id).matter;
+      }
+      case "matter_instruct":
+        return this.orchestrator.instructMatter(
+          validation(args.taskId, "事项标识", 64),
+          validation(args.instruction, "补充指示", MAX_TEXT_BYTES),
+        );
       case "goals_list":
         return this.store.workspace.listGoals(Boolean(args.includeArchived));
       case "goal_upsert": {
@@ -532,6 +617,7 @@ export class AgentEngine {
           validation(args.approvalId, "审批标识", 64),
           args.status as Exclude<ApprovalStatus, "pending">,
           typeof args.note === "string" ? args.note : undefined,
+          typeof args.chosenOptionId === "string" ? args.chosenOptionId : undefined,
         );
       case "approvals_list":
         return this.store.workspace.listApprovals({
@@ -988,12 +1074,14 @@ export class AgentEngine {
     };
 
     try {
+      const v2Guidance = this.v2PromptLines(agent, Boolean(backgroundTaskId), backgroundTaskId);
       const briefLines = [
         `# Keyline Task Brief`,
         `- Channel: ${channel.title} (${channel.id}, ${channel.kind})`,
         `- Agent: ${agent.name} (${agent.id}, role: ${role})`,
         ...(task ? [`- Task: ${task.title} (${task.id})`] : []),
         ...(agent.systemPrompt.trim() ? [`\n## Role Instructions\n${agent.systemPrompt.trim()}`] : []),
+        ...(v2Guidance.length ? [`\n## Keyline Team Protocol\n${v2Guidance.join("\n")}`] : []),
         `\n## Request\n${request.text}`,
       ];
 
@@ -1047,7 +1135,7 @@ export class AgentEngine {
         provider,
         cwd: provisionalWorkspace.cwd,
         prompt: request.text,
-        systemContext: agent.systemPrompt,
+        systemContext: [agent.systemPrompt, ...v2Guidance].filter(Boolean).join("\n\n"),
         attachments: submission.artifacts,
         resumeSessionId: resumeSession?.externalSessionId,
         mcpEndpoint,
@@ -1400,8 +1488,9 @@ export class AgentEngine {
           return artifact;
         },
       });
+      const orchestration = this.orchestrationTools(active, agentProfile, startedInBackground);
       const common = [catalog, list, ...builtIns.reference,
-        ...memoryReaders, ...builtIns.web];
+        ...memoryReaders, ...builtIns.web, ...orchestration];
       for (const { name, label } of common) toolLabels.set(name, label);
       const commonNames = new Set(common.map(({ name }) => name));
       const offerOverview = !startedInBackground && !submission.artifacts.length;
@@ -1526,15 +1615,18 @@ export class AgentEngine {
           `Strict identity boundary: You are ONLY "${agentProfile.name}" (@${agentProfile.slug}). Do NOT claim to be another teammate or say that @mentions do not switch roles. Earlier assistant replies prefixed with "[OtherName (@slug)]:" were spoken by other teammates, not by you.`,
         ];
       })() : [];
+      const v2Guidance = this.v2PromptLines(agentProfile, startedInBackground, active.backgroundTaskId);
       const identityHeader = isSpecialist ? [
         `You are "${agentProfile.name}" (@${agentProfile.slug}), a dedicated specialist agent inside Keyline Multi-Agent Workbench.`,
         ...(agentProfile.description.trim() ? [`Role summary: ${agentProfile.description.trim()}`] : []),
         ...(agentProfile.systemPrompt.trim() ? [`Role instructions:\n${agentProfile.systemPrompt.trim()}`] : []),
         ...teamContextLines,
+        ...v2Guidance,
         `Identity rule: Always respond in character as "${agentProfile.name}" (@${agentProfile.slug}). Global user memories (such as a nickname the user gave to Keyline's general assistant) do NOT rename you or override your specialist role. Apply general work preferences (such as currency or output formatting) quietly when relevant.`,
       ] : [
         "You are Keyline Agent.",
         ...(agentProfile.systemPrompt.trim() ? [`Role profile (${agentProfile.name}):\n${agentProfile.systemPrompt.trim()}`] : []),
+        ...v2Guidance,
       ];
       const systemPrompt = (preferenceOnly ? [
         `You are Keyline Agent. The user is telling you how to work with them. Consult ${MEMORY_SEARCH} for their earlier choice in the relevant scope. If it already agrees, you're ready to reply. For a new or different choice, use ${MEMORY_MANAGE} with the user's exact words as evidence, scope "global" for a general default.`,
@@ -2010,6 +2102,356 @@ export class AgentEngine {
       this.publish(this.snapshot(undefined, active.channelId));
       if (active.backgroundTaskId) this.orchestrator.onTaskRunFinished(active.backgroundTaskId, status, finalText);
     }
+  }
+
+  private v2PromptLines(agentProfile: AgentProfile, startedInBackground: boolean, backgroundTaskId?: string): string[] {
+    const specialists = this.store.workspace.listAgents().filter((a) => !a.archived);
+    const loads = this.activeCounts().byAgent;
+    const rosterLines = specialists.map((a) => {
+      const tag = a.isSecretary ? " [总秘书]" : "";
+      const activeRuns = loads[a.id] ?? 0;
+      return `- ${a.name} (id: ${a.id}, @${a.slug}${tag}, 负载: ${activeRuns}/${a.maxConcurrency}): ${a.roleTitle || a.description}`;
+    });
+
+    if (agentProfile.isSecretary && !startedInBackground) {
+      return [
+        "【总秘书前台协议】你是老板的唯一日常前台对接总秘书。老板只向你交代意图，不关心后台拆单与内部角色切换。",
+        "收到老板消息后，静默完成分流判断：",
+        "1. 轻事/即时问答/单次改写或速算：直接在当前对话回答，绝不创建顶层任务（Matter）。",
+        "2. 复杂/多步骤/耗时后台执行/需专家协作或产出工程文件：调用 secretary_create_matter 一次性立项 1 个顶层事项，从下方专家团自动挑选 1 位最合适的牵头负责人（ownerAgentId）与协助专家（collaboratorAgentIds），并在回复中用 1~2 句话简洁向老板汇报已交由谁牵头、预计怎么推进（不要让老板自己去建任务或挑人）。",
+        "幕后专家团名单：\n" + rosterLines.join("\n"),
+      ];
+    }
+
+    if (startedInBackground && backgroundTaskId) {
+      const task = this.store.background.findTask(backgroundTaskId);
+      if (task?.taskKind === "matter") {
+        return [
+          `【牵头负责人协议】你是顶层事项「${task.title}」（rootTaskId: ${task.id}）的唯一牵头负责人，对最终结果负全责。`,
+          "若事项可由你独立一步完成，请直接产出最终结果；若涉及多步骤或多专长协作，请先调用 team_plan_subtasks 拆分为清晰的子任务并声明 dependsOnKeys 依赖关系，指定各步骤执行专家与可选审校人。",
+          "子任务之间传递产物请调用 team_handoff；只有在确需老板提供业务决策、审批或外部凭据时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
+          "可用专家团名单：\n" + rosterLines.join("\n"),
+        ];
+      }
+      if (task?.taskKind === "recovery") {
+        return [
+          `【负责人内部自救协议】你正在为顶层事项（rootTaskId: ${task.rootTaskId ?? task.id}）执行内部异常排查，不要直接把内部报错甩给老板。`,
+          "请优先使用 team_retry_subtask（可补充思路重试或更换专家 reassignToAgentId）或 team_plan_subtasks 调整计划；仅在确需老板拍板时调用 team_escalate_to_boss。",
+          "可用专家团名单：\n" + rosterLines.join("\n"),
+        ];
+      }
+    }
+
+    return [];
+  }
+
+  private orchestrationTools(
+    active: ActiveRun,
+    agentProfile: AgentProfile,
+    startedInBackground: boolean,
+  ): AgentTool[] {
+    const tools: AgentTool[] = [];
+
+    if (agentProfile.isSecretary && !startedInBackground) {
+      tools.push({
+        name: "secretary_create_matter",
+        label: "立项并指派负责人",
+        description: "For complex, multi-step, async, or specialist work, create 1 top-level Matter, assign a single Lead Owner and optional collaborators, and wake the Lead Owner in the background. Do NOT call for simple Q&A.",
+        parameters: toolSchema({
+          title: { type: "string", description: "Concise Matter title shown to the Boss." },
+          brief: { type: "string", description: "Self-contained brief including Boss's requirements, context, and expected deliverables." },
+          ownerAgentId: { type: "string", description: "Agent ID of the single Lead Owner responsible for the outcome." },
+          collaboratorAgentIds: { type: "array", items: { type: "string" }, description: "Optional collaborating specialist agent IDs." },
+          bossSummary: { type: "string", description: "1-line calm status summary shown on the Boss card." },
+          goalId: { type: "string", description: "Optional parent Goal ID." },
+        }, ["title", "brief"]),
+        replay: "never",
+        execute: async (_id, raw, signal) => {
+          signal?.throwIfAborted();
+          const args = raw as Record<string, unknown>;
+          const title = validation(args.title, "事项标题", 240).trim();
+          const brief = validation(args.brief, "事项说明", MAX_TEXT_BYTES).trim();
+          const ws = this.store.workspace;
+          const agents = ws.listAgents();
+          const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
+            ? args.ownerAgentId.trim() : undefined;
+          const owner = requestedOwner
+            ? ws.getAgent(requestedOwner)
+            : (agents.find((a) => !a.isSecretary && a.id !== DEFAULT_AGENT_ID) ?? agentProfile);
+          const collaboratorIds = Array.isArray(args.collaboratorAgentIds)
+            ? [...new Set(args.collaboratorAgentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id !== owner.id))]
+            : [];
+          for (const cid of collaboratorIds) ws.getAgent(cid);
+          const bossSummary = typeof args.bossSummary === "string" && args.bossSummary.trim()
+            ? boundText(args.bossSummary.trim(), 180)
+            : `已交由 ${owner.name} 牵头推进`;
+          const matter = this.store.createBackgroundTask({
+            requestId: `matter:${active.id}:${createHash("sha256").update(title + "\n" + brief).digest("hex").slice(0, 16)}`,
+            title,
+            text: brief,
+            sourceRunId: active.id,
+            channelId: active.channelId,
+            creatorAgentId: agentProfile.id,
+            assigneeAgentId: owner.id,
+            ownerAgentId: owner.id,
+            collaboratorIds,
+            taskKind: "matter",
+            matterPhase: "planning",
+            bossSummary,
+            ...(typeof args.goalId === "string" && args.goalId.trim() ? { goalId: args.goalId.trim() } : {}),
+          });
+          ws.sendMail({
+            channelId: active.channelId,
+            taskId: matter.id,
+            rootTaskId: matter.id,
+            fromAgentId: agentProfile.id,
+            toAgentId: owner.id,
+            kind: "delegate",
+            subject: `秘书立项委派：${matter.title}`,
+            body: brief,
+            metadata: { collaboratorIds },
+          });
+          active.delegatedTask = true;
+          this.publish(this.snapshot(undefined, active.channelId));
+          setImmediate(() => { if (!this.closed) this.tickBackground(this.lastConnection); });
+          return textReply(JSON.stringify({
+            matterId: matter.id,
+            title: matter.title,
+            ownerAgentId: owner.id,
+            ownerName: owner.name,
+            collaboratorIds,
+            matterPhase: matter.matterPhase,
+          }));
+        },
+      });
+    }
+
+    if (startedInBackground && active.backgroundTaskId) {
+      const currentTask = this.store.background.findTask(active.backgroundTaskId);
+      const currentRootId = currentTask?.rootTaskId ?? currentTask?.id;
+      tools.push(
+        {
+          name: "team_plan_subtasks",
+          label: "拆解协作子任务",
+          description: "Split a Matter into ordered or parallel subtasks with explicit dependsOnKeys DAG dependencies and assigned specialists.",
+          parameters: toolSchema({
+            rootTaskId: { type: "string", description: "Top-level Matter ID (defaults to current Matter)." },
+            bossSummary: { type: "string", description: "1-line progress update for the Boss." },
+            steps: {
+              type: "array",
+              minItems: 1,
+              maxItems: 16,
+              items: toolSchema({
+                key: { type: "string" },
+                title: { type: "string" },
+                text: { type: "string" },
+                assigneeAgentId: { type: "string" },
+                reviewerAgentId: { type: "string" },
+                dependsOnKeys: { type: "array", items: { type: "string" } },
+                priority: { type: "integer" },
+              }, ["key", "title", "text"]),
+            },
+          }, ["steps"]),
+          replay: "never",
+          execute: async (_id, raw, signal) => {
+            signal?.throwIfAborted();
+            const args = raw as Record<string, unknown>;
+            const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+              ? args.rootTaskId.trim() : currentRootId;
+            if (!rootTaskId) throw new Error("缺少顶层事项标识。");
+            const matter = this.store.background.task(rootTaskId);
+            const steps = Array.isArray(args.steps) ? args.steps as Record<string, unknown>[] : [];
+            if (!steps.length) throw new Error("至少需要拆解 1 个子步骤。");
+            const ws = this.store.workspace;
+            const channel = ws.getChannel(active.channelId);
+            const keyToTaskId = new Map<string, string>();
+            const created: { key: string; taskId: string; title: string; assigneeAgentId: string; dependsOn: string[] }[] = [];
+
+            for (const step of steps) {
+              const key = String(step.key ?? "").trim();
+              const title = String(step.title ?? "").trim();
+              const text = String(step.text ?? "").trim();
+              if (!key || !title || !text) throw new Error("每个子步骤都需要 key、title 和 text。");
+              const assigneeAgentId = typeof step.assigneeAgentId === "string" && step.assigneeAgentId.trim()
+                ? step.assigneeAgentId.trim() : agentProfile.id;
+              ws.getAgent(assigneeAgentId);
+              const reviewerAgentId = typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim()
+                ? step.reviewerAgentId.trim() : undefined;
+              if (reviewerAgentId) ws.getAgent(reviewerAgentId);
+              const sub = this.store.createBackgroundTask({
+                requestId: `plan:${matter.id}:${key}:${crypto.randomUUID().slice(0, 8)}`,
+                title, text,
+                channelId: active.channelId,
+                creatorAgentId: agentProfile.id,
+                assigneeAgentId,
+                reviewerAgentId,
+                parentTaskId: matter.id,
+                rootTaskId: matter.id,
+                taskKind: "subtask",
+                maxReviewRounds: channel.guardrails.maxReviewRounds,
+                priority: typeof step.priority === "number" ? step.priority : 0,
+              });
+              keyToTaskId.set(key, sub.id);
+              ws.sendMail({
+                channelId: active.channelId,
+                taskId: sub.id,
+                rootTaskId: matter.id,
+                fromAgentId: agentProfile.id,
+                toAgentId: assigneeAgentId,
+                kind: "delegate",
+                subject: `分工子任务：${title}`,
+                body: text,
+                metadata: { stepKey: key, reviewerAgentId },
+              });
+              created.push({ key, taskId: sub.id, title, assigneeAgentId, dependsOn: [] });
+            }
+
+            for (let i = 0; i < steps.length; i++) {
+              const depKeys = Array.isArray(steps[i]?.dependsOnKeys) ? steps[i]!.dependsOnKeys as unknown[] : [];
+              const entry = created[i]!;
+              for (const dk of depKeys) {
+                if (typeof dk === "string" && keyToTaskId.has(dk.trim())) {
+                  const depId = keyToTaskId.get(dk.trim())!;
+                  ws.addDependency(entry.taskId, depId);
+                  entry.dependsOn.push(depId);
+                }
+              }
+            }
+
+            this.store.recomputeMatterProgress(matter.id);
+            this.store.updateMatterMeta(matter.id, {
+              matterPhase: "running",
+              bossSummary: typeof args.bossSummary === "string" && args.bossSummary.trim()
+                ? boundText(args.bossSummary.trim(), 180)
+                : `已拆解为 ${created.length} 项步骤并启动协作`,
+            });
+            this.publish(this.snapshot(undefined, active.channelId));
+            setImmediate(() => { if (!this.closed) this.tickBackground(this.lastConnection); });
+            return textReply(JSON.stringify({ rootTaskId: matter.id, created }));
+          },
+        },
+        {
+          name: "team_handoff",
+          label: "移交上下文与产物",
+          description: "Record an explicit structured handoff of context and artifacts to another agent on the Matter timeline.",
+          parameters: toolSchema({
+            toAgentId: { type: "string" },
+            subject: { type: "string" },
+            summary: { type: "string" },
+            nextAction: { type: "string" },
+            artifactIds: { type: "array", items: { type: "string" } },
+            autoWake: { type: "boolean" },
+          }, ["toAgentId", "subject", "summary"]),
+          replay: "never",
+          execute: async (_id, raw, signal) => {
+            signal?.throwIfAborted();
+            const args = raw as Record<string, unknown>;
+            const toAgentId = String(args.toAgentId ?? "").trim();
+            const subject = String(args.subject ?? "").trim();
+            const summary = String(args.summary ?? "").trim();
+            const nextAction = typeof args.nextAction === "string" && args.nextAction.trim() ? args.nextAction.trim() : undefined;
+            const mail = this.store.workspace.sendMail({
+              channelId: active.channelId,
+              taskId: active.backgroundTaskId,
+              rootTaskId: currentRootId,
+              fromAgentId: agentProfile.id,
+              toAgentId,
+              kind: "handoff",
+              subject,
+              body: nextAction ? `${summary}\n\n下一步期望动作：${nextAction}` : summary,
+              artifactIds: Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [],
+              metadata: { ...(nextAction ? { nextAction } : {}) },
+              hopCount: 1,
+            });
+            this.orchestrator.onMailSent(mail.id, active.channelId, toAgentId, args.autoWake === true);
+            return textReply(JSON.stringify(mail));
+          },
+        },
+        {
+          name: "team_retry_subtask",
+          label: "内部自救重试子任务",
+          description: "Owner recovery: requeue a failed subtask with clearer instructions or reassign it to another specialist.",
+          parameters: toolSchema({
+            taskId: { type: "string" },
+            feedback: { type: "string" },
+            reassignToAgentId: { type: "string" },
+            bossSummary: { type: "string" },
+          }, ["taskId", "feedback"]),
+          replay: "never",
+          execute: async (_id, raw, signal) => {
+            signal?.throwIfAborted();
+            const args = raw as Record<string, unknown>;
+            const taskId = String(args.taskId ?? "").trim();
+            const feedback = String(args.feedback ?? "").trim();
+            const target = this.store.background.task(taskId);
+            const rootTaskId = target.rootTaskId ?? target.id;
+            const reassignTo = typeof args.reassignToAgentId === "string" && args.reassignToAgentId.trim()
+              ? args.reassignToAgentId.trim() : undefined;
+            if (reassignTo) this.store.workspace.getAgent(reassignTo);
+            const updated = reassignTo
+              ? this.store.reassignBackgroundTask(taskId, reassignTo, feedback)
+              : this.store.requeueTaskWithFeedback(taskId, feedback);
+            this.store.workspace.sendMail({
+              channelId: active.channelId,
+              taskId: updated.id,
+              rootTaskId,
+              fromAgentId: agentProfile.id,
+              toAgentId: updated.assigneeAgentId,
+              kind: "recovery_action",
+              subject: reassignTo ? `负责人自救（更换执行人）：${updated.title}` : `负责人自救（补充思路重试）：${updated.title}`,
+              body: feedback,
+              metadata: { reassignTo },
+            });
+            this.store.updateMatterMeta(rootTaskId, {
+              matterPhase: "running",
+              bossSummary: typeof args.bossSummary === "string" && args.bossSummary.trim()
+                ? boundText(args.bossSummary.trim(), 180)
+                : `负责人已完成内部排查并重新调度「${boundText(updated.title, 48)}」`,
+            });
+            this.publish(this.snapshot(undefined, active.channelId));
+            setImmediate(() => { if (!this.closed) this.tickBackground(this.lastConnection); });
+            return textReply(JSON.stringify({ taskId: updated.id, status: updated.status, assigneeAgentId: updated.assigneeAgentId }));
+          },
+        },
+        {
+          name: "team_escalate_to_boss",
+          label: "呈报老板决策卡",
+          description: "Emit 1 structured Decision Card for the Boss with a concise summary, attempted recovery steps, and clickable options.",
+          parameters: toolSchema({
+            title: { type: "string" },
+            summary: { type: "string" },
+            attempted: { type: "array", items: { type: "string" } },
+            options: {
+              type: "array",
+              items: toolSchema({
+                id: { type: "string" },
+                label: { type: "string" },
+                description: { type: "string" },
+                tone: { type: "string", enum: ["primary", "default", "destructive"] },
+              }, ["id", "label"]),
+            },
+          }, ["title", "summary"]),
+          replay: "never",
+          execute: async (_id, raw, signal) => {
+            signal?.throwIfAborted();
+            const args = raw as Record<string, unknown>;
+            if (!currentRootId) throw new Error("找不到关联的顶层事项。");
+            const approval = this.orchestrator.escalateMatterToBoss({
+              rootTaskId: currentRootId,
+              taskId: active.backgroundTaskId,
+              ownerAgentId: agentProfile.id,
+              title: validation(args.title, "决策卡标题", 320).trim(),
+              summary: validation(args.summary, "决策摘要", 4_096).trim(),
+              attempted: Array.isArray(args.attempted) ? args.attempted.map(String) : undefined,
+              options: Array.isArray(args.options) ? args.options as DecisionOption[] : undefined,
+            });
+            return textReply(JSON.stringify(approval));
+          },
+        },
+      );
+    }
+
+    return tools;
   }
 
   private backgroundTools(

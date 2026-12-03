@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type {
-  ApprovalRequest, ApprovalRequestInput, ApprovalStatus, BackgroundTask, ReviewVerdict, TaskReview,
+import {
+  DEFAULT_SECRETARY_AGENT_ID, boundText,
+  type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
+  type BackgroundTask, type DecisionOption, type ReviewVerdict, type TaskReview,
 } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
 
@@ -8,6 +10,13 @@ export interface OrchestratorCallbacks {
   onStateChange: (channelId: string) => void;
   scheduleTick: () => void;
 }
+
+const DEFAULT_ESCALATION_OPTIONS: DecisionOption[] = [
+  { id: "retry", label: "补充要求后重试", description: "保留当前负责人与分工，重新执行阻塞步骤", tone: "primary" },
+  { id: "reassign", label: "更换专家重做", description: "由牵头负责人或备用专家接手该步骤", tone: "default" },
+  { id: "skip", label: "跳过此步骤继续", description: "跳过当前阻塞项并放行下游依赖任务", tone: "default" },
+  { id: "cancel", label: "终止此事项", description: "停止推进并保留已完成阶段的成果", tone: "destructive" },
+];
 
 export class TeamOrchestrator {
   private readonly store: AgentStore;
@@ -23,6 +32,12 @@ export class TeamOrchestrator {
 
   requestApproval(input: ApprovalRequestInput, signal?: AbortSignal): Promise<"approved" | "rejected"> {
     const approval = this.store.workspace.createApproval(input);
+    if (approval.rootTaskId) {
+      this.store.updateMatterMeta(approval.rootTaskId, {
+        matterPhase: "needs_boss",
+        bossSummary: `待你拍板：${boundText(approval.title, 120)}`,
+      });
+    }
     this.callbacks.onStateChange(input.channelId);
     return new Promise<"approved" | "rejected">((resolve) => {
       const cleanup = () => {
@@ -49,12 +64,329 @@ export class TeamOrchestrator {
     });
   }
 
-  resolveApproval(approvalId: string, status: Exclude<ApprovalStatus, "pending">, note?: string): ApprovalRequest {
-    const resolved = this.store.workspace.resolveApproval(approvalId, status, note);
+  resolveApproval(
+    approvalId: string,
+    status: Exclude<ApprovalStatus, "pending">,
+    note?: string,
+    chosenOptionId?: string,
+  ): ApprovalRequest {
+    const resolved = this.store.workspace.resolveApproval(approvalId, status, note, Date.now(), chosenOptionId);
     const waiter = this.pendingApprovals.get(resolved.id);
     if (waiter) waiter.resolve(status === "approved" ? "approved" : "rejected");
+
+    if (resolved.rootTaskId) {
+      this.handleMatterDecisionResolved(resolved, status, note, chosenOptionId);
+    }
+
     this.callbacks.onStateChange(resolved.channelId);
     return resolved;
+  }
+
+  private handleMatterDecisionResolved(
+    resolved: ApprovalRequest,
+    status: Exclude<ApprovalStatus, "pending">,
+    note?: string,
+    chosenOptionId?: string,
+  ) {
+    const rootId = resolved.rootTaskId!;
+    const matter = this.store.background.findTask(rootId);
+    if (!matter) return;
+    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID;
+    const choice = chosenOptionId?.trim()
+      || (status === "rejected" && resolved.actionKind === "owner_escalation" ? "cancel" : "retry");
+    const chosenLabel = resolved.options?.find((o) => o.id === choice)?.label ?? (status === "approved" ? "批准继续" : "驳回/终止");
+
+    this.store.workspace.sendMail({
+      channelId: resolved.channelId,
+      taskId: resolved.taskId ?? rootId,
+      rootTaskId: rootId,
+      toAgentId: ownerAgentId,
+      kind: "boss_instruction",
+      subject: `老板已拍板：${chosenLabel}`,
+      body: [
+        `针对决策卡「${resolved.title}」，老板选择了「${chosenLabel}」(${choice})。`,
+        ...(note?.trim() ? [`老板补充说明：${note.trim()}`] : []),
+      ].join("\n"),
+      metadata: { approvalId: resolved.id, status, chosenOptionId: choice },
+    });
+
+    if (choice === "cancel") {
+      this.store.updateMatterMeta(rootId, {
+        matterPhase: "cancelled",
+        status: "stopped",
+        finishedAt: Date.now(),
+        bossSummary: note?.trim() ? `已终止：${boundText(note.trim(), 120)}` : "已按你的决定终止该事项",
+      });
+      return;
+    }
+
+    if (choice === "skip" && resolved.taskId && resolved.taskId !== rootId) {
+      this.store.skipBackgroundTask(resolved.taskId, note?.trim() || "已按老板决定跳过该步骤");
+      this.store.updateMatterMeta(rootId, {
+        recoveryAttempts: 0,
+        matterPhase: "running",
+        bossSummary: "已跳过阻塞步骤，继续推进剩余协作",
+      });
+      this.syncMatterAfterSubtaskProgress(rootId, "已跳过阻塞步骤");
+      this.callbacks.scheduleTick();
+      return;
+    }
+
+    if (choice === "reassign" && resolved.taskId && resolved.taskId !== rootId) {
+      const target = this.store.background.findTask(resolved.taskId);
+      const fallbackId = typeof resolved.detail?.fallbackAgentId === "string" && resolved.detail.fallbackAgentId
+        ? resolved.detail.fallbackAgentId
+        : (target?.assigneeAgentId !== ownerAgentId ? ownerAgentId : "agent:coder");
+      let nextAssignee = ownerAgentId;
+      try {
+        nextAssignee = this.store.workspace.getAgent(fallbackId).id;
+      } catch {
+        nextAssignee = ownerAgentId;
+      }
+      this.store.reassignBackgroundTask(
+        resolved.taskId,
+        nextAssignee,
+        `老板拍板更换执行人继续处理。${note?.trim() ? `补充说明：${note.trim()}` : ""}`,
+      );
+      this.store.updateMatterMeta(rootId, {
+        recoveryAttempts: 0,
+        matterPhase: "running",
+        bossSummary: "已更换执行专家并重启该步骤",
+      });
+      this.callbacks.scheduleTick();
+      return;
+    }
+
+    // Default ("retry" or standard approval): reset recovery budget and resume work.
+    this.store.updateMatterMeta(rootId, {
+      recoveryAttempts: 0,
+      matterPhase: "running",
+      bossSummary: note?.trim()
+        ? `已按你的指示重启推进：${boundText(note.trim(), 110)}`
+        : "已收到你的拍板确认，负责人正在继续推进",
+    });
+    if (resolved.taskId) {
+      const target = this.store.background.findTask(resolved.taskId);
+      if (target && (target.status === "failed" || target.status === "stopped" || target.status === "interrupted")) {
+        const feedback = [
+          `老板已拍板（${chosenLabel}），请继续执行并解决此前阻塞。`,
+          ...(note?.trim() ? [`老板补充说明：${note.trim()}`] : []),
+        ].join("\n");
+        this.store.requeueTaskWithFeedback(target.id, feedback);
+        this.callbacks.scheduleTick();
+        return;
+      }
+    }
+    this.callbacks.scheduleTick();
+  }
+
+  /**
+   * Boss sends an ad-hoc instruction to a Matter's Lead Owner from the Task detail pane.
+   */
+  instructMatter(rootTaskId: string, instruction: string) {
+    const clean = instruction.trim();
+    if (!clean) throw new Error("补充指示不能为空。");
+    const target = this.store.background.task(rootTaskId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const matter = this.store.background.task(rootId);
+    const channelId = matter.channelId ?? "channel:secretary";
+    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID;
+
+    this.store.workspace.sendMail({
+      channelId,
+      taskId: rootId,
+      rootTaskId: rootId,
+      toAgentId: ownerAgentId,
+      kind: "boss_instruction",
+      subject: `老板补充指示：${matter.title}`,
+      body: clean,
+    });
+
+    this.store.updateMatterMeta(rootId, {
+      matterPhase: "running",
+      bossSummary: `已收到你的指示：${boundText(clean, 100)}`,
+    });
+
+    this.store.createBackgroundTask({
+      requestId: `boss-instruct:${rootId}:${randomUUID().slice(0, 8)}`,
+      title: `响应老板指示：${matter.title}`,
+      text: [
+        `老板针对事项「${matter.title}」（rootTaskId: ${rootId}）发来新的补充指示：`,
+        clean,
+        `请你作为牵头负责人评估是否需要调整子任务（可调用 team_plan_subtasks / team_retry_subtask / team_handoff）或直接更新交付结论。`,
+      ].join("\n\n"),
+      channelId,
+      assigneeAgentId: ownerAgentId,
+      parentTaskId: rootId,
+      rootTaskId: rootId,
+      taskKind: "recovery",
+      workspaceMode: "isolated_dir",
+      priority: (matter.priority ?? 0) + 4,
+    });
+
+    this.callbacks.onStateChange(channelId);
+    this.callbacks.scheduleTick();
+    return this.store.getMatterXray(rootId);
+  }
+
+  /**
+   * Emit a structured Boss Decision Card when recovery is exhausted or owner explicitly escalates.
+   */
+  escalateMatterToBoss(params: {
+    rootTaskId: string;
+    taskId?: string;
+    ownerAgentId: string;
+    title: string;
+    summary: string;
+    attempted?: string[];
+    options?: DecisionOption[];
+    detail?: Record<string, unknown>;
+  }): ApprovalRequest {
+    const matter = this.store.background.task(params.rootTaskId);
+    const channelId = matter.channelId ?? "channel:secretary";
+    const failedTask = params.taskId ? this.store.background.findTask(params.taskId) : undefined;
+
+    // Collect past recovery attempts from mailbox if not explicitly provided.
+    const attempted = params.attempted?.length
+      ? params.attempted
+      : this.store.workspace.listMail({ rootTaskId: matter.id, limit: 40 })
+          .filter((m) => m.kind === "failure_report" || m.kind === "recovery_action")
+          .slice(-5)
+          .map((m) => `${m.subject}：${boundText(m.body.replace(/\s+/g, " "), 140)}`);
+
+    const options = params.options?.length ? params.options : DEFAULT_ESCALATION_OPTIONS;
+
+    const approval = this.store.workspace.createApproval({
+      channelId,
+      taskId: params.taskId ?? matter.id,
+      rootTaskId: matter.id,
+      ...(failedTask?.runId ? { runId: failedTask.runId } : {}),
+      agentId: params.ownerAgentId,
+      actionKind: "owner_escalation",
+      title: params.title,
+      summary: params.summary,
+      attempted,
+      options,
+      detail: {
+        rootTaskId: matter.id,
+        failedTaskId: params.taskId,
+        ...(params.detail ?? {}),
+      },
+    });
+
+    this.store.workspace.sendMail({
+      channelId,
+      taskId: params.taskId ?? matter.id,
+      rootTaskId: matter.id,
+      fromAgentId: params.ownerAgentId,
+      kind: "escalation",
+      subject: `呈报老板拍板：${params.title}`,
+      body: params.summary,
+      metadata: { approvalId: approval.id, attempted, optionIds: options.map((o) => o.id) },
+    });
+
+    this.store.updateMatterMeta(matter.id, {
+      matterPhase: "needs_boss",
+      bossSummary: `待你拍板：${boundText(params.summary || params.title, 120)}`,
+    });
+
+    this.callbacks.onStateChange(channelId);
+    return approval;
+  }
+
+  /**
+   * Owner Recovery Loop: catch subtask failures/timeouts/review escalations before bothering the Boss!
+   */
+  triggerOwnerRecovery(rootTaskId: string, failedTask: BackgroundTask, reason: string) {
+    const matter = this.store.background.findTask(rootTaskId);
+    if (!matter || matter.matterPhase === "cancelled") return;
+    const channelId = matter.channelId ?? failedTask.channelId ?? "channel:secretary";
+    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID;
+    const { attempts, maxAttempts, exceeded } = this.store.incrementMatterRecoveryAttempts(matter.id);
+
+    this.store.workspace.sendMail({
+      channelId,
+      taskId: failedTask.id,
+      rootTaskId: matter.id,
+      fromAgentId: failedTask.assigneeAgentId,
+      toAgentId: ownerAgentId,
+      kind: "failure_report",
+      subject: `子步骤受阻（第 ${attempts}/${maxAttempts} 次自救）：${failedTask.title}`,
+      body: `子任务「${failedTask.title}」（taskId: ${failedTask.id}）未能顺利完成。\n原因：${reason}`,
+      metadata: { failedTaskId: failedTask.id, attempt: attempts, maxAttempts, error: reason },
+    });
+
+    if (exceeded) {
+      this.escalateMatterToBoss({
+        rootTaskId: matter.id,
+        taskId: failedTask.id,
+        ownerAgentId,
+        title: `「${matter.title}」在「${failedTask.title}」受阻，待你拍板`,
+        summary: `负责人在内部已完成 ${maxAttempts} 次自救仍无法自动恢复。最后一次失败原因：${boundText(reason, 280)}`,
+      });
+      return;
+    }
+
+    this.store.updateMatterMeta(matter.id, {
+      matterPhase: "recovering",
+      bossSummary: `负责人正在排查「${boundText(failedTask.title, 48)}」的异常并尝试恢复（${attempts}/${maxAttempts}）`,
+    });
+
+    const recoveryPrompt = [
+      `你是事项「${matter.title}」（rootTaskId: ${matter.id}）的牵头负责人，请内部排查并恢复以下受阻子任务（切勿直接向老板报错，当前为第 ${attempts}/${maxAttempts} 次内部自救）：`,
+      `- 受阻子任务：${failedTask.title}（taskId: ${failedTask.id}）`,
+      `- 原执行专家：${failedTask.assigneeAgentId ?? "未指定"}`,
+      `- 失败/阻塞原因：${reason}`,
+      `可用处理手段：`,
+      `1. 调用 team_retry_subtask（可补充更清晰的要求，或通过 reassignToAgentId 换一位更合适的专家重做）；`,
+      `2. 调用 team_plan_subtasks 调整拆解方案；`,
+      `3. 仅当确实需要老板提供业务决策、外部凭据或权限时，调用 team_escalate_to_boss 整理成 1 张带选项的决策卡呈报。`,
+    ].join("\n");
+
+    this.store.createBackgroundTask({
+      requestId: `recovery:${failedTask.id}:${attempts}:${randomUUID().slice(0, 8)}`,
+      title: `负责人内部排查：${failedTask.title}`,
+      text: recoveryPrompt,
+      channelId,
+      assigneeAgentId: ownerAgentId,
+      creatorAgentId: failedTask.assigneeAgentId,
+      parentTaskId: matter.id,
+      rootTaskId: matter.id,
+      taskKind: "recovery",
+      workspaceMode: "isolated_dir",
+      priority: (failedTask.priority ?? 0) + 5,
+    });
+
+    this.callbacks.onStateChange(channelId);
+    this.callbacks.scheduleTick();
+  }
+
+  private syncMatterAfterSubtaskProgress(rootTaskId: string, latestNote: string) {
+    const updated = this.store.recomputeMatterProgress(rootTaskId);
+    if (!updated || updated.taskKind !== "matter") return;
+    if (updated.matterPhase === "cancelled") return;
+    const subtasks = this.store.listSubtasksForMatter(rootTaskId, false).filter((s) => s.taskKind === "subtask");
+    const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId, status: "pending", limit: 1 });
+    if (pendingDecisions.length > 0) return;
+
+    if (subtasks.length > 0 && subtasks.every((s) => s.status === "completed")) {
+      this.store.updateMatterMeta(rootTaskId, {
+        matterPhase: "completed",
+        status: "completed",
+        finishedAt: Date.now(),
+        bossSummary: boundText(latestNote || `全部 ${subtasks.length} 项步骤已完成并汇总交付`, 140),
+      });
+    } else if (subtasks.length > 0) {
+      const done = updated.progressDone ?? 0;
+      const total = updated.progressTotal ?? subtasks.length;
+      const hasFailed = subtasks.some((s) => s.status === "failed" || s.status === "interrupted");
+      if (!hasFailed && updated.matterPhase !== "needs_boss") {
+        this.store.updateMatterMeta(rootTaskId, {
+          matterPhase: "running",
+          bossSummary: `已完成 ${done}/${total} 项步骤 · ${boundText(latestNote, 96)}`,
+        });
+      }
+    }
   }
 
   /**
@@ -89,21 +421,59 @@ export class TeamOrchestrator {
   }
 
   /**
-   * When a background task completes:
-   * - If it has a reviewerAgentId and has not yet been approved in the current round,
-   *   create a review round and spawn a review task for the reviewer agent.
-   * - Otherwise, notify downstream DAG dependents via tick!
+   * When a background task finishes:
+   * - On failure/interruption of a subtask -> route to Lead Owner Recovery Loop (never directly spam Boss!)
+   * - On completion with reviewer -> spawn review task (tagged taskKind='review', same rootTaskId)
+   * - On completion -> rollup parent Matter progress and wake downstream DAG dependents!
    */
   onTaskRunFinished(taskId: string, status: "completed" | "failed" | "stopped" | "interrupted", resultText: string) {
     const task = this.store.backgroundDetail(taskId, false).task;
     const channelId = task.channelId ?? "channel:general";
+    const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);
+    const isSubtask = task.taskKind === "subtask" && rootId !== task.id;
+    const isRecovery = task.taskKind === "recovery";
+    const isMatter = task.taskKind === "matter" || rootId === task.id;
+
     if (status !== "completed") {
+      if (isSubtask && (status === "failed" || status === "interrupted")) {
+        this.triggerOwnerRecovery(rootId, task, task.error || `任务状态异常（${status}）`);
+        return;
+      }
+      if (isRecovery && rootId !== task.id) {
+        const matter = this.store.background.findTask(rootId);
+        if (matter && (matter.recoveryAttempts ?? 0) >= (matter.maxRecoveryAttempts ?? 3)) {
+          this.escalateMatterToBoss({
+            rootTaskId: rootId,
+            taskId: task.id,
+            ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID,
+            title: `「${matter.title}」负责人排查失败，待你拍板`,
+            summary: task.error || "牵头负责人在内部自救时执行中断，请确认下一步方案。",
+          });
+        } else {
+          this.callbacks.onStateChange(channelId);
+        }
+        return;
+      }
+      if (isMatter) {
+        if (status === "stopped") {
+          this.store.updateMatterMeta(task.id, { matterPhase: "cancelled", bossSummary: "已停止该事项" });
+        } else {
+          this.escalateMatterToBoss({
+            rootTaskId: task.id,
+            taskId: task.id,
+            ownerAgentId: task.ownerAgentId ?? task.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID,
+            title: `「${task.title}」执行受阻，待你拍板`,
+            summary: task.error || `执行未能顺利完成（${status}）`,
+          });
+        }
+        return;
+      }
       this.callbacks.onStateChange(channelId);
       return;
     }
 
-    // Check if this completed task itself was a review task (nothing further to review).
-    if (task.reviewerAgentId && task.reviewerAgentId !== task.assigneeAgentId) {
+    // Check if this completed task itself needs review (skip review/recovery tasks).
+    if (task.taskKind !== "review" && task.taskKind !== "recovery" && task.reviewerAgentId && task.reviewerAgentId !== task.assigneeAgentId) {
       const reviews = this.store.workspace.listReviews(task.id);
       const latest = reviews.at(-1);
       if (!latest || latest.verdict !== "approved") {
@@ -120,6 +490,7 @@ export class TeamOrchestrator {
         this.store.workspace.sendMail({
           channelId,
           taskId: task.id,
+          rootTaskId: rootId,
           fromAgentId: task.assigneeAgentId,
           toAgentId: task.reviewerAgentId,
           kind: "review_request",
@@ -135,12 +506,53 @@ export class TeamOrchestrator {
           assigneeAgentId: task.reviewerAgentId,
           creatorAgentId: task.assigneeAgentId,
           parentTaskId: task.id,
+          rootTaskId: rootId,
+          taskKind: "review",
           workspaceMode: "isolated_dir",
           priority: (task.priority ?? 0) + 1,
         });
         this.callbacks.onStateChange(channelId);
         this.callbacks.scheduleTick();
         return;
+      }
+    }
+
+    // Roll up Matter progress cleanly.
+    if (isSubtask) {
+      this.syncMatterAfterSubtaskProgress(rootId, `已完成「${task.title}」`);
+    } else if (isMatter) {
+      const subtasks = this.store.listSubtasksForMatter(task.id, false).filter((s) => s.taskKind === "subtask");
+      this.store.recomputeMatterProgress(task.id);
+      if (subtasks.length > 0 && !subtasks.every((s) => s.status === "completed")) {
+        const done = subtasks.filter((s) => s.status === "completed").length;
+        this.store.updateMatterMeta(task.id, {
+          matterPhase: "running",
+          bossSummary: `已拆分为 ${subtasks.length} 项协作步骤（已完成 ${done}/${subtasks.length}）`,
+        });
+      } else {
+        const firstLine = resultText.trim().split(/\r?\n/, 1)[0] || "已完成并整理交付";
+        this.store.updateMatterMeta(task.id, {
+          matterPhase: "completed",
+          bossSummary: boundText(firstLine, 140),
+        });
+      }
+    } else if (isRecovery && rootId !== task.id) {
+      const matter = this.store.background.findTask(rootId);
+      const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
+      if (matter && matter.matterPhase === "recovering" && pendingDecisions.length === 0) {
+        this.store.workspace.sendMail({
+          channelId,
+          taskId: task.id,
+          rootTaskId: rootId,
+          fromAgentId: task.assigneeAgentId,
+          kind: "recovery_action",
+          subject: `负责人排查完成：${task.title}`,
+          body: boundText(resultText || "已完成排查并调整后续步骤。", 2_000),
+        });
+        this.store.updateMatterMeta(rootId, {
+          matterPhase: "running",
+          bossSummary: boundText(resultText.trim().split(/\r?\n/, 1)[0] || "负责人已完成排查并恢复推进", 140),
+        });
       }
     }
 
@@ -151,9 +563,10 @@ export class TeamOrchestrator {
 
   /**
    * Process a reviewer's verdict:
-   * - approved: mark review approved and wake downstream DAG tasks
+   * - approved: mark review approved, update Matter progress, and wake downstream DAG tasks
    * - changes_requested: if below maxReviewRounds, re-queue assignee task with review notes;
-   *   if at/above maxReviewRounds, automatically escalate to human!
+   * - escalated: if subtask of a Matter, route through Owner Recovery Loop first!
+   *   If standalone top-level task, preserve direct escalation marking.
    */
   submitReview(args: {
     taskId: string;
@@ -164,6 +577,7 @@ export class TeamOrchestrator {
   }): { review: TaskReview; action: "approved" | "requeued" | "escalated" } {
     const task = this.store.backgroundDetail(args.taskId, false).task;
     const channelId = task.channelId ?? "channel:general";
+    const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);
     const existing = this.store.workspace.listReviews(task.id).find((r) => r.verdict === "pending");
     const reviewRecord = existing ?? this.store.workspace.createReview({
       taskId: task.id,
@@ -175,6 +589,7 @@ export class TeamOrchestrator {
       this.store.workspace.sendMail({
         channelId,
         taskId: task.id,
+        rootTaskId: rootId,
         fromAgentId: args.reviewerAgentId,
         toAgentId: task.assigneeAgentId,
         kind: "review_verdict",
@@ -182,6 +597,14 @@ export class TeamOrchestrator {
         body: decided.summary || "审校已通过。",
         hopCount: decided.round,
       });
+      if (task.taskKind === "subtask" && rootId !== task.id) {
+        this.syncMatterAfterSubtaskProgress(rootId, `审校通过「${task.title}」`);
+      } else if (task.taskKind === "matter") {
+        this.store.updateMatterMeta(task.id, {
+          matterPhase: "completed",
+          bossSummary: boundText(decided.summary || "已通过质量审校并完成交付", 140),
+        });
+      }
       this.callbacks.onStateChange(channelId);
       this.callbacks.scheduleTick();
       return { review: decided, action: "approved" };
@@ -195,6 +618,7 @@ export class TeamOrchestrator {
       this.store.workspace.sendMail({
         channelId,
         taskId: task.id,
+        rootTaskId: rootId,
         fromAgentId: args.reviewerAgentId,
         toAgentId: task.assigneeAgentId,
         kind: "review_verdict",
@@ -208,18 +632,31 @@ export class TeamOrchestrator {
       return { review: decided, action: "requeued" };
     }
 
-    // Escalated to human (either explicitly or because review round hit maxReviewRounds)
+    // Escalated (either explicitly or because review round hit maxReviewRounds)
     const reason = `审校达到上限（第 ${decided.round} 轮）或主动升级，需要人工介入：${decided.summary}`;
+    this.store.markTaskEscalated(task.id, reason);
+
+    if (task.taskKind === "subtask" && rootId !== task.id) {
+      this.triggerOwnerRecovery(rootId, this.store.backgroundDetail(task.id, false).task, reason);
+      return { review: decided, action: "escalated" };
+    }
+
     this.store.workspace.sendMail({
       channelId,
       taskId: task.id,
+      rootTaskId: rootId,
       fromAgentId: args.reviewerAgentId,
       kind: "status",
       subject: `已升级人工处理：${task.title}`,
       body: reason,
       hopCount: decided.round,
     });
-    this.store.markTaskEscalated(task.id, reason);
+    if (task.taskKind === "matter") {
+      this.store.updateMatterMeta(task.id, {
+        matterPhase: "needs_boss",
+        bossSummary: `审校未通过，待你确认：${boundText(decided.summary || reason, 110)}`,
+      });
+    }
     this.callbacks.onStateChange(channelId);
     return { review: decided, action: "escalated" };
   }
@@ -239,6 +676,8 @@ export class TeamOrchestrator {
       assigneeAgentId: toAgentId,
       creatorAgentId: mail.fromAgentId,
       parentTaskId: mail.taskId,
+      rootTaskId: mail.rootTaskId,
+      taskKind: mail.rootTaskId ? "subtask" : "matter",
       workspaceMode: "isolated_dir",
     });
     this.callbacks.onStateChange(channelId);
