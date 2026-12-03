@@ -7,6 +7,7 @@ import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
+import { collectDagLineage, computeMatterDagLayout, formatDurationMs } from "../../src/shared/matter-dag-layout.ts";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-v2-"));
@@ -239,3 +240,131 @@ test("supports switching Secretary, creating Secretary topics, and sending Boss 
   assert.equal(bundle.secretaryAgentId, "agent:coordinator");
   assert.ok(Array.isArray(bundle.matters) && bundle.matters.some((m) => m.task.id === matter.task.id));
 });
+
+test("enriches matter_xray with per-task run metrics, tool executions, CLI log counts, reviews, and handoff artifacts", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const matter = engine.handle("matter_create", {
+    title: "上线性能优化专项",
+    text: "剖析瓶颈、完成优化并出审校报告",
+    ownerAgentId: "agent:coder",
+  });
+  const sub = store.createBackgroundTask({
+    requestId: "xray-sub-1",
+    title: "分析热点并产出报告",
+    text: "生成火焰图与分析文档",
+    channelId: DEFAULT_SECRETARY_CHANNEL_ID,
+    assigneeAgentId: "agent:coder",
+    reviewerAgentId: "agent:reviewer",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+
+  // Simulate a real run with tool execution, CLI log events, and a published handoff artifact
+  const started = store.begin({
+    requestId: "xray-run-1",
+    text: sub.text,
+    channelId: DEFAULT_SECRETARY_CHANNEL_ID,
+    agentId: "agent:coder",
+    connection: { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, sub.text, sub.id);
+  store.toolStart(started.id, "tool-1", "keyline_run_extension", "运行分析脚本", "{\"target\":\"cpu\"}");
+  store.toolEnd(started.id, "tool-1", "keyline_run_extension", undefined, "top hotspot: renderLoop (64%)");
+  store.event(started.id, "cli_log", { stream: "stdout", line: "[perf] sampled 1200 frames" });
+  store.event(started.id, "cli_log", { stream: "stdout", line: "[perf] report saved" });
+  const art = store.putArtifact(started.id, "perf-report.md", "text/markdown", Buffer.from("# Perf Report\nOK", "utf8"));
+  store.saveAssistant(started.id, started.assistantId, "已定位渲染主循环瓶颈并产出报告。");
+  store.finish(started.id, "completed");
+
+  store.workspace.sendMail({
+    channelId: DEFAULT_SECRETARY_CHANNEL_ID,
+    taskId: sub.id,
+    rootTaskId: matter.task.id,
+    fromAgentId: "agent:coder",
+    toAgentId: "agent:reviewer",
+    kind: "handoff",
+    subject: "性能分析报告交接",
+    body: "请重点核查采样结论与优化风险。",
+    artifactIds: [art.id],
+    metadata: { nextAction: "执行独立质量审校并反馈修改意见" },
+  });
+  const rev = store.workspace.createReview({ taskId: sub.id, reviewerAgentId: "agent:reviewer" });
+  store.workspace.decideReview(rev.id, "approved", "结论充分，指标可复现", []);
+
+  const xray = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.ok(xray.runsByTask?.[sub.id]);
+  assert.equal(xray.runsByTask[sub.id].runId, started.id);
+  assert.equal(xray.runsByTask[sub.id].tools.length, 1);
+  assert.equal(xray.runsByTask[sub.id].tools[0].label, "运行分析脚本");
+  assert.equal(xray.runsByTask[sub.id].cliLogCount, 2);
+  assert.ok(xray.runsByTask[sub.id].durationMs >= 0);
+  assert.equal(xray.reviewsByTask?.[sub.id]?.length, 1);
+  assert.equal(xray.reviewsByTask[sub.id][0].verdict, "approved");
+  assert.ok(xray.artifacts.some((a) => a.id === art.id));
+  assert.ok(xray.timeline.some((e) => e.kind === "subtask_event" && e.taskId === sub.id));
+  assert.ok(xray.timeline.some((e) => e.kind === "mail" && e.subKind === "handoff" && e.metadata?.nextAction?.includes("质量审校")));
+});
+
+test("computes layered DAG coordinates, QA review dashed links, and transitive lineage cleanly", () => {
+  const mk = (id, title, createdAt, extra = {}) => ({
+    id,
+    title,
+    text: title,
+    status: "completed",
+    createdAt,
+    updatedAt: createdAt,
+    taskKind: "subtask",
+    ...extra,
+  });
+  const a = mk("t-a", "需求调研", 100);
+  const b = mk("t-b", "后端接口实现", 200, { status: "running" });
+  const c = mk("t-c", "前端页面实现", 210, { status: "completed" });
+  const d = mk("t-d", "联调验收交付", 300, { status: "queued" });
+  const revB = mk("t-rev-b", "接口审校", 250, { taskKind: "review", parentTaskId: "t-b", status: "queued" });
+
+  const layout = computeMatterDagLayout(
+    [a, b, c, d, revB],
+    [
+      { fromTaskId: "t-a", toTaskId: "t-b" },
+      { fromTaskId: "t-a", toTaskId: "t-c" },
+      { fromTaskId: "t-b", toTaskId: "t-d" },
+      { fromTaskId: "t-c", toTaskId: "t-d" },
+      { fromTaskId: "t-a", toTaskId: "t-d" }, // skip-layer dependency
+    ],
+  );
+
+  assert.equal(layout.layerCount, 3);
+  const byId = new Map(layout.nodes.map((n) => [n.id, n]));
+  assert.equal(byId.get("t-a").layer, 0);
+  assert.equal(byId.get("t-b").layer, 1);
+  assert.equal(byId.get("t-c").layer, 1);
+  assert.equal(byId.get("t-d").layer, 2);
+  assert.equal(byId.get("t-rev-b").layer, 2);
+  assert.ok(byId.get("t-a").x < byId.get("t-b").x);
+  assert.ok(byId.get("t-b").x < byId.get("t-d").x);
+
+  const reviewEdge = layout.edges.find((e) => e.fromTaskId === "t-b" && e.toTaskId === "t-rev-b");
+  assert.ok(reviewEdge && reviewEdge.kind === "review");
+  assert.equal(layout.edges.length, 6);
+
+  // Transitive lineage for node B: upstream = {A}, downstream = {D, revB}
+  const lineage = collectDagLineage("t-b", layout.edges);
+  assert.deepEqual([...lineage.upstream], ["t-a"]);
+  assert.deepEqual([...lineage.downstream].sort(), ["t-d", "t-rev-b"]);
+  assert.ok(lineage.edgeKeys.has("t-a->t-b"));
+  assert.ok(lineage.edgeKeys.has("t-b->t-d"));
+  assert.ok(lineage.edgeKeys.has("t-b->t-rev-b"));
+  assert.equal(lineage.edgeKeys.has("t-a->t-c"), false);
+
+  assert.equal(formatDurationMs(400), "<1s");
+  assert.equal(formatDurationMs(12_400), "12s");
+  assert.equal(formatDurationMs(125_000), "2m 5s");
+});
+

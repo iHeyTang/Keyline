@@ -13,9 +13,10 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_AGENT_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
-  type ExtensionHandoff, type MatterPhase, type MatterSummary, type MatterTimelineItem, type MatterXray,
+  type ExtensionHandoff, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterXray,
   type Memory, type MessageReference, type Run,
-  type RunStatus, type RuntimeKind, type Send, type SendReceipt, type Snapshot, type ThinkingStep, type ToolExecution,
+  type RunStatus, type RuntimeKind, type Send, type SendReceipt, type Snapshot, type TaskReview,
+  type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 
 interface ArtifactRecord extends Artifact {
@@ -798,7 +799,25 @@ export class AgentStore {
         ...(m.metadata ? { metadata: m.metadata } : {}),
       });
     }
+    for (const sub of subtasks) {
+      if (sub.taskKind === "subtask" && sub.status === "completed" && sub.finishedAt !== undefined) {
+        const subArts = (sub.result?.artifacts ?? []).map((a) => a.id);
+        timeline.push({
+          id: `subtask-done:${sub.id}`,
+          kind: "subtask_event",
+          at: sub.finishedAt,
+          taskId: sub.id,
+          ...(sub.assigneeAgentId ? { fromAgentId: sub.assigneeAgentId } : {}),
+          subKind: "completed",
+          title: `已完成子任务：${sub.title}`,
+          body: sub.result?.text ? boundText(sub.result.text.trim(), 480) : (sub.error || "步骤已完成并放行下游依赖。"),
+          ...(subArts.length ? { artifactIds: subArts } : {}),
+        });
+      }
+    }
+    const reviewsByTask: Record<string, TaskReview[]> = {};
     for (const r of reviews) {
+      (reviewsByTask[r.taskId] ??= []).push(r);
       timeline.push({
         id: `review:${r.id}`,
         kind: "review",
@@ -831,10 +850,78 @@ export class AgentStore {
     }
     timeline.sort((a, b) => a.at - b.at);
 
+    // Aggregate per-task execution metrics, tool calls, and CLI log counts in batched queries.
+    const allTasks = [matter.task, ...subtasks];
+    const runIds = [...new Set(allTasks.map((t) => t.runId).filter((id): id is string => Boolean(id)))];
+    const runsByTask: Record<string, MatterRunSummary> = {};
+    if (runIds.length > 0) {
+      const runRows = this.db.prepare(`SELECT id, background_task_id AS taskId, agent_id AS agentId,
+        status, runtime_kind AS runtimeKind, created_at AS createdAt, updated_at AS updatedAt, error
+        FROM runs WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(runIds)) as {
+        id: string; taskId: string | null; agentId: string | null; status: RunStatus;
+        runtimeKind: RuntimeKind | null; createdAt: number; updatedAt: number; error: string | null;
+      }[];
+      const toolRows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error, input, output
+        FROM tool_executions WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC`)
+        .all(JSON.stringify(runIds)) as {
+          runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
+          error: string | null; input: string | null; output: string | null;
+        }[];
+      const cliCounts = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count
+        FROM events WHERE kind = 'cli_log' AND run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
+        .all(JSON.stringify(runIds)) as { runId: string; count: number }[];
+
+      const toolsByRun = new Map<string, ToolExecution[]>();
+      for (const tr of toolRows) {
+        const list = toolsByRun.get(tr.runId) ?? [];
+        list.push({
+          id: tr.id,
+          name: tr.name,
+          ...(tr.label ? { label: tr.label } : {}),
+          status: tr.status,
+          ...(tr.error ? { error: tr.error } : {}),
+          ...(tr.input ? { input: boundText(tr.input, 1_600) } : {}),
+          ...(tr.output ? { output: boundText(tr.output, 2_000) } : {}),
+        });
+        toolsByRun.set(tr.runId, list);
+      }
+      const cliCountByRun = new Map(cliCounts.map((c) => [c.runId, Number(c.count ?? 0)]));
+      const runById = new Map(runRows.map((r) => [r.id, r]));
+      const now = Date.now();
+      for (const t of allTasks) {
+        if (!t.runId) continue;
+        const r = runById.get(t.runId);
+        if (!r) continue;
+        const finishedAt = r.status === "running" ? undefined : (t.finishedAt ?? r.updatedAt);
+        runsByTask[t.id] = {
+          runId: r.id,
+          taskId: t.id,
+          ...(r.agentId ? { agentId: r.agentId } : {}),
+          status: r.status,
+          ...(r.runtimeKind ? { runtimeKind: r.runtimeKind } : {}),
+          startedAt: r.createdAt,
+          updatedAt: r.updatedAt,
+          ...(finishedAt !== undefined ? { finishedAt } : {}),
+          durationMs: Math.max(0, (finishedAt ?? now) - r.createdAt),
+          ...(r.error ? { error: r.error } : {}),
+          tools: toolsByRun.get(r.id) ?? [],
+          cliLogCount: cliCountByRun.get(r.id) ?? 0,
+        };
+      }
+    }
+
     const artifactMap = new Map<string, Artifact>();
     for (const art of matter.task.result?.artifacts ?? []) artifactMap.set(art.id, art);
     for (const sub of subtasks) {
       for (const art of sub.result?.artifacts ?? []) artifactMap.set(art.id, art);
+    }
+    for (const m of mails) {
+      for (const artId of m.artifactIds) {
+        if (artifactMap.has(artId)) continue;
+        try {
+          artifactMap.set(artId, this.artifact(artId));
+        } catch { /* ignore dangling artifact reference */ }
+      }
     }
 
     return {
@@ -844,6 +931,8 @@ export class AgentStore {
       timeline,
       decisions,
       artifacts: [...artifactMap.values()],
+      runsByTask,
+      reviewsByTask,
     };
   }
 

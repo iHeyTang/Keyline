@@ -262,6 +262,7 @@ export function GoalsTasksView({
   selectedTaskId,
   xrayByMatter,
   onSelectTask,
+  onOpenMatterXray,
   onLoadXray,
   onDiscoverCli,
   onResolveApproval,
@@ -285,6 +286,7 @@ export function GoalsTasksView({
   selectedTaskId: string | null;
   xrayByMatter: Record<string, MatterXray>;
   onSelectTask: (taskId: string | null) => void;
+  onOpenMatterXray: (rootTaskId: string, tab?: "overview" | "dag" | "handoff") => void;
   onLoadXray: (rootTaskId: string) => void;
   onDiscoverCli: () => void;
   onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
@@ -514,6 +516,7 @@ export function GoalsTasksView({
                           onSelectTask(matter.task.id);
                           onLoadXray(matter.task.id);
                         }}
+                        onDoubleClick={() => onOpenMatterXray(matter.task.id, "overview")}
                       >
                         <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(owner)} aria-hidden="true">
                           <span>{owner ? agentCode(owner) : "PM"}</span>
@@ -700,6 +703,16 @@ export function GoalsTasksView({
                   </div>
                 )}
 
+                <div className="pp-insp-actions" style={{ marginTop: 10, marginBottom: 4 }}>
+                  <button
+                    type="button"
+                    className="pp-btn-primary"
+                    onClick={() => onOpenMatterXray(selectedMatter.task.id, "dag")}
+                  >
+                    X 光透视详情（DAG · 协作实录）→
+                  </button>
+                </div>
+
                 {/* Collapsed-by-Default On-Demand X-Ray Preview */}
                 <details
                   className="pp-xray-disclosure"
@@ -708,9 +721,17 @@ export function GoalsTasksView({
                   }}
                 >
                   <summary>
-                    查看幕后详情（{selectedMatter.subtaskCount} 项子任务 · {edges.length} 条依赖 · {timeline.length} 条协作）
+                    快速预览幕后（{selectedMatter.subtaskCount} 子任务 · {edges.length} 依赖 · {timeline.length} 协作）
                   </summary>
                   <div className="pp-xray-body">
+                    <div className="pp-toolbar-inline" style={{ marginBottom: 4 }}>
+                      <button type="button" className="pp-text-link" onClick={() => onOpenMatterXray(selectedMatter.task.id, "dag")}>
+                        展开完整 DAG 图 →
+                      </button>
+                      <button type="button" className="pp-text-link" onClick={() => onOpenMatterXray(selectedMatter.task.id, "handoff")}>
+                        完整 Handoff 实录 →
+                      </button>
+                    </div>
                     <div className="pp-insp-heading">子任务与依赖关系</div>
                     {subtasks.length === 0 ? (
                       <div className="pp-empty-note" style={{ textAlign: "left", padding: "6px 0" }}>
