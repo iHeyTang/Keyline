@@ -203,27 +203,26 @@ export function GoalsTasksView({
 
   return (
     <div className="pp-view-shell">
-      <header className="pp-topbar">
-        <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-        <div className="pp-topbar-copy">
-          <h1 className="pp-topbar-title">任务与目标</h1>
-          <p className="pp-topbar-sub">
-            {activeGoal
-              ? `${activeGoal.title} · ${activeGoal.completedTasks}/${activeGoal.totalTasks} 已完成`
-              : `共 ${goals.length} 个目标 · ${tasks.length} 项任务记录${approvals.length > 0 ? ` · ${approvals.length} 项待审批` : ""}`}
-          </p>
-        </div>
-        <div className="pp-topbar-actions">
-          <Button variant="glass" onClick={onOpenNewGoal}>新建目标</Button>
-          <button type="button" className="pp-btn-primary"
-            onClick={() => onOpenNewTask(undefined, goalFilter !== "all" ? goalFilter : undefined)}>
-            + 派发任务
-          </button>
-        </div>
-      </header>
-
       <div className="pp-master-detail">
         <section className="pp-stage">
+          <header className="pp-pane-head">
+            <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
+            <div className="pp-pane-head-copy">
+              <h1 className="pp-pane-head-title">任务与目标</h1>
+              <p className="pp-pane-head-sub">
+                {activeGoal
+                  ? `${activeGoal.title} · ${activeGoal.completedTasks}/${activeGoal.totalTasks} 已完成`
+                  : `共 ${goals.length} 个目标 · ${tasks.length} 项任务记录${approvals.length > 0 ? ` · ${approvals.length} 项待审批` : ""}`}
+              </p>
+            </div>
+            <div className="pp-pane-head-actions">
+              <Button variant="glass" onClick={onOpenNewGoal}>新建目标</Button>
+              <button type="button" className="pp-btn-primary"
+                onClick={() => onOpenNewTask(undefined, goalFilter !== "all" ? goalFilter : undefined)}>
+                + 派发任务
+              </button>
+            </div>
+          </header>
           <div className="pp-scroll">
           {/* Compact Frosted Metrics Strip */}
           <div className="pp-metrics-grid">
@@ -638,36 +637,35 @@ export function TeamOrgView({
 
   return (
     <div className="pp-view-shell">
-      <header className="pp-topbar">
-        <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-        <div className="pp-topbar-copy">
-          <h1 className="pp-topbar-title">团队架构</h1>
-          <div className="pp-topbar-sub">
-            {providers.map((p, idx) => (
-              <Fragment key={p.id}>
-                {idx > 0 && <span className="pp-runtime-sep">·</span>}
-                <button type="button" className="pp-runtime-inline"
-                  title={p.available ? `点击使用 ${p.name} 新建成员` : `${p.name} 未检测到`}
-                  onClick={() => { if (p.available) onCreateAgent(p); }}>
-                  <span className="pp-dot" data-state={p.available ? "ready" : "offline"} />
-                  <span>{runtimeShortLabel(p)}</span>
-                </button>
-              </Fragment>
-            ))}
-          </div>
-        </div>
-        <div className="pp-topbar-actions">
-          <Button variant="glass" disabled={probing} onClick={onDiscoverCli}>
-            {probing ? "扫描中…" : "扫描 CLI"}
-          </Button>
-          <button type="button" className="pp-btn-primary" onClick={() => onCreateAgent()}>
-            + 新建成员
-          </button>
-        </div>
-      </header>
-
       <div className="pp-master-detail">
         <section className="pp-stage">
+          <header className="pp-pane-head">
+            <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
+            <div className="pp-pane-head-copy">
+              <h1 className="pp-pane-head-title">团队架构</h1>
+              <div className="pp-pane-head-sub">
+                {providers.map((p, idx) => (
+                  <Fragment key={p.id}>
+                    {idx > 0 && <span className="pp-runtime-sep">·</span>}
+                    <button type="button" className="pp-runtime-inline"
+                      title={p.available ? `点击使用 ${p.name} 新建成员` : `${p.name} 未检测到`}
+                      onClick={() => { if (p.available) onCreateAgent(p); }}>
+                      <span className="pp-dot" data-state={p.available ? "ready" : "offline"} />
+                      <span>{runtimeShortLabel(p)}</span>
+                    </button>
+                  </Fragment>
+                ))}
+              </div>
+            </div>
+            <div className="pp-pane-head-actions">
+              <Button variant="glass" disabled={probing} onClick={onDiscoverCli}>
+                {probing ? "扫描中…" : "扫描 CLI"}
+              </Button>
+              <button type="button" className="pp-btn-primary" onClick={() => onCreateAgent()}>
+                + 新建成员
+              </button>
+            </div>
+          </header>
           <div className="pp-scroll">
           {cliFeedback && (
             <div className="pp-feedback-banner" data-tone={cliFeedback.tone}>{cliFeedback.text}</div>
@@ -852,21 +850,20 @@ export function CapabilitiesView({
 
   return (
     <div className="pp-view-shell">
-      <header className="pp-topbar">
-        <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-        <div className="pp-topbar-copy">
-          <h1 className="pp-topbar-title">能力连接器</h1>
-          <p className="pp-topbar-sub">
-            原 Keyline 桌面工具全部内嵌为底层能力，共 {enabledCount}/{capabilities.length} 项启用
-          </p>
-        </div>
-        <div className="pp-topbar-actions">
-          <Button variant="glass" onClick={onImportCapability}>导入能力包…</Button>
-        </div>
-      </header>
-
       <div className="pp-master-detail">
         <section className="pp-stage">
+          <header className="pp-pane-head">
+            <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
+            <div className="pp-pane-head-copy">
+              <h1 className="pp-pane-head-title">能力连接器</h1>
+              <p className="pp-pane-head-sub">
+                原 Keyline 桌面工具全部内嵌为底层能力，共 {enabledCount}/{capabilities.length} 项启用
+              </p>
+            </div>
+            <div className="pp-pane-head-actions">
+              <Button variant="glass" onClick={onImportCapability}>导入能力包…</Button>
+            </div>
+          </header>
           <div className="pp-scroll">
           {capabilities.length === 0 ? (
             <div className="pp-section-card"><div className="pp-empty-note">未检测到已安装的桌面能力连接器。</div></div>
@@ -986,25 +983,24 @@ export function SettingsView({
 
   return (
     <div className="pp-view-shell">
-      <header className="pp-topbar">
-        <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-        <div className="pp-topbar-copy">
-          <h1 className="pp-topbar-title">系统设置</h1>
-          <p className="pp-topbar-sub">{currentTab[2]}</p>
-        </div>
-        <div className="pp-topbar-actions">
-          <SegmentedCapsule aria-label="系统设置分类">
-            {SETTINGS_TABS.map(([id, label]) => (
-              <Button key={id} variant="capsule" aria-pressed={page === id}
-                onClick={() => onChangePage(id)}>
-                {label}
-              </Button>
-            ))}
-          </SegmentedCapsule>
-        </div>
-      </header>
-
       <section className="pp-settings-stage" aria-label="系统设置">
+        <header className="pp-pane-head">
+          <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
+          <div className="pp-pane-head-copy">
+            <h1 className="pp-pane-head-title">系统设置</h1>
+            <p className="pp-pane-head-sub">{currentTab[2]}</p>
+          </div>
+          <div className="pp-pane-head-actions">
+            <SegmentedCapsule aria-label="系统设置分类">
+              {SETTINGS_TABS.map(([id, label]) => (
+                <Button key={id} variant="capsule" aria-pressed={page === id}
+                  onClick={() => onChangePage(id)}>
+                  {label}
+                </Button>
+              ))}
+            </SegmentedCapsule>
+          </div>
+        </header>
         <div className="pp-scroll">
           <div className="pp-settings-body">
             {page === "shortcuts" && <ShortcutPreferences />}

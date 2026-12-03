@@ -1162,45 +1162,11 @@ export function AgentWorkspaceWindow({
 
         {section === "chat" && (
           <div className="pp-view-shell">
-            <header className="pp-topbar">
-              <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-              <div className="pp-chat-head-lead">
-                {currentChannel?.kind === "team" ? (
-                  <span className="pp-conv-avatar" data-size="sm" data-tone="team" aria-hidden="true">
-                    <TeamAvatarIcon />
-                  </span>
-                ) : (
-                  <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(primaryAgent)} aria-hidden="true">
-                    <span>{primaryAgent ? agentCode(primaryAgent) : "AI"}</span>
-                    {primaryAgentDotState !== "ready" && <span className="pp-conv-dot" data-state={primaryAgentDotState} />}
-                  </span>
-                )}
-                <div className="pp-topbar-copy">
-                  <h2 className="pp-topbar-title">{currentChannel?.title ?? "通用助手"}</h2>
-                  <p className="pp-topbar-sub">
-                    {currentChannel?.kind === "team"
-                      ? `协作群聊 · ${currentChannel.members?.length ?? 1} 位成员 · 输入 @ 点名分工`
-                      : `${primaryAgent?.roleTitle || primaryAgent?.description || "全能个人助手"}${primaryProvider && primaryProvider.kind !== "builtin_api" ? ` · ${primaryProvider.name}` : ""}`}
-                  </p>
-                </div>
-              </div>
-              <div className="pp-topbar-actions">
-                {primaryAgent && (
-                  <Button variant="glass" onClick={() => openEditAgentModal(primaryAgent)}>
-                    编辑角色
-                  </Button>
-                )}
-                <button type="button" className="pp-btn-primary"
-                  onClick={() => openNewTaskModal(primaryAgent?.id)}>
-                  + 派为任务
-                </button>
-              </div>
-            </header>
-
             <div className="pp-chat-layout">
               {/* Inner Messages Sidebar: Search + Team Groups & AI Agents */}
               <aside className="pp-chat-sessions-pane" aria-label="协作群聊与 AI 助手">
                 <div className="pp-chat-sessions-search">
+                  <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
                   <label className="pp-chat-search">
                     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
                       <circle cx="7.2" cy="7.2" r="4.6" />
@@ -1327,6 +1293,40 @@ export function AgentWorkspaceWindow({
               </aside>
 
               <div className="pp-chat-main agent-view">
+                <header className="pp-pane-head">
+                  <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
+                  <div className="pp-chat-head-lead">
+                    {currentChannel?.kind === "team" ? (
+                      <span className="pp-conv-avatar" data-size="sm" data-tone="team" aria-hidden="true">
+                        <TeamAvatarIcon />
+                      </span>
+                    ) : (
+                      <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(primaryAgent)} aria-hidden="true">
+                        <span>{primaryAgent ? agentCode(primaryAgent) : "AI"}</span>
+                        {primaryAgentDotState !== "ready" && <span className="pp-conv-dot" data-state={primaryAgentDotState} />}
+                      </span>
+                    )}
+                    <div className="pp-pane-head-copy">
+                      <h2 className="pp-pane-head-title">{currentChannel?.title ?? "通用助手"}</h2>
+                      <p className="pp-pane-head-sub">
+                        {currentChannel?.kind === "team"
+                          ? `协作群聊 · ${currentChannel.members?.length ?? 1} 位成员 · 输入 @ 点名分工`
+                          : `${primaryAgent?.roleTitle || primaryAgent?.description || "全能个人助手"}${primaryProvider && primaryProvider.kind !== "builtin_api" ? ` · ${primaryProvider.name}` : ""}`}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="pp-pane-head-actions">
+                    {primaryAgent && (
+                      <Button variant="glass" onClick={() => openEditAgentModal(primaryAgent)}>
+                        编辑角色
+                      </Button>
+                    )}
+                    <button type="button" className="pp-btn-primary"
+                      onClick={() => openNewTaskModal(primaryAgent?.id)}>
+                      + 派为任务
+                    </button>
+                  </div>
+                </header>
 
               {pendingApprovals.length > 0 && (() => {
                 const topApproval = pendingApprovals[0]!;
