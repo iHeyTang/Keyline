@@ -758,7 +758,7 @@ export class AgentStore {
     const subtasksPreview = (this.db.prepare(`SELECT id, title, status, task_kind AS taskKind, assignee_agent_id AS assigneeAgentId
       FROM background_tasks
       WHERE root_task_id = ? AND id != ? AND task_kind IN ('subtask', 'review')
-      ORDER BY created_at ASC LIMIT 24`).all(task.id, task.id) as {
+      ORDER BY created_at ASC, rowid ASC LIMIT 24`).all(task.id, task.id) as {
       id: string; title: string; status: BackgroundTask["status"]; taskKind: TaskKind | null; assigneeAgentId: string | null;
     }[]).map((row) => ({
       id: row.id,
