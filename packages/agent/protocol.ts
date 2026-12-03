@@ -89,6 +89,55 @@ export interface ToolRegistryRecord {
   updatedAt: number;
 }
 
+export interface ToolRegistryInput {
+  id?: string;
+  slug: string;
+  title: string;
+  description?: string;
+  sourceKind: ToolSourceKind;
+  version?: string;
+  authorAgentId?: string;
+  sourceRef?: string;
+  packageDir?: string;
+  hasCustomView?: boolean;
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  permissions?: string[];
+  contextRules?: AgentContextRules;
+  showInLauncher?: boolean;
+  enabled?: boolean;
+}
+
+export interface BuiltinToolSyncItem {
+  id: string;
+  title: string;
+  description?: string;
+  hasCustomView?: boolean;
+  inputSchema?: Record<string, unknown>;
+  permissions?: string[];
+  enabled?: boolean;
+}
+
+export interface ToolRunResult {
+  toolId: string;
+  slug: string;
+  actor: "human" | "agent";
+  output: unknown;
+  artifacts: (Artifact & { previewLink?: string })[];
+  durationMs: number;
+}
+
+export interface ExtensionCommandDescriptor {
+  id: string;
+  name: string;
+  label: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  sideEffect: "read" | "write";
+  runtime: "sandbox" | "web";
+  attachmentArguments?: string[];
+}
+
 export interface ToolDraftRecord {
   id: string;
   targetToolId?: string;

@@ -26,6 +26,7 @@ interface CustomExtensionViewProps {
   primaryLanguage?: string;
   state?: JsonValue;
   standalone?: boolean;
+  embedded?: boolean;
   canOpenAgent: boolean;
   canCopy: boolean;
   canWriteImage?: boolean;
@@ -88,7 +89,7 @@ function validHostsText(value: unknown): value is string {
 }
 
 export function CustomExtensionView({
-  extensionId, title, tool, input, layout, context, searchContext, primaryLanguage, state, standalone,
+  extensionId, title, tool, input, layout, context, searchContext, primaryLanguage, state, standalone, embedded,
   canOpenAgent, canCopy, canWriteImage, canCaptureClipboard, canGenerateText, canPickColor, canSaveFiles, canUseRecords, canSearchFiles,
   canManageHosts, canManageMole, canManageHomebrew,
   onBack, onReady, onUse, onSaveViewState,
@@ -392,7 +393,18 @@ export function CustomExtensionView({
     canManageMole, canManageHomebrew, context, extensionId,
     frame, input, layout, moleMonitor, onBack, primaryLanguage, recordBridge, searchContext, state]);
 
-  useExtensionEscape(onBack);
+  useExtensionEscape(embedded ? undefined : onBack);
+
+  if (embedded) {
+    return (
+      <div className="custom-extension-view custom-extension-view-embedded">
+        {loadError && <p className="custom-extension-error keyline-error-text" role="alert">扩展页面加载超时。</p>}
+        <iframe ref={body} className="custom-extension-body" title={`${title}内容`}
+          sandbox="allow-scripts" referrerPolicy="no-referrer"
+          src={urlFor(extensionId, tool.entry, frame.token)} />
+      </div>
+    );
+  }
 
   return (
     <main className="launcher custom-extension-view">

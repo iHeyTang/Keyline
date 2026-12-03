@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
+import { runMicroToolSandbox } from "./micro-tool-runner.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentProfile, type ApprovalActionKind, type ChannelRole, type DecisionOption,
@@ -498,6 +499,32 @@ export class LocalMcpBridge {
     if (policy.extensions) {
       tools.push(
         {
+          name: "keyline_list_tools",
+          description: "List enabled Keyline Dual-Use Micro-Tools (builtin extensions, community packages, and agent-authored tools) allowed for this agent, including their JSON Schema inputs.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              query: { type: "string" },
+              sourceKind: { type: "string", enum: ["builtin", "agent_authored", "community_package", "community_mcp"] },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "keyline_run_tool",
+          description: "Execute a registered Keyline Dual-Use Micro-Tool by toolId or slug with structured JSON input. Works for sandboxed micro-tool packages and builtin extension commands.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              toolId: { type: "string" },
+              input: { type: "object" },
+              command: { type: "string", description: "Required only when calling a declared command on a builtin Keyline extension." },
+            },
+            required: ["toolId"],
+            additionalProperties: false,
+          },
+        },
+        {
           name: "keyline_list_extensions",
           description: "List enabled Keyline extensions allowed for this agent.",
           inputSchema: {
@@ -954,6 +981,118 @@ export class LocalMcpBridge {
         return saved.record;
       }
 
+      case "keyline_list_tools": {
+        const allowAll = grant.agent.extensionIds.includes("*");
+        const allowedSet = new Set(grant.agent.extensionIds);
+        const rawSource = typeof args.sourceKind === "string" ? args.sourceKind : undefined;
+        const sourceKind = rawSource === "builtin" || rawSource === "agent_authored"
+          || rawSource === "community_package" || rawSource === "community_mcp"
+          ? rawSource : undefined;
+        const tools = ws.listTools({
+          enabledOnly: true,
+          ...(sourceKind ? { sourceKind } : {}),
+          ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
+        }).filter((tool) => allowAll || allowedSet.has(tool.id) || allowedSet.has(tool.slug));
+        return {
+          tools: tools.map((tool) => ({
+            id: tool.id,
+            slug: tool.slug,
+            title: tool.title,
+            description: tool.description,
+            sourceKind: tool.sourceKind,
+            version: tool.version,
+            hasCustomView: tool.hasCustomView,
+            inputSchema: tool.inputSchema,
+            permissions: tool.permissions,
+            humanRunCount: tool.humanRunCount,
+            agentRunCount: tool.agentRunCount,
+          })),
+        };
+      }
+
+      case "keyline_run_tool": {
+        const toolId = String(args.toolId ?? "").trim();
+        if (!toolId) throw new Error("请提供小工具标识（toolId 或 slug）。");
+        const tool = ws.getTool(toolId);
+        if (!tool.enabled) throw new Error(`小工具「${tool.title}」当前已停用。`);
+        const allowAll = grant.agent.extensionIds.includes("*");
+        if (!allowAll && !grant.agent.extensionIds.includes(tool.id) && !grant.agent.extensionIds.includes(tool.slug)) {
+          throw new Error(`当前智能体未被授权使用小工具：${tool.title}`);
+        }
+        const input = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
+          ? args.input : {}) as Record<string, unknown>;
+        if (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored") {
+          try {
+            const ran = await runMicroToolSandbox(tool, input, { actor: "agent" });
+            const artifacts = ran.artifacts.map((art) =>
+              this.store.putArtifact(
+                grant.runId,
+                art.name,
+                art.mimeType,
+                art.text !== undefined ? Buffer.from(art.text, "utf8") : Buffer.from(art.base64 ?? "", "base64"),
+              ),
+            );
+            ws.recordToolRun(tool.id, "agent", null);
+            return {
+              toolId: tool.id,
+              slug: tool.slug,
+              actor: "agent",
+              output: ran.output,
+              artifacts: artifacts.map((a) => ({ ...a, previewLink: `keyline://artifact/${a.id}` })),
+              durationMs: ran.durationMs,
+            };
+          } catch (err) {
+            ws.recordToolRun(tool.id, "agent", errorMessage(err));
+            throw err;
+          }
+        }
+        if (tool.sourceKind === "builtin") {
+          const command = typeof args.command === "string" ? args.command.trim() : "";
+          if (!command) throw new Error("调用内置扩展需要提供具体的 command 名称。");
+          const definitions = await this.callbacks.hostCall("tool.list", { runId: grant.runId, extensionId: tool.id }) as ToolDefinition[];
+          const target = Array.isArray(definitions) ? definitions.find((item) => item.name === command) : undefined;
+          const isReadOnly = target ? target.sideEffect === "read" : false;
+          if (!isReadOnly) {
+            const decision = await this.callbacks.requestApproval({
+              channelId: grant.channelId,
+              taskId: grant.taskId,
+              runId: grant.runId,
+              agentId: grant.agentId,
+              actionKind: "extension_write",
+              title: `执行工具写操作：${tool.title} (${command})`,
+              detail: { toolId: tool.id, command, input },
+            });
+            if (decision !== "approved") throw new Error("用户拒绝了此工具写操作。");
+          }
+          const startedAt = Date.now();
+          try {
+            const reply = await this.callbacks.hostCall("tool.call", {
+              name: command,
+              extensionId: tool.id,
+              arguments: input,
+              runId: grant.runId,
+              ...(isReadOnly ? { readOnly: true } : {}),
+            }) as HostToolResult;
+            const artifacts = (reply?.artifacts ?? []).map((artifact) =>
+              this.store.putArtifact(grant.runId, artifact.name, artifact.mimeType,
+                "text" in artifact ? Buffer.from(artifact.text, "utf8") : Buffer.from(artifact.base64, "base64")));
+            ws.recordToolRun(tool.id, "agent", null);
+            return {
+              toolId: tool.id,
+              slug: tool.slug,
+              actor: "agent",
+              output: reply?.output ?? null,
+              artifacts: artifacts.map((a) => ({ ...a, previewLink: `keyline://artifact/${a.id}` })),
+              durationMs: Math.max(1, Date.now() - startedAt),
+            };
+          } catch (err) {
+            ws.recordToolRun(tool.id, "agent", errorMessage(err));
+            throw err;
+          }
+        }
+        throw new Error(`工具「${tool.title}」的来源类型（${tool.sourceKind}）暂未配置运行器。`);
+      }
+
       case "keyline_list_extensions": {
         const result = await this.callbacks.hostCall("extension.list", {
           runId: grant.runId,
@@ -1000,6 +1139,7 @@ export class LocalMcpBridge {
           runId: grant.runId,
           ...(isReadOnly ? { readOnly: true } : {}),
         }) as HostToolResult;
+        ws.recordToolRun(extensionId, "agent", null);
         const artifacts = (reply?.artifacts ?? []).map((artifact) =>
           this.store.putArtifact(grant.runId, artifact.name, artifact.mimeType,
             "text" in artifact ? Buffer.from(artifact.text, "utf8") : Buffer.from(artifact.base64, "base64")));

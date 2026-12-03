@@ -46,7 +46,10 @@ pub(crate) fn allows_extension(window: &WebviewWindow, extension_id: &str) -> bo
 }
 
 pub(crate) fn allows_launcher_extension(window: &WebviewWindow, extension_id: &str) -> bool {
-    window.label() == "launcher" || pinned::allows_extension(window, extension_id)
+    matches!(
+        window.label(),
+        "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    ) || pinned::allows_extension(window, extension_id)
 }
 
 #[derive(Default)]

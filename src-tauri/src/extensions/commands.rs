@@ -652,6 +652,58 @@ pub(crate) fn dispatch_with_effect(
     )
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HumanCommandDescriptor {
+    id: String,
+    name: String,
+    label: String,
+    description: String,
+    parameters: Parameters,
+    side_effect: &'static str,
+    runtime: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attachment_arguments: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn extension_list_commands(
+    window: WebviewWindow,
+    extension_id: String,
+) -> Result<Vec<HumanCommandDescriptor>, String> {
+    if !super::allows_extension(&window, &extension_id) {
+        return Err("当前窗口无法查看扩展命令。".into());
+    }
+    if !packages::valid_id(&extension_id) {
+        return Err("扩展标识无效。".into());
+    }
+    super::extension_job(window.app_handle().clone(), move |app| {
+        let entries = registry(app, &extension_id)?;
+        Ok(entries
+            .into_iter()
+            .filter(|entry| !entry.legacy_agent_entry)
+            .map(|entry| HumanCommandDescriptor {
+                id: entry.command.id,
+                name: entry.name,
+                label: entry.command.label,
+                description: entry.command.description,
+                parameters: entry.command.parameters,
+                side_effect: match entry.command.side_effect {
+                    SideEffect::None => "read",
+                    SideEffect::ClipboardWriteText | SideEffect::SystemChange => "write",
+                },
+                runtime: if entry.command.runtime == Runtime::Web {
+                    "web"
+                } else {
+                    "sandbox"
+                },
+                attachment_arguments: entry.command.attachments,
+            })
+            .collect())
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn extension_run_command(
     window: WebviewWindow,

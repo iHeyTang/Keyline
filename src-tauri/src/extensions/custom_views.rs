@@ -37,7 +37,10 @@ const MAX_ENTRIES: usize = 256;
 const MAX_DEPTH: usize = 8;
 
 pub(super) fn allowed_window(label: &str) -> bool {
-    matches!(label, "launcher" | "context")
+    matches!(
+        label,
+        "launcher" | "context" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    )
 }
 
 fn safe_segment(segment: &str) -> bool {
@@ -530,5 +533,14 @@ mod tests {
         ));
         fs::write(source.path().join("forbidden.exe"), "other data").unwrap();
         assert!(stage_bundle(source.path(), destination.path(), "index.html").is_err());
+    }
+
+    #[test]
+    fn allows_workspace_window_for_dual_use_custom_views() {
+        assert!(allowed_window("launcher"));
+        assert!(allowed_window("context"));
+        assert!(allowed_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL));
+        assert!(!allowed_window("settings"));
+        assert!(!allowed_window("extensions"));
     }
 }

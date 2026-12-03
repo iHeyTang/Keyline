@@ -68,7 +68,7 @@ function openPackage(
       tool, input: searchContext?.query ?? context?.selectedText ?? undefined,
       layout: context && surface === "launcher" ? search?.layout ?? target.layout : target.layout,
       context, searchContext, onBack, onReady, onUse, primaryLanguage, state: state === undefined ? target.state : state,
-      standalone: surface === "pinned", onSaveViewState,
+      standalone: surface === "pinned", embedded: surface === "workspace", onSaveViewState,
       canOpenAgent: capabilities.includes("agent.open"),
       canCopy: capabilities.includes("clipboard.writeText"),
       canWriteImage: capabilities.includes("clipboard.writeImage"),
