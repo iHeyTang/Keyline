@@ -36,7 +36,7 @@ export type PackageViewCommand = MenuEntry & {
     onReady?(): void;
     onUse?(): void;
     onSaveViewState?(state: JsonValue): void;
-    surface: "context" | "launcher" | "pinned";
+    surface: "context" | "launcher" | "pinned" | "workspace";
     state?: JsonValue;
   }): ReactElement;
 };

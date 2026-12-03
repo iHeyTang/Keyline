@@ -1,6 +1,7 @@
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Message, TextContent, UserMessage } from "@earendil-works/pi-ai";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, tokenLimit, type TopicComparisonItem } from "./context.ts";
 import { summarizeContext } from "./context-summary.ts";
 import { applyRollup, rollupRecords, type ContextInput, type ContextRollup } from "./context-rollup.ts";
@@ -23,8 +24,10 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
   type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type GoalInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
   type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
+  type BuiltinToolSyncItem, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
 } from "./protocol.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { importMicroToolPackage, runMicroToolSandbox } from "./micro-tool-runner.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
 import { AcpLocalAdapter, CliProcessAdapter, discoverKnownLocalProviders, probeLocalProvider } from "./runtime-adapter.ts";
 import { collectOutputArtifacts, prepareExecutionWorkspace } from "./workspace-isolation.ts";
@@ -471,9 +474,72 @@ export class AgentEngine {
           allTasks: this.store.listAllBackgroundTasks(80),
           schedules: this.store.listTaskSchedules(),
           activity: this.store.workspace.listActivityFeed(40),
+          tools: this.store.workspace.listTools(),
           activeRunCounts: this.activeCounts(),
           snapshot: this.snapshot(undefined, activeChannel),
         };
+      }
+      case "tools_list": {
+        const rawSource = typeof args.sourceKind === "string" ? args.sourceKind : undefined;
+        const sourceKind = rawSource === "builtin" || rawSource === "agent_authored"
+          || rawSource === "community_package" || rawSource === "community_mcp"
+          ? rawSource as ToolSourceKind : undefined;
+        return this.store.workspace.listTools({
+          ...(sourceKind ? { sourceKind } : {}),
+          ...(args.enabledOnly === true ? { enabledOnly: true } : {}),
+          ...(args.showInLauncherOnly === true ? { showInLauncherOnly: true } : {}),
+          ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
+        });
+      }
+      case "tool_upsert": {
+        const saved = this.store.workspace.upsertTool(args as unknown as ToolRegistryInput);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "tool_set_enabled": {
+        if (typeof args.enabled !== "boolean") throw new Error("工具启停状态无效。");
+        const saved = this.store.workspace.setToolEnabled(validation(args.id, "工具标识", 120), args.enabled);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "tool_set_launcher": {
+        if (typeof args.showInLauncher !== "boolean") throw new Error("闪派可见性参数无效。");
+        const saved = this.store.workspace.setToolLauncherVisibility(validation(args.id, "工具标识", 120), args.showInLauncher);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "tool_delete": {
+        const res = this.store.workspace.deleteTool(validation(args.id, "工具标识", 120));
+        this.publish(this.snapshot());
+        return res;
+      }
+      case "tools_sync_builtins": {
+        const items = Array.isArray(args.items) ? args.items as BuiltinToolSyncItem[] : [];
+        return this.store.workspace.syncBuiltinTools(items);
+      }
+      case "tool_import_package": {
+        const sourceDir = validation(args.sourceDir, "微工具文件夹路径", 1024).trim();
+        const rootToolsDir = join(this.store.dataDir, "micro-tools");
+        const input = importMicroToolPackage(sourceDir, rootToolsDir, "community_package");
+        const saved = this.store.workspace.upsertTool(input);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "tool_run": {
+        const toolId = validation(args.toolId, "工具标识", 120).trim();
+        const input = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
+          ? args.input : {}) as Record<string, unknown>;
+        const actor = args.actor === "agent" ? "agent" : "human";
+        const command = typeof args.command === "string" && args.command.trim() ? args.command.trim() : undefined;
+        return this.executeRegisteredTool({ toolId, input, actor, command }).then((result) => {
+          this.publish(this.snapshot());
+          return result;
+        });
+      }
+      case "tool_record_human_run": {
+        const toolId = validation(args.toolId, "工具标识", 120).trim();
+        const errText = typeof args.error === "string" && args.error.trim() ? args.error.trim() : null;
+        return this.store.workspace.recordToolRun(toolId, "human", errText) ?? null;
       }
       case "agent_set_secretary": {
         const saved = this.store.workspace.setSecretaryAgent(validation(args.agentId, "总秘书智能体标识", 64));
@@ -2451,7 +2517,156 @@ export class AgentEngine {
       );
     }
 
+    const hasCustomMicroTools = agentProfile.mcpPolicy.extensions !== false
+      && this.store.workspace.listTools({ enabledOnly: true }).some((t) => t.sourceKind !== "builtin");
+    if (hasCustomMicroTools) {
+      tools.push(
+        {
+          name: "keyline_list_tools",
+          label: "查看可用小工具",
+          description: "List enabled Keyline Dual-Use Micro-Tools (builtin extensions, community packages, and agent-authored tools) allowed for this agent, including JSON Schema inputs.",
+          parameters: toolSchema({
+            query: { type: "string", description: "Optional search keyword." },
+            sourceKind: { type: "string", enum: ["builtin", "agent_authored", "community_package", "community_mcp"] },
+          }),
+          execute: async (_id, raw, signal) => {
+            signal?.throwIfAborted();
+            const args = raw as Record<string, unknown>;
+            const allowAll = agentProfile.extensionIds.includes("*");
+            const allowedSet = new Set(agentProfile.extensionIds);
+            const rawSource = typeof args.sourceKind === "string" ? args.sourceKind : undefined;
+            const sourceKind = rawSource === "builtin" || rawSource === "agent_authored"
+              || rawSource === "community_package" || rawSource === "community_mcp"
+              ? rawSource as ToolSourceKind : undefined;
+            const list = this.store.workspace.listTools({
+              enabledOnly: true,
+              ...(sourceKind ? { sourceKind } : {}),
+              ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
+            }).filter((tool) => allowAll || allowedSet.has(tool.id) || allowedSet.has(tool.slug));
+            return textReply(JSON.stringify({
+              tools: list.map((tool) => ({
+                id: tool.id,
+                slug: tool.slug,
+                title: tool.title,
+                description: tool.description,
+                sourceKind: tool.sourceKind,
+                inputSchema: tool.inputSchema,
+                permissions: tool.permissions,
+              })),
+            }));
+          },
+        },
+        {
+          name: "keyline_run_tool",
+          label: "运行小工具",
+          description: "Run a registered Keyline Dual-Use Micro-Tool by toolId or slug with structured JSON input.",
+          parameters: toolSchema({
+            toolId: { type: "string", description: "Tool ID or slug from keyline_list_tools." },
+            input: { type: "object", description: "Structured JSON input matching the tool's inputSchema." },
+            command: { type: "string", description: "Command name when calling a builtin extension." },
+          }, ["toolId"]),
+          replay: "never",
+          execute: async (_id, raw, signal) => {
+            signal?.throwIfAborted();
+            const args = raw as Record<string, unknown>;
+            const toolId = validation(args.toolId, "工具标识", 120).trim();
+            const tool = this.store.workspace.getTool(toolId);
+            const allowAll = agentProfile.extensionIds.includes("*");
+            if (!allowAll && !agentProfile.extensionIds.includes(tool.id) && !agentProfile.extensionIds.includes(tool.slug)) {
+              throw new Error(`当前智能体未被授权使用小工具：${tool.title}`);
+            }
+            const input = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
+              ? args.input : {}) as Record<string, unknown>;
+            const command = typeof args.command === "string" && args.command.trim() ? args.command.trim() : undefined;
+            const res = await this.executeRegisteredTool({
+              toolId: tool.id,
+              input,
+              actor: "agent",
+              runId: active.id,
+              command,
+            });
+            return textReply(JSON.stringify(res));
+          },
+        },
+      );
+    }
+
     return tools;
+  }
+
+  private async executeRegisteredTool(params: {
+    toolId: string;
+    input: Record<string, unknown>;
+    actor: "human" | "agent";
+    runId?: string | null;
+    command?: string;
+  }): Promise<ToolRunResult> {
+    const tool = this.store.workspace.getTool(params.toolId);
+    if (!tool.enabled) {
+      throw new Error(`小工具「${tool.title}」当前已停用，请先启用。`);
+    }
+    if (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored") {
+      try {
+        const ran = await runMicroToolSandbox(tool, params.input, { actor: params.actor });
+        const artifacts = ran.artifacts.map((art) => {
+          const saved = this.store.putArtifact(
+            params.runId ?? null,
+            art.name,
+            art.mimeType,
+            art.text !== undefined ? Buffer.from(art.text, "utf8") : Buffer.from(art.base64 ?? "", "base64"),
+          );
+          return { ...saved, previewLink: `keyline://artifact/${saved.id}` };
+        });
+        this.store.workspace.recordToolRun(tool.id, params.actor, null);
+        return {
+          toolId: tool.id,
+          slug: tool.slug,
+          actor: params.actor,
+          output: ran.output,
+          artifacts,
+          durationMs: ran.durationMs,
+        };
+      } catch (err) {
+        this.store.workspace.recordToolRun(tool.id, params.actor, errorMessage(err));
+        throw err;
+      }
+    }
+    if (tool.sourceKind === "builtin") {
+      if (!params.command) {
+        throw new Error(`内置扩展「${tool.title}」需要指定命令名称或直接在交互界面中运行。`);
+      }
+      const startedAt = Date.now();
+      try {
+        const reply = await this.host("tool.call", {
+          name: params.command,
+          extensionId: tool.id,
+          arguments: params.input,
+          runId: params.runId ?? `human-tool:${Date.now()}`,
+        }) as HostToolResult;
+        const artifacts = (reply?.artifacts ?? []).map((artifact) => {
+          const saved = this.store.putArtifact(
+            params.runId ?? null,
+            artifact.name,
+            artifact.mimeType,
+            "text" in artifact ? Buffer.from(artifact.text, "utf8") : decodeUpload(artifact.base64, MAX_COMMAND_IMAGE_BYTES),
+          );
+          return { ...saved, previewLink: `keyline://artifact/${saved.id}` };
+        });
+        this.store.workspace.recordToolRun(tool.id, params.actor, null);
+        return {
+          toolId: tool.id,
+          slug: tool.slug,
+          actor: params.actor,
+          output: reply?.output ?? null,
+          artifacts,
+          durationMs: Math.max(1, Date.now() - startedAt),
+        };
+      } catch (err) {
+        this.store.workspace.recordToolRun(tool.id, params.actor, errorMessage(err));
+        throw err;
+      }
+    }
+    throw new Error(`工具「${tool.title}」的来源类型（${tool.sourceKind}）暂未配置运行器。`);
   }
 
   private backgroundTools(
@@ -2969,6 +3184,7 @@ export class AgentEngine {
           reply = await this.host("tool.call", { name: tool.name, extensionId, arguments: args, runId,
             ...(bytes ? { attachments } : {}), ...(tool.sideEffect === "read" ? { readOnly: true } : {}),
             ...(active.backgroundTaskId ? { background: true } : {}) }) as HostToolResult;
+          this.store.workspace.recordToolRun(extensionId, "agent", null);
         } finally {
           active.interactiveOperation = false;
         }

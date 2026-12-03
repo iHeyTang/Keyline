@@ -11,7 +11,7 @@ import type {
   ActivityFeedItem, AgentContextResource, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact,
   BackgroundTask, Channel, ExtensionHandoff, GoalRecord, GoalStatus, LightBrainConfig,
   MailboxMessage, MatterSummary, MatterXray,
-  Run, RuntimeProviderRecord, Snapshot, TaskSchedule, WorkspacePolicy,
+  Run, RuntimeProviderRecord, Snapshot, TaskSchedule, ToolRegistryRecord, WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
@@ -22,10 +22,11 @@ import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentRunError } from "./AgentRunError";
 import {
-  agentCode, agentTone, CapabilitiesView, DecisionCard, GoalsTasksView, MATTER_PHASE_META, SettingsView, TeamOrgView,
+  agentCode, agentTone, DecisionCard, GoalsTasksView, MATTER_PHASE_META, SettingsView, TeamOrgView,
   type CapabilityItem, type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
 import { MatterXrayView, type XrayTab } from "./MatterXrayView";
+import { ToolsCenterView } from "./ToolsCenterView";
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
@@ -56,6 +57,7 @@ interface WorkspaceBundle {
   allTasks?: BackgroundTask[];
   schedules?: TaskSchedule[];
   activity?: ActivityFeedItem[];
+  tools?: ToolRegistryRecord[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   snapshot: Snapshot;
 }
@@ -66,6 +68,7 @@ interface WorkspaceOpenTarget {
   channelId?: string;
   agentId?: string;
   taskId?: string;
+  toolId?: string;
   draftText?: string;
   sendImmediately?: boolean;
   attachments?: { id: string; name: string; type?: string; contextId?: string; base64?: string }[];
@@ -350,6 +353,7 @@ export function AgentWorkspaceWindow({
   const [schedAgentId, setSchedAgentId] = useState("agent:general");
 
   const [pendingTarget, setPendingTarget] = useState<WorkspaceOpenTarget | null>(null);
+  const [initialToolId, setInitialToolId] = useState<string | null>(null);
 
   const loadBundle = useCallback(async (targetChannel?: string) => {
     const cid = targetChannel ?? channelId;
@@ -514,6 +518,11 @@ export function AgentWorkspaceWindow({
         setXrayMatterId(target.taskId);
         setXrayInitialTab("overview");
         setSection("tasks");
+        return;
+      }
+      if (target.toolId) {
+        setInitialToolId(target.toolId);
+        setSection("capabilities");
         return;
       }
       if (target.settingsPage) {
@@ -952,19 +961,48 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  // --- Capability Actions ---
+  // --- Capability & Micro-Tool Actions ---
 
   const handleToggleCapability = async (id: string, enabled: boolean) => {
     try {
       await invoke("set_extension_enabled", { id, enabled });
       await loadCapabilities();
+      await workspaceRpc("tool_set_enabled", { id, enabled }).catch(() => {});
+      await loadBundle();
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
+  const handleToggleRegistryTool = async (id: string, enabled: boolean) => {
+    try {
+      await workspaceRpc("tool_set_enabled", { id, enabled });
+      await loadBundle();
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
+  const handleToggleShowInLauncher = async (id: string, showInLauncher: boolean) => {
+    try {
+      await workspaceRpc("tool_set_launcher", { id, showInLauncher });
+      await loadBundle();
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
+  const handleDeleteTool = async (id: string) => {
+    try {
+      await workspaceRpc("tool_delete", { id });
+      await loadBundle();
     } catch (failure) {
       setError(errorText(failure));
     }
   };
 
   const handleToggleAgentCapability = async (agent: AgentProfile, extId: string, grant: boolean) => {
-    const allIds = capabilities.map((c) => c.id);
+    const allIds = [...new Set([...capabilities.map((c) => c.id), ...(bundle?.tools ?? []).map((t) => t.id)])];
     const currentSet = new Set(agent.extensionIds.includes("*") ? allIds : agent.extensionIds);
     if (grant) currentSet.add(extId);
     else currentSet.delete(extId);
@@ -980,6 +1018,21 @@ export function AgentWorkspaceWindow({
     try {
       await invoke("import_extension");
       await loadCapabilities();
+      await loadBundle();
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
+  const handleImportMicroTool = async () => {
+    try {
+      const sourceDir = await invoke<string | null>("agent_pick_directory", {
+        title: "选择微工具包文件夹（需包含 manifest.json）",
+      });
+      if (!sourceDir) return;
+      const imported = await workspaceRpc<ToolRegistryRecord>("tool_import_package", { sourceDir });
+      await loadBundle();
+      setInitialToolId(imported.id);
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -1273,12 +1326,20 @@ export function AgentWorkspaceWindow({
         )}
 
         {section === "capabilities" && (
-          <CapabilitiesView
+          <ToolsCenterView
+            tools={bundle?.tools ?? []}
             capabilities={capabilities}
             agents={bundle?.agents ?? []}
-            onToggleEnabled={(id, enabled) => { void handleToggleCapability(id, enabled); }}
-            onToggleAgentAccess={(agent, extId, grant) => { void handleToggleAgentCapability(agent, extId, grant); }}
-            onImportCapability={() => { void handleImportCapability(); }}
+            initialToolId={initialToolId}
+            onRefreshTools={() => loadBundle()}
+            onToggleBuiltinEnabled={(id, enabled) => handleToggleCapability(id, enabled)}
+            onToggleRegistryEnabled={(id, enabled) => handleToggleRegistryTool(id, enabled)}
+            onToggleShowInLauncher={(id, showInLauncher) => handleToggleShowInLauncher(id, showInLauncher)}
+            onToggleAgentAccess={(agent, toolId, grant) => handleToggleAgentCapability(agent, toolId, grant)}
+            onDeleteTool={(id) => handleDeleteTool(id)}
+            onImportExtension={() => handleImportCapability()}
+            onImportMicroTool={() => handleImportMicroTool()}
+            onOpenLink={openExternalLink}
           />
         )}
 

@@ -834,6 +834,15 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_create",
     "matter_instruct",
     "all_tasks_list",
+    "tools_list",
+    "tool_upsert",
+    "tool_set_enabled",
+    "tool_set_launcher",
+    "tool_delete",
+    "tools_sync_builtins",
+    "tool_import_package",
+    "tool_run",
+    "tool_record_human_run",
 ];
 
 #[tauri::command]
@@ -1018,6 +1027,41 @@ pub(crate) async fn agent_pick_files(
     })
     .await
     .map_err(|_| "无法打开附件选择窗口。")?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_pick_directory(
+    window: WebviewWindow,
+    state: State<'_, files::FileSaveState>,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    let _app = launcher_only(&window)?;
+    let slot = files::window_slot(window.label()).ok_or("当前窗口无法选择文件夹。")?;
+    let _dialog = state.begin(slot)?;
+    let dialog_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 120)
+        .unwrap_or("选择小工具文件夹")
+        .to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(folder) = window
+            .app_handle()
+            .dialog()
+            .file()
+            .set_title(&dialog_title)
+            .set_parent(&window)
+            .blocking_pick_folder()
+        else {
+            return Ok(None);
+        };
+        let path = folder
+            .into_path()
+            .map_err(|_| "所选文件夹路径不可用。")?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|_| "无法打开文件夹选择窗口。")?
 }
 
 #[tauri::command]

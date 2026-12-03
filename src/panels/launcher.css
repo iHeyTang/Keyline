@@ -213,3 +213,52 @@
 .dispatch-feedback[data-tone="error"] {
   color: var(--system-destructive);
 }
+
+.dispatch-tools-strip {
+  gap: 2px;
+}
+
+.dispatch-tools-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 10px 4px;
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--glass-secondary);
+}
+
+.dispatch-tools-hint {
+  font-weight: var(--keyline-font-weight-regular);
+  opacity: 0.78;
+}
+
+.dispatch-tool-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--system-accent) 13%, transparent);
+  color: var(--system-accent);
+  font-size: 12px;
+  flex: none;
+}
+
+.dispatch-tool-pin-btn {
+  appearance: none;
+  padding: 2px 8px;
+  border: 1px solid var(--glass-separator);
+  border-radius: 999px;
+  background: var(--glass-control);
+  color: var(--glass-label);
+  font-size: 11px;
+  cursor: pointer;
+  flex: none;
+}
+
+.dispatch-tool-pin-btn:hover {
+  border-color: color-mix(in srgb, var(--system-accent) 45%, transparent);
+  color: var(--system-accent);
+}

@@ -3,13 +3,13 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
 import type {
-  AgentProfile, ApprovalRequest, Channel, RuntimeProviderRecord,
+  AgentProfile, ApprovalRequest, Channel, RuntimeProviderRecord, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 
 const DEFAULT_SECRETARY_AGENT_ID = "agent:coordinator";
 const DEFAULT_SECRETARY_CHANNEL_ID = "channel:secretary";
 import { getClipboardImage } from "../shared/clipboard-image";
-import { matchExtensionInput } from "../extensions/registry";
+import { loadRegisteredExtensions, matchExtensionInput, openExtensionWithInput } from "../extensions/registry";
 import { ShortcutKeys } from "../shared/ShortcutKeys";
 import { AgentGlyph } from "./AgentGlyph";
 import "./launcher.css";
@@ -20,6 +20,7 @@ interface DispatchOverview {
   secretaryAgentId?: string;
   providers: RuntimeProviderRecord[];
   approvals: ApprovalRequest[];
+  tools?: ToolRegistryRecord[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
 }
 
@@ -68,6 +69,7 @@ export function Launcher() {
   const [overview, setOverview] = useState<DispatchOverview | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<{ agentId?: string; channelId?: string; label?: string }>({});
   const [mentionIdx, setMentionIdx] = useState(0);
+  const [toolIdx, setToolIdx] = useState(-1);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -119,6 +121,7 @@ export function Launcher() {
       setImage(undefined);
       setSelectedTarget({});
       setMentionIdx(0);
+      setToolIdx(-1);
       setFeedback(null);
       setBusy(false);
       void refreshOverview();
@@ -186,17 +189,50 @@ export function Launcher() {
 
   const pickerOpen = mentionQuery !== null && mentionOptions.length > 0;
 
+  // Match Dual-Use Micro-Tools when user types a short tool keyword (without hijacking normal Secretary dispatch)
+  const toolMatches = useMemo<ToolRegistryRecord[]>(() => {
+    if (pickerOpen || selectedTarget.agentId || selectedTarget.channelId || image) return [];
+    const q = text.trim().toLowerCase();
+    if (!q || q.startsWith("@") || q.length > 36) return [];
+    const candidates = (overview?.tools ?? []).filter((tool) => tool.enabled && tool.showInLauncher);
+    const scored: { tool: ToolRegistryRecord; rank: number }[] = [];
+    for (const tool of candidates) {
+      const title = tool.title.toLowerCase();
+      const slug = tool.slug.toLowerCase();
+      const id = tool.id.toLowerCase();
+      const desc = tool.description.toLowerCase();
+      let rank = Infinity;
+      if (title === q || slug === q) rank = 0;
+      else if (title.startsWith(q) || slug.startsWith(q)) rank = 1;
+      else if (title.includes(q) || slug.includes(q) || id.includes(q)) rank = 2;
+      else if (q.length >= 2 && desc.includes(q)) rank = 3;
+      if (rank < Infinity) scored.push({ tool, rank });
+    }
+    scored.sort((a, b) => a.rank - b.rank || (b.tool.humanRunCount + b.tool.agentRunCount) - (a.tool.humanRunCount + a.tool.agentRunCount));
+    return scored.slice(0, 4).map((item) => item.tool);
+  }, [pickerOpen, selectedTarget.agentId, selectedTarget.channelId, image, text, overview?.tools]);
+
+  const toolsStripOpen = !pickerOpen && toolMatches.length > 0;
+
   useEffect(() => {
     setMentionIdx(0);
   }, [mentionQuery]);
 
-  // Resize compact 1-line floating bar smoothly when @ picker opens/closes
+  useEffect(() => {
+    setToolIdx(-1);
+  }, [text, toolsStripOpen]);
+
+  // Resize compact 1-line floating bar smoothly when @ picker or tool strip opens/closes
   useEffect(() => {
     if (!isTauri()) return;
-    const targetHeight = pickerOpen ? EXPANDED_HEIGHT : COMPACT_HEIGHT;
+    const targetHeight = pickerOpen
+      ? EXPANDED_HEIGHT
+      : toolsStripOpen
+        ? Math.min(EXPANDED_HEIGHT, COMPACT_HEIGHT + 34 + toolMatches.length * 46)
+        : COMPACT_HEIGHT;
     const width = Math.max(640, Math.min(820, window.innerWidth || 680));
     void invoke("resize_launcher", { width, height: targetHeight }).catch(() => {});
-  }, [pickerOpen]);
+  }, [pickerOpen, toolsStripOpen, toolMatches.length]);
 
   const openDesk = useCallback(async (target: Record<string, unknown> = {}) => {
     try {
@@ -209,6 +245,30 @@ export function Launcher() {
   const dismiss = useCallback(() => {
     void invoke("dismiss_launcher").catch(() => {});
   }, []);
+
+  const launchToolInCenter = useCallback(async (tool: ToolRegistryRecord) => {
+    await openDesk({ section: "capabilities", toolId: tool.id });
+    dismiss();
+  }, [openDesk, dismiss]);
+
+  const popOutToolWindow = useCallback(async (tool: ToolRegistryRecord) => {
+    try {
+      const [ext] = await loadRegisteredExtensions(tool.id);
+      if (!ext) {
+        await launchToolInCenter(tool);
+        return;
+      }
+      const launch = await openExtensionWithInput(ext, { query: "" }).pinnedLaunch();
+      await invoke("open_pinned_extension", { launch });
+      void invoke("agent_workspace_rpc", {
+        method: "tool_record_human_run",
+        args: { toolId: tool.id },
+      }).catch(() => {});
+      dismiss();
+    } catch (failure) {
+      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开独立工具窗口。" });
+    }
+  }, [dismiss, launchToolInCenter]);
 
   const pickMention = (opt: MentionOption) => {
     const cleaned = text.replace(/(?:^|\s)@[a-z0-9_-]*$/i, "").trim();
@@ -359,6 +419,30 @@ export function Launcher() {
         return;
       }
     }
+    if (toolsStripOpen) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setToolIdx((i) => (i + 1 >= toolMatches.length ? 0 : i + 1));
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setToolIdx((i) => (i <= 0 ? -1 : i - 1));
+        return;
+      }
+      if (event.key === "Enter" && !event.repeat && toolIdx >= 0) {
+        const chosen = toolMatches[toolIdx];
+        if (chosen) {
+          event.preventDefault();
+          if ((mac ? event.metaKey : event.ctrlKey) && chosen.hasCustomView && chosen.sourceKind === "builtin") {
+            void popOutToolWindow(chosen);
+          } else {
+            void launchToolInCenter(chosen);
+          }
+          return;
+        }
+      }
+    }
     if (event.key === "Tab") {
       event.preventDefault();
       setMode((m) => (m === "task" ? "chat" : "task"));
@@ -408,7 +492,7 @@ export function Launcher() {
           aria-label="向 AI 团队下达指令"
           placeholder={selectedTarget.label
             ? `给 ${selectedTarget.label} 下达指令…`
-            : "下达目标、输入 @选择成员，或直接 ↵ 进入指挥台…"}
+            : "交代事情、输入 @选择专家，或搜小工具名直达…"}
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}
@@ -441,6 +525,52 @@ export function Launcher() {
               </span>
               <span className="dispatch-mention-badge">{opt.badge}</span>
             </button>
+          ))}
+        </div>
+      )}
+
+      {toolsStripOpen && (
+        <div className="dispatch-mentions dispatch-tools-strip" role="listbox" aria-label="匹配的小工具（按 ↓ 选择）">
+          <div className="dispatch-tools-heading">
+            <span>小工具直达</span>
+            <span className="dispatch-tools-hint">按 ↓ 选择 · ↵ 打开运行 · 默认 ↵ 发给秘书</span>
+          </div>
+          {toolMatches.map((tool, idx) => (
+            <div
+              key={tool.id}
+              role="option"
+              aria-selected={idx === toolIdx}
+              className="dispatch-mention-row dispatch-tool-row"
+              onMouseEnter={() => setToolIdx(idx)}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { void launchToolInCenter(tool); }}
+            >
+              <span className="dispatch-tool-icon" aria-hidden="true">
+                {tool.sourceKind === "agent_authored" ? "✦" : tool.sourceKind === "community_package" ? "◈" : "⌘"}
+              </span>
+              <span className="dispatch-mention-copy">
+                <span className="dispatch-mention-title">{tool.title}</span>
+                <span className="dispatch-mention-sub">
+                  {tool.description || tool.slug}
+                </span>
+              </span>
+              {tool.hasCustomView && tool.sourceKind === "builtin" && (
+                <button
+                  type="button"
+                  className="dispatch-tool-pin-btn"
+                  title={`弹出置顶独立窗 (${mac ? "⌘↵" : "Ctrl+↵"})`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void popOutToolWindow(tool);
+                  }}
+                >
+                  独立窗
+                </button>
+              )}
+              <span className="dispatch-mention-badge">
+                {tool.sourceKind === "builtin" ? "内置" : tool.sourceKind === "agent_authored" ? "专家自产" : "微工具"}
+              </span>
+            </div>
           ))}
         </div>
       )}

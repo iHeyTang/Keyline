@@ -6,6 +6,7 @@ import {
   type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
   type AgentMcpPolicy, type AgentMemoryMode, type AgentProfile, type AgentProfileInput,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
+  type BuiltinToolSyncItem,
   type Channel, type ChannelGuardrails, type ChannelInput, type ChannelKind, type ChannelMember,
   type ChannelMemberInput, type ChannelRole, type ChannelSession, type ChannelSessionStatus,
   type DecisionOption, type GoalInput, type GoalRecord, type GoalStatus,
@@ -13,7 +14,7 @@ import {
   type MatterEdge,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
-  type TaskReview, type WorkspacePolicy,
+  type TaskReview, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind, type WorkspacePolicy,
 } from "./protocol.ts";
 
 const RUNTIME_KINDS: RuntimeKind[] = ["builtin_api", "acp_local", "cli_process"];
@@ -2009,6 +2010,197 @@ export class WorkspaceStore {
     items.sort((a, b) => b.createdAt - a.createdAt);
     return items.slice(0, cap);
   }
+
+  /* --------------------------------------------------------------------------
+     Dual-Use Tool Registry (`tool_registry`) — Human + Agent Shared Tools
+     -------------------------------------------------------------------------- */
+
+  listTools(filter: {
+    sourceKind?: ToolSourceKind;
+    enabledOnly?: boolean;
+    showInLauncherOnly?: boolean;
+    query?: string;
+  } = {}): ToolRegistryRecord[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (filter.sourceKind) {
+      clauses.push("source_kind = ?");
+      params.push(filter.sourceKind);
+    }
+    if (filter.enabledOnly) {
+      clauses.push("enabled = 1");
+    }
+    if (filter.showInLauncherOnly) {
+      clauses.push("show_in_launcher = 1");
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db.prepare(
+      `SELECT id, slug, title, description, source_kind, version, author_agent_id, source_ref, package_dir,
+              has_custom_view, input_schema_json, output_schema_json, permissions_json, context_rules_json,
+              show_in_launcher, enabled, human_run_count, agent_run_count, last_error, created_at, updated_at
+       FROM tool_registry ${where}
+       ORDER BY (source_kind = 'builtin') DESC, (human_run_count + agent_run_count) DESC, title COLLATE NOCASE ASC`,
+    ).all(...params) as unknown as ToolRegistryRow[];
+    const items = rows.map(toolRegistryFromRow);
+    const q = filter.query?.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((item) =>
+      `${item.title} ${item.slug} ${item.description} ${item.id}`.toLowerCase().includes(q),
+    );
+  }
+
+  findTool(idOrSlug: string): ToolRegistryRecord | undefined {
+    const key = idOrSlug.trim();
+    if (!key) return undefined;
+    const row = this.db.prepare(
+      `SELECT id, slug, title, description, source_kind, version, author_agent_id, source_ref, package_dir,
+              has_custom_view, input_schema_json, output_schema_json, permissions_json, context_rules_json,
+              show_in_launcher, enabled, human_run_count, agent_run_count, last_error, created_at, updated_at
+       FROM tool_registry WHERE id = ? OR slug = ? LIMIT 1`,
+    ).get(key, key.toLowerCase()) as ToolRegistryRow | undefined;
+    return row ? toolRegistryFromRow(row) : undefined;
+  }
+
+  getTool(idOrSlug: string): ToolRegistryRecord {
+    const found = this.findTool(idOrSlug);
+    if (!found) throw new Error(`找不到小工具：${idOrSlug}`);
+    return found;
+  }
+
+  upsertTool(input: ToolRegistryInput, at = Date.now()): ToolRegistryRecord {
+    const slug = String(input.slug ?? "").trim().toLowerCase();
+    if (!slug || slug.length > 100 || !/^[a-z0-9][a-z0-9._-]{0,99}$/.test(slug)) {
+      throw new Error("工具短名（slug）仅支持小写字母、数字、点、下划线和连字符。");
+    }
+    const title = String(input.title ?? "").trim();
+    if (!title || title.length > 120) {
+      throw new Error("工具标题不能为空且不能超过 120 字符。");
+    }
+    const sourceKind = input.sourceKind;
+    if (!["builtin", "agent_authored", "community_package", "community_mcp"].includes(sourceKind)) {
+      throw new Error("工具来源类型无效。");
+    }
+    const existing = (input.id ? this.findTool(input.id) : undefined) ?? this.findTool(slug);
+    const id = existing?.id ?? (input.id?.trim() || (sourceKind === "builtin" ? slug : `tool:${slug}`));
+    const description = boundText(String(input.description ?? existing?.description ?? "").trim(), 500);
+    const version = boundText(String(input.version ?? existing?.version ?? "1.0.0").trim() || "1.0.0", 32);
+    const authorAgentId = input.authorAgentId ?? existing?.authorAgentId ?? null;
+    const sourceRef = input.sourceRef ?? existing?.sourceRef ?? null;
+    const packageDir = input.packageDir ?? existing?.packageDir ?? null;
+    const hasCustomView = (input.hasCustomView ?? existing?.hasCustomView ?? false) ? 1 : 0;
+    const inputSchemaJson = JSON.stringify(input.inputSchema ?? existing?.inputSchema ?? {});
+    const outputSchemaJson = JSON.stringify(input.outputSchema ?? existing?.outputSchema ?? {});
+    const permissions = Array.isArray(input.permissions)
+      ? [...new Set(input.permissions.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => p.trim()))]
+      : (existing?.permissions ?? []);
+    const contextRules = input.contextRules !== undefined
+      ? normalizeContextRules(input.contextRules)
+      : existing?.contextRules;
+    const showInLauncher = (input.showInLauncher ?? existing?.showInLauncher ?? true) ? 1 : 0;
+    const enabled = (input.enabled ?? existing?.enabled ?? true) ? 1 : 0;
+
+    if (existing) {
+      this.db.prepare(`
+        UPDATE tool_registry
+        SET slug = ?, title = ?, description = ?, source_kind = ?, version = ?,
+            author_agent_id = ?, source_ref = ?, package_dir = ?, has_custom_view = ?,
+            input_schema_json = ?, output_schema_json = ?, permissions_json = ?,
+            context_rules_json = ?, show_in_launcher = ?, enabled = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        slug, title, description, sourceKind, version,
+        authorAgentId, sourceRef, packageDir, hasCustomView,
+        inputSchemaJson, outputSchemaJson, JSON.stringify(permissions),
+        contextRules ? JSON.stringify(contextRules) : null, showInLauncher, enabled, at,
+        id,
+      );
+    } else {
+      this.db.prepare(`
+        INSERT INTO tool_registry (
+          id, slug, title, description, source_kind, version, author_agent_id, source_ref, package_dir,
+          has_custom_view, input_schema_json, output_schema_json, permissions_json, context_rules_json,
+          show_in_launcher, enabled, human_run_count, agent_run_count, last_error, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?)
+      `).run(
+        id, slug, title, description, sourceKind, version, authorAgentId, sourceRef, packageDir,
+        hasCustomView, inputSchemaJson, outputSchemaJson, JSON.stringify(permissions),
+        contextRules ? JSON.stringify(contextRules) : null, showInLauncher, enabled, at, at,
+      );
+    }
+    return this.getTool(id);
+  }
+
+  setToolEnabled(id: string, enabled: boolean, at = Date.now()): ToolRegistryRecord {
+    const existing = this.getTool(id);
+    this.db.prepare("UPDATE tool_registry SET enabled = ?, updated_at = ? WHERE id = ?")
+      .run(enabled ? 1 : 0, at, existing.id);
+    return this.getTool(existing.id);
+  }
+
+  setToolLauncherVisibility(id: string, showInLauncher: boolean, at = Date.now()): ToolRegistryRecord {
+    const existing = this.getTool(id);
+    this.db.prepare("UPDATE tool_registry SET show_in_launcher = ?, updated_at = ? WHERE id = ?")
+      .run(showInLauncher ? 1 : 0, at, existing.id);
+    return this.getTool(existing.id);
+  }
+
+  recordToolRun(
+    idOrSlug: string,
+    actor: "human" | "agent",
+    error?: string | null,
+    at = Date.now(),
+  ): ToolRegistryRecord | undefined {
+    const existing = this.findTool(idOrSlug);
+    if (!existing) return undefined;
+    const col = actor === "human" ? "human_run_count" : "agent_run_count";
+    const boundedError = error ? boundText(String(error), 400) : null;
+    this.db.prepare(`UPDATE tool_registry SET ${col} = ${col} + 1, last_error = ?, updated_at = ? WHERE id = ?`)
+      .run(boundedError, at, existing.id);
+    return this.getTool(existing.id);
+  }
+
+  deleteTool(id: string): { deleted: boolean } {
+    const existing = this.findTool(id);
+    if (!existing) return { deleted: false };
+    if (existing.sourceKind === "builtin") {
+      throw new Error("内置扩展不能在工具注册表中删除，请使用启停开关。");
+    }
+    this.db.prepare("DELETE FROM tool_registry WHERE id = ?").run(existing.id);
+    return { deleted: true };
+  }
+
+  syncBuiltinTools(items: BuiltinToolSyncItem[], at = Date.now()): ToolRegistryRecord[] {
+    const seen = new Set<string>();
+    for (const item of items) {
+      const id = String(item.id ?? "").trim();
+      const title = String(item.title ?? "").trim();
+      if (!id || !title) continue;
+      seen.add(id);
+      const existing = this.findTool(id);
+      this.upsertTool({
+        id,
+        slug: id.toLowerCase(),
+        title,
+        description: item.description ?? existing?.description ?? "",
+        sourceKind: "builtin",
+        version: existing?.version ?? "1.0.0",
+        hasCustomView: item.hasCustomView ?? existing?.hasCustomView ?? true,
+        inputSchema: item.inputSchema ?? existing?.inputSchema ?? {},
+        permissions: item.permissions ?? existing?.permissions ?? [],
+        showInLauncher: existing?.showInLauncher ?? true,
+        enabled: item.enabled ?? existing?.enabled ?? true,
+      }, at);
+    }
+    if (seen.size > 0) {
+      const currentBuiltins = this.listTools({ sourceKind: "builtin" });
+      for (const tool of currentBuiltins) {
+        if (!seen.has(tool.id)) {
+          this.db.prepare("DELETE FROM tool_registry WHERE id = ? AND source_kind = 'builtin'").run(tool.id);
+        }
+      }
+    }
+    return this.listTools();
+  }
 }
 
 interface GoalRow {
@@ -2082,6 +2274,82 @@ function quickActionFromRow(row: QuickActionRow): QuickAction {
     pinned: row.pinned !== 0,
     sortOrder: row.sort_order,
     isBuiltin: row.is_builtin !== 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+interface ToolRegistryRow {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  source_kind: ToolSourceKind;
+  version: string;
+  author_agent_id: string | null;
+  source_ref: string | null;
+  package_dir: string | null;
+  has_custom_view: number;
+  input_schema_json: string;
+  output_schema_json: string;
+  permissions_json: string;
+  context_rules_json: string | null;
+  show_in_launcher: number;
+  enabled: number;
+  human_run_count: number;
+  agent_run_count: number;
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+function safeJsonRecord(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
+
+function safeJsonStringArray(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function toolRegistryFromRow(row: ToolRegistryRow): ToolRegistryRecord {
+  let contextRules: AgentContextRules | undefined;
+  if (row.context_rules_json) {
+    try {
+      contextRules = normalizeContextRules(JSON.parse(row.context_rules_json));
+    } catch { /* ignore */ }
+  }
+  return {
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    description: row.description,
+    sourceKind: row.source_kind,
+    version: row.version,
+    ...(row.author_agent_id ? { authorAgentId: row.author_agent_id } : {}),
+    ...(row.source_ref ? { sourceRef: row.source_ref } : {}),
+    ...(row.package_dir ? { packageDir: row.package_dir } : {}),
+    hasCustomView: row.has_custom_view !== 0,
+    inputSchema: safeJsonRecord(row.input_schema_json),
+    outputSchema: safeJsonRecord(row.output_schema_json),
+    permissions: safeJsonStringArray(row.permissions_json),
+    ...(contextRules ? { contextRules } : {}),
+    showInLauncher: row.show_in_launcher !== 0,
+    enabled: row.enabled !== 0,
+    humanRunCount: Number(row.human_run_count ?? 0),
+    agentRunCount: Number(row.agent_run_count ?? 0),
+    ...(row.last_error ? { lastError: row.last_error } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

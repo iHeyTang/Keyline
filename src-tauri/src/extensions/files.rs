@@ -37,8 +37,8 @@ impl FileSaveState {
         let label = label.as_ref();
         let mut active = self.0.lock().map_err(friendly)?;
         // The two transient panels use app-modal dialogs on macOS. A normal
-        // pinned window owns its sheet independently of the transient panels.
-        let panel = super::custom_views::allowed_window(label);
+        // pinned or workspace window owns its sheet independently of the transient panels.
+        let panel = matches!(label, "launcher" | "context");
         if (panel && (active.contains("launcher") || active.contains("context")))
             || !active.insert(label.to_owned())
         {
