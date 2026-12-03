@@ -87,7 +87,7 @@
   display: grid;
   grid-template-columns: var(--pp-sidebar-width) minmax(0, 1fr);
   gap: 0;
-  padding: 0 8px 8px 0;
+  padding: 8px 8px 8px 0;
   box-sizing: border-box;
   height: 100%;
   width: 100%;
@@ -120,7 +120,7 @@
 .pp-sidebar-head {
   position: relative;
   flex: none;
-  height: var(--pp-topbar-height);
+  height: calc(var(--pp-topbar-height) - 8px);
 }
 
 .pp-header-drag {
@@ -216,7 +216,7 @@
 .pp-sidebar-foot {
   flex: none;
   margin-top: auto;
-  padding: 6px 10px 10px;
+  padding: 6px 10px 2px;
 }
 
 .pp-foot-shortcut {
@@ -268,40 +268,40 @@
   overflow: hidden;
 }
 
-/* Lifted 54px Native Liquid Glass Window Status / Header Bar (Full Drag Support) */
-.pp-topbar {
+/* In-Panel Header Bar (Lives Inside Its Own Glass Sheet + Window Drag Support) */
+.pp-pane-head {
   position: relative;
   flex: none;
-  height: var(--pp-topbar-height);
+  min-height: 54px;
   box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--keyline-space-12);
-  padding: 0 4px 0 6px;
+  padding: 12px 18px 8px;
   user-select: none;
 }
 
-.pp-topbar-copy {
+.pp-pane-head-copy {
   position: relative;
   z-index: 1;
   min-width: 0;
   pointer-events: none;
 }
 
-.pp-topbar-title {
+.pp-pane-head-title {
   margin: 0;
   font-size: 15px;
   font-weight: 660;
   letter-spacing: -0.02em;
-  line-height: 1.2;
+  line-height: 1.22;
   color: var(--keyline-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pp-topbar-sub {
+.pp-pane-head-sub {
   margin: 2px 0 0;
   font-size: 11.5px;
   color: var(--pp-glass-ink-muted);
@@ -314,11 +314,11 @@
   white-space: nowrap;
 }
 
-.pp-topbar-sub button {
+.pp-pane-head-sub button {
   pointer-events: auto;
 }
 
-.pp-topbar-actions {
+.pp-pane-head-actions {
   position: relative;
   z-index: 1;
   flex: none;
@@ -333,7 +333,7 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
-  padding: 18px 22px 24px;
+  padding: 10px 20px 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -1010,11 +1010,17 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 .pp-chat-sessions-search {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
   gap: 7px;
   padding: 12px 11px 6px;
+}
+
+.pp-chat-sessions-search > :not(.pp-header-drag) {
+  position: relative;
+  z-index: 1;
 }
 
 .pp-chat-search {
