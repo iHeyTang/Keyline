@@ -223,21 +223,6 @@
   opacity: 1;
 }
 
-/* Translucent tinted glass pill for 消息 when a specific chat below holds focus */
-.pp-nav-item[data-soft-active="true"] {
-  background: var(--pp-glass-soft-accent-bg);
-  -webkit-backdrop-filter: blur(12px) saturate(155%);
-  backdrop-filter: blur(12px) saturate(155%);
-  box-shadow: var(--pp-glass-soft-accent-shadow);
-  color: var(--keyline-text-primary);
-  font-weight: var(--keyline-font-weight-semibold);
-}
-
-.pp-nav-item[data-soft-active="true"] svg {
-  color: var(--keyline-accent);
-  opacity: 1;
-}
-
 .pp-nav-label {
   flex: 1;
   min-width: 0;

@@ -1048,7 +1048,7 @@ export function AgentWorkspaceWindow({
             type="button"
             className="pp-nav-item"
             title={`消息 (${macShortcut}1)`}
-            data-soft-active={section === "chat" ? "true" : undefined}
+            aria-current={section === "chat" ? "page" : undefined}
             onClick={() => setSection("chat")}
           >
             <NavIcon kind="chat" />
