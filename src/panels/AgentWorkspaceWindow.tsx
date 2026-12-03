@@ -996,9 +996,12 @@ export function AgentWorkspaceWindow({
         setSection("capabilities");
       } else if (key === "k") {
         event.preventDefault();
+        setSection("chat");
         requestAnimationFrame(() => {
-          convSearchRef.current?.focus();
-          convSearchRef.current?.select();
+          requestAnimationFrame(() => {
+            convSearchRef.current?.focus();
+            convSearchRef.current?.select();
+          });
         });
       }
     };
@@ -1011,8 +1014,8 @@ export function AgentWorkspaceWindow({
 
   return (
     <div className="pp-desk">
-      {/* Frameless Native Liquid Glass Sidebar (Traffic Lights + Fixed Menu + Groups & Agents) */}
-      <aside className="pp-sidebar" aria-label="Keyline 侧边栏导航与会话">
+      {/* Frameless Native Liquid Glass App Sidebar (Traffic Lights + Primary Nav + Settings) */}
+      <aside className="pp-sidebar" aria-label="Keyline 主导航">
         <div className="pp-sidebar-head">
           <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
           <div className="pp-sidebar-head-tools">
@@ -1042,7 +1045,7 @@ export function AgentWorkspaceWindow({
           </div>
         </div>
 
-        {/* Fixed Top Menu Entries */}
+        {/* Primary App Navigation (消息 / 任务 / 团队 / 能力) */}
         <nav className="pp-sidebar-nav" aria-label="主功能导航">
           <button
             type="button"
@@ -1091,137 +1094,7 @@ export function AgentWorkspaceWindow({
           </button>
         </nav>
 
-        {/* Search & Quick Group Create */}
-        <div className="pp-sidebar-search-row">
-          <label className="pp-chat-search">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-              <circle cx="7.2" cy="7.2" r="4.6" />
-              <path d="m10.7 10.7 2.8 2.8" />
-            </svg>
-            <input
-              ref={convSearchRef}
-              type="text"
-              value={convQuery}
-              aria-label="搜索群聊或助手"
-              placeholder={`搜索群聊或助手 (${macShortcut}K)`}
-              onChange={(e) => setConvQuery(e.target.value)}
-            />
-            {convQuery && (
-              <button type="button" className="pp-chat-search-clear" aria-label="清空搜索"
-                onClick={() => setConvQuery("")}>
-                ×
-              </button>
-            )}
-          </label>
-          <Button variant="glass" iconOnly aria-label="新建协作群聊" title="新建协作群聊"
-            onClick={() => setModal("team")}>
-            +
-          </Button>
-        </div>
-
-        {/* Lower Scrollable Section: Team Groups & Agents */}
-        <div className="pp-chat-rail-scroll">
-          {(!normalizedQuery || filteredTeamChannels.length > 0) && (
-            <div className="pp-conv-group">
-              <div className="pp-rail-group-head">
-                <span>协作群聊</span>
-                <Button variant="text" size="small" aria-label="新建协作群聊"
-                  onClick={() => setModal("team")}>
-                  +
-                </Button>
-              </div>
-              {filteredTeamChannels.length === 0 ? (
-                <button type="button" className="pp-conv-empty-cta" onClick={() => setModal("team")}>
-                  <span className="pp-conv-avatar" data-size="sm" data-tone="team" aria-hidden="true">
-                    <TeamAvatarIcon />
-                  </span>
-                  <span>组建多智能体协作群</span>
-                </button>
-              ) : (
-                filteredTeamChannels.map((ch) => {
-                  const isSelected = section === "chat" && ch.id === currentChannel?.id;
-                  const memberPreview = (ch.members ?? [])
-                    .map((m) => agentsById.get(m.agentId)?.name)
-                    .filter(Boolean)
-                    .slice(0, 3)
-                    .join("、");
-                  return (
-                    <button key={ch.id} type="button" className="pp-conv-row"
-                      aria-current={isSelected ? "true" : undefined}
-                      onClick={() => {
-                        setChannelId(ch.id);
-                        setSection("chat");
-                      }}>
-                      <span className="pp-conv-avatar" data-tone="team" aria-hidden="true">
-                        <TeamAvatarIcon />
-                      </span>
-                      <span className="pp-conv-copy">
-                        <span className="pp-conv-top">
-                          <span className="pp-conv-name">{ch.title}</span>
-                          <span className="pp-conv-meta">{ch.members?.length ?? 1}人</span>
-                        </span>
-                        <span className="pp-conv-sub">
-                          {memberPreview || ch.description || "多人协作讨论组"}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          )}
-
-          {(!normalizedQuery || filteredAgents.length > 0) && (
-            <div className="pp-conv-group">
-              <div className="pp-rail-group-head">
-                <span>AI 助手</span>
-                <Button variant="text" size="small" aria-label="新建智能体"
-                  onClick={() => openCreateAgentModal()}>
-                  +
-                </Button>
-              </div>
-              {filteredAgents.map((ag) => {
-                const directCh = bundle?.channels.find((c) => c.kind === "direct" && c.primaryAgentId === ag.id);
-                const provider = providersById.get(ag.runtimeProviderId);
-                const isSelected = section === "chat" && Boolean(directCh && directCh.id === currentChannel?.id);
-                const busy = (bundle?.activeRunCounts.byAgent[ag.id] ?? 0) > 0;
-                const dotState = busy ? "busy" : provider?.available ? "ready" : "offline";
-                const tag = busy ? "运行中" : runtimeShortTag(provider);
-                return (
-                  <button key={ag.id} type="button" className="pp-conv-row"
-                    aria-current={isSelected ? "true" : undefined}
-                    onClick={() => {
-                      void ensureDirectChannel(ag).then(() => setSection("chat"));
-                    }}>
-                    <span className="pp-conv-avatar" data-tone={agentTone(ag)} aria-hidden="true">
-                      <span>{agentCode(ag)}</span>
-                      {dotState !== "ready" && <span className="pp-conv-dot" data-state={dotState} />}
-                    </span>
-                    <span className="pp-conv-copy">
-                      <span className="pp-conv-top">
-                        <span className="pp-conv-name">{ag.name}</span>
-                        {tag && (
-                          <span className="pp-conv-meta" data-active={busy || undefined}>
-                            {tag}
-                          </span>
-                        )}
-                      </span>
-                      <span className="pp-conv-sub">
-                        {ag.roleTitle || ag.description || "专职智能体"}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {normalizedQuery && filteredTeamChannels.length === 0 && filteredAgents.length === 0 && (
-            <div className="pp-empty-note">未找到匹配的群聊或助手</div>
-          )}
-        </div>
-
-        {/* Quiet Bottom Settings Entry */}
+        {/* Bottom Settings Entry */}
         <div className="pp-sidebar-foot">
           <button
             type="button"
@@ -1361,7 +1234,136 @@ export function AgentWorkspaceWindow({
               </div>
             </header>
 
-            <div className="pp-chat-main agent-view">
+            <div className="pp-chat-layout">
+              {/* Inner Messages Sidebar: Search + Team Groups & AI Agents */}
+              <aside className="pp-chat-sessions-pane" aria-label="协作群聊与 AI 助手">
+                <div className="pp-chat-sessions-search">
+                  <label className="pp-chat-search">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                      <circle cx="7.2" cy="7.2" r="4.6" />
+                      <path d="m10.7 10.7 2.8 2.8" />
+                    </svg>
+                    <input
+                      ref={convSearchRef}
+                      type="text"
+                      value={convQuery}
+                      aria-label="搜索群聊或助手"
+                      placeholder={`搜索群聊或助手 (${macShortcut}K)`}
+                      onChange={(e) => setConvQuery(e.target.value)}
+                    />
+                    {convQuery && (
+                      <button type="button" className="pp-chat-search-clear" aria-label="清空搜索"
+                        onClick={() => setConvQuery("")}>
+                        ×
+                      </button>
+                    )}
+                  </label>
+                  <Button variant="glass" iconOnly aria-label="新建协作群聊" title="新建协作群聊"
+                    onClick={() => setModal("team")}>
+                    +
+                  </Button>
+                </div>
+
+                <div className="pp-chat-rail-scroll">
+                  {(!normalizedQuery || filteredTeamChannels.length > 0) && (
+                    <div className="pp-conv-group">
+                      <div className="pp-rail-group-head">
+                        <span>协作群聊</span>
+                        <Button variant="text" size="small" aria-label="新建协作群聊"
+                          onClick={() => setModal("team")}>
+                          +
+                        </Button>
+                      </div>
+                      {filteredTeamChannels.length === 0 ? (
+                        <button type="button" className="pp-conv-empty-cta" onClick={() => setModal("team")}>
+                          <span className="pp-conv-avatar" data-size="sm" data-tone="team" aria-hidden="true">
+                            <TeamAvatarIcon />
+                          </span>
+                          <span>组建多智能体协作群</span>
+                        </button>
+                      ) : (
+                        filteredTeamChannels.map((ch) => {
+                          const isSelected = ch.id === currentChannel?.id;
+                          const memberPreview = (ch.members ?? [])
+                            .map((m) => agentsById.get(m.agentId)?.name)
+                            .filter(Boolean)
+                            .slice(0, 3)
+                            .join("、");
+                          return (
+                            <button key={ch.id} type="button" className="pp-conv-row"
+                              aria-current={isSelected ? "true" : undefined}
+                              onClick={() => setChannelId(ch.id)}>
+                              <span className="pp-conv-avatar" data-tone="team" aria-hidden="true">
+                                <TeamAvatarIcon />
+                              </span>
+                              <span className="pp-conv-copy">
+                                <span className="pp-conv-top">
+                                  <span className="pp-conv-name">{ch.title}</span>
+                                  <span className="pp-conv-meta">{ch.members?.length ?? 1}人</span>
+                                </span>
+                                <span className="pp-conv-sub">
+                                  {memberPreview || ch.description || "多人协作讨论组"}
+                                </span>
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+
+                  {(!normalizedQuery || filteredAgents.length > 0) && (
+                    <div className="pp-conv-group">
+                      <div className="pp-rail-group-head">
+                        <span>AI 助手</span>
+                        <Button variant="text" size="small" aria-label="新建智能体"
+                          onClick={() => openCreateAgentModal()}>
+                          +
+                        </Button>
+                      </div>
+                      {filteredAgents.map((ag) => {
+                        const directCh = bundle?.channels.find((c) => c.kind === "direct" && c.primaryAgentId === ag.id);
+                        const provider = providersById.get(ag.runtimeProviderId);
+                        const isSelected = Boolean(directCh && directCh.id === currentChannel?.id);
+                        const busy = (bundle?.activeRunCounts.byAgent[ag.id] ?? 0) > 0;
+                        const dotState = busy ? "busy" : provider?.available ? "ready" : "offline";
+                        const tag = busy ? "运行中" : runtimeShortTag(provider);
+                        return (
+                          <button key={ag.id} type="button" className="pp-conv-row"
+                            aria-current={isSelected ? "true" : undefined}
+                            onClick={() => {
+                              void ensureDirectChannel(ag);
+                            }}>
+                            <span className="pp-conv-avatar" data-tone={agentTone(ag)} aria-hidden="true">
+                              <span>{agentCode(ag)}</span>
+                              {dotState !== "ready" && <span className="pp-conv-dot" data-state={dotState} />}
+                            </span>
+                            <span className="pp-conv-copy">
+                              <span className="pp-conv-top">
+                                <span className="pp-conv-name">{ag.name}</span>
+                                {tag && (
+                                  <span className="pp-conv-meta" data-active={busy || undefined}>
+                                    {tag}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="pp-conv-sub">
+                                {ag.roleTitle || ag.description || "专职智能体"}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {normalizedQuery && filteredTeamChannels.length === 0 && filteredAgents.length === 0 && (
+                    <div className="pp-empty-note">未找到匹配的群聊或助手</div>
+                  )}
+                </div>
+              </aside>
+
+              <div className="pp-chat-main agent-view">
 
               {pendingApprovals.length > 0 && (() => {
                 const topApproval = pendingApprovals[0]!;
@@ -1611,6 +1613,7 @@ export function AgentWorkspaceWindow({
                   </Button>
                 ) : undefined}
               />
+              </div>
             </div>
           </div>
         )}

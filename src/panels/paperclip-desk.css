@@ -11,7 +11,8 @@
    ============================================================================ */
 
 :root[data-window="agent-workspace"] {
-  --pp-sidebar-width: 264px;
+  --pp-sidebar-width: 196px;
+  --pp-chat-rail-width: 248px;
   --pp-topbar-height: 54px;
   --pp-inspector-width: 288px;
   --pp-hairline: color-mix(in srgb, var(--keyline-text-primary) 6%, transparent);
@@ -169,9 +170,10 @@
   color: var(--keyline-accent);
 }
 
-/* Upper Fixed Menu Entries (消息 / 任务 / 团队 / 能力) */
+/* Primary App Navigation (消息 / 任务 / 团队 / 能力) */
 .pp-sidebar-nav {
-  flex: none;
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -252,17 +254,10 @@
   background: var(--keyline-status-warning);
 }
 
-.pp-sidebar-search-row {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 12px 12px 6px;
-}
-
 .pp-sidebar-foot {
   flex: none;
-  padding: 6px 12px 4px;
+  margin-top: auto;
+  padding: 6px 12px 10px;
 }
 
 .pp-foot-shortcut {
@@ -1027,9 +1022,41 @@ button.pp-list-row[aria-selected="true"] {
 }
 
 /* ============================================================================
-   Sidebar Conversation Search, Groups & Agents + Main Chat Card
+   Messages Master-Detail Layout (Inner Sessions Glass Card + Main Chat Card)
    (100% Authentic Keyline Liquid Glass Optics)
    ============================================================================ */
+
+.pp-chat-layout {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--pp-chat-rail-width) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.pp-chat-sessions-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
+  border-radius: var(--pp-radius-sheet);
+  border: 1px solid var(--pp-rail-border);
+  background: var(--pp-rail-bg);
+  box-shadow: var(--pp-rail-shadow);
+  overflow: hidden;
+  user-select: none;
+}
+
+.pp-chat-sessions-search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 12px 11px 6px;
+}
 
 .pp-chat-search {
   flex: 1;
@@ -1119,7 +1146,7 @@ button.pp-list-row[aria-selected="true"] {
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
-  padding: 6px 12px 10px;
+  padding: 6px 10px 10px;
   display: flex;
   flex-direction: column;
   gap: 11px;
@@ -1495,7 +1522,8 @@ button.pp-list-row[aria-selected="true"] {
 
 @media (max-width: 960px) {
   :root[data-window="agent-workspace"] {
-    --pp-sidebar-width: 228px;
+    --pp-sidebar-width: 178px;
+    --pp-chat-rail-width: 218px;
   }
   .pp-master-detail {
     grid-template-columns: minmax(0, 1fr);
