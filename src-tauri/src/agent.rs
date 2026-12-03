@@ -843,6 +843,14 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "tool_import_package",
     "tool_run",
     "tool_record_human_run",
+    "doc_list",
+    "doc_get",
+    "doc_upsert",
+    "doc_revisions",
+    "doc_set_status",
+    "doc_delete",
+    "inbox_list",
+    "inbox_dismiss",
 ];
 
 #[tauri::command]

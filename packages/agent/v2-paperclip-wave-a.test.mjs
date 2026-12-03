@@ -1,0 +1,297 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { AgentEngine } from "./engine.ts";
+import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { AgentStore } from "./store.ts";
+import {
+  ensureMatterSharedDir, listSharedWorkspaceFiles, materializeArtifactToDir,
+} from "./workspace-isolation.ts";
+
+function makeTempDir(prefix) {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+test("versioned matter_documents: optimistic concurrency, revision history, and plan approval notification", async () => {
+  const dataDir = makeTempDir("keyline-wave-a-docs-");
+  const store = new AgentStore(dataDir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    const matter = await engine.handle("matter_create", {
+      requestId: "req:wave-a-matter",
+      title: "重构导出模块",
+      text: "先输出执行计划，批准后再并行编码",
+      ownerAgentId: "agent:coder",
+    });
+
+    // 1. Create Plan document (v1, default status 'proposed')
+    const v1 = await engine.handle("doc_upsert", {
+      channelId: "channel:secretary",
+      rootTaskId: matter.task.id,
+      docKey: "plan",
+      title: "导出模块重构计划",
+      kind: "plan",
+      content: "# Plan v1\n\n1. 调研接口\n2. 实现导出",
+      summary: "初版执行计划",
+      authorType: "agent",
+      authorAgentId: "agent:coder",
+    });
+    assert.equal(v1.currentRevision, 1);
+    assert.equal(v1.status, "proposed");
+    assert.equal(v1.kind, "plan");
+
+    // 2. Update to v2 with matching baseRevision
+    const v2 = await engine.handle("doc_upsert", {
+      id: v1.id,
+      docKey: "plan",
+      title: "导出模块重构计划",
+      kind: "plan",
+      content: "# Plan v2\n\n1. 调研接口\n2. 实现流式导出\n3. 补充回归测试",
+      summary: "增加流式导出与回归测试",
+      baseRevision: 1,
+      authorType: "user",
+    });
+    assert.equal(v2.currentRevision, 2);
+
+    // 3. Stale baseRevision (optimistic lock conflict) must be rejected
+    assert.throws(
+      () => store.workspace.upsertDocument({
+        id: v1.id,
+        docKey: "plan",
+        title: "导出模块重构计划",
+        content: "stale overwrite",
+        baseRevision: 1,
+      }),
+      /已更新至 v2/,
+    );
+
+    // 4. Verify revision history order (v2, v1)
+    const revisions = await engine.handle("doc_revisions", { documentId: v1.id });
+    assert.equal(revisions.length, 2);
+    assert.equal(revisions[0].revision, 2);
+    assert.equal(revisions[1].revision, 1);
+
+    // 5. Verify Matter X-Ray surfaces attached documents
+    const xray = await engine.handle("matter_xray", { taskId: matter.task.id });
+    assert.equal(xray.documents.length, 1);
+    assert.equal(xray.documents[0].id, v1.id);
+
+    // 6. Approving plan marks status 'approved' and sends boss_instruction mail to Lead Owner
+    const approved = await engine.handle("doc_set_status", {
+      documentId: v1.id,
+      status: "approved",
+      note: "优先保证流式内存可控",
+    });
+    assert.equal(approved.status, "approved");
+    const mail = store.workspace.listMail({ rootTaskId: matter.task.id, limit: 20 });
+    assert.ok(mail.some((m) => m.kind === "boss_instruction" && m.body.includes("优先保证流式内存可控")));
+  } finally {
+    engine.close();
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("artifact_materialize & shared Matter workspace: materializes binary ZIP safely and shares files across sibling experts", async () => {
+  const dataDir = makeTempDir("keyline-wave-a-mat-");
+  const cwdA = makeTempDir("keyline-wave-a-cwda-");
+  const cwdB = makeTempDir("keyline-wave-a-cwdb-");
+  const store = new AgentStore(dataDir);
+  let bridge;
+  try {
+    const matter = store.createBackgroundTask({
+      requestId: "req:zip-review",
+      title: "复核交付压缩包",
+      text: "把用户上传的 ZIP 落盘并完成解压与校验",
+      channelId: "channel:secretary",
+      creatorAgentId: "agent:coordinator",
+      assigneeAgentId: "agent:coder",
+      ownerAgentId: "agent:coder",
+      taskKind: "matter",
+      matterPhase: "running",
+    });
+    const sharedDir = ensureMatterSharedDir(dataDir, matter.id);
+
+    // Store a real binary ZIP-like artifact (with non-UTF8 bytes)
+    const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0xff, 0xfe, 0x00, 0x89, 0xab, 0xcd]);
+    const expectedSha = createHash("sha256").update(zipBytes).digest("hex");
+    const run = store.begin(
+      { requestId: "req:upload-zip", text: "请复核这个归档包", attachments: [], channelId: "channel:secretary", agentId: "agent:coder" },
+      "请复核这个归档包",
+    );
+    const zipArtifact = store.putArtifact(run.id, "deliverables.zip", "application/zip", zipBytes);
+
+    // Security check: path traversal, absolute paths, and symlink targets are rejected
+    assert.throws(() => materializeArtifactToDir(cwdA, zipArtifact, zipBytes, "../escape.zip"), /上级目录跳转/);
+    assert.throws(() => materializeArtifactToDir(cwdA, zipArtifact, zipBytes, "/tmp/escape.zip"), /相对路径/);
+    const outsideFile = join(dataDir, "outside.txt");
+    writeFileSync(outsideFile, "secret", "utf8");
+    symlinkSync(outsideFile, join(cwdA, "link.zip"));
+    assert.throws(() => materializeArtifactToDir(cwdA, zipArtifact, zipBytes, "link.zip"), /符号链接/);
+
+    bridge = new LocalMcpBridge(store, {
+      hostCall: async () => ({}),
+      onTaskCreated: () => {},
+      onMailSent: () => {},
+      onSubmitReview: () => ({}),
+      requestApproval: async () => "approved",
+      listRunningAgentCounts: () => ({}),
+    });
+
+    const coder = store.workspace.getAgent("agent:coder");
+    const grantA = await bridge.issueToken({
+      runId: run.id,
+      channelId: "channel:secretary",
+      agentId: coder.id,
+      taskId: matter.id,
+      rootTaskId: matter.id,
+      role: "leader",
+      agent: coder,
+      taskDir: cwdA,
+      cwd: cwdA,
+      sharedDir,
+    });
+
+    const callMcp = async (grant, name, args) => {
+      const resp = await fetch(grant.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${grant.token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      }).then((r) => r.json());
+      if (resp.error) throw new Error(resp.error.message);
+      return JSON.parse(resp.result.content[0].text);
+    };
+
+    // 1. Agent A materializes binary ZIP directly into shared Matter directory
+    const mat = await callMcp(grantA, "artifact_materialize", {
+      artifactId: zipArtifact.id,
+      scope: "shared",
+      destPath: "incoming/deliverables.zip",
+    });
+    assert.equal(mat.size, zipBytes.length);
+    assert.equal(mat.sha256, expectedSha);
+    assert.deepEqual(readFileSync(mat.path), zipBytes);
+
+    // 2. Agent B (reviewer) in a different cwd sees the file in shared Matter directory and writes review.md doc!
+    const reviewer = store.workspace.getAgent("agent:reviewer");
+    const grantB = await bridge.issueToken({
+      runId: run.id,
+      channelId: "channel:secretary",
+      agentId: reviewer.id,
+      taskId: matter.id,
+      rootTaskId: matter.id,
+      role: "reviewer",
+      agent: reviewer,
+      taskDir: cwdB,
+      cwd: cwdB,
+      sharedDir,
+    });
+
+    const sharedList = await callMcp(grantB, "shared_workspace_list", {});
+    assert.equal(sharedList.files.length, 1);
+    assert.equal(sharedList.files[0].relativePath, "incoming/deliverables.zip");
+
+    // Agent B writes review.md directly to the sidebar via matter_doc_write
+    const doc = await callMcp(grantB, "matter_doc_write", {
+      docKey: "review.md",
+      title: "review.md",
+      kind: "review",
+      content: "# 归档复核报告\n\n- ZIP SHA-256 校验通过。",
+      summary: "完成 ZIP 复核",
+    });
+    assert.equal(doc.docKey, "review.md");
+    assert.equal(doc.kind, "review");
+
+    // Verify matter_doc_read fetches it cleanly
+    const readDoc = await callMcp(grantB, "matter_doc_read", { docKey: "review.md" });
+    assert.match(readDoc.content, /校验通过/);
+
+    // Verify direct shared list helper also matches
+    assert.equal(listSharedWorkspaceFiles(sharedDir).length, 1);
+  } finally {
+    if (bridge) await bridge.close();
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(cwdA, { recursive: true, force: true });
+    rmSync(cwdB, { recursive: true, force: true });
+  }
+});
+
+test("unified Inbox aggregates decisions, proposed plans, and completed matters in priority order and supports dismiss", async () => {
+  const dataDir = makeTempDir("keyline-wave-a-inbox-");
+  const store = new AgentStore(dataDir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    // 1. Create a completed Matter
+    const doneMatter = store.createBackgroundTask({
+      requestId: "req:done-matter",
+      title: "季度竞品分析报告",
+      text: "产出竞品报告",
+      channelId: "channel:secretary",
+      creatorAgentId: "agent:coordinator",
+      assigneeAgentId: "agent:coder",
+      ownerAgentId: "agent:coder",
+      taskKind: "matter",
+      matterPhase: "completed",
+      bossSummary: "已交付 3 份核心竞品对比表",
+    });
+    store.updateMatterMeta(doneMatter.id, { matterPhase: "completed", bossSummary: "已交付 3 份核心竞品对比表" });
+
+    // 2. Create a proposed Plan document
+    const planDoc = await engine.handle("doc_upsert", {
+      channelId: "channel:secretary",
+      docKey: "plan",
+      title: "移动端改版计划",
+      kind: "plan",
+      status: "proposed",
+      content: "# 改版计划\n\n- 阶段 1",
+      authorType: "agent",
+      authorAgentId: "agent:coordinator",
+    });
+
+    // 3. Create a pending Decision Card
+    const decision = store.workspace.createApproval({
+      channelId: "channel:secretary",
+      agentId: "agent:coder",
+      actionKind: "owner_escalation",
+      title: "请确认是否切换为新接口协议",
+      summary: "新协议性能提升 3 倍，但需要升级客户端",
+      options: [{ id: "yes", label: "确认切换", tone: "primary" }],
+      detail: {},
+    });
+
+    // Verify pending Inbox priority order: decision -> plan_review -> matter_completed
+    const pending = await engine.handle("inbox_list", { includeResolved: false });
+    assert.deepEqual(
+      pending.map((item) => item.kind),
+      ["decision", "plan_review", "matter_completed"],
+    );
+
+    // Approve the plan -> leaves pending inbox, appears in resolved history
+    await engine.handle("doc_set_status", { documentId: planDoc.id, status: "approved" });
+    // Dismiss the completed matter -> leaves pending inbox
+    await engine.handle("inbox_dismiss", { itemId: `inbox:matter:${doneMatter.id}` });
+
+    const pendingAfter = await engine.handle("inbox_list", { includeResolved: false });
+    assert.equal(pendingAfter.length, 1);
+    assert.equal(pendingAfter[0].approval.id, decision.id);
+
+    const withHistory = await engine.handle("inbox_list", { includeResolved: true });
+    assert.equal(withHistory.filter((i) => i.status === "resolved").length, 2);
+  } finally {
+    engine.close();
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

@@ -3126,3 +3126,556 @@ button.pp-list-row[aria-selected="true"] {
     max-height: 290px;
   }
 }
+
+/* ============================================================================
+   Wave A: Paperclip-Inspired Chat UX, Inline Plan/DOC Cards, Document Sidebar & Inbox
+   (Preserving Apple Tahoe Liquid Glass Materiality)
+   ============================================================================ */
+
+.pp-chat-layout[data-doc-open="true"] {
+  grid-template-columns: var(--pp-chat-rail-width) minmax(0, 1fr) minmax(340px, 410px);
+}
+
+.pp-xray-split-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  gap: 10px;
+}
+
+.pp-xray-split-wrap[data-doc-open="true"] .pp-doc-sidebar {
+  width: clamp(340px, 34%, 430px);
+  flex: none;
+}
+
+/* Tiny inline avatar variant for Chief of Staff header row */
+.pp-conv-avatar[data-size="xs"] {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  font-size: 9.5px;
+}
+
+/* Paperclip-style Chat Stream (Right-aligned Tahoe blue bubble + clean unboxed Chief of Staff replies) */
+.pp-paperclip-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.pp-user-msg-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.pp-chat-user-bubble {
+  max-width: min(76%, 540px);
+  padding: 10px 15px;
+  border-radius: 18px 18px 5px 18px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--keyline-accent) 94%, #60a5fa) 0%,
+    var(--keyline-accent) 100%
+  );
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 26%),
+    0 2px 10px color-mix(in srgb, var(--keyline-accent) 26%, transparent);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pp-user-bubble-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #ffffff;
+}
+
+.pp-user-bubble-atts {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pp-user-bubble-atts span {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 18%);
+  font-size: 11px;
+  color: #ffffff;
+}
+
+.pp-msg-rel-time {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-assistant-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pp-assistant-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-assistant-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-assistant-name {
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+}
+
+.pp-assistant-runtime {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--pp-surface-subtle);
+  font-family: var(--keyline-font-mono);
+  font-size: 10px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-assistant-body {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--keyline-text-primary);
+  padding-left: 2px;
+}
+
+.pp-assistant-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.pp-assistant-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0.45;
+  transition: opacity 140ms ease;
+}
+
+.pp-assistant-msg:hover .pp-assistant-actions,
+.pp-assistant-actions:focus-within {
+  opacity: 1;
+}
+
+.pp-msg-action-btn {
+  appearance: none;
+  padding: 2px 8px;
+  border: 1px solid var(--pp-hairline);
+  border-radius: 999px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.pp-msg-action-btn:hover {
+  border-color: var(--pp-hairline-strong);
+  background: var(--pp-surface-strong);
+  color: var(--keyline-text-primary);
+}
+
+/* Inline Paperclip-style Plan Sidebar Pill & DOC Attachment Card */
+.pp-chat-doc-strip,
+.pp-inline-doc-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.pp-chat-doc-strip {
+  margin-bottom: 14px;
+}
+
+.pp-inline-plan-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 13px;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 10px;
+  background: var(--pp-surface-strong);
+  color: var(--keyline-text-primary);
+  font-size: 12.5px;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 5%);
+  transition: border-color 120ms ease, background-color 120ms ease, transform 120ms ease;
+}
+
+.pp-inline-plan-pill:hover,
+.pp-inline-plan-pill[data-active="true"] {
+  border-color: color-mix(in srgb, var(--keyline-accent) 44%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 6%, var(--pp-surface-strong));
+}
+
+.pp-inline-plan-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pp-inline-plan-rev {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-inline-doc-card {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--pp-hairline);
+  border-radius: 12px;
+  background: var(--pp-surface);
+  color: var(--keyline-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.pp-inline-doc-card:hover,
+.pp-inline-doc-card[data-active="true"] {
+  border-color: color-mix(in srgb, var(--keyline-accent) 42%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 5%, var(--pp-surface-strong));
+}
+
+.pp-inline-doc-badge {
+  flex: none;
+  width: 34px;
+  height: 36px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--keyline-text-secondary) 22%, var(--pp-surface-subtle));
+  border: 1px solid var(--pp-hairline-strong);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--keyline-text-primary);
+}
+
+.pp-inline-doc-badge[data-kind="plan"] {
+  background: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-accent) 30%, transparent);
+  color: var(--keyline-accent);
+}
+
+.pp-inline-doc-lines {
+  width: 14px;
+  height: 5px;
+  border-top: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  opacity: 0.65;
+}
+
+.pp-inline-doc-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-inline-doc-title {
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-inline-doc-sub {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-inline-doc-arrow {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+}
+
+/* Status Chips for Plans / Documents / Inbox */
+.pp-doc-status-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-doc-status-chip[data-tone="ok"] {
+  background: color-mix(in srgb, #10b981 14%, transparent);
+  color: #059669;
+}
+
+.pp-doc-status-chip[data-tone="warn"] {
+  background: color-mix(in srgb, #f59e0b 16%, transparent);
+  color: #b45309;
+}
+
+.pp-doc-status-chip[data-tone="busy"] {
+  background: color-mix(in srgb, var(--keyline-accent) 14%, transparent);
+  color: var(--keyline-accent);
+}
+
+.pp-doc-status-chip[data-tone="muted"] {
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+}
+
+/* Collapsible Right-Hand Liquid Glass Document Sidebar */
+.pp-doc-sidebar {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--pp-radius-sheet);
+  border: 1px solid var(--pp-sheet-border);
+  background: var(--pp-sheet-bg);
+  box-shadow: var(--pp-sheet-shadow);
+  overflow: hidden;
+}
+
+.pp-doc-sidebar-embedded {
+  flex: 1;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.pp-doc-sidebar-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  flex: none;
+}
+
+.pp-doc-sidebar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-doc-sidebar-heading {
+  font-size: 13.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+}
+
+.pp-doc-sidebar-head-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.pp-doc-sidebar-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pp-doc-meta-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-doc-rev-tag,
+.pp-doc-author-tag {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-doc-feedback {
+  padding: 7px 14px;
+  background: color-mix(in srgb, var(--keyline-accent) 9%, transparent);
+  border-bottom: 1px solid var(--pp-hairline);
+  font-size: 12px;
+  color: var(--keyline-text-primary);
+  flex: none;
+}
+
+.pp-doc-sidebar-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pp-hairline-strong) transparent;
+  padding: 16px 18px 22px;
+  display: flex;
+  flex-direction: column;
+}
+
+.pp-doc-reader {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--keyline-text-primary);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pp-doc-editor-form {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.pp-doc-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 132px;
+  gap: 8px;
+}
+
+.pp-doc-editor-textarea {
+  flex: 1;
+  min-height: 260px;
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 10px;
+  background: var(--pp-surface-strong);
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  outline: none;
+}
+
+.pp-doc-editor-textarea:focus {
+  border-color: color-mix(in srgb, var(--keyline-accent) 48%, transparent);
+}
+
+.pp-doc-editor-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pp-doc-revisions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pp-doc-rev-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-doc-rev-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-doc-rev-summary {
+  font-size: 12px;
+  color: var(--keyline-text-primary);
+}
+
+.pp-doc-rev-snippet {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--pp-surface);
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pp-doc-approval-bar {
+  flex: none;
+  padding: 12px 14px;
+  border-top: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pp-doc-approval-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-inbox-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .pp-doc-status-chip[data-tone="ok"] {
+    color: #6ee7b7;
+  }
+  .pp-doc-status-chip[data-tone="warn"] {
+    color: #fcd34d;
+  }
+}
+
+@media (max-width: 1160px) {
+  .pp-chat-layout[data-doc-open="true"] {
+    grid-template-columns: 0px minmax(0, 1fr) minmax(310px, 380px);
+  }
+  .pp-chat-layout[data-doc-open="true"] > .pp-chat-sessions-pane {
+    display: none;
+  }
+}

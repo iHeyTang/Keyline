@@ -8,10 +8,13 @@ import { runMicroToolSandbox } from "./micro-tool-runner.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentProfile, type ApprovalActionKind, type ChannelRole, type DecisionOption,
-  type HostToolResult, type ReviewVerdict, type ToolDefinition,
+  type HostToolResult, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type ReviewVerdict, type ToolDefinition,
 } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
-import { inferMimeType } from "./workspace-isolation.ts";
+import {
+  ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
+} from "./workspace-isolation.ts";
 
 export interface McpRunGrant {
   token: string;
@@ -19,10 +22,12 @@ export interface McpRunGrant {
   channelId: string;
   agentId: string;
   taskId?: string;
+  rootTaskId?: string;
   role: ChannelRole;
   agent: AgentProfile;
   taskDir: string;
   cwd: string;
+  sharedDir?: string;
 }
 
 export interface McpBridgeCallbacks {
@@ -429,10 +434,13 @@ export class LocalMcpBridge {
       tools.push(
         {
           name: "artifact_list",
-          description: "List artifacts produced in the current channel or by a specific task.",
+          description: "List artifacts produced in the current channel, across the entire current Matter (including sibling subtasks), or by a specific task.",
           inputSchema: {
             type: "object",
-            properties: { taskId: { type: "string" } },
+            properties: {
+              taskId: { type: "string" },
+              rootTaskId: { type: "string" },
+            },
             additionalProperties: false,
           },
         },
@@ -451,8 +459,31 @@ export class LocalMcpBridge {
           },
         },
         {
+          name: "artifact_materialize",
+          description: "Save any authorized artifact (including binary ZIP, PDF, images, or sibling-task deliverables) directly into your local workspace (cwd, inputs, or shared Matter folder) so you can inspect, unzip, or verify it without asking the user to manually download files.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              artifactId: { type: "string" },
+              destPath: { type: "string", description: "Optional relative destination path inside the chosen scope (defaults to artifact filename)." },
+              scope: { type: "string", enum: ["cwd", "inputs", "shared"], description: "Target directory: 'cwd' (default), 'inputs', or 'shared' (shared across all subtasks in the Matter)." },
+            },
+            required: ["artifactId"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "shared_workspace_list",
+          description: "List files currently stored in the Matter's shared exchange workspace directory across all collaborating agents.",
+          inputSchema: {
+            type: "object",
+            properties: {},
+            additionalProperties: false,
+          },
+        },
+        {
           name: "artifact_publish",
-          description: "Publish a file created inside the task workspace or outputs directory as a shared Keyline artifact.",
+          description: "Publish a file created inside the task workspace, outputs directory, or shared Matter directory as a shared Keyline artifact.",
           inputSchema: {
             type: "object",
             properties: {
@@ -461,6 +492,51 @@ export class LocalMcpBridge {
               mimeType: { type: "string" },
             },
             required: ["path"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "matter_doc_list",
+          description: "List versioned Markdown documents (Plan, review.md, spec.md, etc.) attached to the current channel or Matter.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              rootTaskId: { type: "string" },
+              kind: { type: "string", enum: ["plan", "review", "spec", "doc"] },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "matter_doc_read",
+          description: "Read the full content and revision metadata of a Plan or Matter document by documentId or docKey.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              documentId: { type: "string" },
+              docKey: { type: "string" },
+              rootTaskId: { type: "string" },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "matter_doc_write",
+          description: "Create or update a versioned Markdown document (e.g. docKey='plan' with kind='plan' for the sidebar Plan, or docKey='review.md' with kind='review') that immediately surfaces in the Boss's chat stream and right-hand Document Sidebar.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              docKey: { type: "string", description: "Stable document key such as 'plan', 'review.md', or 'spec.md'." },
+              title: { type: "string" },
+              kind: { type: "string", enum: ["plan", "review", "spec", "doc"] },
+              format: { type: "string", enum: ["markdown", "text", "json"] },
+              content: { type: "string" },
+              status: { type: "string", enum: ["draft", "proposed", "approved", "changes_requested", "archived"] },
+              summary: { type: "string", description: "Short revision change note." },
+              baseRevision: { type: "integer", description: "Optional optimistic concurrency revision check." },
+              rootTaskId: { type: "string" },
+            },
+            required: ["docKey", "title", "content"],
             additionalProperties: false,
           },
         },
@@ -920,9 +996,20 @@ export class LocalMcpBridge {
           }
           return { artifacts: detail.task.result?.artifacts ?? [] };
         }
+        const rootId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim() : grant.rootTaskId;
+        const artifactMap = new Map<string, ReturnType<AgentStore["artifact"]>>();
+        if (rootId) {
+          for (const art of this.store.listMatterArtifacts(rootId)) artifactMap.set(art.id, art);
+        }
         const snap = this.store.snapshot(undefined, grant.channelId);
-        const artifacts = snap.runs.flatMap((run) => run.artifacts);
-        return { artifacts };
+        for (const run of snap.runs) {
+          for (const art of run.artifacts) artifactMap.set(art.id, art);
+        }
+        for (const msg of snap.messages) {
+          for (const art of msg.attachments) artifactMap.set(art.id, art);
+        }
+        return { artifacts: [...artifactMap.values()] };
       }
 
       case "artifact_read": {
@@ -938,13 +1025,41 @@ export class LocalMcpBridge {
         };
       }
 
+      case "artifact_materialize": {
+        const id = String(args.artifactId ?? "").trim();
+        if (!id) throw new Error("请提供要落盘的附件标识（artifactId）。");
+        const artifact = this.store.artifact(id);
+        const bytes = this.store.readArtifactBytes(id);
+        const scope = args.scope === "inputs" || args.scope === "shared" ? args.scope : "cwd";
+        const targetRoot = scope === "inputs"
+          ? join(grant.taskDir, "inputs")
+          : scope === "shared"
+            ? (grant.sharedDir ?? (grant.rootTaskId ? ensureMatterSharedDir(this.store.dataDir, grant.rootTaskId) : grant.cwd))
+            : grant.cwd;
+        const destPath = typeof args.destPath === "string" ? args.destPath : undefined;
+        return materializeArtifactToDir(targetRoot, artifact, bytes, destPath);
+      }
+
+      case "shared_workspace_list": {
+        const sharedDir = grant.sharedDir
+          ?? (grant.rootTaskId ? ensureMatterSharedDir(this.store.dataDir, grant.rootTaskId) : undefined);
+        if (!sharedDir) {
+          return { sharedDir: null, files: [] };
+        }
+        return {
+          sharedDir,
+          files: listSharedWorkspaceFiles(sharedDir),
+        };
+      }
+
       case "artifact_publish": {
         const rawPath = String(args.path ?? "").trim();
         if (!rawPath) throw new Error("请提供要发布的文件路径。");
         const candidate = isAbsolute(rawPath) ? rawPath : join(grant.cwd, rawPath);
         if (!existsSync(candidate)) throw new Error("待发布的文件不存在。");
-        if (!isPathInside(grant.taskDir, candidate) && !isPathInside(grant.cwd, candidate)) {
-          throw new Error("只能发布当前任务目录或工作目录内的文件。");
+        const inShared = Boolean(grant.sharedDir && isPathInside(grant.sharedDir, candidate));
+        if (!isPathInside(grant.taskDir, candidate) && !isPathInside(grant.cwd, candidate) && !inShared) {
+          throw new Error("只能发布当前任务目录、工作目录或事项共享目录内的文件。");
         }
         const stat = statSync(candidate);
         if (!stat.isFile() || stat.size > MAX_UPLOAD_BYTES) throw new Error("文件无效或超过 16 MB 上限。");
@@ -955,6 +1070,66 @@ export class LocalMcpBridge {
           ? args.mimeType.trim() : inferMimeType(name);
         const artifact = this.store.putArtifact(grant.runId, name, mimeType, bytes);
         return { artifact, previewLink: `keyline://artifact/${artifact.id}` };
+      }
+
+      case "matter_doc_list": {
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim() : grant.rootTaskId;
+        const rawKind = typeof args.kind === "string" ? args.kind : undefined;
+        const kind = rawKind === "plan" || rawKind === "review" || rawKind === "spec" || rawKind === "doc"
+          ? rawKind as MatterDocumentKind : undefined;
+        const documents = ws.listDocuments({
+          channelId: grant.channelId,
+          ...(rootTaskId ? { rootTaskId } : {}),
+          ...(kind ? { kind } : {}),
+        });
+        return {
+          documents: documents.map((d) => ({
+            id: d.id,
+            docKey: d.docKey,
+            title: d.title,
+            kind: d.kind,
+            status: d.status,
+            currentRevision: d.currentRevision,
+            updatedAt: d.updatedAt,
+          })),
+        };
+      }
+
+      case "matter_doc_read": {
+        const docId = typeof args.documentId === "string" && args.documentId.trim() ? args.documentId.trim() : undefined;
+        const docKey = typeof args.docKey === "string" && args.docKey.trim() ? args.docKey.trim() : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim() : grant.rootTaskId;
+        const doc = docId
+          ? ws.getDocument(docId)
+          : docKey
+            ? ws.findDocumentByScopeKey({ channelId: grant.channelId, rootTaskId }, docKey)
+            : undefined;
+        if (!doc) throw new Error("找不到指定文档，请先调用 matter_doc_list 查看可用文档。");
+        return doc;
+      }
+
+      case "matter_doc_write": {
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim() : grant.rootTaskId;
+        const saved = ws.upsertDocument({
+          channelId: grant.channelId,
+          ...(rootTaskId ? { rootTaskId } : {}),
+          docKey: String(args.docKey ?? "").trim(),
+          title: String(args.title ?? "").trim(),
+          ...(typeof args.kind === "string" ? { kind: args.kind as MatterDocumentKind } : {}),
+          ...(typeof args.format === "string" ? { format: args.format as MatterDocumentFormat } : {}),
+          content: String(args.content ?? ""),
+          ...(typeof args.status === "string" ? { status: args.status as MatterDocumentStatus } : {}),
+          ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+          ...(typeof args.baseRevision === "number" ? { baseRevision: args.baseRevision } : {}),
+          authorType: "agent",
+          authorAgentId: grant.agentId,
+          sourceRunId: grant.runId,
+        });
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return saved;
       }
 
       case "memory_search": {

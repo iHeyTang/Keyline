@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { Button, Modal, SegmentedCapsule } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask,
-  MatterPhase, MatterSummary, MatterTimelineItem, MatterXray,
+  MatterDocument, MatterPhase, MatterSummary, MatterTimelineItem, MatterXray,
 } from "../../packages/agent/protocol.ts";
 import { collectDagLineage, computeMatterDagLayout, formatDurationMs } from "../shared/matter-dag-layout";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { DocumentSidebar, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
 import {
   agentCode, agentTone, DecisionCard, MATTER_PHASE_META, type CliLogEntry,
 } from "./PaperclipViews";
@@ -114,6 +115,8 @@ export function MatterXrayView({
   const [instructionText, setInstructionText] = useState("");
   const [instructing, setInstructing] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
+  const [docSidebarOpen, setDocSidebarOpen] = useState(false);
+  const [activeDocId, setActiveDocId] = useState<string | null>(null);
 
   const matter = xray?.matter ?? fallbackMatter;
   const matterId = matter?.task.id;
@@ -247,8 +250,15 @@ export function MatterXrayView({
     setTab("handoff");
   };
 
+  const matterDocs = xray?.documents ?? [];
+  const openMatterDoc = (doc: MatterDocument) => {
+    setActiveDocId(doc.id);
+    setDocSidebarOpen(true);
+  };
+
   return (
     <div className="pp-view-shell">
+      <div className="pp-xray-split-wrap" data-doc-open={docSidebarOpen || undefined}>
       <section className="pp-xray-shell" aria-label={`事项 X 光透视：${matter.task.title}`}>
         {/* Full-Width In-Panel Header with Back Button + 3-Tab Switcher */}
         <header className="pp-pane-head pp-xray-head">
@@ -289,6 +299,13 @@ export function MatterXrayView({
                 协作与 Handoff ({timeline.length})
               </Button>
             </SegmentedCapsule>
+            <Button
+              variant="glass"
+              aria-pressed={docSidebarOpen}
+              onClick={() => setDocSidebarOpen((v) => !v)}
+            >
+              {docSidebarOpen ? "收起文档" : `文档 (${matterDocs.length})`}
+            </Button>
             <Button variant="glass" onClick={() => onRefresh(matter.task.id)}>刷新</Button>
           </div>
         </header>
@@ -356,6 +373,34 @@ export function MatterXrayView({
                     </div>
                   )}
                 </div>
+
+                {matterDocs.length > 0 && (
+                  <div className="pp-xray-card">
+                    <div className="pp-section-label">
+                      <span>计划与协作文档</span>
+                      <span className="pp-mono">{matterDocs.length} 份</span>
+                    </div>
+                    <div className="pp-inline-doc-stack">
+                      {matterDocs.map((doc) => (
+                        doc.kind === "plan" ? (
+                          <InlinePlanSidebarButton
+                            key={doc.id}
+                            doc={doc}
+                            active={docSidebarOpen && activeDocId === doc.id}
+                            onOpen={openMatterDoc}
+                          />
+                        ) : (
+                          <InlineDocAttachmentCard
+                            key={doc.id}
+                            doc={doc}
+                            active={docSidebarOpen && activeDocId === doc.id}
+                            onOpen={openMatterDoc}
+                          />
+                        )
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="pp-xray-card">
                   <div className="pp-section-label">
@@ -1027,6 +1072,24 @@ export function MatterXrayView({
           </div>
         )}
       </section>
+
+      {docSidebarOpen && (
+        <DocumentSidebar
+          documents={matterDocs}
+          activeDocId={activeDocId}
+          agentsById={agentsById}
+          defaultChannelId={matter.task.channelId}
+          defaultRootTaskId={matter.task.id}
+          onSelectDoc={setActiveDocId}
+          onClose={() => setDocSidebarOpen(false)}
+          onDocumentChanged={(saved) => {
+            setActiveDocId(saved.id);
+            onRefresh(matter.task.id);
+          }}
+          onOpenLink={onOpenLink}
+        />
+      )}
+      </div>
 
       <Modal open={Boolean(previewArtifact)} title={previewArtifact?.name ?? ""}
         onCancel={() => setPreviewArtifact(null)}>

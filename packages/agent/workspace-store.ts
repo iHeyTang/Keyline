@@ -11,7 +11,8 @@ import {
   type ChannelMemberInput, type ChannelRole, type ChannelSession, type ChannelSessionStatus,
   type DecisionOption, type GoalInput, type GoalRecord, type GoalStatus,
   type LightBrainConfig, type LightBrainMode, type MailboxKind, type MailboxMessage, type MailboxMessageInput,
-  type MatterEdge,
+  type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
+  type MatterDocumentRevision, type MatterDocumentStatus, type MatterEdge,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type TaskReview, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind, type WorkspacePolicy,
@@ -791,6 +792,43 @@ export class WorkspaceStore {
         created_at INTEGER NOT NULL
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS matter_documents (
+        id TEXT PRIMARY KEY,
+        scope_key TEXT NOT NULL,
+        channel_id TEXT REFERENCES channels(id),
+        root_task_id TEXT REFERENCES background_tasks(id),
+        doc_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'doc' CHECK(kind IN ('plan', 'review', 'spec', 'doc')),
+        format TEXT NOT NULL DEFAULT 'markdown' CHECK(format IN ('markdown', 'text', 'json')),
+        content TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'proposed', 'approved', 'changes_requested', 'archived')),
+        author_type TEXT NOT NULL DEFAULT 'agent' CHECK(author_type IN ('user', 'agent', 'system')),
+        author_agent_id TEXT REFERENCES agents(id),
+        source_run_id TEXT REFERENCES runs(id),
+        current_revision INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(scope_key, doc_key)
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS matter_document_revisions (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES matter_documents(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        author_type TEXT NOT NULL DEFAULT 'agent' CHECK(author_type IN ('user', 'agent', 'system')),
+        author_agent_id TEXT REFERENCES agents(id),
+        created_at INTEGER NOT NULL,
+        UNIQUE(document_id, revision)
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS inbox_dismissals (
+        item_id TEXT PRIMARY KEY,
+        dismissed_at INTEGER NOT NULL
+      ) STRICT;
+
       CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
       CREATE INDEX IF NOT EXISTS agent_mailbox_root_idx ON agent_mailbox(root_task_id, created_at ASC);
       CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
@@ -798,6 +836,10 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS tool_registry_source_idx ON tool_registry(source_kind, enabled, updated_at DESC);
       CREATE INDEX IF NOT EXISTS tool_drafts_status_idx ON tool_drafts(status, updated_at DESC);
       CREATE INDEX IF NOT EXISTS usage_ledger_root_idx ON usage_ledger(root_task_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS matter_docs_channel_idx ON matter_documents(channel_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS matter_docs_root_idx ON matter_documents(root_task_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS matter_docs_status_idx ON matter_documents(kind, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS matter_doc_revs_idx ON matter_document_revisions(document_id, revision DESC);
     `);
   }
 
@@ -2201,6 +2243,223 @@ export class WorkspaceStore {
     }
     return this.listTools();
   }
+
+  /* --------------------------------------------------------------------------
+     Versioned Matter & Channel Documents (`matter_documents` & revisions)
+     -------------------------------------------------------------------------- */
+
+  listDocuments(filter: {
+    channelId?: string;
+    rootTaskId?: string;
+    kind?: MatterDocumentKind;
+    status?: MatterDocumentStatus;
+    limit?: number;
+  } = {}): MatterDocument[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (filter.channelId && filter.rootTaskId) {
+      clauses.push("(channel_id = ? OR root_task_id = ?)");
+      params.push(filter.channelId, filter.rootTaskId);
+    } else if (filter.channelId) {
+      clauses.push("channel_id = ?");
+      params.push(filter.channelId);
+    } else if (filter.rootTaskId) {
+      clauses.push("root_task_id = ?");
+      params.push(filter.rootTaskId);
+    }
+    if (filter.kind) {
+      clauses.push("kind = ?");
+      params.push(filter.kind);
+    }
+    if (filter.status) {
+      clauses.push("status = ?");
+      params.push(filter.status);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const cap = Math.max(1, Math.min(filter.limit ?? 80, 200));
+    const rows = this.db.prepare(
+      `SELECT id, channel_id, root_task_id, doc_key, title, kind, format, content, status,
+              author_type, author_agent_id, source_run_id, current_revision, created_at, updated_at
+       FROM matter_documents ${where}
+       ORDER BY (kind = 'plan') DESC, updated_at DESC LIMIT ?`,
+    ).all(...params, cap) as unknown as MatterDocumentRow[];
+    return rows.map(matterDocumentFromRow);
+  }
+
+  findDocument(id: string): MatterDocument | undefined {
+    const row = this.db.prepare(
+      `SELECT id, channel_id, root_task_id, doc_key, title, kind, format, content, status,
+              author_type, author_agent_id, source_run_id, current_revision, created_at, updated_at
+       FROM matter_documents WHERE id = ?`,
+    ).get(id.trim()) as MatterDocumentRow | undefined;
+    return row ? matterDocumentFromRow(row) : undefined;
+  }
+
+  getDocument(id: string): MatterDocument {
+    const found = this.findDocument(id);
+    if (!found) throw new Error(`找不到文档：${id}`);
+    return found;
+  }
+
+  findDocumentByScopeKey(
+    scope: { channelId?: string; rootTaskId?: string },
+    docKey: string,
+  ): MatterDocument | undefined {
+    const scopeKey = scope.rootTaskId?.trim()
+      ? `matter:${scope.rootTaskId.trim()}`
+      : `channel:${scope.channelId?.trim() || DEFAULT_SECRETARY_CHANNEL_ID}`;
+    const normalizedKey = docKey.trim().toLowerCase();
+    const row = this.db.prepare(
+      `SELECT id, channel_id, root_task_id, doc_key, title, kind, format, content, status,
+              author_type, author_agent_id, source_run_id, current_revision, created_at, updated_at
+       FROM matter_documents WHERE scope_key = ? AND doc_key = ?`,
+    ).get(scopeKey, normalizedKey) as MatterDocumentRow | undefined;
+    return row ? matterDocumentFromRow(row) : undefined;
+  }
+
+  upsertDocument(input: MatterDocumentInput, at = Date.now()): MatterDocument {
+    const docKey = String(input.docKey ?? "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "-").slice(0, 80);
+    if (!docKey) throw new Error("文档标识（docKey）不能为空。");
+    const title = boundText(String(input.title ?? docKey).trim() || docKey, 160);
+    const kind: MatterDocumentKind = (["plan", "review", "spec", "doc"] as const).includes(input.kind as MatterDocumentKind)
+      ? input.kind as MatterDocumentKind
+      : (docKey === "plan" || docKey.startsWith("plan.") ? "plan"
+        : docKey.includes("review") ? "review"
+          : docKey.includes("spec") ? "spec" : "doc");
+    const format: MatterDocumentFormat = (["markdown", "text", "json"] as const).includes(input.format as MatterDocumentFormat)
+      ? input.format as MatterDocumentFormat : "markdown";
+    const content = boundText(String(input.content ?? ""), 256 * 1024);
+    const authorType: "user" | "agent" | "system" = input.authorType === "user" || input.authorType === "system"
+      ? input.authorType : "agent";
+    const authorAgentId = input.authorAgentId?.trim() || null;
+    const channelId = input.channelId?.trim() || null;
+    const rootTaskId = input.rootTaskId?.trim() || null;
+    const sourceRunId = input.sourceRunId?.trim() || null;
+    const scopeKey = rootTaskId
+      ? `matter:${rootTaskId}`
+      : `channel:${channelId || DEFAULT_SECRETARY_CHANNEL_ID}`;
+
+    const existing = (input.id ? this.findDocument(input.id) : undefined)
+      ?? this.findDocumentByScopeKey({ channelId: channelId ?? undefined, rootTaskId: rootTaskId ?? undefined }, docKey);
+
+    if (existing) {
+      if (typeof input.baseRevision === "number" && input.baseRevision !== existing.currentRevision) {
+        throw new Error(`文档「${existing.title}」已更新至 v${existing.currentRevision}（期望 v${input.baseRevision}），请重新读取后再保存。`);
+      }
+      const nextStatus: MatterDocumentStatus = input.status ?? existing.status;
+      const contentChanged = content !== existing.content;
+      const nextRevision = contentChanged ? existing.currentRevision + 1 : existing.currentRevision;
+      this.db.prepare(`
+        UPDATE matter_documents
+        SET title = ?, kind = ?, format = ?, content = ?, status = ?,
+            author_type = ?, author_agent_id = COALESCE(?, author_agent_id),
+            source_run_id = COALESCE(?, source_run_id),
+            current_revision = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        title, kind, format, content, nextStatus,
+        authorType, authorAgentId, sourceRunId,
+        nextRevision, at, existing.id,
+      );
+      if (contentChanged) {
+        this.db.prepare(`
+          INSERT INTO matter_document_revisions
+            (id, document_id, revision, content, summary, author_type, author_agent_id, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          `docrev:${randomUUID()}`,
+          existing.id,
+          nextRevision,
+          content,
+          boundText(String(input.summary ?? `更新至 v${nextRevision}`).trim(), 240),
+          authorType,
+          authorAgentId,
+          at,
+        );
+      }
+      return this.getDocument(existing.id);
+    }
+
+    const id = input.id?.trim() || `doc:${randomUUID()}`;
+    const initialStatus: MatterDocumentStatus = input.status ?? (kind === "plan" ? "proposed" : "draft");
+    this.db.prepare(`
+      INSERT INTO matter_documents (
+        id, scope_key, channel_id, root_task_id, doc_key, title, kind, format, content,
+        status, author_type, author_agent_id, source_run_id, current_revision, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run(
+      id, scopeKey, channelId, rootTaskId, docKey, title, kind, format, content,
+      initialStatus, authorType, authorAgentId, sourceRunId, at, at,
+    );
+    this.db.prepare(`
+      INSERT INTO matter_document_revisions
+        (id, document_id, revision, content, summary, author_type, author_agent_id, created_at)
+      VALUES (?, ?, 1, ?, ?, ?, ?, ?)
+    `).run(
+      `docrev:${randomUUID()}`,
+      id,
+      content,
+      boundText(String(input.summary ?? "初始版本").trim(), 240),
+      authorType,
+      authorAgentId,
+      at,
+    );
+    return this.getDocument(id);
+  }
+
+  listDocumentRevisions(documentId: string, limit = 30): MatterDocumentRevision[] {
+    const cap = Math.max(1, Math.min(limit, 100));
+    const rows = this.db.prepare(
+      `SELECT id, document_id, revision, content, summary, author_type, author_agent_id, created_at
+       FROM matter_document_revisions
+       WHERE document_id = ?
+       ORDER BY revision DESC LIMIT ?`,
+    ).all(documentId.trim(), cap) as unknown as MatterDocumentRevisionRow[];
+    return rows.map((row) => ({
+      id: row.id,
+      documentId: row.document_id,
+      revision: Number(row.revision),
+      content: row.content,
+      summary: row.summary,
+      authorType: row.author_type,
+      ...(row.author_agent_id ? { authorAgentId: row.author_agent_id } : {}),
+      createdAt: row.created_at,
+    }));
+  }
+
+  setDocumentStatus(
+    documentId: string,
+    status: MatterDocumentStatus,
+    at = Date.now(),
+  ): MatterDocument {
+    if (!["draft", "proposed", "approved", "changes_requested", "archived"].includes(status)) {
+      throw new Error("文档状态无效。");
+    }
+    const existing = this.getDocument(documentId);
+    this.db.prepare("UPDATE matter_documents SET status = ?, updated_at = ? WHERE id = ?")
+      .run(status, at, existing.id);
+    return this.getDocument(existing.id);
+  }
+
+  deleteDocument(documentId: string): { deleted: boolean } {
+    const existing = this.findDocument(documentId);
+    if (!existing) return { deleted: false };
+    this.db.prepare("DELETE FROM matter_documents WHERE id = ?").run(existing.id);
+    return { deleted: true };
+  }
+
+  dismissInboxItem(itemId: string, at = Date.now()): { dismissed: boolean } {
+    const clean = itemId.trim();
+    if (!clean || clean.length > 160) throw new Error("收件箱条目标识无效。");
+    this.db.prepare("INSERT OR REPLACE INTO inbox_dismissals (item_id, dismissed_at) VALUES (?, ?)")
+      .run(clean, at);
+    return { dismissed: true };
+  }
+
+  listDismissedInboxIds(): Set<string> {
+    const rows = this.db.prepare("SELECT item_id FROM inbox_dismissals").all() as unknown as { item_id: string }[];
+    return new Set(rows.map((r) => r.item_id));
+  }
 }
 
 interface GoalRow {
@@ -2350,6 +2609,55 @@ function toolRegistryFromRow(row: ToolRegistryRow): ToolRegistryRecord {
     humanRunCount: Number(row.human_run_count ?? 0),
     agentRunCount: Number(row.agent_run_count ?? 0),
     ...(row.last_error ? { lastError: row.last_error } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+interface MatterDocumentRow {
+  id: string;
+  channel_id: string | null;
+  root_task_id: string | null;
+  doc_key: string;
+  title: string;
+  kind: MatterDocumentKind;
+  format: MatterDocumentFormat;
+  content: string;
+  status: MatterDocumentStatus;
+  author_type: "user" | "agent" | "system";
+  author_agent_id: string | null;
+  source_run_id: string | null;
+  current_revision: number;
+  created_at: number;
+  updated_at: number;
+}
+
+interface MatterDocumentRevisionRow {
+  id: string;
+  document_id: string;
+  revision: number;
+  content: string;
+  summary: string;
+  author_type: "user" | "agent" | "system";
+  author_agent_id: string | null;
+  created_at: number;
+}
+
+function matterDocumentFromRow(row: MatterDocumentRow): MatterDocument {
+  return {
+    id: row.id,
+    ...(row.channel_id ? { channelId: row.channel_id } : {}),
+    ...(row.root_task_id ? { rootTaskId: row.root_task_id } : {}),
+    docKey: row.doc_key,
+    title: row.title,
+    kind: row.kind,
+    format: row.format,
+    content: row.content,
+    status: row.status,
+    authorType: row.author_type,
+    ...(row.author_agent_id ? { authorAgentId: row.author_agent_id } : {}),
+    ...(row.source_run_id ? { sourceRunId: row.source_run_id } : {}),
+    currentRevision: Number(row.current_revision ?? 1),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

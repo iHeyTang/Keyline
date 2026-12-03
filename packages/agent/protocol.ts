@@ -138,6 +138,74 @@ export interface ExtensionCommandDescriptor {
   attachmentArguments?: string[];
 }
 
+export type MatterDocumentKind = "plan" | "review" | "spec" | "doc";
+export type MatterDocumentFormat = "markdown" | "text" | "json";
+export type MatterDocumentStatus = "draft" | "proposed" | "approved" | "changes_requested" | "archived";
+
+export interface MatterDocument {
+  id: string;
+  channelId?: string;
+  rootTaskId?: string;
+  docKey: string;
+  title: string;
+  kind: MatterDocumentKind;
+  format: MatterDocumentFormat;
+  content: string;
+  status: MatterDocumentStatus;
+  authorType: "user" | "agent" | "system";
+  authorAgentId?: string;
+  sourceRunId?: string;
+  currentRevision: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MatterDocumentInput {
+  id?: string;
+  channelId?: string;
+  rootTaskId?: string;
+  docKey: string;
+  title: string;
+  kind?: MatterDocumentKind;
+  format?: MatterDocumentFormat;
+  content: string;
+  status?: MatterDocumentStatus;
+  authorType?: "user" | "agent" | "system";
+  authorAgentId?: string;
+  sourceRunId?: string;
+  summary?: string;
+  baseRevision?: number;
+}
+
+export interface MatterDocumentRevision {
+  id: string;
+  documentId: string;
+  revision: number;
+  content: string;
+  summary: string;
+  authorType: "user" | "agent" | "system";
+  authorAgentId?: string;
+  createdAt: number;
+}
+
+export type InboxItemKind = "decision" | "plan_review" | "matter_completed";
+
+export interface InboxItem {
+  id: string;
+  kind: InboxItemKind;
+  title: string;
+  summary: string;
+  status: "pending" | "resolved";
+  channelId?: string;
+  rootTaskId?: string;
+  agentId?: string;
+  approval?: ApprovalRequest;
+  document?: MatterDocument;
+  matter?: MatterSummary;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface ToolDraftRecord {
   id: string;
   targetToolId?: string;
@@ -787,6 +855,7 @@ export interface MatterXray {
   timeline: MatterTimelineItem[];
   decisions: ApprovalRequest[];
   artifacts: Artifact[];
+  documents?: MatterDocument[];
   runsByTask?: Record<string, MatterRunSummary>;
   reviewsByTask?: Record<string, TaskReview[]>;
 }
