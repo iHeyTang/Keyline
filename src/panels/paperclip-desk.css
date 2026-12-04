@@ -1332,6 +1332,12 @@ button.pp-list-row[aria-selected="true"],
   color: var(--pp-ink-faint);
 }
 
+.pp-conv-row-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
 .pp-conv-row {
   appearance: none;
   width: 100%;
@@ -1348,6 +1354,10 @@ button.pp-list-row[aria-selected="true"],
   transition: background-color 100ms ease;
 }
 
+.pp-conv-row-wrap > .pp-conv-row {
+  padding-right: 26px;
+}
+
 .pp-conv-row:hover {
   background: var(--pp-row-hover);
 }
@@ -1355,6 +1365,38 @@ button.pp-list-row[aria-selected="true"],
 .pp-conv-row[aria-current="true"] {
   background: var(--pp-row-selected);
   box-shadow: none;
+}
+
+.pp-conv-archive-btn {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pp-ink-faint);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 100ms ease, background-color 100ms ease, color 100ms ease;
+}
+
+.pp-conv-row-wrap:hover .pp-conv-archive-btn,
+.pp-conv-archive-btn:focus-visible {
+  opacity: 1;
+}
+
+.pp-conv-archive-btn:hover {
+  background: var(--pp-row-selected);
+  color: var(--keyline-text-primary);
 }
 
 /* Quiet Monochrome Initials Avatar (Zero Rainbow Squircles / Zero Gloss) */
