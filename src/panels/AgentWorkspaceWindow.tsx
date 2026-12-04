@@ -1308,12 +1308,12 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`组织与专家 (${macShortcut}5)`}
+            title={`专家团 (${macShortcut}5)`}
             aria-current={section === "team" ? "page" : undefined}
             onClick={() => setSection("team")}
           >
             <NavIcon kind="team" />
-            <span className="pp-nav-label">团队</span>
+            <span className="pp-nav-label">专家</span>
           </button>
         </nav>
 
@@ -1386,16 +1386,14 @@ export function AgentWorkspaceWindow({
             goals={bundle?.goals ?? []}
             matters={matters}
             agents={bundle?.agents ?? []}
-            providers={bundle?.providers ?? []}
+            schedules={bundle?.schedules ?? []}
             approvals={pendingApprovals}
             activity={bundle?.activity ?? []}
-            probing={probing}
             selectedTaskId={selectedTaskId}
             xrayByMatter={xrayByMatter}
             onSelectTask={setSelectedTaskId}
             onOpenMatterXray={openMatterXray}
             onLoadXray={(rootTaskId) => { void loadMatterXray(rootTaskId); }}
-            onDiscoverCli={() => { void handleDiscoverCli(); }}
             onResolveApproval={(id, status, chosenOptionId, note) => {
               void resolveApproval(id, status, chosenOptionId, note);
             }}
@@ -1412,6 +1410,15 @@ export function AgentWorkspaceWindow({
               void workspaceRpc("goal_delete", { id }).then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
             onOpenNewTask={(assigneeId, goalId) => openNewTaskModal(assigneeId, goalId)}
+            onCreateSchedule={() => openNewScheduleModal()}
+            onToggleSchedule={(scheduleId, enabled) => {
+              void invoke("agent_schedule_set_enabled", { scheduleId, enabled })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onDeleteSchedule={(scheduleId) => {
+              void invoke("agent_schedule_delete", { scheduleId })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
             onStopTask={(taskId) => {
               void invoke("agent_task_stop", { taskId }).then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
@@ -1426,11 +1433,8 @@ export function AgentWorkspaceWindow({
           <TeamOrgView
             agents={bundle?.agents ?? []}
             providers={bundle?.providers ?? []}
-            schedules={bundle?.schedules ?? []}
+            matters={matters}
             activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
-            probing={probing}
-            cliFeedback={cliFeedback}
-            onDiscoverCli={() => { void handleDiscoverCli(); }}
             onCreateAgent={(p) => openCreateAgentModal(p)}
             onEditAgent={(a) => openEditAgentModal(a)}
             onSetSecretary={(agentId) => { void handleSetSecretary(agentId); }}
@@ -1444,15 +1448,7 @@ export function AgentWorkspaceWindow({
               }
             }}
             onOpenNewTask={(agentId) => openNewTaskModal(agentId)}
-            onCreateSchedule={() => openNewScheduleModal()}
-            onToggleSchedule={(scheduleId, enabled) => {
-              void invoke("agent_schedule_set_enabled", { scheduleId, enabled })
-                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
-            onDeleteSchedule={(scheduleId) => {
-              void invoke("agent_schedule_delete", { scheduleId })
-                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
+            onOpenMatterXray={openMatterXray}
           />
         )}
 
@@ -2059,13 +2055,13 @@ export function AgentWorkspaceWindow({
         </Modal>
       )}
 
-      {/* Agent Create / Edit Modal (includes Org + Right-Click Resource Rules) */}
+      {/* Agent Create / Edit Modal (Clean Core Fields + Collapsible Advanced Settings) */}
       {modal === "agent" && (
         <Modal
           open
           className="agent-form-modal"
-          title={editingAgentId ? `编辑智能体 · ${agentName || agentSlug}` : "新建专职智能体"}
-          description="配置角色人设、组织汇报关系、执行引擎、安全隔离与右键随境资源响应规则。"
+          title={editingAgentId ? `编辑专家 · ${agentName || agentSlug}` : "招募新专家"}
+          description="配置专家名称、职责定位、汇报关系、使用引擎与专属角色提示词。"
           onCancel={() => { setModal(null); setEditingAgentId(null); }}
           actions={(
             <>
@@ -2073,7 +2069,7 @@ export function AgentWorkspaceWindow({
               <Button variant="filled" className="agent-modal-primary"
                 disabled={!agentName.trim() || !agentSlug.trim()}
                 onClick={() => { void submitAgentForm(); }}>
-                {editingAgentId ? "保存设定" : "保存并创建"}
+                {editingAgentId ? "保存设定" : "确认招募"}
               </Button>
             </>
           )}
@@ -2094,17 +2090,17 @@ export function AgentWorkspaceWindow({
 
             <div className="agent-modal-grid">
               <div className="agent-modal-field">
-                <label htmlFor="agent-role-title">组织职位头衔</label>
+                <label htmlFor="agent-role-title">职位头衔</label>
                 <TextField id="agent-role-title" value={agentRoleTitle} placeholder="例如：软件研发工程师"
                   onChange={(e) => setAgentRoleTitle(e.target.value)} />
               </div>
               <div className="agent-modal-field">
                 <label htmlFor="agent-reports-to">汇报对象</label>
                 <CapsuleSelect id="agent-reports-to" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedReportsTo ? `${selectedReportsTo.name} (@${selectedReportsTo.slug})` : "直接向你汇报（顶层）"}
+                  selectedLabel={selectedReportsTo ? `${selectedReportsTo.name} (@${selectedReportsTo.slug})` : "直接向你汇报"}
                   value={agentReportsTo}
                   onChange={(e) => setAgentReportsTo(e.target.value)}>
-                  <option value="">直接向你汇报（顶层）</option>
+                  <option value="">直接向你汇报</option>
                   {(bundle?.agents ?? []).filter((a) => a.id !== editingAgentId).map((a) => (
                     <option key={a.id} value={a.id}>{a.name} (@{a.slug})</option>
                   ))}
@@ -2114,111 +2110,130 @@ export function AgentWorkspaceWindow({
 
             <div className="agent-modal-field">
               <label htmlFor="agent-desc">职责简介</label>
-              <TextField id="agent-desc" value={agentDesc} placeholder="一句话说明这个角色专长做什么"
+              <TextField id="agent-desc" value={agentDesc} placeholder="一句话说明这位专家擅长做什么"
                 onChange={(e) => setAgentDesc(e.target.value)} />
             </div>
 
-            <div className="agent-modal-grid">
-              <div className="agent-modal-field">
-                <label htmlFor="agent-provider">执行引擎</label>
-                <CapsuleSelect id="agent-provider" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedProvider ? `${selectedProvider.name}${selectedProvider.available ? "" : " (未就绪)"}` : "选择执行器"}
-                  value={agentProviderId}
-                  onChange={(e) => setAgentProviderId(e.target.value)}>
-                  {(bundle?.providers ?? []).map((p) => (
-                    <option key={p.id} value={p.id}>{p.name}{p.available ? "" : " (未就绪)"}</option>
-                  ))}
-                </CapsuleSelect>
-              </div>
-              <div className="agent-modal-field">
-                <label htmlFor="agent-policy">工作区方式</label>
-                <CapsuleSelect id="agent-policy" className="agent-modal-select" variant="compact"
-                  selectedLabel={WORKSPACE_POLICY_LABELS[agentPolicy]}
-                  value={agentPolicy === "git_worktree" ? "isolated_dir" : agentPolicy}
-                  onChange={(e) => setAgentPolicy(e.target.value as WorkspacePolicy)}>
-                  <option value="isolated_dir">{WORKSPACE_POLICY_LABELS.isolated_dir}</option>
-                  <option value="shared">{WORKSPACE_POLICY_LABELS.shared}</option>
-                </CapsuleSelect>
-              </div>
-            </div>
-
-            <div className="agent-modal-grid">
-              <div className="agent-modal-field">
-                <label htmlFor="agent-memory-mode">记忆隔离模式</label>
-                <CapsuleSelect id="agent-memory-mode" className="agent-modal-select" variant="compact"
-                  selectedLabel={MEMORY_MODE_LABELS[agentMemoryMode]}
-                  value={agentMemoryMode}
-                  onChange={(e) => setAgentMemoryMode(e.target.value as AgentMemoryMode)}>
-                  <option value="read_global_write_private">{MEMORY_MODE_LABELS.read_global_write_private}</option>
-                  <option value="private_only">{MEMORY_MODE_LABELS.private_only}</option>
-                  <option value="shared_global">{MEMORY_MODE_LABELS.shared_global}</option>
-                </CapsuleSelect>
-              </div>
-              <div className="agent-modal-field">
-                <label htmlFor="agent-cwd">默认工作目录（可选）</label>
-                <TextField id="agent-cwd" value={agentCwd} placeholder="/path/to/workspace"
-                  onChange={(e) => setAgentCwd(e.target.value)} />
-              </div>
-            </div>
-
             <div className="agent-modal-field">
-              <label>右键随境菜单 · 资源响应规则</label>
-              <div className="pp-rule-checks">
-                <label className="pp-rule-check">
-                  <input className="keyline-checkbox" type="checkbox" checked={ruleEnabled} onChange={(e) => setRuleEnabled(e.target.checked)} />
-                  <span>启用随境响应</span>
-                </label>
-                {ALL_RESOURCES.map((res) => (
-                  <label key={res} className="pp-rule-check">
-                    <input className="keyline-checkbox" type="checkbox" disabled={!ruleEnabled}
-                      checked={ruleResources.includes(res)}
-                      onChange={(e) => {
-                        setRuleResources((prev) => e.target.checked
-                          ? [...new Set([...prev, res])]
-                          : prev.filter((x) => x !== res));
-                      }} />
-                    <span>{RESOURCE_LABELS[res]}</span>
-                  </label>
+              <div className="pp-field-label-row">
+                <label htmlFor="agent-provider">使用引擎</label>
+                <button
+                  type="button"
+                  className="pp-text-link"
+                  disabled={probing}
+                  onClick={() => { void handleDiscoverCli(); }}
+                >
+                  {probing ? "正在扫描本机 CLI…" : "刷新本机 CLI"}
+                </button>
+              </div>
+              <CapsuleSelect id="agent-provider" className="agent-modal-select" variant="compact"
+                selectedLabel={selectedProvider ? `${selectedProvider.name}${selectedProvider.available ? "" : " (未检测到)"}` : "选择引擎"}
+                value={agentProviderId}
+                onChange={(e) => setAgentProviderId(e.target.value)}>
+                {(bundle?.providers ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}{p.available ? "" : " (未检测到)"}</option>
                 ))}
-              </div>
+              </CapsuleSelect>
+              {cliFeedback && (
+                <div className="pp-feedback-banner" data-tone={cliFeedback.tone} style={{ marginTop: 6 }}>
+                  {cliFeedback.text}
+                </div>
+              )}
             </div>
-
-            {ruleEnabled && (
-              <div className="agent-modal-grid">
-                <div className="agent-modal-field">
-                  <label htmlFor="rule-exts">匹配文件后缀（可选）</label>
-                  <TextField id="rule-exts" value={ruleExtensions} placeholder=".ts, .rs, .py, .json"
-                    onChange={(e) => setRuleExtensions(e.target.value)} />
-                </div>
-                <div className="agent-modal-field">
-                  <label htmlFor="rule-kws">触发关键词（逗号分隔，可选）</label>
-                  <TextField id="rule-kws" value={ruleKeywords} placeholder="error, 报错, bug"
-                    onChange={(e) => setRuleKeywords(e.target.value)} />
-                </div>
-              </div>
-            )}
-
-            {ruleEnabled && (
-              <div className="agent-modal-grid">
-                <div className="agent-modal-field">
-                  <label htmlFor="rule-action-label">随境菜单动作说明</label>
-                  <TextField id="rule-action-label" value={ruleActionLabel} placeholder="例如：分析代码 / 排查报错"
-                    onChange={(e) => setRuleActionLabel(e.target.value)} />
-                </div>
-                <div className="agent-modal-field">
-                  <label htmlFor="rule-prompt">随境模板（{"{{input}}"}）</label>
-                  <TextField id="rule-prompt" value={rulePromptTemplate} placeholder="请处理以下内容：\n\n{{input}}"
-                    onChange={(e) => setRulePromptTemplate(e.target.value)} />
-                </div>
-              </div>
-            )}
 
             <div className="agent-modal-field">
               <label htmlFor="agent-prompt">专属角色提示词</label>
               <textarea id="agent-prompt" className="keyline-input agent-modal-textarea" rows={3}
-                value={agentPrompt} placeholder="定义该智能体的身份、专业边界与输出规范…"
+                value={agentPrompt} placeholder="定义该专家的身份、专业边界与输出规范…"
                 onChange={(e) => setAgentPrompt(e.target.value)} />
             </div>
+
+            <details className="pp-xray-disclosure">
+              <summary>高级选项（工作目录 · 隔离策略 · 右键呼出）</summary>
+              <div className="pp-xray-body" style={{ gap: 10 }}>
+                <div className="agent-modal-grid">
+                  <div className="agent-modal-field">
+                    <label htmlFor="agent-policy">工作区隔离</label>
+                    <CapsuleSelect id="agent-policy" className="agent-modal-select" variant="compact"
+                      selectedLabel={WORKSPACE_POLICY_LABELS[agentPolicy]}
+                      value={agentPolicy === "git_worktree" ? "isolated_dir" : agentPolicy}
+                      onChange={(e) => setAgentPolicy(e.target.value as WorkspacePolicy)}>
+                      <option value="isolated_dir">{WORKSPACE_POLICY_LABELS.isolated_dir}</option>
+                      <option value="shared">{WORKSPACE_POLICY_LABELS.shared}</option>
+                    </CapsuleSelect>
+                  </div>
+                  <div className="agent-modal-field">
+                    <label htmlFor="agent-memory-mode">记忆隔离模式</label>
+                    <CapsuleSelect id="agent-memory-mode" className="agent-modal-select" variant="compact"
+                      selectedLabel={MEMORY_MODE_LABELS[agentMemoryMode]}
+                      value={agentMemoryMode}
+                      onChange={(e) => setAgentMemoryMode(e.target.value as AgentMemoryMode)}>
+                      <option value="read_global_write_private">{MEMORY_MODE_LABELS.read_global_write_private}</option>
+                      <option value="private_only">{MEMORY_MODE_LABELS.private_only}</option>
+                      <option value="shared_global">{MEMORY_MODE_LABELS.shared_global}</option>
+                    </CapsuleSelect>
+                  </div>
+                </div>
+
+                <div className="agent-modal-field">
+                  <label htmlFor="agent-cwd">默认工作目录（可选）</label>
+                  <TextField id="agent-cwd" value={agentCwd} placeholder="/path/to/workspace"
+                    onChange={(e) => setAgentCwd(e.target.value)} />
+                </div>
+
+                <div className="agent-modal-field">
+                  <label>右键菜单呼出规则（可选）</label>
+                  <div className="pp-rule-checks">
+                    <label className="pp-rule-check">
+                      <input className="keyline-checkbox" type="checkbox" checked={ruleEnabled} onChange={(e) => setRuleEnabled(e.target.checked)} />
+                      <span>启用右键呼出</span>
+                    </label>
+                    {ALL_RESOURCES.map((res) => (
+                      <label key={res} className="pp-rule-check">
+                        <input className="keyline-checkbox" type="checkbox" disabled={!ruleEnabled}
+                          checked={ruleResources.includes(res)}
+                          onChange={(e) => {
+                            setRuleResources((prev) => e.target.checked
+                              ? [...new Set([...prev, res])]
+                              : prev.filter((x) => x !== res));
+                          }} />
+                        <span>{RESOURCE_LABELS[res]}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                {ruleEnabled && (
+                  <div className="agent-modal-grid">
+                    <div className="agent-modal-field">
+                      <label htmlFor="rule-exts">匹配文件后缀（可选）</label>
+                      <TextField id="rule-exts" value={ruleExtensions} placeholder=".ts, .rs, .py, .json"
+                        onChange={(e) => setRuleExtensions(e.target.value)} />
+                    </div>
+                    <div className="agent-modal-field">
+                      <label htmlFor="rule-kws">触发关键词（逗号分隔，可选）</label>
+                      <TextField id="rule-kws" value={ruleKeywords} placeholder="error, 报错, bug"
+                        onChange={(e) => setRuleKeywords(e.target.value)} />
+                    </div>
+                  </div>
+                )}
+
+                {ruleEnabled && (
+                  <div className="agent-modal-grid">
+                    <div className="agent-modal-field">
+                      <label htmlFor="rule-action-label">快捷动作说明</label>
+                      <TextField id="rule-action-label" value={ruleActionLabel} placeholder="例如：分析代码 / 排查报错"
+                        onChange={(e) => setRuleActionLabel(e.target.value)} />
+                    </div>
+                    <div className="agent-modal-field">
+                      <label htmlFor="rule-prompt">提示模板（{"{{input}}"}）</label>
+                      <TextField id="rule-prompt" value={rulePromptTemplate} placeholder="请处理以下内容：\n\n{{input}}"
+                        onChange={(e) => setRulePromptTemplate(e.target.value)} />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </details>
           </form>
         </Modal>
       )}
@@ -2279,8 +2294,8 @@ export function AgentWorkspaceWindow({
       {/* Matter Create Modal */}
       {modal === "task" && (
         <Modal open className="agent-form-modal"
-          title="交代新事项"
-          description="直接立项为 1 个顶层事项，可留空牵头人由总秘书自动匹配最合适的专家推进。"
+          title="新建任务"
+          description="创建为 1 个顶层任务，可留空负责人由总控自动指派最合适的专家推进。"
           onCancel={() => setModal(null)}
           actions={(
             <>
@@ -2424,11 +2439,11 @@ export function AgentWorkspaceWindow({
         </Modal>
       )}
 
-      {/* Schedule / Heartbeat Modal */}
+      {/* Scheduled Task Modal */}
       {modal === "schedule" && (
         <Modal open className="agent-form-modal"
-          title="新建定时巡检 / 心跳值守"
-          description="按周期自动唤醒指定智能体执行巡检或整理，结果沉淀到任务与活动流。"
+          title="新建定时任务"
+          description="按周期自动唤醒指定专家执行例行任务，结果自动汇总到任务与收件箱。"
           onCancel={() => setModal(null)}
           actions={(
             <>
@@ -2436,28 +2451,28 @@ export function AgentWorkspaceWindow({
               <Button variant="filled" className="agent-modal-primary"
                 disabled={!schedTitle.trim() || !schedText.trim()}
                 onClick={() => { void submitScheduleForm(); }}>
-                创建巡检
+                创建定时任务
               </Button>
             </>
           )}>
           <form className="agent-modal-form" onSubmit={(e) => { void submitScheduleForm(e); }}>
             <div className="agent-modal-field">
-              <label htmlFor="sched-title">巡检名称</label>
-              <TextField id="sched-title" required autoFocus value={schedTitle} placeholder="例如：每日代码依赖与日志巡检"
+              <label htmlFor="sched-title">任务名称</label>
+              <TextField id="sched-title" required autoFocus value={schedTitle} placeholder="例如：每日项目进度与日志汇总"
                 onChange={(e) => setSchedTitle(e.target.value)} />
             </div>
             <div className="agent-modal-grid">
               <div className="agent-modal-field">
-                <label htmlFor="sched-agent">执行智能体</label>
+                <label htmlFor="sched-agent">执行专家</label>
                 <CapsuleSelect id="sched-agent" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedSchedAgent ? selectedSchedAgent.name : "通用助手"}
+                  selectedLabel={selectedSchedAgent ? selectedSchedAgent.name : "默认总控"}
                   value={schedAgentId}
                   onChange={(e) => setSchedAgentId(e.target.value)}>
                   {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name} (@{a.slug})</option>)}
                 </CapsuleSelect>
               </div>
               <div className="agent-modal-field">
-                <label htmlFor="sched-cadence">周期</label>
+                <label htmlFor="sched-cadence">执行周期</label>
                 <CapsuleSelect id="sched-cadence" className="agent-modal-select" variant="compact"
                   selectedLabel={schedCadence === "once" ? "单次（1小时后）" : schedCadence === "daily" ? "每天" : "每周"}
                   value={schedCadence}
@@ -2469,9 +2484,9 @@ export function AgentWorkspaceWindow({
               </div>
             </div>
             <div className="agent-modal-field">
-              <label htmlFor="sched-text">巡检指令</label>
+              <label htmlFor="sched-text">任务指令</label>
               <textarea id="sched-text" className="keyline-input agent-modal-textarea" rows={3}
-                required value={schedText} placeholder="说明每次定时唤醒需要检查与汇总什么内容…"
+                required value={schedText} placeholder="说明每次定时运行需要完成与汇总什么内容…"
                 onChange={(e) => setSchedText(e.target.value)} />
             </div>
           </form>
