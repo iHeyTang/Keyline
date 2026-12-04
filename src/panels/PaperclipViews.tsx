@@ -609,7 +609,7 @@ export function GoalsTasksView({
                                 </span>
                               </div>
                               <div className="pp-matter-meta">
-                                <span>负责人：{owner?.name ?? "总控"}</span>
+                                <span>负责人：{owner?.name ?? "自动指派"}</span>
                                 {matter.collaboratorIds.length > 0 && (
                                   <span>· +{matter.collaboratorIds.length} 位协助</span>
                                 )}
@@ -923,7 +923,7 @@ export function GoalsTasksView({
 }
 
 /* ============================================================================
-   3. Experts Roster View (Agents) — Clean Org Tree + Human-Readable Inspector
+   3. Experts Roster View (Flat User-Owned Agents List + Full Edit/Delete)
    ============================================================================ */
 
 export function TeamOrgView({
@@ -933,7 +933,7 @@ export function TeamOrgView({
   activeRunCounts,
   onCreateAgent,
   onEditAgent,
-  onSetSecretary,
+  onDeleteAgent,
   onOpenAgentChat,
   onOpenNewTask,
   onOpenMatterXray,
@@ -944,40 +944,27 @@ export function TeamOrgView({
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   onCreateAgent: (provider?: RuntimeProviderRecord) => void;
   onEditAgent: (agent: AgentProfile) => void;
-  onSetSecretary: (agentId: string) => void;
+  onDeleteAgent: (agentId: string) => Promise<void> | void;
   onOpenAgentChat: (agentId: string) => void;
   onOpenNewTask: (agentId: string) => void;
   onOpenMatterXray: (rootTaskId: string, tab?: "overview" | "dag" | "handoff") => void;
 }) {
-  const [selectedAgentId, setSelectedAgentId] = useState<string>("agent:coordinator");
+  const [selectedAgentId, setSelectedAgentId] = useState<string>("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const providersById = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers]);
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
-  const topLevel = useMemo(
-    () => agents.filter((a) => !a.reportsToAgentId || !agentsById.has(a.reportsToAgentId)),
-    [agents, agentsById],
-  );
-  const reportsByManager = useMemo(() => {
-    const map = new Map<string, AgentProfile[]>();
-    for (const a of agents) {
-      if (a.reportsToAgentId && agentsById.has(a.reportsToAgentId)) {
-        const list = map.get(a.reportsToAgentId) ?? [];
-        list.push(a);
-        map.set(a.reportsToAgentId, list);
-      }
-    }
-    return map;
-  }, [agents, agentsById]);
-
   const selectedAgent = useMemo(
-    () => agentsById.get(selectedAgentId) ?? agents[0] ?? null,
+    () => (selectedAgentId ? agentsById.get(selectedAgentId) : undefined) ?? agents[0] ?? null,
     [agentsById, selectedAgentId, agents],
   );
   const selectedProvider = selectedAgent ? providersById.get(selectedAgent.runtimeProviderId) : undefined;
   const selectedBusy = selectedAgent ? (activeRunCounts.byAgent[selectedAgent.id] ?? 0) > 0 : false;
   const selectedState: "busy" | "ready" | "offline" = selectedBusy ? "busy" : selectedProvider?.available ? "ready" : "offline";
-  const selectedManager = selectedAgent?.reportsToAgentId ? agentsById.get(selectedAgent.reportsToAgentId) : undefined;
+  const canDeleteSelected = Boolean(selectedAgent && selectedAgent.id !== "agent:general");
+
   const selectedAgentMatters = useMemo(() => {
     if (!selectedAgent) return [];
     return matters
@@ -985,36 +972,15 @@ export function TeamOrgView({
       .slice(0, 6);
   }, [matters, selectedAgent]);
 
-  const renderAgentRow = (a: AgentProfile) => {
-    const p = providersById.get(a.runtimeProviderId);
-    const busy = (activeRunCounts.byAgent[a.id] ?? 0) > 0;
-    const state: "busy" | "ready" | "offline" = busy ? "busy" : p?.available ? "ready" : "offline";
-    const isSelected = selectedAgent?.id === a.id;
-
-    return (
-      <button key={a.id} type="button" className="pp-agent-row"
-        aria-selected={isSelected}
-        onClick={() => setSelectedAgentId(a.id)}>
-        <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(a)} aria-hidden="true">
-          <span>{agentCode(a)}</span>
-          <span className="pp-conv-dot" data-state={state} />
-        </span>
-        <div className="pp-agent-row-copy">
-          <div className="pp-agent-row-top">
-            <span className="pp-agent-row-name">{a.name}</span>
-            {a.isSecretary && <span className="pp-secretary-pill">总控</span>}
-            <span className="pp-mono">@{a.slug}</span>
-          </div>
-          <div className="pp-agent-row-role">{a.roleTitle || a.description || "AI 专家"}</div>
-        </div>
-        <div className="pp-agent-row-trail">
-          <span className="pp-mono">{runtimeShortLabel(p)}</span>
-          <span className="pp-agent-state-label" data-state={state}>
-            {busy ? "工作中" : p?.available ? "待命" : "未就绪"}
-          </span>
-        </div>
-      </button>
-    );
+  const handleConfirmDelete = async (agentId: string) => {
+    setDeleting(true);
+    try {
+      await onDeleteAgent(agentId);
+      setConfirmDeleteId(null);
+      if (selectedAgentId === agentId) setSelectedAgentId("");
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -1024,39 +990,72 @@ export function TeamOrgView({
           <header className="pp-pane-head">
             <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
             <div className="pp-pane-head-copy">
-              <h1 className="pp-pane-head-title">专家团</h1>
+              <h1 className="pp-pane-head-title">我的专家</h1>
               <p className="pp-pane-head-sub">
-                共 {agents.length} 位 AI 专家 · {activeRunCounts.total > 0 ? `${activeRunCounts.total} 项任务运行中` : "全部待命"}
+                共 {agents.length} 位智能体 · {activeRunCounts.total > 0 ? `${activeRunCounts.total} 项任务运行中` : "全部待命"}
               </p>
             </div>
             <div className="pp-pane-head-actions">
               <button type="button" className="pp-btn-primary" onClick={() => onCreateAgent()}>
-                + 招募专家
+                + 新建专家
               </button>
             </div>
           </header>
           <div className="pp-scroll">
-            <div className="pp-tree-list" role="tree" aria-label="AI 专家团成员与汇报关系">
-              {topLevel.map((manager) => {
-                const reports = reportsByManager.get(manager.id) ?? [];
-                return (
-                  <div key={manager.id}>
-                    {renderAgentRow(manager)}
-                    {reports.length > 0 && (
-                      <div className="pp-tree-branch">
-                        {reports.map(renderAgentRow)}
+            {agents.length === 0 ? (
+              <div className="pp-section-card">
+                <div className="pp-empty-note">
+                  还没有任何智能体。点击右上角「+ 新建专家」自由定义你的 AI 专家角色与专长。
+                </div>
+              </div>
+            ) : (
+              <div className="pp-section-card" role="listbox" aria-label="我的智能体列表">
+                {agents.map((a) => {
+                  const p = providersById.get(a.runtimeProviderId);
+                  const busy = (activeRunCounts.byAgent[a.id] ?? 0) > 0;
+                  const state: "busy" | "ready" | "offline" = busy ? "busy" : p?.available ? "ready" : "offline";
+                  const isSelected = selectedAgent?.id === a.id;
+
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      role="option"
+                      className="pp-agent-row"
+                      aria-selected={isSelected}
+                      onClick={() => {
+                        setSelectedAgentId(a.id);
+                        setConfirmDeleteId(null);
+                      }}
+                    >
+                      <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(a)} aria-hidden="true">
+                        <span>{agentCode(a)}</span>
+                        <span className="pp-conv-dot" data-state={state} />
+                      </span>
+                      <div className="pp-agent-row-copy">
+                        <div className="pp-agent-row-top">
+                          <span className="pp-agent-row-name">{a.name}</span>
+                          <span className="pp-mono">@{a.slug}</span>
+                        </div>
+                        <div className="pp-agent-row-role">{a.description || a.roleTitle || "自定义智能体"}</div>
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                      <div className="pp-agent-row-trail">
+                        <span className="pp-mono">{runtimeShortLabel(p)}</span>
+                        <span className="pp-agent-state-label" data-state={state}>
+                          {busy ? "工作中" : p?.available ? "待命" : "未就绪"}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </section>
 
         <aside className="pp-inspector-pane" aria-label="专家详情">
           {!selectedAgent ? (
-            <div className="pp-empty-note">选择左侧任意专家查看职责与负责中的任务。</div>
+            <div className="pp-empty-note">选择左侧任意智能体查看专长与负责中的任务。</div>
           ) : (
             <>
               <div className="pp-insp-top">
@@ -1070,15 +1069,12 @@ export function TeamOrgView({
                 </span>
               </div>
 
-              <h2 className="pp-insp-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span>{selectedAgent.name}</span>
-                {selectedAgent.isSecretary && <span className="pp-secretary-pill">总控</span>}
-              </h2>
+              <h2 className="pp-insp-title">{selectedAgent.name}</h2>
               <div className="pp-mono pp-insp-sub">
-                @{selectedAgent.slug}{selectedAgent.roleTitle ? ` · ${selectedAgent.roleTitle}` : ""}
+                @{selectedAgent.slug}{selectedAgent.roleTitle && selectedAgent.roleTitle !== selectedAgent.name ? ` · ${selectedAgent.roleTitle}` : ""}
               </div>
               <p className="pp-insp-desc">
-                {selectedAgent.description || "专职 AI 专家，可独立承接任务并与其他专家协同交付。"}
+                {selectedAgent.description || "自定义 AI 智能体；负责任务时可独立交付，也可自主在合适时机拉其他专家协作。"}
               </p>
 
               <div className="pp-insp-actions">
@@ -1098,7 +1094,7 @@ export function TeamOrgView({
                 </div>
                 {selectedAgentMatters.length === 0 ? (
                   <div className="pp-empty-note" style={{ textAlign: "left", padding: "4px 0" }}>
-                    当前暂无负责的任务。点击上方「派发任务」即可直接交办。
+                    当前暂无负责的任务。你可以直接派单，或在新建任务时留空负责人由系统按专长自动指派。
                   </div>
                 ) : (
                   <div className="pp-xray-list">
@@ -1124,10 +1120,6 @@ export function TeamOrgView({
               <div className="pp-insp-group">
                 <div className="pp-insp-heading">配置摘要</div>
                 <div className="pp-kv-row">
-                  <span className="pp-kv-key">汇报对象</span>
-                  <span className="pp-kv-val">{selectedManager ? selectedManager.name : "直接向你汇报"}</span>
-                </div>
-                <div className="pp-kv-row">
                   <span className="pp-kv-key">使用引擎</span>
                   <span className="pp-kv-val pp-mono">{runtimeShortLabel(selectedProvider)}</span>
                 </div>
@@ -1140,20 +1132,41 @@ export function TeamOrgView({
               </div>
 
               <div className="pp-insp-foot">
-                <div className="pp-toolbar-inline">
-                  <Button variant="glass" onClick={() => onEditAgent(selectedAgent)}>
-                    编辑设定…
-                  </Button>
-                  {!selectedAgent.isSecretary && (
-                    <button
-                      type="button"
-                      className="pp-text-link"
-                      onClick={() => onSetSecretary(selectedAgent.id)}
-                    >
-                      设为默认总控
-                    </button>
-                  )}
-                </div>
+                {confirmDeleteId === selectedAgent.id ? (
+                  <div className="pp-toolbar-inline">
+                    <span className="pp-row-sub">确认移除「{selectedAgent.name}」？</span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <Button variant="text" size="small" disabled={deleting}
+                        onClick={() => setConfirmDeleteId(null)}>
+                        取消
+                      </Button>
+                      <Button variant="glass" size="small" data-destructive="" disabled={deleting}
+                        onClick={() => { void handleConfirmDelete(selectedAgent.id); }}>
+                        {deleting ? "移除中…" : "确认移除"}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="pp-toolbar-inline">
+                    <Button variant="glass" onClick={() => onEditAgent(selectedAgent)}>
+                      编辑设定…
+                    </Button>
+                    {canDeleteSelected ? (
+                      <button
+                        type="button"
+                        className="pp-text-link"
+                        data-destructive="true"
+                        onClick={() => setConfirmDeleteId(selectedAgent.id)}
+                      >
+                        移除专家
+                      </button>
+                    ) : (
+                      <span className="pp-mono" title="基础保底智能体不可移除，可点击左侧按钮自由改名与调整提示词">
+                        基础保底 · 可改名
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </>
           )}

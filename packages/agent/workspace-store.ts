@@ -1365,6 +1365,17 @@ export class WorkspaceStore {
     const updated = this.db.prepare("UPDATE agents SET archived = ?, updated_at = ? WHERE id = ?")
       .run(Number(archived), at, agentId);
     if (updated.changes !== 1) throw new Error("找不到这个智能体。");
+    if (archived) {
+      // If the archived agent was previously bound as default router/channel primary, rebind cleanly to an active agent.
+      this.db.prepare("UPDATE agents SET is_secretary = 0, updated_at = ? WHERE id = ? AND is_secretary = 1")
+        .run(at, agentId);
+      const nextPrimary = this.db.prepare("SELECT id FROM agents WHERE archived = 0 ORDER BY created_at ASC LIMIT 1")
+        .get() as { id: string } | undefined;
+      if (nextPrimary) {
+        this.db.prepare(`UPDATE channels SET primary_agent_id = ?, updated_at = ?
+          WHERE primary_agent_id = ?`).run(nextPrimary.id, at, agentId);
+      }
+    }
     return this.getAgent(agentId);
   }
 

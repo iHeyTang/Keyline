@@ -873,9 +873,17 @@ pub(crate) async fn agent_workspace_rpc(
     else {
         return Err("不支持的工作台方法。".into());
     };
-    let payload = args.unwrap_or_else(|| json!({}));
+    let mut payload = args.unwrap_or_else(|| json!({}));
     if !payload.is_object() {
         return Err("工作台请求参数必须是对象。".into());
+    }
+    if matches!(
+        static_method,
+        "matter_create" | "matter_instruct" | "approval_resolve"
+    ) {
+        if let Ok(connection) = ai::agent_connection(&window.app_handle()) {
+            payload["connection"] = json!(connection);
+        }
     }
     invoke(window.app_handle().clone(), static_method, payload).await
 }
