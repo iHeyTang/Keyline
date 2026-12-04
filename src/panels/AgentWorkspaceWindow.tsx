@@ -1094,7 +1094,6 @@ export function AgentWorkspaceWindow({
     );
   }, [bundle?.agents, normalizedQuery]);
 
-  const recentTopMatters = useMemo(() => matters.slice(0, 6), [matters]);
   const pendingApprovals = bundle?.approvals ?? [];
   const pendingCount = pendingApprovals.length;
   const inboxItems = bundle?.inbox ?? [];
@@ -1239,7 +1238,7 @@ export function AgentWorkspaceWindow({
           <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
         </div>
 
-        {/* Paperclip-Aligned Primary App Navigation (+ New Task / Tasks / Inbox / Chat / Tools / Team + Top-Level Recents) */}
+        {/* Primary App Navigation (+ New Task / Tasks / Inbox / Chat / Tools / Team) */}
         <div className="pp-sidebar-cta-wrap">
           <button
             type="button"
@@ -1317,36 +1316,6 @@ export function AgentWorkspaceWindow({
             <span className="pp-nav-label">团队</span>
           </button>
         </nav>
-
-        {/* Top-Level RECENTS Only (Strictly ZERO flattened subtasks!) */}
-        {recentTopMatters.length > 0 && (
-          <div className="pp-sidebar-recents" aria-label="最近任务（仅顶层）">
-            <div className="pp-sidebar-recents-head">最近</div>
-            <div className="pp-sidebar-recents-list">
-              {recentTopMatters.map((matter) => {
-                const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
-                const isActive = section === "tasks" && xrayMatterId === matter.task.id;
-                return (
-                  <button
-                    key={matter.task.id}
-                    type="button"
-                    className="pp-recent-item"
-                    aria-current={isActive ? "page" : undefined}
-                    title={`${matter.task.title} (${phaseMeta.label})`}
-                    onClick={() => openMatterXray(matter.task.id, "overview")}
-                  >
-                    <span
-                      className="pp-dot"
-                      data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone}
-                      aria-hidden="true"
-                    />
-                    <span className="pp-recent-title">{matter.task.title}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
 
         {/* Bottom Settings Entry */}
         <div className="pp-sidebar-foot">
