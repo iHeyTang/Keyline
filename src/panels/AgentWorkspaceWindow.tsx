@@ -31,6 +31,13 @@ import {
 } from "./DocumentSidebar";
 import { InboxView } from "./InboxView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
+import {
+  findCanonicalDirectChannel,
+  isExpertDirectSelected,
+  isTopicChannel,
+  isTopicOrTeamSelected,
+  selectTopicAndTeamChannels,
+} from "./chat-channel-model";
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
@@ -491,7 +498,7 @@ export function AgentWorkspaceWindow({
   }, []);
 
   const ensureDirectChannel = useCallback(async (agent: AgentProfile): Promise<string> => {
-    const existing = bundle?.channels.find((c) => c.kind === "direct" && c.primaryAgentId === agent.id);
+    const existing = findCanonicalDirectChannel(bundle?.channels ?? [], agent.id);
     if (existing) {
       setChannelId(existing.id);
       return existing.id;
@@ -751,13 +758,48 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const handleNewSecretaryTopic = async () => {
+  const handleNewTopic = async () => {
+    const targetAgent = primaryAgent
+      ?? bundle?.agents.find((a) => !a.archived)
+      ?? secretaryAgent;
+    if (!targetAgent) return;
     try {
-      const created = await workspaceRpc<Channel>("secretary_topic_create", {});
+      const timeLabel = clockFormatter.format(new Date());
+      const created = await workspaceRpc<Channel>("channel_create", {
+        id: `channel:topic:${crypto.randomUUID().slice(0, 12)}`,
+        kind: "direct",
+        title: `新对话 · ${timeLabel}`,
+        description: `与 ${targetAgent.name} 的独立话题`,
+        primaryAgentId: targetAgent.id,
+        defaultCwd: targetAgent.defaultCwd,
+      });
       setChannelId(created.id);
       setSection("chat");
       await loadBundle(created.id);
       requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
+  const handleArchiveChannel = async (ch: Channel) => {
+    try {
+      await workspaceRpc("channel_update", { id: ch.id, archived: true });
+      let nextChannelId = channelId;
+      if (channelId === ch.id) {
+        const remaining = (bundle?.channels ?? []).filter((c) => c.id !== ch.id && !c.archived);
+        const targetAgent = (ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined)
+          ?? bundle?.agents.find((a) => !a.archived);
+        const fallback = (targetAgent ? findCanonicalDirectChannel(remaining, targetAgent.id) : undefined)
+          ?? remaining[0];
+        if (fallback) {
+          nextChannelId = fallback.id;
+          setChannelId(fallback.id);
+        } else if (targetAgent) {
+          nextChannelId = await ensureDirectChannel(targetAgent);
+        }
+      }
+      await loadBundle(nextChannelId);
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -1070,25 +1112,10 @@ export function AgentWorkspaceWindow({
   };
 
   const normalizedQuery = convQuery.trim().toLowerCase();
-  const teamAndTopicChannels = useMemo(() => {
-    const all = (bundle?.channels ?? []).filter((ch) => {
-      if (ch.id === DEFAULT_SECRETARY_CHANNEL_ID) return true;
-      if (ch.kind === "team") return true;
-      if (ch.id.startsWith("channel:sec:")) return true;
-      if (ch.id === "channel:general" && (ch.lastActivityAt > ch.createdAt || ch.id === channelId)) return true;
-      return false;
-    });
-    all.sort((a, b) => {
-      if (a.id === DEFAULT_SECRETARY_CHANNEL_ID) return -1;
-      if (b.id === DEFAULT_SECRETARY_CHANNEL_ID) return 1;
-      if (a.kind !== b.kind) return a.kind === "team" ? -1 : 1;
-      return b.lastActivityAt - a.lastActivityAt;
-    });
-    if (!normalizedQuery) return all;
-    return all.filter((ch) =>
-      `${ch.title} ${ch.description ?? ""}`.toLowerCase().includes(normalizedQuery),
-    );
-  }, [bundle?.channels, channelId, normalizedQuery]);
+  const topicAndTeamChannels = useMemo(
+    () => selectTopicAndTeamChannels(bundle?.channels ?? [], agentsById, convQuery),
+    [bundle?.channels, agentsById, convQuery],
+  );
 
   const directChatAgents = useMemo(() => {
     const list = (bundle?.agents ?? []).filter((a) => !a.archived);
@@ -1469,7 +1496,12 @@ export function AgentWorkspaceWindow({
             <DeskHeader
               title={currentChannel?.kind === "team"
                 ? `${currentChannel.title}${currentChannel.members?.length ? ` (${currentChannel.members.length})` : ""}`
-                : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
+                : currentChannel && isTopicChannel(currentChannel)
+                  ? currentChannel.title
+                  : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
+              badge={currentChannel && isTopicChannel(currentChannel) && primaryAgent ? (
+                <span className="pp-phase-pill">{primaryAgent.name}</span>
+              ) : undefined}
               actions={(
                 <>
                   <Button
@@ -1483,7 +1515,7 @@ export function AgentWorkspaceWindow({
                         ? `文档 (${channelDocs.length})`
                         : "文档"}
                   </Button>
-                  <Button variant="glass" onClick={() => { void handleNewSecretaryTopic(); }}>
+                  <Button variant="glass" onClick={() => { void handleNewTopic(); }}>
                     新话题
                   </Button>
                   <Button variant="glass" onClick={() => openNewTaskModal(primaryAgent?.id)}>
@@ -1493,7 +1525,7 @@ export function AgentWorkspaceWindow({
               )}
             />
             <div className="pp-chat-layout" data-doc-open={docSidebarOpen || undefined}>
-              {/* Clean Hairline Chat Rail: Conversations, Teams & Direct Agents */}
+              {/* Clean Hairline Chat Rail: Mutually Exclusive Topics/Groups + Fixed Direct Experts */}
               <aside className="pp-chat-sessions-pane" aria-label="对话与专家列表">
                 <div className="pp-chat-sessions-search">
                   <label className="pp-chat-search">
@@ -1516,65 +1548,72 @@ export function AgentWorkspaceWindow({
                       </button>
                     )}
                   </label>
-                  <Button variant="glass" iconOnly aria-label="开启新话题" title="开启新话题"
-                    onClick={() => { void handleNewSecretaryTopic(); }}>
-                    +
-                  </Button>
                 </div>
 
                 <div className="pp-chat-rail-scroll">
                   <div className="pp-conv-group">
                     <div className="pp-rail-group-head">
-                      <span>对话</span>
+                      <span>话题与群组</span>
                       <div style={{ display: "flex", gap: 2 }}>
                         <Button variant="text" size="small" onClick={() => setModal("team")}>
                           + 群组
                         </Button>
-                        <Button variant="text" size="small" onClick={() => { void handleNewSecretaryTopic(); }}>
+                        <Button variant="text" size="small" onClick={() => { void handleNewTopic(); }}>
                           + 话题
                         </Button>
                       </div>
                     </div>
-                    {teamAndTopicChannels.length === 0 ? (
-                      <div className="pp-empty-note" style={{ padding: "14px 8px" }}>未找到匹配的对话</div>
+                    {topicAndTeamChannels.length === 0 ? (
+                      normalizedQuery ? (
+                        <div className="pp-empty-note" style={{ padding: "12px 8px" }}>未找到匹配的话题或群组</div>
+                      ) : null
                     ) : (
-                      teamAndTopicChannels.map((ch) => {
-                        const isSelected = ch.id === currentChannel?.id;
-                        const isDefaultSec = ch.id === DEFAULT_SECRETARY_CHANNEL_ID;
+                      topicAndTeamChannels.map((ch) => {
+                        const isSelected = isTopicOrTeamSelected(currentChannel, ch.id);
                         const isTeam = ch.kind === "team";
-                        const isLegacy = ch.id === "channel:general";
-                        const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : secretaryAgent;
+                        const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
                         return (
-                          <button
-                            key={ch.id}
-                            type="button"
-                            className="pp-conv-row"
-                            aria-current={isSelected ? "true" : undefined}
-                            onClick={() => setChannelId(ch.id)}
-                          >
-                            {isTeam ? (
-                              <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                                <TeamAvatarIcon />
-                              </span>
-                            ) : (
-                              <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                                <span>{isLegacy ? "AI" : (chAgent ? agentCode(chAgent) : "AI")}</span>
-                              </span>
-                            )}
-                            <span className="pp-conv-copy">
-                              <span className="pp-conv-top">
-                                <span className="pp-conv-name">
-                                  {isDefaultSec ? (chAgent?.name || ch.title) : (isLegacy ? (chAgent?.name || ch.title) : ch.title)}
+                          <div key={ch.id} className="pp-conv-row-wrap">
+                            <button
+                              type="button"
+                              className="pp-conv-row"
+                              aria-current={isSelected ? "true" : undefined}
+                              onClick={() => setChannelId(ch.id)}
+                            >
+                              {isTeam ? (
+                                <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
+                                  <TeamAvatarIcon />
                                 </span>
-                                {isTeam && <span className="pp-conv-meta">{ch.members?.length ?? 1}</span>}
+                              ) : (
+                                <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
+                                  <span>{chAgent ? agentCode(chAgent) : "AI"}</span>
+                                </span>
+                              )}
+                              <span className="pp-conv-copy">
+                                <span className="pp-conv-top">
+                                  <span className="pp-conv-name">{ch.title}</span>
+                                  {isTeam && <span className="pp-conv-meta">{ch.members?.length ?? 1}</span>}
+                                </span>
+                                <span className="pp-conv-sub">
+                                  {isTeam
+                                    ? (ch.description || "协作群组")
+                                    : (chAgent ? `与 ${chAgent.name}` : "独立话题")}
+                                </span>
                               </span>
-                              <span className="pp-conv-sub">
-                                {isTeam
-                                  ? (ch.description || "协作群组")
-                                  : (chAgent?.description || chAgent?.roleTitle || ch.description || "对话")}
-                              </span>
-                            </span>
-                          </button>
+                            </button>
+                            <button
+                              type="button"
+                              className="pp-conv-archive-btn"
+                              title={isTeam ? "归档群组" : "关闭话题"}
+                              aria-label={isTeam ? `归档群组 ${ch.title}` : `关闭话题 ${ch.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleArchiveChannel(ch);
+                              }}
+                            >
+                              ×
+                            </button>
+                          </div>
                         );
                       })
                     )}
@@ -1588,8 +1627,7 @@ export function AgentWorkspaceWindow({
                       </Button>
                     </div>
                     {directChatAgents.map((ag) => {
-                      const isDirectSelected = currentChannel?.kind === "direct"
-                        && currentChannel.primaryAgentId === ag.id;
+                      const isDirectSelected = isExpertDirectSelected(currentChannel, ag.id);
                       const busyCount = bundle?.activeRunCounts.byAgent[ag.id] ?? 0;
                       const p = providersById.get(ag.runtimeProviderId);
                       const dotState: "busy" | "ready" | "offline" = busyCount > 0 ? "busy" : p?.available ? "ready" : "offline";
@@ -1708,10 +1746,14 @@ export function AgentWorkspaceWindow({
                         <h2>
                           {currentChannel?.kind === "team"
                             ? currentChannel.title
-                            : (primaryAgent?.name ? `与 ${primaryAgent.name} 对话` : (currentChannel?.title ?? "你好，有什么可以帮你？"))}
+                            : currentChannel && isTopicChannel(currentChannel)
+                              ? currentChannel.title
+                              : (primaryAgent?.name ? `与 ${primaryAgent.name} 对话` : (currentChannel?.title ?? "你好，有什么可以帮你？"))}
                         </h2>
                         <p>
-                          {currentChannel?.description || primaryAgent?.description || "直接提问或交代需求；复杂工作也可随时转为任务交由专家自主推进与协作。"}
+                          {currentChannel?.kind === "team"
+                            ? (currentChannel.description || "多专家协作群组，可直接 @ 指定专家协作推进。")
+                            : (primaryAgent?.description || primaryAgent?.roleTitle || "直接提问或交代需求；复杂工作也可随时转为任务。")}
                         </p>
                         <div className="pp-starter-chips">
                           {starterPrompts.map((prompt) => (
