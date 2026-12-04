@@ -6,6 +6,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { loadRegisteredExtensions, openExtensionWithInput, type RegisteredExtension } from "../extensions/registry";
 import type { CapabilityItem } from "./PaperclipViews";
+import { DeskHeader } from "./DeskHeader";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
 
 const RISKY_EXTENSION_IDS = new Set(["keyline.hosts", "keyline.mole", "keyline.homebrew"]);
@@ -414,27 +415,23 @@ export function ToolsCenterView({
 
   return (
     <div className="pp-view-shell">
+      <DeskHeader
+        title="小工具中心"
+        subtitle={`人机共用 · ${totalEnabled}/${unifiedTools.length} 项启用 · 人类 ${totalHumanRuns} 次 · 专家 ${totalAgentRuns} 次`}
+        actions={(
+          <>
+            <Button variant="glass" onClick={() => { void onImportMicroTool(); }}>
+              导入微工具包…
+            </Button>
+            <Button variant="glass" onClick={() => { void onImportExtension(); }}>
+              导入扩展…
+            </Button>
+          </>
+        )}
+      />
       <div className="pp-tools-split">
         {/* Left Catalog Pane */}
         <section className="pp-stage pp-tools-catalog" aria-label="小工具列表">
-          <header className="pp-pane-head">
-            <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-            <div className="pp-pane-head-copy">
-              <h1 className="pp-pane-head-title">小工具中心</h1>
-              <p className="pp-pane-head-sub">
-                人机共用 · {totalEnabled}/{unifiedTools.length} 项启用 · 人类 {totalHumanRuns} 次 · 专家 {totalAgentRuns} 次
-              </p>
-            </div>
-            <div className="pp-pane-head-actions">
-              <Button variant="glass" onClick={() => { void onImportMicroTool(); }}>
-                导入微工具包…
-              </Button>
-              <Button variant="glass" onClick={() => { void onImportExtension(); }}>
-                导入扩展…
-              </Button>
-            </div>
-          </header>
-
           <div className="pp-tools-toolbar">
             <SegmentedCapsule aria-label="按工具来源筛选">
               {([
@@ -547,7 +544,6 @@ export function ToolsCenterView({
           ) : (
             <>
               <header className="pp-tools-ws-head">
-                <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
                 <div className="pp-tools-ws-lead">
                   <span className="pp-cap-icon" data-source={SOURCE_LABELS[selectedTool.sourceKind].tone} aria-hidden="true">
                     <ToolBadgeIcon

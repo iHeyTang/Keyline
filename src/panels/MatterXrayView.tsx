@@ -8,6 +8,7 @@ import { collectDagLineage, computeMatterDagLayout, formatDurationMs } from "../
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
+import { DeskHeader } from "./DeskHeader";
 import {
   agentCode, agentTone, DecisionCard, MATTER_PHASE_META, type CliLogEntry,
 } from "./PaperclipViews";
@@ -220,14 +221,13 @@ export function MatterXrayView({
   if (!matter) {
     return (
       <div className="pp-view-shell">
+        <DeskHeader
+          leading={<Button variant="glass" onClick={onBack}>← 返回任务</Button>}
+          title="任务详情"
+          subtitle="正在读取任务进展与协作记录…"
+        />
         <section className="pp-xray-shell">
-          <header className="pp-pane-head">
-            <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-            <div className="pp-pane-head-actions">
-              <Button variant="glass" onClick={onBack}>← 返回任务</Button>
-            </div>
-          </header>
-          <div className="pp-empty-note">正在读取事项透视详情…</div>
+          <div className="pp-empty-note">正在读取任务详情…</div>
         </section>
       </div>
     );
@@ -282,36 +282,27 @@ export function MatterXrayView({
 
   return (
     <div className="pp-view-shell">
-      <div className="pp-xray-split-wrap" data-doc-open={docSidebarOpen || undefined}>
-      <section className="pp-xray-shell" aria-label={`任务详情：${matter.task.title}`}>
-        {/* Full-Width In-Panel Header with Back Button + 3-Tab Switcher */}
-        <header className="pp-pane-head pp-xray-head">
-          <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-          <div className="pp-xray-head-lead">
+      <DeskHeader
+        leading={(
+          <>
             <Button variant="glass" onClick={onBack} title="返回任务列表 (Esc)">
               ← 返回
             </Button>
             <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(owner)} aria-hidden="true">
-              <span>{owner ? agentCode(owner) : "PM"}</span>
+              <span>{owner ? agentCode(owner) : "AI"}</span>
             </span>
-            <div className="pp-pane-head-copy">
-              <div className="pp-xray-title-row">
-                <h1 className="pp-pane-head-title">{matter.task.title}</h1>
-                <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
-                  <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
-                  <span>{phaseMeta.label}</span>
-                </span>
-              </div>
-              <p className="pp-pane-head-sub">
-                牵头负责人：{owner?.name ?? matter.ownerAgentId}
-                {collaborators.length > 0 ? ` · +${collaborators.length} 位协助` : ""}
-                {` · 总进度 ${matter.progressDone}/${matter.progressTotal} (${pct}%)`}
-                {rootRun ? ` · 耗时 ${formatDurationMs(rootRun.durationMs)}` : ""}
-              </p>
-            </div>
-          </div>
-
-          <div className="pp-pane-head-actions">
+          </>
+        )}
+        title={matter.task.title}
+        badge={(
+          <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
+            <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
+            <span>{phaseMeta.label}</span>
+          </span>
+        )}
+        subtitle={`负责人：${owner?.name ?? matter.ownerAgentId}${collaborators.length > 0 ? ` · +${collaborators.length} 位协助` : ""} · 进度 ${matter.progressDone}/${matter.progressTotal} (${pct}%)${rootRun ? ` · 耗时 ${formatDurationMs(rootRun.durationMs)}` : ""}`}
+        actions={(
+          <>
             <SegmentedCapsule aria-label="任务详情视角切换">
               <Button variant="capsule" aria-pressed={tab === "overview"} onClick={() => setTab("overview")}>
                 对话与进展
@@ -331,8 +322,11 @@ export function MatterXrayView({
               {docSidebarOpen ? "收起文档" : `文档 (${matterDocs.length})`}
             </Button>
             <Button variant="glass" onClick={() => onRefresh(matter.task.id)}>刷新</Button>
-          </div>
-        </header>
+          </>
+        )}
+      />
+      <div className="pp-xray-split-wrap" data-doc-open={docSidebarOpen || undefined}>
+      <section className="pp-xray-shell" aria-label={`任务详情：${matter.task.title}`}>
 
         {/* ============================================================
             TAB 1: Paperclip Live Task Thread + Properties Rail
