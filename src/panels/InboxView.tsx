@@ -5,6 +5,7 @@ import type {
   AgentProfile, InboxItem, InboxItemKind, MatterDocument,
 } from "../../packages/agent/protocol.ts";
 import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
+import { DeskHeader } from "./DeskHeader";
 import { agentCode, agentTone, DecisionCard } from "./PaperclipViews";
 
 type InboxFilter = "pending" | InboxItemKind | "history";
@@ -94,22 +95,14 @@ export function InboxView({
 
   return (
     <div className="pp-view-shell">
+      <DeskHeader
+        title="待办收件箱"
+        subtitle="只汇总需要你拍板的决策、待审计划与已完成交付，零子任务噪音"
+        actions={<Button variant="glass" onClick={() => { void onRefresh(); }}>刷新</Button>}
+      />
       <div className="pp-tools-split">
         {/* Left Inbox Feed */}
         <section className="pp-stage pp-tools-catalog" aria-label="待你处理收件箱">
-          <header className="pp-pane-head">
-            <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-            <div className="pp-pane-head-copy">
-              <h1 className="pp-pane-head-title">待办收件箱</h1>
-              <p className="pp-pane-head-sub">
-                只汇总需要你拍板的决策、待审计划与已完成交付，零子任务噪音
-              </p>
-            </div>
-            <div className="pp-pane-head-actions">
-              <Button variant="glass" onClick={() => { void onRefresh(); }}>刷新</Button>
-            </div>
-          </header>
-
           <div className="pp-tools-toolbar">
             <SegmentedCapsule aria-label="筛选收件箱分类">
               <Button variant="capsule" aria-pressed={filter === "pending"} onClick={() => setFilter("pending")}>

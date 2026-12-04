@@ -13,7 +13,7 @@
 :root[data-window="agent-workspace"] {
   --pp-sidebar-width: 132px;
   --pp-chat-rail-width: 252px;
-  --pp-topbar-height: 54px;
+  --pp-topbar-height: 50px;
   --pp-inspector-width: 288px;
   --pp-hairline: color-mix(in srgb, var(--keyline-text-primary) 6%, transparent);
   --pp-hairline-strong: color-mix(in srgb, var(--keyline-text-primary) 11%, transparent);
@@ -75,19 +75,17 @@
 }
 
 /* ============================================================================
-   Full-Window Native Liquid Glass Shell (L-Shaped Top Bar + Left Sidebar)
-   - Top 54px Liquid Glass status/titlebar carries traffic lights, page header &
-     window drag region across the entire width
-   - Left sidebar floats directly on pure native NSGlassEffectView
-   - Content cards sit cleanly below y = 54px, flush-aligned with left sidebar nav
+   Full-Window Native Liquid Glass Shell (Unified Top Bar + Left Sidebar + Stage)
+   - Top 50px unified header carries macOS traffic lights, continuous full-width
+     native window drag region, active page title, and page-specific action slot
+   - Left sidebar + right content sheets sit cleanly below y = 50px, flush-aligned
    ============================================================================ */
 
 .pp-desk {
   position: relative;
-  display: grid;
-  grid-template-columns: var(--pp-sidebar-width) minmax(0, 1fr);
-  gap: 0;
-  padding: 8px 8px 8px 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
   box-sizing: border-box;
   height: 100%;
   width: 100%;
@@ -103,7 +101,110 @@
   background: var(--keyline-surface-sidebar);
 }
 
-/* Frameless Native Liquid Glass Sidebar (Traffic Lights + Menu + Chats) */
+/* Unified Top Shell Header Bar (Continuous Drag Region Across Entire Window Width) */
+.pp-shell-header {
+  flex: none;
+  height: var(--pp-topbar-height);
+  display: flex;
+  align-items: center;
+  padding: 0 10px 0 0;
+  box-sizing: border-box;
+  user-select: none;
+  background: transparent;
+}
+
+.pp-shell-traffic-spacer {
+  flex: none;
+  width: var(--pp-sidebar-width);
+  height: 100%;
+}
+
+.pp-shell-header-slot {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-left: 2px;
+}
+
+.pp-shell-header-leading {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-shell-header-leading > .pp-conv-avatar {
+  pointer-events: none;
+}
+
+.pp-shell-title-group {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.pp-shell-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pp-shell-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 660;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-shell-subtitle {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--pp-glass-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-shell-drag-spacer {
+  flex: 1 1 36px;
+  min-width: 24px;
+  height: 100%;
+}
+
+.pp-shell-header-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Main Body Below Unified Top Bar (Sidebar + Active Stage) */
+.pp-desk-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--pp-sidebar-width) minmax(0, 1fr);
+  gap: 0;
+  padding: 0 8px 8px 0;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+/* Frameless Native Liquid Glass Sidebar (Primary Nav + Settings) */
 .pp-sidebar {
   display: flex;
   flex-direction: column;
@@ -115,18 +216,6 @@
   box-shadow: none;
   overflow: hidden;
   user-select: none;
-}
-
-.pp-sidebar-head {
-  position: relative;
-  flex: none;
-  height: calc(var(--pp-topbar-height) - 8px);
-}
-
-.pp-header-drag {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
 }
 
 /* Primary App Navigation (消息 / 任务 / 团队 / 能力) */
@@ -333,7 +422,7 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
-  padding: 10px 20px 24px;
+  padding: 14px 20px 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -2655,7 +2744,7 @@ button.pp-list-row[aria-selected="true"] {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 0 18px 10px;
+  padding: 14px 18px 10px;
   flex: none;
 }
 

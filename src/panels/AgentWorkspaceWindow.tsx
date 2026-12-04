@@ -30,6 +30,7 @@ import {
   DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
 } from "./DocumentSidebar";
 import { InboxView } from "./InboxView";
+import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
@@ -273,6 +274,7 @@ export function AgentWorkspaceWindow({
   onDraftChange,
 }: AgentWorkspaceProps = {}) {
   const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : readStoredSection()));
+  const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId>("shortcuts");
   const convSearchRef = useRef<HTMLInputElement | null>(null);
   const [convQuery, setConvQuery] = useState("");
@@ -1231,13 +1233,16 @@ export function AgentWorkspaceWindow({
 
   return (
     <div className="pp-desk">
-      {/* Frameless Native Liquid Glass App Sidebar (Traffic Lights + Primary Nav + Settings) */}
-      <aside className="pp-sidebar" aria-label="Keyline 主导航">
-        <div className="pp-sidebar-head">
-          <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-        </div>
+      {/* Unified Full-Width Top Shell Header Bar (macOS Traffic Lights + Continuous Drag Region + Per-View Actions Slot) */}
+      <header className="pp-shell-header" data-tauri-drag-region>
+        <div className="pp-shell-traffic-spacer" data-tauri-drag-region aria-hidden="true" />
+        <div className="pp-shell-header-slot" ref={setHeaderSlotEl} data-tauri-drag-region />
+      </header>
 
-        {/* Primary App Navigation (+ New Task / Tasks / Inbox / Chat / Tools / Team) */}
+      <div className="pp-desk-body">
+        {/* Frameless Native Liquid Glass App Sidebar (Primary Nav + Settings) */}
+        <aside className="pp-sidebar" aria-label="Keyline 主导航">
+          {/* Primary App Navigation (+ New Task / Tasks / Inbox / Chat / Tools / Experts) */}
         <div className="pp-sidebar-cta-wrap">
           <button
             type="button"
@@ -1337,6 +1342,7 @@ export function AgentWorkspaceWindow({
 
       {/* Main Content Stage */}
       <main className="pp-main">
+        <DeskHeaderProvider slot={headerSlotEl}>
         {section === "inbox" && (
           <InboxView
             pendingItems={inboxItems}
@@ -1472,11 +1478,50 @@ export function AgentWorkspaceWindow({
 
         {section === "chat" && (
           <div className="pp-view-shell">
+            <DeskHeader
+              leading={currentChannel?.kind === "team" ? (
+                <span className="pp-conv-avatar" data-size="sm" data-tone="team" aria-hidden="true">
+                  <TeamAvatarIcon />
+                </span>
+              ) : (
+                <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(primaryAgent ?? secretaryAgent)} aria-hidden="true">
+                  <span>{(primaryAgent ?? secretaryAgent) ? agentCode((primaryAgent ?? secretaryAgent)!) : "AI"}</span>
+                  {primaryAgentDotState !== "ready" && <span className="pp-conv-dot" data-state={primaryAgentDotState} />}
+                </span>
+              )}
+              title={currentChannel?.kind === "team"
+                ? currentChannel.title
+                : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
+              subtitle={currentChannel?.kind === "team"
+                ? `协作群组 · ${currentChannel.members?.length ?? 1} 位成员`
+                : `${primaryAgent?.description || primaryAgent?.roleTitle || "AI 智能体"}${primaryProvider && primaryProvider.kind !== "builtin_api" ? ` · ${primaryProvider.name}` : ""}`}
+              actions={(
+                <>
+                  <Button
+                    variant="glass"
+                    aria-pressed={docSidebarOpen}
+                    onClick={() => setDocSidebarVisible(!docSidebarOpen)}
+                  >
+                    {docSidebarOpen
+                      ? "收起文档"
+                      : channelDocs.length > 0
+                        ? `计划与文档 (${channelDocs.length})`
+                        : "计划侧栏"}
+                  </Button>
+                  <Button variant="glass" onClick={() => { void handleNewSecretaryTopic(); }}>
+                    新话题
+                  </Button>
+                  <button type="button" className="pp-btn-primary"
+                    onClick={() => openNewTaskModal(primaryAgent?.id)}>
+                    + 转为任务
+                  </button>
+                </>
+              )}
+            />
             <div className="pp-chat-layout" data-doc-open={docSidebarOpen || undefined}>
               {/* Paperclip-Aligned Chat Rail: Conversations, Teams & Direct Agents */}
               <aside className="pp-chat-sessions-pane" aria-label="对话与专家列表">
                 <div className="pp-chat-sessions-search">
-                  <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
                   <label className="pp-chat-search">
                     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
                       <circle cx="7.2" cy="7.2" r="4.6" />
@@ -1628,55 +1673,6 @@ export function AgentWorkspaceWindow({
               </aside>
 
               <div className="pp-chat-main agent-view">
-                <header className="pp-pane-head">
-                  <div className="pp-header-drag" data-tauri-drag-region aria-hidden="true" />
-                  <div className="pp-chat-head-lead">
-                    {currentChannel?.kind === "team" ? (
-                      <span className="pp-conv-avatar" data-size="sm" data-tone="team" aria-hidden="true">
-                        <TeamAvatarIcon />
-                      </span>
-                    ) : (
-                      <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(primaryAgent ?? secretaryAgent)} aria-hidden="true">
-                        <span>{(primaryAgent ?? secretaryAgent) ? agentCode((primaryAgent ?? secretaryAgent)!) : "PM"}</span>
-                        {primaryAgentDotState !== "ready" && <span className="pp-conv-dot" data-state={primaryAgentDotState} />}
-                      </span>
-                    )}
-                    <div className="pp-pane-head-copy">
-                      <h2 className="pp-pane-head-title" style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                        <span>
-                          {currentChannel?.kind === "team"
-                            ? currentChannel.title
-                            : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
-                        </span>
-                      </h2>
-                      <p className="pp-pane-head-sub">
-                        {currentChannel?.kind === "team"
-                          ? `协作群组 · ${currentChannel.members?.length ?? 1} 位成员`
-                          : `${primaryAgent?.description || primaryAgent?.roleTitle || "AI 智能体"}${primaryProvider && primaryProvider.kind !== "builtin_api" ? ` · ${primaryProvider.name}` : ""}`}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="pp-pane-head-actions">
-                    <Button
-                      variant="glass"
-                      aria-pressed={docSidebarOpen}
-                      onClick={() => setDocSidebarVisible(!docSidebarOpen)}
-                    >
-                      {docSidebarOpen
-                        ? "收起文档"
-                        : channelDocs.length > 0
-                          ? `计划与文档 (${channelDocs.length})`
-                          : "计划侧栏"}
-                    </Button>
-                    <Button variant="glass" onClick={() => { void handleNewSecretaryTopic(); }}>
-                      新话题
-                    </Button>
-                    <button type="button" className="pp-btn-primary"
-                      onClick={() => openNewTaskModal(primaryAgent?.id)}>
-                      + 转为任务
-                    </button>
-                  </div>
-                </header>
 
               {pendingApprovals.length > 0 && (() => {
                 const topApproval = pendingApprovals[0]!;
@@ -2025,7 +2021,9 @@ export function AgentWorkspaceWindow({
             </div>
           </div>
         )}
+        </DeskHeaderProvider>
       </main>
+      </div>
 
       {/* Artifact Preview Modal from Chat */}
       {chatPreviewArtifact && (
