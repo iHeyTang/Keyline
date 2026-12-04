@@ -282,6 +282,7 @@ export function Launcher() {
     let agentId = selectedTarget.agentId;
     let channelId = selectedTarget.channelId;
     let label = selectedTarget.label;
+    let explicit = Boolean(agentId || channelId);
 
     const leading = body.match(/^@([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i);
     if (leading && overview) {
@@ -292,22 +293,24 @@ export function Launcher() {
         channelId = undefined;
         label = matchedAgent.name;
         body = (leading[2] ?? "").trim();
+        explicit = true;
       }
     }
     if (!agentId && !channelId) {
-      const secretary = overview?.agents.find((a) => a.id === overview.secretaryAgentId || a.isSecretary);
-      agentId = secretary?.id ?? DEFAULT_SECRETARY_AGENT_ID;
+      const fallback = overview?.agents.find((a) => a.id === overview.secretaryAgentId || a.isSecretary)
+        ?? overview?.agents[0];
+      agentId = fallback?.id ?? DEFAULT_SECRETARY_AGENT_ID;
       channelId = DEFAULT_SECRETARY_CHANNEL_ID;
-      label = secretary?.name ?? "总控";
+      label = fallback?.name ?? "智能体";
     }
-    return { body, agentId, channelId, label: label ?? "总控" };
+    return { body, agentId, channelId, label: label ?? "智能体", explicit };
   };
 
   const dispatch = async (forceOpenDesk = false) => {
     if (busy) return;
-    const { body, agentId, channelId, label } = resolveRecipient(text);
+    const { body, agentId, channelId, label, explicit } = resolveRecipient(text);
     if (!body && !image) {
-      await openDesk({ section: "chat" });
+      await openDesk({ section: "tasks" });
       return;
     }
     setBusy(true);
@@ -319,21 +322,7 @@ export function Launcher() {
         base64: toBase64(await image.arrayBuffer()),
       }] : [];
 
-      if (mode === "chat" || forceOpenDesk) {
-        if (mode === "task" && forceOpenDesk) {
-          const created = await invoke<{ id: string }>("agent_task_submit", {
-            request: {
-              requestId: crypto.randomUUID(),
-              title: body.slice(0, 48) || (image ? `图片任务 (${image.name})` : "快捷派单"),
-              text: body || "请处理附带的图片内容。",
-              attachments: encodedAttachments,
-              ...(channelId ? { channelId } : {}),
-              ...(agentId ? { assigneeAgentId: agentId } : {}),
-            },
-          });
-          await openDesk({ section: "tasks", taskId: created.id });
-          return;
-        }
+      if (mode === "chat" || (forceOpenDesk && mode !== "task")) {
         await openDesk({
           section: "chat",
           ...(agentId ? { agentId } : {}),
@@ -354,8 +343,38 @@ export function Launcher() {
         return;
       }
 
-      // Default fast background dispatch — doesn't interrupt user's current app!
-      await invoke("agent_task_submit", {
+      // Text task dispatch -> uses matter_create so unspecified recipient triggers automatic smart owner routing!
+      if (encodedAttachments.length === 0) {
+        const created = await invoke<{ task: { id: string }; ownerAgentId: string }>("agent_workspace_rpc", {
+          method: "matter_create",
+          args: {
+            requestId: crypto.randomUUID(),
+            title: body.slice(0, 48) || "快捷任务",
+            text: body,
+            ...(channelId ? { channelId } : {}),
+            ...(explicit && agentId ? { ownerAgentId: agentId } : {}),
+          },
+        });
+        if (forceOpenDesk) {
+          await openDesk({ section: "tasks", taskId: created.task.id });
+          return;
+        }
+        const assignedName = overview?.agents.find((a) => a.id === created.ownerAgentId)?.name ?? label;
+        setFeedback({
+          tone: "ok",
+          text: explicit
+            ? `已交由「${assignedName}」负责执行`
+            : `已自动指派「${assignedName}」负责执行`,
+        });
+        setText("");
+        window.setTimeout(() => {
+          dismiss();
+        }, 650);
+        return;
+      }
+
+      // Attachment-backed task dispatch
+      const created = await invoke<{ id: string }>("agent_task_submit", {
         request: {
           requestId: crypto.randomUUID(),
           title: body.slice(0, 48) || (image ? `图片任务 (${image.name})` : "快捷派单"),
@@ -365,6 +384,10 @@ export function Launcher() {
           ...(agentId ? { assigneeAgentId: agentId } : {}),
         },
       });
+      if (forceOpenDesk) {
+        await openDesk({ section: "tasks", taskId: created.id });
+        return;
+      }
       setFeedback({ tone: "ok", text: `已派发给「${label}」后台执行` });
       setText("");
       setImage(undefined);

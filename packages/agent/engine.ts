@@ -38,6 +38,7 @@ import { AgentStore, decodeUpload } from "./store.ts";
 import { capabilityEvidenceScope, extensionInventoryEvidence, extensionList, hasDeclaredDesktopActions, toolCatalog, type ExtensionEntry } from "./tool-catalog.ts";
 import { BACKGROUND_TASK_LOOKUP, BACKGROUND_TASK_SCHEDULE, BACKGROUND_TASK_START, BUILTIN_NAMES, CAPABILITY_OVERVIEW, EXTENSION_LIST, EXTENSION_USE, HISTORY_SEARCH, MEMORY_MANAGE, MEMORY_READ, MEMORY_SEARCH, REFERENCE_READ, TOOL_CATALOG, WEB_READ, WEB_SEARCH_TOOL_NAME } from "./tool-names.ts";
 import { routeWork } from "./work-routing.ts";
+import { selectBestOwnerLocally, selectTaskOwnerWithModel, type TaskRoutingDecision } from "./task-router.ts";
 import { comparisonReferences, resolveTopic, type TopicReference } from "./topic-resolution.ts";
 
 type HostCall = (method: string, args: object) => Promise<unknown>;
@@ -636,55 +637,96 @@ export class AgentEngine {
         const channelId = typeof args.channelId === "string" && args.channelId.trim()
           ? args.channelId.trim() : DEFAULT_SECRETARY_CHANNEL_ID;
         this.store.workspace.getChannel(channelId);
-        const secretary = this.store.workspace.getSecretaryAgent();
-        const agents = this.store.workspace.listAgents();
-        const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
+        const incomingConnection = args.connection as Connection | undefined;
+        if (incomingConnection) this.lastConnection = incomingConnection;
+        const effectiveConnection = incomingConnection ?? this.lastConnection;
+
+        const agents = this.store.workspace.listAgents(false);
+        const requestedOwnerRaw = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
           ? args.ownerAgentId.trim() : undefined;
-        const owner = requestedOwner
-          ? this.store.workspace.getAgent(requestedOwner)
-          : (agents.find((a) => !a.isSecretary && a.id !== DEFAULT_AGENT_ID) ?? secretary);
-        const collaboratorIds = Array.isArray(args.collaboratorIds)
-          ? [...new Set(args.collaboratorIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id !== owner.id))]
+        const requestedOwner = requestedOwnerRaw && requestedOwnerRaw !== "auto" ? requestedOwnerRaw : undefined;
+        const explicitCollaborators = Array.isArray(args.collaboratorIds)
+          ? [...new Set(args.collaboratorIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
           : [];
-        for (const cid of collaboratorIds) this.store.workspace.getAgent(cid);
-        const task = this.store.createBackgroundTask({
-          requestId,
-          title,
-          text,
-          channelId,
-          creatorAgentId: secretary.id,
-          assigneeAgentId: owner.id,
-          ownerAgentId: owner.id,
-          collaboratorIds,
-          taskKind: "matter",
-          matterPhase: "planning",
-          bossSummary: typeof args.bossSummary === "string" && args.bossSummary.trim()
-            ? boundText(args.bossSummary.trim(), 180)
-            : `已交由 ${owner.name} 牵头推进`,
-          ...(typeof args.goalId === "string" && args.goalId.trim() ? { goalId: args.goalId.trim() } : {}),
-          ...(typeof args.sourceRunId === "string" && args.sourceRunId.trim() ? { sourceRunId: args.sourceRunId.trim() } : {}),
-          ...(typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim() ? { reviewerAgentId: args.reviewerAgentId.trim() } : {}),
-        });
-        this.store.workspace.sendMail({
-          channelId,
-          taskId: task.id,
-          rootTaskId: task.id,
-          fromAgentId: secretary.id,
-          toAgentId: owner.id,
-          kind: "delegate",
-          subject: `秘书立项委派：${task.title}`,
-          body: text,
-          metadata: { collaboratorIds },
-        });
-        this.publish(this.snapshot(undefined, channelId));
-        this.tickBackground(args.connection as Connection | undefined);
-        return this.store.getMatterXray(task.id).matter;
+        for (const cid of explicitCollaborators) this.store.workspace.getAgent(cid);
+        const explicitSummary = typeof args.bossSummary === "string" && args.bossSummary.trim()
+          ? boundText(args.bossSummary.trim(), 180)
+          : undefined;
+        const goalId = typeof args.goalId === "string" && args.goalId.trim() ? args.goalId.trim() : undefined;
+        const sourceRunId = typeof args.sourceRunId === "string" && args.sourceRunId.trim() ? args.sourceRunId.trim() : undefined;
+        const reviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
+          ? args.reviewerAgentId.trim() : undefined;
+        if (reviewerAgentId) this.store.workspace.getAgent(reviewerAgentId);
+
+        const finalizeMatter = (decision: TaskRoutingDecision) => {
+          const owner = decision.owner;
+          const collaboratorIds = [...new Set([
+            ...explicitCollaborators,
+            ...(explicitCollaborators.length === 0 ? decision.collaboratorIds : []),
+          ])].filter((id) => id !== owner.id);
+          const task = this.store.createBackgroundTask({
+            requestId,
+            title,
+            text,
+            channelId,
+            assigneeAgentId: owner.id,
+            ownerAgentId: owner.id,
+            collaboratorIds,
+            taskKind: "matter",
+            matterPhase: "planning",
+            bossSummary: explicitSummary ?? boundText(decision.reason, 180),
+            ...(goalId ? { goalId } : {}),
+            ...(sourceRunId ? { sourceRunId } : {}),
+            ...(reviewerAgentId ? { reviewerAgentId } : {}),
+          });
+          this.store.workspace.sendMail({
+            channelId,
+            taskId: task.id,
+            rootTaskId: task.id,
+            toAgentId: owner.id,
+            kind: "delegate",
+            subject: decision.method === "explicit"
+              ? `指定负责人：${owner.name}`
+              : `自动指派负责人：${owner.name}`,
+            body: `${decision.reason}\n\n${text}`,
+            metadata: { collaboratorIds, routingMethod: decision.method },
+          });
+          this.publish(this.snapshot(undefined, channelId));
+          this.tickBackground(effectiveConnection);
+          return this.store.getMatterXray(task.id).matter;
+        };
+
+        if (requestedOwner) {
+          const owner = this.store.workspace.getAgent(requestedOwner);
+          return finalizeMatter({
+            owner,
+            collaboratorIds: [],
+            reason: `已交由「${owner.name}」负责推进`,
+            method: "explicit",
+          });
+        }
+
+        const activeCounts = this.activeCounts().byAgent;
+        const lightBrain = this.store.workspace.getLightBrainConfig();
+        if (lightBrain.enableAutoRouting && effectiveConnection && agents.length > 1) {
+          return selectTaskOwnerWithModel(
+            connect(effectiveConnection),
+            agents,
+            title,
+            text,
+            activeCounts,
+          ).then((decision) => finalizeMatter(decision));
+        }
+
+        return finalizeMatter(selectBestOwnerLocally(agents, title, text, activeCounts));
       }
-      case "matter_instruct":
+      case "matter_instruct": {
+        if (args.connection) this.lastConnection = args.connection as Connection;
         return this.orchestrator.instructMatter(
           validation(args.taskId, "事项标识", 64),
           validation(args.instruction, "补充指示", MAX_TEXT_BYTES),
         );
+      }
       case "goals_list":
         return this.store.workspace.listGoals(Boolean(args.includeArchived));
       case "goal_upsert": {
@@ -742,13 +784,15 @@ export class AgentEngine {
         });
       case "approval_create":
         return this.store.workspace.createApproval(args as unknown as ApprovalRequestInput);
-      case "approval_resolve":
+      case "approval_resolve": {
+        if (args.connection) this.lastConnection = args.connection as Connection;
         return this.orchestrator.resolveApproval(
           validation(args.approvalId, "审批标识", 64),
           args.status as Exclude<ApprovalStatus, "pending">,
           typeof args.note === "string" ? args.note : undefined,
           typeof args.chosenOptionId === "string" ? args.chosenOptionId : undefined,
         );
+      }
       case "approvals_list":
         return this.store.workspace.listApprovals({
           ...(typeof args.channelId === "string" ? { channelId: args.channelId } : {}),
@@ -2245,19 +2289,20 @@ export class AgentEngine {
     const specialists = this.store.workspace.listAgents().filter((a) => !a.archived);
     const loads = this.activeCounts().byAgent;
     const rosterLines = specialists.map((a) => {
-      const tag = a.isSecretary ? " [总秘书]" : "";
+      const selfTag = a.id === agentProfile.id ? " [你]" : "";
       const activeRuns = loads[a.id] ?? 0;
-      return `- ${a.name} (id: ${a.id}, @${a.slug}${tag}, 负载: ${activeRuns}/${a.maxConcurrency}): ${a.roleTitle || a.description}`;
+      const summary = a.description.trim() || a.roleTitle || "通用智能体";
+      return `- ${a.name} (id: ${a.id}, @${a.slug}${selfTag}, 负载: ${activeRuns}/${a.maxConcurrency}): ${summary}`;
     });
 
     if (agentProfile.isSecretary && !startedInBackground) {
       return [
-        "【总秘书前台协议】你是老板的唯一日常前台对接总秘书（Chief of Staff）。老板只向你交代意图，不关心后台拆单与内部角色切换。",
-        "收到老板消息后，静默完成分流判断：",
-        "1. 轻事/即时问答/单次改写或速算：直接在当前对话回答，绝不创建顶层任务（Matter）。",
-        "2. 需要方案评审/计划确认或长文档汇报：调用 matter_doc_write（如 docKey='plan', kind='plan', status='proposed' 或 docKey='review.md', kind='review'）写入版本化文档，让老板在右侧文档侧栏直接阅读并批复。",
-        "3. 复杂/多步骤/耗时后台执行/需专家协作或产出工程文件：调用 secretary_create_matter 一次性立项 1 个顶层事项，从下方专家团自动挑选 1 位最合适的牵头负责人（ownerAgentId）与协助专家（collaboratorAgentIds），并在回复中用 1~2 句话简洁向老板汇报已交由谁牵头、预计怎么推进（不要让老板自己去建任务或挑人）。",
-        "幕后专家团名单：\n" + rosterLines.join("\n"),
+        "【任务分流与立项协议】你可以在当前对话中直接解答轻量问题；也可以在需要深度执行、多步骤协作或异步推进时直接为用户创建顶层任务。",
+        "判断规则：",
+        "1. 轻量问答、即时讨论或单次简短整理：直接在当前对话回答，无需创建后台任务。",
+        "2. 需要方案评审、计划确认或沉淀长文档：调用 matter_doc_write（如 docKey='plan', kind='plan', status='proposed' 或 docKey='review.md', kind='review'）写入版本化文档，供用户在右侧文档栏阅读或批复。",
+        "3. 复杂、多步骤、耗时后台执行或需要专长协作：调用 secretary_create_matter 创建 1 个顶层任务，从下方智能体列表中选出最合适的负责人（ownerAgentId，若留空则由系统按专长自动指派），并在回复中用 1~2 句话告知用户已交由谁负责推进。",
+        "当前可用智能体列表：\n" + rosterLines.join("\n"),
       ];
     }
 
@@ -2265,18 +2310,24 @@ export class AgentEngine {
       const task = this.store.background.findTask(backgroundTaskId);
       if (task?.taskKind === "matter") {
         return [
-          `【牵头负责人协议】你是顶层事项「${task.title}」（rootTaskId: ${task.id}）的唯一牵头负责人，对最终结果负全责。`,
-          "若事项可由你独立一步完成，请直接产出最终结果；若涉及多步骤或多专长协作，请先调用 team_plan_subtasks 拆分为清晰的子任务并声明 dependsOnKeys 依赖关系，指定各步骤执行专家与可选审校人。",
-          "重要方案或审校报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏；需要读取上游/附件的二进制或压缩包文件时，直接调用 artifact_materialize 将附件落盘到工作区或事项共享目录，绝不要求老板手动下载搬运文件。",
-          "子任务之间传递产物请调用 team_handoff；只有在确需老板提供业务决策、审批或外部凭据时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
-          "可用专家团名单：\n" + rosterLines.join("\n"),
+          `【任务负责人协议】你是任务「${task.title}」（rootTaskId: ${task.id}）的负责人，对最终交付结果负全责。`,
+          "请根据任务目标与你自身专长，自主判断执行策略与协作时机：",
+          "1. 若凭你自身能力即可高质量独立完成，直接执行并输出最终结果，无需强行拆分；",
+          "2. 若任务涉及其他专长、适合并行推进、或交付前需要独立复核，请自主判断在合适时机调用协作工具，从下方可用智能体列表中邀请最匹配的人介入：",
+          "   - 调用 team_plan_subtasks 拆解有序或并行子步骤（用 dependsOnKeys 声明先后依赖，指定各步骤执行者与可选审校者）；",
+          "   - 调用 team_handoff 向指定智能体移交中间产物与上下文（传 autoWake=true 立即唤醒对方）；",
+          "   - 调用 team_send_mail 向其他智能体提问、征求专业意见或同步进展（传 autoWake=true 唤醒对方）；",
+          "   - 调用 team_list_agents 随时查看当前所有可用智能体的最新状态与负载。",
+          "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏；需要读取附件压缩包或二进制文件时直接调用 artifact_materialize 落盘到工作区或共享目录。",
+          "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的智能体；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
+          "当前可用智能体列表：\n" + rosterLines.join("\n"),
         ];
       }
       if (task?.taskKind === "recovery") {
         return [
-          `【负责人内部自救协议】你正在为顶层事项（rootTaskId: ${task.rootTaskId ?? task.id}）执行内部异常排查，不要直接把内部报错甩给老板。`,
-          "请优先使用 team_retry_subtask（可补充思路重试或更换专家 reassignToAgentId）或 team_plan_subtasks 调整计划；仅在确需老板拍板时调用 team_escalate_to_boss。",
-          "可用专家团名单：\n" + rosterLines.join("\n"),
+          `【任务异常排查协议】你正在为任务（rootTaskId: ${task.rootTaskId ?? task.id}）执行内部异常排查，不要直接把内部报错甩给用户。`,
+          "请优先使用 team_retry_subtask（可补充思路重试或通过 reassignToAgentId 改派给更合适的智能体）或 team_plan_subtasks 调整计划；仅在确需用户拍板时调用 team_escalate_to_boss。",
+          "当前可用智能体列表：\n" + rosterLines.join("\n"),
         ];
       }
     }
@@ -2314,16 +2365,20 @@ export class AgentEngine {
           const agents = ws.listAgents();
           const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
             ? args.ownerAgentId.trim() : undefined;
-          const owner = requestedOwner
-            ? ws.getAgent(requestedOwner)
-            : (agents.find((a) => !a.isSecretary && a.id !== DEFAULT_AGENT_ID) ?? agentProfile);
+          const autoDecision = requestedOwner
+            ? (() => {
+              const found = ws.getAgent(requestedOwner);
+              return { owner: found, collaboratorIds: [] as string[], reason: `已交由「${found.name}」负责推进` };
+            })()
+            : selectBestOwnerLocally(agents, title, brief, this.activeCounts().byAgent);
+          const owner = autoDecision.owner;
           const collaboratorIds = Array.isArray(args.collaboratorAgentIds)
             ? [...new Set(args.collaboratorAgentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id !== owner.id))]
-            : [];
+            : autoDecision.collaboratorIds;
           for (const cid of collaboratorIds) ws.getAgent(cid);
           const bossSummary = typeof args.bossSummary === "string" && args.bossSummary.trim()
             ? boundText(args.bossSummary.trim(), 180)
-            : `已交由 ${owner.name} 牵头推进`;
+            : boundText(autoDecision.reason, 180);
           const matter = this.store.createBackgroundTask({
             requestId: `matter:${active.id}:${createHash("sha256").update(title + "\n" + brief).digest("hex").slice(0, 16)}`,
             title,
@@ -2346,7 +2401,7 @@ export class AgentEngine {
             fromAgentId: agentProfile.id,
             toAgentId: owner.id,
             kind: "delegate",
-            subject: `秘书立项委派：${matter.title}`,
+            subject: `任务指派：${matter.title}`,
             body: brief,
             metadata: { collaboratorIds },
           });
@@ -2369,6 +2424,68 @@ export class AgentEngine {
       const currentTask = this.store.background.findTask(active.backgroundTaskId);
       const currentRootId = currentTask?.rootTaskId ?? currentTask?.id;
       tools.push(
+        {
+          name: "team_list_agents",
+          label: "查看可用智能体",
+          description: "List all active AI agents owned by the user, including their specialty descriptions and current workload, so you can decide who to collaborate with.",
+          parameters: toolSchema({}),
+          replay: "safe",
+          execute: async (_id, _raw, signal) => {
+            signal?.throwIfAborted();
+            const loads = this.activeCounts().byAgent;
+            const list = this.store.workspace.listAgents(false).map((a) => ({
+              id: a.id,
+              slug: a.slug,
+              name: a.name,
+              roleTitle: a.roleTitle || undefined,
+              description: a.description,
+              activeRuns: loads[a.id] ?? 0,
+              maxConcurrency: a.maxConcurrency,
+              isSelf: a.id === agentProfile.id,
+            }));
+            return textReply(JSON.stringify({ agents: list }));
+          },
+        },
+        {
+          name: "team_send_mail",
+          label: "呼叫协作智能体",
+          description: "Send a question, delegation, or status message to another agent on the current task. Pass autoWake=true to wake the recipient immediately to collaborate.",
+          parameters: toolSchema({
+            toAgentId: { type: "string", description: "Target collaborator agent ID." },
+            kind: { type: "string", enum: ["question", "answer", "delegate", "handoff", "status"] },
+            subject: { type: "string" },
+            body: { type: "string" },
+            artifactIds: { type: "array", items: { type: "string" } },
+            autoWake: { type: "boolean", description: "When true, wakes the target agent automatically to act on this message." },
+          }, ["toAgentId", "subject", "body"]),
+          replay: "never",
+          execute: async (_id, raw, signal) => {
+            signal?.throwIfAborted();
+            const args = raw as Record<string, unknown>;
+            const toAgentId = String(args.toAgentId ?? "").trim();
+            this.store.workspace.getAgent(toAgentId);
+            const allowedKinds = new Set(["question", "answer", "delegate", "handoff", "status"]);
+            const kind = typeof args.kind === "string" && allowedKinds.has(args.kind)
+              ? args.kind as "question" | "answer" | "delegate" | "handoff" | "status"
+              : "question";
+            const subject = String(args.subject ?? "").trim();
+            const body = String(args.body ?? "").trim();
+            const mail = this.store.workspace.sendMail({
+              channelId: active.channelId,
+              taskId: active.backgroundTaskId,
+              rootTaskId: currentRootId,
+              fromAgentId: agentProfile.id,
+              toAgentId,
+              kind,
+              subject,
+              body,
+              artifactIds: Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [],
+              hopCount: 1,
+            });
+            this.orchestrator.onMailSent(mail.id, active.channelId, toAgentId, args.autoWake === true);
+            return textReply(JSON.stringify(mail));
+          },
+        },
         {
           name: "team_plan_subtasks",
           label: "拆解协作子任务",
