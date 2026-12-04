@@ -284,14 +284,9 @@ export function MatterXrayView({
     <div className="pp-view-shell">
       <DeskHeader
         leading={(
-          <>
-            <Button variant="glass" onClick={onBack} title="返回任务列表 (Esc)">
-              ← 返回
-            </Button>
-            <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(owner)} aria-hidden="true">
-              <span>{owner ? agentCode(owner) : "AI"}</span>
-            </span>
-          </>
+          <Button variant="glass" onClick={onBack} title="返回任务列表 (Esc)">
+            ← 任务
+          </Button>
         )}
         title={matter.task.title}
         badge={(
@@ -300,18 +295,17 @@ export function MatterXrayView({
             <span>{phaseMeta.label}</span>
           </span>
         )}
-        subtitle={`负责人：${owner?.name ?? matter.ownerAgentId}${collaborators.length > 0 ? ` · +${collaborators.length} 位协助` : ""} · 进度 ${matter.progressDone}/${matter.progressTotal} (${pct}%)${rootRun ? ` · 耗时 ${formatDurationMs(rootRun.durationMs)}` : ""}`}
         actions={(
           <>
             <SegmentedCapsule aria-label="任务详情视角切换">
               <Button variant="capsule" aria-pressed={tab === "overview"} onClick={() => setTab("overview")}>
-                对话与进展
+                对话
               </Button>
               <Button variant="capsule" aria-pressed={tab === "dag"} onClick={() => setTab("dag")}>
-                子任务与依赖 ({subtasks.length})
+                子任务{subtasks.length > 0 ? ` (${subtasks.length})` : ""}
               </Button>
               <Button variant="capsule" aria-pressed={tab === "handoff"} onClick={() => setTab("handoff")}>
-                协作与 Handoff ({timeline.length})
+                协作{timeline.length > 0 ? ` (${timeline.length})` : ""}
               </Button>
             </SegmentedCapsule>
             <Button
@@ -319,7 +313,7 @@ export function MatterXrayView({
               aria-pressed={docSidebarOpen}
               onClick={() => setDocSidebarOpen((v) => !v)}
             >
-              {docSidebarOpen ? "收起文档" : `文档 (${matterDocs.length})`}
+              {docSidebarOpen ? "收起文档" : `文档${matterDocs.length > 0 ? ` (${matterDocs.length})` : ""}`}
             </Button>
             <Button variant="glass" onClick={() => onRefresh(matter.task.id)}>刷新</Button>
           </>
@@ -514,7 +508,7 @@ export function MatterXrayView({
                       rows={2}
                       className="pp-task-composer-input"
                       value={instructionText}
-                      placeholder={`直接回复 ${owner?.name ?? "牵头负责人"}，补充约束、追问进度或调整方向（Enter 发送，Shift+Enter 换行）…`}
+                      placeholder={`回复 ${owner?.name ?? "负责人"}，补充要求或调整方向…`}
                       onChange={(e) => setInstructionText(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -524,16 +518,14 @@ export function MatterXrayView({
                       }}
                     />
                     <div className="pp-task-composer-bar">
-                      <span className="pp-task-composer-hint">
-                        发送后会立即唤醒牵头负责人 {owner?.name ?? "总控"} 跟进
-                      </span>
+                      <span className="pp-task-composer-hint">Enter 发送 · Shift+Enter 换行</span>
                       <button
                         type="button"
                         className="pp-btn-primary"
                         disabled={!instructionText.trim() || instructing}
                         onClick={() => { void sendInstruction(); }}
                       >
-                        {instructing ? "传达中…" : "发送指示"}
+                        {instructing ? "发送中…" : "发送"}
                       </button>
                     </div>
                   </div>
@@ -545,47 +537,54 @@ export function MatterXrayView({
             <aside className="pp-task-props-rail" aria-label="任务属性与产物">
               <div className="pp-xray-card">
                 <div className="pp-section-label">
-                  <span>任务属性</span>
-                  <span className="pp-mono">{matter.progressDone}/{matter.progressTotal} ({pct}%)</span>
+                  <span>属性</span>
+                  {matter.progressTotal > 1 && (
+                    <span className="pp-mono">{matter.progressDone}/{matter.progressTotal} ({pct}%)</span>
+                  )}
                 </div>
-                <div className="pp-progress-bar" style={{ height: 6, marginBottom: 10 }}>
-                  <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
-                </div>
+                {matter.progressTotal > 1 && (
+                  <div className="pp-progress-bar" style={{ marginBottom: 10 }}>
+                    <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
+                  </div>
+                )}
                 <div className="pp-kv-row">
-                  <span className="pp-kv-key">牵头负责人</span>
+                  <span className="pp-kv-key">负责人</span>
                   <span className="pp-kv-val">{owner?.name ?? matter.ownerAgentId}</span>
                 </div>
-                <div className="pp-kv-row">
-                  <span className="pp-kv-key">协助专家</span>
-                  <span className="pp-kv-val">
-                    {collaborators.length > 0 ? collaborators.map((ag) => ag.name).join("、") : "负责人独立推进"}
-                  </span>
-                </div>
-                <div className="pp-kv-row">
-                  <span className="pp-kv-key">子任务总数</span>
-                  <span className="pp-kv-val pp-mono">{matter.subtaskCount} 项</span>
-                </div>
-                <div className="pp-kv-row">
-                  <span className="pp-kv-key">内部自救计数</span>
-                  <span className="pp-kv-val pp-mono">
-                    {matter.task.recoveryAttempts ?? 0} / {matter.task.maxRecoveryAttempts ?? 3} 次
-                  </span>
-                </div>
-                <div className="pp-insp-callout" style={{ marginTop: 10 }}>
-                  {matter.bossSummary}
-                </div>
-                <div className="pp-insp-actions" style={{ marginTop: 10, marginBottom: 0 }}>
-                  {isActiveMatterPhase(matter.matterPhase) && (
-                    <Button variant="glass" data-destructive="" onClick={() => onStopTask(matter.task.id)}>
-                      停止任务
-                    </Button>
-                  )}
-                  {(matter.matterPhase === "cancelled" || matter.task.status === "failed" || matter.task.status === "stopped") && (
-                    <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
-                      重启推进
-                    </button>
-                  )}
-                </div>
+                {collaborators.length > 0 && (
+                  <div className="pp-kv-row">
+                    <span className="pp-kv-key">协助</span>
+                    <span className="pp-kv-val">
+                      {collaborators.map((ag) => ag.name).join("、")}
+                    </span>
+                  </div>
+                )}
+                {matter.subtaskCount > 0 && (
+                  <div className="pp-kv-row">
+                    <span className="pp-kv-key">子任务</span>
+                    <span className="pp-kv-val pp-mono">{matter.subtaskCount} 项</span>
+                  </div>
+                )}
+                {rootRun && (
+                  <div className="pp-kv-row">
+                    <span className="pp-kv-key">耗时</span>
+                    <span className="pp-kv-val pp-mono">{formatDurationMs(rootRun.durationMs)}</span>
+                  </div>
+                )}
+                {(isActiveMatterPhase(matter.matterPhase) || matter.matterPhase === "cancelled" || matter.task.status === "failed" || matter.task.status === "stopped") && (
+                  <div className="pp-insp-actions" style={{ marginTop: 12, marginBottom: 0 }}>
+                    {isActiveMatterPhase(matter.matterPhase) && (
+                      <Button variant="glass" data-destructive="" onClick={() => onStopTask(matter.task.id)}>
+                        停止任务
+                      </Button>
+                    )}
+                    {(matter.matterPhase === "cancelled" || matter.task.status === "failed" || matter.task.status === "stopped") && (
+                      <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
+                        重启任务
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="pp-xray-card">
