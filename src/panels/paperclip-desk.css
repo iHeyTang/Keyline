@@ -4002,3 +4002,60 @@ button.pp-list-row[aria-selected="true"] {
     display: none;
   }
 }
+
+/* Clean Experts Roster & Inspector Additions */
+.pp-agent-row-trail {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.pp-agent-state-label {
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-agent-state-label[data-state="ready"] { color: var(--keyline-status-success); }
+.pp-agent-state-label[data-state="busy"] { color: var(--keyline-accent); }
+.pp-agent-state-label[data-state="offline"] { color: var(--keyline-text-secondary); opacity: 0.7; }
+
+.pp-agent-task-item {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--pp-hairline);
+  border-radius: 9px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.pp-agent-task-item:hover {
+  border-color: color-mix(in srgb, var(--keyline-accent) 40%, transparent);
+  background: var(--pp-surface-strong);
+}
+
+.pp-agent-task-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
