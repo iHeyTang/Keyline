@@ -397,9 +397,6 @@ export function ToolsCenterView({
     }
   };
 
-  const totalEnabled = unifiedTools.filter((t) => t.enabled).length;
-  const totalHumanRuns = unifiedTools.reduce((sum, t) => sum + t.humanRunCount, 0);
-  const totalAgentRuns = unifiedTools.reduce((sum, t) => sum + t.agentRunCount, 0);
   const selectedCommand = declaredCommands.find((c) => c.id === selectedCommandId) ?? declaredCommands[0];
   const countsBySource = useMemo(() => {
     const counts: Record<SourceFilter, number> = {
@@ -416,12 +413,11 @@ export function ToolsCenterView({
   return (
     <div className="pp-view-shell">
       <DeskHeader
-        title="小工具中心"
-        subtitle={`人机共用 · ${totalEnabled}/${unifiedTools.length} 项启用 · 人类 ${totalHumanRuns} 次 · 专家 ${totalAgentRuns} 次`}
+        title="工具"
         actions={(
           <>
             <Button variant="glass" onClick={() => { void onImportMicroTool(); }}>
-              导入微工具包…
+              导入微工具…
             </Button>
             <Button variant="glass" onClick={() => { void onImportExtension(); }}>
               导入扩展…
@@ -432,28 +428,34 @@ export function ToolsCenterView({
       <div className="pp-tools-split">
         {/* Left Catalog Pane */}
         <section className="pp-stage pp-tools-catalog" aria-label="小工具列表">
-          <div className="pp-tools-toolbar">
-            <SegmentedCapsule aria-label="按工具来源筛选">
+          <div className="pp-subnav-bar" data-compact="true">
+            <div className="pp-filter-tabs" role="tablist" aria-label="按工具来源筛选">
               {([
                 ["all", "全部"],
                 ["builtin", "内置"],
-                ["agent_authored", "专家自产"],
-                ["community_package", "社区包"],
+                ["agent_authored", "自产"],
+                ["community_package", "社区"],
                 ["community_mcp", "MCP"],
               ] as const).map(([key, label]) => (
-                <Button
+                <button
                   key={key}
-                  variant="capsule"
-                  aria-pressed={sourceFilter === key}
+                  type="button"
+                  role="tab"
+                  className="pp-filter-tab"
+                  aria-selected={sourceFilter === key}
                   onClick={() => setSourceFilter(key)}
                 >
-                  {label}
-                  {countsBySource[key] > 0 && key !== "all" ? ` ${countsBySource[key]}` : ""}
-                </Button>
+                  <span>{label}</span>
+                  {key !== "all" && countsBySource[key] > 0 && (
+                    <span className="pp-filter-count">{countsBySource[key]}</span>
+                  )}
+                </button>
               ))}
-            </SegmentedCapsule>
+            </div>
+          </div>
 
-            <label className="pp-chat-search pp-tools-search">
+          <div className="pp-tools-toolbar">
+            <label className="pp-chat-search" style={{ maxWidth: "none" }}>
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
                 <circle cx="7.2" cy="7.2" r="4.6" />
                 <path d="m10.7 10.7 2.8 2.8" />
@@ -461,8 +463,8 @@ export function ToolsCenterView({
               <input
                 type="text"
                 value={searchQuery}
-                aria-label="搜索小工具"
-                placeholder="搜索工具名称或短名…"
+                aria-label="搜索工具"
+                placeholder="搜索工具…"
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
               {searchQuery && (
@@ -474,49 +476,37 @@ export function ToolsCenterView({
             </label>
           </div>
 
-          <div className="pp-scroll">
+          <div className="pp-scroll" data-tight="true">
             {filteredTools.length === 0 ? (
-              <div className="pp-section-card">
-                <div className="pp-empty-note">
-                  {sourceFilter === "all" && !searchQuery
-                    ? "暂无小工具，点击右上角导入本地微工具包或 Keyline 扩展包。"
-                    : "当前筛选条件下没有匹配的小工具。"}
-                </div>
+              <div className="pp-empty-note">
+                {sourceFilter === "all" && !searchQuery
+                  ? "暂无工具，点击右上角导入本地微工具包或扩展。"
+                  : "没有匹配的工具。"}
               </div>
             ) : (
               <div className="pp-section-card">
                 {filteredTools.map((tool) => {
                   const isSelected = selectedTool?.id === tool.id;
                   const meta = SOURCE_LABELS[tool.sourceKind];
-                  const grantedAgents = agents.filter(
-                    (a) => a.extensionIds.includes("*") || a.extensionIds.includes(tool.id) || a.extensionIds.includes(tool.slug),
-                  );
+                  const totalRuns = tool.humanRunCount + tool.agentRunCount;
                   return (
                     <div
                       key={tool.id}
                       className="pp-list-row pp-tool-row"
                       data-selected={isSelected || undefined}
-                      style={{ opacity: tool.enabled ? 1 : 0.56 }}
+                      style={{ opacity: tool.enabled ? 1 : 0.5 }}
                       onClick={() => setSelectedId(tool.id)}
                     >
                       <div className="pp-row-lead">
-                        <span className="pp-cap-icon" data-source={meta.tone} aria-hidden="true">
+                        <span className="pp-cap-icon" aria-hidden="true">
                           <ToolBadgeIcon iconDataUrl={tool.iconDataUrl} sourceKind={tool.sourceKind} title={tool.title} />
                         </span>
                         <div className="pp-row-copy">
-                          <div className="pp-tool-title-line">
-                            <span className="pp-row-title">{tool.title}</span>
-                            <span className="pp-tool-source-pill" data-tone={meta.tone}>{meta.short}</span>
-                            {tool.hasCustomView && tool.registeredExt ? (
-                              <span className="pp-tool-mode-tag">交互界面</span>
-                            ) : (
-                              <span className="pp-tool-mode-tag">自动表单</span>
-                            )}
-                          </div>
+                          <span className="pp-row-title">{tool.title}</span>
                           <span className="pp-row-sub">
-                            <span>人 {tool.humanRunCount} · 专家 {tool.agentRunCount}</span>
-                            <span> · 授权 {grantedAgents.length} 位专家</span>
-                            {tool.requiresApproval && <span className="pp-warn-mono"> · 写操作需审批</span>}
+                            {meta.short}
+                            {totalRuns > 0 ? ` · 已用 ${totalRuns} 次` : ""}
+                            {tool.requiresApproval ? " · 写入需审批" : ""}
                           </span>
                         </div>
                       </div>
@@ -539,13 +529,13 @@ export function ToolsCenterView({
         <section className="pp-tools-workspace" aria-label="小工具交互运行区">
           {!selectedTool ? (
             <div className="pp-tools-empty-stage">
-              <div className="pp-empty-note">点击左侧任意小工具，即可直接运行使用或配置专家团调用权限。</div>
+              <div className="pp-empty-note">选择左侧任意工具运行或管理权限。</div>
             </div>
           ) : (
             <>
               <header className="pp-tools-ws-head">
                 <div className="pp-tools-ws-lead">
-                  <span className="pp-cap-icon" data-source={SOURCE_LABELS[selectedTool.sourceKind].tone} aria-hidden="true">
+                  <span className="pp-cap-icon" aria-hidden="true">
                     <ToolBadgeIcon
                       iconDataUrl={selectedTool.iconDataUrl}
                       sourceKind={selectedTool.sourceKind}
@@ -555,9 +545,6 @@ export function ToolsCenterView({
                   <div className="pp-tools-ws-copy">
                     <div className="pp-tool-title-line">
                       <h2 className="pp-tools-ws-title">{selectedTool.title}</h2>
-                      <span className="pp-tool-source-pill" data-tone={SOURCE_LABELS[selectedTool.sourceKind].tone}>
-                        {SOURCE_LABELS[selectedTool.sourceKind].label}
-                      </span>
                       <span className="pp-mono pp-tool-ver">v{selectedTool.version}</span>
                     </div>
                     <div className="pp-tools-ws-sub">
@@ -568,15 +555,15 @@ export function ToolsCenterView({
                 <div className="pp-tools-ws-actions">
                   {selectedTool.registeredExt && selectedTool.enabled && (
                     <Button variant="glass" disabled={pinning} onClick={() => { void handlePopOutPinned(); }}>
-                      {pinning ? "弹出中…" : "弹出置顶窗"}
+                      {pinning ? "弹出中…" : "独立窗口"}
                     </Button>
                   )}
                   <SegmentedCapsule aria-label="工具运行或配置视图">
                     <Button variant="capsule" aria-pressed={rightTab === "run"} onClick={() => setRightTab("run")}>
-                      直接运行
+                      运行
                     </Button>
                     <Button variant="capsule" aria-pressed={rightTab === "config"} onClick={() => setRightTab("config")}>
-                      专家授权
+                      权限
                     </Button>
                   </SegmentedCapsule>
                 </div>

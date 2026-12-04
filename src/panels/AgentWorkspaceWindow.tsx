@@ -938,6 +938,8 @@ export function AgentWorkspaceWindow({
       }
       setModal(null);
       setSelectedTaskId(created.task.id);
+      setXrayMatterId(created.task.id);
+      setXrayInitialTab("overview");
       setSection("tasks");
       await loadBundle();
       await loadMatterXray(created.task.id);
@@ -1393,16 +1395,10 @@ export function AgentWorkspaceWindow({
             agents={bundle?.agents ?? []}
             schedules={bundle?.schedules ?? []}
             approvals={pendingApprovals}
-            activity={bundle?.activity ?? []}
-            selectedTaskId={selectedTaskId}
-            xrayByMatter={xrayByMatter}
-            onSelectTask={setSelectedTaskId}
             onOpenMatterXray={openMatterXray}
-            onLoadXray={(rootTaskId) => { void loadMatterXray(rootTaskId); }}
             onResolveApproval={(id, status, chosenOptionId, note) => {
               void resolveApproval(id, status, chosenOptionId, note);
             }}
-            onInstructMatter={handleInstructMatter}
             onOpenNewGoal={() => openNewGoalModal()}
             onEditGoal={(g) => openNewGoalModal(g)}
             onToggleGoalStatus={(g) => {
@@ -1414,7 +1410,6 @@ export function AgentWorkspaceWindow({
             onDeleteGoal={(id) => {
               void workspaceRpc("goal_delete", { id }).then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
-            onOpenNewTask={(assigneeId, goalId) => openNewTaskModal(assigneeId, goalId)}
             onCreateSchedule={() => openNewScheduleModal()}
             onToggleSchedule={(scheduleId, enabled) => {
               void invoke("agent_schedule_set_enabled", { scheduleId, enabled })
@@ -1424,13 +1419,6 @@ export function AgentWorkspaceWindow({
               void invoke("agent_schedule_delete", { scheduleId })
                 .then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
-            onStopTask={(taskId) => {
-              void invoke("agent_task_stop", { taskId }).then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
-            onRetryTask={(taskId) => {
-              void invoke("agent_task_retry", { taskId }).then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
-            onOpenLink={openExternalLink}
           />
         )}
 
@@ -1479,22 +1467,9 @@ export function AgentWorkspaceWindow({
         {section === "chat" && (
           <div className="pp-view-shell">
             <DeskHeader
-              leading={currentChannel?.kind === "team" ? (
-                <span className="pp-conv-avatar" data-size="sm" data-tone="team" aria-hidden="true">
-                  <TeamAvatarIcon />
-                </span>
-              ) : (
-                <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(primaryAgent ?? secretaryAgent)} aria-hidden="true">
-                  <span>{(primaryAgent ?? secretaryAgent) ? agentCode((primaryAgent ?? secretaryAgent)!) : "AI"}</span>
-                  {primaryAgentDotState !== "ready" && <span className="pp-conv-dot" data-state={primaryAgentDotState} />}
-                </span>
-              )}
               title={currentChannel?.kind === "team"
-                ? currentChannel.title
+                ? `${currentChannel.title}${currentChannel.members?.length ? ` (${currentChannel.members.length})` : ""}`
                 : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
-              subtitle={currentChannel?.kind === "team"
-                ? `协作群组 · ${currentChannel.members?.length ?? 1} 位成员`
-                : `${primaryAgent?.description || primaryAgent?.roleTitle || "AI 智能体"}${primaryProvider && primaryProvider.kind !== "builtin_api" ? ` · ${primaryProvider.name}` : ""}`}
               actions={(
                 <>
                   <Button
@@ -1505,21 +1480,20 @@ export function AgentWorkspaceWindow({
                     {docSidebarOpen
                       ? "收起文档"
                       : channelDocs.length > 0
-                        ? `计划与文档 (${channelDocs.length})`
-                        : "计划侧栏"}
+                        ? `文档 (${channelDocs.length})`
+                        : "文档"}
                   </Button>
                   <Button variant="glass" onClick={() => { void handleNewSecretaryTopic(); }}>
                     新话题
                   </Button>
-                  <button type="button" className="pp-btn-primary"
-                    onClick={() => openNewTaskModal(primaryAgent?.id)}>
-                    + 转为任务
-                  </button>
+                  <Button variant="glass" onClick={() => openNewTaskModal(primaryAgent?.id)}>
+                    转为任务
+                  </Button>
                 </>
               )}
             />
             <div className="pp-chat-layout" data-doc-open={docSidebarOpen || undefined}>
-              {/* Paperclip-Aligned Chat Rail: Conversations, Teams & Direct Agents */}
+              {/* Clean Hairline Chat Rail: Conversations, Teams & Direct Agents */}
               <aside className="pp-chat-sessions-pane" aria-label="对话与专家列表">
                 <div className="pp-chat-sessions-search">
                   <label className="pp-chat-search">
@@ -1532,7 +1506,7 @@ export function AgentWorkspaceWindow({
                       type="text"
                       value={convQuery}
                       aria-label="搜索对话或专家"
-                      placeholder={`搜索对话或专家 (${macShortcut}K)`}
+                      placeholder={`搜索 (${macShortcut}K)`}
                       onChange={(e) => setConvQuery(e.target.value)}
                     />
                     {convQuery && (
@@ -1551,8 +1525,8 @@ export function AgentWorkspaceWindow({
                 <div className="pp-chat-rail-scroll">
                   <div className="pp-conv-group">
                     <div className="pp-rail-group-head">
-                      <span>对话与群组</span>
-                      <div style={{ display: "flex", gap: 4 }}>
+                      <span>对话</span>
+                      <div style={{ display: "flex", gap: 2 }}>
                         <Button variant="text" size="small" onClick={() => setModal("team")}>
                           + 群组
                         </Button>
@@ -1562,7 +1536,7 @@ export function AgentWorkspaceWindow({
                       </div>
                     </div>
                     {teamAndTopicChannels.length === 0 ? (
-                      <div className="pp-empty-note">未找到匹配的对话</div>
+                      <div className="pp-empty-note" style={{ padding: "14px 8px" }}>未找到匹配的对话</div>
                     ) : (
                       teamAndTopicChannels.map((ch) => {
                         const isSelected = ch.id === currentChannel?.id;
@@ -1579,17 +1553,12 @@ export function AgentWorkspaceWindow({
                             onClick={() => setChannelId(ch.id)}
                           >
                             {isTeam ? (
-                              <span className="pp-conv-avatar" data-size="sm" data-tone="team" aria-hidden="true">
+                              <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
                                 <TeamAvatarIcon />
                               </span>
                             ) : (
-                              <span
-                                className="pp-conv-avatar"
-                                data-size="sm"
-                                data-tone={isLegacy ? "general" : agentTone(chAgent)}
-                                aria-hidden="true"
-                              >
-                                <span>{isLegacy ? "AI" : (chAgent ? agentCode(chAgent) : "PM")}</span>
+                              <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
+                                <span>{isLegacy ? "AI" : (chAgent ? agentCode(chAgent) : "AI")}</span>
                               </span>
                             )}
                             <span className="pp-conv-copy">
@@ -1597,12 +1566,12 @@ export function AgentWorkspaceWindow({
                                 <span className="pp-conv-name">
                                   {isDefaultSec ? (chAgent?.name || ch.title) : (isLegacy ? (chAgent?.name || ch.title) : ch.title)}
                                 </span>
-                                {isTeam && <span className="pp-conv-meta">{ch.members?.length ?? 1}人</span>}
+                                {isTeam && <span className="pp-conv-meta">{ch.members?.length ?? 1}</span>}
                               </span>
                               <span className="pp-conv-sub">
                                 {isTeam
-                                  ? (ch.description || "多专家协作群组")
-                                  : (chAgent?.description || chAgent?.roleTitle || ch.description || "专题对话")}
+                                  ? (ch.description || "协作群组")
+                                  : (chAgent?.description || chAgent?.roleTitle || ch.description || "对话")}
                               </span>
                             </span>
                           </button>
@@ -1613,7 +1582,7 @@ export function AgentWorkspaceWindow({
 
                   <div className="pp-conv-group">
                     <div className="pp-rail-group-head">
-                      <span>我的专家 ({directChatAgents.length})</span>
+                      <span>专家</span>
                       <Button variant="text" size="small" onClick={() => openCreateAgentModal()}>
                         + 新建
                       </Button>
@@ -1634,17 +1603,16 @@ export function AgentWorkspaceWindow({
                             void ensureDirectChannel(ag);
                           }}
                         >
-                          <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(ag)} aria-hidden="true">
+                          <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
                             <span>{agentCode(ag)}</span>
                             <span className="pp-conv-dot" data-state={dotState} />
                           </span>
                           <span className="pp-conv-copy">
                             <span className="pp-conv-top">
                               <span className="pp-conv-name">{ag.name}</span>
-                              <span className="pp-conv-meta">@{ag.slug}</span>
                             </span>
                             <span className="pp-conv-sub">
-                              {ag.roleTitle || ag.description}
+                              {ag.description || ag.roleTitle || "智能体"}
                             </span>
                           </span>
                         </button>

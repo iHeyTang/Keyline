@@ -1,19 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
-import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
+import { Button } from "../../packages/ui/index.js";
 import type {
   AgentProfile, InboxItem, InboxItemKind, MatterDocument,
 } from "../../packages/agent/protocol.ts";
 import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
 import { DeskHeader } from "./DeskHeader";
-import { agentCode, agentTone, DecisionCard } from "./PaperclipViews";
+import { DecisionCard } from "./PaperclipViews";
 
 type InboxFilter = "pending" | InboxItemKind | "history";
 
-const KIND_META: Record<InboxItemKind, { label: string; tone: "warn" | "busy" | "ok" }> = {
-  decision: { label: "待拍板", tone: "warn" },
-  plan_review: { label: "待批计划", tone: "busy" },
-  matter_completed: { label: "已交付", tone: "ok" },
+const KIND_META: Record<InboxItemKind, { label: string; dot: "warn" | "busy" | "ready" }> = {
+  decision: { label: "待拍板", dot: "warn" },
+  plan_review: { label: "待批计划", dot: "busy" },
+  matter_completed: { label: "已交付", dot: "ready" },
 };
 
 export function InboxView({
@@ -41,7 +41,6 @@ export function InboxView({
     [agents],
   );
 
-  // Sync live pending items; fetch full history when "history" tab is opened
   useEffect(() => {
     if (filter !== "history") {
       setAllItems(pendingItems);
@@ -96,43 +95,44 @@ export function InboxView({
   return (
     <div className="pp-view-shell">
       <DeskHeader
-        title="待办收件箱"
-        subtitle="只汇总需要你拍板的决策、待审计划与已完成交付，零子任务噪音"
+        title="收件箱"
         actions={<Button variant="glass" onClick={() => { void onRefresh(); }}>刷新</Button>}
       />
-      <div className="pp-tools-split">
-        {/* Left Inbox Feed */}
-        <section className="pp-stage pp-tools-catalog" aria-label="待你处理收件箱">
-          <div className="pp-tools-toolbar">
-            <SegmentedCapsule aria-label="筛选收件箱分类">
-              <Button variant="capsule" aria-pressed={filter === "pending"} onClick={() => setFilter("pending")}>
-                待处理 {counts.pending > 0 ? counts.pending : ""}
-              </Button>
-              <Button variant="capsule" aria-pressed={filter === "decision"} onClick={() => setFilter("decision")}>
-                决策 {counts.decision > 0 ? counts.decision : ""}
-              </Button>
-              <Button variant="capsule" aria-pressed={filter === "plan_review"} onClick={() => setFilter("plan_review")}>
-                计划 {counts.plan_review > 0 ? counts.plan_review : ""}
-              </Button>
-              <Button variant="capsule" aria-pressed={filter === "matter_completed"} onClick={() => setFilter("matter_completed")}>
-                交付 {counts.matter_completed > 0 ? counts.matter_completed : ""}
-              </Button>
-              <Button variant="capsule" aria-pressed={filter === "history"} onClick={() => setFilter("history")}>
-                已处理
-              </Button>
-            </SegmentedCapsule>
-          </div>
 
-          <div className="pp-scroll">
-            {filteredItems.length === 0 ? (
-              <div className="pp-section-card">
-                <div className="pp-empty-note" style={{ padding: "28px 16px" }}>
-                  {filter === "history"
-                    ? "暂无已处理的历史收件箱记录。"
-                    : "全部清空！当前没有需要你拍板或审阅的事项，专家团正在后台安静推进。"}
-                </div>
-              </div>
-            ) : (
+      <div className="pp-subnav-bar">
+        <div className="pp-filter-tabs" role="tablist" aria-label="筛选收件箱分类">
+          {([
+            ["pending", "待处理", counts.pending],
+            ["decision", "决策", counts.decision],
+            ["plan_review", "计划", counts.plan_review],
+            ["matter_completed", "交付", counts.matter_completed],
+            ["history", "已处理", 0],
+          ] as const).map(([key, label, count]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              className="pp-filter-tab"
+              aria-selected={filter === key}
+              onClick={() => setFilter(key)}
+            >
+              <span>{label}</span>
+              {count > 0 && <span className="pp-filter-count">{count}</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {filteredItems.length === 0 ? (
+        <div className="pp-tools-empty-stage">
+          <div className="pp-empty-note">
+            {filter === "history" ? "暂无已处理记录。" : "暂无待处理事项。"}
+          </div>
+        </div>
+      ) : (
+        <div className="pp-tools-split">
+          <section className="pp-stage pp-tools-catalog" aria-label="收件箱列表">
+            <div className="pp-scroll" data-tight="true">
               <div className="pp-section-card">
                 {filteredItems.map((item) => {
                   const isSelected = selected?.id === item.id;
@@ -146,16 +146,12 @@ export function InboxView({
                       onClick={() => setSelectedId(item.id)}
                     >
                       <div className="pp-row-lead">
-                        <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(agent)} aria-hidden="true">
-                          <span>{agent ? agentCode(agent) : "PM"}</span>
-                        </span>
+                        <span
+                          className="pp-dot"
+                          data-state={item.status === "resolved" ? "offline" : meta.dot}
+                        />
                         <div className="pp-row-copy">
-                          <div className="pp-tool-title-line">
-                            <span className="pp-row-title">{item.title}</span>
-                            <span className="pp-doc-status-chip" data-tone={item.status === "resolved" ? "muted" : meta.tone}>
-                              {item.status === "resolved" ? "已处理" : meta.label}
-                            </span>
-                          </div>
+                          <span className="pp-row-title">{item.title}</span>
                           <span className="pp-row-sub">
                             {agent ? `${agent.name} · ` : ""}
                             {item.summary}
@@ -163,101 +159,101 @@ export function InboxView({
                         </div>
                       </div>
                       <div className="pp-row-trail">
-                        <span className="pp-mono" style={{ fontSize: 11, color: "var(--keyline-text-secondary)" }}>
-                          {formatRelativeDay(item.updatedAt)}
-                        </span>
+                        <span className="pp-matter-time">{formatRelativeDay(item.updatedAt)}</span>
                       </div>
                     </div>
                   );
                 })}
               </div>
-            )}
-          </div>
-        </section>
+            </div>
+          </section>
 
-        {/* Right Detail / Action Pane */}
-        <section className="pp-tools-workspace" aria-label="收件箱处理面板">
-          {!selected ? (
-            <div className="pp-tools-empty-stage">
-              <div className="pp-empty-note">点击左侧待办项即可直接审阅计划、拍板决策或验收交付成果。</div>
-            </div>
-          ) : selected.kind === "plan_review" && selected.document ? (
-            <DocumentSidebar
-              documents={[selected.document]}
-              activeDocId={selected.document.id}
-              agentsById={agentsById}
-              defaultChannelId={selected.channelId}
-              defaultRootTaskId={selected.rootTaskId}
-              embedded
-              onSelectDoc={() => {}}
-              onDocumentChanged={async (_doc: MatterDocument) => {
-                await onRefresh();
-              }}
-              onOpenLink={onOpenLink}
-            />
-          ) : selected.kind === "decision" && selected.approval ? (
-            <div className="pp-tools-config-scroll">
-              <div className="pp-inbox-detail-head">
-                <h2 className="pp-tools-ws-title">{selected.title}</h2>
-                <span className="pp-mono pp-tool-ver">{formatRelativeDay(selected.updatedAt)}</span>
-              </div>
-              <DecisionCard
-                approval={selected.approval}
-                agent={agentsById.get(selected.approval.agentId)}
-                onResolve={(id, status, chosenOptionId, note) => {
-                  void onResolveApproval(id, status, chosenOptionId, note);
+          <section className="pp-tools-workspace" aria-label="收件箱处理面板">
+            {!selected ? null : selected.kind === "plan_review" && selected.document ? (
+              <DocumentSidebar
+                documents={[selected.document]}
+                activeDocId={selected.document.id}
+                agentsById={agentsById}
+                defaultChannelId={selected.channelId}
+                defaultRootTaskId={selected.rootTaskId}
+                embedded
+                onSelectDoc={() => {}}
+                onDocumentChanged={async (_doc: MatterDocument) => {
+                  await onRefresh();
                 }}
-                onOpenMatter={onOpenMatter}
+                onOpenLink={onOpenLink}
               />
-            </div>
-          ) : selected.kind === "matter_completed" && selected.matter ? (
-            <div className="pp-tools-config-scroll">
-              <div className="pp-inbox-detail-head">
-                <h2 className="pp-tools-ws-title">{selected.matter.task.title}</h2>
-                <span className="pp-doc-status-chip" data-tone="ok">已完成交付</span>
+            ) : selected.kind === "decision" && selected.approval ? (
+              <div className="pp-tools-config-scroll">
+                <div className="pp-inbox-detail-head">
+                  <h2 className="pp-insp-title">{selected.title}</h2>
+                  <span className="pp-matter-time">{formatRelativeDay(selected.updatedAt)}</span>
+                </div>
+                <DecisionCard
+                  approval={selected.approval}
+                  agent={agentsById.get(selected.approval.agentId)}
+                  onResolve={(id, status, chosenOptionId, note) => {
+                    void onResolveApproval(id, status, chosenOptionId, note);
+                  }}
+                  onOpenMatter={onOpenMatter}
+                />
               </div>
-              <div className="pp-xray-card">
-                <div className="pp-insp-heading">负责人交付摘要</div>
-                <p className="pp-decision-summary" style={{ marginTop: 6 }}>
-                  {selected.matter.bossSummary || selected.matter.task.result?.text || "负责人已完成该事项。"}
+            ) : selected.kind === "matter_completed" && selected.matter ? (
+              <div className="pp-tools-config-scroll">
+                <div className="pp-inbox-detail-head">
+                  <h2 className="pp-insp-title">{selected.matter.task.title}</h2>
+                  <span className="pp-phase-pill" data-tone="ready">已交付</span>
+                </div>
+                <p className="pp-decision-summary">
+                  {selected.matter.bossSummary || selected.matter.task.result?.text || "已完成该任务。"}
                 </p>
-                <div className="pp-kv-row" style={{ marginTop: 12 }}>
-                  <span className="pp-kv-key">牵头负责人</span>
-                  <span className="pp-kv-val">{agentsById.get(selected.matter.ownerAgentId)?.name ?? "总控"}</span>
+                <div className="pp-insp-group">
+                  <div className="pp-kv-row">
+                    <span className="pp-kv-key">负责人</span>
+                    <span className="pp-kv-val">{agentsById.get(selected.matter.ownerAgentId)?.name ?? "智能体"}</span>
+                  </div>
+                  {selected.matter.progressTotal > 1 && (
+                    <div className="pp-kv-row">
+                      <span className="pp-kv-key">进度</span>
+                      <span className="pp-kv-val pp-mono">
+                        {selected.matter.progressDone}/{selected.matter.progressTotal}
+                      </span>
+                    </div>
+                  )}
                 </div>
-                <div className="pp-kv-row">
-                  <span className="pp-kv-key">推进进度</span>
-                  <span className="pp-kv-val pp-mono">
-                    {selected.matter.progressDone}/{selected.matter.progressTotal} 步
-                  </span>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="pp-btn-primary"
+                    onClick={() => onOpenMatter(selected.matter!.task.id)}
+                  >
+                    查看详情 →
+                  </button>
+                  {selected.status === "pending" && (
+                    <Button
+                      variant="glass"
+                      disabled={dismissing}
+                      onClick={() => { void handleDismiss(selected.id); }}
+                    >
+                      标记已阅
+                    </Button>
+                  )}
                 </div>
               </div>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="pp-btn-primary"
-                  onClick={() => onOpenMatter(selected.matter!.task.id)}
-                >
-                  查看完整交付与复盘 →
-                </button>
-                {selected.status === "pending" && (
-                  <Button
-                    variant="glass"
-                    disabled={dismissing}
-                    onClick={() => { void handleDismiss(selected.id); }}
-                  >
-                    标记已阅（移出待办）
-                  </Button>
+            ) : (
+              <div className="pp-tools-config-scroll">
+                <h2 className="pp-insp-title">{selected.title}</h2>
+                <p className="pp-decision-summary">{selected.summary}</p>
+                {selected.rootTaskId && (
+                  <button type="button" className="pp-btn-primary" onClick={() => onOpenMatter(selected.rootTaskId!)}>
+                    打开任务 →
+                  </button>
                 )}
               </div>
-            </div>
-          ) : (
-            <div className="pp-tools-empty-stage">
-              <div className="pp-empty-note">该条目内容暂不可用。</div>
-            </div>
-          )}
-        </section>
-      </div>
+            )}
+          </section>
+        </div>
+      )}
     </div>
   );
 }
