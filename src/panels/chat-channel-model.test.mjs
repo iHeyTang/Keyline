@@ -5,8 +5,9 @@ import {
   isExpertDirectSelected,
   isPrimaryDirectChannel,
   isTopicChannel,
-  isTopicOrTeamSelected,
-  selectTopicAndTeamChannels,
+  isTopicSelected,
+  resolveActiveDirectChannel,
+  selectTopicChannels,
 } from "./chat-channel-model.ts";
 
 function makeAgent(id, name, slug) {
@@ -55,28 +56,35 @@ const agentsById = new Map(agents.map((a) => [a.id, a]));
 const sampleChannels = [
   makeChannel({ id: "channel:secretary", kind: "direct", title: "日常交代", primaryAgentId: "agent:coordinator", pinned: true, lastActivityAt: 200 }),
   makeChannel({ id: "channel:general", kind: "direct", title: "通用助手", primaryAgentId: "agent:general", lastActivityAt: 150 }),
-  makeChannel({ id: "channel:team-1", kind: "team", title: "新品发布冲刺", primaryAgentId: "agent:coordinator", lastActivityAt: 180 }),
+  makeChannel({ id: "channel:team-1", kind: "team", title: "新品发布冲刺", primaryAgentId: "agent:coordinator", lastActivityAt: 400 }),
   makeChannel({ id: "channel:sec:1442", kind: "direct", title: "新对话 · 14:42", primaryAgentId: "agent:coordinator", lastActivityAt: 300 }),
   makeChannel({ id: "channel:topic:coder1", kind: "direct", title: "新对话 · 14:50", primaryAgentId: "agent:coder", lastActivityAt: 320 }),
   makeChannel({ id: "channel:direct-coder", kind: "direct", title: "研发工程师", primaryAgentId: "agent:coder", lastActivityAt: 120 }),
 ];
 
-test("topic and team section strictly excludes all 1:1 primary direct channels", () => {
-  const topList = selectTopicAndTeamChannels(sampleChannels, agentsById, "");
+test("topic list strictly excludes legacy group chats and all 1:1 primary direct channels", () => {
+  const topics = selectTopicChannels(sampleChannels, agentsById, "");
   assert.deepEqual(
-    topList.map((c) => c.id),
-    ["channel:team-1", "channel:topic:coder1", "channel:sec:1442"],
+    topics.map((c) => c.id),
+    ["channel:topic:coder1", "channel:sec:1442"],
   );
-  assert.equal(topList.some((c) => c.id === "channel:secretary"), false);
-  assert.equal(topList.some((c) => c.id === "channel:general"), false);
-  assert.equal(topList.some((c) => c.id === "channel:direct-coder"), false);
+  assert.equal(topics.some((c) => c.kind === "team"), false);
+  assert.equal(topics.some((c) => c.id === "channel:secretary"), false);
+  assert.equal(topics.some((c) => c.id === "channel:general"), false);
+  assert.equal(topics.some((c) => c.id === "channel:direct-coder"), false);
+});
+
+test("legacy team channel automatically falls back to a clean 1:1 direct channel", () => {
+  const resolved = resolveActiveDirectChannel(sampleChannels, "channel:team-1", agents);
+  assert.equal(resolved?.kind, "direct");
+  assert.equal(resolved?.id, "channel:general");
 });
 
 test("selecting a topic never highlights the underlying agent in experts list", () => {
   const topic = sampleChannels.find((c) => c.id === "channel:sec:1442");
   assert.equal(isTopicChannel(topic), true);
   assert.equal(isPrimaryDirectChannel(topic), false);
-  assert.equal(isTopicOrTeamSelected(topic, "channel:sec:1442"), true);
+  assert.equal(isTopicSelected(topic, "channel:sec:1442"), true);
   assert.equal(isExpertDirectSelected(topic, "agent:coordinator"), false);
   assert.equal(isExpertDirectSelected(topic, "agent:general"), false);
 });
@@ -87,13 +95,13 @@ test("clicking 通用助手 or 项目总控 highlights only that expert and neve
   assert.equal(isExpertDirectSelected(general, "agent:general"), true);
   assert.equal(isExpertDirectSelected(general, "agent:coordinator"), false);
 
-  const topList = selectTopicAndTeamChannels(sampleChannels, agentsById, "");
-  assert.equal(topList.some((c) => c.id === general.id), false);
+  const topics = selectTopicChannels(sampleChannels, agentsById, "");
+  assert.equal(topics.some((c) => c.id === general.id), false);
 
   const coord = findCanonicalDirectChannel(sampleChannels, "agent:coordinator");
   assert.equal(coord?.id, "channel:secretary");
   assert.equal(isExpertDirectSelected(coord, "agent:coordinator"), true);
-  assert.equal(isTopicOrTeamSelected(coord, "channel:sec:1442"), false);
+  assert.equal(isTopicSelected(coord, "channel:sec:1442"), false);
 });
 
 test("findCanonicalDirectChannel never hijacks a newer topic thread", () => {
@@ -102,11 +110,12 @@ test("findCanonicalDirectChannel never hijacks a newer topic thread", () => {
   assert.equal(isTopicChannel(coderDirect), false);
 });
 
-test("strict global single-selection invariant holds for every channel", () => {
-  const topList = selectTopicAndTeamChannels(sampleChannels, agentsById, "");
-  for (const ch of sampleChannels) {
-    const selectedTop = topList.filter((item) => isTopicOrTeamSelected(ch, item.id)).length;
+test("strict global single-selection invariant holds for every 1:1 direct and topic channel", () => {
+  const topics = selectTopicChannels(sampleChannels, agentsById, "");
+  const directChannels = sampleChannels.filter((c) => c.kind === "direct");
+  for (const ch of directChannels) {
+    const selectedTopics = topics.filter((item) => isTopicSelected(ch, item.id)).length;
     const selectedExperts = agents.filter((ag) => isExpertDirectSelected(ch, ag.id)).length;
-    assert.equal(selectedTop + selectedExperts, 1, `Expected exactly 1 selection for ${ch.id}, got top=${selectedTop}, experts=${selectedExperts}`);
+    assert.equal(selectedTopics + selectedExperts, 1, `Expected exactly 1 selection for ${ch.id}, got topics=${selectedTopics}, experts=${selectedExperts}`);
   }
 });

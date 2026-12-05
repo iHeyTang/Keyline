@@ -4,39 +4,35 @@ export const LEGACY_SECRETARY_CHANNEL_ID = "channel:secretary";
 export const LEGACY_GENERAL_CHANNEL_ID = "channel:general";
 
 /**
- * A standalone topic thread created explicitly by the user ("+ 话题" / "新话题").
- * Topics live in the "话题与群组" section and NEVER duplicate or highlight the
- * underlying agent's fixed 1:1 direct chat row under "专家".
+ * A standalone 1:1 conversation thread created explicitly by the user ("新对话").
+ * Lives in the optional "独立对话" section and NEVER duplicates or highlights the
+ * underlying agent's fixed 1:1 entry under "专家".
  */
 export function isTopicChannel(ch: Pick<Channel, "id" | "kind">): boolean {
   return ch.kind === "direct" && (ch.id.startsWith("channel:sec:") || ch.id.startsWith("channel:topic:"));
 }
 
 /**
- * A canonical 1:1 direct chat belonging exclusively to the "专家" section.
- * Never appears in "话题与群组" and never jumps between sections when clicked.
+ * A canonical 1:1 direct chat belonging exclusively to the "专家" list.
+ * Never appears in "独立对话" and never jumps between sections when clicked.
  */
 export function isPrimaryDirectChannel(ch: Pick<Channel, "id" | "kind">): boolean {
   return ch.kind === "direct" && !isTopicChannel(ch);
 }
 
 /**
- * Channels shown in the top "话题与群组" section:
- * - Multi-agent team rooms (`kind === "team"`)
- * - User-created standalone topic threads (`isTopicChannel(ch)`)
- * Strictly excludes all 1:1 primary direct channels (`channel:general`, `channel:secretary`, etc.).
+ * Standalone 1:1 conversation threads shown in the optional "独立对话" section.
+ * Strictly excludes legacy group chats (`kind === "team"`) and all canonical 1:1
+ * primary direct channels (`channel:general`, `channel:secretary`, etc.).
  */
-export function selectTopicAndTeamChannels(
+export function selectTopicChannels(
   channels: readonly Channel[],
   agentsById: ReadonlyMap<string, AgentProfile>,
   query: string,
 ): Channel[] {
   const normalized = query.trim().toLowerCase();
-  const list = channels.filter((ch) => !ch.archived && (ch.kind === "team" || isTopicChannel(ch)));
-  list.sort((a, b) => {
-    if (a.kind !== b.kind) return a.kind === "team" ? -1 : 1;
-    return b.lastActivityAt - a.lastActivityAt;
-  });
+  const list = channels.filter((ch) => !ch.archived && isTopicChannel(ch));
+  list.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   if (!normalized) return list;
   return list.filter((ch) => {
     const ag = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
@@ -68,15 +64,31 @@ export function findCanonicalDirectChannel(
   return [...candidates].sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
 }
 
-export function isTopicOrTeamSelected(
+/**
+ * Resolves the active 1:1 direct channel for the Chat view, automatically skipping
+ * legacy group (`kind === "team"`) or archived channels.
+ */
+export function resolveActiveDirectChannel(
+  channels: readonly Channel[],
+  requestedChannelId: string,
+  agents: readonly AgentProfile[],
+): Channel | undefined {
+  const direct = channels.filter((c) => !c.archived && c.kind === "direct");
+  const matched = direct.find((c) => c.id === requestedChannelId);
+  if (matched) return matched;
+  for (const ag of agents) {
+    if (ag.archived) continue;
+    const canonical = findCanonicalDirectChannel(direct, ag.id);
+    if (canonical) return canonical;
+  }
+  return direct[0];
+}
+
+export function isTopicSelected(
   currentChannel: Pick<Channel, "id" | "kind"> | undefined,
   channelId: string,
 ): boolean {
-  return Boolean(
-    currentChannel
-    && (currentChannel.kind === "team" || isTopicChannel(currentChannel))
-    && currentChannel.id === channelId,
-  );
+  return Boolean(currentChannel && isTopicChannel(currentChannel) && currentChannel.id === channelId);
 }
 
 export function isExpertDirectSelected(
