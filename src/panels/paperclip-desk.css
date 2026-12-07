@@ -4533,8 +4533,26 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-org-modal-confirm.keyline-modal {
-  --keyline-modal-width: 444px;
-  inline-size: min(444px, calc(100% - 32px));
+  --keyline-modal-width: 420px;
+  inline-size: min(420px, calc(100% - 48px));
+  box-shadow:
+    0 28px 72px rgb(0 0 0 / 26%),
+    0 6px 20px rgb(0 0 0 / 12%);
+}
+
+.pp-org-modal-confirm.keyline-modal[open] {
+  animation: pp-modal-stack-enter 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pp-modal-stack-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .pp-org-modal.keyline-modal::backdrop {
@@ -4543,9 +4561,15 @@ button.pp-list-row[aria-selected="true"],
   backdrop-filter: blur(4px);
 }
 
+.pp-org-modal-confirm.keyline-modal::backdrop {
+  background: rgb(15 17 21 / 34%);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+
 .pp-org-modal.keyline-modal[open] {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, auto) auto;
   align-content: start;
   gap: 0;
 }
@@ -4595,20 +4619,6 @@ button.pp-list-row[aria-selected="true"],
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-}
-
-.pp-org-confirm-footer {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.pp-org-modal-footer-right {
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
 }
 
@@ -4820,11 +4830,25 @@ button.pp-list-row[aria-selected="true"],
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-danger-outline-btn {
     color: #f87171;
   }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-modal-confirm.keyline-modal {
+    border-color: rgb(255 255 255 / 15%);
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-modal-confirm.keyline-modal::backdrop {
+    background: rgb(0 0 0 / 50%);
+  }
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-dir-badge-danger,
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-danger-outline-btn {
   color: #f87171;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-modal-confirm.keyline-modal {
+  border-color: rgb(255 255 255 / 15%);
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-modal-confirm.keyline-modal::backdrop {
+  background: rgb(0 0 0 / 50%);
 }
 
 /* ============================================================================
