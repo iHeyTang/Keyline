@@ -30,7 +30,14 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { importMicroToolPackage, runMicroToolSandbox } from "./micro-tool-runner.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
-import { AcpLocalAdapter, CliProcessAdapter, discoverKnownLocalProviders, probeLocalProvider } from "./runtime-adapter.ts";
+import {
+  AcpLocalAdapter,
+  CliProcessAdapter,
+  KNOWN_LOCAL_PROVIDER_IDS,
+  clearLoginShellPathCache,
+  discoverKnownLocalProviders,
+  probeLocalProvider,
+} from "./runtime-adapter.ts";
 import {
   collectOutputArtifacts, ensureMatterSharedDir, materializeArtifactToDir, prepareExecutionWorkspace,
 } from "./workspace-isolation.ts";
@@ -1075,6 +1082,7 @@ export class AgentEngine {
   }
 
   private async probeRuntimes(providerId?: string) {
+    clearLoginShellPathCache();
     const targets = providerId ? [this.store.workspace.getProvider(providerId)] : this.store.workspace.listProviders();
     const now = Date.now();
     const results = [];
@@ -1088,7 +1096,7 @@ export class AgentEngine {
         command: probe.resolvedPath ?? provider.command,
         config: provider.config,
         available: probe.available,
-        detectedVersion: probe.version ?? provider.detectedVersion,
+        detectedVersion: probe.available ? (probe.version ?? provider.detectedVersion) : undefined,
         lastCheckedAt: now,
       }, now);
       results.push({ provider: updated, probe });
@@ -1099,9 +1107,64 @@ export class AgentEngine {
   private async discoverRuntimes() {
     const discovered = await discoverKnownLocalProviders();
     const now = Date.now();
+    const discoveredIds = new Set<string>();
     for (const entry of discovered) {
-      this.store.workspace.upsertProvider(entry, now);
+      const saved = this.store.workspace.upsertProvider(entry, now);
+      discoveredIds.add(saved.id);
     }
+
+    // Reconcile cached non-builtin providers against live system state so uninstalled
+    // CLIs never linger with stale "available" flags or outdated versions.
+    const existingProviders = this.store.workspace.listProviders();
+    for (const provider of existingProviders) {
+      if (provider.kind === "builtin_api" || discoveredIds.has(provider.id)) continue;
+      if (KNOWN_LOCAL_PROVIDER_IDS.has(provider.id)) {
+        if (!this.store.workspace.isProviderReferenced(provider.id)) {
+          try {
+            this.store.workspace.deleteProvider(provider.id);
+          } catch {
+            // Fall back to marking unavailable if referenced concurrently.
+            this.store.workspace.upsertProvider({
+              id: provider.id,
+              name: provider.name,
+              kind: provider.kind,
+              preset: provider.preset,
+              command: provider.command,
+              config: provider.config,
+              available: false,
+              detectedVersion: undefined,
+              lastCheckedAt: now,
+            }, now);
+          }
+        } else {
+          this.store.workspace.upsertProvider({
+            id: provider.id,
+            name: provider.name,
+            kind: provider.kind,
+            preset: provider.preset,
+            command: provider.command,
+            config: provider.config,
+            available: false,
+            detectedVersion: undefined,
+            lastCheckedAt: now,
+          }, now);
+        }
+      } else {
+        const probe = await probeLocalProvider(provider);
+        this.store.workspace.upsertProvider({
+          id: provider.id,
+          name: provider.name,
+          kind: provider.kind,
+          preset: provider.preset,
+          command: probe.resolvedPath ?? provider.command,
+          config: provider.config,
+          available: probe.available,
+          detectedVersion: probe.available ? probe.version : undefined,
+          lastCheckedAt: now,
+        }, now);
+      }
+    }
+
     return this.store.workspace.listProviders();
   }
 

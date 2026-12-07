@@ -289,6 +289,8 @@ export function AgentWorkspaceWindow({
   const [cliFeedback, setCliFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [probing, setProbing] = useState(false);
   const autoDiscoveredRef = useRef(false);
+  const discoveringRef = useRef(false);
+  const lastOnboardingDiscoverKeyRef = useRef("");
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
@@ -570,11 +572,14 @@ export function AgentWorkspaceWindow({
   }, [activeOrg, loadBundle, setChannelId, setSection]);
 
   const handleOnboardingDiscoverRuntimes = useCallback(async () => {
+    if (discoveringRef.current) return;
+    discoveringRef.current = true;
     setOnboardingDiscovering(true);
     try {
       await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover");
       await loadBundle();
     } catch { /* non-fatal */ } finally {
+      discoveringRef.current = false;
       setOnboardingDiscovering(false);
     }
   }, [loadBundle]);
@@ -697,10 +702,22 @@ export function AgentWorkspaceWindow({
   useEffect(() => {
     if (!bundle || autoDiscoveredRef.current) return;
     autoDiscoveredRef.current = true;
-    if (!bundle.providers.some((p) => p.kind !== "builtin_api")) {
-      void workspaceRpc<RuntimeProviderRecord[]>("runtime_discover").then(() => loadBundle()).catch(() => {});
+    if (showFirstAgentOnboarding) {
+      lastOnboardingDiscoverKeyRef.current = activeOrgId || "__default__";
     }
-  }, [bundle, loadBundle]);
+    void handleOnboardingDiscoverRuntimes();
+  }, [bundle, showFirstAgentOnboarding, activeOrgId, handleOnboardingDiscoverRuntimes]);
+
+  useEffect(() => {
+    if (!showFirstAgentOnboarding) {
+      lastOnboardingDiscoverKeyRef.current = "";
+      return;
+    }
+    const key = activeOrgId || "__default__";
+    if (!autoDiscoveredRef.current || lastOnboardingDiscoverKeyRef.current === key) return;
+    lastOnboardingDiscoverKeyRef.current = key;
+    void handleOnboardingDiscoverRuntimes();
+  }, [showFirstAgentOnboarding, activeOrgId, handleOnboardingDiscoverRuntimes]);
 
   useLayoutEffect(() => {
     if (section === "chat") composerRef.current?.focus({ preventScroll: true });
@@ -1383,10 +1400,6 @@ export function AgentWorkspaceWindow({
             onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
             onEditCurrentOrg={(org) => setEditingOrg(org)}
             onDiscoverRuntimes={handleOnboardingDiscoverRuntimes}
-            onOpenSettings={() => {
-              setSettingsPage("ai");
-              setSection("settings");
-            }}
             onCreateAgent={handleCreateFirstAgent}
           />
         )}

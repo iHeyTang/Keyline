@@ -100,6 +100,10 @@ const USER_BIN_DIRS = [
 
 let cachedLoginShellPaths: string[] | null = null;
 
+export function clearLoginShellPathCache(): void {
+  cachedLoginShellPaths = null;
+}
+
 function readLoginShellPaths(): string[] {
   if (cachedLoginShellPaths !== null) return cachedLoginShellPaths;
   if (process.platform === "win32") {
@@ -279,17 +283,28 @@ export async function probeLocalProvider(provider: RuntimeProviderRecord): Promi
   };
 }
 
+const KNOWN_LOCAL_PROVIDER_CANDIDATES: readonly {
+  id: string;
+  preset: RuntimePreset;
+  command: string;
+  name: string;
+}[] = [
+  { id: "rt:codex", preset: "codex", command: "codex", name: "Codex CLI" },
+  { id: "rt:claude", preset: "claude", command: "claude", name: "Claude Code CLI" },
+  { id: "rt:gemini", preset: "gemini", command: "gemini", name: "Gemini CLI" },
+  { id: "rt:agy", preset: "agy", command: "agy", name: "Antigravity CLI" },
+  { id: "rt:dsh", preset: "custom", command: "dsh", name: "dsh CLI" },
+  { id: "rt:opencode", preset: "acp", command: "opencode", name: "OpenCode (ACP)" },
+];
+
+export const KNOWN_LOCAL_PROVIDER_IDS: ReadonlySet<string> = new Set(
+  KNOWN_LOCAL_PROVIDER_CANDIDATES.map((item) => item.id),
+);
+
 export async function discoverKnownLocalProviders(): Promise<RuntimeProviderInput[]> {
-  const candidates: { id: string; preset: RuntimePreset; command: string; name: string }[] = [
-    { id: "rt:codex", preset: "codex", command: "codex", name: "Codex CLI" },
-    { id: "rt:claude", preset: "claude", command: "claude", name: "Claude Code CLI" },
-    { id: "rt:gemini", preset: "gemini", command: "gemini", name: "Gemini CLI" },
-    { id: "rt:agy", preset: "agy", command: "agy", name: "Antigravity CLI" },
-    { id: "rt:dsh", preset: "custom", command: "dsh", name: "dsh CLI" },
-    { id: "rt:opencode", preset: "acp", command: "opencode", name: "OpenCode (ACP)" },
-  ];
+  clearLoginShellPathCache();
   const now = Date.now();
-  const results = await Promise.all(candidates.map(async (item) => {
+  const results = await Promise.all(KNOWN_LOCAL_PROVIDER_CANDIDATES.map(async (item) => {
     const resolvedPath = resolveExecutable(item.command);
     if (!resolvedPath) return null;
     const version = await runVersionProbe(resolvedPath);
