@@ -236,8 +236,11 @@ export class AgentStore {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
-      PRAGMA foreign_keys = ON;
       PRAGMA busy_timeout = 3000;
+    `);
+    this.workspace.ensurePerOrgAgentSlugSchema();
+    this.db.exec(`
+      PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, assistant_id TEXT NOT NULL,
         status TEXT NOT NULL, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
@@ -389,6 +392,10 @@ export class AgentStore {
       }
       if (version < 6) {
         this.db.exec("PRAGMA user_version = 6;");
+      }
+      if (version < 7) {
+        this.workspace.migrateLegacyDataToDefaultOrgIfNeeded(Date.now());
+        this.db.exec("PRAGMA user_version = 7;");
       }
     });
     this.recover();
@@ -715,7 +722,8 @@ export class AgentStore {
 
   private buildMatterSummary(task: BackgroundTask, preview = true): MatterSummary {
     const enriched = this.withTaskResults(task, preview);
-    const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId ?? this.workspace.getSecretaryAgent().id;
+    const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId
+      ?? this.workspace.findSecretaryAgent(enriched.orgId)?.id ?? DEFAULT_AGENT_ID;
     const matterPhase: MatterPhase = enriched.matterPhase ?? (
       enriched.status === "completed" ? "completed"
         : enriched.status === "stopped" ? "cancelled"
@@ -784,7 +792,7 @@ export class AgentStore {
     };
   }
 
-  listMatters(filter: { phase?: MatterPhase; goalId?: string; channelId?: string; limit?: number } = {}): MatterSummary[] {
+  listMatters(filter: { orgId?: string; phase?: MatterPhase; goalId?: string; channelId?: string; limit?: number } = {}): MatterSummary[] {
     return this.background.listMatters(filter).map((t) => this.buildMatterSummary(t, true));
   }
 
@@ -959,12 +967,13 @@ export class AgentStore {
     return xray.artifacts;
   }
 
-  listInboxItems(includeResolved = false): InboxItem[] {
+  listInboxItems(includeResolved = false, orgId?: string): InboxItem[] {
     const dismissed = this.workspace.listDismissedInboxIds();
     const items: InboxItem[] = [];
 
     // 1. Decisions (pending approvals + optional resolved history)
     const approvals = this.workspace.listApprovals({
+      ...(orgId ? { orgId } : {}),
       ...(includeResolved ? {} : { status: "pending" }),
       limit: 60,
     });
@@ -988,7 +997,7 @@ export class AgentStore {
     }
 
     // 2. Plan documents awaiting Boss review (or approved/changes_requested history)
-    const plans = this.workspace.listDocuments({ kind: "plan", limit: 40 });
+    const plans = this.workspace.listDocuments({ ...(orgId ? { orgId } : {}), kind: "plan", limit: 40 });
     for (const doc of plans) {
       const id = `inbox:plan:${doc.id}:v${doc.currentRevision}`;
       const isPending = doc.status === "proposed";
@@ -1015,7 +1024,7 @@ export class AgentStore {
 
     // 3. Recently completed Matters ready for Boss inspection (last 7 days)
     const recentCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    const completedMatters = this.listMatters({ phase: "completed", limit: 25 });
+    const completedMatters = this.listMatters({ ...(orgId ? { orgId } : {}), phase: "completed", limit: 25 });
     for (const matter of completedMatters) {
       const updatedAt = matter.task.finishedAt ?? matter.task.updatedAt;
       if (updatedAt < recentCutoff) continue;
@@ -1099,12 +1108,12 @@ export class AgentStore {
     };
   }
 
-  listAllBackgroundTasks(limit = 80) {
-    return this.background.listAllTasks(limit).map((task) => this.withTaskResults(task, true));
+  listAllBackgroundTasks(limit = 80, orgId?: string) {
+    return this.background.listAllTasks(limit, orgId).map((task) => this.withTaskResults(task, true));
   }
 
-  listTaskSchedules(channelId?: string) {
-    return this.background.schedules(channelId);
+  listTaskSchedules(channelId?: string, orgId?: string) {
+    return this.background.schedules(channelId, orgId);
   }
 
   backgroundDetail(id: string, includeDiscussion = true): BackgroundTaskDetail {

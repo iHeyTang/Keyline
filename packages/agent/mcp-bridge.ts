@@ -672,7 +672,7 @@ export class LocalMcpBridge {
             };
           });
         }
-        return ws.listAgents().map((profile) => ({
+        return ws.listAgents(false, grant.agent.orgId).map((profile) => ({
           id: profile.id, slug: profile.slug, name: profile.name,
           description: profile.description, role: "worker",
           activeRuns: loads[profile.id] ?? 0, maxConcurrency: profile.maxConcurrency,
@@ -767,7 +767,7 @@ export class LocalMcpBridge {
         const title = String(args.title ?? "").trim();
         const brief = String(args.brief ?? "").trim();
         if (!title || !brief) throw new Error("事项标题和任务说明不能为空。");
-        const agents = ws.listAgents();
+        const agents = ws.listAgents(false, grant.agent.orgId);
         const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
           ? args.ownerAgentId.trim() : undefined;
         let ownerAgent = requestedOwner ? ws.getAgent(requestedOwner) : undefined;
@@ -782,6 +782,7 @@ export class LocalMcpBridge {
           ? boundText(args.bossSummary.trim(), 180)
           : `已交由 ${ownerAgent.name} 牵头推进`;
         const matter = this.store.createBackgroundTask({
+          ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
           requestId: `matter:${grant.runId}:${randomBytes(6).toString("hex")}`,
           title: boundText(title, 240),
           text: brief,

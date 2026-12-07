@@ -142,8 +142,33 @@ export type MatterDocumentKind = "plan" | "review" | "spec" | "doc";
 export type MatterDocumentFormat = "markdown" | "text" | "json";
 export type MatterDocumentStatus = "draft" | "proposed" | "approved" | "changes_requested" | "archived";
 
+export interface Organization {
+  id: string;
+  slug: string;
+  name: string;
+  mission: string;
+  icon?: string;
+  color?: string;
+  memberCount?: number;
+  activeMatterCount?: number;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface OrganizationInput {
+  id?: string;
+  slug?: string;
+  name: string;
+  mission?: string;
+  icon?: string;
+  color?: string;
+  activate?: boolean;
+}
+
 export interface MatterDocument {
   id: string;
+  orgId?: string;
   channelId?: string;
   rootTaskId?: string;
   docKey: string;
@@ -162,6 +187,7 @@ export interface MatterDocument {
 
 export interface MatterDocumentInput {
   id?: string;
+  orgId?: string;
   channelId?: string;
   rootTaskId?: string;
   docKey: string;
@@ -307,6 +333,7 @@ export type GoalStatus = "active" | "paused" | "completed" | "archived";
 
 export interface GoalRecord {
   id: string;
+  orgId?: string;
   title: string;
   description: string;
   status: GoalStatus;
@@ -321,6 +348,7 @@ export interface GoalRecord {
 
 export interface GoalInput {
   id?: string;
+  orgId?: string;
   title: string;
   description?: string;
   status?: GoalStatus;
@@ -342,6 +370,7 @@ export interface ActivityFeedItem {
 
 export interface AgentProfile {
   id: string;
+  orgId?: string;
   slug: string;
   name: string;
   roleTitle?: string;
@@ -369,6 +398,7 @@ export interface AgentProfile {
 
 export interface AgentProfileInput {
   id?: string;
+  orgId?: string;
   slug: string;
   name: string;
   roleTitle?: string;
@@ -413,6 +443,7 @@ export interface ChannelMemberInput {
 
 export interface Channel {
   id: string;
+  orgId?: string;
   kind: ChannelKind;
   title: string;
   description: string;
@@ -429,6 +460,7 @@ export interface Channel {
 
 export interface ChannelInput {
   id?: string;
+  orgId?: string;
   kind: ChannelKind;
   title: string;
   description?: string;
@@ -740,6 +772,7 @@ export interface Snapshot {
 
 export interface BackgroundTask {
   id: string;
+  orgId?: string;
   title: string;
   text: string;
   status: RunStatus | "queued";
@@ -872,6 +905,7 @@ export interface MatterXray {
 export type TaskScheduleCadence = "once" | "daily" | "weekly";
 
 export interface TaskScheduleInput {
+  orgId?: string;
   title: string;
   text: string;
   startsAt: number;

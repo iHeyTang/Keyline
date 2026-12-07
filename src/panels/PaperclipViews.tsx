@@ -942,13 +942,24 @@ const SETTINGS_TABS: readonly [SettingsPageId, string][] = [
 export function SettingsView({
   page,
   onChangePage,
+  backLabel,
+  onBack,
 }: {
   page: SettingsPageId;
   onChangePage: (next: SettingsPageId) => void;
+  backLabel?: string;
+  onBack?: () => void;
 }) {
   return (
     <div className="pp-view-shell">
-      <DeskHeader title="设置" />
+      <DeskHeader
+        title="设置"
+        leading={onBack ? (
+          <Button variant="text" size="small" onClick={onBack}>
+            ← {backLabel || "返回"}
+          </Button>
+        ) : undefined}
+      />
       <section className="pp-settings-stage" aria-label="系统设置">
         <div className="pp-subnav-bar">
           <div className="pp-filter-tabs" role="tablist" aria-label="系统设置分类">

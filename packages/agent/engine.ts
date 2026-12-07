@@ -22,7 +22,7 @@ import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT,
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type GoalInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
+  type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type GoalInput, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
   type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
@@ -232,6 +232,7 @@ function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
     : typeof args.requireApprovalOnWrite === "boolean" ? args.requireApprovalOnWrite
     : (() => { throw new Error("定时任务审批选项无效。"); })();
   return {
+    ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
     title, text, startsAt, timeZone, cadence,
     ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
     ...(typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? { targetAgentId: args.targetAgentId.trim() } : {}),
@@ -372,20 +373,48 @@ export class AgentEngine {
         return this.store.workspace.upsertProvider(args as unknown as RuntimeProviderInput);
       case "runtime_provider_delete":
         return this.store.workspace.deleteProvider(validation(args.id, "执行器标识", 64));
-      case "agents_list":
-        return this.store.workspace.listAgents(Boolean(args.includeArchived));
+      case "organizations_list":
+        return this.store.workspace.listOrganizations(Boolean(args.includeArchived));
+      case "organization_upsert": {
+        const saved = this.store.workspace.upsertOrganization(args as unknown as OrganizationInput);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "organization_delete": {
+        const res = this.store.workspace.deleteOrganization(validation(args.id, "组织标识", 64));
+        this.publish(this.snapshot());
+        return res;
+      }
+      case "organization_set_active": {
+        const rawId = args.orgId === null ? null : validation(args.orgId, "组织标识", 64);
+        const activeOrgId = this.store.workspace.setActiveOrganizationId(rawId);
+        this.publish(this.snapshot());
+        return { activeOrgId };
+      }
+      case "agents_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
+        return this.store.workspace.listAgents(Boolean(args.includeArchived), orgId);
+      }
       case "agent_get":
         return this.store.workspace.getAgent(validation(args.id, "智能体标识", 64));
-      case "agent_upsert":
-        return this.store.workspace.upsertAgent(args as unknown as AgentProfileInput);
+      case "agent_upsert": {
+        const input = args as unknown as AgentProfileInput;
+        const orgId = input.orgId ?? (input.id ? undefined : (this.store.workspace.getActiveOrganizationId() ?? undefined));
+        return this.store.workspace.upsertAgent(orgId ? { ...input, orgId } : input);
+      }
       case "agent_archive":
         return this.store.workspace.setAgentArchived(validation(args.id, "智能体标识", 64), Boolean(args.archived));
-      case "channels_list":
-        return this.store.workspace.listChannels(Boolean(args.includeArchived));
+      case "channels_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
+        return this.store.workspace.listChannels(Boolean(args.includeArchived), orgId);
+      }
       case "channel_get":
         return this.store.workspace.getChannel(validation(args.id, "频道标识", 64));
-      case "channel_create":
-        return this.store.workspace.createChannel(args as unknown as ChannelInput);
+      case "channel_create": {
+        const input = args as unknown as ChannelInput;
+        const orgId = input.orgId ?? (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        return this.store.workspace.createChannel(orgId ? { ...input, orgId } : input);
+      }
       case "channel_update":
         return this.store.workspace.updateChannel(validation(args.id, "频道标识", 64), args as Partial<ChannelInput> & { archived?: boolean });
       case "channel_members_set":
@@ -459,30 +488,46 @@ export class AgentEngine {
           typeof args.limit === "number" ? args.limit : 200,
         );
       case "channel_workspace_bundle": {
+        const includeArchived = Boolean(args.includeArchived);
+        const organizations = this.store.workspace.listOrganizations(false);
+        const requestedOrgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
+        const activeOrgId = requestedOrgId && organizations.some((o) => o.id === requestedOrgId)
+          ? requestedOrgId
+          : this.store.workspace.getActiveOrganizationId();
+        const orgScope = activeOrgId ?? undefined;
+
         const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
-        const channels = this.store.workspace.listChannels(Boolean(args.includeArchived));
-        const activeChannel = channels.some((c) => c.id === channelId) ? channelId : DEFAULT_CHANNEL_ID;
-        const secretary = this.store.workspace.getSecretaryAgent();
+        const channels = this.store.workspace.listChannels(includeArchived, orgScope);
+        const hasRequestedChannel = channels.some((c) => c.id === channelId);
+        const activeChannel = hasRequestedChannel ? channelId : (channels[0]?.id ?? DEFAULT_CHANNEL_ID);
+        const hasActiveChannel = channels.some((c) => c.id === activeChannel);
+        const secretary = this.store.workspace.findSecretaryAgent(orgScope);
         return {
+          organizations,
+          activeOrgId,
           channels,
-          agents: this.store.workspace.listAgents(Boolean(args.includeArchived)),
-          secretaryAgentId: secretary.id,
+          agents: this.store.workspace.listAgents(includeArchived, orgScope),
+          ...(secretary ? { secretaryAgentId: secretary.id } : {}),
           providers: this.store.workspace.listProviders(),
           lightBrain: this.store.workspace.getLightBrainConfig(),
-          approvals: this.store.workspace.listApprovals({ status: "pending", limit: 50 }),
-          mailbox: this.store.workspace.listMail({ channelId: activeChannel, limit: 50 }),
+          approvals: this.store.workspace.listApprovals({ ...(orgScope ? { orgId: orgScope } : {}), status: "pending", limit: 50 }),
+          mailbox: hasActiveChannel ? this.store.workspace.listMail({ channelId: activeChannel, limit: 50 }) : [],
           quickActions: this.store.workspace.listQuickActions(),
           launcherPins: this.store.workspace.getLauncherPins(),
-          goals: this.store.workspace.listGoals(),
-          matters: this.store.listMatters({ limit: 80 }),
-          allTasks: this.store.listAllBackgroundTasks(80),
-          schedules: this.store.listTaskSchedules(),
-          activity: this.store.workspace.listActivityFeed(40),
+          goals: this.store.workspace.listGoals(false, orgScope),
+          matters: this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 }),
+          allTasks: this.store.listAllBackgroundTasks(80, orgScope),
+          schedules: this.store.listTaskSchedules(undefined, orgScope),
+          activity: this.store.workspace.listActivityFeed(40, orgScope),
           tools: this.store.workspace.listTools(),
-          documents: this.store.workspace.listDocuments({ channelId: activeChannel, limit: 60 }),
-          inbox: this.store.listInboxItems(false),
+          documents: hasActiveChannel
+            ? this.store.workspace.listDocuments({ ...(orgScope ? { orgId: orgScope } : {}), channelId: activeChannel, limit: 60 })
+            : [],
+          inbox: this.store.listInboxItems(false, orgScope),
           activeRunCounts: this.activeCounts(),
-          snapshot: this.snapshot(undefined, activeChannel),
+          snapshot: hasActiveChannel
+            ? this.snapshot(undefined, activeChannel)
+            : { channelId: activeChannel, messages: [], runs: [], memory: [], hasEarlier: false },
         };
       }
       case "doc_list": {
@@ -537,8 +582,12 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return res;
       }
-      case "inbox_list":
-        return this.store.listInboxItems(args.includeResolved === true);
+      case "inbox_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        return this.store.listInboxItems(args.includeResolved === true, orgId);
+      }
       case "inbox_dismiss": {
         const res = this.store.workspace.dismissInboxItem(validation(args.itemId, "收件箱条目标识", 160));
         this.publish(this.snapshot());
@@ -613,17 +662,25 @@ export class AgentEngine {
       }
       case "secretary_topic_create": {
         const title = typeof args.title === "string" ? args.title : undefined;
-        const created = this.store.workspace.createSecretaryTopic(title);
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const created = this.store.workspace.createSecretaryTopic(title, Date.now(), orgId);
         this.publish(this.snapshot(undefined, created.id));
         return created;
       }
-      case "matter_list":
+      case "matter_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
         return this.store.listMatters({
+          ...(orgId ? { orgId } : {}),
           ...(typeof args.phase === "string" ? { phase: args.phase as MatterPhase } : {}),
           ...(typeof args.goalId === "string" && args.goalId.trim() ? { goalId: args.goalId.trim() } : {}),
           ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
           ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
         });
+      }
       case "matter_xray":
         return this.store.getMatterXray(validation(args.taskId, "事项标识", 64));
       case "matter_create": {
@@ -634,14 +691,27 @@ export class AgentEngine {
         if (existing) return this.store.getMatterXray(existing.id).matter;
         const title = validation(args.title, "事项标题", 240).trim();
         const text = validation(args.text, "事项说明", MAX_TEXT_BYTES).trim();
-        const channelId = typeof args.channelId === "string" && args.channelId.trim()
-          ? args.channelId.trim() : DEFAULT_CHANNEL_ID;
-        this.store.workspace.getChannel(channelId);
+        const explicitOrgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
+        const explicitChannelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
+        const explicitChannel = explicitChannelId ? this.store.workspace.getChannel(explicitChannelId) : undefined;
+        const effectiveOrgId = explicitOrgId ?? explicitChannel?.orgId ?? this.store.workspace.getActiveOrganizationId() ?? undefined;
+
+        const agents = this.store.workspace.listAgents(false, effectiveOrgId);
+        if (agents.length === 0) {
+          throw new Error("当前组织尚未创建智能体，请先添加至少一位智能体。");
+        }
+        const resolveMatterChannelId = (owner: AgentProfile): string => {
+          if (explicitChannel) return explicitChannel.id;
+          if (effectiveOrgId) {
+            return this.store.workspace.ensureAgentDirectChannel(owner).id;
+          }
+          return DEFAULT_CHANNEL_ID;
+        };
+
         const incomingConnection = args.connection as Connection | undefined;
         if (incomingConnection) this.lastConnection = incomingConnection;
         const effectiveConnection = incomingConnection ?? this.lastConnection;
 
-        const agents = this.store.workspace.listAgents(false);
         const requestedOwnerRaw = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
           ? args.ownerAgentId.trim() : undefined;
         const requestedOwner = requestedOwnerRaw && requestedOwnerRaw !== "auto" ? requestedOwnerRaw : undefined;
@@ -660,11 +730,13 @@ export class AgentEngine {
 
         const finalizeMatter = (decision: TaskRoutingDecision) => {
           const owner = decision.owner;
+          const channelId = resolveMatterChannelId(owner);
           const collaboratorIds = [...new Set([
             ...explicitCollaborators,
             ...(explicitCollaborators.length === 0 ? decision.collaboratorIds : []),
           ])].filter((id) => id !== owner.id);
           const task = this.store.createBackgroundTask({
+            ...(effectiveOrgId ? { orgId: effectiveOrgId } : {}),
             requestId,
             title,
             text,
@@ -727,10 +799,16 @@ export class AgentEngine {
           validation(args.instruction, "补充指示", MAX_TEXT_BYTES),
         );
       }
-      case "goals_list":
-        return this.store.workspace.listGoals(Boolean(args.includeArchived));
+      case "goals_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        return this.store.workspace.listGoals(Boolean(args.includeArchived), orgId);
+      }
       case "goal_upsert": {
-        const saved = this.store.workspace.upsertGoal(args as unknown as GoalInput);
+        const input = args as unknown as GoalInput;
+        const orgId = input.orgId ?? (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const saved = this.store.workspace.upsertGoal(orgId ? { ...input, orgId } : input);
         this.publish(this.snapshot());
         return saved;
       }
@@ -739,8 +817,12 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return res;
       }
-      case "activity_feed":
-        return this.store.workspace.listActivityFeed(typeof args.limit === "number" ? args.limit : 40);
+      case "activity_feed": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        return this.store.workspace.listActivityFeed(typeof args.limit === "number" ? args.limit : 40, orgId);
+      }
       case "agent_set_extensions": {
         const agentId = validation(args.agentId, "智能体标识", 64);
         const extensionIds = Array.isArray(args.extensionIds)
@@ -750,8 +832,12 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return saved;
       }
-      case "all_tasks_list":
-        return this.store.listAllBackgroundTasks(typeof args.limit === "number" ? args.limit : 80);
+      case "all_tasks_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        return this.store.listAllBackgroundTasks(typeof args.limit === "number" ? args.limit : 80, orgId);
+      }
       case "quick_actions_list": {
         const surface = args.surface === "launcher" || args.surface === "context" ? args.surface : undefined;
         return this.store.workspace.listQuickActions(surface ? { surface } : {});
@@ -2293,7 +2379,7 @@ export class AgentEngine {
   ): boolean {
     if (startedInBackground || !agentProfile.isSecretary) return false;
     if (channelId === DEFAULT_SECRETARY_CHANNEL_ID || channelId?.startsWith("channel:sec:")) return true;
-    const count = activeAgentCount ?? this.store.workspace.listAgents(false).length;
+    const count = activeAgentCount ?? this.store.workspace.listAgents(false, agentProfile.orgId).length;
     return count > 1;
   }
 
@@ -2303,7 +2389,11 @@ export class AgentEngine {
     backgroundTaskId?: string,
     channelId?: string,
   ): string[] {
-    const specialists = this.store.workspace.listAgents().filter((a) => !a.archived);
+    const org = agentProfile.orgId ? this.store.workspace.findOrganization(agentProfile.orgId) : undefined;
+    const orgPrefix = org
+      ? [`【所属组织】${org.name}${org.mission.trim() ? `\n组织使命与目标：${org.mission.trim()}` : ""}`]
+      : [];
+    const specialists = this.store.workspace.listAgents(false, agentProfile.orgId).filter((a) => !a.archived);
     const loads = this.activeCounts().byAgent;
     const rosterLines = specialists.map((a) => {
       const selfTag = a.id === agentProfile.id ? " [你]" : "";
@@ -2314,6 +2404,7 @@ export class AgentEngine {
 
     if (this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground, specialists.length)) {
       return [
+        ...orgPrefix,
         "【任务分流与立项协议】你可以在当前对话中直接解答轻量问题；也可以在需要深度执行、多步骤协作或异步推进时直接为用户创建顶层任务。",
         "判断规则：",
         "1. 轻量问答、即时讨论或单次简短整理：直接在当前对话回答，无需创建后台任务。",
@@ -2327,6 +2418,7 @@ export class AgentEngine {
       const task = this.store.background.findTask(backgroundTaskId);
       if (task?.taskKind === "matter") {
         return [
+          ...orgPrefix,
           `【任务负责人协议】你是任务「${task.title}」（rootTaskId: ${task.id}）的负责人，对最终交付结果负全责。`,
           "请根据任务目标与你自身专长，自主判断执行策略与协作时机：",
           "1. 若凭你自身能力即可高质量独立完成，直接执行并输出最终结果，无需强行拆分；",
@@ -2342,6 +2434,7 @@ export class AgentEngine {
       }
       if (task?.taskKind === "recovery") {
         return [
+          ...orgPrefix,
           `【任务异常排查协议】你正在为任务（rootTaskId: ${task.rootTaskId ?? task.id}）执行内部异常排查，不要直接把内部报错甩给用户。`,
           "请优先使用 team_retry_subtask（可补充思路重试或通过 reassignToAgentId 改派给更合适的智能体）或 team_plan_subtasks 调整计划；仅在确需用户拍板时调用 team_escalate_to_boss。",
           "当前可用智能体列表：\n" + rosterLines.join("\n"),
@@ -2349,7 +2442,7 @@ export class AgentEngine {
       }
     }
 
-    return [];
+    return orgPrefix;
   }
 
   private orchestrationTools(
@@ -2384,7 +2477,7 @@ export class AgentEngine {
           const title = validation(args.title, "事项标题", 240).trim();
           const brief = validation(args.brief, "事项说明", MAX_TEXT_BYTES).trim();
           const ws = this.store.workspace;
-          const agents = ws.listAgents();
+          const agents = ws.listAgents(false, agentProfile.orgId);
           const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
             ? args.ownerAgentId.trim() : undefined;
           const autoDecision = requestedOwner
@@ -2402,6 +2495,7 @@ export class AgentEngine {
             ? boundText(args.bossSummary.trim(), 180)
             : boundText(autoDecision.reason, 180);
           const matter = this.store.createBackgroundTask({
+            ...(agentProfile.orgId ? { orgId: agentProfile.orgId } : {}),
             requestId: `matter:${active.id}:${createHash("sha256").update(title + "\n" + brief).digest("hex").slice(0, 16)}`,
             title,
             text: brief,
@@ -2455,7 +2549,7 @@ export class AgentEngine {
           execute: async (_id, _raw, signal) => {
             signal?.throwIfAborted();
             const loads = this.activeCounts().byAgent;
-            const list = this.store.workspace.listAgents(false).map((a) => ({
+            const list = this.store.workspace.listAgents(false, agentProfile.orgId).map((a) => ({
               id: a.id,
               slug: a.slug,
               name: a.name,
