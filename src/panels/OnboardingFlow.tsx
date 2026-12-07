@@ -927,18 +927,144 @@ export function OrgEditModal({
     setSaving(true);
     try {
       await onDelete(organization.id);
+      setConfirmDelete(false);
       onClose();
     } finally {
       setSaving(false);
     }
   };
 
-  if (confirmDelete) {
-    return (
+  return (
+    <>
       <Modal
         open={open}
+        className="pp-org-modal"
+        title="管理组织"
+        description="编辑组织名称与使命，查看本地数据目录，或永久删除该组织。"
+        onCancel={() => {
+          if (!confirmDelete && !saving) onClose();
+        }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget && !confirmDelete && !saving) onClose();
+        }}
+        actions={(
+          <div className="pp-org-modal-footer">
+            <button
+              type="button"
+              className="pp-org-ghost-btn"
+              disabled={saving}
+              onClick={onClose}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="pp-onboard-primary-btn pp-org-save-btn"
+              disabled={!name.trim() || saving}
+              onClick={() => { void handleSubmit(); }}
+            >
+              {saving ? "保存中…" : "保存修改"}
+            </button>
+          </div>
+        )}
+      >
+        <form className="pp-org-modal-form" onSubmit={(e) => { void handleSubmit(e); }}>
+          <div className="pp-onboard-field">
+            <label className="pp-onboard-label" htmlFor="pp-edit-org-name">组织名称</label>
+            <div className="pp-onboard-identity-row">
+              <span
+                className="pp-org-badge-picker"
+                style={{ background: color, cursor: "default" }}
+                aria-hidden="true"
+              >
+                {orgMonogram(name || organization.name)}
+              </span>
+              <input
+                id="pp-edit-org-name"
+                type="text"
+                className="pp-onboard-input"
+                value={name}
+                maxLength={80}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+            <div className="pp-onboard-swatches" role="radiogroup" aria-label="组织色标">
+              {ORG_COLORS.map((swatch) => (
+                <button
+                  key={swatch.hex}
+                  type="button"
+                  role="radio"
+                  aria-checked={color === swatch.hex}
+                  aria-label={swatch.label}
+                  className="pp-swatch-dot"
+                  data-selected={color === swatch.hex || undefined}
+                  onClick={() => setColor(swatch.hex)}
+                >
+                  <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="pp-onboard-field">
+            <label className="pp-onboard-label" htmlFor="pp-edit-org-mission">组织使命与目标</label>
+            <textarea
+              id="pp-edit-org-mission"
+              className="pp-onboard-textarea"
+              rows={2}
+              value={mission}
+              maxLength={2000}
+              placeholder="组织内所有智能体都会将这段目标作为共同上下文…"
+              onChange={(e) => setMission(e.target.value)}
+            />
+          </div>
+
+          {organization.workspaceDir && (
+            <div className="pp-onboard-field">
+              <span className="pp-onboard-label">数据目录</span>
+              <div className="pp-org-dir-bar">
+                <svg className="pp-org-dir-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.4H12.8A1.2 1.2 0 0 1 14 5.6v6.2A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z" />
+                </svg>
+                <span className="pp-org-dir-path pp-mono" title={organization.workspaceDir}>
+                  {shortOrgDirLabel(organization.workspaceDir)}
+                </span>
+                {onOpenWorkspaceDir && (
+                  <button
+                    type="button"
+                    className="pp-org-dir-open"
+                    onClick={() => onOpenWorkspaceDir(organization.workspaceDir!)}
+                  >
+                    访达打开 ›
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="pp-org-danger-zone">
+            <div className="pp-org-danger-row">
+              <div className="pp-org-danger-copy">
+                <span className="pp-org-danger-title">删除此组织</span>
+                <span className="pp-org-danger-sub">一并清空全部对话、任务、智能体与本地目录</span>
+              </div>
+              <button
+                type="button"
+                className="pp-org-danger-outline-btn"
+                disabled={saving}
+                onClick={() => setConfirmDelete(true)}
+              >
+                删除组织
+              </button>
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={open && confirmDelete}
         className="pp-org-modal pp-org-modal-confirm"
-        title={`永久删除「${organization.name}」`}
+        title={`永久删除「${organization.name}」？`}
         description="此操作不可撤销。该组织的全部智能体、对话记录、任务、产物以及本地数据目录将被一并永久清除。"
         onCancel={() => {
           if (!saving) setConfirmDelete(false);
@@ -947,33 +1073,23 @@ export function OrgEditModal({
           if (event.target === event.currentTarget && !saving) setConfirmDelete(false);
         }}
         actions={(
-          <div className="pp-org-confirm-footer">
+          <div className="pp-org-modal-footer">
             <button
               type="button"
-              className="pp-onboard-link-btn"
+              className="pp-org-ghost-btn"
               disabled={saving}
               onClick={() => setConfirmDelete(false)}
             >
-              ← 返回编辑
+              取消
             </button>
-            <div className="pp-org-modal-footer-right">
-              <button
-                type="button"
-                className="pp-org-ghost-btn"
-                disabled={saving}
-                onClick={onClose}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="pp-org-danger-btn pp-org-danger-btn-lg"
-                disabled={!deleteNameMatched || saving}
-                onClick={() => { void handleConfirmDelete(); }}
-              >
-                {saving ? "正在清理…" : "确认永久删除"}
-              </button>
-            </div>
+            <button
+              type="button"
+              className="pp-org-danger-btn pp-org-danger-btn-lg"
+              disabled={!deleteNameMatched || saving}
+              onClick={() => { void handleConfirmDelete(); }}
+            >
+              {saving ? "正在清理…" : "确认永久删除"}
+            </button>
           </div>
         )}
       >
@@ -1015,132 +1131,7 @@ export function OrgEditModal({
           </div>
         </form>
       </Modal>
-    );
-  }
-
-  return (
-    <Modal
-      open={open}
-      className="pp-org-modal"
-      title="管理组织"
-      description="编辑组织名称与使命，查看本地数据目录，或永久删除该组织。"
-      onCancel={onClose}
-      onClick={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
-      }}
-      actions={(
-        <div className="pp-org-modal-footer">
-          <button
-            type="button"
-            className="pp-org-ghost-btn"
-            disabled={saving}
-            onClick={onClose}
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            className="pp-onboard-primary-btn pp-org-save-btn"
-            disabled={!name.trim() || saving}
-            onClick={() => { void handleSubmit(); }}
-          >
-            {saving ? "保存中…" : "保存修改"}
-          </button>
-        </div>
-      )}
-    >
-      <form className="pp-org-modal-form" onSubmit={(e) => { void handleSubmit(e); }}>
-        <div className="pp-onboard-field">
-          <label className="pp-onboard-label" htmlFor="pp-edit-org-name">组织名称</label>
-          <div className="pp-onboard-identity-row">
-            <span
-              className="pp-org-badge-picker"
-              style={{ background: color, cursor: "default" }}
-              aria-hidden="true"
-            >
-              {orgMonogram(name || organization.name)}
-            </span>
-            <input
-              id="pp-edit-org-name"
-              type="text"
-              className="pp-onboard-input"
-              value={name}
-              maxLength={80}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </div>
-          <div className="pp-onboard-swatches" role="radiogroup" aria-label="组织色标">
-            {ORG_COLORS.map((swatch) => (
-              <button
-                key={swatch.hex}
-                type="button"
-                role="radio"
-                aria-checked={color === swatch.hex}
-                aria-label={swatch.label}
-                className="pp-swatch-dot"
-                data-selected={color === swatch.hex || undefined}
-                onClick={() => setColor(swatch.hex)}
-              >
-                <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="pp-onboard-field">
-          <label className="pp-onboard-label" htmlFor="pp-edit-org-mission">组织使命与目标</label>
-          <textarea
-            id="pp-edit-org-mission"
-            className="pp-onboard-textarea"
-            rows={2}
-            value={mission}
-            maxLength={2000}
-            placeholder="组织内所有智能体都会将这段目标作为共同上下文…"
-            onChange={(e) => setMission(e.target.value)}
-          />
-        </div>
-
-        {organization.workspaceDir && (
-          <div className="pp-onboard-field">
-            <span className="pp-onboard-label">数据目录</span>
-            <div className="pp-org-dir-bar">
-              <svg className="pp-org-dir-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.4H12.8A1.2 1.2 0 0 1 14 5.6v6.2A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z" />
-              </svg>
-              <span className="pp-org-dir-path pp-mono" title={organization.workspaceDir}>
-                {shortOrgDirLabel(organization.workspaceDir)}
-              </span>
-              {onOpenWorkspaceDir && (
-                <button
-                  type="button"
-                  className="pp-org-dir-open"
-                  onClick={() => onOpenWorkspaceDir(organization.workspaceDir!)}
-                >
-                  访达打开 ›
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        <div className="pp-org-danger-zone">
-          <div className="pp-org-danger-row">
-            <div className="pp-org-danger-copy">
-              <span className="pp-org-danger-title">删除此组织</span>
-              <span className="pp-org-danger-sub">一并清空全部对话、任务、智能体与本地目录</span>
-            </div>
-            <button
-              type="button"
-              className="pp-org-danger-outline-btn"
-              disabled={saving}
-              onClick={() => setConfirmDelete(true)}
-            >
-              删除组织
-            </button>
-          </div>
-        </div>
-      </form>
-    </Modal>
+    </>
   );
 }
 
