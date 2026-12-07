@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  DEFAULT_SECRETARY_AGENT_ID, boundText,
+  DEFAULT_CHANNEL_ID, boundText,
   type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type BackgroundTask, type DecisionOption, type ReviewVerdict, type TaskReview,
 } from "./protocol.ts";
@@ -91,7 +91,7 @@ export class TeamOrchestrator {
     const rootId = resolved.rootTaskId!;
     const matter = this.store.background.findTask(rootId);
     if (!matter) return;
-    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID;
+    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
     const choice = chosenOptionId?.trim()
       || (status === "rejected" && resolved.actionKind === "owner_escalation" ? "cancel" : "retry");
     const chosenLabel = resolved.options?.find((o) => o.id === choice)?.label ?? (status === "approved" ? "批准继续" : "驳回/终止");
@@ -189,8 +189,8 @@ export class TeamOrchestrator {
     const target = this.store.background.task(rootTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const matter = this.store.background.task(rootId);
-    const channelId = matter.channelId ?? "channel:secretary";
-    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID;
+    const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
+    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
 
     this.store.workspace.sendMail({
       channelId,
@@ -243,7 +243,7 @@ export class TeamOrchestrator {
     detail?: Record<string, unknown>;
   }): ApprovalRequest {
     const matter = this.store.background.task(params.rootTaskId);
-    const channelId = matter.channelId ?? "channel:secretary";
+    const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
     const failedTask = params.taskId ? this.store.background.findTask(params.taskId) : undefined;
 
     // Collect past recovery attempts from mailbox if not explicitly provided.
@@ -300,8 +300,8 @@ export class TeamOrchestrator {
   triggerOwnerRecovery(rootTaskId: string, failedTask: BackgroundTask, reason: string) {
     const matter = this.store.background.findTask(rootTaskId);
     if (!matter || matter.matterPhase === "cancelled") return;
-    const channelId = matter.channelId ?? failedTask.channelId ?? "channel:secretary";
-    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID;
+    const channelId = matter.channelId ?? failedTask.channelId ?? DEFAULT_CHANNEL_ID;
+    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
     const { attempts, maxAttempts, exceeded } = this.store.incrementMatterRecoveryAttempts(matter.id);
 
     this.store.workspace.sendMail({
@@ -445,7 +445,7 @@ export class TeamOrchestrator {
           this.escalateMatterToBoss({
             rootTaskId: rootId,
             taskId: task.id,
-            ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID,
+            ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
             title: `「${matter.title}」负责人排查失败，待你拍板`,
             summary: task.error || "牵头负责人在内部自救时执行中断，请确认下一步方案。",
           });
@@ -461,7 +461,7 @@ export class TeamOrchestrator {
           this.escalateMatterToBoss({
             rootTaskId: task.id,
             taskId: task.id,
-            ownerAgentId: task.ownerAgentId ?? task.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID,
+            ownerAgentId: task.ownerAgentId ?? task.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
             title: `「${task.title}」执行受阻，待你拍板`,
             summary: task.error || `执行未能顺利完成（${status}）`,
           });

@@ -681,6 +681,11 @@ export function TeamOrgView({
                   })}
                 </div>
               )}
+              {agents.length === 1 && (
+                <div className="pp-empty-note" style={{ paddingTop: 20 }}>
+                  点开上方智能体可自定义名字与人格，或点击右上角「+ 新建专家」组建你的专属协作团队。
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -763,9 +768,19 @@ export function TeamOrgView({
                 <span className="pp-kv-val pp-mono">{runtimeShortLabel(selectedProvider)}</span>
               </div>
               <div className="pp-kv-row">
-                <span className="pp-kv-key">工具</span>
+                <span className="pp-kv-key">记忆</span>
                 <span className="pp-kv-val">
-                  {selectedAgent.extensionIds.includes("*") ? "全部已启用" : `${selectedAgent.extensionIds.length} 项`}
+                  {selectedAgent.memoryMode === "shared_global"
+                    ? "共享全局记忆"
+                    : selectedAgent.memoryMode === "private_only"
+                      ? "仅私有记忆"
+                      : "读全局 · 写私有"}
+                </span>
+              </div>
+              <div className="pp-kv-row">
+                <span className="pp-kv-key">工作区</span>
+                <span className="pp-kv-val">
+                  {selectedAgent.workspacePolicy === "shared" ? "直接访问原目录" : "安全隔离"}
                 </span>
               </div>
             </div>
@@ -918,10 +933,10 @@ export function CapabilitiesView({
    ============================================================================ */
 
 const SETTINGS_TABS: readonly [SettingsPageId, string][] = [
-  ["shortcuts", "快捷键"],
-  ["context", "随境面板"],
   ["ai", "AI 服务"],
   ["agent", "Agent"],
+  ["shortcuts", "快捷键"],
+  ["context", "随境面板"],
 ];
 
 export function SettingsView({

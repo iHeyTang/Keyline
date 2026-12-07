@@ -6,8 +6,8 @@ import type {
   AgentProfile, ApprovalRequest, Channel, RuntimeProviderRecord, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 
-const DEFAULT_SECRETARY_AGENT_ID = "agent:coordinator";
-const DEFAULT_SECRETARY_CHANNEL_ID = "channel:secretary";
+const DEFAULT_AGENT_ID = "agent:general";
+const DEFAULT_CHANNEL_ID = "channel:general";
 import { getClipboardImage } from "../shared/clipboard-image";
 import { loadRegisteredExtensions, matchExtensionInput, openExtensionWithInput } from "../extensions/registry";
 import { ShortcutKeys } from "../shared/ShortcutKeys";
@@ -299,8 +299,8 @@ export function Launcher() {
     if (!agentId && !channelId) {
       const fallback = overview?.agents.find((a) => a.id === overview.secretaryAgentId || a.isSecretary)
         ?? overview?.agents[0];
-      agentId = fallback?.id ?? DEFAULT_SECRETARY_AGENT_ID;
-      channelId = DEFAULT_SECRETARY_CHANNEL_ID;
+      agentId = fallback?.id ?? DEFAULT_AGENT_ID;
+      channelId = DEFAULT_CHANNEL_ID;
       label = fallback?.name ?? "智能体";
     }
     return { body, agentId, channelId, label: label ?? "智能体", explicit };

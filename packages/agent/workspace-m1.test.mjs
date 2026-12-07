@@ -9,6 +9,7 @@ import { AgentEngine } from "./engine.ts";
 import { describeMemoryScope } from "./memory-scope.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_RUNTIME_PROVIDER_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
+import { seedTestTeam } from "./test-team-fixture.mjs";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-m1-"));
@@ -113,11 +114,8 @@ test("migrates a populated v1 agent.sqlite to v2 without data loss and stays ide
     assert.equal(providers[0].id, DEFAULT_RUNTIME_PROVIDER_ID);
 
     const agents = store.workspace.listAgents();
-    assert.ok(agents.length >= 6);
-    assert.ok(agents.some((a) => a.id === DEFAULT_AGENT_ID));
-    assert.ok(agents.some((a) => a.id === "agent:coder"));
-    assert.ok(agents.some((a) => a.id === "agent:ppt"));
-    assert.ok(agents.some((a) => a.id === "agent:video"));
+    assert.equal(agents.length, 1);
+    assert.equal(agents[0].id, DEFAULT_AGENT_ID);
 
     const snapshot = store.snapshot();
     assert.equal(snapshot.channelId, DEFAULT_CHANNEL_ID);
@@ -151,6 +149,7 @@ test("enforces workspace CRUD, DAG cycle rejection, mailbox maxHops, review esca
   const store = new AgentStore(dir);
   t.after(() => store.close());
   const ws = store.workspace;
+  seedTestTeam(ws);
 
   // Providers
   const codex = ws.upsertProvider({
@@ -395,8 +394,9 @@ test("isolates specialist personas, team speaker attribution, and private_only m
   });
   const store = new AgentStore(dir);
   t.after(() => store.close());
+  seedTestTeam(store.workspace);
 
-  // Built-in specialist agents have distinct non-empty system prompts.
+  // Specialist agents have distinct non-empty system prompts.
   const coord = store.workspace.getAgent("agent:coordinator");
   const coder = store.workspace.getAgent("agent:coder");
   assert.ok(coord.systemPrompt.includes("项目总控"));

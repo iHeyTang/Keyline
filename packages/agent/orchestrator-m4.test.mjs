@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
+import { seedTestTeam } from "./test-team-fixture.mjs";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-m4-"));
@@ -71,6 +72,7 @@ console.log("REVIEW_DONE:" + JSON.stringify(data.result));
 `, { mode: 0o755 });
 
   const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   t.after(() => {
     engine.close();

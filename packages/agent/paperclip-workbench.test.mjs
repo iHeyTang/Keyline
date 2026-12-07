@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
+import { seedTestTeam } from "./test-team-fixture.mjs";
 import { detectContextResources, matchContextAgents } from "../../src/shared/agent-context-routing.ts";
 
 function tempDir(t) {
@@ -16,6 +17,7 @@ function tempDir(t) {
 test("supports Paperclip goals with task progress rollups, org hierarchy, capability grants, and activity feed", (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   t.after(() => {
     engine.close();
@@ -80,6 +82,7 @@ test("routes right-click context resources to matching agents by rules", (t) => 
   const dir = tempDir(t);
   const store = new AgentStore(dir);
   t.after(() => store.close());
+  seedTestTeam(store.workspace);
   const agents = store.workspace.listAgents();
   const team = store.workspace.createChannel({
     kind: "team",
