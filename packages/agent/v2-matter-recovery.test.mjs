@@ -73,7 +73,7 @@ test("migrates a v4 database to v5 idempotently, creates secretary desk, classif
   }
 
   const check = new DatabaseSync(dbPath);
-  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 7);
+  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 8);
   const tables = new Set(check.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
   assert.ok(tables.has("tool_registry"));
   assert.ok(tables.has("tool_drafts"));
