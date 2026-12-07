@@ -884,7 +884,9 @@ export function OrgEditModal({
   const [mission, setMission] = useState("");
   const [color, setColor] = useState<string>(ORG_COLORS[0].hex);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmNameInput, setConfirmNameInput] = useState("");
   const [saving, setSaving] = useState(false);
+  const confirmInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (open && organization) {
@@ -892,10 +894,20 @@ export function OrgEditModal({
       setMission(organization.mission);
       setColor(organization.color || ORG_COLORS[0].hex);
       setConfirmDelete(false);
+      setConfirmNameInput("");
     }
   }, [open, organization]);
 
+  useEffect(() => {
+    if (!confirmDelete) return;
+    setConfirmNameInput("");
+    requestAnimationFrame(() => confirmInputRef.current?.focus());
+  }, [confirmDelete]);
+
   if (!open || !organization) return null;
+
+  const expectedOrgName = organization.name.trim();
+  const deleteNameMatched = confirmNameInput.trim() === expectedOrgName && expectedOrgName.length > 0;
 
   const handleSubmit = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -909,8 +921,9 @@ export function OrgEditModal({
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (saving) return;
+  const handleConfirmDelete = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!deleteNameMatched || saving) return;
     setSaving(true);
     try {
       await onDelete(organization.id);
@@ -919,6 +932,91 @@ export function OrgEditModal({
       setSaving(false);
     }
   };
+
+  if (confirmDelete) {
+    return (
+      <Modal
+        open={open}
+        className="pp-org-modal pp-org-modal-confirm"
+        title={`永久删除「${organization.name}」`}
+        description="此操作不可撤销。该组织的全部智能体、对话记录、任务、产物以及本地数据目录将被一并永久清除。"
+        onCancel={() => {
+          if (!saving) setConfirmDelete(false);
+        }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget && !saving) setConfirmDelete(false);
+        }}
+        actions={(
+          <div className="pp-org-confirm-footer">
+            <button
+              type="button"
+              className="pp-onboard-link-btn"
+              disabled={saving}
+              onClick={() => setConfirmDelete(false)}
+            >
+              ← 返回编辑
+            </button>
+            <div className="pp-org-modal-footer-right">
+              <button
+                type="button"
+                className="pp-org-ghost-btn"
+                disabled={saving}
+                onClick={onClose}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="pp-org-danger-btn pp-org-danger-btn-lg"
+                disabled={!deleteNameMatched || saving}
+                onClick={() => { void handleConfirmDelete(); }}
+              >
+                {saving ? "正在清理…" : "确认永久删除"}
+              </button>
+            </div>
+          </div>
+        )}
+      >
+        <form className="pp-org-modal-form" onSubmit={(e) => { void handleConfirmDelete(e); }}>
+          {organization.workspaceDir && (
+            <div className="pp-org-dir-bar pp-org-dir-bar-danger">
+              <svg className="pp-org-dir-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.4H12.8A1.2 1.2 0 0 1 14 5.6v6.2A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z" />
+              </svg>
+              <span className="pp-org-dir-path pp-mono" title={organization.workspaceDir}>
+                {shortOrgDirLabel(organization.workspaceDir)}
+              </span>
+              <span className="pp-org-dir-badge-danger">将一并删除</span>
+            </div>
+          )}
+
+          <div className="pp-onboard-field">
+            <label className="pp-onboard-label pp-org-confirm-label" htmlFor="pp-delete-org-confirm-input">
+              <span>请输入组织名称</span>
+              <span className="pp-org-confirm-target">{organization.name}</span>
+              <span>以确认删除</span>
+            </label>
+            <input
+              id="pp-delete-org-confirm-input"
+              ref={confirmInputRef}
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              className="pp-onboard-input pp-org-confirm-input"
+              value={confirmNameInput}
+              placeholder={`输入「${organization.name}」`}
+              onChange={(e) => setConfirmNameInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                  e.preventDefault();
+                }
+              }}
+            />
+          </div>
+        </form>
+      </Modal>
+    );
+  }
 
   return (
     <Modal
@@ -946,7 +1044,7 @@ export function OrgEditModal({
             disabled={!name.trim() || saving}
             onClick={() => { void handleSubmit(); }}
           >
-            {saving && !confirmDelete ? "保存中…" : "保存修改"}
+            {saving ? "保存中…" : "保存修改"}
           </button>
         </div>
       )}
@@ -1025,50 +1123,21 @@ export function OrgEditModal({
           </div>
         )}
 
-        <div className="pp-org-danger-zone" data-confirming={confirmDelete || undefined}>
-          {!confirmDelete ? (
-            <div className="pp-org-danger-row">
-              <div className="pp-org-danger-copy">
-                <span className="pp-org-danger-title">删除此组织</span>
-                <span className="pp-org-danger-sub">一并清空全部对话、任务、智能体与本地目录</span>
-              </div>
-              <button
-                type="button"
-                className="pp-org-danger-outline-btn"
-                disabled={saving}
-                onClick={() => setConfirmDelete(true)}
-              >
-                删除组织
-              </button>
+        <div className="pp-org-danger-zone">
+          <div className="pp-org-danger-row">
+            <div className="pp-org-danger-copy">
+              <span className="pp-org-danger-title">删除此组织</span>
+              <span className="pp-org-danger-sub">一并清空全部对话、任务、智能体与本地目录</span>
             </div>
-          ) : (
-            <div className="pp-org-danger-confirm" role="alert">
-              <div className="pp-org-danger-copy">
-                <span className="pp-org-danger-title">确认永久删除「{organization.name}」？</span>
-                <span className="pp-org-danger-sub">
-                  该组织的全部智能体、对话记录、任务与整个本地文件夹将立即清除，无法恢复。
-                </span>
-              </div>
-              <div className="pp-org-danger-actions">
-                <button
-                  type="button"
-                  className="pp-org-ghost-btn pp-org-ghost-btn-sm"
-                  disabled={saving}
-                  onClick={() => setConfirmDelete(false)}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="pp-org-danger-btn"
-                  disabled={saving}
-                  onClick={() => { void handleConfirmDelete(); }}
-                >
-                  {saving ? "正在清理…" : "确认永久删除"}
-                </button>
-              </div>
-            </div>
-          )}
+            <button
+              type="button"
+              className="pp-org-danger-outline-btn"
+              disabled={saving}
+              onClick={() => setConfirmDelete(true)}
+            >
+              删除组织
+            </button>
+          </div>
         </div>
       </form>
     </Modal>

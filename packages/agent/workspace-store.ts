@@ -437,7 +437,10 @@ export class WorkspaceStore {
     if (!this.dataDir) return undefined;
     const safeSlug = slug.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "org";
     const suffix = orgId.replace(/^org:/, "").replace(/[^a-z0-9_-]/gi, "").slice(0, 10) || "default";
-    const folder = orgId === "org:default" ? "default" : `${safeSlug}-${suffix}`;
+    const shortSuffix = suffix.slice(0, 8);
+    const folder = orgId === "org:default"
+      ? "default"
+      : (safeSlug.includes(shortSuffix) ? safeSlug : `${safeSlug}-${shortSuffix}`);
     return join(this.dataDir, "orgs", folder);
   }
 
