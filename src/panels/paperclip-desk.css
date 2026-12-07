@@ -4613,6 +4613,27 @@ button.pp-list-row[aria-selected="true"],
   gap: 12px;
 }
 
+.pp-onboard-org-jump {
+  position: relative;
+  flex: none;
+}
+
+.pp-onboard-org-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 224px;
+  padding: 5px;
+  border-radius: 11px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-paper-bg);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 12%), 0 2px 6px rgb(0 0 0 / 6%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 40;
+}
+
 .pp-onboard-steps {
   display: inline-flex;
   align-items: center;
