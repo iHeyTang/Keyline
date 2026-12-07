@@ -274,9 +274,10 @@ export function OrgOnboardingStage({
                     aria-label={swatch.label}
                     className="pp-swatch-dot"
                     data-selected={color === swatch.hex || undefined}
-                    style={{ background: swatch.hex }}
                     onClick={() => setColor(swatch.hex)}
-                  />
+                  >
+                    <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
+                  </button>
                 ))}
               </div>
             </div>
@@ -911,9 +912,10 @@ export function OrgEditModal({
                 aria-label={swatch.label}
                 className="pp-swatch-dot"
                 data-selected={color === swatch.hex || undefined}
-                style={{ background: swatch.hex }}
                 onClick={() => setColor(swatch.hex)}
-              />
+              >
+                <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
+              </button>
             ))}
           </div>
         </div>
