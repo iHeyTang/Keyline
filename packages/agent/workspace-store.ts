@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { deriveInternalAgentSlug, resolveMentionToken } from "./agent-mention.ts";
 import {
@@ -200,6 +202,7 @@ type ProviderRow = {
 
 type OrganizationRow = {
   id: string; slug: string; name: string; mission: string; icon: string; color: string;
+  workspace_dir?: string | null;
   archived: number; member_count?: number; active_matter_count?: number;
   created_at: number; updated_at: number;
 };
@@ -278,6 +281,7 @@ function organizationFromRow(row: OrganizationRow): Organization {
     mission: row.mission,
     ...(row.icon ? { icon: row.icon } : {}),
     ...(row.color ? { color: row.color } : {}),
+    ...(row.workspace_dir ? { workspaceDir: row.workspace_dir } : {}),
     ...(typeof row.member_count === "number" ? { memberCount: Number(row.member_count) } : {}),
     ...(typeof row.active_matter_count === "number" ? { activeMatterCount: Number(row.active_matter_count) } : {}),
     archived: Boolean(row.archived),
@@ -422,9 +426,49 @@ function approvalFromRow(row: ApprovalRow): ApprovalRequest {
 
 export class WorkspaceStore {
   private readonly db: DatabaseSync;
+  private readonly dataDir?: string;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, dataDir?: string) {
     this.db = db;
+    this.dataDir = dataDir;
+  }
+
+  private computeOrgWorkspaceDir(slug: string, orgId: string): string | undefined {
+    if (!this.dataDir) return undefined;
+    const safeSlug = slug.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "org";
+    const suffix = orgId.replace(/^org:/, "").replace(/[^a-z0-9_-]/gi, "").slice(0, 10) || "default";
+    const folder = orgId === "org:default" ? "default" : `${safeSlug}-${suffix}`;
+    return join(this.dataDir, "orgs", folder);
+  }
+
+  ensureOrgWorkspaceDir(org: Pick<Organization, "id" | "slug" | "name" | "workspaceDir">): string | undefined {
+    const dir = org.workspaceDir || this.computeOrgWorkspaceDir(org.slug, org.id);
+    if (!dir) return undefined;
+    mkdirSync(join(dir, "artifacts"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(dir, "matters"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(dir, "workspaces"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(dir, "docs"), { recursive: true, mode: 0o700 });
+    try {
+      writeFileSync(
+        join(dir, "org.json"),
+        JSON.stringify({ id: org.id, slug: org.slug, name: org.name, updatedAt: Date.now() }, null, 2),
+        { encoding: "utf8", mode: 0o600 },
+      );
+    } catch { /* non-fatal metadata write */ }
+    return dir;
+  }
+
+  backfillOrgWorkspaceDirs(at = Date.now()) {
+    if (!this.dataDir) return;
+    const rows = this.db.prepare("SELECT * FROM organizations WHERE archived = 0").all() as unknown as OrganizationRow[];
+    const update = this.db.prepare("UPDATE organizations SET workspace_dir = ?, updated_at = ? WHERE id = ?");
+    for (const row of rows) {
+      const org = organizationFromRow(row);
+      const dir = this.ensureOrgWorkspaceDir(org);
+      if (dir && row.workspace_dir !== dir) {
+        update.run(dir, at, row.id);
+      }
+    }
   }
 
   initialize() {
@@ -436,6 +480,7 @@ export class WorkspaceStore {
         mission TEXT NOT NULL DEFAULT '',
         icon TEXT NOT NULL DEFAULT 'sparkles',
         color TEXT NOT NULL DEFAULT '#18181b',
+        workspace_dir TEXT,
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
@@ -821,6 +866,11 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS matter_doc_revs_idx ON matter_document_revisions(document_id, revision DESC);
       CREATE INDEX IF NOT EXISTS organizations_order_idx ON organizations(archived, updated_at DESC);
     `);
+
+    const orgCols = this.db.prepare("PRAGMA table_info(organizations)").all() as { name: string }[];
+    if (!orgCols.some(({ name }) => name === "workspace_dir")) {
+      this.db.exec("ALTER TABLE organizations ADD COLUMN workspace_dir TEXT");
+    }
 
     const ensureOrgCol = (table: string) => {
       const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
@@ -1284,8 +1334,8 @@ export class WorkspaceStore {
 
     let slug = typeof input.slug === "string" ? input.slug.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) : "";
     if (!slug) {
-      const ascii = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
-      slug = existing?.slug || ascii || `org-${id.replace(/^org:/, "").slice(0, 8)}`;
+      const derived = deriveInternalAgentSlug(name).slice(0, 24);
+      slug = existing?.slug || (derived && derived !== "agent" ? derived : `org-${id.replace(/^org:/, "").slice(0, 8)}`);
     }
     if (!SAFE_SLUG.test(slug)) slug = `org-${randomUUID().slice(0, 8)}`;
     const collision = this.db.prepare("SELECT id FROM organizations WHERE slug = ? AND id != ?").get(slug, id);
@@ -1293,13 +1343,22 @@ export class WorkspaceStore {
       slug = `${slug.slice(0, 22)}-${randomUUID().slice(0, 6)}`;
     }
 
+    const workspaceDir = this.ensureOrgWorkspaceDir({
+      id,
+      slug,
+      name,
+      workspaceDir: existing?.workspaceDir,
+    }) ?? existing?.workspaceDir ?? null;
+
     this.db.prepare(`INSERT INTO organizations
-      (id, slug, name, mission, icon, color, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+      (id, slug, name, mission, icon, color, workspace_dir, archived, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         slug = excluded.slug, name = excluded.name, mission = excluded.mission,
-        icon = excluded.icon, color = excluded.color, archived = 0, updated_at = excluded.updated_at`)
-      .run(id, slug, name, mission, icon, color, existing?.createdAt ?? at, at);
+        icon = excluded.icon, color = excluded.color,
+        workspace_dir = COALESCE(organizations.workspace_dir, excluded.workspace_dir),
+        archived = 0, updated_at = excluded.updated_at`)
+      .run(id, slug, name, mission, icon, color, workspaceDir, existing?.createdAt ?? at, at);
 
     const shouldActivate = input.activate !== undefined ? input.activate : !existing;
     if (shouldActivate) {
@@ -2657,6 +2716,22 @@ export class WorkspaceStore {
     return row ? matterDocumentFromRow(row) : undefined;
   }
 
+  private mirrorDocumentToOrgDir(doc: MatterDocument) {
+    if (!doc.orgId) return;
+    const org = this.findOrganization(doc.orgId);
+    if (!org) return;
+    const orgDir = this.ensureOrgWorkspaceDir(org);
+    if (!orgDir) return;
+    const ext = doc.format === "json" ? ".json" : doc.format === "text" ? ".txt" : ".md";
+    const baseKey = doc.docKey.replace(/[^a-z0-9._-]/gi, "-").slice(0, 64) || "document";
+    const hasExt = /\.[a-z0-9]{1,8}$/i.test(baseKey);
+    const idShort = doc.id.replace(/^doc:/, "").slice(0, 8);
+    const filename = hasExt ? `${idShort}-${baseKey}` : `${idShort}-${baseKey}${ext}`;
+    try {
+      writeFileSync(join(orgDir, "docs", filename), doc.content, { encoding: "utf8", mode: 0o600 });
+    } catch { /* non-fatal mirror write */ }
+  }
+
   upsertDocument(input: MatterDocumentInput, at = Date.now()): MatterDocument {
     const docKey = String(input.docKey ?? "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "-").slice(0, 80);
     if (!docKey) throw new Error("文档标识（docKey）不能为空。");
@@ -2731,7 +2806,9 @@ export class WorkspaceStore {
           at,
         );
       }
-      return this.getDocument(existing.id);
+      const updated = this.getDocument(existing.id);
+      this.mirrorDocumentToOrgDir(updated);
+      return updated;
     }
 
     const id = input.id?.trim() || `doc:${randomUUID()}`;
@@ -2758,7 +2835,9 @@ export class WorkspaceStore {
       authorAgentId,
       at,
     );
-    return this.getDocument(id);
+    const created = this.getDocument(id);
+    this.mirrorDocumentToOrgDir(created);
+    return created;
   }
 
   listDocumentRevisions(documentId: string, limit = 30): MatterDocumentRevision[] {

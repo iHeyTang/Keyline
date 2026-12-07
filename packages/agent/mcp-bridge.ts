@@ -1032,18 +1032,20 @@ export class LocalMcpBridge {
         const artifact = this.store.artifact(id);
         const bytes = this.store.readArtifactBytes(id);
         const scope = args.scope === "inputs" || args.scope === "shared" ? args.scope : "cwd";
+        const orgRoot = this.store.orgDataRoot(grant.agent.orgId);
         const targetRoot = scope === "inputs"
           ? join(grant.taskDir, "inputs")
           : scope === "shared"
-            ? (grant.sharedDir ?? (grant.rootTaskId ? ensureMatterSharedDir(this.store.dataDir, grant.rootTaskId) : grant.cwd))
+            ? (grant.sharedDir ?? (grant.rootTaskId ? ensureMatterSharedDir(orgRoot, grant.rootTaskId) : grant.cwd))
             : grant.cwd;
         const destPath = typeof args.destPath === "string" ? args.destPath : undefined;
         return materializeArtifactToDir(targetRoot, artifact, bytes, destPath);
       }
 
       case "shared_workspace_list": {
+        const orgRoot = this.store.orgDataRoot(grant.agent.orgId);
         const sharedDir = grant.sharedDir
-          ?? (grant.rootTaskId ? ensureMatterSharedDir(this.store.dataDir, grant.rootTaskId) : undefined);
+          ?? (grant.rootTaskId ? ensureMatterSharedDir(orgRoot, grant.rootTaskId) : undefined);
         if (!sharedDir) {
           return { sharedDir: null, files: [] };
         }

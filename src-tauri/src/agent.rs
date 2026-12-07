@@ -926,6 +926,35 @@ pub(crate) async fn agent_open_link(window: WebviewWindow, url: String) -> Resul
     .map_err(|_| "无法打开链接。".to_owned())?
 }
 
+#[tauri::command]
+pub(crate) async fn agent_open_org_dir(
+    app: AppHandle,
+    window: WebviewWindow,
+    path: String,
+) -> Result<(), String> {
+    launcher_only(&window)?;
+    let orgs_root = data_directory(&app)?.join("orgs");
+    let canonical_root = std::fs::canonicalize(&orgs_root)
+        .map_err(|_| "组织数据目录尚未创建。".to_owned())?;
+    let target = std::fs::canonicalize(PathBuf::from(path.trim()))
+        .map_err(|_| "找不到该组织的数据目录。".to_owned())?;
+    if !target.is_dir() || !target.starts_with(&canonical_root) || target == canonical_root {
+        return Err("目录路径超出允许的组织工作区范围。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        let opened = Command::new("/usr/bin/open")
+            .arg(&target)
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(target_os = "windows")]
+        let opened = crate::platform::open_app(&target).is_ok();
+        opened.then_some(()).ok_or_else(|| "无法打开组织目录。".into())
+    })
+    .await
+    .map_err(|_| "无法打开组织目录。".to_owned())?
+}
+
 async fn invoke(app: AppHandle, method: &'static str, args: Value) -> Reply {
     tauri::async_runtime::spawn_blocking(move || app.state::<AgentState>().call(&app, method, args))
         .await

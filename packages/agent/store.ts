@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, openSync, closeSync, readSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, openSync, closeSync, readSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
 import { SkillStore } from "./skills.ts";
@@ -232,7 +232,7 @@ export class AgentStore {
     this.memory = new MemoryStore(this.db);
     this.skills = new SkillStore(this.db);
     this.background = new BackgroundStore(this.db);
-    this.workspace = new WorkspaceStore(this.db);
+    this.workspace = new WorkspaceStore(this.db, directory);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
@@ -393,12 +393,63 @@ export class AgentStore {
       if (version < 6) {
         this.db.exec("PRAGMA user_version = 6;");
       }
+      const artifactColumns = this.db.prepare("PRAGMA table_info(artifacts)").all();
+      if (!artifactColumns.some(({ name }) => name === "org_id")) {
+        this.db.exec("ALTER TABLE artifacts ADD COLUMN org_id TEXT");
+      }
+      this.db.exec("CREATE INDEX IF NOT EXISTS artifacts_org_idx ON artifacts(org_id);");
       if (version < 7) {
         this.workspace.migrateLegacyDataToDefaultOrgIfNeeded(Date.now());
         this.db.exec("PRAGMA user_version = 7;");
       }
+      if (version < 8) {
+        this.workspace.backfillOrgWorkspaceDirs(Date.now());
+        this.db.exec(`
+          UPDATE artifacts
+          SET org_id = (
+            SELECT COALESCE(c.org_id, a.org_id)
+            FROM runs r
+            LEFT JOIN channels c ON c.id = r.channel_id
+            LEFT JOIN agents a ON a.id = r.agent_id
+            WHERE r.id = artifacts.run_id
+          )
+          WHERE org_id IS NULL AND run_id IS NOT NULL;
+          PRAGMA user_version = 8;
+        `);
+      }
     });
     this.recover();
+  }
+
+  orgDataRoot(orgId?: string | null): string {
+    const clean = typeof orgId === "string" ? orgId.trim() : "";
+    if (!clean) return this.dataDir;
+    const org = this.workspace.findOrganization(clean);
+    if (!org || org.archived) return this.dataDir;
+    return this.workspace.ensureOrgWorkspaceDir(org) ?? this.dataDir;
+  }
+
+  private resolveOrgIdForRun(runId: string | null): string | null {
+    if (!runId) return null;
+    const row = this.db.prepare(`
+      SELECT COALESCE(c.org_id, a.org_id, t.org_id) AS orgId
+      FROM runs r
+      LEFT JOIN channels c ON c.id = r.channel_id
+      LEFT JOIN agents a ON a.id = r.agent_id
+      LEFT JOIN background_tasks t ON t.id = COALESCE(r.background_task_id, r.foreground_task_id, r.topic_id)
+      WHERE r.id = ?
+    `).get(runId) as { orgId?: string | null } | undefined;
+    return typeof row?.orgId === "string" && row.orgId.trim() ? row.orgId.trim() : null;
+  }
+
+  private artifactBlobPath(artifactId: string, orgId?: string | null): string {
+    if (orgId) {
+      const orgRoot = this.orgDataRoot(orgId);
+      if (orgRoot !== this.dataDir) {
+        return join(orgRoot, "artifacts", artifactId);
+      }
+    }
+    return join(this.blobs, artifactId);
   }
 
   private transaction<T>(work: () => T): T {
@@ -443,8 +494,15 @@ export class AgentStore {
       });
     }
     const exists = this.db.prepare("SELECT 1 FROM artifacts WHERE id = ?");
-    for (const file of readdirSync(this.blobs)) {
-      if (UUID.test(file) && !exists.get(file)) rmSync(join(this.blobs, file), { force: true });
+    const sweepBlobDir = (dir: string) => {
+      if (!existsSync(dir)) return;
+      for (const file of readdirSync(dir)) {
+        if (UUID.test(file) && !exists.get(file)) rmSync(join(dir, file), { force: true });
+      }
+    };
+    sweepBlobDir(this.blobs);
+    for (const org of this.workspace.listOrganizations(false)) {
+      if (org.workspaceDir) sweepBlobDir(join(org.workspaceDir, "artifacts"));
     }
   }
 
@@ -536,7 +594,8 @@ export class AgentStore {
         if (backgroundTaskId) this.background.start(backgroundTaskId, id, at);
         if (topic?.discussionOnly) this.background.recordDiscussionActivity(topic.id, at);
         else if (topic?.mode === "foreground") this.background.continueForegroundTask(topic.id, id, at);
-        const attachments = this.saveAttachments(id, request.attachments, written);
+        const orgId = channel.orgId ?? agent.orgId ?? null;
+        const attachments = this.saveAttachments(id, request.attachments, written, orgId);
         if (request.topicAnchorId !== undefined && !text.trim() && !attachments.length) {
           throw new Error("请输入消息或添加附件。");
         }
@@ -555,11 +614,16 @@ export class AgentStore {
     }
   }
 
-  private saveAttachments(runId: string | null, inputs: Send["attachments"], written: string[]): Artifact[] {
+  private saveAttachments(
+    runId: string | null,
+    inputs: Send["attachments"],
+    written: string[],
+    orgId?: string | null,
+  ): Artifact[] {
     let bytes = 0;
     return (inputs ?? []).map((attachment) => {
       const artifact = typeof attachment === "string" ? this.artifact(attachment) :
-        this.putArtifact(runId, attachment.name, attachment.mimeType, decodeUpload(attachment.base64, MAX_UPLOAD_BYTES - bytes), written);
+        this.putArtifact(runId, attachment.name, attachment.mimeType, decodeUpload(attachment.base64, MAX_UPLOAD_BYTES - bytes), written, orgId);
       bytes += artifact.size;
       if (bytes > MAX_UPLOAD_BYTES) throw new Error("附件总大小不能超过 16 MB。");
       return artifact;
@@ -578,7 +642,11 @@ export class AgentStore {
         const existing = this.findBackgroundRequest(input.requestId);
         if (existing) return existing;
         this.background.ensureQueueCapacity();
-        const attachments = this.saveAttachments(null, input.attachments, written).map(({ id }) => id);
+        const taskOrgId = input.orgId
+          ?? (input.channelId
+            ? ((this.db.prepare("SELECT org_id FROM channels WHERE id = ?").get(input.channelId) as { org_id?: string | null } | undefined)?.org_id ?? null)
+            : null);
+        const attachments = this.saveAttachments(null, input.attachments, written, taskOrgId).map(({ id }) => id);
         return this.background.createTask({ ...input, attachments }, Date.now());
       });
     } catch (error) {
@@ -1416,7 +1484,14 @@ export class AgentStore {
     };
   }
 
-  putArtifact(runId: string | null, name: string, mimeType: string, binary: Buffer, pending?: string[]): Artifact {
+  putArtifact(
+    runId: string | null,
+    name: string,
+    mimeType: string,
+    binary: Buffer,
+    pending?: string[],
+    explicitOrgId?: string | null,
+  ): Artifact {
     if (binary.length > MAX_UPLOAD_BYTES) throw new Error("文件大小不能超过 16 MB。");
     const artifact: Artifact = {
       id: randomUUID(),
@@ -1426,11 +1501,13 @@ export class AgentStore {
       size: binary.length,
       createdAt: Date.now(),
     };
-    const filename = join(this.blobs, artifact.id);
+    const orgId = explicitOrgId !== undefined ? (explicitOrgId || null) : this.resolveOrgIdForRun(runId);
+    const filename = this.artifactBlobPath(artifact.id, orgId);
     try {
+      mkdirSync(join(filename, ".."), { recursive: true, mode: 0o700 });
       writeFileSync(filename, binary, { flag: "wx", mode: 0o600, flush: !process.permission });
-      this.db.prepare("INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?)")
-        .run(artifact.id, runId, artifact.name, artifact.mimeType, artifact.size, artifact.createdAt);
+      this.db.prepare("INSERT INTO artifacts (id, run_id, name, mime_type, size, created_at, org_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(artifact.id, runId, artifact.name, artifact.mimeType, artifact.size, artifact.createdAt, orgId);
       pending?.push(filename);
     } catch (error) {
       rmSync(filename, { force: true });
@@ -1448,7 +1525,8 @@ export class AgentStore {
         if (existing) return this.artifact(String(existing.artifact_id));
         // Run outputs appear in the conversation and workbench. The archive
         // belongs to its tool call and is read by reference when context is compacted.
-        const artifact = this.putArtifact(null, "网页工具原文.txt", "text/plain", Buffer.from(text, "utf8"), written);
+        const orgId = this.resolveOrgIdForRun(runId);
+        const artifact = this.putArtifact(null, "网页工具原文.txt", "text/plain", Buffer.from(text, "utf8"), written, orgId);
         this.db.prepare("INSERT INTO search_result_archives (run_id, tool_call_id, artifact_id) VALUES (?, ?, ?)")
           .run(runId, toolCallId, artifact.id);
         return artifact;
@@ -1478,13 +1556,25 @@ export class AgentStore {
   }
 
   readArtifact(id: string, offset: number, length: number, maximum = MAX_ARTIFACT_READ_BYTES) {
-    const artifact = this.artifact(id);
+    const row = this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt, org_id AS orgId FROM artifacts WHERE id = ?")
+      .get(id) as (Artifact & { orgId?: string | null }) | undefined;
+    if (!row) throw new Error("未找到附件。");
+    const artifact: Artifact = {
+      id: row.id,
+      name: row.name,
+      mimeType: row.mimeType,
+      size: row.size,
+      createdAt: row.createdAt,
+    };
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > artifact.size ||
         !Number.isSafeInteger(length) || length < 1 || length > maximum) {
       throw new Error("读取范围无效。");
     }
+    const primaryPath = this.artifactBlobPath(artifact.id, row.orgId ?? null);
+    const fallbackPath = join(this.blobs, artifact.id);
+    const resolvedPath = existsSync(primaryPath) ? primaryPath : fallbackPath;
     const buffer = Buffer.alloc(Math.min(artifact.size - offset, length));
-    const descriptor = openSync(join(this.blobs, artifact.id), "r");
+    const descriptor = openSync(resolvedPath, "r");
     try {
       const count = readSync(descriptor, buffer, 0, buffer.length, offset);
       if (count !== buffer.length) throw new Error("文件内容不完整。");
@@ -1492,6 +1582,276 @@ export class AgentStore {
     } finally {
       closeSync(descriptor);
     }
+  }
+
+  /**
+   * Permanently deletes an organization, all of its SQLite rows (agents, channels,
+   * messages, runs, tasks, goals, docs, schedules, approvals, mailbox, artifacts,
+   * org/agent-private memories), and its unified directory on disk (`<dataDir>/orgs/<folder>`).
+   */
+  purgeOrganization(id: string, at = Date.now()): {
+    deleted: boolean;
+    nextActiveOrgId: string | null;
+    removedWorkspaceDir: string | null;
+  } {
+    const existing = this.workspace.findOrganization(id);
+    if (!existing) {
+      return { deleted: false, nextActiveOrgId: this.workspace.getActiveOrganizationId(), removedWorkspaceDir: null };
+    }
+    const cleanId = existing.id;
+    const orgWorkspaceDir = existing.workspaceDir ?? null;
+
+    const toIdList = (rows: Record<string, unknown>[], key = "id"): string[] =>
+      rows.map((r) => String(r[key] ?? "")).filter(Boolean);
+
+    const deleteByIds = (table: string, col: string, ids: string[]) => {
+      if (ids.length === 0) return;
+      this.db.prepare(`DELETE FROM ${table} WHERE ${col} IN (SELECT value FROM json_each(?))`).run(JSON.stringify(ids));
+    };
+
+    const nullifyByIds = (table: string, col: string, ids: string[]) => {
+      if (ids.length === 0) return;
+      this.db.prepare(`UPDATE ${table} SET ${col} = NULL WHERE ${col} IN (SELECT value FROM json_each(?))`).run(JSON.stringify(ids));
+    };
+
+    let artifactIds: string[] = [];
+    let taskIds: string[] = [];
+    let runIds: string[] = [];
+
+    this.transaction(() => {
+      const agentIds = toIdList(this.db.prepare("SELECT id FROM agents WHERE org_id = ?").all(cleanId));
+      const channelIds = toIdList(this.db.prepare("SELECT id FROM channels WHERE org_id = ?").all(cleanId));
+      const goalIds = toIdList(this.db.prepare("SELECT id FROM goals WHERE org_id = ?").all(cleanId));
+
+      const taskIdSet = new Set<string>(toIdList(this.db.prepare("SELECT id FROM background_tasks WHERE org_id = ?").all(cleanId)));
+      if (channelIds.length) {
+        for (const tid of toIdList(
+          this.db.prepare("SELECT id FROM background_tasks WHERE channel_id IN (SELECT value FROM json_each(?))")
+            .all(JSON.stringify(channelIds)),
+        )) taskIdSet.add(tid);
+      }
+      if (agentIds.length) {
+        for (const tid of toIdList(
+          this.db.prepare(`SELECT id FROM background_tasks
+            WHERE assignee_agent_id IN (SELECT value FROM json_each(?))
+               OR owner_agent_id IN (SELECT value FROM json_each(?))`)
+            .all(JSON.stringify(agentIds), JSON.stringify(agentIds)),
+        )) taskIdSet.add(tid);
+      }
+      taskIds = [...taskIdSet];
+
+      const scheduleIdSet = new Set<string>(toIdList(this.db.prepare("SELECT id FROM task_schedules WHERE org_id = ?").all(cleanId)));
+      if (channelIds.length) {
+        for (const sid of toIdList(
+          this.db.prepare("SELECT id FROM task_schedules WHERE channel_id IN (SELECT value FROM json_each(?))")
+            .all(JSON.stringify(channelIds)),
+        )) scheduleIdSet.add(sid);
+      }
+      const scheduleIds = [...scheduleIdSet];
+
+      const docIdSet = new Set<string>(toIdList(this.db.prepare("SELECT id FROM matter_documents WHERE org_id = ?").all(cleanId)));
+      if (channelIds.length) {
+        for (const did of toIdList(
+          this.db.prepare("SELECT id FROM matter_documents WHERE channel_id IN (SELECT value FROM json_each(?))")
+            .all(JSON.stringify(channelIds)),
+        )) docIdSet.add(did);
+      }
+      if (taskIds.length) {
+        for (const did of toIdList(
+          this.db.prepare("SELECT id FROM matter_documents WHERE root_task_id IN (SELECT value FROM json_each(?))")
+            .all(JSON.stringify(taskIds)),
+        )) docIdSet.add(did);
+      }
+      const docIds = [...docIdSet];
+
+      const runIdSet = new Set<string>();
+      if (channelIds.length) {
+        for (const rid of toIdList(
+          this.db.prepare("SELECT id FROM runs WHERE channel_id IN (SELECT value FROM json_each(?))")
+            .all(JSON.stringify(channelIds)),
+        )) runIdSet.add(rid);
+      }
+      if (agentIds.length) {
+        for (const rid of toIdList(
+          this.db.prepare("SELECT id FROM runs WHERE agent_id IN (SELECT value FROM json_each(?))")
+            .all(JSON.stringify(agentIds)),
+        )) runIdSet.add(rid);
+      }
+      if (taskIds.length) {
+        const jsonTasks = JSON.stringify(taskIds);
+        for (const rid of toIdList(
+          this.db.prepare(`SELECT id FROM runs
+            WHERE background_task_id IN (SELECT value FROM json_each(?))
+               OR foreground_task_id IN (SELECT value FROM json_each(?))
+               OR topic_id IN (SELECT value FROM json_each(?))`)
+            .all(jsonTasks, jsonTasks, jsonTasks),
+        )) runIdSet.add(rid);
+      }
+      runIds = [...runIdSet];
+
+      const messageIds = runIds.length
+        ? toIdList(this.db.prepare("SELECT id FROM messages WHERE run_id IN (SELECT value FROM json_each(?))").all(JSON.stringify(runIds)))
+        : [];
+
+      const artifactIdSet = new Set<string>(toIdList(this.db.prepare("SELECT id FROM artifacts WHERE org_id = ?").all(cleanId)));
+      if (runIds.length) {
+        const jsonRuns = JSON.stringify(runIds);
+        for (const aid of toIdList(
+          this.db.prepare("SELECT id FROM artifacts WHERE run_id IN (SELECT value FROM json_each(?))").all(jsonRuns),
+        )) artifactIdSet.add(aid);
+        for (const aid of toIdList(
+          this.db.prepare("SELECT artifact_id AS id FROM search_result_archives WHERE run_id IN (SELECT value FROM json_each(?))").all(jsonRuns),
+        )) artifactIdSet.add(aid);
+      }
+      artifactIds = [...artifactIdSet];
+
+      // 1. Inbox dismissals & documents
+      const dismissalTargets = [
+        ...taskIds.map((t) => `matter:${t}`),
+        ...docIds.map((d) => `plan:${d}`),
+      ];
+      deleteByIds("inbox_dismissals", "item_id", dismissalTargets);
+      deleteByIds("matter_document_revisions", "document_id", docIds);
+      deleteByIds("matter_documents", "id", docIds);
+      deleteByIds("matter_document_revisions", "author_agent_id", agentIds);
+
+      // 2. Approvals, mailbox, reviews, dependencies, usage, tool drafts
+      deleteByIds("approval_requests", "channel_id", channelIds);
+      deleteByIds("approval_requests", "task_id", taskIds);
+      deleteByIds("approval_requests", "root_task_id", taskIds);
+      deleteByIds("approval_requests", "run_id", runIds);
+      deleteByIds("approval_requests", "agent_id", agentIds);
+
+      deleteByIds("agent_mailbox", "channel_id", channelIds);
+      deleteByIds("agent_mailbox", "task_id", taskIds);
+      deleteByIds("agent_mailbox", "root_task_id", taskIds);
+      deleteByIds("agent_mailbox", "from_agent_id", agentIds);
+      deleteByIds("agent_mailbox", "to_agent_id", agentIds);
+
+      deleteByIds("task_reviews", "task_id", taskIds);
+      deleteByIds("task_reviews", "reviewer_agent_id", agentIds);
+      deleteByIds("task_reviews", "review_run_id", runIds);
+
+      deleteByIds("task_dependencies", "task_id", taskIds);
+      deleteByIds("task_dependencies", "depends_on_task_id", taskIds);
+
+      deleteByIds("usage_ledger", "run_id", runIds);
+      deleteByIds("usage_ledger", "root_task_id", taskIds);
+      deleteByIds("usage_ledger", "agent_id", agentIds);
+
+      deleteByIds("tool_drafts", "root_task_id", taskIds);
+      deleteByIds("tool_drafts", "author_agent_id", agentIds);
+      nullifyByIds("tool_registry", "author_agent_id", agentIds);
+
+      // 3. Search archives & artifacts
+      deleteByIds("search_result_archives", "run_id", runIds);
+      deleteByIds("search_result_archives", "artifact_id", artifactIds);
+      deleteByIds("artifacts", "id", artifactIds);
+
+      // 4. Memory links & org/agent-private memories
+      deleteByIds("memory_jobs", "run_id", runIds);
+      deleteByIds("memory_task_runs", "run_id", runIds);
+      deleteByIds("memory_episodes", "run_id", runIds);
+      if (runIds.length) {
+        this.db.prepare("DELETE FROM memory_episode_index WHERE run_id IN (SELECT value FROM json_each(?))")
+          .run(JSON.stringify(runIds));
+      }
+      deleteByIds("run_memory", "run_id", runIds);
+      deleteByIds("run_memory_versions", "run_id", runIds);
+      nullifyByIds("memory_versions", "message_id", messageIds);
+      nullifyByIds("memory_versions", "revised_by", messageIds);
+
+      const privateScopePrefixes = [`org:${cleanId}`, ...agentIds.map((a) => `agent:${a}`)];
+      if (privateScopePrefixes.length) {
+        const privateItemIds = toIdList(
+          this.db.prepare(`SELECT id FROM memory_items WHERE scope IN (SELECT value FROM json_each(?))`)
+            .all(JSON.stringify(privateScopePrefixes)),
+        );
+        if (privateItemIds.length) {
+          deleteByIds("memory_versions", "item_id", privateItemIds);
+          deleteByIds("memory_items", "id", privateItemIds);
+        }
+      }
+      this.db.exec(`DELETE FROM memory_tasks
+        WHERE NOT EXISTS (SELECT 1 FROM memory_task_runs mtr WHERE mtr.task_id = memory_tasks.id)
+          AND NOT EXISTS (SELECT 1 FROM memory_episodes me WHERE me.task_id = memory_tasks.id)`);
+
+      // 5. Run child records, messages, runs, tasks, schedules, goals
+      deleteByIds("events", "run_id", runIds);
+      deleteByIds("checkpoints", "run_id", runIds);
+      deleteByIds("tool_executions", "run_id", runIds);
+      deleteByIds("conversation_restarts", "after_run_id", runIds);
+      deleteByIds("messages", "run_id", runIds);
+      deleteByIds("messages", "channel_id", channelIds);
+      nullifyByIds("messages", "sender_agent_id", agentIds);
+
+      nullifyByIds("runs", "parent_run_id", runIds);
+      nullifyByIds("runs", "topic_id", taskIds);
+      deleteByIds("runs", "id", runIds);
+
+      nullifyByIds("background_tasks", "parent_task_id", taskIds);
+      nullifyByIds("background_tasks", "root_task_id", taskIds);
+      deleteByIds("background_tasks", "id", taskIds);
+      deleteByIds("task_schedules", "id", scheduleIds);
+
+      nullifyByIds("goals", "parent_goal_id", goalIds);
+      deleteByIds("goals", "id", goalIds);
+
+      // 6. Channels, members, sessions, quick actions refs, agents, organization
+      deleteByIds("channel_sessions", "channel_id", channelIds);
+      deleteByIds("channel_sessions", "agent_id", agentIds);
+      deleteByIds("channel_members", "channel_id", channelIds);
+      deleteByIds("channel_members", "agent_id", agentIds);
+      nullifyByIds("quick_actions", "channel_id", channelIds);
+      nullifyByIds("quick_actions", "agent_id", agentIds);
+      nullifyByIds("channels", "primary_agent_id", agentIds);
+      deleteByIds("channels", "id", channelIds);
+
+      nullifyByIds("agents", "reports_to_agent_id", agentIds);
+      deleteByIds("agents", "id", agentIds);
+
+      this.db.prepare("DELETE FROM organizations WHERE id = ?").run(cleanId);
+
+      // Update active_org_id if the deleted org was active
+      const currentActiveRow = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = 'active_org_id'")
+        .get() as { value_json: string } | undefined;
+      let storedActive: unknown = null;
+      try { storedActive = currentActiveRow ? JSON.parse(currentActiveRow.value_json) : null; } catch { storedActive = null; }
+      if (storedActive === cleanId) {
+        const next = this.db.prepare("SELECT id FROM organizations WHERE archived = 0 ORDER BY created_at ASC LIMIT 1")
+          .get() as { id: string } | undefined;
+        this.workspace.setActiveOrganizationId(next?.id ?? null, at);
+      }
+    });
+
+    // 7. Delete unified organization directory safely (strictly inside <dataDir>/orgs/)
+    let removedWorkspaceDir: string | null = null;
+    if (orgWorkspaceDir) {
+      const orgsRoot = resolve(this.dataDir, "orgs");
+      const targetDir = resolve(orgWorkspaceDir);
+      if (targetDir.startsWith(orgsRoot + sep) && existsSync(targetDir)) {
+        rmSync(targetDir, { recursive: true, force: true });
+        removedWorkspaceDir = targetDir;
+      }
+    }
+
+    // 8. Also clean up any legacy pre-v8 files belonging to deleted artifacts/tasks/runs
+    for (const aid of artifactIds) {
+      if (UUID.test(aid)) rmSync(join(this.blobs, aid), { force: true });
+    }
+    for (const tid of taskIds) {
+      const safeTid = tid.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 96);
+      if (safeTid) rmSync(join(this.dataDir, "matters", safeTid), { recursive: true, force: true });
+    }
+    for (const rid of runIds) {
+      if (UUID.test(rid)) rmSync(join(this.dataDir, "workspaces", rid), { recursive: true, force: true });
+    }
+
+    return {
+      deleted: true,
+      nextActiveOrgId: this.workspace.getActiveOrganizationId(),
+      removedWorkspaceDir,
+    };
   }
 
   saveAssistant(runId: string, assistantId: string, text: string) {
