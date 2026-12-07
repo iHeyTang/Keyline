@@ -464,9 +464,10 @@ export function AgentWorkspaceWindow({
     [bundle?.agents],
   );
   const needsFirstOrg = Boolean(bundle && organizations.length === 0);
+  const needsFirstAgent = Boolean(bundle && !needsFirstOrg && activeOrg && activeAgents.length === 0);
   const showOrgOnboarding = Boolean(bundle && (needsFirstOrg || creatingOrg) && section !== "settings");
   const showFirstAgentOnboarding = Boolean(
-    bundle && !showOrgOnboarding && activeOrg && activeAgents.length === 0 && section !== "settings",
+    bundle && !showOrgOnboarding && needsFirstAgent && section !== "settings",
   );
 
   const handleSelectOrg = useCallback(async (orgId: string) => {
@@ -1190,12 +1191,11 @@ export function AgentWorkspaceWindow({
       const mod = mac ? event.metaKey : event.ctrlKey;
       if (!mod || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
-      if (key === "o" && event.shiftKey && organizations.length > 0) {
-        event.preventDefault();
-        setOrgSwitcherOpen((open) => !open);
-      } else if (key === ",") {
+      if (key === ",") {
         event.preventDefault();
         setSection("settings");
+      } else if (showOrgOnboarding || showFirstAgentOnboarding) {
+        return;
       } else if (key === "1") {
         event.preventDefault();
         setSection("tasks");
@@ -1221,13 +1221,15 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, organizations.length, setSection]);
+  }, [modal, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
-  const hideSidebar = showOrgOnboarding || (needsFirstOrg && section === "settings");
+  const hideSidebar = showOrgOnboarding
+    || showFirstAgentOnboarding
+    || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
   return (
-    <div className="pp-desk" data-onboarding={hideSidebar ? "org" : undefined}>
+    <div className="pp-desk" data-onboarding={hideSidebar ? "true" : undefined}>
       {/* Unified Full-Width Top Shell Header Bar (macOS Traffic Lights + Continuous Drag Region + Per-View Actions Slot) */}
       <header className="pp-shell-header" data-tauri-drag-region>
         <div className="pp-shell-traffic-spacer" data-tauri-drag-region aria-hidden="true" />
@@ -1368,10 +1370,12 @@ export function AgentWorkspaceWindow({
         {showFirstAgentOnboarding && activeOrg && (
           <FirstAgentOnboardingStage
             organization={activeOrg}
+            organizations={organizations}
             providers={bundle?.providers ?? []}
             discoveringRuntimes={onboardingDiscovering}
             submitting={onboardingBusy}
             error={onboardingError}
+            onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
             onDiscoverRuntimes={handleOnboardingDiscoverRuntimes}
             onOpenSettings={() => {
               setSettingsPage("ai");

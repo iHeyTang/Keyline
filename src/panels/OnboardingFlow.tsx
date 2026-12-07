@@ -313,19 +313,23 @@ export function OrgOnboardingStage({
 
 export function FirstAgentOnboardingStage({
   organization,
+  organizations = [],
   providers,
   discoveringRuntimes,
   submitting,
   error,
+  onSelectOrg,
   onDiscoverRuntimes,
   onOpenSettings,
   onCreateAgent,
 }: {
   organization: Organization;
+  organizations?: Organization[];
   providers: RuntimeProviderRecord[];
   discoveringRuntimes: boolean;
   submitting: boolean;
   error?: string;
+  onSelectOrg?: (orgId: string) => void;
   onDiscoverRuntimes: () => Promise<void> | void;
   onOpenSettings: () => void;
   onCreateAgent: (payload: FirstAgentPayload) => Promise<void> | void;
@@ -337,7 +341,27 @@ export function FirstAgentOnboardingStage({
   const [systemPrompt, setSystemPrompt] = useState<string>(() => fillOrgPrompt(AGENT_PRESETS[0].systemPrompt, organization.name));
   const [color, setColor] = useState<string>(AGENT_PRESETS[0].color);
   const [providerId, setProviderId] = useState<string>("builtin-api");
+  const [orgMenuOpen, setOrgMenuOpen] = useState(false);
+  const orgMenuRef = useRef<HTMLDivElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!orgMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (orgMenuRef.current && !orgMenuRef.current.contains(event.target as Node)) {
+        setOrgMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOrgMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [orgMenuOpen]);
 
   useEffect(() => {
     const activePreset = AGENT_PRESETS.find((p) => p.key === selectedPreset) ?? AGENT_PRESETS[0];
@@ -400,6 +424,55 @@ export function FirstAgentOnboardingStage({
                 <span>添加第一位智能体</span>
               </span>
             </div>
+            {organizations.length > 1 && onSelectOrg && (
+              <div className="pp-onboard-org-jump" ref={orgMenuRef}>
+                <button
+                  type="button"
+                  className="pp-onboard-link-btn"
+                  aria-haspopup="menu"
+                  aria-expanded={orgMenuOpen}
+                  onClick={() => setOrgMenuOpen((prev) => !prev)}
+                >
+                  切换组织 ⌄
+                </button>
+                {orgMenuOpen && (
+                  <div className="pp-onboard-org-menu" role="menu" aria-label="切换组织">
+                    {organizations.map((org) => {
+                      const active = org.id === organization.id;
+                      return (
+                        <button
+                          key={org.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          className="pp-org-popover-item"
+                          data-active={active || undefined}
+                          onClick={() => {
+                            setOrgMenuOpen(false);
+                            if (!active) onSelectOrg(org.id);
+                          }}
+                        >
+                          <span
+                            className="pp-org-avatar pp-org-avatar-sm"
+                            style={{ background: org.color || "#18191c" }}
+                            aria-hidden="true"
+                          >
+                            {orgMonogram(org.name)}
+                          </span>
+                          <span className="pp-org-popover-copy">
+                            <span className="pp-org-popover-name">{org.name}</span>
+                            <span className="pp-org-popover-meta">
+                              {org.memberCount ?? 0} 位智能体
+                            </span>
+                          </span>
+                          {active && <span className="pp-org-check" aria-hidden="true">✓</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <header className="pp-onboard-head">
