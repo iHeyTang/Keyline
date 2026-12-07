@@ -4516,29 +4516,135 @@ button.pp-list-row[aria-selected="true"],
   pointer-events: none;
 }
 
-.pp-org-modal-actions {
+/* Refined Organization Management & Delete Modal (Apple / Paperclip Sheet) */
+.pp-org-modal.keyline-modal {
+  --keyline-modal-width: 488px;
+  inline-size: min(488px, calc(100% - 32px));
+  block-size: fit-content;
+  max-block-size: calc(100% - 48px);
+  padding: 22px 24px 20px;
+  border-radius: 16px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-paper-bg);
+  box-shadow:
+    0 24px 64px rgb(0 0 0 / 16%),
+    0 4px 16px rgb(0 0 0 / 7%);
+}
+
+.pp-org-modal.keyline-modal::backdrop {
+  background: rgb(15 17 21 / 24%);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+.pp-org-modal.keyline-modal[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, auto) auto;
+  align-content: start;
+  gap: 16px;
+}
+
+.pp-org-modal .keyline-modal-title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--keyline-text-primary);
+}
+
+.pp-org-modal .keyline-modal-description {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-org-modal .keyline-modal-body {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.pp-org-modal .keyline-modal-actions {
+  padding-top: 14px;
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-org-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pp-org-modal .pp-onboard-textarea {
+  min-height: 62px;
+}
+
+.pp-org-modal-footer {
   width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.pp-org-dir-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
 }
 
-.pp-org-dir-path {
-  padding: 7px 10px;
-  border-radius: 8px;
+.pp-org-save-btn {
+  height: 34px;
+  padding: 0 16px;
+  font-size: 13px;
+}
+
+.pp-org-ghost-btn {
+  appearance: none;
+  height: 34px;
+  padding: 0 13px;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.pp-org-ghost-btn:hover:not(:disabled) {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-primary);
+}
+
+.pp-org-ghost-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pp-org-ghost-btn-sm {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7.5px;
+  font-size: 12px;
+}
+
+.pp-org-dir-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px 0 11px;
+  border-radius: 9px;
   border: 1px solid var(--pp-hairline);
   background: var(--pp-surface-subtle);
+  box-sizing: border-box;
+}
+
+.pp-org-dir-icon {
+  flex: none;
+  color: var(--pp-ink-faint);
+}
+
+.pp-org-dir-path {
+  flex: 1;
+  min-width: 0;
   color: var(--keyline-text-secondary);
-  font-size: 11.5px;
-  line-height: 1.4;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4546,25 +4652,115 @@ button.pp-list-row[aria-selected="true"],
   user-select: text;
 }
 
-.pp-org-delete-warn {
-  padding: 9px 12px;
-  border-radius: 9px;
-  border: 1px solid rgb(220 38 38 / 22%);
-  background: rgb(220 38 38 / 7%);
+.pp-org-dir-open {
+  appearance: none;
+  flex: none;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.pp-org-dir-open:hover {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-primary);
+}
+
+.pp-org-danger-zone {
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.pp-org-danger-zone[data-confirming="true"] {
+  border-color: rgb(220 38 38 / 26%);
+  background: rgb(220 38 38 / 5.5%);
+}
+
+.pp-org-danger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pp-org-danger-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pp-org-danger-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-org-danger-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--keyline-text-primary);
+}
+
+.pp-org-danger-zone[data-confirming="true"] .pp-org-danger-title {
+  color: #dc2626;
+}
+
+.pp-org-danger-sub {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-org-danger-outline-btn {
+  appearance: none;
+  flex: none;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7.5px;
+  border: 1px solid rgb(220 38 38 / 28%);
+  background: transparent;
   color: #dc2626;
   font-size: 12px;
-  line-height: 1.5;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+
+.pp-org-danger-outline-btn:hover:not(:disabled) {
+  background: rgb(220 38 38 / 8%);
+  border-color: rgb(220 38 38 / 45%);
+}
+
+.pp-org-danger-outline-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pp-org-danger-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .pp-org-danger-btn {
   appearance: none;
-  height: 32px;
-  padding: 0 14px;
+  height: 30px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 7.5px;
   background: #dc2626;
   color: #ffffff;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color 110ms ease, opacity 110ms ease;
@@ -4577,6 +4773,18 @@ button.pp-list-row[aria-selected="true"],
 .pp-org-danger-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-danger-zone[data-confirming="true"] .pp-org-danger-title,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-danger-outline-btn {
+    color: #f87171;
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-danger-zone[data-confirming="true"] .pp-org-danger-title,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-danger-outline-btn {
+  color: #f87171;
 }
 
 /* ============================================================================

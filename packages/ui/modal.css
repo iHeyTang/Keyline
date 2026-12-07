@@ -5,7 +5,8 @@
   --keyline-modal-width: 500px;
   box-sizing: border-box;
   inline-size: min(var(--keyline-modal-width), calc(100% - 24px));
-  max-block-size: calc(100% - 24px);
+  block-size: fit-content;
+  max-block-size: calc(100% - 32px);
   margin: auto;
   padding: var(--keyline-space-16);
   overflow: auto;
@@ -13,7 +14,12 @@
 }
 
 .keyline-modal[data-size="compact"] { --keyline-modal-width: 306px; }
-.keyline-modal[open] { display: grid; gap: var(--keyline-space-12); }
+.keyline-modal[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, auto) auto;
+  align-content: start;
+  gap: var(--keyline-space-12);
+}
 .keyline-modal-heading, .keyline-modal-body { min-inline-size: 0; overflow-wrap: anywhere; }
 .keyline-modal-title { margin: 0; font-size: var(--keyline-font-size-subtitle); font-weight: var(--keyline-font-weight-semibold); line-height: 1.35; }
 .keyline-modal-description {
