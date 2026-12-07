@@ -143,7 +143,14 @@ export default function AgentRuntimeSettings() {
             key={provider.id}
             label={(
               <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                <RuntimeEngineIcon provider={provider} size={15} />
+                <span
+                  style={{
+                    display: "inline-flex",
+                    color: provider.available ? undefined : "var(--settings-muted)",
+                  }}
+                >
+                  <RuntimeEngineIcon provider={provider} size={15} monochrome={!provider.available} />
+                </span>
                 <span>{provider.name} · {RUNTIME_KIND_LABELS[provider.kind]}</span>
               </span>
             )}
