@@ -123,14 +123,12 @@ export function OrgOnboardingStage({
   error,
   onCreateOrg,
   onCancel,
-  onOpenSettings,
 }: {
   isFirstOrg: boolean;
   submitting: boolean;
   error?: string;
   onCreateOrg: (payload: { name: string; mission: string; color: string }) => Promise<void> | void;
   onCancel?: () => void;
-  onOpenSettings?: () => void;
 }) {
   const [name, setName] = useState("");
   const [mission, setMission] = useState("");
@@ -281,17 +279,7 @@ export function OrgOnboardingStage({
             )}
 
             <div className="pp-onboard-actions">
-              {isFirstOrg && onOpenSettings ? (
-                <button
-                  type="button"
-                  className="pp-onboard-link-btn"
-                  onClick={onOpenSettings}
-                >
-                  配置模型与 API
-                </button>
-              ) : (
-                <span className="pp-onboard-footer-note">每个组织拥有独立的成员、任务与上下文</span>
-              )}
+              <span className="pp-onboard-footer-note">创建后信息随时可调整</span>
               <button
                 type="submit"
                 className="pp-onboard-primary-btn"

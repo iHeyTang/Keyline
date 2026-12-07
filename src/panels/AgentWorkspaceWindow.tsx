@@ -1369,10 +1369,6 @@ export function AgentWorkspaceWindow({
               setOnboardingError("");
               setCreatingOrg(false);
             }}
-            onOpenSettings={() => {
-              setSettingsPage("ai");
-              setSection("settings");
-            }}
           />
         )}
 
