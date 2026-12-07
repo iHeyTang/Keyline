@@ -485,7 +485,7 @@ test("runtime_discover and runtime_probe clear stale versions and unavailable ca
   });
 
   // Probe must mark unavailable and clear the stale version
-  const probed = await engine.handle("runtime_probe", { id: "rt:stale-custom" });
+  const probed = await engine.handle("runtime_probe", { providerId: "rt:stale-custom" });
   assert.equal(probed.length, 1);
   assert.equal(probed[0].provider.available, false);
   assert.equal(probed[0].provider.detectedVersion, undefined);

@@ -1440,8 +1440,13 @@ export class WorkspaceStore {
   deleteProvider(id: string): { id: string } {
     const providerId = assertId(id, "执行器标识");
     if (providerId === DEFAULT_RUNTIME_PROVIDER_ID) throw new Error("内置 API 执行器不能删除。");
-    if (this.isProviderReferenced(providerId)) {
-      throw new Error("仍有智能体或会话绑定了这个执行器，请先切换它们的执行器后再删除。");
+    const agentInUse = this.db.prepare("SELECT 1 FROM agents WHERE runtime_provider_id = ? LIMIT 1").get(providerId);
+    if (agentInUse) {
+      throw new Error("仍有智能体绑定了这个执行器，请先切换它们的执行器后再删除。");
+    }
+    const sessionInUse = this.db.prepare("SELECT 1 FROM channel_sessions WHERE runtime_provider_id = ? LIMIT 1").get(providerId);
+    if (sessionInUse) {
+      throw new Error("仍有会话记录引用了这个执行器，无法删除。");
     }
     const removed = this.db.prepare("DELETE FROM runtime_providers WHERE id = ?").run(providerId);
     if (removed.changes !== 1) throw new Error("找不到这个执行器。");
