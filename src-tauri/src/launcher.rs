@@ -1338,6 +1338,7 @@ pub fn run() {
             agent::agent_restart,
             agent::agent_tool_output,
             agent::agent_open_link,
+            agent::agent_open_org_dir,
             agent::agent_pick_files,
             agent::agent_pick_directory,
             agent::agent_send,

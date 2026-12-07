@@ -381,7 +381,21 @@ export class AgentEngine {
         return saved;
       }
       case "organization_delete": {
-        const res = this.store.workspace.deleteOrganization(validation(args.id, "组织标识", 64));
+        const targetOrgId = validation(args.id, "组织标识", 64);
+        const orgChannelIds = new Set(this.store.workspace.listChannels(true, targetOrgId).map((c) => c.id));
+        const orgAgentIds = new Set(this.store.workspace.listAgents(true, targetOrgId).map((a) => a.id));
+        for (const active of [...this.foregroundRuns.values(), ...this.backgroundRuns.values()]) {
+          if (orgChannelIds.has(active.channelId) || orgAgentIds.has(active.agentId)) {
+            active.stopRequested = true;
+            active.route?.abort();
+            active.review?.abort();
+            active.agent?.abort();
+            active.externalAbort?.abort();
+            if (this.foregroundRuns.get(active.channelId) === active) this.foregroundRuns.delete(active.channelId);
+            this.backgroundRuns.delete(active.id);
+          }
+        }
+        const res = this.store.purgeOrganization(targetOrgId);
         this.publish(this.snapshot());
         return res;
       }
@@ -1006,8 +1020,16 @@ export class AgentEngine {
         return this.snapshot(undefined, run?.channelId ?? (typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID));
       }
       case "attach":
-        return this.store.putArtifact(null, validation(args.name, "文件名", 640),
-          validation(args.mimeType, "文件类型", 128), decodeUpload(args.base64 as string));
+        return this.store.putArtifact(
+          null,
+          validation(args.name, "文件名", 640),
+          validation(args.mimeType, "文件类型", 128),
+          decodeUpload(args.base64 as string),
+          undefined,
+          typeof args.orgId === "string" && args.orgId.trim()
+            ? args.orgId.trim()
+            : this.store.workspace.getActiveOrganizationId(),
+        );
       case "artifact_get":
         return this.store.artifact(validation(args.id, "附件标识", 64));
       case "artifact_read": {
@@ -1334,8 +1356,9 @@ export class AgentEngine {
     };
 
     try {
+      const orgRoot = this.store.orgDataRoot(channel.orgId ?? agent.orgId);
       const rootTaskId = task?.rootTaskId ?? (task?.taskKind === "matter" ? task.id : undefined);
-      const sharedDir = rootTaskId ? ensureMatterSharedDir(this.store.dataDir, rootTaskId) : undefined;
+      const sharedDir = rootTaskId ? ensureMatterSharedDir(orgRoot, rootTaskId) : undefined;
       const v2Guidance = this.v2PromptLines(agent, Boolean(backgroundTaskId), backgroundTaskId, channel.id);
       const briefLines = [
         `# Keyline Task Brief`,
@@ -1351,7 +1374,7 @@ export class AgentEngine {
 
       // Issue per-run scoped MCP token before preparing workspace so mcp.json can embed it.
       const provisionalWorkspace = prepareExecutionWorkspace({
-        dataDir: this.store.dataDir,
+        dataDir: orgRoot,
         runId,
         policy,
         baseCwd,
@@ -1382,7 +1405,7 @@ export class AgentEngine {
       // Write mcp.json with real endpoint & token
       const mcpEndpoint = { ...issued, configFilePath: provisionalWorkspace.mcpConfigPath };
       prepareExecutionWorkspace({
-        dataDir: this.store.dataDir,
+        dataDir: orgRoot,
         runId,
         policy: "shared",
         baseCwd: provisionalWorkspace.cwd,
@@ -2937,7 +2960,8 @@ export class AgentEngine {
             const artifactId = validation(args.artifactId, "附件标识", 64).trim();
             const artifact = this.store.artifact(artifactId);
             const bytes = this.store.readArtifactBytes(artifactId);
-            const sharedDir = ensureMatterSharedDir(this.store.dataDir, defaultRootId);
+            const orgRoot = this.store.orgDataRoot(agentProfile.orgId);
+            const sharedDir = ensureMatterSharedDir(orgRoot, defaultRootId);
             const result = materializeArtifactToDir(
               sharedDir,
               artifact,

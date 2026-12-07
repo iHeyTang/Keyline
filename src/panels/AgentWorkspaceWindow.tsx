@@ -532,8 +532,11 @@ export function AgentWorkspaceWindow({
     setCreatingOrg(false);
     const next = await loadBundle("", res.nextActiveOrgId ?? undefined);
     const nextCh = next ? resolveActiveDirectChannel(next.channels, "", next.agents) : undefined;
-    if (nextCh) setChannelId(nextCh.id);
-  }, [loadBundle, setChannelId, setDocSidebarVisible]);
+    setChannelId(nextCh?.id ?? "");
+    if (!res.nextActiveOrgId && section === "settings") {
+      setSection("chat");
+    }
+  }, [loadBundle, section, setChannelId, setDocSidebarVisible, setSection]);
 
   const handleCreateFirstAgent = useCallback(async (payload: FirstAgentPayload) => {
     if (!activeOrg) return;
@@ -1376,6 +1379,7 @@ export function AgentWorkspaceWindow({
             submitting={onboardingBusy}
             error={onboardingError}
             onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
+            onEditCurrentOrg={(org) => setEditingOrg(org)}
             onDiscoverRuntimes={handleOnboardingDiscoverRuntimes}
             onOpenSettings={() => {
               setSettingsPage("ai");
@@ -2376,6 +2380,9 @@ export function AgentWorkspaceWindow({
         onClose={() => setEditingOrg(null)}
         onSave={handleSaveOrgEdit}
         onDelete={handleDeleteOrg}
+        onOpenWorkspaceDir={(path) => {
+          void invoke("agent_open_org_dir", { path }).catch((failure) => setError(errorText(failure)));
+        }}
       />
     </div>
   );

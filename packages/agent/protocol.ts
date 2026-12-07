@@ -149,6 +149,7 @@ export interface Organization {
   mission: string;
   icon?: string;
   color?: string;
+  workspaceDir?: string;
   memberCount?: number;
   activeMatterCount?: number;
   archived: boolean;

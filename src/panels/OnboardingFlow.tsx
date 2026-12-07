@@ -319,6 +319,7 @@ export function FirstAgentOnboardingStage({
   submitting,
   error,
   onSelectOrg,
+  onEditCurrentOrg,
   onDiscoverRuntimes,
   onOpenSettings,
   onCreateAgent,
@@ -330,6 +331,7 @@ export function FirstAgentOnboardingStage({
   submitting: boolean;
   error?: string;
   onSelectOrg?: (orgId: string) => void;
+  onEditCurrentOrg?: (org: Organization) => void;
   onDiscoverRuntimes: () => Promise<void> | void;
   onOpenSettings: () => void;
   onCreateAgent: (payload: FirstAgentPayload) => Promise<void> | void;
@@ -469,9 +471,34 @@ export function FirstAgentOnboardingStage({
                         </button>
                       );
                     })}
+                    {onEditCurrentOrg && (
+                      <>
+                        <div className="pp-org-popover-sep" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="pp-org-popover-action"
+                          onClick={() => {
+                            setOrgMenuOpen(false);
+                            onEditCurrentOrg(organization);
+                          }}
+                        >
+                          管理 / 删除当前组织…
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
+            )}
+            {organizations.length <= 1 && onEditCurrentOrg && (
+              <button
+                type="button"
+                className="pp-onboard-link-btn"
+                onClick={() => onEditCurrentOrg(organization)}
+              >
+                管理组织
+              </button>
             )}
           </div>
 
@@ -805,7 +832,7 @@ export function OrgSwitcher({
                 onEditCurrentOrg(activeOrg);
               }}
             >
-              编辑当前组织…
+              管理 / 删除当前组织…
             </button>
           )}
           <button
@@ -835,12 +862,14 @@ export function OrgEditModal({
   onClose,
   onSave,
   onDelete,
+  onOpenWorkspaceDir,
 }: {
   open: boolean;
   organization: Organization | null;
   onClose: () => void;
   onSave: (payload: { id: string; name: string; mission: string; color: string }) => Promise<void> | void;
   onDelete: (id: string) => Promise<void> | void;
+  onOpenWorkspaceDir?: (dir: string) => void;
 }) {
   const [name, setName] = useState("");
   const [mission, setMission] = useState("");
@@ -888,33 +917,57 @@ export function OrgEditModal({
   return (
     <Modal
       open={open}
-      title="编辑组织"
-      description="修改组织名称、色标或共同使命；所有组织内智能体会自动同步最新使命。"
+      title="管理组织"
+      description="修改组织信息或查看本地数据目录；删除组织时会同步清空该组织的全部数据与文件夹。"
       onCancel={onClose}
       actions={(
         <div className="pp-org-modal-actions">
-          <Button
-            type="button"
-            variant="text"
-            size="small"
-            disabled={saving}
-            onClick={() => { void handleDelete(); }}
-            style={{ color: confirmDelete ? "var(--keyline-danger, #dc2626)" : "var(--keyline-text-secondary)" }}
-          >
-            {confirmDelete ? "再次点击确认删除" : "删除此组织"}
-          </Button>
-          <div style={{ display: "flex", gap: 8 }}>
-            <Button type="button" variant="text" onClick={onClose}>取消</Button>
-            <Button
-              type="button"
-              variant="filled"
-              className="agent-modal-primary"
-              disabled={!name.trim() || saving}
-              onClick={() => { void handleSubmit(); }}
-            >
-              {saving ? "保存中…" : "保存"}
-            </Button>
-          </div>
+          {confirmDelete ? (
+            <>
+              <Button
+                type="button"
+                variant="text"
+                size="small"
+                disabled={saving}
+                onClick={() => setConfirmDelete(false)}
+              >
+                取消删除
+              </Button>
+              <button
+                type="button"
+                className="pp-org-danger-btn"
+                disabled={saving}
+                onClick={() => { void handleDelete(); }}
+              >
+                {saving ? "正在清理…" : "确认永久删除"}
+              </button>
+            </>
+          ) : (
+            <>
+              <Button
+                type="button"
+                variant="text"
+                size="small"
+                disabled={saving}
+                onClick={() => setConfirmDelete(true)}
+                style={{ color: "var(--keyline-destructive, #dc2626)" }}
+              >
+                删除此组织
+              </Button>
+              <div style={{ display: "flex", gap: 8 }}>
+                <Button type="button" variant="text" onClick={onClose}>取消</Button>
+                <Button
+                  type="button"
+                  variant="filled"
+                  className="agent-modal-primary"
+                  disabled={!name.trim() || saving}
+                  onClick={() => { void handleSubmit(); }}
+                >
+                  {saving ? "保存中…" : "保存"}
+                </Button>
+              </div>
+            </>
+          )}
         </div>
       )}
     >
@@ -968,6 +1021,32 @@ export function OrgEditModal({
             onChange={(e) => setMission(e.target.value)}
           />
         </div>
+
+        {organization.workspaceDir && (
+          <div className="agent-modal-field">
+            <div className="pp-org-dir-head">
+              <label>数据目录</label>
+              {onOpenWorkspaceDir && (
+                <button
+                  type="button"
+                  className="pp-onboard-link-btn"
+                  onClick={() => onOpenWorkspaceDir(organization.workspaceDir!)}
+                >
+                  在访达中打开 ›
+                </button>
+              )}
+            </div>
+            <div className="pp-org-dir-path pp-mono" title={organization.workspaceDir}>
+              {organization.workspaceDir}
+            </div>
+          </div>
+        )}
+
+        {confirmDelete && (
+          <div className="pp-org-delete-warn" role="alert">
+            删除「{organization.name}」后，该组织的全部智能体、对话、任务、产物与整个本地数据目录将被一并永久清除，且无法恢复。
+          </div>
+        )}
       </form>
     </Modal>
   );

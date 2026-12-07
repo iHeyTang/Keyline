@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
+import { ensureMatterSharedDir, prepareExecutionWorkspace } from "./workspace-isolation.ts";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-orgs-"));
@@ -211,4 +212,105 @@ test("upgrades populated v6 databases to v7 by migrating existing work into defa
   assert.equal(store2.workspace.getActiveOrganizationId(), "org:default");
   assert.equal(store2.workspace.getAgent(custom.id).orgId, "org:default");
   assert.equal(store2.background.findTask(task.id)?.orgId, "org:default");
+  assert.ok(orgs[0].workspaceDir && existsSync(orgs[0].workspaceDir), "v8 upgrade initializes unified org directory");
+});
+
+test("stores all org artifacts, docs, matters, and workspaces under one unified folder and purges all data + files on delete", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  // Create two organizations — each gets its own unified directory under <dataDir>/orgs/
+  const orgA = engine.handle("organization_upsert", { name: "个人工作室", mission: "日常研究", activate: true });
+  const orgB = engine.handle("organization_upsert", { name: "产品研发组", mission: "版本交付", activate: false });
+
+  assert.ok(orgA.workspaceDir && existsSync(orgA.workspaceDir));
+  assert.ok(existsSync(join(orgA.workspaceDir, "artifacts")));
+  assert.ok(existsSync(join(orgA.workspaceDir, "matters")));
+  assert.ok(existsSync(join(orgA.workspaceDir, "workspaces")));
+  assert.ok(existsSync(join(orgA.workspaceDir, "docs")));
+  assert.ok(existsSync(join(orgA.workspaceDir, "org.json")));
+  assert.ok(orgB.workspaceDir && existsSync(orgB.workspaceDir));
+  assert.notEqual(orgA.workspaceDir, orgB.workspaceDir);
+
+  // Create agents, conversations with uploaded attachments, matters, shared files, workspaces, docs, and goals in BOTH orgs
+  const chiefA = engine.handle("agent_upsert", { orgId: orgA.id, name: "幕僚长", description: "统筹目标" });
+  const devB = engine.handle("agent_upsert", { orgId: orgB.id, name: "研发工程师", description: "编写代码" });
+  const chA = store.workspace.listChannels(false, orgA.id)[0];
+  const chB = store.workspace.listChannels(false, orgB.id)[0];
+
+  const runA = store.begin({
+    requestId: "req-chat-a",
+    text: "帮我看这份资料",
+    channelId: chA.id,
+    agentId: chiefA.id,
+    attachments: [{ name: "notes-a.txt", mimeType: "text/plain", base64: Buffer.from("secret-org-a").toString("base64") }],
+  }, "帮我看这份资料");
+  const artA = runA.artifacts[0];
+  assert.ok(existsSync(join(orgA.workspaceDir, "artifacts", artA.id)), "Org A attachment stored inside Org A folder");
+  assert.equal(existsSync(join(dir, "artifacts", artA.id)), false, "Org A attachment not leaked to global artifacts folder");
+  assert.equal(store.readArtifactBytes(artA.id).toString("utf8"), "secret-org-a");
+
+  const runB = store.begin({
+    requestId: "req-chat-b",
+    text: "研发文档",
+    channelId: chB.id,
+    agentId: devB.id,
+    attachments: [{ name: "spec-b.txt", mimeType: "text/plain", base64: Buffer.from("keep-org-b").toString("base64") }],
+  }, "研发文档");
+  const artB = runB.artifacts[0];
+  assert.ok(existsSync(join(orgB.workspaceDir, "artifacts", artB.id)), "Org B attachment stored inside Org B folder");
+
+  const matterA = engine.handle("matter_create", { orgId: orgA.id, requestId: "m-a", title: "工作室方案", text: "输出完整方案" });
+  const sharedA = ensureMatterSharedDir(store.orgDataRoot(orgA.id), matterA.task.id);
+  assert.ok(sharedA.startsWith(realpathSync(orgA.workspaceDir)), "Matter shared dir lives under Org A root");
+  writeFileSync(join(sharedA, "draft.md"), "# draft", "utf8");
+
+  const wsA = prepareExecutionWorkspace({
+    dataDir: store.orgDataRoot(orgA.id),
+    runId: runA.id,
+    policy: "isolated_dir",
+    rootTaskId: matterA.task.id,
+    briefMarkdown: "# Brief A",
+    attachments: [],
+  });
+  assert.ok(wsA.taskDir.startsWith(orgA.workspaceDir), "Execution workspace lives under Org A root");
+
+  const docA = engine.handle("doc_upsert", {
+    orgId: orgA.id,
+    channelId: chA.id,
+    rootTaskId: matterA.task.id,
+    docKey: "plan.md",
+    title: "方案文档",
+    content: "# Plan A",
+  });
+  assert.ok(docA.id);
+
+  // Permanently delete Org A -> entire folder & all SQLite rows must vanish, while Org B remains completely intact
+  const delA = engine.handle("organization_delete", { id: orgA.id });
+  assert.equal(delA.deleted, true);
+  assert.equal(delA.nextActiveOrgId, orgB.id);
+  assert.equal(existsSync(orgA.workspaceDir), false, "Org A unified directory completely removed from disk");
+  assert.equal(store.workspace.findOrganization(orgA.id), undefined, "Org A hard-deleted from organizations table");
+  assert.deepEqual(store.workspace.listAgents(true, orgA.id), [], "Org A agents purged");
+  assert.deepEqual(store.workspace.listChannels(true, orgA.id), [], "Org A channels purged");
+  assert.deepEqual(store.listMatters({ orgId: orgA.id }), [], "Org A matters purged");
+  assert.deepEqual(store.workspace.listDocuments({ orgId: orgA.id }), [], "Org A docs purged");
+  assert.throws(() => store.artifact(artA.id), /未找到附件/);
+
+  // Org B data & files remain 100% untouched
+  assert.ok(existsSync(orgB.workspaceDir), "Org B directory untouched");
+  assert.equal(store.readArtifactBytes(artB.id).toString("utf8"), "keep-org-b");
+  assert.equal(store.workspace.listAgents(false, orgB.id).length, 1);
+
+  // Delete remaining Org B -> disk clean & zero organizations
+  const delB = engine.handle("organization_delete", { id: orgB.id });
+  assert.equal(delB.deleted, true);
+  assert.equal(delB.nextActiveOrgId, null);
+  assert.equal(existsSync(orgB.workspaceDir), false, "Org B unified directory completely removed from disk");
+  assert.deepEqual(engine.handle("organizations_list", { includeArchived: true }), []);
 });
