@@ -463,3 +463,46 @@ test("isolates specialist personas, team speaker attribution, and private_only m
   const historyText = JSON.stringify(server.requests[1].messages);
   assert.ok(historyText.includes("[项目总控 (@coordinator)]:"), "previous teammate turn must be attributed");
 });
+
+test("runtime_discover and runtime_probe clear stale versions and unavailable cached providers", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  // Insert a stale custom provider pointing at a missing binary with an old cached version
+  store.workspace.upsertProvider({
+    id: "rt:stale-custom",
+    name: "Stale Custom CLI",
+    kind: "cli_process",
+    preset: "custom",
+    command: "/nonexistent/keyline-test-missing-cli-9999",
+    available: true,
+    detectedVersion: "9.9.9-stale",
+  });
+
+  // Probe must mark unavailable and clear the stale version
+  const probed = await engine.handle("runtime_probe", { id: "rt:stale-custom" });
+  assert.equal(probed.length, 1);
+  assert.equal(probed[0].provider.available, false);
+  assert.equal(probed[0].provider.detectedVersion, undefined);
+
+  // Re-seed stale flags and verify runtime_discover reconciles custom providers too
+  store.workspace.upsertProvider({
+    id: "rt:stale-custom",
+    name: "Stale Custom CLI",
+    kind: "cli_process",
+    preset: "custom",
+    command: "/nonexistent/keyline-test-missing-cli-9999",
+    available: true,
+    detectedVersion: "8.8.8-stale",
+  });
+  const providers = await engine.handle("runtime_discover", {});
+  const reconciled = providers.find((p) => p.id === "rt:stale-custom");
+  assert.ok(reconciled);
+  assert.equal(reconciled.available, false);
+  assert.equal(reconciled.detectedVersion, undefined);
+});

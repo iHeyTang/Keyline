@@ -1,11 +1,25 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
+import {
+  errorMessage as aiErrorMessage,
+  providers as AI_API_PROVIDERS,
+  type Provider as AiApiProvider,
+} from "../settings/Preferences";
 import type {
   AgentProfile,
   Organization,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
+
+interface AiModelSettings {
+  provider: AiApiProvider;
+  model: string;
+  baseUrl: string;
+  primaryLanguage: string;
+  hasApiKey: boolean;
+}
 
 export const ORG_COLORS = [
   { hex: "#18191c", label: "墨黑" },
@@ -299,6 +313,284 @@ export function OrgOnboardingStage({
    2. Step 2 — First Agent Onboarding Stage (Inside Newly Entered Organization)
    ============================================================================ */
 
+function AiModelConfigModal({
+  open,
+  initialSettings,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  initialSettings: AiModelSettings | null;
+  onClose: () => void;
+  onSaved: (next: AiModelSettings) => void;
+}) {
+  const [saved, setSaved] = useState<AiModelSettings | null>(initialSettings);
+  const [form, setForm] = useState<AiModelSettings | null>(initialSettings);
+  const [key, setKey] = useState<string>();
+  const [editingKey, setEditingKey] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setError("");
+    setKey(undefined);
+    setEditingKey(false);
+    if (initialSettings) {
+      setSaved(initialSettings);
+      setForm(initialSettings);
+    }
+    let active = true;
+    void invoke<AiModelSettings>("ai_settings").then((value) => {
+      if (!active) return;
+      setSaved(value);
+      setForm(value);
+    }).catch((failure: unknown) => {
+      if (active) setError(aiErrorMessage(failure));
+    });
+    return () => { active = false; };
+  }, [open, initialSettings]);
+
+  if (!open) return null;
+
+  const formBaseUrl = form?.baseUrl.trim().replace(/\/+$/, "") ?? "";
+  const hasApiKey = Boolean(
+    saved?.hasApiKey
+    && form?.provider === saved.provider
+    && (form.provider !== "compatible" || formBaseUrl === saved.baseUrl),
+  );
+  const draftKey = key === "" ? "" : key?.trim() || undefined;
+  const removalPending = hasApiKey && draftKey === "";
+  const showKeyInput = !hasApiKey || editingKey;
+  const isDirty = Boolean(form && saved && (
+    form.provider !== saved.provider
+    || form.model.trim() !== saved.model
+    || (form.provider === "compatible" && formBaseUrl !== saved.baseUrl)
+    || draftKey !== undefined
+  ));
+  const canSubmit = Boolean(
+    form
+    && !busy
+    && isDirty
+    && form.model.trim()
+    && (form.provider !== "compatible" || formBaseUrl.length > 0),
+  );
+
+  const handleSave = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!form || !canSubmit) return;
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await invoke<AiModelSettings>("save_ai_settings", {
+        settings: {
+          provider: form.provider,
+          model: form.model.trim(),
+          baseUrl: form.baseUrl.trim(),
+          primaryLanguage: form.primaryLanguage,
+          apiKey: draftKey,
+        },
+      });
+      setSaved(updated);
+      setForm(updated);
+      onSaved(updated);
+      onClose();
+    } catch (failure) {
+      setError(aiErrorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      className="pp-org-modal pp-ai-config-modal"
+      title="配置内置 API 模型"
+      description="配置后，选择「内置 API」的智能体将直接通过这里连接模型服务。"
+      onCancel={() => {
+        if (!busy) onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose();
+      }}
+      actions={(
+        <div className="pp-org-modal-footer">
+          <button
+            type="button"
+            className="pp-org-ghost-btn"
+            disabled={busy}
+            onClick={onClose}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className="pp-onboard-primary-btn pp-org-save-btn"
+            disabled={!canSubmit}
+            onClick={() => { void handleSave(); }}
+          >
+            {busy ? "保存中…" : "保存配置"}
+          </button>
+        </div>
+      )}
+    >
+      {form ? (
+        <form className="pp-org-modal-form" onSubmit={(e) => { void handleSave(e); }}>
+          <div className="pp-onboard-field">
+            <span className="pp-onboard-label">服务商</span>
+            <div className="pp-onboard-chip-row" role="radiogroup" aria-label="AI 服务商">
+              {(Object.entries(AI_API_PROVIDERS) as [AiApiProvider, { label: string; model: string }][]).map(([id, option]) => {
+                const selected = form.provider === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    className="pp-onboard-chip"
+                    data-selected={selected || undefined}
+                    disabled={busy}
+                    onClick={() => {
+                      setKey(undefined);
+                      setEditingKey(false);
+                      setError("");
+                      setForm((current) => current && ({
+                        ...current,
+                        provider: id,
+                        model: saved?.provider === id ? saved.model : option.model,
+                        baseUrl: saved?.provider === id ? saved.baseUrl : "",
+                      }));
+                    }}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {form.provider === "compatible" && (
+            <div className="pp-onboard-field">
+              <label className="pp-onboard-label" htmlFor="pp-inline-ai-base-url">API 地址</label>
+              <input
+                id="pp-inline-ai-base-url"
+                type="url"
+                className="pp-onboard-input"
+                value={form.baseUrl}
+                disabled={busy}
+                placeholder="https://example.com/v1"
+                onChange={(e) => {
+                  setKey(undefined);
+                  setEditingKey(false);
+                  setForm((current) => current && ({ ...current, baseUrl: e.target.value }));
+                }}
+              />
+            </div>
+          )}
+
+          <div className="pp-onboard-field">
+            <label className="pp-onboard-label" htmlFor="pp-inline-ai-model">默认模型</label>
+            <input
+              id="pp-inline-ai-model"
+              type="text"
+              className="pp-onboard-input"
+              value={form.model}
+              disabled={busy}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="例如：deepseek-flash、gpt-5.4-mini"
+              onChange={(e) => setForm((current) => current && ({ ...current, model: e.target.value }))}
+            />
+          </div>
+
+          <div className="pp-onboard-field">
+            <label className="pp-onboard-label" htmlFor={showKeyInput ? "pp-inline-ai-key" : undefined}>
+              API 密钥
+            </label>
+            {showKeyInput ? (
+              <div className="pp-ai-key-edit-row">
+                <input
+                  id="pp-inline-ai-key"
+                  type="password"
+                  className="pp-onboard-input"
+                  value={key ?? ""}
+                  disabled={busy}
+                  autoComplete="new-password"
+                  autoFocus={editingKey}
+                  placeholder={hasApiKey ? "输入新密钥" : "输入 API 密钥"}
+                  onChange={(e) => setKey(e.target.value || undefined)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                      e.preventDefault();
+                    }
+                  }}
+                />
+                {editingKey && (
+                  <button
+                    type="button"
+                    className="pp-org-ghost-btn"
+                    disabled={busy}
+                    onClick={() => {
+                      setKey(undefined);
+                      setEditingKey(false);
+                    }}
+                  >
+                    取消
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="pp-org-dir-bar pp-ai-key-saved-bar">
+                <span className="pp-ai-key-status">
+                  {removalPending ? "保存后将移除当前密钥" : "已安全存入系统凭据库"}
+                </span>
+                <div className="pp-ai-key-actions">
+                  {removalPending ? (
+                    <button
+                      type="button"
+                      className="pp-org-dir-open"
+                      disabled={busy}
+                      onClick={() => setKey(undefined)}
+                    >
+                      撤销移除
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="pp-org-dir-open"
+                        disabled={busy}
+                        onClick={() => setEditingKey(true)}
+                      >
+                        修改
+                      </button>
+                      <button
+                        type="button"
+                        className="pp-org-dir-open"
+                        disabled={busy}
+                        onClick={() => setKey("")}
+                      >
+                        移除
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {error && <div className="pp-onboard-error" role="alert">{error}</div>}
+        </form>
+      ) : error ? (
+        <div className="pp-onboard-error" role="alert">{error}</div>
+      ) : (
+        <div className="pp-runtime-caption-text">正在读取当前模型配置…</div>
+      )}
+    </Modal>
+  );
+}
+
 export function FirstAgentOnboardingStage({
   organization,
   organizations = [],
@@ -309,7 +601,6 @@ export function FirstAgentOnboardingStage({
   onSelectOrg,
   onEditCurrentOrg,
   onDiscoverRuntimes,
-  onOpenSettings,
   onCreateAgent,
 }: {
   organization: Organization;
@@ -321,7 +612,6 @@ export function FirstAgentOnboardingStage({
   onSelectOrg?: (orgId: string) => void;
   onEditCurrentOrg?: (org: Organization) => void;
   onDiscoverRuntimes: () => Promise<void> | void;
-  onOpenSettings: () => void;
   onCreateAgent: (payload: FirstAgentPayload) => Promise<void> | void;
 }) {
   const [selectedPreset, setSelectedPreset] = useState<string>(AGENT_PRESETS[0].key);
@@ -332,8 +622,20 @@ export function FirstAgentOnboardingStage({
   const [color, setColor] = useState<string>(AGENT_PRESETS[0].color);
   const [providerId, setProviderId] = useState<string>("builtin-api");
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
+  const [aiSettings, setAiSettings] = useState<AiModelSettings | null>(null);
+  const [aiConfigOpen, setAiConfigOpen] = useState(false);
   const orgMenuRef = useRef<HTMLDivElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
+
+  const loadAiSettings = useCallback(() => {
+    void invoke<AiModelSettings>("ai_settings").then((value) => {
+      setAiSettings(value);
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    loadAiSettings();
+  }, [loadAiSettings]);
 
   useEffect(() => {
     if (!orgMenuOpen) return;
@@ -375,10 +677,6 @@ export function FirstAgentOnboardingStage({
   const selectedProvider = useMemo(
     () => providers.find((p) => p.id === providerId) ?? providers[0],
     [providers, providerId],
-  );
-  const hasLocalCli = useMemo(
-    () => providers.some((p) => p.kind !== "builtin_api"),
-    [providers],
   );
 
   const submit = () => {
@@ -587,7 +885,33 @@ export function FirstAgentOnboardingStage({
             </div>
 
             <div className="pp-onboard-field">
-              <span className="pp-onboard-label">执行引擎</span>
+              <div className="pp-onboard-label-row">
+                <span className="pp-onboard-label">执行引擎</span>
+                <button
+                  type="button"
+                  className="pp-onboard-link-btn pp-runtime-refresh-btn"
+                  disabled={discoveringRuntimes}
+                  title="实时重新扫描本机已安装的 CLI 与执行引擎"
+                  onClick={() => { void onDiscoverRuntimes(); }}
+                >
+                  <svg
+                    className={discoveringRuntimes ? "pp-spin" : undefined}
+                    width="12"
+                    height="12"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62" />
+                    <path d="M13.5 3.2v2.9h-2.9" />
+                  </svg>
+                  <span>{discoveringRuntimes ? "检测中…" : "重新检测"}</span>
+                </button>
+              </div>
               <div
                 className="pp-runtime-segmented"
                 data-compact={providers.length <= 3 ? "true" : undefined}
@@ -620,51 +944,33 @@ export function FirstAgentOnboardingStage({
                 <div className="pp-runtime-caption">
                   {selectedProvider.kind === "builtin_api" ? (
                     <>
-                      <span className="pp-runtime-caption-text">
-                        使用 Keyline 内置 API 与已配置模型
-                      </span>
-                      <div className="pp-runtime-caption-actions">
-                        {!hasLocalCli && (
-                          <>
-                            <button
-                              type="button"
-                              className="pp-onboard-link-btn"
-                              disabled={discoveringRuntimes}
-                              onClick={() => { void onDiscoverRuntimes(); }}
-                            >
-                              {discoveringRuntimes ? "检测中…" : "检测本机 CLI"}
-                            </button>
-                            <span className="pp-onboard-dot-sep" aria-hidden="true">·</span>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          className="pp-onboard-link-btn"
-                          onClick={onOpenSettings}
-                        >
-                          模型设置 ›
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <>
                       <span
                         className="pp-runtime-caption-text"
-                        data-tone={selectedProvider.available ? "ready" : "warn"}
+                        data-tone={aiSettings && !aiSettings.hasApiKey ? "warn" : undefined}
                       >
-                        {selectedProvider.available
-                          ? `本机已就绪${compactVersion(selectedProvider.detectedVersion) ? ` · ${compactVersion(selectedProvider.detectedVersion)}` : ""}`
-                          : "未在 PATH 中检测到该 CLI，请先安装或切换其他引擎"}
+                        {aiSettings
+                          ? aiSettings.hasApiKey
+                            ? `${AI_API_PROVIDERS[aiSettings.provider]?.label ?? aiSettings.provider} · ${aiSettings.model || "未设置模型"} · 已配置`
+                            : "尚未配置 API 密钥，点击右侧可就地配置"
+                          : "正在读取当前模型配置…"}
                       </span>
                       <button
                         type="button"
                         className="pp-onboard-link-btn"
-                        disabled={discoveringRuntimes}
-                        onClick={() => { void onDiscoverRuntimes(); }}
+                        onClick={() => setAiConfigOpen(true)}
                       >
-                        {discoveringRuntimes ? "检测中…" : "重新检测"}
+                        {aiSettings?.hasApiKey ? "修改配置" : "配置模型与密钥"}
                       </button>
                     </>
+                  ) : (
+                    <span
+                      className="pp-runtime-caption-text"
+                      data-tone={selectedProvider.available ? "ready" : "warn"}
+                    >
+                      {selectedProvider.available
+                        ? `本机已就绪${compactVersion(selectedProvider.detectedVersion) ? ` · ${compactVersion(selectedProvider.detectedVersion)}` : ""}`
+                        : "未在 PATH 中检测到该 CLI，请先安装或切换其他引擎"}
+                    </span>
                   )}
                 </div>
               )}
@@ -687,6 +993,13 @@ export function FirstAgentOnboardingStage({
           </form>
         </div>
       </div>
+
+      <AiModelConfigModal
+        open={aiConfigOpen}
+        initialSettings={aiSettings}
+        onClose={() => setAiConfigOpen(false)}
+        onSaved={(updated) => setAiSettings(updated)}
+      />
     </div>
   );
 }

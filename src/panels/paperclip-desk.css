@@ -5301,6 +5301,57 @@ button.pp-list-row[aria-selected="true"],
   display: grid;
 }
 
+.pp-runtime-segmented:not([data-compact="true"]) .pp-runtime-seg {
+  flex: 1 1 auto;
+}
+
+.pp-runtime-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+@keyframes pp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.pp-spin {
+  animation: pp-spin 720ms linear infinite;
+}
+
+.pp-ai-config-modal.keyline-modal {
+  --keyline-modal-width: 452px;
+  inline-size: min(452px, calc(100% - 32px));
+}
+
+.pp-ai-key-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-ai-key-edit-row .pp-onboard-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pp-ai-key-saved-bar {
+  justify-content: space-between;
+}
+
+.pp-ai-key-status {
+  font-size: 12.5px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-ai-key-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .pp-runtime-seg {
   appearance: none;
   display: inline-flex;
