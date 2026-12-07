@@ -1241,10 +1241,10 @@ export class AgentEngine {
     if (request.taskId !== undefined) validation(request.taskId, "话题标识", 64);
     if (request.topicAnchorId !== undefined) validation(request.topicAnchorId, "话题原消息", 64);
 
-    // Resolve @slug mention in team channels when explicit agentId isn't provided
+    // Resolve @mention (by display name, full pinyin, pinyin initials, or legacy slug) when explicit agentId isn't provided
     let resolvedAgentId = request.agentId;
     if (!resolvedAgentId && Array.isArray(request.mentions) && request.mentions.length === 1) {
-      const mentioned = this.store.workspace.getAgentBySlug(request.mentions[0]!);
+      const mentioned = this.store.workspace.findAgentByMention(request.mentions[0]!, channel.orgId);
       if (mentioned) resolvedAgentId = mentioned.id;
     }
     const agentId = resolvedAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;

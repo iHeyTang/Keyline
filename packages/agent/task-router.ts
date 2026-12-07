@@ -1,4 +1,5 @@
 import { enforceProviderBudget, tokenLimit } from "./context.ts";
+import { matchMentionTextInBody } from "./agent-mention.ts";
 import type { connect } from "./model.ts";
 import { boundText, type AgentProfile } from "./protocol.ts";
 
@@ -66,11 +67,11 @@ export function scoreAgentForTask(
   let score = 0;
   const matchedSignals: string[] = [];
 
-  // 1. Direct @slug mention or exact agent name mention
-  const slugMention = new RegExp(`(?:^|\\s)@${agent.slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|\\s|[，。,.!?：:])`, "i");
-  if (slugMention.test(combined)) {
+  // 1. Direct @mention (by display name, pinyin, pinyin initials, or legacy slug) or exact agent name mention
+  const directMention = matchMentionTextInBody(agent, combined);
+  if (directMention) {
     score += 120;
-    matchedSignals.push(`@${agent.slug}`);
+    matchedSignals.push(directMention);
   }
   const trimmedName = agent.name.trim();
   if (trimmedName.length >= 2 && lower.includes(trimmedName.toLowerCase())) {

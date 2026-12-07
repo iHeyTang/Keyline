@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Button, Switch } from "../../packages/ui/index.js";
+import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import type {
   AgentProfile, ApprovalRequest, DecisionOption, GoalRecord,
   MatterPhase, MatterSummary, RuntimeProviderRecord, TaskSchedule,
@@ -51,6 +52,7 @@ function formatShortTime(ts: number): string {
 }
 
 export function agentCode(agent: AgentProfile): string {
+  if (agent.name.trim()) return agentMonogram(agent.name);
   const slug = agent.slug.replace(/[^a-z0-9]/gi, "").toUpperCase();
   if (slug === "COORDINATOR") return "PM";
   if (slug === "CODER") return "RD";
@@ -695,8 +697,8 @@ export function TeamOrgView({
             <div className="pp-insp-top">
               <div>
                 <h2 className="pp-insp-title">{selectedAgent.name}</h2>
-                <div className="pp-mono pp-insp-sub">
-                  @{selectedAgent.slug}
+                <div className="pp-insp-sub">
+                  {selectedAgent.roleTitle || runtimeShortLabel(selectedProvider)}
                   {selectedState !== "ready" ? ` · ${selectedBusy ? "工作中" : "引擎未就绪"}` : ""}
                 </div>
               </div>

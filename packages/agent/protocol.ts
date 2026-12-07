@@ -399,7 +399,7 @@ export interface AgentProfile {
 export interface AgentProfileInput {
   id?: string;
   orgId?: string;
-  slug: string;
+  slug?: string;
   name: string;
   roleTitle?: string;
   reportsToAgentId?: string;
