@@ -851,6 +851,10 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "doc_delete",
     "inbox_list",
     "inbox_dismiss",
+    "organizations_list",
+    "organization_upsert",
+    "organization_delete",
+    "organization_set_active",
 ];
 
 #[tauri::command]

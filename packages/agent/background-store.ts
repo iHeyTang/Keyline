@@ -7,7 +7,7 @@ import {
 } from "./protocol.ts";
 
 export type BackgroundTaskInput = Pick<BackgroundTask,
-  "title" | "text" | "sourceRunId" | "sourceMessageId" | "channelId" | "assigneeAgentId" |
+  "orgId" | "title" | "text" | "sourceRunId" | "sourceMessageId" | "channelId" | "assigneeAgentId" |
   "creatorAgentId" | "reviewerAgentId" | "parentTaskId" | "goalId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
   "maxRecoveryAttempts" | "bossSummary" |
@@ -27,13 +27,14 @@ interface WorkRun {
 }
 
 type TaskRow = Omit<BackgroundTask,
-  "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
+  "orgId" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
   "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" | "goalId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "finishedAt" | "error"
 > & {
+  orgId: string | null;
   mode: "foreground" | null;
   discussionOnly: number;
   topicId: string | null;
@@ -68,8 +69,9 @@ type TaskRow = Omit<BackgroundTask,
 };
 
 type ScheduleRow = Omit<TaskSchedule,
-  "enabled" | "nextAt" | "channelId" | "targetAgentId" | "workflowMode" | "requireApprovalOnWrite"
+  "orgId" | "enabled" | "nextAt" | "channelId" | "targetAgentId" | "workflowMode" | "requireApprovalOnWrite"
 > & {
+  orgId: string | null;
   enabled: number;
   nextAt: number | null;
   channelId: string | null;
@@ -79,7 +81,7 @@ type ScheduleRow = Omit<TaskSchedule,
 };
 
 const DISCUSSION_ONLY = "(background_tasks.mode IS 'foreground' AND substr(background_tasks.request_id, 1, 6) = 'topic:')";
-const taskColumns = `id, title, text, status, run_id AS runId, source_run_id AS sourceRunId,
+const taskColumns = `id, org_id AS orgId, title, text, status, run_id AS runId, source_run_id AS sourceRunId,
   channel_id AS channelId, assignee_agent_id AS assigneeAgentId, creator_agent_id AS creatorAgentId,
   reviewer_agent_id AS reviewerAgentId, parent_task_id AS parentTaskId, goal_id AS goalId,
   task_kind AS taskKind, root_task_id AS rootTaskId, owner_agent_id AS ownerAgentId,
@@ -101,7 +103,7 @@ const HAS_VISIBLE_WORK = `NOT (
     WHERE r.topic_id = background_tasks.id AND (trim(m.text) != '' OR m.attachments != '[]')
   )
 )`;
-const scheduleColumns = `id, title, text, starts_at AS startsAt, time_zone AS timeZone, cadence, enabled,
+const scheduleColumns = `id, org_id AS orgId, title, text, starts_at AS startsAt, time_zone AS timeZone, cadence, enabled,
   channel_id AS channelId, target_agent_id AS targetAgentId, workflow_mode AS workflowMode,
   require_approval_on_write AS requireApprovalOnWrite,
   next_at AS nextAt, created_at AS createdAt, updated_at AS updatedAt`;
@@ -117,7 +119,7 @@ function parseStringList(raw: string | null): string[] {
 }
 
 function taskFromRow({
-  mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
+  orgId, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
   channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId, goalId,
   taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
@@ -127,6 +129,7 @@ function taskFromRow({
   const collaboratorIds = parseStringList(collaboratorIdsJson);
   return {
     ...task,
+    ...(orgId ? { orgId } : {}),
     ...(mode ? { mode } : {}),
     ...(discussionOnly ? { discussionOnly: true } : {}),
     ...(topicId ? { topicId } : {}),
@@ -162,10 +165,11 @@ function taskFromRow({
 }
 
 function scheduleFromRow({
-  enabled, nextAt, channelId, targetAgentId, workflowMode, requireApprovalOnWrite, ...schedule
+  orgId, enabled, nextAt, channelId, targetAgentId, workflowMode, requireApprovalOnWrite, ...schedule
 }: ScheduleRow): TaskSchedule {
   return {
     ...schedule,
+    ...(orgId ? { orgId } : {}),
     enabled: Boolean(enabled),
     ...(channelId ? { channelId } : {}),
     ...(targetAgentId ? { targetAgentId } : {}),
@@ -287,6 +291,7 @@ export class BackgroundStore {
       ["recovery_attempts", "INTEGER NOT NULL DEFAULT 0"],
       ["max_recovery_attempts", "INTEGER NOT NULL DEFAULT 3"],
       ["boss_summary", "TEXT"],
+      ["org_id", "TEXT"],
     ];
     for (const [col, def] of taskV2Columns) {
       if (!columns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE background_tasks ADD COLUMN ${col} ${def}`);
@@ -297,17 +302,20 @@ export class BackgroundStore {
       ["target_agent_id", "TEXT"],
       ["workflow_mode", "TEXT NOT NULL DEFAULT 'single'"],
       ["require_approval_on_write", "INTEGER NOT NULL DEFAULT 1"],
+      ["org_id", "TEXT"],
     ];
     for (const [col, def] of scheduleV2Columns) {
       if (!scheduleCols.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE task_schedules ADD COLUMN ${col} ${def}`);
     }
     this.db.exec(`
+      CREATE INDEX IF NOT EXISTS background_tasks_org_idx ON background_tasks(org_id, task_kind, updated_at DESC);
       CREATE INDEX IF NOT EXISTS background_tasks_channel_idx ON background_tasks(channel_id, status, updated_at);
       CREATE INDEX IF NOT EXISTS background_tasks_assignee_idx ON background_tasks(assignee_agent_id, status);
       CREATE INDEX IF NOT EXISTS background_tasks_parent_idx ON background_tasks(parent_task_id);
       CREATE INDEX IF NOT EXISTS background_tasks_goal_idx ON background_tasks(goal_id);
       CREATE INDEX IF NOT EXISTS background_tasks_kind_root_idx ON background_tasks(task_kind, root_task_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS background_tasks_owner_idx ON background_tasks(owner_agent_id, matter_phase);
+      CREATE INDEX IF NOT EXISTS task_schedules_org_idx ON task_schedules(org_id, enabled, next_at);
       CREATE INDEX IF NOT EXISTS task_schedules_channel_idx ON task_schedules(channel_id, enabled, next_at);
     `);
     // Earlier discussion replies could take ownership of the original task record.
@@ -345,7 +353,7 @@ export class BackgroundStore {
 
   createTask(input: BackgroundTaskInput, at: number, schedule?: { id: string; at: number }) {
     const {
-      requestId, title, text, sourceRunId, sourceMessageId, attachments = [],
+      orgId, requestId, title, text, sourceRunId, sourceMessageId, attachments = [],
       channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, creatorAgentId, reviewerAgentId,
       parentTaskId, goalId, workspaceMode = "isolated_dir", workspacePath, maxReviewRounds = 3, priority = 0,
       maxRecoveryAttempts = 3, bossSummary,
@@ -353,10 +361,20 @@ export class BackgroundStore {
     const id = randomUUID();
     const taskKind: TaskKind = input.taskKind ?? (parentTaskId ? "subtask" : "matter");
     let resolvedRootTaskId = input.rootTaskId ?? null;
-    if (!resolvedRootTaskId && parentTaskId) {
-      const parent = this.db.prepare("SELECT root_task_id AS rootTaskId, id FROM background_tasks WHERE id = ?")
-        .get(parentTaskId) as { rootTaskId: string | null; id: string } | undefined;
-      resolvedRootTaskId = parent?.rootTaskId ?? parent?.id ?? parentTaskId;
+    let resolvedOrgId: string | null = orgId ?? null;
+    if (parentTaskId) {
+      const parent = this.db.prepare("SELECT root_task_id AS rootTaskId, org_id AS orgId, id FROM background_tasks WHERE id = ?")
+        .get(parentTaskId) as { rootTaskId: string | null; orgId: string | null; id: string } | undefined;
+      if (!resolvedRootTaskId) resolvedRootTaskId = parent?.rootTaskId ?? parent?.id ?? parentTaskId;
+      if (!resolvedOrgId && parent?.orgId) resolvedOrgId = parent.orgId;
+    }
+    if (!resolvedOrgId && channelId) {
+      const ch = this.db.prepare("SELECT org_id AS orgId FROM channels WHERE id = ?").get(channelId) as { orgId: string | null } | undefined;
+      if (ch?.orgId) resolvedOrgId = ch.orgId;
+    }
+    if (!resolvedOrgId && (input.ownerAgentId || assigneeAgentId)) {
+      const ag = this.db.prepare("SELECT org_id AS orgId FROM agents WHERE id = ?").get(input.ownerAgentId ?? assigneeAgentId!) as { orgId: string | null } | undefined;
+      if (ag?.orgId) resolvedOrgId = ag.orgId;
     }
     if (!resolvedRootTaskId && taskKind === "matter") {
       resolvedRootTaskId = id;
@@ -369,15 +387,15 @@ export class BackgroundStore {
     const progressTotal = taskKind === "matter" ? 1 : 0;
 
     const inserted = this.db.prepare(`INSERT INTO background_tasks
-      (id, request_id, title, text, attachments, status, source_run_id, source_message_id,
+      (id, org_id, request_id, title, text, attachments, status, source_run_id, source_message_id,
        channel_id, assignee_agent_id, creator_agent_id, reviewer_agent_id, parent_task_id, goal_id,
        task_kind, root_task_id, owner_agent_id, collaborator_ids_json, matter_phase,
        progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
        workspace_mode, workspace_path, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
-      .run(id, requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
+      .run(id, resolvedOrgId, requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, assigneeAgentId ?? null, creatorAgentId ?? null,
         reviewerAgentId ?? null, parentTaskId ?? null, goalId ?? null,
         taskKind, resolvedRootTaskId, ownerAgentId, JSON.stringify(collaborators), matterPhase,
@@ -391,17 +409,27 @@ export class BackgroundStore {
     return created;
   }
 
-  listAllTasks(limit = 80): BackgroundTask[] {
-    const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
-      WHERE ${HAS_VISIBLE_WORK}
-      ORDER BY CASE WHEN status = 'running' THEN 0 WHEN status = 'queued' THEN 1 ELSE 2 END, updated_at DESC
-      LIMIT ?`).all(Math.max(1, Math.min(200, limit))) as unknown as TaskRow[];
+  listAllTasks(limit = 80, orgId?: string): BackgroundTask[] {
+    const cap = Math.max(1, Math.min(200, limit));
+    const rows = (orgId
+      ? this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+          WHERE ${HAS_VISIBLE_WORK} AND org_id = ?
+          ORDER BY CASE WHEN status = 'running' THEN 0 WHEN status = 'queued' THEN 1 ELSE 2 END, updated_at DESC
+          LIMIT ?`).all(orgId, cap)
+      : this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+          WHERE ${HAS_VISIBLE_WORK}
+          ORDER BY CASE WHEN status = 'running' THEN 0 WHEN status = 'queued' THEN 1 ELSE 2 END, updated_at DESC
+          LIMIT ?`).all(cap)) as unknown as TaskRow[];
     return rows.map(taskFromRow);
   }
 
-  listMatters(filter: { phase?: MatterPhase; goalId?: string; channelId?: string; limit?: number } = {}): BackgroundTask[] {
+  listMatters(filter: { orgId?: string; phase?: MatterPhase; goalId?: string; channelId?: string; limit?: number } = {}): BackgroundTask[] {
     const conditions = ["task_kind = 'matter'", HAS_VISIBLE_WORK];
     const params: (string | number)[] = [];
+    if (filter.orgId) {
+      conditions.push("org_id = ?");
+      params.push(filter.orgId);
+    }
     if (filter.phase) {
       conditions.push("matter_phase = ?");
       params.push(filter.phase);
@@ -732,12 +760,20 @@ export class BackgroundStore {
     return { tasks: [...tasks.values()], hasEarlierTasks, ...(hasEarlierTasks ? { nextTaskCursor: page.at(-1)!.id } : {}) };
   }
 
-  schedules(channelId?: string) {
-    const rows = (channelId
-      ? this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE channel_id = ?
-          ORDER BY enabled DESC, next_at, rowid DESC`).all(channelId)
-      : this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules
-          ORDER BY enabled DESC, next_at, rowid DESC`).all()) as unknown as ScheduleRow[];
+  schedules(channelId?: string, orgId?: string) {
+    const conditions: string[] = [];
+    const params: string[] = [];
+    if (orgId) {
+      conditions.push("org_id = ?");
+      params.push(orgId);
+    }
+    if (channelId) {
+      conditions.push("channel_id = ?");
+      params.push(channelId);
+    }
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    const rows = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules ${where}
+      ORDER BY enabled DESC, next_at, rowid DESC`).all(...params) as unknown as ScheduleRow[];
     return rows.map(scheduleFromRow);
   }
 
@@ -749,7 +785,7 @@ export class BackgroundStore {
 
   createSchedule(input: ScheduleInput & { requestId: string }, at: number) {
     const {
-      requestId, title, text, startsAt, timeZone, cadence,
+      orgId, requestId, title, text, startsAt, timeZone, cadence,
       channelId = DEFAULT_CHANNEL_ID, targetAgentId, workflowMode = "single", requireApprovalOnWrite = true,
     } = input;
     const existing = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE request_id = ?`)
@@ -758,11 +794,20 @@ export class BackgroundStore {
     assertSchedule(input);
     const count = this.db.prepare("SELECT count(*) AS count FROM task_schedules").get();
     if (Number(count?.count ?? 0) >= MAX_SCHEDULES) throw new Error("定时任务已达上限，删除不再需要的任务后可以继续添加。");
+    let resolvedOrgId: string | null = orgId ?? null;
+    if (!resolvedOrgId && channelId) {
+      const ch = this.db.prepare("SELECT org_id AS orgId FROM channels WHERE id = ?").get(channelId) as { orgId: string | null } | undefined;
+      if (ch?.orgId) resolvedOrgId = ch.orgId;
+    }
+    if (!resolvedOrgId && targetAgentId) {
+      const ag = this.db.prepare("SELECT org_id AS orgId FROM agents WHERE id = ?").get(targetAgentId) as { orgId: string | null } | undefined;
+      if (ag?.orgId) resolvedOrgId = ag.orgId;
+    }
     this.db.prepare(`INSERT INTO task_schedules
-      (id, request_id, title, text, starts_at, time_zone, cadence, enabled, next_at,
+      (id, org_id, request_id, title, text, starts_at, time_zone, cadence, enabled, next_at,
        channel_id, target_agent_id, workflow_mode, require_approval_on_write, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
-      .run(randomUUID(), requestId, title, text, startsAt, timeZone, cadence, startsAt,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
+      .run(randomUUID(), resolvedOrgId, requestId, title, text, startsAt, timeZone, cadence, startsAt,
         channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite), at, at);
     const row = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE request_id = ?`).get(requestId) as ScheduleRow;
     return scheduleFromRow(row);
@@ -825,6 +870,7 @@ export class BackgroundStore {
       const { dueAt, nextAt } = occurrences(schedule, now);
       if (dueAt !== undefined && dueAt >= row.nextAt!) {
         this.createTask({
+          orgId: schedule.orgId,
           requestId: this.occurrenceKey(schedule.id, dueAt), title: schedule.title, text: schedule.text,
           channelId: schedule.channelId ?? DEFAULT_CHANNEL_ID,
           assigneeAgentId: schedule.targetAgentId,

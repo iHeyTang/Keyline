@@ -13,6 +13,7 @@ import {
   type LightBrainConfig, type LightBrainMode, type MailboxKind, type MailboxMessage, type MailboxMessageInput,
   type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentRevision, type MatterDocumentStatus, type MatterEdge,
+  type Organization, type OrganizationInput,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type TaskReview, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind, type WorkspacePolicy,
@@ -196,8 +197,14 @@ type ProviderRow = {
   created_at: number; updated_at: number;
 };
 
+type OrganizationRow = {
+  id: string; slug: string; name: string; mission: string; icon: string; color: string;
+  archived: number; member_count?: number; active_matter_count?: number;
+  created_at: number; updated_at: number;
+};
+
 type AgentRow = {
-  id: string; slug: string; name: string; role_title?: string | null; reports_to_agent_id?: string | null;
+  id: string; org_id?: string | null; slug: string; name: string; role_title?: string | null; reports_to_agent_id?: string | null;
   description: string; avatar_json: string;
   runtime_provider_id: string; runtime_override_json: string | null; system_prompt: string;
   default_cwd: string | null; workspace_policy: WorkspacePolicy; skill_ids_json: string;
@@ -208,7 +215,7 @@ type AgentRow = {
 };
 
 type ChannelRow = {
-  id: string; kind: ChannelKind; title: string; description: string; primary_agent_id: string | null;
+  id: string; org_id?: string | null; kind: ChannelKind; title: string; description: string; primary_agent_id: string | null;
   default_cwd: string | null; guardrails_json: string; pinned: number; archived: number;
   last_activity_at: number; created_at: number; updated_at: number;
 };
@@ -262,12 +269,29 @@ function providerFromRow(row: ProviderRow): RuntimeProviderRecord {
   };
 }
 
+function organizationFromRow(row: OrganizationRow): Organization {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    mission: row.mission,
+    ...(row.icon ? { icon: row.icon } : {}),
+    ...(row.color ? { color: row.color } : {}),
+    ...(typeof row.member_count === "number" ? { memberCount: Number(row.member_count) } : {}),
+    ...(typeof row.active_matter_count === "number" ? { activeMatterCount: Number(row.active_matter_count) } : {}),
+    archived: Boolean(row.archived),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function agentFromRow(row: AgentRow): AgentProfile {
   const contextRules = row.context_rules_json
     ? normalizeContextRules(parseJson<unknown>(row.context_rules_json, null))
     : undefined;
   return {
     id: row.id,
+    ...(row.org_id ? { orgId: row.org_id } : {}),
     slug: row.slug,
     name: row.name,
     ...(row.role_title ? { roleTitle: row.role_title } : {}),
@@ -404,6 +428,18 @@ export class WorkspaceStore {
 
   initialize() {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS organizations (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        mission TEXT NOT NULL DEFAULT '',
+        icon TEXT NOT NULL DEFAULT 'sparkles',
+        color TEXT NOT NULL DEFAULT '#18181b',
+        archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
       CREATE TABLE IF NOT EXISTS runtime_providers (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -420,7 +456,7 @@ export class WorkspaceStore {
 
       CREATE TABLE IF NOT EXISTS agents (
         id TEXT PRIMARY KEY,
-        slug TEXT NOT NULL UNIQUE,
+        slug TEXT NOT NULL,
         name TEXT NOT NULL,
         description TEXT NOT NULL,
         avatar_json TEXT NOT NULL,
@@ -782,7 +818,126 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS matter_docs_root_idx ON matter_documents(root_task_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS matter_docs_status_idx ON matter_documents(kind, status, updated_at DESC);
       CREATE INDEX IF NOT EXISTS matter_doc_revs_idx ON matter_document_revisions(document_id, revision DESC);
+      CREATE INDEX IF NOT EXISTS organizations_order_idx ON organizations(archived, updated_at DESC);
     `);
+
+    const ensureOrgCol = (table: string) => {
+      const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+      if (!cols.some(({ name }) => name === "org_id")) {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN org_id TEXT`);
+      }
+    };
+    ensureOrgCol("agents");
+    ensureOrgCol("channels");
+    ensureOrgCol("goals");
+    ensureOrgCol("matter_documents");
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
+      CREATE INDEX IF NOT EXISTS channels_org_idx ON channels(org_id, archived, pinned DESC, last_activity_at DESC);
+      CREATE INDEX IF NOT EXISTS goals_org_idx ON goals(org_id, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS matter_docs_org_idx ON matter_documents(org_id, updated_at DESC);
+    `);
+  }
+
+  /**
+   * Rebuilds legacy `agents` tables that still have a global `slug TEXT NOT NULL UNIQUE`
+   * constraint so each organization can independently use clean slugs like `@lead` or `@coder`.
+   * Must be called with `PRAGMA foreign_keys = OFF` outside an active transaction.
+   */
+  ensurePerOrgAgentSlugSchema() {
+    const ddl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get() as { sql?: string } | undefined)?.sql ?? "");
+    if (!ddl || !/\bslug\s+TEXT\s+NOT\s+NULL\s+UNIQUE\b/i.test(ddl)) return;
+    const cols = (this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[]).map((c) => c.name);
+    const has = (name: string) => cols.includes(name);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.exec(`
+        CREATE TABLE agents_v7 (
+          id TEXT PRIMARY KEY,
+          slug TEXT NOT NULL,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL,
+          avatar_json TEXT NOT NULL,
+          runtime_provider_id TEXT NOT NULL REFERENCES runtime_providers(id),
+          runtime_override_json TEXT,
+          system_prompt TEXT NOT NULL DEFAULT '',
+          default_cwd TEXT,
+          workspace_policy TEXT NOT NULL DEFAULT 'isolated_dir'
+            CHECK(workspace_policy IN ('shared', 'isolated_dir', 'git_worktree')),
+          skill_ids_json TEXT NOT NULL DEFAULT '[]',
+          extension_ids_json TEXT NOT NULL DEFAULT '[]',
+          mcp_policy_json TEXT NOT NULL,
+          memory_mode TEXT NOT NULL DEFAULT 'shared_global'
+            CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
+          max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
+          is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
+          archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          role_title TEXT NOT NULL DEFAULT '',
+          reports_to_agent_id TEXT,
+          context_rules_json TEXT NOT NULL DEFAULT '{}',
+          is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1)),
+          monthly_budget_usd REAL,
+          org_id TEXT
+        ) STRICT;
+        INSERT INTO agents_v7 (
+          id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
+          system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
+          mcp_policy_json, memory_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
+          role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd, org_id
+        )
+        SELECT
+          id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
+          system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
+          mcp_policy_json, memory_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
+          ${has("role_title") ? "role_title" : "''"},
+          ${has("reports_to_agent_id") ? "reports_to_agent_id" : "NULL"},
+          ${has("context_rules_json") ? "context_rules_json" : "'{}'"},
+          ${has("is_secretary") ? "is_secretary" : "0"},
+          ${has("monthly_budget_usd") ? "monthly_budget_usd" : "NULL"},
+          ${has("org_id") ? "org_id" : "NULL"}
+        FROM agents;
+        DROP TABLE agents;
+        ALTER TABLE agents_v7 RENAME TO agents;
+        CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
+      `);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  migrateLegacyDataToDefaultOrgIfNeeded(at = Date.now()) {
+    const existingOrgCount = Number(
+      (this.db.prepare("SELECT COUNT(*) AS n FROM organizations").get() as { n: number } | undefined)?.n ?? 0,
+    );
+    if (existingOrgCount > 0) return;
+
+    const runCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM runs").get() as { n: number } | undefined)?.n ?? 0);
+    const taskCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM background_tasks").get() as { n: number } | undefined)?.n ?? 0);
+    const goalCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM goals").get() as { n: number } | undefined)?.n ?? 0);
+    const customAgentCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM agents WHERE is_builtin = 0").get() as { n: number } | undefined)?.n ?? 0);
+
+    if (runCount === 0 && taskCount === 0 && goalCount === 0 && customAgentCount === 0) {
+      return;
+    }
+
+    const defaultOrgId = "org:default";
+    this.db.prepare(`INSERT OR IGNORE INTO organizations
+      (id, slug, name, mission, icon, color, archived, created_at, updated_at)
+      VALUES (?, 'default', '默认工作区', '', 'sparkles', '#18181b', 0, ?, ?)`)
+      .run(defaultOrgId, at, at);
+    this.db.prepare("UPDATE agents SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
+    this.db.prepare("UPDATE channels SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
+    this.db.prepare("UPDATE goals SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
+    this.db.prepare("UPDATE background_tasks SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
+    this.db.prepare("UPDATE task_schedules SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
+    this.db.prepare("UPDATE matter_documents SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
+    this.setActiveOrganizationId(defaultOrgId, at);
   }
 
   seedDefaults(at: number) {
@@ -1057,6 +1212,119 @@ export class WorkspaceStore {
     }
   }
 
+  // --- Organizations ---
+
+  listOrganizations(includeArchived = false): Organization[] {
+    const where = includeArchived ? "" : "WHERE o.archived = 0";
+    const rows = this.db.prepare(`SELECT o.*,
+      (SELECT COUNT(*) FROM agents a WHERE a.org_id = o.id AND a.archived = 0) AS member_count,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.org_id = o.id AND t.task_kind = 'matter'
+        AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled')) AS active_matter_count
+      FROM organizations o ${where}
+      ORDER BY o.created_at ASC`).all() as unknown as OrganizationRow[];
+    return rows.map(organizationFromRow);
+  }
+
+  findOrganization(id: string): Organization | undefined {
+    const cleanId = typeof id === "string" ? id.trim() : "";
+    if (!cleanId || !SAFE_ID.test(cleanId)) return undefined;
+    const row = this.db.prepare(`SELECT o.*,
+      (SELECT COUNT(*) FROM agents a WHERE a.org_id = o.id AND a.archived = 0) AS member_count,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.org_id = o.id AND t.task_kind = 'matter'
+        AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled')) AS active_matter_count
+      FROM organizations o WHERE o.id = ?`).get(cleanId) as OrganizationRow | undefined;
+    return row ? organizationFromRow(row) : undefined;
+  }
+
+  getOrganization(id: string): Organization {
+    const org = this.findOrganization(id);
+    if (!org) throw new Error("找不到这个组织。");
+    return org;
+  }
+
+  getActiveOrganizationId(): string | null {
+    const row = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = 'active_org_id'")
+      .get() as { value_json: string } | undefined;
+    const stored = row ? parseJson<unknown>(row.value_json, null) : null;
+    if (typeof stored === "string" && stored.trim()) {
+      const existing = this.findOrganization(stored.trim());
+      if (existing && !existing.archived) return existing.id;
+    }
+    const first = this.db.prepare("SELECT id FROM organizations WHERE archived = 0 ORDER BY created_at ASC LIMIT 1")
+      .get() as { id: string } | undefined;
+    return first?.id ?? null;
+  }
+
+  setActiveOrganizationId(orgId: string | null, at = Date.now()): string | null {
+    if (orgId === null) {
+      this.db.prepare("DELETE FROM agent_workspace_settings WHERE key = 'active_org_id'").run();
+      return null;
+    }
+    const org = this.getOrganization(orgId);
+    if (org.archived) throw new Error("已归档的组织不能设为当前工作区。");
+    this.db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
+      VALUES ('active_org_id', ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+      .run(JSON.stringify(org.id), at);
+    return org.id;
+  }
+
+  upsertOrganization(input: OrganizationInput, at = Date.now()): Organization {
+    const id = input.id ? assertId(input.id, "组织标识") : `org:${randomUUID().slice(0, 10)}`;
+    const existing = this.findOrganization(id);
+    const name = assertText(input.name, "组织名称", 80);
+    const mission = assertText(input.mission ?? existing?.mission ?? "", "组织使命", 2_000, true);
+    const icon = typeof input.icon === "string" && input.icon.trim()
+      ? input.icon.trim().slice(0, 32)
+      : (existing?.icon ?? "sparkles");
+    const color = typeof input.color === "string" && /^#[0-9a-f]{6}$/i.test(input.color.trim())
+      ? input.color.trim()
+      : (existing?.color ?? "#18181b");
+
+    let slug = typeof input.slug === "string" ? input.slug.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) : "";
+    if (!slug) {
+      const ascii = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
+      slug = existing?.slug || ascii || `org-${id.replace(/^org:/, "").slice(0, 8)}`;
+    }
+    if (!SAFE_SLUG.test(slug)) slug = `org-${randomUUID().slice(0, 8)}`;
+    const collision = this.db.prepare("SELECT id FROM organizations WHERE slug = ? AND id != ?").get(slug, id);
+    if (collision) {
+      slug = `${slug.slice(0, 22)}-${randomUUID().slice(0, 6)}`;
+    }
+
+    this.db.prepare(`INSERT INTO organizations
+      (id, slug, name, mission, icon, color, archived, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        slug = excluded.slug, name = excluded.name, mission = excluded.mission,
+        icon = excluded.icon, color = excluded.color, archived = 0, updated_at = excluded.updated_at`)
+      .run(id, slug, name, mission, icon, color, existing?.createdAt ?? at, at);
+
+    const shouldActivate = input.activate !== undefined ? input.activate : !existing;
+    if (shouldActivate) {
+      this.setActiveOrganizationId(id, at);
+    }
+    return this.getOrganization(id);
+  }
+
+  deleteOrganization(id: string, at = Date.now()): { deleted: boolean; nextActiveOrgId: string | null } {
+    const cleanId = assertId(id, "组织标识");
+    const existing = this.findOrganization(cleanId);
+    if (!existing || existing.archived) {
+      return { deleted: false, nextActiveOrgId: this.getActiveOrganizationId() };
+    }
+    this.db.prepare("UPDATE organizations SET archived = 1, updated_at = ? WHERE id = ?").run(at, cleanId);
+    const currentActive = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = 'active_org_id'")
+      .get() as { value_json: string } | undefined;
+    const stored = currentActive ? parseJson<unknown>(currentActive.value_json, null) : null;
+    if (stored === cleanId) {
+      const next = this.db.prepare("SELECT id FROM organizations WHERE archived = 0 ORDER BY created_at ASC LIMIT 1")
+        .get() as { id: string } | undefined;
+      this.setActiveOrganizationId(next?.id ?? null, at);
+    }
+    return { deleted: true, nextActiveOrgId: this.getActiveOrganizationId() };
+  }
+
   // --- Runtime Providers ---
 
   listProviders(): RuntimeProviderRecord[] {
@@ -1110,10 +1378,19 @@ export class WorkspaceStore {
 
   // --- Agents ---
 
-  listAgents(includeArchived = false): AgentProfile[] {
+  listAgents(includeArchived = false, orgId?: string): AgentProfile[] {
+    const conditions: string[] = [];
+    const params: (string | number)[] = [];
+    if (!includeArchived) conditions.push("archived = 0");
+    if (orgId) {
+      conditions.push("org_id = ?");
+      params.push(orgId);
+    }
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const rows = this.db.prepare(`SELECT * FROM agents
-      ${includeArchived ? "" : "WHERE archived = 0"}
-      ORDER BY (id = ?) DESC, is_builtin DESC, created_at ASC`).all(DEFAULT_AGENT_ID) as unknown as AgentRow[];
+      ${where}
+      ORDER BY (id = ?) DESC, is_secretary DESC, is_builtin DESC, created_at ASC`)
+      .all(...params, DEFAULT_AGENT_ID) as unknown as AgentRow[];
     return rows.map(agentFromRow);
   }
 
@@ -1123,11 +1400,35 @@ export class WorkspaceStore {
     return agentFromRow(row);
   }
 
-  getAgentBySlug(slug: string): AgentProfile | undefined {
+  getAgentBySlug(slug: string, orgId?: string): AgentProfile | undefined {
     const normalized = typeof slug === "string" ? slug.trim().toLowerCase() : "";
     if (!SAFE_SLUG.test(normalized)) return undefined;
-    const row = this.db.prepare("SELECT * FROM agents WHERE slug = ?").get(normalized) as AgentRow | undefined;
+    const row = (orgId
+      ? this.db.prepare("SELECT * FROM agents WHERE slug = ? AND org_id = ? LIMIT 1").get(normalized, orgId)
+      : this.db.prepare("SELECT * FROM agents WHERE slug = ? LIMIT 1").get(normalized)) as AgentRow | undefined;
     return row ? agentFromRow(row) : undefined;
+  }
+
+  ensureAgentDirectChannel(agent: AgentProfile, at = Date.now()): Channel {
+    const existing = (agent.orgId
+      ? this.db.prepare(`SELECT * FROM channels
+          WHERE kind = 'direct' AND archived = 0 AND primary_agent_id = ? AND org_id = ?
+            AND substr(id, 1, 12) != 'channel:sec:' AND substr(id, 1, 14) != 'channel:topic:'
+          ORDER BY last_activity_at DESC LIMIT 1`).get(agent.id, agent.orgId)
+      : this.db.prepare(`SELECT * FROM channels
+          WHERE kind = 'direct' AND archived = 0 AND primary_agent_id = ?
+            AND substr(id, 1, 12) != 'channel:sec:' AND substr(id, 1, 14) != 'channel:topic:'
+          ORDER BY last_activity_at DESC LIMIT 1`).get(agent.id)) as ChannelRow | undefined;
+    if (existing) return this.attachMembers(existing);
+    return this.createChannel({
+      ...(agent.orgId ? { orgId: agent.orgId } : {}),
+      kind: "direct",
+      title: agent.name,
+      description: agent.description || agent.roleTitle || `与「${agent.name}」的对话`,
+      primaryAgentId: agent.id,
+      defaultCwd: agent.defaultCwd,
+      pinned: true,
+    }, at);
   }
 
   upsertAgent(input: AgentProfileInput, at = Date.now()): AgentProfile {
@@ -1161,34 +1462,52 @@ export class WorkspaceStore {
     const extensionIds = assertStringArray(input.extensionIds, "扩展白名单");
     const mcpPolicy = normalizeMcpPolicy(input.mcpPolicy);
     const contextRules = normalizeContextRules(input.contextRules);
-    const existingRow = this.db.prepare("SELECT role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd FROM agents WHERE id = ?")
+    const existingRow = this.db.prepare("SELECT org_id, role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd FROM agents WHERE id = ?")
       .get(id) as {
-        role_title?: string | null; reports_to_agent_id?: string | null; context_rules_json?: string | null;
+        org_id?: string | null; role_title?: string | null; reports_to_agent_id?: string | null; context_rules_json?: string | null;
         is_secretary?: number; monthly_budget_usd?: number | null;
       } | undefined;
+    const finalOrgId = input.orgId !== undefined
+      ? (input.orgId ? assertId(input.orgId, "组织标识") : null)
+      : (existingRow?.org_id ?? null);
+    if (finalOrgId) this.getOrganization(finalOrgId);
     const finalRoleTitle = input.roleTitle !== undefined ? roleTitle : (existingRow?.role_title ?? "");
     const finalReportsTo = input.reportsToAgentId !== undefined ? reportsToAgentId : (existingRow?.reports_to_agent_id ?? null);
     const finalContextRulesJson = input.contextRules !== undefined
       ? JSON.stringify(contextRules ?? {})
       : (existingRow?.context_rules_json ?? "{}");
-    const finalIsSecretary = input.isSecretary !== undefined ? Number(Boolean(input.isSecretary)) : (existingRow?.is_secretary ?? 0);
+
+    // If creating the first active agent in an organization, automatically designate it as the org's default anchor.
+    let finalIsSecretary = input.isSecretary !== undefined ? Number(Boolean(input.isSecretary)) : (existingRow?.is_secretary ?? 0);
+    if (!existingRow && finalOrgId && input.isSecretary === undefined) {
+      const hasOrgSecretary = this.db.prepare(
+        "SELECT 1 FROM agents WHERE org_id = ? AND archived = 0 AND is_secretary = 1 LIMIT 1",
+      ).get(finalOrgId);
+      if (!hasOrgSecretary) finalIsSecretary = 1;
+    }
+
     const finalMonthlyBudget = input.monthlyBudgetUsd !== undefined
       ? (typeof input.monthlyBudgetUsd === "number" && Number.isFinite(input.monthlyBudgetUsd) && input.monthlyBudgetUsd >= 0 ? input.monthlyBudgetUsd : null)
       : (existingRow?.monthly_budget_usd ?? null);
 
-    const existingSlug = this.db.prepare("SELECT id FROM agents WHERE slug = ? AND id != ?").get(slug, id);
+    const existingSlug = this.db.prepare(
+      "SELECT id FROM agents WHERE slug = ? AND COALESCE(org_id, '') = COALESCE(?, '') AND id != ?",
+    ).get(slug, finalOrgId, id);
     if (existingSlug) throw new Error(`短名 @${slug} 已被其他智能体使用。`);
 
     if (finalIsSecretary === 1) {
-      this.db.prepare("UPDATE agents SET is_secretary = 0 WHERE id != ? AND is_secretary = 1").run(id);
+      this.db.prepare(
+        "UPDATE agents SET is_secretary = 0 WHERE id != ? AND is_secretary = 1 AND COALESCE(org_id, '') = COALESCE(?, '')",
+      ).run(id, finalOrgId);
     }
 
     this.db.prepare(`INSERT INTO agents
-      (id, slug, name, role_title, reports_to_agent_id, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
+      (id, org_id, slug, name, role_title, reports_to_agent_id, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
        default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, memory_mode,
        max_concurrency, is_secretary, monthly_budget_usd, is_builtin, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
+        org_id = COALESCE(excluded.org_id, agents.org_id),
         slug = excluded.slug, name = excluded.name, role_title = excluded.role_title,
         reports_to_agent_id = excluded.reports_to_agent_id, description = excluded.description,
         avatar_json = excluded.avatar_json, runtime_provider_id = excluded.runtime_provider_id,
@@ -1199,45 +1518,70 @@ export class WorkspaceStore {
         memory_mode = excluded.memory_mode, max_concurrency = excluded.max_concurrency,
         is_secretary = excluded.is_secretary, monthly_budget_usd = excluded.monthly_budget_usd,
         updated_at = excluded.updated_at`)
-      .run(id, slug, name, finalRoleTitle, finalReportsTo, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
+      .run(id, finalOrgId, slug, name, finalRoleTitle, finalReportsTo, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
         systemPrompt, defaultCwd, workspacePolicy, JSON.stringify(skillIds), JSON.stringify(extensionIds),
         JSON.stringify(mcpPolicy), finalContextRulesJson, memoryMode, maxConcurrency, finalIsSecretary, finalMonthlyBudget, at, at);
+    const saved = this.getAgent(id);
     if (finalIsSecretary === 1) {
-      this.syncSecretaryChannels(id, at);
+      this.syncSecretaryChannels(id, at, saved.orgId);
     }
-    return this.getAgent(id);
+    if (saved.orgId && !existingRow) {
+      this.ensureAgentDirectChannel(saved, at);
+    }
+    return saved;
   }
 
-  private syncSecretaryChannels(secretaryAgentId: string, at: number) {
-    this.db.prepare(`UPDATE channels SET primary_agent_id = ?, updated_at = ?
-      WHERE id = ? OR substr(id, 1, 12) = 'channel:sec:'`).run(secretaryAgentId, at, DEFAULT_SECRETARY_CHANNEL_ID);
+  private syncSecretaryChannels(secretaryAgentId: string, at: number, orgId?: string) {
+    if (orgId) {
+      this.db.prepare(`UPDATE channels SET primary_agent_id = ?, updated_at = ?
+        WHERE org_id = ? AND (id = ? OR substr(id, 1, 12) = 'channel:sec:')`).run(secretaryAgentId, at, orgId, DEFAULT_SECRETARY_CHANNEL_ID);
+    } else {
+      this.db.prepare(`UPDATE channels SET primary_agent_id = ?, updated_at = ?
+        WHERE id = ? OR substr(id, 1, 12) = 'channel:sec:'`).run(secretaryAgentId, at, DEFAULT_SECRETARY_CHANNEL_ID);
+    }
   }
 
-  getSecretaryAgent(): AgentProfile {
+  findSecretaryAgent(orgId?: string): AgentProfile | undefined {
+    if (orgId) {
+      const row = this.db.prepare("SELECT * FROM agents WHERE org_id = ? AND is_secretary = 1 AND archived = 0 LIMIT 1")
+        .get(orgId) as AgentRow | undefined;
+      if (row) return agentFromRow(row);
+      const first = this.db.prepare("SELECT * FROM agents WHERE org_id = ? AND archived = 0 ORDER BY created_at ASC LIMIT 1")
+        .get(orgId) as AgentRow | undefined;
+      return first ? agentFromRow(first) : undefined;
+    }
     const row = this.db.prepare("SELECT * FROM agents WHERE is_secretary = 1 AND archived = 0 LIMIT 1").get() as AgentRow | undefined;
     if (row) return agentFromRow(row);
     const fallback = this.db.prepare("SELECT * FROM agents WHERE id IN (?, ?) ORDER BY (id = ?) DESC LIMIT 1")
       .get(DEFAULT_SECRETARY_AGENT_ID, DEFAULT_AGENT_ID, DEFAULT_SECRETARY_AGENT_ID) as AgentRow | undefined;
     if (fallback) return agentFromRow(fallback);
     const first = this.db.prepare("SELECT * FROM agents WHERE archived = 0 ORDER BY created_at ASC LIMIT 1").get() as AgentRow | undefined;
-    if (!first) throw new Error("尚未配置任何可用智能体。");
-    return agentFromRow(first);
+    return first ? agentFromRow(first) : undefined;
+  }
+
+  getSecretaryAgent(orgId?: string): AgentProfile {
+    const found = this.findSecretaryAgent(orgId);
+    if (!found) throw new Error("尚未配置任何可用智能体。");
+    return found;
   }
 
   setSecretaryAgent(agentId: string, at = Date.now()): AgentProfile {
     const id = assertId(agentId, "总秘书智能体标识");
     const target = this.getAgent(id);
     if (target.archived) throw new Error("已归档的智能体不能设为总秘书。");
-    this.db.prepare("UPDATE agents SET is_secretary = 0, updated_at = ? WHERE is_secretary = 1 AND id != ?").run(at, id);
+    this.db.prepare(
+      "UPDATE agents SET is_secretary = 0, updated_at = ? WHERE is_secretary = 1 AND id != ? AND COALESCE(org_id, '') = COALESCE(?, '')",
+    ).run(at, id, target.orgId ?? null);
     this.db.prepare("UPDATE agents SET is_secretary = 1, updated_at = ? WHERE id = ?").run(at, id);
-    this.syncSecretaryChannels(id, at);
+    this.syncSecretaryChannels(id, at, target.orgId);
     return this.getAgent(id);
   }
 
-  createSecretaryTopic(title?: string, at = Date.now()): Channel {
-    const secretary = this.getSecretaryAgent();
+  createSecretaryTopic(title?: string, at = Date.now(), orgId?: string): Channel {
+    const secretary = this.getSecretaryAgent(orgId);
     const cleanTitle = title?.trim() ? assertText(title, "对话主题", 160) : `新对话 · ${new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}`;
     return this.createChannel({
+      ...(orgId ?? secretary.orgId ? { orgId: orgId ?? secretary.orgId } : {}),
       id: `channel:sec:${randomUUID().slice(0, 12)}`,
       kind: "direct",
       title: cleanTitle,
@@ -1258,20 +1602,29 @@ export class WorkspaceStore {
 
   setAgentArchived(id: string, archived: boolean, at = Date.now()): AgentProfile {
     const agentId = assertId(id, "智能体标识");
-    if (agentId === DEFAULT_AGENT_ID && archived) throw new Error("默认通用助手不能归档。");
+    const current = this.getAgent(agentId);
+    if (agentId === DEFAULT_AGENT_ID && !current.orgId && archived) throw new Error("默认通用助手不能归档。");
     if (typeof archived !== "boolean") throw new Error("归档状态无效。");
     const updated = this.db.prepare("UPDATE agents SET archived = ?, updated_at = ? WHERE id = ?")
       .run(Number(archived), at, agentId);
     if (updated.changes !== 1) throw new Error("找不到这个智能体。");
     if (archived) {
-      // If the archived agent was previously bound as default router/channel primary, rebind cleanly to an active agent.
+      // If the archived agent was previously bound as default router/channel primary, rebind cleanly within the same org.
       this.db.prepare("UPDATE agents SET is_secretary = 0, updated_at = ? WHERE id = ? AND is_secretary = 1")
         .run(at, agentId);
-      const nextPrimary = this.db.prepare("SELECT id FROM agents WHERE archived = 0 ORDER BY created_at ASC LIMIT 1")
-        .get() as { id: string } | undefined;
+      const nextPrimary = (current.orgId
+        ? this.db.prepare("SELECT id FROM agents WHERE org_id = ? AND archived = 0 ORDER BY created_at ASC LIMIT 1").get(current.orgId)
+        : this.db.prepare("SELECT id FROM agents WHERE org_id IS NULL AND archived = 0 ORDER BY created_at ASC LIMIT 1").get()) as { id: string } | undefined;
       if (nextPrimary) {
+        if (current.isSecretary) {
+          this.db.prepare("UPDATE agents SET is_secretary = 1, updated_at = ? WHERE id = ?").run(at, nextPrimary.id);
+        }
         this.db.prepare(`UPDATE channels SET primary_agent_id = ?, updated_at = ?
-          WHERE primary_agent_id = ?`).run(nextPrimary.id, at, agentId);
+          WHERE primary_agent_id = ? AND COALESCE(org_id, '') = COALESCE(?, '')`).run(nextPrimary.id, at, agentId, current.orgId ?? null);
+      } else if (current.orgId) {
+        // Archive canonical direct channels of this archived agent if no other agents remain in the org.
+        this.db.prepare(`UPDATE channels SET archived = 1, updated_at = ?
+          WHERE primary_agent_id = ? AND org_id = ?`).run(at, agentId, current.orgId);
       }
     }
     return this.getAgent(agentId);
@@ -1284,6 +1637,7 @@ export class WorkspaceStore {
       .all(row.id) as unknown as MemberRow[]).map(memberFromRow);
     return {
       id: row.id,
+      ...(row.org_id ? { orgId: row.org_id } : {}),
       kind: row.kind,
       title: row.title,
       description: row.description,
@@ -1299,10 +1653,19 @@ export class WorkspaceStore {
     };
   }
 
-  listChannels(includeArchived = false): Channel[] {
+  listChannels(includeArchived = false, orgId?: string): Channel[] {
+    const conditions: string[] = [];
+    const params: (string | number)[] = [];
+    if (!includeArchived) conditions.push("archived = 0");
+    if (orgId) {
+      conditions.push("org_id = ?");
+      params.push(orgId);
+    }
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const rows = this.db.prepare(`SELECT * FROM channels
-      ${includeArchived ? "" : "WHERE archived = 0"}
-      ORDER BY pinned DESC, (id = ?) DESC, last_activity_at DESC`).all(DEFAULT_CHANNEL_ID) as unknown as ChannelRow[];
+      ${where}
+      ORDER BY pinned DESC, (id = ?) DESC, last_activity_at DESC`)
+      .all(...params, DEFAULT_CHANNEL_ID) as unknown as ChannelRow[];
     return rows.map((row) => this.attachMembers(row));
   }
 
@@ -1317,16 +1680,20 @@ export class WorkspaceStore {
     if (!CHANNEL_KINDS.includes(input.kind)) throw new Error("频道类型无效。");
     const title = assertText(input.title, "频道名称", 160);
     const description = assertText(input.description ?? "", "频道说明", 1_024, true);
+    const explicitOrgId = input.orgId ? assertId(input.orgId, "组织标识") : undefined;
     const primaryAgentId = input.primaryAgentId ? assertId(input.primaryAgentId, "主责智能体标识")
-      : input.kind === "direct" ? DEFAULT_AGENT_ID : this.getSecretaryAgent().id;
-    this.getAgent(primaryAgentId);
+      : (explicitOrgId ? this.getSecretaryAgent(explicitOrgId).id
+        : input.kind === "direct" ? DEFAULT_AGENT_ID : this.getSecretaryAgent().id);
+    const primaryAgent = this.getAgent(primaryAgentId);
+    const finalOrgId = explicitOrgId ?? primaryAgent.orgId ?? null;
+    if (finalOrgId) this.getOrganization(finalOrgId);
     const defaultCwd = assertOptionalPath(input.defaultCwd, "工作目录");
     const guardrails = normalizeGuardrails(input.guardrails);
 
     this.db.prepare(`INSERT INTO channels
-      (id, kind, title, description, primary_agent_id, default_cwd, guardrails_json, pinned, archived, last_activity_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
-      .run(id, input.kind, title, description, primaryAgentId, defaultCwd, JSON.stringify(guardrails),
+      (id, org_id, kind, title, description, primary_agent_id, default_cwd, guardrails_json, pinned, archived, last_activity_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
+      .run(id, finalOrgId, input.kind, title, description, primaryAgentId, defaultCwd, JSON.stringify(guardrails),
         Number(Boolean(input.pinned)), at, at, at);
 
     if (input.kind === "team") {
@@ -1670,9 +2037,13 @@ export class WorkspaceStore {
     return approvalFromRow(row);
   }
 
-  listApprovals(filter: { channelId?: string; rootTaskId?: string; status?: ApprovalStatus; limit?: number } = {}): ApprovalRequest[] {
+  listApprovals(filter: { orgId?: string; channelId?: string; rootTaskId?: string; status?: ApprovalStatus; limit?: number } = {}): ApprovalRequest[] {
     const conditions: string[] = [];
     const params: (string | number)[] = [];
+    if (filter.orgId) {
+      conditions.push("(channel_id IN (SELECT id FROM channels WHERE org_id = ?) OR agent_id IN (SELECT id FROM agents WHERE org_id = ?))");
+      params.push(filter.orgId, filter.orgId);
+    }
     if (filter.channelId) {
       conditions.push("channel_id = ?");
       params.push(assertId(filter.channelId, "频道标识"));
@@ -1836,15 +2207,22 @@ export class WorkspaceStore {
 
   // --- Paperclip Goals & Activity Feed ---
 
-  listGoals(includeArchived = false): GoalRecord[] {
-    const where = includeArchived ? "" : "WHERE g.status != 'archived'";
+  listGoals(includeArchived = false, orgId?: string): GoalRecord[] {
+    const conditions: string[] = [];
+    const params: string[] = [];
+    if (!includeArchived) conditions.push("g.status != 'archived'");
+    if (orgId) {
+      conditions.push("g.org_id = ?");
+      params.push(orgId);
+    }
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const rows = this.db.prepare(`SELECT g.*,
       (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter') AS total_tasks,
       (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter' AND t.status = 'completed') AS completed_tasks,
       (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter' AND t.status IN ('running', 'queued')) AS running_tasks
       FROM goals g ${where}
       ORDER BY CASE g.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 WHEN 'completed' THEN 2 ELSE 3 END, g.updated_at DESC`)
-      .all() as unknown as GoalRow[];
+      .all(...params) as unknown as GoalRow[];
     return rows.map(goalFromRow);
   }
 
@@ -1866,18 +2244,24 @@ export class WorkspaceStore {
     const status = input.status ?? "active";
     if (!GOAL_STATUSES.includes(status)) throw new Error("目标状态无效。");
     const ownerAgentId = input.ownerAgentId ? assertId(input.ownerAgentId, "负责智能体标识") : null;
-    if (ownerAgentId) this.getAgent(ownerAgentId);
+    const ownerAgent = ownerAgentId ? this.getAgent(ownerAgentId) : undefined;
+    const existingGoal = this.db.prepare("SELECT org_id FROM goals WHERE id = ?").get(id) as { org_id?: string | null } | undefined;
+    const finalOrgId = input.orgId !== undefined
+      ? (input.orgId ? assertId(input.orgId, "组织标识") : null)
+      : (existingGoal?.org_id ?? ownerAgent?.orgId ?? null);
+    if (finalOrgId) this.getOrganization(finalOrgId);
     const parentGoalId = input.parentGoalId && input.parentGoalId !== id
       ? assertId(input.parentGoalId, "上级目标标识")
       : null;
     this.db.prepare(`INSERT INTO goals
-      (id, title, description, status, owner_agent_id, parent_goal_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      (id, org_id, title, description, status, owner_agent_id, parent_goal_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
+        org_id = COALESCE(excluded.org_id, goals.org_id),
         title = excluded.title, description = excluded.description, status = excluded.status,
         owner_agent_id = excluded.owner_agent_id, parent_goal_id = excluded.parent_goal_id,
         updated_at = excluded.updated_at`)
-      .run(id, title, description, status, ownerAgentId, parentGoalId, at, at);
+      .run(id, finalOrgId, title, description, status, ownerAgentId, parentGoalId, at, at);
     return this.getGoal(id);
   }
 
@@ -1888,11 +2272,14 @@ export class WorkspaceStore {
     return { deleted: Number(result.changes) > 0 };
   }
 
-  listActivityFeed(limit = 40): ActivityFeedItem[] {
+  listActivityFeed(limit = 40, orgId?: string): ActivityFeedItem[] {
     const cap = Math.max(1, Math.min(100, limit));
     const items: ActivityFeedItem[] = [];
-    const tasks = this.db.prepare(`SELECT id, title, status, assignee_agent_id, channel_id, updated_at, error
-      FROM background_tasks ORDER BY updated_at DESC LIMIT ?`).all(cap) as {
+    const tasks = (orgId
+      ? this.db.prepare(`SELECT id, title, status, assignee_agent_id, channel_id, updated_at, error
+          FROM background_tasks WHERE org_id = ? ORDER BY updated_at DESC LIMIT ?`).all(orgId, cap)
+      : this.db.prepare(`SELECT id, title, status, assignee_agent_id, channel_id, updated_at, error
+          FROM background_tasks ORDER BY updated_at DESC LIMIT ?`).all(cap)) as {
       id: string; title: string; status: string; assignee_agent_id: string | null;
       channel_id: string | null; updated_at: number; error: string | null;
     }[];
@@ -1909,8 +2296,13 @@ export class WorkspaceStore {
         createdAt: t.updated_at,
       });
     }
-    const approvals = this.db.prepare(`SELECT id, title, status, agent_id, channel_id, task_id, created_at
-      FROM approval_requests ORDER BY created_at DESC LIMIT ?`).all(cap) as {
+    const approvals = (orgId
+      ? this.db.prepare(`SELECT id, title, status, agent_id, channel_id, task_id, created_at
+          FROM approval_requests
+          WHERE channel_id IN (SELECT id FROM channels WHERE org_id = ?) OR agent_id IN (SELECT id FROM agents WHERE org_id = ?)
+          ORDER BY created_at DESC LIMIT ?`).all(orgId, orgId, cap)
+      : this.db.prepare(`SELECT id, title, status, agent_id, channel_id, task_id, created_at
+          FROM approval_requests ORDER BY created_at DESC LIMIT ?`).all(cap)) as {
       id: string; title: string; status: string; agent_id: string; channel_id: string; task_id: string | null; created_at: number;
     }[];
     for (const ap of approvals) {
@@ -1925,9 +2317,14 @@ export class WorkspaceStore {
         createdAt: ap.created_at,
       });
     }
-    const reviews = this.db.prepare(`SELECT r.id, r.task_id, r.verdict, r.summary, r.reviewer_agent_id, r.created_at, t.title AS task_title
-      FROM task_reviews r LEFT JOIN background_tasks t ON t.id = r.task_id
-      ORDER BY r.created_at DESC LIMIT ?`).all(cap) as {
+    const reviews = (orgId
+      ? this.db.prepare(`SELECT r.id, r.task_id, r.verdict, r.summary, r.reviewer_agent_id, r.created_at, t.title AS task_title
+          FROM task_reviews r LEFT JOIN background_tasks t ON t.id = r.task_id
+          WHERE t.org_id = ?
+          ORDER BY r.created_at DESC LIMIT ?`).all(orgId, cap)
+      : this.db.prepare(`SELECT r.id, r.task_id, r.verdict, r.summary, r.reviewer_agent_id, r.created_at, t.title AS task_title
+          FROM task_reviews r LEFT JOIN background_tasks t ON t.id = r.task_id
+          ORDER BY r.created_at DESC LIMIT ?`).all(cap)) as {
       id: string; task_id: string; verdict: string; summary: string; reviewer_agent_id: string; created_at: number; task_title: string | null;
     }[];
     for (const rv of reviews) {
@@ -1942,8 +2339,13 @@ export class WorkspaceStore {
         createdAt: rv.created_at,
       });
     }
-    const mail = this.db.prepare(`SELECT id, subject, kind, from_agent_id, channel_id, task_id, created_at
-      FROM agent_mailbox ORDER BY created_at DESC LIMIT ?`).all(cap) as {
+    const mail = (orgId
+      ? this.db.prepare(`SELECT m.id, m.subject, m.kind, m.from_agent_id, m.channel_id, m.task_id, m.created_at
+          FROM agent_mailbox m JOIN channels c ON c.id = m.channel_id
+          WHERE c.org_id = ?
+          ORDER BY m.created_at DESC LIMIT ?`).all(orgId, cap)
+      : this.db.prepare(`SELECT id, subject, kind, from_agent_id, channel_id, task_id, created_at
+          FROM agent_mailbox ORDER BY created_at DESC LIMIT ?`).all(cap)) as {
       id: string; subject: string; kind: string; from_agent_id: string | null; channel_id: string; task_id: string | null; created_at: number;
     }[];
     for (const m of mail) {
@@ -2158,6 +2560,7 @@ export class WorkspaceStore {
      -------------------------------------------------------------------------- */
 
   listDocuments(filter: {
+    orgId?: string;
     channelId?: string;
     rootTaskId?: string;
     kind?: MatterDocumentKind;
@@ -2166,6 +2569,10 @@ export class WorkspaceStore {
   } = {}): MatterDocument[] {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
+    if (filter.orgId) {
+      clauses.push("org_id = ?");
+      params.push(filter.orgId);
+    }
     if (filter.channelId && filter.rootTaskId) {
       clauses.push("(channel_id = ? OR root_task_id = ?)");
       params.push(filter.channelId, filter.rootTaskId);
@@ -2187,7 +2594,7 @@ export class WorkspaceStore {
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const cap = Math.max(1, Math.min(filter.limit ?? 80, 200));
     const rows = this.db.prepare(
-      `SELECT id, channel_id, root_task_id, doc_key, title, kind, format, content, status,
+      `SELECT id, org_id, channel_id, root_task_id, doc_key, title, kind, format, content, status,
               author_type, author_agent_id, source_run_id, current_revision, created_at, updated_at
        FROM matter_documents ${where}
        ORDER BY (kind = 'plan') DESC, updated_at DESC LIMIT ?`,
@@ -2197,7 +2604,7 @@ export class WorkspaceStore {
 
   findDocument(id: string): MatterDocument | undefined {
     const row = this.db.prepare(
-      `SELECT id, channel_id, root_task_id, doc_key, title, kind, format, content, status,
+      `SELECT id, org_id, channel_id, root_task_id, doc_key, title, kind, format, content, status,
               author_type, author_agent_id, source_run_id, current_revision, created_at, updated_at
        FROM matter_documents WHERE id = ?`,
     ).get(id.trim()) as MatterDocumentRow | undefined;
@@ -2219,7 +2626,7 @@ export class WorkspaceStore {
       : `channel:${scope.channelId?.trim() || DEFAULT_SECRETARY_CHANNEL_ID}`;
     const normalizedKey = docKey.trim().toLowerCase();
     const row = this.db.prepare(
-      `SELECT id, channel_id, root_task_id, doc_key, title, kind, format, content, status,
+      `SELECT id, org_id, channel_id, root_task_id, doc_key, title, kind, format, content, status,
               author_type, author_agent_id, source_run_id, current_revision, created_at, updated_at
        FROM matter_documents WHERE scope_key = ? AND doc_key = ?`,
     ).get(scopeKey, normalizedKey) as MatterDocumentRow | undefined;
@@ -2247,6 +2654,19 @@ export class WorkspaceStore {
     const scopeKey = rootTaskId
       ? `matter:${rootTaskId}`
       : `channel:${channelId || DEFAULT_SECRETARY_CHANNEL_ID}`;
+    let resolvedOrgId: string | null = input.orgId ? assertId(input.orgId, "组织标识") : null;
+    if (!resolvedOrgId && channelId) {
+      const ch = this.db.prepare("SELECT org_id FROM channels WHERE id = ?").get(channelId) as { org_id: string | null } | undefined;
+      if (ch?.org_id) resolvedOrgId = ch.org_id;
+    }
+    if (!resolvedOrgId && rootTaskId) {
+      const t = this.db.prepare("SELECT org_id FROM background_tasks WHERE id = ?").get(rootTaskId) as { org_id: string | null } | undefined;
+      if (t?.org_id) resolvedOrgId = t.org_id;
+    }
+    if (!resolvedOrgId && authorAgentId) {
+      const a = this.db.prepare("SELECT org_id FROM agents WHERE id = ?").get(authorAgentId) as { org_id: string | null } | undefined;
+      if (a?.org_id) resolvedOrgId = a.org_id;
+    }
 
     const existing = (input.id ? this.findDocument(input.id) : undefined)
       ?? this.findDocumentByScopeKey({ channelId: channelId ?? undefined, rootTaskId: rootTaskId ?? undefined }, docKey);
@@ -2260,13 +2680,14 @@ export class WorkspaceStore {
       const nextRevision = contentChanged ? existing.currentRevision + 1 : existing.currentRevision;
       this.db.prepare(`
         UPDATE matter_documents
-        SET title = ?, kind = ?, format = ?, content = ?, status = ?,
+        SET org_id = COALESCE(?, org_id),
+            title = ?, kind = ?, format = ?, content = ?, status = ?,
             author_type = ?, author_agent_id = COALESCE(?, author_agent_id),
             source_run_id = COALESCE(?, source_run_id),
             current_revision = ?, updated_at = ?
         WHERE id = ?
       `).run(
-        title, kind, format, content, nextStatus,
+        resolvedOrgId, title, kind, format, content, nextStatus,
         authorType, authorAgentId, sourceRunId,
         nextRevision, at, existing.id,
       );
@@ -2293,11 +2714,11 @@ export class WorkspaceStore {
     const initialStatus: MatterDocumentStatus = input.status ?? (kind === "plan" ? "proposed" : "draft");
     this.db.prepare(`
       INSERT INTO matter_documents (
-        id, scope_key, channel_id, root_task_id, doc_key, title, kind, format, content,
+        id, org_id, scope_key, channel_id, root_task_id, doc_key, title, kind, format, content,
         status, author_type, author_agent_id, source_run_id, current_revision, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `).run(
-      id, scopeKey, channelId, rootTaskId, docKey, title, kind, format, content,
+      id, resolvedOrgId, scopeKey, channelId, rootTaskId, docKey, title, kind, format, content,
       initialStatus, authorType, authorAgentId, sourceRunId, at, at,
     );
     this.db.prepare(`
@@ -2373,6 +2794,7 @@ export class WorkspaceStore {
 
 interface GoalRow {
   id: string;
+  org_id?: string | null;
   title: string;
   description: string;
   status: GoalStatus;
@@ -2388,6 +2810,7 @@ interface GoalRow {
 function goalFromRow(row: GoalRow): GoalRecord {
   return {
     id: row.id,
+    ...(row.org_id ? { orgId: row.org_id } : {}),
     title: row.title,
     description: row.description,
     status: row.status,
@@ -2525,6 +2948,7 @@ function toolRegistryFromRow(row: ToolRegistryRow): ToolRegistryRecord {
 
 interface MatterDocumentRow {
   id: string;
+  org_id?: string | null;
   channel_id: string | null;
   root_task_id: string | null;
   doc_key: string;
@@ -2555,6 +2979,7 @@ interface MatterDocumentRevisionRow {
 function matterDocumentFromRow(row: MatterDocumentRow): MatterDocument {
   return {
     id: row.id,
+    ...(row.org_id ? { orgId: row.org_id } : {}),
     ...(row.channel_id ? { channelId: row.channel_id } : {}),
     ...(row.root_task_id ? { rootTaskId: row.root_task_id } : {}),
     docKey: row.doc_key,

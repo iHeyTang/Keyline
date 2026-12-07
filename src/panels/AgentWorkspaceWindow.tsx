@@ -10,7 +10,7 @@ import {
 import type {
   ActivityFeedItem, AgentContextResource, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact,
   BackgroundTask, Channel, ExtensionHandoff, GoalRecord, GoalStatus, InboxItem, LightBrainConfig,
-  MailboxMessage, MatterDocument, MatterSummary, MatterXray,
+  MailboxMessage, MatterDocument, MatterSummary, MatterXray, Organization,
   Run, RuntimeProviderRecord, Snapshot, TaskSchedule, WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
@@ -30,6 +30,13 @@ import {
 } from "./DocumentSidebar";
 import { InboxView } from "./InboxView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
+import {
+  FirstAgentOnboardingStage,
+  OrgEditModal,
+  OrgOnboardingStage,
+  OrgSwitcher,
+  type FirstAgentPayload,
+} from "./OnboardingFlow";
 import {
   findCanonicalDirectChannel,
   isExpertDirectSelected,
@@ -56,6 +63,8 @@ export interface AgentWorkspaceProps {
 }
 
 interface WorkspaceBundle {
+  organizations?: Organization[];
+  activeOrgId?: string | null;
   channels: Channel[];
   agents: AgentProfile[];
   secretaryAgentId?: string;
@@ -330,6 +339,12 @@ export function AgentWorkspaceWindow({
   });
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [creatingOrg, setCreatingOrg] = useState(false);
+  const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(false);
+  const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
+  const [onboardingBusy, setOnboardingBusy] = useState(false);
+  const [onboardingError, setOnboardingError] = useState("");
+  const [onboardingDiscovering, setOnboardingDiscovering] = useState(false);
 
   const setDocSidebarVisible = useCallback((open: boolean) => {
     setDocSidebarOpen(open);
@@ -341,14 +356,19 @@ export function AgentWorkspaceWindow({
     setDocSidebarVisible(true);
   }, [setDocSidebarVisible]);
 
-  const loadBundle = useCallback(async (targetChannel?: string) => {
+  const loadBundle = useCallback(async (targetChannel?: string, targetOrgId?: string) => {
     const cid = targetChannel ?? channelId;
     try {
-      const next = await workspaceRpc<WorkspaceBundle>("channel_workspace_bundle", { channelId: cid });
+      const next = await workspaceRpc<WorkspaceBundle>("channel_workspace_bundle", {
+        channelId: cid,
+        ...(targetOrgId ? { orgId: targetOrgId } : {}),
+      });
       setBundle(next);
       setError("");
+      return next;
     } catch (failure) {
       setError(errorText(failure));
+      return null;
     }
   }, [channelId]);
 
@@ -433,6 +453,131 @@ export function AgentWorkspaceWindow({
     void invoke("agent_open_link", { url }).catch((failure) => setError(errorText(failure)));
   }, []);
 
+  const organizations = useMemo(() => bundle?.organizations ?? [], [bundle?.organizations]);
+  const activeOrgId = bundle?.activeOrgId ?? null;
+  const activeOrg = useMemo(
+    () => organizations.find((o) => o.id === activeOrgId) ?? organizations[0],
+    [organizations, activeOrgId],
+  );
+  const activeAgents = useMemo(
+    () => (bundle?.agents ?? []).filter((a) => !a.archived),
+    [bundle?.agents],
+  );
+  const needsFirstOrg = Boolean(bundle && organizations.length === 0);
+  const showOrgOnboarding = Boolean(bundle && (needsFirstOrg || creatingOrg) && section !== "settings");
+  const showFirstAgentOnboarding = Boolean(
+    bundle && !showOrgOnboarding && activeOrg && activeAgents.length === 0 && section !== "settings",
+  );
+
+  const handleSelectOrg = useCallback(async (orgId: string) => {
+    setOnboardingError("");
+    setCreatingOrg(false);
+    setXrayMatterId(null);
+    setSelectedTaskId(null);
+    setActiveDocId(null);
+    setDocSidebarVisible(false);
+    try {
+      await workspaceRpc("organization_set_active", { orgId });
+      const next = await loadBundle("", orgId);
+      const nextCh = next ? resolveActiveDirectChannel(next.channels, "", next.agents) : undefined;
+      if (nextCh) setChannelId(nextCh.id);
+      if (section === "settings") setSection("tasks");
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, section, setChannelId, setDocSidebarVisible, setSection]);
+
+  const handleCreateOrg = useCallback(async (payload: { name: string; mission: string; color: string }) => {
+    setOnboardingBusy(true);
+    setOnboardingError("");
+    try {
+      const created = await workspaceRpc<Organization>("organization_upsert", {
+        name: payload.name,
+        mission: payload.mission,
+        color: payload.color,
+        activate: true,
+      });
+      setCreatingOrg(false);
+      setXrayMatterId(null);
+      setSelectedTaskId(null);
+      setActiveDocId(null);
+      setDocSidebarVisible(false);
+      await loadBundle("", created.id);
+      setSection("chat");
+    } catch (failure) {
+      setOnboardingError(errorText(failure));
+    } finally {
+      setOnboardingBusy(false);
+    }
+  }, [loadBundle, setDocSidebarVisible, setSection]);
+
+  const handleSaveOrgEdit = useCallback(async (payload: { id: string; name: string; mission: string; color: string }) => {
+    await workspaceRpc<Organization>("organization_upsert", {
+      id: payload.id,
+      name: payload.name,
+      mission: payload.mission,
+      color: payload.color,
+      activate: false,
+    });
+    await loadBundle();
+  }, [loadBundle]);
+
+  const handleDeleteOrg = useCallback(async (id: string) => {
+    const res = await workspaceRpc<{ deleted: boolean; nextActiveOrgId: string | null }>("organization_delete", { id });
+    setXrayMatterId(null);
+    setSelectedTaskId(null);
+    setActiveDocId(null);
+    setDocSidebarVisible(false);
+    setCreatingOrg(false);
+    const next = await loadBundle("", res.nextActiveOrgId ?? undefined);
+    const nextCh = next ? resolveActiveDirectChannel(next.channels, "", next.agents) : undefined;
+    if (nextCh) setChannelId(nextCh.id);
+  }, [loadBundle, setChannelId, setDocSidebarVisible]);
+
+  const handleCreateFirstAgent = useCallback(async (payload: FirstAgentPayload, destination: "chat" | "tasks") => {
+    if (!activeOrg) return;
+    setOnboardingBusy(true);
+    setOnboardingError("");
+    try {
+      const created = await workspaceRpc<AgentProfile>("agent_upsert", {
+        orgId: activeOrg.id,
+        name: payload.name,
+        slug: payload.slug,
+        roleTitle: payload.roleTitle,
+        description: payload.description,
+        systemPrompt: payload.systemPrompt,
+        runtimeProviderId: payload.runtimeProviderId,
+        avatar: { icon: "sparkles", color: payload.color },
+        workspacePolicy: "isolated_dir",
+        memoryMode: "read_global_write_private",
+        isSecretary: true,
+      });
+      const next = await loadBundle("", activeOrg.id);
+      const direct = next
+        ? (findCanonicalDirectChannel(next.channels, created.id) ?? next.channels[0])
+        : undefined;
+      if (direct) setChannelId(direct.id);
+      setSection(destination);
+      if (destination === "chat") {
+        requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+      }
+    } catch (failure) {
+      setOnboardingError(errorText(failure));
+    } finally {
+      setOnboardingBusy(false);
+    }
+  }, [activeOrg, loadBundle, setChannelId, setSection]);
+
+  const handleOnboardingDiscoverRuntimes = useCallback(async () => {
+    setOnboardingDiscovering(true);
+    try {
+      await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover");
+      await loadBundle();
+    } catch { /* non-fatal */ } finally {
+      setOnboardingDiscovering(false);
+    }
+  }, [loadBundle]);
+
   const ensureDirectChannel = useCallback(async (agent: AgentProfile): Promise<string> => {
     const existing = findCanonicalDirectChannel(bundle?.channels ?? [], agent.id);
     if (existing) {
@@ -440,6 +585,7 @@ export function AgentWorkspaceWindow({
       return existing.id;
     }
     const created = await workspaceRpc<Channel>("channel_create", {
+      ...(activeOrgId ? { orgId: activeOrgId } : {}),
       kind: "direct",
       title: agent.name,
       description: agent.description,
@@ -449,7 +595,7 @@ export function AgentWorkspaceWindow({
     setChannelId(created.id);
     await loadBundle(created.id);
     return created.id;
-  }, [bundle?.channels, loadBundle, setChannelId]);
+  }, [activeOrgId, bundle?.channels, loadBundle, setChannelId]);
 
   const sendPayload = useCallback(async (payload: AgentDraft, targetChannelId: string) => {
     const text = payload.text.trim();
@@ -697,6 +843,7 @@ export function AgentWorkspaceWindow({
     try {
       const timeLabel = clockFormatter.format(new Date());
       const created = await workspaceRpc<Channel>("channel_create", {
+        ...(activeOrgId ? { orgId: activeOrgId } : {}),
         id: `channel:topic:${crypto.randomUUID().slice(0, 12)}`,
         kind: "direct",
         title: `新对话 · ${timeLabel}`,
@@ -829,6 +976,7 @@ export function AgentWorkspaceWindow({
     try {
       await workspaceRpc<AgentProfile>("agent_upsert", {
         ...(editingAgentId ? { id: editingAgentId } : {}),
+        ...(activeOrgId && !editingAgentId ? { orgId: activeOrgId } : {}),
         name: agentName.trim(),
         slug: agentSlug.trim().toLowerCase(),
         roleTitle: agentRoleTitle.trim(),
@@ -869,10 +1017,11 @@ export function AgentWorkspaceWindow({
     if (!taskTitle.trim() || !taskText.trim()) return;
     try {
       const created = await workspaceRpc<MatterSummary>("matter_create", {
+        ...(activeOrgId ? { orgId: activeOrgId } : {}),
         requestId: crypto.randomUUID(),
         title: taskTitle.trim(),
         text: taskText.trim(),
-        channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
+        ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
         ...(taskAssigneeId ? { ownerAgentId: taskAssigneeId } : {}),
         ...(taskReviewerId ? { reviewerAgentId: taskReviewerId } : {}),
         ...(taskGoalId ? { goalId: taskGoalId } : {}),
@@ -898,6 +1047,7 @@ export function AgentWorkspaceWindow({
     try {
       await workspaceRpc<GoalRecord>("goal_upsert", {
         ...(editingGoalId ? { id: editingGoalId } : {}),
+        ...(activeOrgId ? { orgId: activeOrgId } : {}),
         title: goalTitle.trim(),
         description: goalDesc.trim(),
         status: goalStatus,
@@ -919,6 +1069,7 @@ export function AgentWorkspaceWindow({
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
       await invoke("agent_schedule_create", {
         request: {
+          ...(activeOrgId ? { orgId: activeOrgId } : {}),
           requestId: crypto.randomUUID(),
           title: schedTitle.trim(),
           text: schedText.trim(),
@@ -1048,7 +1199,10 @@ export function AgentWorkspaceWindow({
       const mod = mac ? event.metaKey : event.ctrlKey;
       if (!mod || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
-      if (key === ",") {
+      if (key === "o" && event.shiftKey && organizations.length > 0) {
+        event.preventDefault();
+        setOrgSwitcherOpen((open) => !open);
+      } else if (key === ",") {
         event.preventDefault();
         setSection("settings");
       } else if (key === "1") {
@@ -1076,27 +1230,44 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, setSection]);
+  }, [modal, organizations.length, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
+  const hideSidebar = showOrgOnboarding || (needsFirstOrg && section === "settings");
 
   return (
-    <div className="pp-desk">
+    <div className="pp-desk" data-onboarding={hideSidebar ? "org" : undefined}>
       {/* Unified Full-Width Top Shell Header Bar (macOS Traffic Lights + Continuous Drag Region + Per-View Actions Slot) */}
       <header className="pp-shell-header" data-tauri-drag-region>
         <div className="pp-shell-traffic-spacer" data-tauri-drag-region aria-hidden="true" />
         <div className="pp-shell-header-slot" ref={setHeaderSlotEl} data-tauri-drag-region />
       </header>
 
-      <div className="pp-desk-body">
-        {/* Frameless Native Liquid Glass App Sidebar (Primary Nav + Settings) */}
+      <div className="pp-desk-body" data-full-bleed={hideSidebar || undefined}>
+        {/* Frameless Native Liquid Glass App Sidebar (Org Switcher + Primary Nav + Settings) */}
+        {!hideSidebar && (
         <aside className="pp-sidebar" aria-label="Keyline 主导航">
-          {/* Primary App Navigation (+ New Task / Tasks / Inbox / Chat / Tools / Experts) */}
+          <OrgSwitcher
+            organizations={organizations}
+            activeOrg={activeOrg}
+            open={orgSwitcherOpen}
+            onOpenChange={setOrgSwitcherOpen}
+            onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
+            onCreateNewOrg={() => {
+              setOnboardingError("");
+              setCreatingOrg(true);
+              if (section === "settings") setSection("tasks");
+            }}
+            onEditCurrentOrg={(org) => setEditingOrg(org)}
+          />
+
+          {/* Primary App Navigation (+ New Task / Tasks / Inbox / Chat / Experts) */}
         <div className="pp-sidebar-cta-wrap">
           <button
             type="button"
             className="pp-sidebar-new-task-btn"
-            title="新建顶层任务"
+            title={activeAgents.length === 0 ? "请先为当前组织添加第一位智能体" : "新建顶层任务"}
+            disabled={activeAgents.length === 0}
             onClick={() => openNewTaskModal()}
           >
             <span aria-hidden="true">+</span>
@@ -1109,7 +1280,8 @@ export function AgentWorkspaceWindow({
             type="button"
             className="pp-nav-item"
             title={`任务列表 (${macShortcut}1)`}
-            aria-current={section === "tasks" ? "page" : undefined}
+            aria-current={!showFirstAgentOnboarding && section === "tasks" ? "page" : undefined}
+            disabled={activeAgents.length === 0}
             onClick={() => {
               setXrayMatterId(null);
               setSection("tasks");
@@ -1124,7 +1296,8 @@ export function AgentWorkspaceWindow({
             type="button"
             className="pp-nav-item"
             title={`收件箱 (${macShortcut}2)`}
-            aria-current={section === "inbox" ? "page" : undefined}
+            aria-current={!showFirstAgentOnboarding && section === "inbox" ? "page" : undefined}
+            disabled={activeAgents.length === 0}
             onClick={() => setSection("inbox")}
           >
             <NavIcon kind="inbox" />
@@ -1140,7 +1313,8 @@ export function AgentWorkspaceWindow({
             type="button"
             className="pp-nav-item"
             title={`对话 (${macShortcut}3)`}
-            aria-current={section === "chat" ? "page" : undefined}
+            aria-current={!showFirstAgentOnboarding && section === "chat" ? "page" : undefined}
+            disabled={activeAgents.length === 0}
             onClick={() => setSection("chat")}
           >
             <NavIcon kind="chat" />
@@ -1151,7 +1325,8 @@ export function AgentWorkspaceWindow({
             type="button"
             className="pp-nav-item"
             title={`专家 (${macShortcut}4)`}
-            aria-current={section === "team" ? "page" : undefined}
+            aria-current={!showFirstAgentOnboarding && section === "team" ? "page" : undefined}
+            disabled={activeAgents.length === 0}
             onClick={() => setSection("team")}
           >
             <NavIcon kind="team" />
@@ -1177,22 +1352,56 @@ export function AgentWorkspaceWindow({
           </button>
         </div>
       </aside>
+      )}
 
       {/* Main Content Stage */}
       <main className="pp-main">
         <DeskHeaderProvider slot={headerSlotEl}>
-        {section === "inbox" && (
+        {showOrgOnboarding && (
+          <OrgOnboardingStage
+            isFirstOrg={needsFirstOrg}
+            submitting={onboardingBusy}
+            error={onboardingError}
+            onCreateOrg={handleCreateOrg}
+            onCancel={needsFirstOrg ? undefined : () => {
+              setOnboardingError("");
+              setCreatingOrg(false);
+            }}
+            onOpenSettings={() => {
+              setSettingsPage("ai");
+              setSection("settings");
+            }}
+          />
+        )}
+
+        {showFirstAgentOnboarding && activeOrg && (
+          <FirstAgentOnboardingStage
+            organization={activeOrg}
+            providers={bundle?.providers ?? []}
+            discoveringRuntimes={onboardingDiscovering}
+            submitting={onboardingBusy}
+            error={onboardingError}
+            onDiscoverRuntimes={handleOnboardingDiscoverRuntimes}
+            onOpenSettings={() => {
+              setSettingsPage("ai");
+              setSection("settings");
+            }}
+            onCreateAgent={handleCreateFirstAgent}
+          />
+        )}
+
+        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "inbox" && (
           <InboxView
             pendingItems={inboxItems}
             agents={bundle?.agents ?? []}
-            onRefresh={() => loadBundle()}
+            onRefresh={() => { void loadBundle(); }}
             onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
             onOpenMatter={(rootTaskId) => openMatterXray(rootTaskId, "overview")}
             onOpenLink={openExternalLink}
           />
         )}
 
-        {section === "tasks" && xrayMatterId && (
+        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && xrayMatterId && (
           <MatterXrayView
             xray={xrayByMatter[xrayMatterId]}
             fallbackMatter={matters.find((m) => m.task.id === xrayMatterId)}
@@ -1224,7 +1433,7 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {section === "tasks" && !xrayMatterId && (
+        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && !xrayMatterId && (
           <GoalsTasksView
             goals={bundle?.goals ?? []}
             matters={matters}
@@ -1258,7 +1467,7 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {section === "team" && (
+        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "team" && (
           <TeamOrgView
             agents={bundle?.agents ?? []}
             providers={bundle?.providers ?? []}
@@ -1279,10 +1488,15 @@ export function AgentWorkspaceWindow({
         )}
 
         {section === "settings" && (
-          <SettingsView page={settingsPage} onChangePage={setSettingsPage} />
+          <SettingsView
+            page={settingsPage}
+            onChangePage={setSettingsPage}
+            backLabel={needsFirstOrg ? "返回创建组织" : activeAgents.length === 0 ? "返回添加智能体" : undefined}
+            onBack={(needsFirstOrg || activeAgents.length === 0) ? () => setSection("chat") : undefined}
+          />
         )}
 
-        {section === "chat" && (
+        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "chat" && (
           <div className="pp-view-shell">
             <DeskHeader
               title={currentChannel && isTopicChannel(currentChannel)
@@ -2166,6 +2380,14 @@ export function AgentWorkspaceWindow({
           </form>
         </Modal>
       )}
+
+      <OrgEditModal
+        open={Boolean(editingOrg)}
+        organization={editingOrg}
+        onClose={() => setEditingOrg(null)}
+        onSave={handleSaveOrgEdit}
+        onDelete={handleDeleteOrg}
+      />
     </div>
   );
 }
