@@ -189,8 +189,8 @@ export function OrgOnboardingStage({
   };
 
   return (
-    <div className="pp-onboard-stage">
-      <div className="pp-onboard-scroll">
+    <div className="pp-onboard-stage" data-tauri-drag-region>
+      <div className="pp-onboard-scroll" data-tauri-drag-region>
         <div className="pp-onboard-card">
           <div className="pp-onboard-topbar">
             <div className="pp-onboard-steps" aria-label="引导步骤">
@@ -431,8 +431,8 @@ export function FirstAgentOnboardingStage({
   };
 
   return (
-    <div className="pp-onboard-stage pp-onboard-stage-inorg">
-      <div className="pp-onboard-scroll">
+    <div className="pp-onboard-stage pp-onboard-stage-inorg" data-tauri-drag-region>
+      <div className="pp-onboard-scroll" data-tauri-drag-region>
         <div className="pp-onboard-card pp-onboard-card-wide">
           <div className="pp-onboard-topbar">
             <div className="pp-onboard-steps" aria-label="引导步骤">
