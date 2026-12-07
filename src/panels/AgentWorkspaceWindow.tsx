@@ -11,7 +11,7 @@ import type {
   ActivityFeedItem, AgentContextResource, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact,
   BackgroundTask, Channel, ExtensionHandoff, GoalRecord, GoalStatus, InboxItem, LightBrainConfig,
   MailboxMessage, MatterDocument, MatterSummary, MatterXray,
-  Run, RuntimeProviderRecord, Snapshot, TaskSchedule, ToolRegistryRecord, WorkspacePolicy,
+  Run, RuntimeProviderRecord, Snapshot, TaskSchedule, WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
@@ -22,10 +22,9 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentRunError } from "./AgentRunError";
 import {
   agentCode, agentTone, DecisionCard, GoalsTasksView, MATTER_PHASE_META, SettingsView, TeamOrgView,
-  type CapabilityItem, type CliLogEntry, type SettingsPageId,
+  type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
 import { MatterXrayView, type XrayTab } from "./MatterXrayView";
-import { ToolsCenterView } from "./ToolsCenterView";
 import {
   DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
 } from "./DocumentSidebar";
@@ -42,7 +41,7 @@ import {
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
-export type DeskSection = "chat" | "inbox" | "tasks" | "team" | "capabilities" | "settings";
+export type DeskSection = "chat" | "inbox" | "tasks" | "team" | "settings";
 
 export interface AgentWorkspaceProps {
   embedded?: boolean;
@@ -69,7 +68,6 @@ interface WorkspaceBundle {
   allTasks?: BackgroundTask[];
   schedules?: TaskSchedule[];
   activity?: ActivityFeedItem[];
-  tools?: ToolRegistryRecord[];
   documents?: MatterDocument[];
   inbox?: InboxItem[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
@@ -77,26 +75,18 @@ interface WorkspaceBundle {
 }
 
 interface WorkspaceOpenTarget {
-  section?: DeskSection | "dashboard";
+  section?: DeskSection | "dashboard" | "capabilities";
   settingsPage?: SettingsPageId;
   channelId?: string;
   agentId?: string;
   taskId?: string;
-  toolId?: string;
   draftText?: string;
   sendImmediately?: boolean;
   attachments?: { id: string; name: string; type?: string; contextId?: string; base64?: string }[];
 }
 
-interface ExtensionInventoryRow {
-  id: string;
-  title: string;
-  enabled: boolean;
-  iconDataUrl?: string;
-}
-
-const DEFAULT_SECRETARY_CHANNEL_ID = "channel:secretary";
-const DEFAULT_CHANNEL = DEFAULT_SECRETARY_CHANNEL_ID;
+const DEFAULT_CHANNEL = "channel:general";
+const DEFAULT_SECRETARY_CHANNEL_ID = DEFAULT_CHANNEL;
 const LAST_CHANNEL_KEY = "keyline.agent.v2.lastTopicId";
 const LAST_SECTION_KEY = "keyline.paperclip.section";
 const clockFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -155,7 +145,7 @@ function readStoredChannel() {
 }
 
 function normalizeSection(raw?: string | null): DeskSection {
-  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "team" || raw === "capabilities" || raw === "settings") {
+  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "team" || raw === "settings") {
     return raw;
   }
   return "tasks";
@@ -241,12 +231,6 @@ function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
           <path d="M10 7.5v2.6m0 0H4.8v2.1m5.2-2.1h5.2v2.1" />
         </svg>
       );
-    case "capabilities":
-      return (
-        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M7.5 3.2v3.6m5-3.6v3.6M5 6.8h10v2.6a5 5 0 0 1-10 0V6.8ZM10 14.4v2.6" />
-        </svg>
-      );
   }
 }
 
@@ -258,11 +242,10 @@ export function AgentWorkspaceWindow({
 }: AgentWorkspaceProps = {}) {
   const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : readStoredSection()));
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
-  const [settingsPage, setSettingsPage] = useState<SettingsPageId>("shortcuts");
+  const [settingsPage, setSettingsPage] = useState<SettingsPageId>("ai");
   const convSearchRef = useRef<HTMLInputElement | null>(null);
   const [convQuery, setConvQuery] = useState("");
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
-  const [capabilities, setCapabilities] = useState<CapabilityItem[]>([]);
   const [channelId, setChannelIdState] = useState<string>(() => initialChannelId || readStoredChannel());
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [xrayMatterId, setXrayMatterId] = useState<string | null>(null);
@@ -333,7 +316,7 @@ export function AgentWorkspaceWindow({
   const [goalTitle, setGoalTitle] = useState("");
   const [goalDesc, setGoalDesc] = useState("");
   const [goalStatus, setGoalStatus] = useState<GoalStatus>("active");
-  const [goalOwnerId, setGoalOwnerId] = useState("agent:coordinator");
+  const [goalOwnerId, setGoalOwnerId] = useState("");
 
   // Schedule form state
   const [schedTitle, setSchedTitle] = useState("");
@@ -342,7 +325,6 @@ export function AgentWorkspaceWindow({
   const [schedAgentId, setSchedAgentId] = useState("agent:general");
 
   const [pendingTarget, setPendingTarget] = useState<WorkspaceOpenTarget | null>(null);
-  const [initialToolId, setInitialToolId] = useState<string | null>(null);
   const [docSidebarOpen, setDocSidebarOpen] = useState<boolean>(() => {
     try { return localStorage.getItem("keyline.paperclip.docSidebar") === "1"; } catch { return false; }
   });
@@ -370,29 +352,9 @@ export function AgentWorkspaceWindow({
     }
   }, [channelId]);
 
-  const loadCapabilities = useCallback(async () => {
-    try {
-      const list = await invoke<ExtensionInventoryRow[]>("extension_inventory");
-      if (Array.isArray(list)) {
-        setCapabilities(list.map((item) => ({
-          id: item.id,
-          title: item.title,
-          enabled: item.enabled,
-          iconDataUrl: item.iconDataUrl,
-        })));
-      }
-    } catch { /* non-fatal */ }
-  }, []);
-
   useEffect(() => {
     void loadBundle(channelId);
   }, [channelId, loadBundle]);
-
-  useEffect(() => {
-    void loadCapabilities();
-    const unlisten = listen("keyline-extensions-changed", () => { void loadCapabilities(); });
-    return () => { void unlisten.then((fn) => fn(), () => {}); };
-  }, [loadCapabilities]);
 
   useEffect(() => {
     let mounted = true;
@@ -528,11 +490,6 @@ export function AgentWorkspaceWindow({
         setXrayMatterId(target.taskId);
         setXrayInitialTab("overview");
         setSection("tasks");
-        return;
-      }
-      if (target.toolId) {
-        setInitialToolId(target.toolId);
-        setSection("capabilities");
         return;
       }
       if (target.settingsPage) {
@@ -979,83 +936,6 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  // --- Capability & Micro-Tool Actions ---
-
-  const handleToggleCapability = async (id: string, enabled: boolean) => {
-    try {
-      await invoke("set_extension_enabled", { id, enabled });
-      await loadCapabilities();
-      await workspaceRpc("tool_set_enabled", { id, enabled }).catch(() => {});
-      await loadBundle();
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
-
-  const handleToggleRegistryTool = async (id: string, enabled: boolean) => {
-    try {
-      await workspaceRpc("tool_set_enabled", { id, enabled });
-      await loadBundle();
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
-
-  const handleToggleShowInLauncher = async (id: string, showInLauncher: boolean) => {
-    try {
-      await workspaceRpc("tool_set_launcher", { id, showInLauncher });
-      await loadBundle();
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
-
-  const handleDeleteTool = async (id: string) => {
-    try {
-      await workspaceRpc("tool_delete", { id });
-      await loadBundle();
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
-
-  const handleToggleAgentCapability = async (agent: AgentProfile, extId: string, grant: boolean) => {
-    const allIds = [...new Set([...capabilities.map((c) => c.id), ...(bundle?.tools ?? []).map((t) => t.id)])];
-    const currentSet = new Set(agent.extensionIds.includes("*") ? allIds : agent.extensionIds);
-    if (grant) currentSet.add(extId);
-    else currentSet.delete(extId);
-    try {
-      await workspaceRpc("agent_set_extensions", { agentId: agent.id, extensionIds: [...currentSet] });
-      await loadBundle();
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
-
-  const handleImportCapability = async () => {
-    try {
-      await invoke("import_extension");
-      await loadCapabilities();
-      await loadBundle();
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
-
-  const handleImportMicroTool = async () => {
-    try {
-      const sourceDir = await invoke<string | null>("agent_pick_directory", {
-        title: "选择微工具包文件夹（需包含 manifest.json）",
-      });
-      if (!sourceDir) return;
-      const imported = await workspaceRpc<ToolRegistryRecord>("tool_import_package", { sourceDir });
-      await loadBundle();
-      setInitialToolId(imported.id);
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
-
   const normalizedQuery = convQuery.trim().toLowerCase();
   const topicChannels = useMemo(
     () => selectTopicChannels(bundle?.channels ?? [], agentsById, convQuery),
@@ -1182,9 +1062,6 @@ export function AgentWorkspaceWindow({
         setSection("chat");
       } else if (key === "4") {
         event.preventDefault();
-        setSection("capabilities");
-      } else if (key === "5") {
-        event.preventDefault();
         setSection("team");
       } else if (key === "k") {
         event.preventDefault();
@@ -1262,7 +1139,7 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`对话与专家 (${macShortcut}3)`}
+            title={`对话 (${macShortcut}3)`}
             aria-current={section === "chat" ? "page" : undefined}
             onClick={() => setSection("chat")}
           >
@@ -1273,18 +1150,7 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`小工具中心 (${macShortcut}4)`}
-            aria-current={section === "capabilities" ? "page" : undefined}
-            onClick={() => setSection("capabilities")}
-          >
-            <NavIcon kind="capabilities" />
-            <span className="pp-nav-label">工具</span>
-          </button>
-
-          <button
-            type="button"
-            className="pp-nav-item"
-            title={`专家团 (${macShortcut}5)`}
+            title={`专家 (${macShortcut}4)`}
             aria-current={section === "team" ? "page" : undefined}
             onClick={() => setSection("team")}
           >
@@ -1409,24 +1275,6 @@ export function AgentWorkspaceWindow({
             }}
             onOpenNewTask={(agentId) => openNewTaskModal(agentId)}
             onOpenMatterXray={openMatterXray}
-          />
-        )}
-
-        {section === "capabilities" && (
-          <ToolsCenterView
-            tools={bundle?.tools ?? []}
-            capabilities={capabilities}
-            agents={bundle?.agents ?? []}
-            initialToolId={initialToolId}
-            onRefreshTools={() => loadBundle()}
-            onToggleBuiltinEnabled={(id, enabled) => handleToggleCapability(id, enabled)}
-            onToggleRegistryEnabled={(id, enabled) => handleToggleRegistryTool(id, enabled)}
-            onToggleShowInLauncher={(id, showInLauncher) => handleToggleShowInLauncher(id, showInLauncher)}
-            onToggleAgentAccess={(agent, toolId, grant) => handleToggleAgentCapability(agent, toolId, grant)}
-            onDeleteTool={(id) => handleDeleteTool(id)}
-            onImportExtension={() => handleImportCapability()}
-            onImportMicroTool={() => handleImportMicroTool()}
-            onOpenLink={openExternalLink}
           />
         )}
 
@@ -1801,12 +1649,12 @@ export function AgentWorkspaceWindow({
                                     >
                                       <div className="pp-inline-matter-head">
                                         <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(owner)} aria-hidden="true">
-                                          <span>{owner ? agentCode(owner) : "PM"}</span>
+                                          <span>{owner ? agentCode(owner) : "AI"}</span>
                                         </span>
                                         <div className="pp-inline-matter-copy">
                                           <span className="pp-row-title">{matter.task.title}</span>
                                           <span className="pp-row-sub">
-                                            牵头负责人：{owner?.name ?? "总控"}
+                                            牵头负责人：{owner?.name ?? "智能体"}
                                             {matter.collaboratorIds.length > 0 ? ` · +${matter.collaboratorIds.length} 位协助` : ""}
                                           </span>
                                         </div>

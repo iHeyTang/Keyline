@@ -7,6 +7,7 @@ import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
+import { seedTestTeam } from "./test-team-fixture.mjs";
 import {
   ensureMatterSharedDir, listSharedWorkspaceFiles, materializeArtifactToDir,
 } from "./workspace-isolation.ts";
@@ -18,6 +19,7 @@ function makeTempDir(prefix) {
 test("versioned matter_documents: optimistic concurrency, revision history, and plan approval notification", async () => {
   const dataDir = makeTempDir("keyline-wave-a-docs-");
   const store = new AgentStore(dataDir);
+  seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   try {
     const matter = await engine.handle("matter_create", {
@@ -100,6 +102,7 @@ test("artifact_materialize & shared Matter workspace: materializes binary ZIP sa
   const cwdA = makeTempDir("keyline-wave-a-cwda-");
   const cwdB = makeTempDir("keyline-wave-a-cwdb-");
   const store = new AgentStore(dataDir);
+  seedTestTeam(store.workspace);
   let bridge;
   try {
     const matter = store.createBackgroundTask({
@@ -231,6 +234,7 @@ test("artifact_materialize & shared Matter workspace: materializes binary ZIP sa
 test("unified Inbox aggregates decisions, proposed plans, and completed matters in priority order and supports dismiss", async () => {
   const dataDir = makeTempDir("keyline-wave-a-inbox-");
   const store = new AgentStore(dataDir);
+  seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   try {
     // 1. Create a completed Matter
@@ -299,6 +303,7 @@ test("unified Inbox aggregates decisions, proposed plans, and completed matters 
 test("listMatters returns strictly top-level tasks with nested subtasksPreview (zero flattened subtasks)", () => {
   const dataDir = makeTempDir("keyline-paperclip-tree-");
   const store = new AgentStore(dataDir);
+  seedTestTeam(store.workspace);
   try {
     const parent = store.createBackgroundTask({
       requestId: "req:parent-tree",

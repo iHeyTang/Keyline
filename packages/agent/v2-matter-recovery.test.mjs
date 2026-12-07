@@ -7,6 +7,7 @@ import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
+import { seedTestTeam } from "./test-team-fixture.mjs";
 import { collectDagLineage, computeMatterDagLayout, formatDurationMs } from "../../src/shared/matter-dag-layout.ts";
 
 function tempDir(t) {
@@ -19,6 +20,7 @@ test("migrates a v4 database to v5 idempotently, creates secretary desk, classif
   const dir = tempDir(t);
   // First create a fresh store, then downgrade its schema metadata to simulate a populated v4 database.
   const initial = new AgentStore(dir);
+  seedTestTeam(initial.workspace);
   const parentTask = initial.createBackgroundTask({
     requestId: "legacy-parent-1",
     title: "旧版顶层任务",
@@ -83,6 +85,7 @@ test("migrates a v4 database to v5 idempotently, creates secretary desk, classif
 test("enforces Owner Recovery Loop before bothering Boss, emits structured Decision Card on exhaustion, and resumes on Boss choice", (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   t.after(() => {
     engine.close();
@@ -200,6 +203,7 @@ test("enforces Owner Recovery Loop before bothering Boss, emits structured Decis
 test("supports switching Secretary, creating Secretary topics, and sending Boss instructions to Lead Owner", (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   t.after(() => {
     engine.close();
@@ -244,6 +248,7 @@ test("supports switching Secretary, creating Secretary topics, and sending Boss 
 test("enriches matter_xray with per-task run metrics, tool executions, CLI log counts, reviews, and handoff artifacts", (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   t.after(() => {
     engine.close();

@@ -7,6 +7,7 @@ import { AgentEngine } from "./engine.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { importMicroToolPackage, runMicroToolSandbox } from "./micro-tool-runner.ts";
 import { AgentStore } from "./store.ts";
+import { seedTestTeam } from "./test-team-fixture.mjs";
 import {
   coerceFormValues, defaultFormValues, extractSchemaFields, formatToolOutput,
 } from "../../src/shared/tool-schema-form.ts";
@@ -173,6 +174,7 @@ test("Dual-Use execution: Human via AgentEngine RPC and Agent via LocalMcpBridge
   writeSampleMicroTool(pkgSrc, { slug: "hello-slug" });
 
   const store = new AgentStore(dataDir);
+  seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   let bridge;
   try {

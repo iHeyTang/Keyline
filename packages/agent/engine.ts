@@ -635,7 +635,7 @@ export class AgentEngine {
         const title = validation(args.title, "事项标题", 240).trim();
         const text = validation(args.text, "事项说明", MAX_TEXT_BYTES).trim();
         const channelId = typeof args.channelId === "string" && args.channelId.trim()
-          ? args.channelId.trim() : DEFAULT_SECRETARY_CHANNEL_ID;
+          ? args.channelId.trim() : DEFAULT_CHANNEL_ID;
         this.store.workspace.getChannel(channelId);
         const incomingConnection = args.connection as Connection | undefined;
         if (incomingConnection) this.lastConnection = incomingConnection;
@@ -1250,7 +1250,7 @@ export class AgentEngine {
     try {
       const rootTaskId = task?.rootTaskId ?? (task?.taskKind === "matter" ? task.id : undefined);
       const sharedDir = rootTaskId ? ensureMatterSharedDir(this.store.dataDir, rootTaskId) : undefined;
-      const v2Guidance = this.v2PromptLines(agent, Boolean(backgroundTaskId), backgroundTaskId);
+      const v2Guidance = this.v2PromptLines(agent, Boolean(backgroundTaskId), backgroundTaskId, channel.id);
       const briefLines = [
         `# Keyline Task Brief`,
         `- Channel: ${channel.title} (${channel.id}, ${channel.kind})`,
@@ -1796,7 +1796,7 @@ export class AgentEngine {
           `Strict identity boundary: You are ONLY "${agentProfile.name}" (@${agentProfile.slug}). Do NOT claim to be another teammate or say that @mentions do not switch roles. Earlier assistant replies prefixed with "[OtherName (@slug)]:" were spoken by other teammates, not by you.`,
         ];
       })() : [];
-      const v2Guidance = this.v2PromptLines(agentProfile, startedInBackground, active.backgroundTaskId);
+      const v2Guidance = this.v2PromptLines(agentProfile, startedInBackground, active.backgroundTaskId, active.channelId);
       const identityHeader = isSpecialist ? [
         `You are "${agentProfile.name}" (@${agentProfile.slug}), a dedicated specialist agent inside Keyline Multi-Agent Workbench.`,
         ...(agentProfile.description.trim() ? [`Role summary: ${agentProfile.description.trim()}`] : []),
@@ -2285,7 +2285,24 @@ export class AgentEngine {
     }
   }
 
-  private v2PromptLines(agentProfile: AgentProfile, startedInBackground: boolean, backgroundTaskId?: string): string[] {
+  private shouldEnableForegroundDeskOrchestration(
+    channelId: string | undefined,
+    agentProfile: AgentProfile,
+    startedInBackground: boolean,
+    activeAgentCount?: number,
+  ): boolean {
+    if (startedInBackground || !agentProfile.isSecretary) return false;
+    if (channelId === DEFAULT_SECRETARY_CHANNEL_ID || channelId?.startsWith("channel:sec:")) return true;
+    const count = activeAgentCount ?? this.store.workspace.listAgents(false).length;
+    return count > 1;
+  }
+
+  private v2PromptLines(
+    agentProfile: AgentProfile,
+    startedInBackground: boolean,
+    backgroundTaskId?: string,
+    channelId?: string,
+  ): string[] {
     const specialists = this.store.workspace.listAgents().filter((a) => !a.archived);
     const loads = this.activeCounts().byAgent;
     const rosterLines = specialists.map((a) => {
@@ -2295,7 +2312,7 @@ export class AgentEngine {
       return `- ${a.name} (id: ${a.id}, @${a.slug}${selfTag}, 负载: ${activeRuns}/${a.maxConcurrency}): ${summary}`;
     });
 
-    if (agentProfile.isSecretary && !startedInBackground) {
+    if (this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground, specialists.length)) {
       return [
         "【任务分流与立项协议】你可以在当前对话中直接解答轻量问题；也可以在需要深度执行、多步骤协作或异步推进时直接为用户创建顶层任务。",
         "判断规则：",
@@ -2341,8 +2358,13 @@ export class AgentEngine {
     startedInBackground: boolean,
   ): AgentTool[] {
     const tools: AgentTool[] = [];
+    const foregroundDeskEnabled = this.shouldEnableForegroundDeskOrchestration(
+      active.channelId,
+      agentProfile,
+      startedInBackground,
+    );
 
-    if (agentProfile.isSecretary && !startedInBackground) {
+    if (foregroundDeskEnabled) {
       tools.push({
         name: "secretary_create_matter",
         label: "立项并指派负责人",
@@ -2707,7 +2729,7 @@ export class AgentEngine {
       );
     }
 
-    const canUseMatterDocs = (agentProfile.isSecretary && !startedInBackground)
+    const canUseMatterDocs = foregroundDeskEnabled
       || Boolean(startedInBackground && active.backgroundTaskId);
     if (canUseMatterDocs) {
       const currentTask = active.backgroundTaskId ? this.store.background.findTask(active.backgroundTaskId) : undefined;

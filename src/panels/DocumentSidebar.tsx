@@ -325,7 +325,7 @@ export function DocumentSidebar({
               )}
               <span className="pp-mono pp-doc-rev-tag">v{activeDoc.currentRevision}</span>
               <span className="pp-doc-author-tag">
-                {activeDoc.authorType === "user" ? "你" : (authorAgent?.name ?? "总秘书")} · {formatRelativeDay(activeDoc.updatedAt)}
+                {activeDoc.authorType === "user" ? "你" : (authorAgent?.name ?? "智能体")} · {formatRelativeDay(activeDoc.updatedAt)}
               </span>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>

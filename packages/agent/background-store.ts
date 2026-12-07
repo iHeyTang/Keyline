@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_AGENT_ID,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   type BackgroundTask, type MatterPhase, type RunStatus, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
@@ -362,7 +362,7 @@ export class BackgroundStore {
       resolvedRootTaskId = id;
     }
     const ownerAgentId = taskKind === "matter"
-      ? (input.ownerAgentId ?? assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID)
+      ? (input.ownerAgentId ?? assigneeAgentId ?? DEFAULT_AGENT_ID)
       : (input.ownerAgentId ?? null);
     const collaborators = [...new Set((input.collaboratorIds ?? []).filter((c) => c && c !== ownerAgentId))];
     const matterPhase: MatterPhase | null = taskKind === "matter" ? (input.matterPhase ?? "running") : null;

@@ -10,7 +10,7 @@ import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.t
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import type { TopicEvidence } from "./topic-resolution.ts";
 import {
-  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_AGENT_ID,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
   type ExtensionHandoff, type InboxItem, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterXray,
@@ -715,7 +715,7 @@ export class AgentStore {
 
   private buildMatterSummary(task: BackgroundTask, preview = true): MatterSummary {
     const enriched = this.withTaskResults(task, preview);
-    const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId ?? DEFAULT_SECRETARY_AGENT_ID;
+    const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId ?? this.workspace.getSecretaryAgent().id;
     const matterPhase: MatterPhase = enriched.matterPhase ?? (
       enriched.status === "completed" ? "completed"
         : enriched.status === "stopped" ? "cancelled"

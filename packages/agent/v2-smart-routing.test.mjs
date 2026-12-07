@@ -6,14 +6,42 @@ import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { selectBestOwnerLocally, selectTaskOwnerWithModel } from "./task-router.ts";
+import { seedTestTeam } from "./test-team-fixture.mjs";
 
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
+test("fresh workspace starts clean with only customizable general starter agent and zero hardcoded roles", () => {
+  const dataDir = makeTempDir("keyline-clean-starter-");
+  const store = new AgentStore(dataDir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    const agents = store.workspace.listAgents(false);
+    assert.equal(agents.length, 1);
+    assert.equal(agents[0].id, "agent:general");
+    assert.equal(agents[0].slug, "general");
+    assert.equal(agents[0].name, "通用助手");
+    assert.equal(agents.some((a) => a.id === "agent:coordinator"), false);
+
+    // Auto-routed task on a clean workspace cleanly assigns the starter agent
+    const matter = engine.handle("matter_create", {
+      requestId: "req:clean-starter-matter",
+      title: "梳理新项目架构",
+      text: "帮我整理一下新项目的核心模块划分",
+    });
+    assert.equal(matter.ownerAgentId, "agent:general");
+  } finally {
+    engine.close();
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("smart task router automatically picks best specialty owner and respects explicit mentions or custom user bots", () => {
   const dataDir = makeTempDir("keyline-smart-router-");
   const store = new AgentStore(dataDir);
+  seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   try {
     // Add a custom user-defined bot with a domain-specific specialty
@@ -85,6 +113,7 @@ test("smart task router automatically picks best specialty owner and respects ex
 test("selectTaskOwnerWithModel uses LLM decision when valid and falls back cleanly on invalid output or failure", async () => {
   const dataDir = makeTempDir("keyline-llm-router-");
   const store = new AgentStore(dataDir);
+  seedTestTeam(store.workspace);
   try {
     const opsBot = store.workspace.upsertAgent({
       slug: "ops",
@@ -154,6 +183,7 @@ test("selectTaskOwnerWithModel uses LLM decision when valid and falls back clean
 test("archiving coordinator removes it from active roster and cleanly rebinds default channel to a remaining bot", () => {
   const dataDir = makeTempDir("keyline-archive-coord-");
   const store = new AgentStore(dataDir);
+  seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   try {
     // Archive built-in agent:coordinator (user doesn't want hardcoded "项目总控")
