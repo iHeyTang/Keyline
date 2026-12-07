@@ -4562,7 +4562,7 @@ button.pp-list-row[aria-selected="true"],
   --keyline-modal-width: 488px;
   inline-size: min(488px, calc(100% - 32px));
   block-size: fit-content;
-  max-block-size: calc(100% - 48px);
+  max-block-size: calc(100vh - 48px);
   padding: 0;
   overflow: hidden;
   border-radius: 16px;
@@ -4610,13 +4610,13 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-org-modal.keyline-modal[open] {
-  display: grid;
-  grid-template-rows: auto minmax(0, auto) auto;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: 0;
 }
 
 .pp-org-modal .keyline-modal-heading {
+  flex: none;
   padding: 20px 24px 14px;
 }
 
@@ -4635,13 +4635,16 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-org-modal .keyline-modal-body {
-  padding: 2px 24px 16px;
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 2px 24px 18px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
 
 .pp-org-modal .keyline-modal-actions {
+  flex: none;
   padding: 14px 24px 18px;
   border-top: 1px solid var(--pp-hairline);
 }
@@ -4664,20 +4667,32 @@ button.pp-list-row[aria-selected="true"],
   gap: 8px;
 }
 
-.pp-org-save-btn {
+.pp-onboard-primary-btn.pp-org-save-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
   height: 34px;
+  min-width: 84px;
   padding: 0 16px;
+  border-radius: 9px;
   font-size: 13px;
+  font-weight: 500;
 }
 
 .pp-org-ghost-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
   height: 34px;
-  padding: 0 13px;
-  border: 1px solid var(--pp-hairline-strong);
+  min-width: 72px;
+  padding: 0 16px;
+  border: 0;
   border-radius: 9px;
-  background: transparent;
-  color: var(--keyline-text-secondary);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-primary);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -4685,8 +4700,13 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-org-ghost-btn:hover:not(:disabled) {
-  background: var(--pp-row-hover);
-  color: var(--keyline-text-primary);
+  background: var(--pp-nav-active-bg);
+}
+
+.pp-org-ghost-btn:focus-visible:not(:disabled) {
+  background: var(--pp-surface-subtle);
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: 2px;
 }
 
 .pp-org-ghost-btn:disabled {
@@ -4852,8 +4872,13 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-org-danger-btn-lg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
   height: 34px;
-  padding: 0 15px;
+  min-width: 84px;
+  padding: 0 16px;
   border-radius: 9px;
   font-size: 13px;
 }
@@ -5322,8 +5347,8 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-ai-config-modal.keyline-modal {
-  --keyline-modal-width: 452px;
-  inline-size: min(452px, calc(100% - 32px));
+  --keyline-modal-width: 476px;
+  inline-size: min(476px, calc(100% - 32px));
 }
 
 .pp-ai-key-edit-row {
@@ -5335,6 +5360,11 @@ button.pp-list-row[aria-selected="true"],
 .pp-ai-key-edit-row .pp-onboard-input {
   flex: 1;
   min-width: 0;
+}
+
+.pp-ai-key-edit-row .pp-org-ghost-btn {
+  flex: none;
+  height: 38px;
 }
 
 .pp-ai-key-saved-bar {
