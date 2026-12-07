@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Button } from "../../packages/ui/index.js";
 import type { LightBrainConfig, LightBrainMode, RuntimeKind, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { errorMessage } from "./Preferences";
 
@@ -140,7 +141,12 @@ export default function AgentRuntimeSettings() {
         {providers.map((provider) => (
           <SettingsRow
             key={provider.id}
-            label={`${provider.name} · ${RUNTIME_KIND_LABELS[provider.kind]}`}
+            label={(
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                <RuntimeEngineIcon provider={provider} size={15} />
+                <span>{provider.name} · {RUNTIME_KIND_LABELS[provider.kind]}</span>
+              </span>
+            )}
             description={provider.command ? `${provider.command}${provider.detectedVersion ? ` · ${provider.detectedVersion}` : ""}` : "使用 Keyline AI 服务凭据"}
           >
             <div className="settings-inline-controls">
