@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
+import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import {
   errorMessage as aiErrorMessage,
   providers as AI_API_PROVIDERS,
@@ -105,10 +106,26 @@ function fillOrgPrompt(template: string, orgName: string): string {
 }
 
 function providerDisplayLabel(provider: RuntimeProviderRecord): string {
-  if (provider.kind === "builtin_api" && /^Keyline\s*内置\s*API$/i.test(provider.name.trim())) {
+  const trimmed = provider.name.trim();
+  if (provider.kind === "builtin_api" && /^Keyline\s*内置\s*API$/i.test(trimmed)) {
     return "内置 API";
   }
-  return provider.name;
+  if (/^Claude\s+Code\s+CLI$/i.test(trimmed)) return "Claude Code";
+  if (/^Antigravity\s+CLI$/i.test(trimmed)) return "Antigravity";
+  if (/^OpenCode\s*\(ACP\)$/i.test(trimmed)) return "OpenCode";
+  return trimmed;
+}
+
+function runtimeTileSubtext(provider: RuntimeProviderRecord, aiSettings: AiModelSettings | null): string {
+  if (provider.kind === "builtin_api") {
+    if (!aiSettings) return "内置模型";
+    if (!aiSettings.hasApiKey) return "待配置密钥";
+    return aiSettings.provider === "compatible"
+      ? "兼容服务"
+      : (AI_API_PROVIDERS[aiSettings.provider]?.label ?? aiSettings.provider);
+  }
+  if (!provider.available) return "未安装";
+  return compactVersion(provider.detectedVersion) || "已就绪";
 }
 
 function compactVersion(raw?: string): string {
@@ -914,29 +931,34 @@ export function FirstAgentOnboardingStage({
                 </button>
               </div>
               <div
-                className="pp-runtime-segmented"
-                data-compact={providers.length <= 3 ? "true" : undefined}
+                className="pp-runtime-grid"
+                data-cols={providers.length <= 2 ? String(Math.max(1, providers.length)) : "3"}
+                data-scrollable={providers.length > 6 ? "true" : undefined}
                 role="radiogroup"
                 aria-label="选择执行引擎"
-                style={providers.length > 0 && providers.length <= 3
-                  ? { gridTemplateColumns: `repeat(${providers.length}, minmax(0, 1fr))` }
-                  : undefined}
               >
                 {providers.map((p) => {
                   const selected = (selectedProvider?.id ?? providerId) === p.id;
+                  const subText = runtimeTileSubtext(p, aiSettings);
                   return (
                     <button
                       key={p.id}
                       type="button"
                       role="radio"
                       aria-checked={selected}
-                      className="pp-runtime-seg"
+                      className="pp-runtime-tile"
                       data-selected={selected || undefined}
                       data-unavailable={!p.available || undefined}
+                      title={p.command ? `${p.name} · ${p.command}` : p.name}
                       onClick={() => setProviderId(p.id)}
                     >
-                      <span className="pp-runtime-seg-name">{providerDisplayLabel(p)}</span>
-                      {!p.available && <span className="pp-runtime-seg-tag">未安装</span>}
+                      <span className="pp-runtime-tile-icon" aria-hidden="true">
+                        <RuntimeEngineIcon provider={p} size={17} monochrome={selected} />
+                      </span>
+                      <span className="pp-runtime-tile-copy">
+                        <span className="pp-runtime-tile-name">{providerDisplayLabel(p)}</span>
+                        <span className="pp-runtime-tile-sub">{subText}</span>
+                      </span>
                     </button>
                   );
                 })}
