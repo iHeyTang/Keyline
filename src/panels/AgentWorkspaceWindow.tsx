@@ -13,6 +13,7 @@ import type {
   MailboxMessage, MatterDocument, MatterSummary, MatterXray, Organization,
   Run, RuntimeProviderRecord, Snapshot, TaskSchedule, WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
+import { extractMentionTokens, matchAgentMentionQuery } from "../../packages/agent/agent-mention.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
@@ -296,7 +297,6 @@ export function AgentWorkspaceWindow({
   // Agent form state
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
   const [agentName, setAgentName] = useState("");
-  const [agentSlug, setAgentSlug] = useState("");
   const [agentRoleTitle, setAgentRoleTitle] = useState("");
   const [agentReportsTo, setAgentReportsTo] = useState("");
   const [agentDesc, setAgentDesc] = useState("");
@@ -542,7 +542,6 @@ export function AgentWorkspaceWindow({
       const created = await workspaceRpc<AgentProfile>("agent_upsert", {
         orgId: activeOrg.id,
         name: payload.name,
-        slug: payload.slug,
         roleTitle: payload.roleTitle,
         description: payload.description,
         systemPrompt: payload.systemPrompt,
@@ -600,7 +599,7 @@ export function AgentWorkspaceWindow({
     if (!text && payload.attachments.length === 0) return false;
     setSending(true);
     setError("");
-    const mentions = [...text.matchAll(/@([a-z0-9_-]{1,32})/gi)].map((m) => m[1]!.toLowerCase());
+    const mentions = extractMentionTokens(text);
     try {
       const attachments = await encodeDraftAttachments(payload.attachments);
       await invoke("agent_send", {
@@ -886,9 +885,6 @@ export function AgentWorkspaceWindow({
   const openCreateAgentModal = (provider?: RuntimeProviderRecord) => {
     setEditingAgentId(null);
     setAgentName(provider ? provider.name.replace(/\s*CLI$/i, " 专员") : "");
-    setAgentSlug(provider
-      ? ((provider.preset || provider.id.replace(/^rt:/, "") || "agent").toLowerCase().replace(/[^a-z0-9_-]/g, "") || "agent")
-      : "");
     setAgentRoleTitle("");
     setAgentReportsTo("");
     setAgentDesc("");
@@ -909,7 +905,6 @@ export function AgentWorkspaceWindow({
   const openEditAgentModal = (agent: AgentProfile) => {
     setEditingAgentId(agent.id);
     setAgentName(agent.name);
-    setAgentSlug(agent.slug);
     setAgentRoleTitle(agent.roleTitle ?? "");
     setAgentReportsTo(agent.reportsToAgentId ?? "");
     setAgentDesc(agent.description);
@@ -967,7 +962,7 @@ export function AgentWorkspaceWindow({
 
   const submitAgentForm = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!agentName.trim() || !agentSlug.trim()) return;
+    if (!agentName.trim()) return;
     const existing = editingAgentId ? agentsById.get(editingAgentId) : undefined;
     const extensionsList = ruleExtensions.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
     const keywordsList = ruleKeywords.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
@@ -975,8 +970,8 @@ export function AgentWorkspaceWindow({
       await workspaceRpc<AgentProfile>("agent_upsert", {
         ...(editingAgentId ? { id: editingAgentId } : {}),
         ...(activeOrgId && !editingAgentId ? { orgId: activeOrgId } : {}),
+        ...(existing ? { slug: existing.slug } : {}),
         name: agentName.trim(),
-        slug: agentSlug.trim().toLowerCase(),
         roleTitle: agentRoleTitle.trim(),
         reportsToAgentId: agentReportsTo || undefined,
         description: agentDesc.trim(),
@@ -1094,9 +1089,7 @@ export function AgentWorkspaceWindow({
   const directChatAgents = useMemo(() => {
     const list = (bundle?.agents ?? []).filter((a) => !a.archived);
     if (!normalizedQuery) return list;
-    return list.filter((a) =>
-      `${a.name} ${a.slug} ${a.roleTitle ?? ""} ${a.description}`.toLowerCase().includes(normalizedQuery),
-    );
+    return list.filter((a) => matchAgentMentionQuery(a, normalizedQuery) < Infinity);
   }, [bundle?.agents, normalizedQuery]);
 
   const pendingApprovals = bundle?.approvals ?? [];
@@ -1952,6 +1945,7 @@ export function AgentWorkspaceWindow({
                 composer={composerRef}
                 draft={activeDraft}
                 onDraftChange={updateDraft}
+                mentionAgents={activeAgents}
                 label="消息"
                 placeholder={`给 ${primaryAgent?.name ?? "智能体"} 发消息、交代任务，或拖入文件 / 粘贴图片…`}
                 pending={sending}
@@ -2031,14 +2025,14 @@ export function AgentWorkspaceWindow({
         <Modal
           open
           className="agent-form-modal"
-          title={editingAgentId ? `编辑专家 · ${agentName || agentSlug}` : "新建专家"}
+          title={editingAgentId ? `编辑专家 · ${agentName || "未命名"}` : "新建专家"}
           description="自由定义智能体的名称、专长简介、使用引擎与提示词；系统自动指派任务时会依据这里的专长描述匹配。"
           onCancel={() => { setModal(null); setEditingAgentId(null); }}
           actions={(
             <>
               <Button variant="text" onClick={() => { setModal(null); setEditingAgentId(null); }}>取消</Button>
               <Button variant="filled" className="agent-modal-primary"
-                disabled={!agentName.trim() || !agentSlug.trim()}
+                disabled={!agentName.trim()}
                 onClick={() => { void submitAgentForm(); }}>
                 {editingAgentId ? "保存设定" : "创建专家"}
               </Button>
@@ -2049,13 +2043,13 @@ export function AgentWorkspaceWindow({
             <div className="agent-modal-grid">
               <div className="agent-modal-field">
                 <label htmlFor="agent-name">名称</label>
-                <TextField id="agent-name" required autoFocus value={agentName} placeholder="自由起名，如：代码搭档、文案助理…"
+                <TextField id="agent-name" required autoFocus value={agentName} placeholder="自由起名，如：幕僚长、大管家、代码搭档…"
                   onChange={(e) => setAgentName(e.target.value)} />
               </div>
               <div className="agent-modal-field">
-                <label htmlFor="agent-slug">点名短名 (@slug)</label>
-                <TextField id="agent-slug" required value={agentSlug} placeholder="例如：coder"
-                  onChange={(e) => setAgentSlug(e.target.value.replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase())} />
+                <label htmlFor="agent-role-title">角色定位（可选）</label>
+                <TextField id="agent-role-title" value={agentRoleTitle} placeholder="例如：Chief of Staff / 前端研发 / 文案策划"
+                  onChange={(e) => setAgentRoleTitle(e.target.value)} />
               </div>
             </div>
 
@@ -2065,33 +2059,26 @@ export function AgentWorkspaceWindow({
                 onChange={(e) => setAgentDesc(e.target.value)} />
             </div>
 
-            <div className="agent-modal-grid">
-              <div className="agent-modal-field">
-                <label htmlFor="agent-role-title">角色定位（可选）</label>
-                <TextField id="agent-role-title" value={agentRoleTitle} placeholder="例如：前端开发 / 合同审校 / 个人助理"
-                  onChange={(e) => setAgentRoleTitle(e.target.value)} />
+            <div className="agent-modal-field">
+              <div className="pp-field-label-row">
+                <label htmlFor="agent-provider">使用引擎</label>
+                <button
+                  type="button"
+                  className="pp-text-link"
+                  disabled={probing}
+                  onClick={() => { void handleDiscoverCli(); }}
+                >
+                  {probing ? "扫描中…" : "刷新本机 CLI"}
+                </button>
               </div>
-              <div className="agent-modal-field">
-                <div className="pp-field-label-row">
-                  <label htmlFor="agent-provider">使用引擎</label>
-                  <button
-                    type="button"
-                    className="pp-text-link"
-                    disabled={probing}
-                    onClick={() => { void handleDiscoverCli(); }}
-                  >
-                    {probing ? "扫描中…" : "刷新本机 CLI"}
-                  </button>
-                </div>
-                <CapsuleSelect id="agent-provider" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedProvider ? `${selectedProvider.name}${selectedProvider.available ? "" : " (未检测到)"}` : "选择引擎"}
-                  value={agentProviderId}
-                  onChange={(e) => setAgentProviderId(e.target.value)}>
-                  {(bundle?.providers ?? []).map((p) => (
-                    <option key={p.id} value={p.id}>{p.name}{p.available ? "" : " (未检测到)"}</option>
-                  ))}
-                </CapsuleSelect>
-              </div>
+              <CapsuleSelect id="agent-provider" className="agent-modal-select" variant="compact"
+                selectedLabel={selectedProvider ? `${selectedProvider.name}${selectedProvider.available ? "" : " (未检测到)"}` : "选择引擎"}
+                value={agentProviderId}
+                onChange={(e) => setAgentProviderId(e.target.value)}>
+                {(bundle?.providers ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}{p.available ? "" : " (未检测到)"}</option>
+                ))}
+              </CapsuleSelect>
             </div>
             {cliFeedback && (
               <div className="pp-feedback-banner" data-tone={cliFeedback.tone}>
@@ -2224,7 +2211,7 @@ export function AgentWorkspaceWindow({
                   selectedLabel={selectedGoalOwner ? selectedGoalOwner.name : "选择负责人"}
                   value={goalOwnerId}
                   onChange={(e) => setGoalOwnerId(e.target.value)}>
-                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name} (@{a.slug})</option>)}
+                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </CapsuleSelect>
               </div>
               <div className="agent-modal-field">
@@ -2275,11 +2262,11 @@ export function AgentWorkspaceWindow({
               <div className="agent-modal-field">
                 <label htmlFor="task-assignee">负责人（可选）</label>
                 <CapsuleSelect id="task-assignee" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedTaskAssignee ? `${selectedTaskAssignee.name} (@${selectedTaskAssignee.slug})` : "自动判断（按专长匹配）"}
+                  selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : "自动判断（按专长匹配）"}
                   value={taskAssigneeId}
                   onChange={(e) => setTaskAssigneeId(e.target.value)}>
                   <option value="">自动判断（按专长匹配）</option>
-                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name} (@{a.slug})</option>)}
+                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </CapsuleSelect>
               </div>
               <div className="agent-modal-field">
@@ -2289,7 +2276,7 @@ export function AgentWorkspaceWindow({
                   value={taskReviewerId}
                   onChange={(e) => setTaskReviewerId(e.target.value)}>
                   <option value="">无</option>
-                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name} (@{a.slug})</option>)}
+                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </CapsuleSelect>
               </div>
             </div>
@@ -2354,7 +2341,7 @@ export function AgentWorkspaceWindow({
                   selectedLabel={selectedSchedAgent ? selectedSchedAgent.name : "选择专家"}
                   value={schedAgentId}
                   onChange={(e) => setSchedAgentId(e.target.value)}>
-                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name} (@{a.slug})</option>)}
+                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </CapsuleSelect>
               </div>
               <div className="agent-modal-field">

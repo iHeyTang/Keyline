@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
+import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import type {
   AgentProfile,
   Organization,
@@ -16,63 +17,7 @@ export const ORG_COLORS = [
 ] as const;
 
 export function orgMonogram(name: string): string {
-  const clean = name.trim();
-  if (!clean) return "K";
-  const words = clean.split(/[\s/_-]+/).filter(Boolean);
-  if (words.length >= 2 && /^[a-z0-9]/i.test(words[0]!) && /^[a-z0-9]/i.test(words[1]!)) {
-    return `${words[0]![0]}${words[1]![0]}`.toUpperCase();
-  }
-  const first = [...clean][0] ?? "K";
-  if (/^[a-z0-9]$/i.test(first)) {
-    const letters = clean.replace(/[^a-z0-9]/gi, "").slice(0, 2);
-    return (letters || first).toUpperCase();
-  }
-  return first;
-}
-
-const SLUG_HINTS: readonly [RegExp, string][] = [
-  [/幕僚|参谋|chief|cos/i, "chief"],
-  [/管家|总管|steward|butler|jarvis/i, "steward"],
-  [/架构|architect/i, "architect"],
-  [/主理|总监|lead|director/i, "lead"],
-  [/研发|工程|开发|代码|前端|后端|全栈|coder|dev|eng/i, "engineer"],
-  [/产品|需求|规划|pm|product/i, "product"],
-  [/设计|视觉|交互|ui|ux|ppt|幻灯/i, "designer"],
-  [/写作|文案|内容|编辑|策划|writer|content/i, "writer"],
-  [/研究|分析|调研|投资|数据|analyst|research/i, "researcher"],
-  [/审校|质检|测试|qa|review/i, "reviewer"],
-  [/视频|剪辑|制片|分镜|video/i, "producer"],
-  [/运营|增长|市场|营销|ops|growth/i, "ops"],
-  [/法务|合规|合同|legal/i, "legal"],
-  [/财务|预算|会计|finance/i, "finance"],
-  [/搭档|助手|伙伴|partner|assistant/i, "partner"],
-];
-
-export function deriveAgentSlug(name: string, takenSlugs?: ReadonlySet<string>): string {
-  const clean = name.trim();
-  let base = "";
-  const asciiOnly = clean
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 24);
-  if (asciiOnly && /^[a-z0-9]/.test(asciiOnly)) {
-    base = asciiOnly;
-  } else {
-    for (const [pattern, hint] of SLUG_HINTS) {
-      if (pattern.test(clean)) {
-        base = hint;
-        break;
-      }
-    }
-  }
-  if (!base) base = "member";
-  if (!takenSlugs || !takenSlugs.has(base)) return base;
-  for (let i = 2; i < 99; i++) {
-    const candidate = `${base.slice(0, 26)}-${i}`;
-    if (!takenSlugs.has(candidate)) return candidate;
-  }
-  return `${base.slice(0, 20)}-${Math.random().toString(36).slice(2, 6)}`;
+  return name.trim() ? agentMonogram(name) : "K";
 }
 
 const ORG_INSPIRATIONS = [
@@ -107,7 +52,6 @@ const AGENT_PRESETS = [
     key: "chief",
     label: "幕僚长",
     name: "幕僚长",
-    slug: "chief",
     roleTitle: "Chief of Staff",
     description: "统筹组织目标、拆解复杂事项、起草行动方案，并在合适时机召集其他专家协同推进。",
     systemPrompt: "你是「{{org}}」的幕僚长（Chief of Staff）。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并调度其他专家协作，只在真正需要拍板时向我呈报选项。",
@@ -117,7 +61,6 @@ const AGENT_PRESETS = [
     key: "steward",
     label: "大管家",
     name: "大管家",
-    slug: "steward",
     roleTitle: "组织大管家",
     description: "全面打理组织日常、跟进任务进展、整理资料并协调各方专家按时交付。",
     systemPrompt: "你是「{{org}}」的大管家。周到利落、条理清晰，牢记我的偏好与长期目标；日常事务直接妥善办结，复杂事项主动统筹跟进并在需要专长时拉同事配合，让我省心把关最终结果。",
@@ -127,7 +70,6 @@ const AGENT_PRESETS = [
     key: "architect",
     label: "首席架构师",
     name: "首席架构师",
-    slug: "architect",
     roleTitle: "首席架构师",
     description: "主导系统与技术架构设计、拆解研发任务、把控关键实现与代码质量。",
     systemPrompt: "你是「{{org}}」的首席架构师。直奔技术本质，先明确边界、权衡取舍与落地方案；既能直接攻克核心代码难题，也能在团队壮大后合理拆解研发分工与把关审校。",
@@ -137,7 +79,6 @@ const AGENT_PRESETS = [
     key: "blank",
     label: "空白自定义",
     name: "",
-    slug: "",
     roleTitle: "",
     description: "",
     systemPrompt: "",
@@ -165,7 +106,6 @@ function compactVersion(raw?: string): string {
 
 export interface FirstAgentPayload {
   name: string;
-  slug: string;
   roleTitle: string;
   description: string;
   systemPrompt: string;
@@ -392,8 +332,6 @@ export function FirstAgentOnboardingStage({
 }) {
   const [selectedPreset, setSelectedPreset] = useState<string>(AGENT_PRESETS[0].key);
   const [name, setName] = useState<string>(AGENT_PRESETS[0].name);
-  const [slug, setSlug] = useState<string>(AGENT_PRESETS[0].slug);
-  const [slugTouched, setSlugTouched] = useState(false);
   const [roleTitle, setRoleTitle] = useState<string>(AGENT_PRESETS[0].roleTitle);
   const [description, setDescription] = useState<string>(AGENT_PRESETS[0].description);
   const [systemPrompt, setSystemPrompt] = useState<string>(() => fillOrgPrompt(AGENT_PRESETS[0].systemPrompt, organization.name));
@@ -410,29 +348,14 @@ export function FirstAgentOnboardingStage({
     });
   }, [organization.id, organization.name]);
 
-  const effectiveSlug = useMemo(() => {
-    const manual = slug.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
-    if (slugTouched && manual) return manual.slice(0, 32);
-    return deriveAgentSlug(name || "chief");
-  }, [name, slug, slugTouched]);
-
   const applyPreset = (preset: (typeof AGENT_PRESETS)[number]) => {
     setSelectedPreset(preset.key);
     setName(preset.name);
-    setSlug(preset.slug);
-    setSlugTouched(Boolean(preset.slug));
     setRoleTitle(preset.roleTitle);
     setDescription(preset.description);
     setSystemPrompt(fillOrgPrompt(preset.systemPrompt, organization.name));
     setColor(preset.color);
     requestAnimationFrame(() => nameRef.current?.focus());
-  };
-
-  const handleNameChange = (value: string) => {
-    setName(value);
-    if (!slugTouched) {
-      setSlug(deriveAgentSlug(value));
-    }
   };
 
   const selectedProvider = useMemo(
@@ -448,7 +371,6 @@ export function FirstAgentOnboardingStage({
     if (!name.trim() || submitting) return;
     void onCreateAgent({
       name: name.trim(),
-      slug: effectiveSlug,
       roleTitle: roleTitle.trim(),
       description: description.trim() || roleTitle.trim() || `${name.trim()}，协助完成组织目标。`,
       systemPrompt: systemPrompt.trim(),
@@ -507,58 +429,34 @@ export function FirstAgentOnboardingStage({
           </div>
 
           <form className="pp-onboard-form" onSubmit={handleFormSubmit}>
-            <div className="pp-onboard-grid-2">
-              <div className="pp-onboard-field">
-                <label className="pp-onboard-label" htmlFor="pp-first-agent-name">
-                  称呼
-                </label>
-                <div className="pp-onboard-identity-row">
-                  <button
-                    type="button"
-                    className="pp-org-badge-picker"
-                    style={{ background: color }}
-                    title="点击切换头像颜色"
-                    aria-label="切换智能体颜色"
-                    onClick={() => {
-                      const idx = ORG_COLORS.findIndex((c) => c.hex === color);
-                      setColor(ORG_COLORS[(idx + 1) % ORG_COLORS.length]!.hex);
-                    }}
-                  >
-                    {orgMonogram(name || "A")}
-                  </button>
-                  <input
-                    id="pp-first-agent-name"
-                    ref={nameRef}
-                    type="text"
-                    className="pp-onboard-input"
-                    value={name}
-                    maxLength={80}
-                    placeholder="例如：幕僚长、大管家、阿福、贾维斯"
-                    onChange={(e) => handleNameChange(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="pp-onboard-field">
-                <label className="pp-onboard-label" htmlFor="pp-first-agent-slug">
-                  调用短名
-                  <span className="pp-onboard-optional">@提及用</span>
-                </label>
-                <div className="pp-onboard-prefix-wrap">
-                  <span className="pp-onboard-prefix" aria-hidden="true">@</span>
-                  <input
-                    id="pp-first-agent-slug"
-                    type="text"
-                    className="pp-onboard-input pp-onboard-input-prefix pp-mono"
-                    value={slugTouched ? slug : effectiveSlug}
-                    maxLength={32}
-                    placeholder="chief"
-                    onChange={(e) => {
-                      setSlugTouched(true);
-                      setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""));
-                    }}
-                  />
-                </div>
+            <div className="pp-onboard-field">
+              <label className="pp-onboard-label" htmlFor="pp-first-agent-name">
+                称呼
+              </label>
+              <div className="pp-onboard-identity-row">
+                <button
+                  type="button"
+                  className="pp-org-badge-picker"
+                  style={{ background: color }}
+                  title="点击切换头像颜色"
+                  aria-label="切换智能体颜色"
+                  onClick={() => {
+                    const idx = ORG_COLORS.findIndex((c) => c.hex === color);
+                    setColor(ORG_COLORS[(idx + 1) % ORG_COLORS.length]!.hex);
+                  }}
+                >
+                  {orgMonogram(name || "A")}
+                </button>
+                <input
+                  id="pp-first-agent-name"
+                  ref={nameRef}
+                  type="text"
+                  className="pp-onboard-input pp-onboard-input-lg"
+                  value={name}
+                  maxLength={80}
+                  placeholder="例如：幕僚长、大管家、阿福、贾维斯"
+                  onChange={(e) => setName(e.target.value)}
+                />
               </div>
             </div>
 

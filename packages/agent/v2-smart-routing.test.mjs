@@ -211,3 +211,60 @@ test("archiving coordinator removes it from active roster and cleanly rebinds de
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("agents can be created without explicit slug and mentioned via Chinese name or pinyin", () => {
+  const dataDir = makeTempDir("keyline-pinyin-mention-");
+  const store = new AgentStore(dataDir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    const org = store.workspace.upsertOrganization({ name: "个人工作室", activate: true });
+    const chief = store.workspace.upsertAgent({
+      orgId: org.id,
+      name: "幕僚长",
+      description: "统筹组织目标与复杂事项推进",
+    });
+    const steward = store.workspace.upsertAgent({
+      orgId: org.id,
+      name: "大管家",
+      description: "日常事务安排与资料整理",
+    });
+    const steward2 = store.workspace.upsertAgent({
+      orgId: org.id,
+      name: "大管家",
+      description: "第二位管家",
+    });
+
+    assert.equal(chief.slug, "muliaozhang");
+    assert.equal(steward.slug, "daguanjia");
+    assert.equal(steward2.slug, "daguanjia-2");
+
+    // Resolve by Chinese name, full pinyin, and pinyin initials
+    assert.equal(store.workspace.findAgentByMention("幕僚长", org.id)?.id, chief.id);
+    assert.equal(store.workspace.findAgentByMention("muliaozhang", org.id)?.id, chief.id);
+    assert.equal(store.workspace.findAgentByMention("mlz", org.id)?.id, chief.id);
+    assert.equal(store.workspace.findAgentByMention("大管家", org.id)?.id, steward.id);
+    assert.equal(store.workspace.findAgentByMention("daguanjia", org.id)?.id, steward.id);
+    assert.equal(store.workspace.findAgentByMention("dgj", org.id)?.id, steward.id);
+
+    // Task routing respects @name and @pinyin mentions
+    const byName = engine.handle("matter_create", {
+      orgId: org.id,
+      requestId: "req:mention-zh",
+      title: "季度规划",
+      text: "请 @幕僚长 统筹下季度路线图",
+    });
+    assert.equal(byName.ownerAgentId, chief.id);
+
+    const byPinyin = engine.handle("matter_create", {
+      orgId: org.id,
+      requestId: "req:mention-py",
+      title: "整理周报",
+      text: "让 @dgj 帮我汇总一下本周进展",
+    });
+    assert.equal(byPinyin.ownerAgentId, steward.id);
+  } finally {
+    engine.close();
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

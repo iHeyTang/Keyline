@@ -5,6 +5,11 @@ import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Channel, RuntimeProviderRecord, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
+import {
+  findTrailingMentionQuery,
+  matchAgentMentionQuery,
+  resolveMentionToken,
+} from "../../packages/agent/agent-mention.ts";
 
 const DEFAULT_AGENT_ID = "agent:general";
 const DEFAULT_CHANNEL_ID = "channel:general";
@@ -143,11 +148,9 @@ export function Launcher() {
     };
   }, [refreshOverview]);
 
-  // Parse leading @mention token for interactive picker
-  const mentionQuery = useMemo(() => {
-    const m = text.match(/(?:^|\s)@([a-z0-9_-]*)$/i);
-    return m ? m[1].toLowerCase() : null;
-  }, [text]);
+  // Parse trailing @mention token (Chinese name or pinyin) for interactive picker
+  const trailingMention = useMemo(() => findTrailingMentionQuery(text), [text]);
+  const mentionQuery = trailingMention ? trailingMention.query : null;
 
   const providersById = useMemo(
     () => new Map((overview?.providers ?? []).map((p) => [p.id, p])),
@@ -156,35 +159,27 @@ export function Launcher() {
 
   const mentionOptions = useMemo<MentionOption[]>(() => {
     if (mentionQuery === null || !overview) return [];
-    const list: MentionOption[] = [];
-    for (const ch of overview.channels.filter((c) => c.kind === "team")) {
-      if (!mentionQuery || ch.title.toLowerCase().includes(mentionQuery)) {
-        list.push({
-          kind: "channel",
-          id: `ch:${ch.id}`,
-          title: ch.title,
-          subtitle: `协作群聊 · ${ch.members?.length ?? 1} 位成员`,
-          badge: "群聊",
-          channelId: ch.id,
-        });
-      }
-    }
+    const ranked: { option: MentionOption; rank: number }[] = [];
     for (const ag of overview.agents) {
-      const hay = `${ag.slug} ${ag.name} ${ag.roleTitle ?? ""} ${ag.description}`.toLowerCase();
-      if (!mentionQuery || hay.includes(mentionQuery)) {
+      if (ag.archived) continue;
+      const rank = matchAgentMentionQuery(ag, mentionQuery);
+      if (rank < Infinity) {
         const p = providersById.get(ag.runtimeProviderId);
-        list.push({
-          kind: "agent",
-          id: `ag:${ag.id}`,
-          slug: ag.slug,
-          title: `${ag.name} (@${ag.slug})`,
-          subtitle: ag.roleTitle || ag.description,
-          badge: p && p.kind !== "builtin_api" ? (p.preset?.toUpperCase() ?? "CLI") : "API",
-          agentId: ag.id,
+        ranked.push({
+          rank,
+          option: {
+            kind: "agent",
+            id: `ag:${ag.id}`,
+            title: ag.name,
+            subtitle: ag.roleTitle || ag.description,
+            badge: p && p.kind !== "builtin_api" ? (p.preset?.toUpperCase() ?? "CLI") : "API",
+            agentId: ag.id,
+          },
         });
       }
     }
-    return list.slice(0, 6);
+    ranked.sort((a, b) => a.rank - b.rank);
+    return ranked.slice(0, 6).map((item) => item.option);
   }, [mentionQuery, overview, providersById]);
 
   const pickerOpen = mentionQuery !== null && mentionOptions.length > 0;
@@ -271,7 +266,9 @@ export function Launcher() {
   }, [dismiss, launchToolInCenter]);
 
   const pickMention = (opt: MentionOption) => {
-    const cleaned = text.replace(/(?:^|\s)@[a-z0-9_-]*$/i, "").trim();
+    const cleaned = trailingMention
+      ? `${text.slice(0, trailingMention.start)}${text.slice(trailingMention.end)}`.trim()
+      : text.trim();
     setText(cleaned ? `${cleaned} ` : "");
     setSelectedTarget({ agentId: opt.agentId, channelId: opt.channelId, label: opt.title });
     requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
@@ -284,10 +281,10 @@ export function Launcher() {
     let label = selectedTarget.label;
     let explicit = Boolean(agentId || channelId);
 
-    const leading = body.match(/^@([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i);
+    const leading = body.match(/^@([^\s@,，。！？!?:：;；()（）[\]【】]+)(?:\s+([\s\S]*))?$/u);
     if (leading && overview) {
-      const token = leading[1].toLowerCase();
-      const matchedAgent = overview.agents.find((a) => a.slug.toLowerCase() === token);
+      const token = leading[1];
+      const matchedAgent = resolveMentionToken(overview.agents, token);
       if (matchedAgent) {
         agentId = matchedAgent.id;
         channelId = undefined;

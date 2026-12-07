@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { deriveInternalAgentSlug, resolveMentionToken } from "./agent-mention.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_RUNTIME_PROVIDER_ID,
   DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, boundText,
@@ -1409,6 +1410,15 @@ export class WorkspaceStore {
     return row ? agentFromRow(row) : undefined;
   }
 
+  findAgentByMention(token: string, orgId?: string): AgentProfile | undefined {
+    const trimmed = typeof token === "string" ? token.trim() : "";
+    if (!trimmed) return undefined;
+    const scoped = this.listAgents(false, orgId);
+    const inScope = resolveMentionToken(scoped, trimmed);
+    if (inScope || !orgId) return inScope;
+    return resolveMentionToken(this.listAgents(false), trimmed);
+  }
+
   ensureAgentDirectChannel(agent: AgentProfile, at = Date.now()): Channel {
     const existing = (agent.orgId
       ? this.db.prepare(`SELECT * FROM channels
@@ -1433,8 +1443,6 @@ export class WorkspaceStore {
 
   upsertAgent(input: AgentProfileInput, at = Date.now()): AgentProfile {
     const id = input.id ? assertId(input.id, "智能体标识") : `agent:${randomUUID().slice(0, 12)}`;
-    const slug = typeof input.slug === "string" ? input.slug.trim().toLowerCase() : "";
-    if (!SAFE_SLUG.test(slug)) throw new Error("智能体短名需由小写字母、数字、下划线或连字符组成（最多 32 字符）。");
     const name = assertText(input.name, "智能体名称", 120);
     const description = assertText(input.description ?? "", "智能体简介", 1_024, true);
     const runtimeProviderId = assertId(input.runtimeProviderId ?? DEFAULT_RUNTIME_PROVIDER_ID, "执行器标识");
@@ -1462,15 +1470,36 @@ export class WorkspaceStore {
     const extensionIds = assertStringArray(input.extensionIds, "扩展白名单");
     const mcpPolicy = normalizeMcpPolicy(input.mcpPolicy);
     const contextRules = normalizeContextRules(input.contextRules);
-    const existingRow = this.db.prepare("SELECT org_id, role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd FROM agents WHERE id = ?")
+    const existingRow = this.db.prepare("SELECT org_id, slug, role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd FROM agents WHERE id = ?")
       .get(id) as {
-        org_id?: string | null; role_title?: string | null; reports_to_agent_id?: string | null; context_rules_json?: string | null;
+        org_id?: string | null; slug?: string; role_title?: string | null; reports_to_agent_id?: string | null; context_rules_json?: string | null;
         is_secretary?: number; monthly_budget_usd?: number | null;
       } | undefined;
     const finalOrgId = input.orgId !== undefined
       ? (input.orgId ? assertId(input.orgId, "组织标识") : null)
       : (existingRow?.org_id ?? null);
     if (finalOrgId) this.getOrganization(finalOrgId);
+
+    const requestedSlug = typeof input.slug === "string" ? input.slug.trim().toLowerCase() : "";
+    let slug = requestedSlug;
+    if (requestedSlug) {
+      if (!SAFE_SLUG.test(requestedSlug)) {
+        throw new Error("智能体内部标识需由小写字母、数字、下划线或连字符组成（最多 32 字符）。");
+      }
+      const existingSlug = this.db.prepare(
+        "SELECT id FROM agents WHERE slug = ? AND COALESCE(org_id, '') = COALESCE(?, '') AND id != ?",
+      ).get(requestedSlug, finalOrgId, id);
+      if (existingSlug) throw new Error(`内部标识 @${requestedSlug} 已被其他智能体使用。`);
+    } else if (existingRow?.slug && SAFE_SLUG.test(existingRow.slug)) {
+      slug = existingRow.slug;
+    } else {
+      const takenRows = this.db.prepare(
+        "SELECT slug FROM agents WHERE COALESCE(org_id, '') = COALESCE(?, '') AND id != ?",
+      ).all(finalOrgId, id) as { slug: string }[];
+      const taken = new Set(takenRows.map((r) => r.slug.toLowerCase()));
+      slug = deriveInternalAgentSlug(name, taken);
+    }
+
     const finalRoleTitle = input.roleTitle !== undefined ? roleTitle : (existingRow?.role_title ?? "");
     const finalReportsTo = input.reportsToAgentId !== undefined ? reportsToAgentId : (existingRow?.reports_to_agent_id ?? null);
     const finalContextRulesJson = input.contextRules !== undefined
@@ -1489,11 +1518,6 @@ export class WorkspaceStore {
     const finalMonthlyBudget = input.monthlyBudgetUsd !== undefined
       ? (typeof input.monthlyBudgetUsd === "number" && Number.isFinite(input.monthlyBudgetUsd) && input.monthlyBudgetUsd >= 0 ? input.monthlyBudgetUsd : null)
       : (existingRow?.monthly_budget_usd ?? null);
-
-    const existingSlug = this.db.prepare(
-      "SELECT id FROM agents WHERE slug = ? AND COALESCE(org_id, '') = COALESCE(?, '') AND id != ?",
-    ).get(slug, finalOrgId, id);
-    if (existingSlug) throw new Error(`短名 @${slug} 已被其他智能体使用。`);
 
     if (finalIsSecretary === 1) {
       this.db.prepare(
