@@ -534,7 +534,7 @@ export function AgentWorkspaceWindow({
     if (nextCh) setChannelId(nextCh.id);
   }, [loadBundle, setChannelId, setDocSidebarVisible]);
 
-  const handleCreateFirstAgent = useCallback(async (payload: FirstAgentPayload, destination: "chat" | "tasks") => {
+  const handleCreateFirstAgent = useCallback(async (payload: FirstAgentPayload) => {
     if (!activeOrg) return;
     setOnboardingBusy(true);
     setOnboardingError("");
@@ -557,10 +557,8 @@ export function AgentWorkspaceWindow({
         ? (findCanonicalDirectChannel(next.channels, created.id) ?? next.channels[0])
         : undefined;
       if (direct) setChannelId(direct.id);
-      setSection(destination);
-      if (destination === "chat") {
-        requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
-      }
+      setSection("chat");
+      requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
     } catch (failure) {
       setOnboardingError(errorText(failure));
     } finally {

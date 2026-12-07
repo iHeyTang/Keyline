@@ -149,6 +149,30 @@ function fillOrgPrompt(template: string, orgName: string): string {
   return template ? template.replace(/\{\{org\}\}/g, orgName) : "";
 }
 
+function providerDisplayLabel(provider: RuntimeProviderRecord): string {
+  if (provider.kind === "builtin_api" && /^Keyline\s*内置\s*API$/i.test(provider.name.trim())) {
+    return "内置 API";
+  }
+  return provider.name;
+}
+
+function compactVersion(raw?: string): string {
+  if (!raw) return "";
+  const match = raw.match(/\bv?(\d+\.\d+(?:\.\d+)?)\b/);
+  if (match) return `v${match[1]}`;
+  return raw.trim().slice(0, 20);
+}
+
+export interface FirstAgentPayload {
+  name: string;
+  slug: string;
+  roleTitle: string;
+  description: string;
+  systemPrompt: string;
+  runtimeProviderId: string;
+  color: string;
+}
+
 /* ============================================================================
    1. Step 1 — Organization Onboarding Stage (Full-Window or New Org Flow)
    ============================================================================ */
@@ -317,14 +341,7 @@ export function OrgOnboardingStage({
             )}
 
             <div className="pp-onboard-actions">
-              <button
-                type="submit"
-                className="pp-onboard-primary-btn"
-                disabled={!name.trim() || submitting}
-              >
-                {submitting ? "正在创建…" : "创建并进入组织 →"}
-              </button>
-              {isFirstOrg && onOpenSettings && (
+              {isFirstOrg && onOpenSettings ? (
                 <button
                   type="button"
                   className="pp-onboard-link-btn"
@@ -332,7 +349,16 @@ export function OrgOnboardingStage({
                 >
                   配置模型与 API
                 </button>
+              ) : (
+                <span className="pp-onboard-footer-note">每个组织拥有独立的成员、任务与上下文</span>
               )}
+              <button
+                type="submit"
+                className="pp-onboard-primary-btn"
+                disabled={!name.trim() || submitting}
+              >
+                {submitting ? "正在创建…" : "创建并进入组织 →"}
+              </button>
             </div>
           </form>
         </div>
@@ -362,18 +388,7 @@ export function FirstAgentOnboardingStage({
   error?: string;
   onDiscoverRuntimes: () => Promise<void> | void;
   onOpenSettings: () => void;
-  onCreateAgent: (
-    payload: {
-      name: string;
-      slug: string;
-      roleTitle: string;
-      description: string;
-      systemPrompt: string;
-      runtimeProviderId: string;
-      color: string;
-    },
-    destination: "chat" | "tasks",
-  ) => Promise<void> | void;
+  onCreateAgent: (payload: FirstAgentPayload) => Promise<void> | void;
 }) {
   const [selectedPreset, setSelectedPreset] = useState<string>(AGENT_PRESETS[0].key);
   const [name, setName] = useState<string>(AGENT_PRESETS[0].name);
@@ -420,25 +435,31 @@ export function FirstAgentOnboardingStage({
     }
   };
 
-  const submit = (destination: "chat" | "tasks") => {
+  const selectedProvider = useMemo(
+    () => providers.find((p) => p.id === providerId) ?? providers[0],
+    [providers, providerId],
+  );
+  const hasLocalCli = useMemo(
+    () => providers.some((p) => p.kind !== "builtin_api"),
+    [providers],
+  );
+
+  const submit = () => {
     if (!name.trim() || submitting) return;
-    void onCreateAgent(
-      {
-        name: name.trim(),
-        slug: effectiveSlug,
-        roleTitle: roleTitle.trim(),
-        description: description.trim() || roleTitle.trim() || `${name.trim()}，协助完成组织目标。`,
-        systemPrompt: systemPrompt.trim(),
-        runtimeProviderId: providerId,
-        color,
-      },
-      destination,
-    );
+    void onCreateAgent({
+      name: name.trim(),
+      slug: effectiveSlug,
+      roleTitle: roleTitle.trim(),
+      description: description.trim() || roleTitle.trim() || `${name.trim()}，协助完成组织目标。`,
+      systemPrompt: systemPrompt.trim(),
+      runtimeProviderId: selectedProvider?.id ?? providerId,
+      color,
+    });
   };
 
   const handleFormSubmit = (event: FormEvent) => {
     event.preventDefault();
-    submit("chat");
+    submit();
   };
 
   return (
@@ -573,53 +594,94 @@ export function FirstAgentOnboardingStage({
                 onKeyDown={(e) => {
                   if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && name.trim() && !submitting) {
                     e.preventDefault();
-                    submit("chat");
+                    submit();
                   }
                 }}
               />
             </div>
 
             <div className="pp-onboard-field">
-              <div className="pp-onboard-label-row">
-                <span className="pp-onboard-label">执行引擎</span>
-                <div className="pp-onboard-inline-tools">
-                  <button
-                    type="button"
-                    className="pp-onboard-link-btn"
-                    disabled={discoveringRuntimes}
-                    onClick={() => { void onDiscoverRuntimes(); }}
-                  >
-                    {discoveringRuntimes ? "检测中…" : "检测本机 CLI"}
-                  </button>
-                  <span className="pp-onboard-dot-sep" aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    className="pp-onboard-link-btn"
-                    onClick={onOpenSettings}
-                  >
-                    模型设置
-                  </button>
-                </div>
-              </div>
-              <div className="pp-runtime-pill-grid" role="radiogroup" aria-label="选择执行引擎">
+              <span className="pp-onboard-label">执行引擎</span>
+              <div
+                className="pp-runtime-segmented"
+                data-compact={providers.length <= 3 ? "true" : undefined}
+                role="radiogroup"
+                aria-label="选择执行引擎"
+                style={providers.length > 0 && providers.length <= 3
+                  ? { gridTemplateColumns: `repeat(${providers.length}, minmax(0, 1fr))` }
+                  : undefined}
+              >
                 {providers.map((p) => {
-                  const selected = providerId === p.id;
+                  const selected = (selectedProvider?.id ?? providerId) === p.id;
                   return (
                     <button
                       key={p.id}
                       type="button"
                       role="radio"
                       aria-checked={selected}
-                      className="pp-runtime-pill"
+                      className="pp-runtime-seg"
                       data-selected={selected || undefined}
+                      data-unavailable={!p.available || undefined}
                       onClick={() => setProviderId(p.id)}
                     >
-                      <span className="pp-dot" data-state={p.available ? "ready" : "offline"} />
-                      <span className="pp-runtime-pill-name">{p.name}</span>
+                      <span className="pp-runtime-seg-name">{providerDisplayLabel(p)}</span>
+                      {!p.available && <span className="pp-runtime-seg-tag">未安装</span>}
                     </button>
                   );
                 })}
               </div>
+              {selectedProvider && (
+                <div className="pp-runtime-caption">
+                  {selectedProvider.kind === "builtin_api" ? (
+                    <>
+                      <span className="pp-runtime-caption-text">
+                        使用 Keyline 内置 API 与已配置模型
+                      </span>
+                      <div className="pp-runtime-caption-actions">
+                        {!hasLocalCli && (
+                          <>
+                            <button
+                              type="button"
+                              className="pp-onboard-link-btn"
+                              disabled={discoveringRuntimes}
+                              onClick={() => { void onDiscoverRuntimes(); }}
+                            >
+                              {discoveringRuntimes ? "检测中…" : "检测本机 CLI"}
+                            </button>
+                            <span className="pp-onboard-dot-sep" aria-hidden="true">·</span>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          className="pp-onboard-link-btn"
+                          onClick={onOpenSettings}
+                        >
+                          模型设置 ›
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <span
+                        className="pp-runtime-caption-text"
+                        data-tone={selectedProvider.available ? "ready" : "warn"}
+                      >
+                        {selectedProvider.available
+                          ? `本机已就绪${compactVersion(selectedProvider.detectedVersion) ? ` · ${compactVersion(selectedProvider.detectedVersion)}` : ""}`
+                          : "未在 PATH 中检测到该 CLI，请先安装或切换其他引擎"}
+                      </span>
+                      <button
+                        type="button"
+                        className="pp-onboard-link-btn"
+                        disabled={discoveringRuntimes}
+                        onClick={() => { void onDiscoverRuntimes(); }}
+                      >
+                        {discoveringRuntimes ? "检测中…" : "重新检测"}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             {error && (
@@ -627,20 +689,13 @@ export function FirstAgentOnboardingStage({
             )}
 
             <div className="pp-onboard-actions">
+              <span className="pp-onboard-footer-note">创建后可随时招募更多专家协作</span>
               <button
                 type="submit"
                 className="pp-onboard-primary-btn"
                 disabled={!name.trim() || submitting}
               >
                 {submitting ? "正在创建…" : "创建并开始对话 →"}
-              </button>
-              <button
-                type="button"
-                className="pp-onboard-secondary-btn"
-                disabled={!name.trim() || submitting}
-                onClick={() => submit("tasks")}
-              >
-                进入任务看板
               </button>
             </div>
           </form>
@@ -947,11 +1002,4 @@ export function OrgEditModal({
   );
 }
 
-/* Re-export helper type so AgentWorkspaceWindow imports cleanly */
-export type FirstAgentPayload = Parameters<typeof FirstAgentOnboardingStage>[0]["onCreateAgent"] extends (
-  p: infer P,
-  d: "chat" | "tasks",
-) => unknown
-  ? P
-  : never;
 export type AgentProfileRef = AgentProfile;
