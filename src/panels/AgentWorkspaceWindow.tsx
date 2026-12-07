@@ -1227,22 +1227,20 @@ export function AgentWorkspaceWindow({
   }, [modal, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
-  const hideSidebar = showOrgOnboarding
-    || showFirstAgentOnboarding
+  const isOnboardingCard = showOrgOnboarding || showFirstAgentOnboarding;
+  const hideSidebar = isOnboardingCard
     || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
   return (
-    <div className="pp-desk" data-onboarding={hideSidebar ? "true" : undefined}>
-      {/* Unified Full-Width Top Shell Header Bar (macOS Traffic Lights + Continuous Drag Region + Per-View Actions Slot) */}
-      <header className="pp-shell-header" data-tauri-drag-region>
-        <div className="pp-shell-traffic-spacer" data-tauri-drag-region aria-hidden="true" />
-        <div className="pp-shell-header-slot" ref={setHeaderSlotEl} data-tauri-drag-region />
-      </header>
-
-      <div className="pp-desk-body" data-full-bleed={hideSidebar || undefined}>
-        {/* Frameless Native Liquid Glass App Sidebar (Org Switcher + Primary Nav + Settings) */}
-        {!hideSidebar && (
+    <div
+      className="pp-desk"
+      data-full-bleed={hideSidebar ? "true" : undefined}
+      data-onboarding-canvas={isOnboardingCard ? "true" : undefined}
+    >
+      {/* Floating Rounded Sidebar Card (macOS System Settings Grammar) */}
+      {!hideSidebar && (
         <aside className="pp-sidebar" aria-label="Keyline 主导航">
+          <div className="pp-sidebar-traffic-drag" data-tauri-drag-region aria-hidden="true" />
           <OrgSwitcher
             organizations={organizations}
             activeOrg={activeOrg}
@@ -1350,9 +1348,17 @@ export function AgentWorkspaceWindow({
       </aside>
       )}
 
-      {/* Main Content Stage */}
-      <main className="pp-main">
-        <DeskHeaderProvider slot={headerSlotEl}>
+        {/* Right Content Column: Clean Opaque Canvas + Top Bar + Main Stage */}
+        <div className="pp-content-column">
+          <header className="pp-shell-header" data-tauri-drag-region>
+            {hideSidebar && (
+              <div className="pp-shell-traffic-spacer" data-tauri-drag-region aria-hidden="true" />
+            )}
+            <div className="pp-shell-header-slot" ref={setHeaderSlotEl} data-tauri-drag-region />
+          </header>
+
+          <main className="pp-main">
+            <DeskHeaderProvider slot={headerSlotEl}>
         {showOrgOnboarding && (
           <OrgOnboardingStage
             isFirstOrg={needsFirstOrg}

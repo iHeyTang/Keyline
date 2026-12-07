@@ -2,33 +2,42 @@
 @import "../settings/settings.css";
 
 /* ============================================================================
-   Keyline Control Plane — Subtle Native macOS Frosted Chrome + Pure Paper Sheet
+   Keyline Control Plane — Apple macOS System Settings Opaque Surface Grammar
    Visual Grammar:
-   - Subtle native NSGlassEffectView on top bar and left navigation rail
-   - Single unified crisp pure-white (light) / deep-charcoal (dark) paper sheet
-   - Zero nested cards, zero glowing gradients, zero decorative visual noise
-   - 90% monochrome typography & generous negative space; color only for active
-     state, urgent decisions, or errors
+   - Strictly opaque window canvas (#ffffff light / #1c1c1e dark) — zero behind-window bleed
+   - Floating inset rounded sidebar card (#f7f7f8 light / #252528 dark) with soft lift
+   - Lighter, cleaner neutral fills; whisper-faint inner dividers; ZERO borders on filled surfaces
    ============================================================================ */
 
-:root[data-window="agent-workspace"] {
-  --pp-sidebar-width: 164px;
+:root[data-window="agent-workspace"],
+:root[data-window="agent-workspace"]:is([data-material="liquid-glass"], [data-material="vibrancy"]) {
+  --pp-sidebar-width: 184px;
   --pp-chat-rail-width: 238px;
-  --pp-topbar-height: 46px;
+  --pp-topbar-height: 52px;
   --pp-inspector-width: 304px;
 
-  /* Pure minimalist paper & hairline tokens (Light) */
+  /* Apple System Settings clean opaque palette (Light) */
+  --pp-window-bg: #ffffff;
+  --pp-onboarding-bg: #f7f7f8;
+  --pp-sidebar-bg: #f7f7f8;
+  --pp-sidebar-shadow: 0 2px 14px rgb(0 0 0 / 5.5%), 0 0 0 0.5px rgb(0 0 0 / 4.5%);
   --pp-paper-bg: #ffffff;
-  --pp-paper-rail-bg: #fafafa;
-  --pp-paper-border: rgb(0 0 0 / 7%);
-  --pp-paper-shadow: 0 1px 3px rgb(0 0 0 / 3.5%), 0 0 0 0.5px rgb(0 0 0 / 5%);
-  --pp-hairline: rgb(0 0 0 / 6.5%);
-  --pp-hairline-strong: rgb(0 0 0 / 12%);
+  --pp-paper-rail-bg: #ffffff;
+  --pp-paper-border: transparent;
+  --pp-paper-shadow: none;
+  --pp-hairline: rgb(0 0 0 / 5%);
+  --pp-hairline-strong: rgb(0 0 0 / 9%);
+
+  /* Keep shared settings & UI tokens aligned to the same faint divider */
+  --settings-canvas: var(--pp-window-bg);
+  --settings-sidebar: var(--pp-sidebar-bg);
+  --settings-separator: var(--pp-hairline);
+  --keyline-surface-border: var(--pp-hairline);
 
   /* Legacy aliases mapped cleanly onto flat paper palette */
   --pp-sheet-bg: var(--pp-paper-bg);
-  --pp-sheet-border: var(--pp-paper-border);
-  --pp-sheet-shadow: var(--pp-paper-shadow);
+  --pp-sheet-border: transparent;
+  --pp-sheet-shadow: none;
   --pp-rail-bg: var(--pp-paper-rail-bg);
   --pp-rail-border: var(--pp-hairline);
   --pp-rail-shadow: none;
@@ -36,18 +45,19 @@
   --pp-insp-card-border: var(--pp-hairline);
   --pp-surface: transparent;
   --pp-surface-strong: #ffffff;
-  --pp-surface-subtle: #f6f6f7;
+  --pp-surface-subtle: #f7f7f8;
+  --pp-surface-control: #f2f2f4;
 
-  /* Quiet sidebar frosted hover / active fills (over native macOS glass) */
-  --pp-nav-hover-bg: rgb(0 0 0 / 4%);
-  --pp-nav-active-bg: rgb(0 0 0 / 7%);
-  --pp-sidebar-cta-bg: rgb(255 255 255 / 58%);
-  --pp-sidebar-cta-hover: rgb(255 255 255 / 82%);
-  --pp-sidebar-cta-border: rgb(0 0 0 / 7.5%);
+  /* Clean borderless sidebar hover / active fills */
+  --pp-nav-hover-bg: rgb(0 0 0 / 3.5%);
+  --pp-nav-active-bg: rgb(0 0 0 / 6.5%);
+  --pp-sidebar-cta-bg: rgb(0 0 0 / 4.5%);
+  --pp-sidebar-cta-hover: rgb(0 0 0 / 7.5%);
+  --pp-sidebar-cta-border: transparent;
 
   /* Flat list selection & ink tokens */
-  --pp-row-hover: rgb(0 0 0 / 2.8%);
-  --pp-row-selected: rgb(0 0 0 / 5%);
+  --pp-row-hover: rgb(0 0 0 / 2.4%);
+  --pp-row-selected: rgb(0 0 0 / 4.8%);
   --pp-row-selected-border: transparent;
   --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
   --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 64%, transparent);
@@ -68,27 +78,39 @@
   --pp-glass-soft-accent-shadow: none;
 
   --pp-radius-sheet: 12px;
-  --pp-radius-card: 9px;
-  --pp-radius-row: 7px;
+  --pp-radius-card: 12px;
+  --pp-radius-row: 8px;
+
+  background: var(--pp-window-bg);
 }
 
 @media (prefers-color-scheme: dark) {
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) {
-    --pp-paper-bg: #17181b;
-    --pp-paper-rail-bg: #1b1c20;
-    --pp-paper-border: rgb(255 255 255 / 8%);
-    --pp-paper-shadow: 0 2px 8px rgb(0 0 0 / 26%), 0 0 0 0.5px rgb(255 255 255 / 7%);
-    --pp-hairline: rgb(255 255 255 / 7%);
-    --pp-hairline-strong: rgb(255 255 255 / 13%);
-    --pp-surface-strong: #1f2126;
-    --pp-surface-subtle: #202227;
-    --pp-nav-hover-bg: rgb(255 255 255 / 5.5%);
-    --pp-nav-active-bg: rgb(255 255 255 / 10%);
-    --pp-sidebar-cta-bg: rgb(255 255 255 / 7.5%);
-    --pp-sidebar-cta-hover: rgb(255 255 255 / 12%);
-    --pp-sidebar-cta-border: rgb(255 255 255 / 9%);
-    --pp-row-hover: rgb(255 255 255 / 3.8%);
-    --pp-row-selected: rgb(255 255 255 / 7%);
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]),
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]):is([data-material="liquid-glass"], [data-material="vibrancy"]) {
+    --pp-window-bg: #1c1c1e;
+    --pp-onboarding-bg: #151517;
+    --pp-sidebar-bg: #252528;
+    --pp-sidebar-shadow: 0 4px 20px rgb(0 0 0 / 34%), 0 0 0 0.5px rgb(255 255 255 / 7%);
+    --pp-paper-bg: #1c1c1e;
+    --pp-paper-rail-bg: #1c1c1e;
+    --pp-paper-border: transparent;
+    --pp-paper-shadow: none;
+    --pp-hairline: rgb(255 255 255 / 6%);
+    --pp-hairline-strong: rgb(255 255 255 / 11%);
+    --settings-canvas: var(--pp-window-bg);
+    --settings-sidebar: var(--pp-sidebar-bg);
+    --settings-separator: var(--pp-hairline);
+    --keyline-surface-border: var(--pp-hairline);
+    --pp-surface-strong: #262629;
+    --pp-surface-subtle: #262629;
+    --pp-surface-control: #2e2e32;
+    --pp-nav-hover-bg: rgb(255 255 255 / 5%);
+    --pp-nav-active-bg: rgb(255 255 255 / 9.5%);
+    --pp-sidebar-cta-bg: rgb(255 255 255 / 7%);
+    --pp-sidebar-cta-hover: rgb(255 255 255 / 11%);
+    --pp-sidebar-cta-border: transparent;
+    --pp-row-hover: rgb(255 255 255 / 3.5%);
+    --pp-row-selected: rgb(255 255 255 / 6.5%);
     --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
     --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 68%, transparent);
     --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 42%, transparent);
@@ -97,25 +119,36 @@
     --pp-accent-fg: #141518;
     --pp-badge-bg: #e6e7eb;
     --pp-badge-fg: #141518;
+    background: var(--pp-window-bg);
   }
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] {
-  --pp-paper-bg: #17181b;
-  --pp-paper-rail-bg: #1b1c20;
-  --pp-paper-border: rgb(255 255 255 / 8%);
-  --pp-paper-shadow: 0 2px 8px rgb(0 0 0 / 26%), 0 0 0 0.5px rgb(255 255 255 / 7%);
-  --pp-hairline: rgb(255 255 255 / 7%);
-  --pp-hairline-strong: rgb(255 255 255 / 13%);
-  --pp-surface-strong: #1f2126;
-  --pp-surface-subtle: #202227;
-  --pp-nav-hover-bg: rgb(255 255 255 / 5.5%);
-  --pp-nav-active-bg: rgb(255 255 255 / 10%);
-  --pp-sidebar-cta-bg: rgb(255 255 255 / 7.5%);
-  --pp-sidebar-cta-hover: rgb(255 255 255 / 12%);
-  --pp-sidebar-cta-border: rgb(255 255 255 / 9%);
-  --pp-row-hover: rgb(255 255 255 / 3.8%);
-  --pp-row-selected: rgb(255 255 255 / 7%);
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"]:is([data-material="liquid-glass"], [data-material="vibrancy"]) {
+  --pp-window-bg: #1c1c1e;
+  --pp-onboarding-bg: #151517;
+  --pp-sidebar-bg: #252528;
+  --pp-sidebar-shadow: 0 4px 20px rgb(0 0 0 / 34%), 0 0 0 0.5px rgb(255 255 255 / 7%);
+  --pp-paper-bg: #1c1c1e;
+  --pp-paper-rail-bg: #1c1c1e;
+  --pp-paper-border: transparent;
+  --pp-paper-shadow: none;
+  --pp-hairline: rgb(255 255 255 / 6%);
+  --pp-hairline-strong: rgb(255 255 255 / 11%);
+  --settings-canvas: var(--pp-window-bg);
+  --settings-sidebar: var(--pp-sidebar-bg);
+  --settings-separator: var(--pp-hairline);
+  --keyline-surface-border: var(--pp-hairline);
+  --pp-surface-strong: #262629;
+  --pp-surface-subtle: #262629;
+  --pp-surface-control: #2e2e32;
+  --pp-nav-hover-bg: rgb(255 255 255 / 5%);
+  --pp-nav-active-bg: rgb(255 255 255 / 9.5%);
+  --pp-sidebar-cta-bg: rgb(255 255 255 / 7%);
+  --pp-sidebar-cta-hover: rgb(255 255 255 / 11%);
+  --pp-sidebar-cta-border: transparent;
+  --pp-row-hover: rgb(255 255 255 / 3.5%);
+  --pp-row-selected: rgb(255 255 255 / 6.5%);
   --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
   --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 68%, transparent);
   --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 42%, transparent);
@@ -124,65 +157,40 @@
   --pp-accent-fg: #141518;
   --pp-badge-bg: #e6e7eb;
   --pp-badge-fg: #141518;
+  background: var(--pp-window-bg);
 }
 
 /* ============================================================================
    Restrained Control Overrides (Scoped to Agent Workspace Window Only)
-   Replaces heavy glossy glass bevels & shadows with flat minimalist controls
+   Borderless light-filled surfaces; zero redundant borders on filled pills
    ============================================================================ */
 
 :root[data-window="agent-workspace"] .keyline-button:where([data-variant="glass"]) {
   min-height: 28px;
   padding: 0 11px;
-  border: 1px solid var(--pp-hairline-strong);
+  border: 0;
   border-radius: 7px;
-  background: transparent;
+  background: var(--pp-surface-subtle);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   box-shadow: none;
   font-size: 12px;
   font-weight: var(--keyline-font-weight-medium);
   color: var(--keyline-text-primary);
-  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  transition: background-color 110ms ease, color 110ms ease;
 }
 
 :root[data-window="agent-workspace"] .keyline-button:where([data-variant="glass"]):hover:not(:disabled) {
-  background: var(--pp-row-hover);
-  border-color: color-mix(in srgb, var(--keyline-text-primary) 20%, transparent);
+  background: var(--pp-nav-active-bg);
 }
 
 :root[data-window="agent-workspace"] .keyline-button:where([data-variant="glass"]):is([aria-pressed="true"], :active):not(:disabled) {
-  background: var(--pp-row-selected);
-}
-
-:root[data-window="agent-workspace"] .pp-shell-header .keyline-button:where([data-variant="glass"]) {
-  border-color: var(--pp-hairline-strong);
-  background: rgb(255 255 255 / 36%);
-}
-
-:root[data-window="agent-workspace"] .pp-shell-header .keyline-button:where([data-variant="glass"]):hover:not(:disabled) {
-  background: rgb(255 255 255 / 62%);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-shell-header .keyline-button:where([data-variant="glass"]) {
-    background: rgb(255 255 255 / 6%);
-  }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-shell-header .keyline-button:where([data-variant="glass"]):hover:not(:disabled) {
-    background: rgb(255 255 255 / 11%);
-  }
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-shell-header .keyline-button:where([data-variant="glass"]) {
-  background: rgb(255 255 255 / 6%);
-}
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-shell-header .keyline-button:where([data-variant="glass"]):hover:not(:disabled) {
-  background: rgb(255 255 255 / 11%);
+  background: var(--pp-nav-active-bg);
 }
 
 :root[data-window="agent-workspace"] .keyline-action-capsule {
   border-radius: 8px;
-  border: 1px solid var(--pp-hairline);
+  border: 0;
   background: var(--pp-surface-subtle);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -210,13 +218,13 @@
 }
 
 /* ============================================================================
-   Full-Window Shell: Subtle Native Frosted Frame + Single Pure Paper Canvas
+   Full-Window Shell: Opaque Apple System Settings Canvas + Floating Sidebar Card
    ============================================================================ */
 
 .pp-desk {
   position: relative;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: var(--pp-sidebar-width) minmax(0, 1fr);
   padding: 0;
   box-sizing: border-box;
   height: 100%;
@@ -225,29 +233,48 @@
   font-family: var(--keyline-font-sans);
   font-size: var(--keyline-font-size-body);
   line-height: var(--keyline-line-height-body);
+  background: var(--pp-window-bg);
+  overflow: hidden;
+}
+
+.pp-desk[data-full-bleed="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pp-desk[data-onboarding-canvas="true"] {
+  background: var(--pp-onboarding-bg);
+}
+
+/* Right Content Column (Directly on Opaque White Canvas) */
+.pp-content-column {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
   background: transparent;
   overflow: hidden;
 }
 
-:root[data-window="agent-workspace"]:not([data-material="liquid-glass"], [data-material="vibrancy"]) .pp-desk {
-  background: var(--keyline-surface-sidebar);
-}
-
-/* Unified Top Shell Header Bar (Continuous Native macOS Window Drag Region) */
+/* Top Header Bar Inside Right Content Column (Continuous macOS Window Drag Region) */
 .pp-shell-header {
   flex: none;
   height: var(--pp-topbar-height);
   display: flex;
   align-items: center;
-  padding: 0 12px 0 0;
+  padding: 0 28px;
   box-sizing: border-box;
   user-select: none;
   background: transparent;
 }
 
+.pp-desk[data-full-bleed="true"] .pp-shell-header {
+  padding: 0 24px 0 0;
+}
+
 .pp-shell-traffic-spacer {
   flex: none;
-  width: var(--pp-sidebar-width);
+  width: 88px;
   height: 100%;
 }
 
@@ -258,7 +285,6 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding-left: 2px;
 }
 
 .pp-shell-header-leading {
@@ -324,36 +350,26 @@
   gap: 6px;
 }
 
-/* Main Body Below Unified Top Bar (Frosted Left Rail + Single Pure Paper Sheet) */
-.pp-desk-body {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: var(--pp-sidebar-width) minmax(0, 1fr);
-  gap: 0;
-  padding: 0 8px 8px 0;
-  box-sizing: border-box;
-  overflow: hidden;
-}
-
-.pp-desk-body[data-full-bleed="true"] {
-  grid-template-columns: minmax(0, 1fr);
-  padding: 0 8px 8px 8px;
-}
-
-/* Frameless Native Frosted Sidebar */
+/* Floating Inset Rounded Sidebar Card (macOS System Settings Grammar) */
 .pp-sidebar {
   position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  margin: 8px 0 8px 8px;
   border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+  border-radius: 16px;
+  background: var(--pp-sidebar-bg);
+  box-shadow: var(--pp-sidebar-shadow);
   overflow: visible;
   user-select: none;
+}
+
+.pp-sidebar-traffic-drag {
+  flex: none;
+  height: 44px;
+  width: 100%;
 }
 
 .pp-sidebar-nav {
@@ -444,7 +460,7 @@
 .pp-sidebar-foot {
   flex: none;
   margin-top: auto;
-  padding: 6px 10px 4px;
+  padding: 6px 10px 10px;
 }
 
 .pp-foot-shortcut {
@@ -454,7 +470,7 @@
 }
 
 /* ============================================================================
-   Single Pure Minimalist Paper Canvas (Zero Nested Cards / Floating Islands)
+   Seamless Opaque Main Canvas (Direct on Window Surface — Zero Outer Frame Box)
    ============================================================================ */
 
 .pp-main {
@@ -473,10 +489,10 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-radius: var(--pp-radius-sheet);
-  border: 1px solid var(--pp-paper-border);
-  background: var(--pp-paper-bg);
-  box-shadow: var(--pp-paper-shadow);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -511,7 +527,7 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
-  padding: 20px 32px 36px;
+  padding: 20px 28px 36px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -646,7 +662,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 32px;
+  padding: 0 28px;
   border-bottom: 1px solid var(--pp-hairline);
   min-height: 40px;
 }
@@ -764,7 +780,7 @@
   min-width: 36px;
   padding: 0 7px;
   border-radius: 6px;
-  border: 1px solid var(--pp-hairline);
+  border: 0;
   background: var(--pp-surface-subtle);
   font-family: var(--keyline-font-mono);
   font-size: 10px;
@@ -881,17 +897,16 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-feedback-banner {
-  padding: 8px 12px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--keyline-status-success) 24%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-success) 8%, transparent);
+  padding: 9px 13px;
+  border-radius: 10px;
+  border: 0;
+  background: color-mix(in srgb, var(--keyline-status-success) 9%, transparent);
   color: var(--keyline-status-success);
   font-size: 12px;
 }
 
 .pp-feedback-banner[data-tone="error"] {
-  border-color: color-mix(in srgb, var(--keyline-status-error) 24%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-error) 8%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-error) 9%, transparent);
   color: var(--keyline-status-error);
 }
 
@@ -1105,7 +1120,7 @@ button.pp-list-row[aria-selected="true"],
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 10px 32px 0;
+  padding: 10px 28px 0;
 }
 
 .pp-goal-chip {
@@ -1169,8 +1184,8 @@ button.pp-list-row[aria-selected="true"],
   padding: 10px 12px;
   max-height: 200px;
   overflow: auto;
-  border-radius: 8px;
-  border: 1px solid var(--pp-hairline);
+  border-radius: 10px;
+  border: 0;
   background: var(--pp-surface-subtle);
   font-family: var(--keyline-font-mono);
   font-size: 11px;
@@ -1198,7 +1213,7 @@ button.pp-list-row[aria-selected="true"],
   flex: none;
   border-radius: 7px;
   background: var(--pp-surface-subtle);
-  border: 1px solid var(--pp-hairline);
+  border: 0;
   color: var(--keyline-text-secondary);
   overflow: hidden;
 }
@@ -1226,6 +1241,7 @@ button.pp-list-row[aria-selected="true"],
   display: grid;
   grid-template-columns: var(--pp-chat-rail-width) minmax(0, 1fr);
   gap: 0;
+  border-top: 1px solid var(--pp-hairline);
 }
 
 .pp-chat-sessions-pane {
@@ -1259,20 +1275,20 @@ button.pp-list-row[aria-selected="true"],
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 29px;
+  height: 30px;
   padding: 0 10px;
-  border: 1px solid var(--pp-hairline);
-  border-radius: 7px;
-  background: var(--pp-paper-bg);
+  border: 0;
+  border-radius: 8px;
+  background: var(--pp-surface-subtle);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   box-shadow: none;
   color: var(--keyline-text-secondary);
-  transition: border-color 110ms ease;
+  transition: background-color 110ms ease;
 }
 
 .pp-chat-search:focus-within {
-  border-color: var(--pp-hairline-strong);
+  background: var(--pp-surface-control);
   outline: none;
 }
 
@@ -1414,7 +1430,7 @@ button.pp-list-row[aria-selected="true"],
   width: 30px;
   height: 30px;
   border-radius: 7px;
-  border: 1px solid var(--pp-hairline);
+  border: 0;
   background: var(--pp-surface-subtle);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -1539,9 +1555,9 @@ button.pp-list-row[aria-selected="true"],
   gap: 12px;
   margin: 12px 24px 0;
   padding: 9px 14px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--keyline-status-warning) 24%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-warning) 7%, transparent);
+  border-radius: 10px;
+  border: 0;
+  background: color-mix(in srgb, var(--keyline-status-warning) 8%, transparent);
   font-size: 12.5px;
 }
 
@@ -1659,14 +1675,20 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-settings-body .settings-group.keyline-card {
-  border-color: var(--pp-hairline);
-  border-radius: 9px;
+  border: 0;
+  border-radius: 12px;
   background-color: var(--pp-surface-subtle);
   box-shadow: none;
 }
 
+.pp-settings-body .settings-row {
+  margin: 0 14px;
+  padding: 8px 0;
+  min-height: 44px;
+}
+
 .pp-settings-body .settings-row + .settings-row {
-  border-top-color: var(--pp-hairline);
+  border-top: 1px solid var(--pp-hairline);
 }
 
 .pp-settings-body .settings-section > h2,
@@ -1674,7 +1696,26 @@ button.pp-list-row[aria-selected="true"],
   font-size: 11.5px;
   font-weight: var(--keyline-font-weight-medium);
   color: var(--keyline-text-secondary);
-  margin: 0 0 8px 2px;
+  margin: 0 0 8px 12px;
+}
+
+.pp-settings-body .keyline-input {
+  border: 0;
+  border-radius: 8px;
+  background: var(--pp-paper-bg);
+  box-shadow: 0 0.5px 1.5px rgb(0 0 0 / 6%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-settings-body .keyline-input {
+    background: rgb(255 255 255 / 7%);
+    box-shadow: none;
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-settings-body .keyline-input {
+  background: rgb(255 255 255 / 7%);
+  box-shadow: none;
 }
 
 .pp-settings-body .ai-settings-page {
@@ -1937,9 +1978,9 @@ button.pp-list-row[aria-selected="true"],
 
 .pp-decision-card {
   padding: 13px 15px;
-  border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--keyline-status-warning) 26%, var(--pp-hairline));
-  background: color-mix(in srgb, var(--keyline-status-warning) 5%, var(--pp-paper-bg));
+  border-radius: 11px;
+  border: 0;
+  background: color-mix(in srgb, var(--keyline-status-warning) 7%, var(--pp-paper-bg));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2830,7 +2871,7 @@ button.pp-list-row[aria-selected="true"],
 
 @media (max-width: 960px) {
   :root[data-window="agent-workspace"] {
-    --pp-sidebar-width: 124px;
+    --pp-sidebar-width: 156px;
     --pp-chat-rail-width: 218px;
   }
   .pp-master-detail {
@@ -3914,7 +3955,7 @@ button.pp-list-row[aria-selected="true"],
    Quiet Sidebar CTA, Airy Expandable Task Tree & Open Paper Live Thread
    ============================================================================ */
 
-/* Sidebar "+ 新建任务" CTA (Whisper-light on native macOS frosted glass) */
+/* Sidebar "+ 新建任务" CTA (Borderless subtle fill on Apple pearl sidebar) */
 .pp-sidebar-cta-wrap {
   flex: none;
   padding: 2px 10px 10px;
@@ -3930,7 +3971,7 @@ button.pp-list-row[aria-selected="true"],
   height: 31px;
   padding: 0 10px;
   border-radius: 8px;
-  border: 1px solid var(--pp-sidebar-cta-border);
+  border: 0;
   background: var(--pp-sidebar-cta-bg);
   box-shadow: none;
   color: var(--keyline-text-primary);
@@ -3954,7 +3995,7 @@ button.pp-list-row[aria-selected="true"],
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 32px 9px 58px;
+  padding: 10px 28px 9px 54px;
   border-bottom: 1px solid var(--pp-hairline);
   font-size: 11.5px;
   font-weight: var(--keyline-font-weight-regular);
@@ -4378,10 +4419,10 @@ button.pp-list-row[aria-selected="true"],
   left: 10px;
   width: 232px;
   padding: 6px;
-  border-radius: 11px;
-  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 12px;
+  border: 0;
   background: var(--pp-paper-bg);
-  box-shadow: 0 10px 30px rgb(0 0 0 / 12%), 0 2px 6px rgb(0 0 0 / 6%);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 12%), 0 2px 6px rgb(0 0 0 / 6%), 0 0 0 0.5px rgb(0 0 0 / 6%);
   animation: pp-popover-in 120ms cubic-bezier(0.2, 0.9, 0.3, 1);
   z-index: 60;
 }
@@ -4525,11 +4566,12 @@ button.pp-list-row[aria-selected="true"],
   padding: 0;
   overflow: hidden;
   border-radius: 16px;
-  border: 1px solid var(--pp-hairline-strong);
+  border: 0;
   background: var(--pp-paper-bg);
   box-shadow:
     0 24px 64px rgb(0 0 0 / 16%),
-    0 4px 16px rgb(0 0 0 / 7%);
+    0 4px 16px rgb(0 0 0 / 7%),
+    0 0 0 0.5px rgb(0 0 0 / 6%);
 }
 
 .pp-org-modal-confirm.keyline-modal {
@@ -4659,14 +4701,13 @@ button.pp-list-row[aria-selected="true"],
   height: 36px;
   padding: 0 10px 0 11px;
   border-radius: 9px;
-  border: 1px solid var(--pp-hairline);
+  border: 0;
   background: var(--pp-surface-subtle);
   box-sizing: border-box;
 }
 
 .pp-org-dir-bar-danger {
-  border-color: rgb(220 38 38 / 20%);
-  background: rgb(220 38 38 / 4.5%);
+  background: rgb(220 38 38 / 5.5%);
 }
 
 .pp-org-dir-bar-danger .pp-org-dir-open:hover {
@@ -4714,9 +4755,9 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-org-danger-zone {
-  padding: 11px 13px;
+  padding: 12px 14px;
   border-radius: 10px;
-  border: 1px solid var(--pp-hairline);
+  border: 0;
   background: var(--pp-surface-subtle);
 }
 
@@ -4783,7 +4824,7 @@ button.pp-list-row[aria-selected="true"],
   align-items: center;
   padding: 1px 7px;
   border-radius: 6px;
-  border: 1px solid var(--pp-hairline-strong);
+  border: 0;
   background: var(--pp-surface-subtle);
   color: var(--keyline-text-primary);
   font-weight: 600;
@@ -4885,15 +4926,12 @@ button.pp-list-row[aria-selected="true"],
   flex-direction: column;
   gap: 20px;
   border-radius: 18px;
-  border: 1px solid rgb(255 255 255 / 72%);
-  background: rgb(255 255 255 / 90%);
-  -webkit-backdrop-filter: blur(20px) saturate(1.12);
-  backdrop-filter: blur(20px) saturate(1.12);
+  border: 0;
+  background: var(--pp-paper-bg);
   box-shadow:
-    0 20px 52px rgb(0 0 0 / 8.5%),
-    0 4px 14px rgb(0 0 0 / 4%),
-    0 0 0 0.5px rgb(0 0 0 / 6%),
-    inset 0 1px 0 rgb(255 255 255 / 92%);
+    0 12px 36px rgb(0 0 0 / 6%),
+    0 2px 8px rgb(0 0 0 / 3%),
+    0 0 0 0.5px rgb(0 0 0 / 4.5%);
   animation: pp-onboard-enter 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -4903,24 +4941,20 @@ button.pp-list-row[aria-selected="true"],
 
 @media (prefers-color-scheme: dark) {
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-onboard-card {
-    border-color: rgb(255 255 255 / 11%);
-    background: rgb(24 25 29 / 86%);
+    background: #232326;
     box-shadow:
-      0 24px 60px rgb(0 0 0 / 46%),
-      0 6px 16px rgb(0 0 0 / 24%),
-      0 0 0 0.5px rgb(255 255 255 / 7%),
-      inset 0 1px 0 rgb(255 255 255 / 8%);
+      0 20px 52px rgb(0 0 0 / 42%),
+      0 4px 14px rgb(0 0 0 / 22%),
+      0 0 0 0.5px rgb(255 255 255 / 7%);
   }
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-onboard-card {
-  border-color: rgb(255 255 255 / 11%);
-  background: rgb(24 25 29 / 86%);
+  background: #232326;
   box-shadow:
-    0 24px 60px rgb(0 0 0 / 46%),
-    0 6px 16px rgb(0 0 0 / 24%),
-    0 0 0 0.5px rgb(255 255 255 / 7%),
-    inset 0 1px 0 rgb(255 255 255 / 8%);
+    0 20px 52px rgb(0 0 0 / 42%),
+    0 4px 14px rgb(0 0 0 / 22%),
+    0 0 0 0.5px rgb(255 255 255 / 7%);
 }
 
 @keyframes pp-onboard-enter {
@@ -4952,10 +4986,10 @@ button.pp-list-row[aria-selected="true"],
   right: 0;
   width: 224px;
   padding: 5px;
-  border-radius: 11px;
-  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 12px;
+  border: 0;
   background: var(--pp-paper-bg);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 12%), 0 2px 6px rgb(0 0 0 / 6%);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 12%), 0 2px 6px rgb(0 0 0 / 6%), 0 0 0 0.5px rgb(0 0 0 / 6%);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -5158,7 +5192,7 @@ button.pp-list-row[aria-selected="true"],
   width: 100%;
   box-sizing: border-box;
   border-radius: 9px;
-  border: 1px solid var(--pp-hairline-strong);
+  border: 1px solid transparent;
   background: var(--pp-surface-subtle);
   color: var(--keyline-text-primary);
   font-family: inherit;
@@ -5187,7 +5221,7 @@ button.pp-list-row[aria-selected="true"],
 .pp-onboard-input:focus,
 .pp-onboard-textarea:focus {
   background: var(--pp-paper-bg);
-  border-color: color-mix(in srgb, var(--keyline-text-primary) 42%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-text-primary) 26%, transparent);
 }
 
 .pp-onboard-prefix-wrap {
@@ -5259,8 +5293,8 @@ button.pp-list-row[aria-selected="true"],
   padding: 3px;
   box-sizing: border-box;
   border-radius: 10px;
-  border: 1px solid var(--pp-hairline);
-  background: rgb(0 0 0 / 4.2%);
+  border: 0;
+  background: var(--pp-surface-subtle);
 }
 
 .pp-runtime-segmented[data-compact="true"] {
@@ -5277,14 +5311,14 @@ button.pp-list-row[aria-selected="true"],
   height: 32px;
   padding: 0 12px;
   box-sizing: border-box;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 7.5px;
   background: transparent;
   color: var(--keyline-text-secondary);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  transition: background-color 110ms ease, box-shadow 110ms ease, color 110ms ease;
 }
 
 .pp-runtime-seg:hover:not([data-selected="true"]) {
@@ -5293,7 +5327,7 @@ button.pp-list-row[aria-selected="true"],
 
 .pp-runtime-seg[data-selected="true"] {
   background: #ffffff;
-  border-color: rgb(0 0 0 / 8%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 7%);
   color: var(--keyline-text-primary);
   font-weight: 600;
 }
@@ -5350,7 +5384,7 @@ button.pp-list-row[aria-selected="true"],
   }
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-runtime-seg[data-selected="true"] {
     background: rgb(255 255 255 / 12%);
-    border-color: rgb(255 255 255 / 12%);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 24%);
   }
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-runtime-caption-text[data-tone="warn"] {
     color: #fbbf24;
@@ -5363,7 +5397,7 @@ button.pp-list-row[aria-selected="true"],
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-runtime-seg[data-selected="true"] {
   background: rgb(255 255 255 / 12%);
-  border-color: rgb(255 255 255 / 12%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 24%);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-runtime-caption-text[data-tone="warn"] {
@@ -5376,10 +5410,10 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-onboard-error {
-  padding: 8px 11px;
-  border-radius: 8px;
-  background: rgb(220 38 38 / 8%);
-  border: 1px solid rgb(220 38 38 / 20%);
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: rgb(220 38 38 / 7%);
+  border: 0;
   color: #dc2626;
   font-size: 12.5px;
 }

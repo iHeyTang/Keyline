@@ -1093,8 +1093,8 @@ fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow>
         let window = builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
-            .traffic_light_position(tauri::LogicalPosition::new(20.0, 27.0))
-            .transparent(true)
+            .traffic_light_position(tauri::LogicalPosition::new(22.0, 27.0))
+            .transparent(false)
             .build()?;
         if let Err(error) = platform::configure_workspace_glass(&window) {
             let _ = window.destroy();
