@@ -4816,7 +4816,7 @@ button.pp-list-row[aria-selected="true"],
   font-size: 13.5px;
   line-height: 1.45;
   outline: none;
-  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .pp-onboard-input {
@@ -4838,8 +4838,7 @@ button.pp-list-row[aria-selected="true"],
 .pp-onboard-input:focus,
 .pp-onboard-textarea:focus {
   background: var(--pp-paper-bg);
-  border-color: color-mix(in srgb, var(--keyline-text-primary) 34%, transparent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--keyline-text-primary) 6%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-text-primary) 42%, transparent);
 }
 
 .pp-onboard-prefix-wrap {
@@ -4864,30 +4863,44 @@ button.pp-list-row[aria-selected="true"],
 .pp-onboard-swatches {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-left: 2px;
+  gap: 5px;
 }
 
 .pp-swatch-dot {
   appearance: none;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 0;
+  width: 22px;
+  height: 22px;
+  padding: 2.5px;
+  box-sizing: border-box;
+  border: 1.5px solid transparent;
   border-radius: 999px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
-  opacity: 0.72;
-  transition: transform 110ms ease, opacity 110ms ease, box-shadow 110ms ease;
+  transition: border-color 100ms ease;
 }
 
-.pp-swatch-dot:hover {
+.pp-swatch-dot-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  opacity: 0.78;
+  transition: opacity 100ms ease, transform 100ms ease;
+}
+
+.pp-swatch-dot:hover .pp-swatch-dot-fill {
   opacity: 1;
-  transform: scale(1.12);
+  transform: scale(1.06);
 }
 
 .pp-swatch-dot[data-selected="true"] {
+  border-color: var(--keyline-text-primary);
+}
+
+.pp-swatch-dot[data-selected="true"] .pp-swatch-dot-fill {
   opacity: 1;
-  box-shadow: 0 0 0 2px var(--pp-paper-bg), 0 0 0 3.5px var(--keyline-text-primary);
 }
 
 .pp-runtime-pill-grid {
