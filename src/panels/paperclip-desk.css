@@ -5345,7 +5345,7 @@ button.pp-list-row[aria-selected="true"],
   border: 0;
   border-radius: 10px;
   background: var(--pp-surface-subtle);
-  color: var(--keyline-text-primary);
+  color: var(--keyline-text-secondary);
   text-align: left;
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease, transform 90ms ease;
@@ -5353,6 +5353,7 @@ button.pp-list-row[aria-selected="true"],
 
 .pp-runtime-tile:hover:not([data-selected="true"]) {
   background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-primary);
 }
 
 .pp-runtime-tile:active {
@@ -5376,16 +5377,20 @@ button.pp-list-row[aria-selected="true"],
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--pp-paper-bg);
-  color: var(--keyline-text-primary);
-  box-shadow: 0 0.5px 1.5px rgb(0 0 0 / 5.5%);
-  transition: background-color 110ms ease, color 110ms ease;
+  background: rgb(0 0 0 / 4.5%);
+  color: color-mix(in srgb, var(--keyline-text-primary) 46%, transparent);
+  box-shadow: none;
+  transition: background-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
+}
+
+.pp-runtime-tile:hover:not([data-selected="true"]) .pp-runtime-tile-icon {
+  color: color-mix(in srgb, var(--keyline-text-primary) 64%, transparent);
 }
 
 .pp-runtime-tile[data-selected="true"] .pp-runtime-tile-icon {
-  background: rgb(255 255 255 / 14%);
-  color: var(--pp-accent-fg);
-  box-shadow: none;
+  background: #ffffff;
+  color: var(--keyline-text-primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 16%);
 }
 
 .pp-runtime-tile-copy {
@@ -5505,11 +5510,12 @@ button.pp-list-row[aria-selected="true"],
 
 @media (prefers-color-scheme: dark) {
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-runtime-tile-icon {
-    background: rgb(255 255 255 / 7%);
+    background: rgb(255 255 255 / 6%);
     box-shadow: none;
   }
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-runtime-tile[data-selected="true"] .pp-runtime-tile-icon {
-    background: rgb(0 0 0 / 10%);
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 10%);
   }
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-runtime-caption-text[data-tone="warn"] {
     color: #fbbf24;
@@ -5517,12 +5523,13 @@ button.pp-list-row[aria-selected="true"],
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-runtime-tile-icon {
-  background: rgb(255 255 255 / 7%);
+  background: rgb(255 255 255 / 6%);
   box-shadow: none;
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-runtime-tile[data-selected="true"] .pp-runtime-tile-icon {
-  background: rgb(0 0 0 / 10%);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 10%);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-runtime-caption-text[data-tone="warn"] {

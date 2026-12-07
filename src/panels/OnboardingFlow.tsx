@@ -953,7 +953,7 @@ export function FirstAgentOnboardingStage({
                       onClick={() => setProviderId(p.id)}
                     >
                       <span className="pp-runtime-tile-icon" aria-hidden="true">
-                        <RuntimeEngineIcon provider={p} size={17} monochrome={selected} />
+                        <RuntimeEngineIcon provider={p} size={17} monochrome={!selected} />
                       </span>
                       <span className="pp-runtime-tile-copy">
                         <span className="pp-runtime-tile-name">{providerDisplayLabel(p)}</span>
