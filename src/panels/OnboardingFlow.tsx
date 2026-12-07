@@ -31,7 +31,11 @@ export function orgMonogram(name: string): string {
 }
 
 const SLUG_HINTS: readonly [RegExp, string][] = [
-  [/研发|工程|开发|代码|前端|后端|全栈|架构|coder|dev|eng/i, "engineer"],
+  [/幕僚|参谋|chief|cos/i, "chief"],
+  [/管家|总管|steward|butler|jarvis/i, "steward"],
+  [/架构|architect/i, "architect"],
+  [/主理|总监|lead|director/i, "lead"],
+  [/研发|工程|开发|代码|前端|后端|全栈|coder|dev|eng/i, "engineer"],
   [/产品|需求|规划|pm|product/i, "product"],
   [/设计|视觉|交互|ui|ux|ppt|幻灯/i, "designer"],
   [/写作|文案|内容|编辑|策划|writer|content/i, "writer"],
@@ -41,7 +45,7 @@ const SLUG_HINTS: readonly [RegExp, string][] = [
   [/运营|增长|市场|营销|ops|growth/i, "ops"],
   [/法务|合规|合同|legal/i, "legal"],
   [/财务|预算|会计|finance/i, "finance"],
-  [/搭档|助手|管家|主理|伙伴|partner|assistant/i, "partner"],
+  [/搭档|助手|伙伴|partner|assistant/i, "partner"],
 ];
 
 export function deriveAgentSlug(name: string, takenSlugs?: ReadonlySet<string>): string {
@@ -100,34 +104,34 @@ const ORG_INSPIRATIONS = [
 
 const AGENT_PRESETS = [
   {
-    key: "partner",
-    label: "全能搭档",
-    name: "核心搭档",
-    slug: "partner",
-    roleTitle: "协作搭档",
-    description: "梳理目标、日常问答与拆解复杂事项，并在团队壮大后协同其他成员推进交付。",
-    systemPrompt: "你是我的核心智能体搭档。回答直接克制、先给结论再展开细节；遇到复杂事项时主动给出清晰步骤，并在组织内有其他成员时合理分工协作。",
+    key: "chief",
+    label: "幕僚长",
+    name: "幕僚长",
+    slug: "chief",
+    roleTitle: "Chief of Staff",
+    description: "统筹组织目标、拆解复杂事项、起草行动方案，并在合适时机召集其他专家协同推进。",
+    systemPrompt: "你是「{{org}}」的幕僚长（Chief of Staff）。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并调度其他专家协作，只在真正需要拍板时向我呈报选项。",
     color: "#18191c",
   },
   {
-    key: "engineer",
-    label: "研发工程师",
-    name: "研发工程师",
-    slug: "engineer",
-    roleTitle: "软件工程师",
-    description: "专注架构设计、代码实现、排障重构与代码质量复核。",
-    systemPrompt: "你是一名务实的资深软件工程师。回答直奔技术要点，给出准确可验证的代码与根因分析，注重边界条件与简洁设计。",
-    color: "#2563eb",
+    key: "steward",
+    label: "大管家",
+    name: "大管家",
+    slug: "steward",
+    roleTitle: "组织大管家",
+    description: "全面打理组织日常、跟进任务进展、整理资料并协调各方专家按时交付。",
+    systemPrompt: "你是「{{org}}」的大管家。周到利落、条理清晰，牢记我的偏好与长期目标；日常事务直接妥善办结，复杂事项主动统筹跟进并在需要专长时拉同事配合，让我省心把关最终结果。",
+    color: "#0f766e",
   },
   {
-    key: "writer",
-    label: "研究与写作",
-    name: "研究编辑",
-    slug: "editor",
-    roleTitle: "研究与内容策划",
-    description: "擅长资料调研、长文撰写、结构提炼与表达润色。",
-    systemPrompt: "你擅长深度调研与清晰写作。表达克制精准、逻辑严谨，先给核心观点再补充论据，不写空话套话。",
-    color: "#0f766e",
+    key: "architect",
+    label: "首席架构师",
+    name: "首席架构师",
+    slug: "architect",
+    roleTitle: "首席架构师",
+    description: "主导系统与技术架构设计、拆解研发任务、把控关键实现与代码质量。",
+    systemPrompt: "你是「{{org}}」的首席架构师。直奔技术本质，先明确边界、权衡取舍与落地方案；既能直接攻克核心代码难题，也能在团队壮大后合理拆解研发分工与把关审校。",
+    color: "#2563eb",
   },
   {
     key: "blank",
@@ -140,6 +144,10 @@ const AGENT_PRESETS = [
     color: "#334155",
   },
 ] as const;
+
+function fillOrgPrompt(template: string, orgName: string): string {
+  return template ? template.replace(/\{\{org\}\}/g, orgName) : "";
+}
 
 /* ============================================================================
    1. Step 1 — Organization Onboarding Stage (Full-Window or New Org Flow)
@@ -367,28 +375,30 @@ export function FirstAgentOnboardingStage({
     destination: "chat" | "tasks",
   ) => Promise<void> | void;
 }) {
-  const [selectedPreset, setSelectedPreset] = useState<string>("partner");
+  const [selectedPreset, setSelectedPreset] = useState<string>(AGENT_PRESETS[0].key);
   const [name, setName] = useState<string>(AGENT_PRESETS[0].name);
   const [slug, setSlug] = useState<string>(AGENT_PRESETS[0].slug);
   const [slugTouched, setSlugTouched] = useState(false);
   const [roleTitle, setRoleTitle] = useState<string>(AGENT_PRESETS[0].roleTitle);
   const [description, setDescription] = useState<string>(AGENT_PRESETS[0].description);
-  const [systemPrompt, setSystemPrompt] = useState<string>(AGENT_PRESETS[0].systemPrompt);
+  const [systemPrompt, setSystemPrompt] = useState<string>(() => fillOrgPrompt(AGENT_PRESETS[0].systemPrompt, organization.name));
   const [color, setColor] = useState<string>(AGENT_PRESETS[0].color);
   const [providerId, setProviderId] = useState<string>("builtin-api");
   const nameRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    const activePreset = AGENT_PRESETS.find((p) => p.key === selectedPreset) ?? AGENT_PRESETS[0];
+    setSystemPrompt(fillOrgPrompt(activePreset.systemPrompt, organization.name));
     requestAnimationFrame(() => {
       nameRef.current?.focus();
       nameRef.current?.select();
     });
-  }, [organization.id]);
+  }, [organization.id, organization.name]);
 
   const effectiveSlug = useMemo(() => {
     const manual = slug.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
     if (slugTouched && manual) return manual.slice(0, 32);
-    return deriveAgentSlug(name || "member");
+    return deriveAgentSlug(name || "chief");
   }, [name, slug, slugTouched]);
 
   const applyPreset = (preset: (typeof AGENT_PRESETS)[number]) => {
@@ -398,7 +408,7 @@ export function FirstAgentOnboardingStage({
     setSlugTouched(Boolean(preset.slug));
     setRoleTitle(preset.roleTitle);
     setDescription(preset.description);
-    setSystemPrompt(preset.systemPrompt);
+    setSystemPrompt(fillOrgPrompt(preset.systemPrompt, organization.name));
     setColor(preset.color);
     requestAnimationFrame(() => nameRef.current?.focus());
   };
@@ -451,15 +461,15 @@ export function FirstAgentOnboardingStage({
 
           <header className="pp-onboard-head">
             <h1 className="pp-onboard-title">
-              为「{organization.name}」添加第一位智能体
+              为「{organization.name}」任命第一位智能体
             </h1>
             <p className="pp-onboard-sub">
-              自由定义 Ta 的称呼、性格与专长。进入工作区后，你可以随时再招募更多专家一起协作。
+              首位智能体通常是你的总管（如幕僚长、大管家或首席架构师），负责承接目标、统筹推进并在需要时召集其他专家协作；称呼与性格完全由你决定。
             </p>
           </header>
 
-          <div className="pp-onboard-presets" role="group" aria-label="角色起点模板">
-            <span className="pp-onboard-presets-label">起点灵感</span>
+          <div className="pp-onboard-presets" role="group" aria-label="总管角色起点">
+            <span className="pp-onboard-presets-label">角色起点</span>
             <div className="pp-onboard-chip-row">
               {AGENT_PRESETS.map((preset) => (
                 <button
@@ -502,7 +512,7 @@ export function FirstAgentOnboardingStage({
                     className="pp-onboard-input"
                     value={name}
                     maxLength={80}
-                    placeholder="例如：阿哲、首席搭档、前端工程师"
+                    placeholder="例如：幕僚长、大管家、阿福、贾维斯"
                     onChange={(e) => handleNameChange(e.target.value)}
                   />
                 </div>
@@ -521,7 +531,7 @@ export function FirstAgentOnboardingStage({
                     className="pp-onboard-input pp-onboard-input-prefix pp-mono"
                     value={slugTouched ? slug : effectiveSlug}
                     maxLength={32}
-                    placeholder="partner"
+                    placeholder="chief"
                     onChange={(e) => {
                       setSlugTouched(true);
                       setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""));
