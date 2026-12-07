@@ -22,28 +22,28 @@ export function orgMonogram(name: string): string {
 
 const ORG_INSPIRATIONS = [
   {
-    label: "个人工作室",
-    name: "个人工作室",
-    mission: "协助梳理想法、推进日常研究与个人项目落地，保持清晰克制。",
+    label: "个人空间",
+    name: "个人空间",
+    mission: "统筹个人日常、学习思考、知识沉淀与独立事项，让智能体团队长期陪伴并推进落地。",
     color: "#18191c",
   },
   {
-    label: "产品研发",
-    name: "产品研发团队",
-    mission: "围绕需求拆解、架构设计、代码实现与质量审校协同推进版本交付。",
+    label: "工作空间",
+    name: "工作空间",
+    mission: "聚焦本职工作中的目标拆解、方案产出、资料整理与跨角色协作，与个人事务清晰隔离。",
     color: "#2563eb",
   },
   {
-    label: "内容创作",
-    name: "内容创作组",
-    mission: "负责选题调研、长文撰写、视觉构思与多渠道内容打磨。",
+    label: "我的公司",
+    name: "我的公司",
+    mission: "围绕核心业务统筹产品、研发、内容、增长与日常经营，打造持续运转的 AI 团队。",
     color: "#0f766e",
   },
   {
-    label: "研究分析",
-    name: "研究与分析组",
-    mission: "追踪行业趋势、拆解资料与数据，输出结构化的独立判断。",
-    color: "#6d28d9",
+    label: "家庭生活",
+    name: "家庭生活",
+    mission: "打理家庭日程、出行规划、预算安排与日常事务，沉淀全家长期复用的资料与计划。",
+    color: "#b45309",
   },
 ] as const;
 
@@ -232,7 +232,7 @@ export function OrgOnboardingStage({
                   className="pp-onboard-input pp-onboard-input-lg"
                   value={name}
                   maxLength={80}
-                  placeholder="例如：个人工作室、星尘研发组…"
+                  placeholder="例如：个人空间、工作空间、我的公司…"
                   onChange={(e) => setName(e.target.value)}
                 />
               </div>
