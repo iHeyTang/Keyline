@@ -415,7 +415,7 @@
   --agent-field-bg: color-mix(in srgb, var(--keyline-surface-canvas) 88%, var(--keyline-surface-control));
   --agent-field-border: color-mix(in srgb, var(--keyline-text-primary) 13%, transparent);
   block-size: fit-content;
-  max-block-size: calc(100% - 32px);
+  max-block-size: calc(100vh - 32px);
   padding: 0;
   overflow: hidden;
   font-family: var(--keyline-font-sans);
@@ -425,17 +425,19 @@
 }
 
 .agent-form-modal.keyline-modal[open] {
-  display: grid;
-  grid-template-rows: auto minmax(0, auto) auto;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: 0;
 }
 
 .agent-form-modal .keyline-modal-heading {
+  flex: none;
   padding: var(--keyline-space-20) var(--keyline-space-20) var(--keyline-space-14);
 }
 
 .agent-form-modal .keyline-modal-body {
+  flex: 0 1 auto;
+  min-height: 0;
   padding: 2px var(--keyline-space-20) var(--keyline-space-14);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -443,6 +445,7 @@
 }
 
 .agent-form-modal .keyline-modal-actions {
+  flex: none;
   padding: var(--keyline-space-12) var(--keyline-space-20) var(--keyline-space-16);
   border-top: 1px solid var(--keyline-surface-border);
   gap: var(--keyline-space-8);

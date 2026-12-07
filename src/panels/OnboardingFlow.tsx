@@ -497,6 +497,7 @@ function AiModelConfigModal({
               className="pp-onboard-input"
               value={form.model}
               disabled={busy}
+              autoFocus={hasApiKey}
               spellCheck={false}
               autoComplete="off"
               placeholder="例如：deepseek-flash、gpt-5.4-mini"
@@ -517,7 +518,7 @@ function AiModelConfigModal({
                   value={key ?? ""}
                   disabled={busy}
                   autoComplete="new-password"
-                  autoFocus={editingKey}
+                  autoFocus={!hasApiKey || editingKey}
                   placeholder={hasApiKey ? "输入新密钥" : "输入 API 密钥"}
                   onChange={(e) => setKey(e.target.value || undefined)}
                   onKeyDown={(e) => {
@@ -994,12 +995,14 @@ export function FirstAgentOnboardingStage({
         </div>
       </div>
 
-      <AiModelConfigModal
-        open={aiConfigOpen}
-        initialSettings={aiSettings}
-        onClose={() => setAiConfigOpen(false)}
-        onSaved={(updated) => setAiSettings(updated)}
-      />
+      {aiConfigOpen && (
+        <AiModelConfigModal
+          open
+          initialSettings={aiSettings}
+          onClose={() => setAiConfigOpen(false)}
+          onSaved={(updated) => setAiSettings(updated)}
+        />
+      )}
     </div>
   );
 }
