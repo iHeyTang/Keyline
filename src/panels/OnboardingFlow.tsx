@@ -1065,7 +1065,13 @@ export function OrgEditModal({
         open={open && confirmDelete}
         className="pp-org-modal pp-org-modal-confirm"
         title={`永久删除「${organization.name}」？`}
-        description="此操作不可撤销。该组织的全部智能体、对话记录、任务、产物以及本地数据目录将被一并永久清除。"
+        description={(
+          <>
+            此操作不可撤销。该组织的全部智能体、对话、任务、产物以及下方本地数据目录
+            <strong className="pp-org-danger-em">将一并永久删除</strong>
+            。
+          </>
+        )}
         onCancel={() => {
           if (!saving) setConfirmDelete(false);
         }}
@@ -1102,7 +1108,15 @@ export function OrgEditModal({
               <span className="pp-org-dir-path pp-mono" title={organization.workspaceDir}>
                 {shortOrgDirLabel(organization.workspaceDir)}
               </span>
-              <span className="pp-org-dir-badge-danger">将一并删除</span>
+              {onOpenWorkspaceDir && (
+                <button
+                  type="button"
+                  className="pp-org-dir-open"
+                  onClick={() => onOpenWorkspaceDir(organization.workspaceDir!)}
+                >
+                  访达打开 ›
+                </button>
+              )}
             </div>
           )}
 
