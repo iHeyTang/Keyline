@@ -1068,7 +1068,7 @@ export function OrgEditModal({
         description={(
           <>
             此操作不可撤销。该组织的全部智能体、对话、任务、产物以及下方本地数据目录
-            <strong className="pp-org-danger-em">将一并永久删除</strong>
+            <span className="pp-org-danger-em">将一并永久删除</span>
             。
           </>
         )}

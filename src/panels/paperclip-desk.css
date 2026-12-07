@@ -4674,12 +4674,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-org-danger-em {
-  font-weight: 600;
   color: #dc2626;
-  background: rgb(220 38 38 / 8%);
-  padding: 0 4px;
-  margin: 0 1px;
-  border-radius: 4px;
 }
 
 .pp-org-dir-icon {
@@ -4832,12 +4827,9 @@ button.pp-list-row[aria-selected="true"],
 }
 
 @media (prefers-color-scheme: dark) {
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-danger-outline-btn {
-    color: #f87171;
-  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-danger-outline-btn,
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-danger-em {
     color: #f87171;
-    background: rgb(248 113 113 / 14%);
   }
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-modal-confirm.keyline-modal {
     border-color: rgb(255 255 255 / 15%);
@@ -4847,13 +4839,9 @@ button.pp-list-row[aria-selected="true"],
   }
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-danger-outline-btn {
-  color: #f87171;
-}
-
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-danger-outline-btn,
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-danger-em {
   color: #f87171;
-  background: rgb(248 113 113 / 14%);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-modal-confirm.keyline-modal {
