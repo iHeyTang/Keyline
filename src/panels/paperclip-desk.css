@@ -1902,6 +1902,78 @@ button.pp-list-row[aria-selected="true"],
   cursor: pointer;
 }
 
+/* Minimalist Quick Task Modal (Single Borderless Prompt + Optional Quiet Chips) */
+.pp-quick-task-modal {
+  width: min(540px, calc(100vw - 48px));
+}
+
+.pp-quick-task-modal .keyline-modal-heading {
+  padding: 18px 20px 8px;
+}
+
+.pp-quick-task-modal .keyline-modal-body {
+  padding: 0 20px 14px;
+}
+
+.pp-quick-task-modal .keyline-modal-actions {
+  padding: 10px 16px 14px 20px;
+}
+
+.pp-quick-task-form {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.pp-quick-task-input {
+  width: 100%;
+  min-height: 112px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-sans);
+  font-size: 14px;
+  line-height: 1.65;
+  resize: none;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.pp-quick-task-input::placeholder {
+  color: var(--pp-ink-faint);
+}
+
+.pp-quick-task-footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pp-quick-task-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pp-quick-task-chip.keyline-select {
+  min-height: 26px;
+  font-size: 12px;
+  max-width: 170px;
+}
+
+.pp-quick-task-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-inline-start: auto;
+}
+
 /* ============================================================================
    Keyline V2: Secretary Desk, Top-Level Matters, Decision Cards & X-Ray Preview
    ============================================================================ */
