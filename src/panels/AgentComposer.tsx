@@ -261,10 +261,10 @@ export function AgentComposer({ draft, onDraftChange, composer, label, placehold
           if (!event.repeat) void send();
         }} />
       <div className="agent-composer-footer">
-        <Button variant="text" iconOnly aria-label="添加附件" title="添加附件"
+        <Button variant="text" iconOnly className="agent-composer-attach" aria-label="添加附件" title="添加附件"
           disabled={pending || picking || draft.attachments.length >= MAX_ATTACHMENTS} onClick={() => void pickFiles()}>
-          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-            <path d="M15.54 8.2 9 14.75a2.6 2.6 0 0 1-3.68-3.67l6.6-6.6a1.6 1.6 0 1 1 2.27 2.25L8 12.93" />
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+            <path d="M8 3.25v9.5M3.25 8h9.5" />
           </svg>
         </Button>
         {leadingAction}
