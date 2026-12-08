@@ -1846,7 +1846,10 @@ export function AgentWorkspaceWindow({
                                   </span>
                                   <strong className="pp-assistant-name">{runAgent?.name ?? "智能体"}</strong>
                                   <span className="pp-assistant-runtime">{engineBadgeLabel}</span>
-                                  {visibleReplies.length === 0 && (
+                                  {run.status === "running" && visibleReplies.length > 0 && (
+                                    <span className="pp-trace-dot" aria-label="回复生成中" title="回复生成中" />
+                                  )}
+                                  {visibleReplies.length === 0 && run.status !== "running" && (
                                     <time className="pp-msg-rel-time pp-assistant-head-time">
                                       {formatRelativeDay(run.updatedAt || run.createdAt)}
                                     </time>
@@ -1869,29 +1872,31 @@ export function AgentWorkspaceWindow({
                                       <AgentMarkdown text={msg.text} incomplete={run.status === "running"}
                                         onOpenLink={openExternalLink} />
                                     </div>
-                                    <div className="pp-assistant-foot">
-                                      <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
-                                      <div className="pp-assistant-actions">
-                                        <button
-                                          type="button"
-                                          className="pp-msg-action-btn"
-                                          title="复制回复"
-                                          onClick={() => { void handleCopyMessage(msg.id, msg.text); }}
-                                        >
-                                          {copiedMsgId === msg.id ? "已复制" : "复制"}
-                                        </button>
-                                        {msg.text.trim().length > 40 && (
+                                    {run.status !== "running" && (
+                                      <div className="pp-assistant-foot">
+                                        <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
+                                        <div className="pp-assistant-actions">
                                           <button
                                             type="button"
                                             className="pp-msg-action-btn"
-                                            title="将此回复保存为右侧计划/文档"
-                                            onClick={() => { void handleSaveReplyAsDoc(run.id, msg.text); }}
+                                            title="复制回复"
+                                            onClick={() => { void handleCopyMessage(msg.id, msg.text); }}
                                           >
-                                            存为侧栏文档
+                                            {copiedMsgId === msg.id ? "已复制" : "复制"}
                                           </button>
-                                        )}
+                                          {msg.text.trim().length > 40 && (
+                                            <button
+                                              type="button"
+                                              className="pp-msg-action-btn"
+                                              title="将此回复保存为右侧计划/文档"
+                                              onClick={() => { void handleSaveReplyAsDoc(run.id, msg.text); }}
+                                            >
+                                              存为侧栏文档
+                                            </button>
+                                          )}
+                                        </div>
                                       </div>
-                                    </div>
+                                    )}
                                   </article>
                                 ))}
 
