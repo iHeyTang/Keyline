@@ -4,6 +4,14 @@ import { Button, Modal } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import {
+  MAX_INLINE_RUNTIME_SLOTS,
+  filterRuntimeProviders,
+  isRuntimeProviderReady,
+  providerDisplayLabel,
+  selectVisibleRuntimeProviders,
+  type RuntimePickerFilterMode,
+} from "./runtime-provider-picker";
+import {
   errorMessage as aiErrorMessage,
   providers as AI_API_PROVIDERS,
   type Provider as AiApiProvider,
@@ -105,17 +113,6 @@ function fillOrgPrompt(template: string, orgName: string): string {
   return template ? template.replace(/\{\{org\}\}/g, orgName) : "";
 }
 
-function providerDisplayLabel(provider: RuntimeProviderRecord): string {
-  const trimmed = provider.name.trim();
-  if (provider.kind === "builtin_api" && /^Keyline\s*内置\s*API$/i.test(trimmed)) {
-    return "内置 API";
-  }
-  if (/^Claude\s+Code\s+CLI$/i.test(trimmed)) return "Claude Code";
-  if (/^Antigravity\s+CLI$/i.test(trimmed)) return "Antigravity";
-  if (/^OpenCode\s*\(ACP\)$/i.test(trimmed)) return "OpenCode";
-  return trimmed;
-}
-
 function runtimeTileSubtext(provider: RuntimeProviderRecord, aiSettings: AiModelSettings | null): string {
   if (provider.kind === "builtin_api") {
     if (!aiSettings) return "内置模型";
@@ -126,6 +123,20 @@ function runtimeTileSubtext(provider: RuntimeProviderRecord, aiSettings: AiModel
   }
   if (!provider.available) return "未安装";
   return compactVersion(provider.detectedVersion) || "已就绪";
+}
+
+function runtimePickerSubtext(provider: RuntimeProviderRecord, aiSettings: AiModelSettings | null): string {
+  if (provider.kind === "builtin_api") {
+    if (!aiSettings) return "Keyline 内置 API";
+    if (!aiSettings.hasApiKey) return "尚未配置 API 密钥";
+    const providerLabel = AI_API_PROVIDERS[aiSettings.provider]?.label ?? aiSettings.provider;
+    return aiSettings.model ? `${providerLabel} · ${aiSettings.model}` : providerLabel;
+  }
+  const version = compactVersion(provider.detectedVersion);
+  if (provider.available) {
+    return version ? `已就绪 · ${version}` : "本机已就绪";
+  }
+  return provider.command ? `未检测到 · ${provider.command}` : "未检测到";
 }
 
 function compactVersion(raw?: string): string {
@@ -609,6 +620,211 @@ function AiModelConfigModal({
   );
 }
 
+function RuntimeEnginePickerModal({
+  open,
+  providers,
+  selectedId,
+  aiSettings,
+  discoveringRuntimes,
+  onDiscoverRuntimes,
+  onSelect,
+  onClose,
+}: {
+  open: boolean;
+  providers: RuntimeProviderRecord[];
+  selectedId: string;
+  aiSettings: AiModelSettings | null;
+  discoveringRuntimes: boolean;
+  onDiscoverRuntimes: () => Promise<void> | void;
+  onSelect: (providerId: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [filterMode, setFilterMode] = useState<RuntimePickerFilterMode>("all");
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    requestAnimationFrame(() => searchRef.current?.focus());
+  }, [open]);
+
+  const readyCount = useMemo(
+    () => providers.filter((p) => isRuntimeProviderReady(p, aiSettings)).length,
+    [providers, aiSettings],
+  );
+
+  const filteredProviders = useMemo(
+    () => filterRuntimeProviders(providers, query, filterMode, aiSettings),
+    [providers, query, filterMode, aiSettings],
+  );
+
+  if (!open) return null;
+
+  return (
+    <Modal
+      open
+      className="pp-org-modal pp-engine-picker-modal"
+      title="选择执行引擎"
+      description={`共 ${providers.length} 个引擎，其中 ${readyCount} 个已就绪；选中后将自动展示在快捷网格中。`}
+      onCancel={onClose}
+      actions={(
+        <button
+          type="button"
+          className="pp-org-ghost-btn"
+          onClick={onClose}
+        >
+          关闭
+        </button>
+      )}
+    >
+      <div className="pp-engine-picker-body">
+        <div className="pp-engine-picker-toolbar">
+          <div className="pp-engine-search-wrap">
+            <svg
+              className="pp-engine-search-icon"
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="7" cy="7" r="4.8" />
+              <path d="m10.7 10.7 3.1 3.1" />
+            </svg>
+            <input
+              ref={searchRef}
+              type="text"
+              className="pp-onboard-input pp-engine-search-input"
+              value={query}
+              placeholder="搜索引擎名称、命令或版本…"
+              aria-label="搜索执行引擎"
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query && (
+              <button
+                type="button"
+                className="pp-engine-search-clear"
+                aria-label="清空搜索"
+                onClick={() => {
+                  setQuery("");
+                  searchRef.current?.focus();
+                }}
+              >
+                ×
+              </button>
+            )}
+          </div>
+          <div className="pp-engine-picker-controls">
+            <div className="pp-engine-filter-tabs" role="tablist" aria-label="引擎状态筛选">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filterMode === "all"}
+                className="pp-engine-filter-tab"
+                data-active={filterMode === "all" || undefined}
+                onClick={() => setFilterMode("all")}
+              >
+                全部 {providers.length}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filterMode === "ready"}
+                className="pp-engine-filter-tab"
+                data-active={filterMode === "ready" || undefined}
+                onClick={() => setFilterMode("ready")}
+              >
+                已就绪 {readyCount}
+              </button>
+            </div>
+            <button
+              type="button"
+              className="pp-onboard-link-btn pp-runtime-refresh-btn"
+              disabled={discoveringRuntimes}
+              title="重新扫描本机已安装的执行引擎"
+              onClick={() => { void onDiscoverRuntimes(); }}
+            >
+              <svg
+                className={discoveringRuntimes ? "pp-spin" : undefined}
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62" />
+                <path d="M13.5 3.2v2.9h-2.9" />
+              </svg>
+              <span>{discoveringRuntimes ? "检测中…" : "重新检测"}</span>
+            </button>
+          </div>
+        </div>
+
+        {filteredProviders.length > 0 ? (
+          <div className="pp-engine-picker-grid" role="radiogroup" aria-label="全部执行引擎">
+            {filteredProviders.map((p) => {
+              const selected = p.id === selectedId;
+              const ready = isRuntimeProviderReady(p, aiSettings);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className="pp-runtime-tile pp-engine-picker-tile"
+                  data-selected={selected || undefined}
+                  data-unavailable={!ready || undefined}
+                  title={p.command ? `${p.name} · ${p.command}` : p.name}
+                  onClick={() => {
+                    onSelect(p.id);
+                    onClose();
+                  }}
+                >
+                  <span className="pp-runtime-tile-icon" aria-hidden="true">
+                    <RuntimeEngineIcon provider={p} size={17} monochrome={!selected} />
+                  </span>
+                  <span className="pp-runtime-tile-copy">
+                    <span className="pp-runtime-tile-name">{providerDisplayLabel(p)}</span>
+                    <span className="pp-runtime-tile-sub">{runtimePickerSubtext(p, aiSettings)}</span>
+                  </span>
+                  {selected && (
+                    <span className="pp-engine-picker-check" aria-hidden="true">✓</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="pp-engine-picker-empty">
+            <span>没有匹配的执行引擎</span>
+            {(query || filterMode !== "all") && (
+              <button
+                type="button"
+                className="pp-onboard-link-btn"
+                onClick={() => {
+                  setQuery("");
+                  setFilterMode("all");
+                  searchRef.current?.focus();
+                }}
+              >
+                清空筛选
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 export function FirstAgentOnboardingStage({
   organization,
   organizations = [],
@@ -642,6 +858,7 @@ export function FirstAgentOnboardingStage({
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
   const [aiSettings, setAiSettings] = useState<AiModelSettings | null>(null);
   const [aiConfigOpen, setAiConfigOpen] = useState(false);
+  const [enginePickerOpen, setEnginePickerOpen] = useState(false);
   const orgMenuRef = useRef<HTMLDivElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
 
@@ -695,6 +912,11 @@ export function FirstAgentOnboardingStage({
   const selectedProvider = useMemo(
     () => providers.find((p) => p.id === providerId) ?? providers[0],
     [providers, providerId],
+  );
+
+  const { visible: visibleProviders, overflowCount } = useMemo(
+    () => selectVisibleRuntimeProviders(providers, selectedProvider?.id ?? providerId, MAX_INLINE_RUNTIME_SLOTS),
+    [providers, selectedProvider?.id, providerId],
   );
 
   const submit = () => {
@@ -888,7 +1110,7 @@ export function FirstAgentOnboardingStage({
               <textarea
                 id="pp-first-agent-prompt"
                 className="pp-onboard-textarea"
-                rows={3}
+                rows={2}
                 value={systemPrompt}
                 maxLength={8000}
                 placeholder="例如：沟通直接克制、先给结论再展开；需要多人配合时主动拆解并拉同事协作…"
@@ -933,11 +1155,10 @@ export function FirstAgentOnboardingStage({
               <div
                 className="pp-runtime-grid"
                 data-cols={providers.length <= 2 ? String(Math.max(1, providers.length)) : "3"}
-                data-scrollable={providers.length > 6 ? "true" : undefined}
                 role="radiogroup"
                 aria-label="选择执行引擎"
               >
-                {providers.map((p) => {
+                {visibleProviders.map((p) => {
                   const selected = (selectedProvider?.id ?? providerId) === p.id;
                   const subText = runtimeTileSubtext(p, aiSettings);
                   return (
@@ -962,6 +1183,35 @@ export function FirstAgentOnboardingStage({
                     </button>
                   );
                 })}
+                {overflowCount > 0 && (
+                  <button
+                    type="button"
+                    className="pp-runtime-tile pp-runtime-tile-more"
+                    aria-haspopup="dialog"
+                    aria-expanded={enginePickerOpen}
+                    title={`查看全部 ${providers.length} 个执行引擎`}
+                    onClick={() => setEnginePickerOpen(true)}
+                  >
+                    <span className="pp-runtime-tile-icon" aria-hidden="true">
+                      <svg
+                        width="15"
+                        height="15"
+                        viewBox="0 0 16 16"
+                        fill="currentColor"
+                        aria-hidden="true"
+                      >
+                        <rect x="2" y="2" width="5" height="5" rx="1.4" />
+                        <rect x="9" y="2" width="5" height="5" rx="1.4" />
+                        <rect x="2" y="9" width="5" height="5" rx="1.4" />
+                        <rect x="9" y="9" width="5" height="5" rx="1.4" opacity="0.55" />
+                      </svg>
+                    </span>
+                    <span className="pp-runtime-tile-copy">
+                      <span className="pp-runtime-tile-name">更多引擎</span>
+                      <span className="pp-runtime-tile-sub">+{overflowCount} 个可选</span>
+                    </span>
+                  </button>
+                )}
               </div>
               {selectedProvider && (
                 <div className="pp-runtime-caption">
@@ -1023,6 +1273,19 @@ export function FirstAgentOnboardingStage({
           initialSettings={aiSettings}
           onClose={() => setAiConfigOpen(false)}
           onSaved={(updated) => setAiSettings(updated)}
+        />
+      )}
+
+      {enginePickerOpen && (
+        <RuntimeEnginePickerModal
+          open
+          providers={providers}
+          selectedId={selectedProvider?.id ?? providerId}
+          aiSettings={aiSettings}
+          discoveringRuntimes={discoveringRuntimes}
+          onDiscoverRuntimes={onDiscoverRuntimes}
+          onSelect={(nextId) => setProviderId(nextId)}
+          onClose={() => setEnginePickerOpen(false)}
         />
       )}
     </div>
