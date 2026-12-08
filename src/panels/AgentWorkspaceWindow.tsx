@@ -39,10 +39,10 @@ import {
   type FirstAgentPayload,
 } from "./OnboardingFlow";
 import {
-  cliModelPresetsForProvider,
   readAgentModelOverride,
   withAgentModelOverride,
 } from "./runtime-provider-picker";
+import { RuntimeModelSelect, type RuntimeModelAiContext } from "./RuntimeModelSelect";
 import {
   findCanonicalDirectChannel,
   isExpertDirectSelected,
@@ -309,6 +309,7 @@ export function AgentWorkspaceWindow({
   const [agentDesc, setAgentDesc] = useState("");
   const [agentProviderId, setAgentProviderId] = useState("builtin-api");
   const [agentCliModel, setAgentCliModel] = useState("");
+  const [agentFormAiSettings, setAgentFormAiSettings] = useState<RuntimeModelAiContext | null>(null);
   const [agentCwd, setAgentCwd] = useState("");
   const [agentPolicy, setAgentPolicy] = useState<WorkspacePolicy>("isolated_dir");
   const [agentMemoryMode, setAgentMemoryMode] = useState<AgentMemoryMode>("read_global_write_private");
@@ -929,6 +930,7 @@ export function AgentWorkspaceWindow({
     setRuleActionLabel("");
     setRulePromptTemplate("");
     setModal("agent");
+    void invoke<RuntimeModelAiContext>("ai_settings").then((value) => setAgentFormAiSettings(value)).catch(() => {});
   };
 
   const openEditAgentModal = (agent: AgentProfile) => {
@@ -950,6 +952,7 @@ export function AgentWorkspaceWindow({
     setRuleActionLabel(agent.contextRules?.actionLabel ?? "");
     setRulePromptTemplate(agent.contextRules?.promptTemplate ?? "");
     setModal("agent");
+    void invoke<RuntimeModelAiContext>("ai_settings").then((value) => setAgentFormAiSettings(value)).catch(() => {});
   };
 
   const openNewGoalModal = (existing?: GoalRecord) => {
@@ -994,11 +997,7 @@ export function AgentWorkspaceWindow({
     event?.preventDefault();
     if (!agentName.trim()) return;
     const existing = editingAgentId ? agentsById.get(editingAgentId) : undefined;
-    const targetProvider = (bundle?.providers ?? []).find((p) => p.id === agentProviderId);
-    const nextRuntimeOverride = withAgentModelOverride(
-      existing?.runtimeOverride,
-      targetProvider?.kind === "cli_process" ? agentCliModel : "",
-    );
+    const nextRuntimeOverride = withAgentModelOverride(existing?.runtimeOverride, agentCliModel);
     const extensionsList = ruleExtensions.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
     const keywordsList = ruleKeywords.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
     try {
@@ -2123,43 +2122,17 @@ export function AgentWorkspaceWindow({
                 ))}
               </CapsuleSelect>
             </div>
-            {selectedProvider && selectedProvider.kind === "cli_process" && (() => {
-              const modelSpec = cliModelPresetsForProvider(selectedProvider);
-              return (
-                <div className="agent-modal-field">
-                  <label htmlFor="agent-cli-model">模型覆盖（可选，留空沿用本机 CLI 默认）</label>
-                  <TextField
-                    id="agent-cli-model"
-                    value={agentCliModel}
-                    placeholder={modelSpec.placeholder}
-                    onChange={(e) => setAgentCliModel(e.target.value)}
-                  />
-                  {modelSpec.suggestions.length > 0 && (
-                    <div className="pp-cli-model-chips" role="group" aria-label="常用模型">
-                      <button
-                        type="button"
-                        className="pp-onboard-chip"
-                        data-selected={!agentCliModel.trim() || undefined}
-                        onClick={() => setAgentCliModel("")}
-                      >
-                        沿用默认
-                      </button>
-                      {modelSpec.suggestions.map((item) => (
-                        <button
-                          key={item}
-                          type="button"
-                          className="pp-onboard-chip pp-mono"
-                          data-selected={agentCliModel.trim() === item || undefined}
-                          onClick={() => setAgentCliModel(item)}
-                        >
-                          {item}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
+            {selectedProvider && (
+              <div className="agent-modal-field">
+                <label>使用模型</label>
+                <RuntimeModelSelect
+                  provider={selectedProvider}
+                  value={agentCliModel}
+                  aiSettings={agentFormAiSettings}
+                  onChange={setAgentCliModel}
+                />
+              </div>
+            )}
             {cliFeedback && (
               <div className="pp-feedback-banner" data-tone={cliFeedback.tone}>
                 {cliFeedback.text}
