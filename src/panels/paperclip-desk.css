@@ -13,7 +13,7 @@
 :root[data-window="agent-workspace"]:is([data-material="liquid-glass"], [data-material="vibrancy"]) {
   --pp-sidebar-width: 184px;
   --pp-chat-rail-width: 238px;
-  --pp-topbar-height: 52px;
+  --pp-topbar-height: 42px;
   --pp-inspector-width: 304px;
 
   /* Apple System Settings clean opaque palette (Light) */
@@ -349,7 +349,47 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+}
+
+.pp-topbar-icon-btn {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.pp-topbar-icon-btn[data-has-count="true"] {
+  padding: 0 7px;
+}
+
+.pp-topbar-icon-btn:hover {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-primary);
+}
+
+.pp-topbar-icon-btn[data-active="true"] {
+  background: var(--pp-row-selected);
+  color: var(--keyline-text-primary);
+}
+
+.pp-topbar-icon-count {
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .pp-header-more {
@@ -467,7 +507,7 @@
 
 .pp-sidebar-traffic-drag {
   flex: none;
-  height: 44px;
+  height: 34px;
   width: 100%;
 }
 
