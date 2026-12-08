@@ -305,8 +305,12 @@ export interface PartnerSettingsViewProps {
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   matterCountByAgent: Record<string, number>;
   probingCli: boolean;
+  embedded?: boolean;
+  targetAgentId?: string;
   startInCreateMode?: boolean;
   onCreateModeEntered?: () => void;
+  onClose?: () => void;
+  onSavedAgent?: (saved: AgentProfile, wasCreating: boolean) => void;
   onSaveAgent: (payload: PartnerSavePayload) => Promise<AgentProfile | undefined>;
   onArchiveAgent: (agentId: string) => Promise<void>;
   onDiscoverCli: () => Promise<void>;
@@ -321,8 +325,12 @@ export function PartnerSettingsView({
   activeRunCounts,
   matterCountByAgent,
   probingCli,
+  embedded = false,
+  targetAgentId,
   startInCreateMode,
   onCreateModeEntered,
+  onClose,
+  onSavedAgent,
   onSaveAgent,
   onArchiveAgent,
   onDiscoverCli,
@@ -346,13 +354,18 @@ export function PartnerSettingsView({
     [externalProviders],
   );
 
-  const [selectedId, setSelectedId] = useState<string>(() => agents[0]?.id ?? "");
+  const initialAgent = useMemo(
+    () => (targetAgentId ? agents.find((a) => a.id === targetAgentId) : undefined) ?? agents[0],
+    // Only evaluated on mount via initializer below; keep clean memo reference
+    [agents, targetAgentId],
+  );
+  const [selectedId, setSelectedId] = useState<string>(() => initialAgent?.id ?? "");
   const [creating, setCreating] = useState<boolean>(() => Boolean(startInCreateMode) || agents.length === 0);
   const [activePresetId, setActivePresetId] = useState<string>("blank");
   const [searchQuery, setSearchQuery] = useState("");
   const [draft, setDraft] = useState<PartnerDraft>(() => (
-    !startInCreateMode && agents[0]
-      ? draftFromAgent(agents[0], defaultProviderId)
+    !startInCreateMode && initialAgent
+      ? draftFromAgent(initialAgent, defaultProviderId)
       : emptyDraft(defaultProviderId, agents.length === 0)
   ));
   const [advancedRulesOpen, setAdvancedRulesOpen] = useState(false);
@@ -565,6 +578,10 @@ export function PartnerSettingsView({
 
   const handleReset = useCallback(() => {
     if (creating) {
+      if (embedded && onClose) {
+        onClose();
+        return;
+      }
       if (agents[0]) {
         handleSelectAgent(agents[0]);
       } else {
@@ -575,7 +592,7 @@ export function PartnerSettingsView({
     if (selectedAgent) {
       setDraft(draftFromAgent(selectedAgent, defaultProviderId));
     }
-  }, [agents, creating, defaultProviderId, handleSelectAgent, selectedAgent]);
+  }, [agents, creating, defaultProviderId, embedded, handleSelectAgent, onClose, selectedAgent]);
 
   const handleSubmit = useCallback(async (event?: FormEvent) => {
     event?.preventDefault();
@@ -583,6 +600,7 @@ export function PartnerSettingsView({
     if (!trimmedName || !hasValidProvider || saving) return;
     if (!creating && !isDirty) return;
 
+    const wasCreating = creating;
     const existing = creating ? undefined : selectedAgent;
     const nextRuntimeOverride = withAgentModelOverride(existing?.runtimeOverride, draft.cliModel);
     const extensionsList = draft.ruleExtensions.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
@@ -626,11 +644,12 @@ export function PartnerSettingsView({
         setDraft(draftFromAgent(saved, defaultProviderId));
         setSavedToast(true);
         window.setTimeout(() => setSavedToast(false), 1800);
+        onSavedAgent?.(saved, wasCreating);
       }
     } finally {
       setSaving(false);
     }
-  }, [creating, defaultProviderId, draft, hasValidProvider, isDirty, onSaveAgent, saving, selectedAgent]);
+  }, [creating, defaultProviderId, draft, hasValidProvider, isDirty, onSaveAgent, onSavedAgent, saving, selectedAgent]);
 
   // Support Cmd+S / Ctrl+S inside partner settings
   useEffect(() => {
@@ -655,6 +674,10 @@ export function PartnerSettingsView({
       await onArchiveAgent(selectedAgent.id);
       setMoreMenuOpen(false);
       setConfirmRemove(false);
+      if (embedded && onClose) {
+        onClose();
+        return;
+      }
       if (remaining[0]) {
         setSelectedId(remaining[0].id);
       } else {
@@ -906,107 +929,7 @@ export function PartnerSettingsView({
     }
   };
 
-  return (
-    <div className="pp-view-shell">
-      <DeskHeader
-        title="伙伴"
-        actions={(
-          <Button
-            variant="glass"
-            disabled={creating}
-            onClick={handleStartCreate}
-          >
-            + 新建伙伴
-          </Button>
-        )}
-      />
-
-      <div className="pp-partner-layout">
-        {/* Left Directory Rail (Same 238px visual rhythm as Chat rail) */}
-        <aside className="pp-partner-rail" aria-label="伙伴列表">
-          {agents.length > 4 && (
-            <div className="pp-chat-sessions-search">
-              <label className="pp-chat-search">
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                  <circle cx="7.2" cy="7.2" r="4.6" />
-                  <path d="m10.7 10.7 2.8 2.8" />
-                </svg>
-                <input
-                  type="text"
-                  value={searchQuery}
-                  aria-label="搜索伙伴"
-                  placeholder="搜索伙伴"
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    className="pp-chat-search-clear"
-                    aria-label="清空搜索"
-                    onClick={() => setSearchQuery("")}
-                  >
-                    ×
-                  </button>
-                )}
-              </label>
-            </div>
-          )}
-
-          <div className="pp-partner-rail-scroll">
-            <div className="pp-conv-group">
-              {filteredAgents.map((ag) => {
-                const p = providersById.get(ag.runtimeProviderId);
-                const busy = (activeRunCounts.byAgent[ag.id] ?? 0) > 0;
-                const dotState: "busy" | "ready" | "offline" = busy ? "busy" : p?.available ? "ready" : "offline";
-                const isSelected = !creating && selectedAgent?.id === ag.id;
-                return (
-                  <button
-                    key={ag.id}
-                    type="button"
-                    className="pp-conv-row"
-                    aria-current={isSelected ? "true" : undefined}
-                    onClick={() => handleSelectAgent(ag)}
-                  >
-                    <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                      <span>{agentCode(ag)}</span>
-                      <span className="pp-conv-dot" data-state={dotState} />
-                    </span>
-                    <span className="pp-conv-copy">
-                      <span className="pp-conv-top">
-                        <span className="pp-conv-name">{ag.name}</span>
-                      </span>
-                      <span className="pp-conv-sub">
-                        {ag.roleTitle || runtimeShortLabel(p)}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-
-              {creating && (
-                <div className="pp-conv-row pp-partner-draft-row" aria-current="true">
-                  <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                    <span>{draft.name.trim() ? draft.name.trim().slice(0, 1) : "+"}</span>
-                  </span>
-                  <span className="pp-conv-copy">
-                    <span className="pp-conv-top">
-                      <span className="pp-conv-name">{draft.name.trim() || "新伙伴"}</span>
-                    </span>
-                    <span className="pp-conv-sub">创建中…</span>
-                  </span>
-                </div>
-              )}
-
-              {agents.length > 0 && filteredAgents.length === 0 && !creating && (
-                <div className="pp-empty-note" style={{ padding: "14px 8px" }}>
-                  未找到匹配的伙伴
-                </div>
-              )}
-            </div>
-          </div>
-        </aside>
-
-        {/* Right Main Apple System Settings Canvas */}
+  const stageNode = (
         <section className="pp-partner-stage" aria-label={creating ? "新建伙伴" : `${selectedAgent?.name ?? "伙伴"}设定`}>
           <div className="pp-partner-scroll">
             <form className="pp-partner-sheet" onSubmit={(e) => { void handleSubmit(e); }}>
@@ -1063,9 +986,9 @@ export function PartnerSettingsView({
                     <button
                       type="button"
                       className="pp-btn-primary"
-                      onClick={() => onOpenAgentChat(selectedAgent.id)}
+                      onClick={() => (embedded && onClose ? onClose() : onOpenAgentChat(selectedAgent.id))}
                     >
-                      开始对话
+                      {embedded ? "返回对话" : "开始对话"}
                     </button>
                     <Button variant="glass" onClick={() => onOpenNewTask(selectedAgent.id)}>
                       派发任务
@@ -1687,8 +1610,10 @@ export function PartnerSettingsView({
             </div>
           )}
         </section>
-      </div>
+  );
 
+  const modalsNode = (
+    <>
       {/* Modal: Create Shared Skill */}
       <Modal
         open={skillModalOpen}
@@ -1944,6 +1869,119 @@ export function PartnerSettingsView({
           {mcpModalError && <p className="pp-modal-error" role="alert">{mcpModalError}</p>}
         </div>
       </Modal>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <>
+        {stageNode}
+        {modalsNode}
+      </>
+    );
+  }
+
+  return (
+    <div className="pp-view-shell">
+      <DeskHeader
+        title="伙伴"
+        actions={(
+          <Button
+            variant="glass"
+            disabled={creating}
+            onClick={handleStartCreate}
+          >
+            + 新建伙伴
+          </Button>
+        )}
+      />
+
+      <div className="pp-partner-layout">
+        <aside className="pp-partner-rail" aria-label="伙伴列表">
+          {agents.length > 4 && (
+            <div className="pp-chat-sessions-search">
+              <label className="pp-chat-search">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                  <circle cx="7.2" cy="7.2" r="4.6" />
+                  <path d="m10.7 10.7 2.8 2.8" />
+                </svg>
+                <input
+                  type="text"
+                  value={searchQuery}
+                  aria-label="搜索伙伴"
+                  placeholder="搜索伙伴"
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="pp-chat-search-clear"
+                    aria-label="清空搜索"
+                    onClick={() => setSearchQuery("")}
+                  >
+                    ×
+                  </button>
+                )}
+              </label>
+            </div>
+          )}
+
+          <div className="pp-partner-rail-scroll">
+            <div className="pp-conv-group">
+              {filteredAgents.map((ag) => {
+                const p = providersById.get(ag.runtimeProviderId);
+                const busy = (activeRunCounts.byAgent[ag.id] ?? 0) > 0;
+                const dotState: "busy" | "ready" | "offline" = busy ? "busy" : p?.available ? "ready" : "offline";
+                const isSelected = !creating && selectedAgent?.id === ag.id;
+                return (
+                  <button
+                    key={ag.id}
+                    type="button"
+                    className="pp-conv-row"
+                    aria-current={isSelected ? "true" : undefined}
+                    onClick={() => handleSelectAgent(ag)}
+                  >
+                    <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
+                      <span>{agentCode(ag)}</span>
+                      <span className="pp-conv-dot" data-state={dotState} />
+                    </span>
+                    <span className="pp-conv-copy">
+                      <span className="pp-conv-top">
+                        <span className="pp-conv-name">{ag.name}</span>
+                      </span>
+                      <span className="pp-conv-sub">
+                        {ag.roleTitle || runtimeShortLabel(p)}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+
+              {creating && (
+                <div className="pp-conv-row pp-partner-draft-row" aria-current="true">
+                  <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
+                    <span>{draft.name.trim() ? draft.name.trim().slice(0, 1) : "+"}</span>
+                  </span>
+                  <span className="pp-conv-copy">
+                    <span className="pp-conv-top">
+                      <span className="pp-conv-name">{draft.name.trim() || "新伙伴"}</span>
+                    </span>
+                    <span className="pp-conv-sub">创建中…</span>
+                  </span>
+                </div>
+              )}
+
+              {agents.length > 0 && filteredAgents.length === 0 && !creating && (
+                <div className="pp-empty-note" style={{ padding: "14px 8px" }}>
+                  未找到匹配的伙伴
+                </div>
+              )}
+            </div>
+          </div>
+        </aside>
+        {stageNode}
+      </div>
+      {modalsNode}
     </div>
   );
 }
