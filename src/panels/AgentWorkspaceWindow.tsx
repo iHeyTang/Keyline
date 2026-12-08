@@ -892,31 +892,6 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const handleNewTopic = async () => {
-    const targetAgent = primaryAgent
-      ?? bundle?.agents.find((a) => !a.archived)
-      ?? secretaryAgent;
-    if (!targetAgent) return;
-    try {
-      const timeLabel = clockFormatter.format(new Date());
-      const created = await workspaceRpc<Channel>("channel_create", {
-        ...(activeOrgId ? { orgId: activeOrgId } : {}),
-        id: `channel:topic:${crypto.randomUUID().slice(0, 12)}`,
-        kind: "direct",
-        title: `新对话 · ${timeLabel}`,
-        description: `与 ${targetAgent.name} 的独立话题`,
-        primaryAgentId: targetAgent.id,
-        defaultCwd: targetAgent.defaultCwd,
-      });
-      setChannelId(created.id);
-      setSection("chat");
-      await loadBundle(created.id);
-      requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
-
   const handleArchiveChannel = async (ch: Channel) => {
     try {
       await workspaceRpc("channel_update", { id: ch.id, archived: true });
@@ -1542,39 +1517,48 @@ export function AgentWorkspaceWindow({
               ) : undefined}
               actions={(
                 <>
-                  <Button
-                    variant="glass"
+                  <button
+                    type="button"
+                    className="pp-topbar-icon-btn"
+                    data-active={docSidebarOpen || undefined}
+                    data-has-count={channelDocs.length > 0 || undefined}
                     aria-pressed={docSidebarOpen}
+                    aria-label={docSidebarOpen ? "收起文档侧栏" : "打开文档侧栏"}
+                    title={docSidebarOpen
+                      ? "收起文档侧栏"
+                      : channelDocs.length > 0
+                        ? `文档侧栏 (${channelDocs.length})`
+                        : "文档侧栏"}
                     onClick={() => setDocSidebarVisible(!docSidebarOpen)}
                   >
-                    {docSidebarOpen
-                      ? "收起文档"
-                      : channelDocs.length > 0
-                        ? `文档 (${channelDocs.length})`
-                        : "文档"}
-                  </Button>
-                  <Button variant="glass" onClick={() => { void handleNewTopic(); }}>
-                    新对话
-                  </Button>
-                  <Button variant="glass" onClick={() => openNewTaskModal(primaryAgent?.id)}>
-                    转为任务
-                  </Button>
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      {docSidebarOpen && (
+                        <path d="M10.25 3.4h1.3c1.05 0 1.55.45 1.55 1.55v6.1c0 1.1-.5 1.55-1.55 1.55h-1.3V3.4Z" fill="currentColor" fillOpacity="0.16" stroke="none" />
+                      )}
+                      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
+                      <path d="M10.25 2.75v10.5" />
+                    </svg>
+                    {channelDocs.length > 0 && (
+                      <span className="pp-topbar-icon-count">{channelDocs.length}</span>
+                    )}
+                  </button>
                   <div className="pp-header-more" ref={chatMenuRef}>
-                    <Button
-                      variant="glass"
-                      iconOnly
+                    <button
+                      type="button"
+                      className="pp-topbar-icon-btn"
+                      data-active={chatMenuOpen || undefined}
                       aria-label="更多操作"
                       title="更多操作"
                       aria-haspopup="menu"
                       aria-expanded={chatMenuOpen}
                       onClick={() => setChatMenuOpen((open) => !open)}
                     >
-                      <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                        <circle cx="3.2" cy="8" r="1.15" />
-                        <circle cx="8" cy="8" r="1.15" />
-                        <circle cx="12.8" cy="8" r="1.15" />
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                        <circle cx="4.25" cy="8" r="1.05" />
+                        <circle cx="8" cy="8" r="1.05" />
+                        <circle cx="11.75" cy="8" r="1.05" />
                       </svg>
-                    </Button>
+                    </button>
                     {chatMenuOpen && (
                       <div className="pp-header-menu" role="menu" aria-label="对话操作">
                         <button
@@ -1678,10 +1662,7 @@ export function AgentWorkspaceWindow({
                   {topicChannels.length > 0 && (
                     <div className="pp-conv-group">
                       <div className="pp-rail-group-head">
-                        <span>独立对话</span>
-                        <Button variant="text" size="small" onClick={() => { void handleNewTopic(); }}>
-                          + 新建
-                        </Button>
+                        <span>历史独立对话</span>
                       </div>
                       {topicChannels.map((ch) => {
                         const isSelected = isTopicSelected(currentChannel, ch.id);
