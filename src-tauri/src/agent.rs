@@ -933,12 +933,16 @@ pub(crate) async fn agent_open_org_dir(
     path: String,
 ) -> Result<(), String> {
     launcher_only(&window)?;
-    let orgs_root = data_directory(&app)?.join("orgs");
-    let canonical_root = std::fs::canonicalize(&orgs_root)
-        .map_err(|_| "组织数据目录尚未创建。".to_owned())?;
+    let data_dir = data_directory(&app)?;
     let target = std::fs::canonicalize(PathBuf::from(path.trim()))
-        .map_err(|_| "找不到该组织的数据目录。".to_owned())?;
-    if !target.is_dir() || !target.starts_with(&canonical_root) || target == canonical_root {
+        .map_err(|_| "找不到该组织的工作空间目录。".to_owned())?;
+    let allowed_roots = [data_dir.join("workspaces"), data_dir.join("orgs")];
+    let allowed = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|canonical_root| target.starts_with(&canonical_root) && target != canonical_root)
+            .unwrap_or(false)
+    });
+    if !target.is_dir() || !allowed {
         return Err("目录路径超出允许的组织工作区范围。".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
