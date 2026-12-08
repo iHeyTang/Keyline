@@ -289,7 +289,6 @@ export function AgentWorkspaceWindow({
   const [stopping, setStopping] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState("");
-  const [cliFeedback, setCliFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [probing, setProbing] = useState(false);
   const autoDiscoveredRef = useRef(false);
   const discoveringRef = useRef(false);
@@ -777,19 +776,11 @@ export function AgentWorkspaceWindow({
 
   const handleDiscoverCli = async () => {
     setProbing(true);
-    setCliFeedback(null);
     try {
-      const providers = await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover");
+      await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover");
       await loadBundle();
-      const localFound = providers.filter((p) => p.kind !== "builtin_api" && p.available);
-      if (localFound.length > 0) {
-        const names = localFound.map((p) => (p.detectedVersion ? `${p.name} (${p.detectedVersion})` : p.name)).join("、");
-        setCliFeedback({ tone: "success", text: `已探测到 ${localFound.length} 个本地执行引擎：${names}` });
-      } else {
-        setCliFeedback({ tone: "error", text: "未在 PATH 中检测到已知本地 CLI，可在系统设置中添加自定义执行器。" });
-      }
     } catch (failure) {
-      setCliFeedback({ tone: "error", text: errorText(failure) });
+      setError(errorText(failure));
     } finally {
       setProbing(false);
     }
@@ -1370,7 +1361,6 @@ export function AgentWorkspaceWindow({
             activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
             matterCountByAgent={matterCountByAgent}
             probingCli={probing}
-            cliFeedback={cliFeedback}
             startInCreateMode={pendingCreatePartner}
             onCreateModeEntered={consumePendingCreatePartner}
             onSaveAgent={handleSavePartner}

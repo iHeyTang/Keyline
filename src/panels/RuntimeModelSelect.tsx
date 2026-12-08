@@ -455,7 +455,6 @@ function RuntimeEngineModelModal({
   providerId,
   modelId,
   probingCli,
-  cliFeedback,
   onDiscoverCli,
   onApply,
   onClose,
@@ -465,7 +464,6 @@ function RuntimeEngineModelModal({
   providerId: string;
   modelId: string;
   probingCli?: boolean;
-  cliFeedback?: { tone: "success" | "error"; text: string } | null;
   onDiscoverCli?: () => Promise<void> | void;
   onApply: (nextProviderId: string, nextModelId: string) => void;
   onClose: () => void;
@@ -829,12 +827,6 @@ function RuntimeEngineModelModal({
           </div>
         </div>
       </div>
-
-      {cliFeedback && (
-        <div className="pp-feedback-banner pp-em-feedback" data-tone={cliFeedback.tone}>
-          {cliFeedback.text}
-        </div>
-      )}
     </Modal>
   );
 }
@@ -844,7 +836,6 @@ export function RuntimeEngineModelField({
   providerId,
   modelId,
   probingCli,
-  cliFeedback,
   onDiscoverCli,
   onChange,
 }: {
@@ -852,7 +843,6 @@ export function RuntimeEngineModelField({
   providerId: string;
   modelId: string;
   probingCli?: boolean;
-  cliFeedback?: { tone: "success" | "error"; text: string } | null;
   onDiscoverCli?: () => Promise<void> | void;
   onChange: (nextProviderId: string, nextModelId: string) => void;
 }) {
@@ -966,7 +956,6 @@ export function RuntimeEngineModelField({
           providerId={selectedProvider?.id ?? ""}
           modelId={selectedProvider ? modelId : ""}
           probingCli={probingCli}
-          cliFeedback={cliFeedback}
           onDiscoverCli={onDiscoverCli}
           onApply={onChange}
           onClose={() => setOpen(false)}
