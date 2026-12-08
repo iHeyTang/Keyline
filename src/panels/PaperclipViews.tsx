@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { Button, CapsuleSelect, Switch } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import type {
@@ -6,13 +6,15 @@ import type {
   MatterPhase, MatterSummary, RuntimeProviderRecord, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
-import { AgentPreferences } from "../settings/AgentPreferences";
 import { AiPreferences, ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { DeskHeader } from "./DeskHeader";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 
-export type SettingsPageId = "ai" | "agent" | "runtimes" | "skills" | "shortcuts" | "context";
+const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
+const AgentSkills = lazy(() => import("../settings/AgentSkills"));
+
+export type SettingsPageId = "ai" | "runtimes" | "skills" | "shortcuts" | "context" | "agent";
 
 export interface CapabilityItem {
   id: string;
@@ -1008,8 +1010,10 @@ export function CapabilitiesView({
    4. Integrated Settings View — Master-Detail Sidebar + Clean Paper Sheet
    ============================================================================ */
 
+type VisibleSettingsPageId = Exclude<SettingsPageId, "agent">;
+
 interface SettingsNavItem {
-  id: SettingsPageId;
+  id: VisibleSettingsPageId;
   label: string;
   summary: string;
 }
@@ -1019,7 +1023,6 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     title: "智能与能力",
     items: [
       { id: "ai", label: "AI 服务", summary: "配置全局 AI 服务商、默认模型、API 密钥与界面主语言。" },
-      { id: "agent", label: "Agent 模型", summary: "设置内置 Agent 默认使用的模型及联网搜索能力。" },
       { id: "runtimes", label: "执行引擎", summary: "管理本机 CLI 执行引擎、自定义命令与后台智能辅助。" },
       { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
     ],
@@ -1035,21 +1038,12 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
 
 const ALL_SETTINGS_ITEMS: readonly SettingsNavItem[] = SETTINGS_GROUPS.flatMap((group) => group.items);
 
-function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
+function SettingsNavIcon({ kind }: { kind: VisibleSettingsPageId }) {
   switch (kind) {
     case "ai":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6 8 2.2Z" />
-        </svg>
-      );
-    case "agent":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3 4.5h10M3 8h10M3 11.5h10" />
-          <circle cx="6" cy="4.5" r="1.35" fill="var(--pp-paper-bg)" />
-          <circle cx="10.5" cy="8" r="1.35" fill="var(--pp-paper-bg)" />
-          <circle cx="7" cy="11.5" r="1.35" fill="var(--pp-paper-bg)" />
         </svg>
       );
     case "runtimes":
@@ -1095,7 +1089,8 @@ export function SettingsView({
   backLabel?: string;
   onBack?: () => void;
 }) {
-  const activeMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === page) ?? ALL_SETTINGS_ITEMS[0]!;
+  const activePage: VisibleSettingsPageId = page === "agent" ? "ai" : page;
+  const activeMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === activePage) ?? ALL_SETTINGS_ITEMS[0]!;
 
   return (
     <div className="pp-view-shell">
@@ -1118,7 +1113,7 @@ export function SettingsView({
                     key={item.id}
                     type="button"
                     className="pp-settings-nav-item"
-                    aria-current={page === item.id ? "page" : undefined}
+                    aria-current={activePage === item.id ? "page" : undefined}
                     onClick={() => onChangePage(item.id)}
                   >
                     <SettingsNavIcon kind={item.id} />
@@ -1137,12 +1132,23 @@ export function SettingsView({
                 <h2>{activeMeta.label}</h2>
                 <p>{activeMeta.summary}</p>
               </header>
-              {page === "ai" && <AiPreferences />}
-              {page === "agent" && <AgentPreferences fixedSection="model" onOpenAi={() => onChangePage("ai")} />}
-              {page === "runtimes" && <AgentPreferences fixedSection="runtimes" onOpenAi={() => onChangePage("ai")} />}
-              {page === "skills" && <AgentPreferences fixedSection="skills" onOpenAi={() => onChangePage("ai")} />}
-              {page === "shortcuts" && <ShortcutPreferences />}
-              {page === "context" && <ContextPreferences />}
+              {activePage === "ai" && <AiPreferences />}
+              {activePage === "runtimes" && (
+                <section className="settings-page">
+                  <Suspense fallback={<p className="settings-note" role="status">正在读取执行引擎…</p>}>
+                    <AgentRuntimeSettings />
+                  </Suspense>
+                </section>
+              )}
+              {activePage === "skills" && (
+                <section className="settings-page">
+                  <Suspense fallback={<p className="settings-note" role="status">正在读取技能…</p>}>
+                    <AgentSkills />
+                  </Suspense>
+                </section>
+              )}
+              {activePage === "shortcuts" && <ShortcutPreferences />}
+              {activePage === "context" && <ContextPreferences />}
             </div>
           </div>
         </section>
