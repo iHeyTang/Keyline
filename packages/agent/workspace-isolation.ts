@@ -2,8 +2,9 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { MAX_UPLOAD_BYTES, type Artifact, type WorkspacePolicy } from "./protocol.ts";
+import { MAX_UPLOAD_BYTES, type AgentMcpServerConfig, type Artifact, type WorkspacePolicy } from "./protocol.ts";
 import type { RuntimeMcpEndpoint } from "./runtime-adapter.ts";
+import { formatSkillAsMarkdown, type AgentSkill } from "./skills.ts";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".md": "text/markdown",
@@ -171,22 +172,107 @@ function isGitRepository(dir: string): boolean {
   }
 }
 
+const KEYLINE_SKILL_MARKER = ".keyline-managed";
+
+export interface SyncedWorkspaceSkill {
+  id: string;
+  name: string;
+  description: string;
+  path: string;
+  instructions: string;
+}
+
+/**
+ * Materialize an agent's bound Keyline skills into `<workspaceDir>/.agents/skills/<id>/SKILL.md`
+ * so every local CLI (Codex, Claude Code, Gemini CLI, Antigravity, DeepSeek Harness) can discover
+ * them natively. Only directories carrying `.keyline-managed` are updated or pruned.
+ */
+export function syncAgentSkillsToWorkspace(
+  workspaceDir: string,
+  skills: readonly Pick<AgentSkill, "id" | "name" | "description" | "instructions">[],
+): SyncedWorkspaceSkill[] {
+  if (!workspaceDir || !existsSync(workspaceDir)) return [];
+  const skillsRoot = join(workspaceDir, ".agents", "skills");
+  const wantedIds = new Set(skills.map((s) => s.id));
+
+  if (existsSync(skillsRoot)) {
+    try {
+      for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || wantedIds.has(entry.name)) continue;
+        const candidateDir = join(skillsRoot, entry.name);
+        if (existsSync(join(candidateDir, KEYLINE_SKILL_MARKER))) {
+          rmSync(candidateDir, { recursive: true, force: true });
+        }
+      }
+    } catch { /* non-fatal cleanup */ }
+  }
+
+  if (skills.length === 0) return [];
+  mkdirSync(skillsRoot, { recursive: true, mode: 0o700 });
+  const synced: SyncedWorkspaceSkill[] = [];
+  for (const skill of skills) {
+    const safeId = skill.id.replace(/[^a-z0-9-]/gi, "").slice(0, 64);
+    if (!safeId) continue;
+    const skillDir = join(skillsRoot, safeId);
+    if (existsSync(skillDir) && !existsSync(join(skillDir, KEYLINE_SKILL_MARKER))) {
+      // Preserve user-authored local skill folder of the same name without clobbering.
+      const existingFile = join(skillDir, "SKILL.md");
+      synced.push({
+        id: skill.id,
+        name: skill.name,
+        description: skill.description,
+        path: existsSync(existingFile) ? existingFile : skillDir,
+        instructions: skill.instructions,
+      });
+      continue;
+    }
+    mkdirSync(skillDir, { recursive: true, mode: 0o700 });
+    const skillFile = join(skillDir, "SKILL.md");
+    writeFileSync(skillFile, formatSkillAsMarkdown(skill), { encoding: "utf8", mode: 0o600 });
+    writeFileSync(join(skillDir, KEYLINE_SKILL_MARKER), "managed-by-keyline\n", { encoding: "utf8", mode: 0o600 });
+    synced.push({
+      id: skill.id,
+      name: skill.name,
+      description: skill.description,
+      path: skillFile,
+      instructions: skill.instructions,
+    });
+  }
+  return synced;
+}
+
 export function writeWorkspaceMcpConfig(
   mcpConfigPath: string,
   mcpEndpoint: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs">,
+  extraServers: readonly AgentMcpServerConfig[] = [],
 ) {
-  const config = {
-    mcpServers: {
-      keyline: {
-        command: mcpEndpoint.stdioBridgeCommand,
-        args: mcpEndpoint.stdioBridgeArgs,
-        env: {
-          KEYLINE_MCP_URL: mcpEndpoint.url,
-          KEYLINE_MCP_TOKEN: mcpEndpoint.token,
-        },
+  const mcpServers: Record<string, Record<string, unknown>> = {
+    keyline: {
+      command: mcpEndpoint.stdioBridgeCommand,
+      args: mcpEndpoint.stdioBridgeArgs,
+      env: {
+        KEYLINE_MCP_URL: mcpEndpoint.url,
+        KEYLINE_MCP_TOKEN: mcpEndpoint.token,
       },
     },
   };
+  for (const server of extraServers) {
+    if (server.enabled === false || !server.id || server.id === "keyline") continue;
+    if (server.transport === "http" && server.url) {
+      mcpServers[server.id] = {
+        type: "http",
+        url: server.url,
+        ...(server.headers && Object.keys(server.headers).length > 0 ? { headers: server.headers } : {}),
+      };
+    } else if (server.transport === "stdio" && server.command) {
+      mcpServers[server.id] = {
+        command: server.command,
+        args: server.args ?? [],
+        ...(server.env && Object.keys(server.env).length > 0 ? { env: server.env } : {}),
+      };
+    }
+  }
+  const config = { mcpServers };
   mkdirSync(dirname(mcpConfigPath), { recursive: true, mode: 0o700 });
   writeFileSync(mcpConfigPath, JSON.stringify(config, null, 2), { encoding: "utf8", mode: 0o600 });
 }

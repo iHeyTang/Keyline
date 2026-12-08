@@ -7,13 +7,15 @@ import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import { runMicroToolSandbox } from "./micro-tool-runner.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
-  type AgentProfile, type ApprovalActionKind, type ChannelRole, type DecisionOption,
-  type HostToolResult, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
-  type ReviewVerdict, type ToolDefinition,
+  type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ChannelRole,
+  type DecisionOption, type HostToolResult, type MatterDocumentFormat, type MatterDocumentKind,
+  type MatterDocumentStatus, type McpServerTransport, type ReviewVerdict, type ToolDefinition,
 } from "./protocol.ts";
+import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
 import type { AgentStore } from "./store.ts";
 import {
   ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
+  syncAgentSkillsToWorkspace,
 } from "./workspace-isolation.ts";
 
 export interface McpRunGrant {
@@ -619,6 +621,115 @@ export class LocalMcpBridge {
               arguments: { type: "object" },
             },
             required: ["extensionId", "command"],
+            additionalProperties: false,
+          },
+        },
+      );
+    }
+
+    if (policy.team || policy.extensions || policy.partnerAdmin) {
+      tools.push(
+        {
+          name: "skill_list",
+          description: "List shared skills in Keyline's skill catalog, and optionally discover local filesystem skills (~/.agents/skills, ~/.claude/skills, ~/.codex/skills, ~/.dsh/skills).",
+          inputSchema: {
+            type: "object",
+            properties: {
+              includeLocal: { type: "boolean", description: "When true, also scan local user skill directories." },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "mcp_server_list",
+          description: "List reusable external MCP servers registered in Keyline's shared MCP catalog.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              enabledOnly: { type: "boolean" },
+            },
+            additionalProperties: false,
+          },
+        },
+      );
+    }
+
+    if (policy.partnerAdmin) {
+      tools.push(
+        {
+          name: "skill_upsert",
+          description: "Create or update a reusable shared SKILL.md in Keyline's skill catalog (standard SOP, tool stack, templates, and verification criteria) so any partner can bind it via skillIds.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Lowercase kebab-case skill ID (e.g. 'motion-video-director')." },
+              name: { type: "string", description: "Human-readable skill title." },
+              description: { type: "string", description: "Concise 1-2 sentence description of when and how to use this skill." },
+              instructions: { type: "string", description: "Full Markdown instructions (SOP, commands, templates, acceptance checklist)." },
+              replace: { type: "boolean", description: "Overwrite existing custom skill with same ID (default true)." },
+            },
+            required: ["id", "description", "instructions"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "mcp_server_upsert",
+          description: "Register or update a reusable external MCP server (stdio or streamable_http/sse) in Keyline's shared MCP catalog so any partner can bind it via mcpServerIds.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Lowercase identifier (a-z0-9_-, cannot be 'keyline')." },
+              name: { type: "string" },
+              transport: { type: "string", enum: ["stdio", "streamable_http", "sse"] },
+              command: { type: "string", description: "Executable command (required for stdio)." },
+              args: { type: "array", items: { type: "string" }, description: "CLI arguments (for stdio)." },
+              url: { type: "string", description: "HTTP(S) endpoint URL (required for streamable_http or sse)." },
+              env: { type: "object", additionalProperties: { type: "string" }, description: "Environment variables (for stdio)." },
+              headers: { type: "object", additionalProperties: { type: "string" }, description: "HTTP request headers (for streamable_http or sse)." },
+              enabled: { type: "boolean" },
+            },
+            required: ["name", "transport"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "team_upsert_agent",
+          description: "Create or update a partner in the current organization, binding shared skillIds, Keyline extensionIds, shared external mcpServerIds, capability flags, runtime engine, and optional workspace seedFiles.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Existing partner ID to update; omit to create a new partner." },
+              name: { type: "string" },
+              roleTitle: { type: "string" },
+              description: { type: "string" },
+              systemPrompt: { type: "string" },
+              runtimeProviderId: { type: "string", description: "Optional runtime provider ID; defaults to a ready local CLI." },
+              model: { type: "string", description: "Optional model override for the chosen runtime provider." },
+              skillIds: { type: "array", items: { type: "string" }, description: "Shared skill IDs to bind and sync into the partner workspace." },
+              extensionIds: { type: "array", items: { type: "string" }, description: "Allowed Keyline tool/extension IDs or ['*'] for all." },
+              mcpServerIds: { type: "array", items: { type: "string" }, description: "Shared external MCP server IDs from mcp_server_list / mcp_server_upsert." },
+              team: { type: "boolean", description: "Allow team collaboration tools (default true)." },
+              extensions: { type: "boolean", description: "Allow Keyline tool/extension access (default true)." },
+              partnerAdmin: { type: "boolean", description: "Grant partner/skill/MCP catalog admin privilege (default false)." },
+              memoryMode: { type: "string", enum: ["private_only", "read_global_write_private", "shared_global"] },
+              workspacePolicy: { type: "string", enum: ["shared", "isolated_dir", "git_worktree"] },
+              defaultCwd: { type: "string" },
+              seedFiles: {
+                type: "array",
+                maxItems: 24,
+                description: "Optional template, scaffold, or script files to pre-populate into the partner's persistent workspace directory.",
+                items: {
+                  type: "object",
+                  properties: {
+                    relativePath: { type: "string" },
+                    content: { type: "string" },
+                  },
+                  required: ["relativePath", "content"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["name", "description", "systemPrompt"],
             additionalProperties: false,
           },
         },
@@ -1327,6 +1438,277 @@ export class LocalMcpBridge {
         return {
           output: reply?.output ?? null,
           artifacts: artifacts.map((a) => ({ ...a, previewLink: `keyline://artifact/${a.id}` })),
+        };
+      }
+
+      case "skill_list": {
+        const selfSkills = new Set(grant.agent.skillIds);
+        const skills = this.store.skills.list().map((s) => ({
+          id: s.id,
+          name: s.name,
+          description: s.description,
+          enabled: s.enabled,
+          source: s.source,
+          boundToSelf: selfSkills.has(s.id),
+        }));
+        const includeLocal = args.includeLocal === true;
+        return {
+          skills,
+          ...(includeLocal ? {
+            localSkills: discoverLocalFilesystemSkills().map((item) => ({
+              id: item.id,
+              name: item.name,
+              description: item.description,
+              sourceDir: item.sourceDir,
+              sourcePath: item.sourcePath,
+            })),
+          } : {}),
+        };
+      }
+
+      case "mcp_server_list": {
+        const selfIds = new Set(grant.agent.mcpPolicy.serverIds ?? []);
+        const servers = ws.listMcpServers(args.enabledOnly === true).map((srv) => ({
+          id: srv.id,
+          name: srv.name,
+          transport: srv.transport,
+          ...(srv.command ? { command: srv.command } : {}),
+          args: srv.args,
+          ...(srv.url ? { url: srv.url } : {}),
+          envKeys: srv.envKeys,
+          headerKeys: Object.keys(srv.headers ?? {}),
+          enabled: srv.enabled,
+          boundToSelf: selfIds.has(srv.id),
+        }));
+        return { servers };
+      }
+
+      case "skill_upsert": {
+        const id = String(args.id ?? "").trim();
+        const description = String(args.description ?? "").trim();
+        const instructions = String(args.instructions ?? "").trim();
+        const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
+        if (!id || !description || !instructions) {
+          throw new Error("技能标识（id）、简介（description）与正文（instructions）不能为空。");
+        }
+        const markdown = buildSkillMarkdown({ id, name, description, instructions });
+        const imported = this.store.skills.import(markdown, args.replace !== false);
+        if ("conflict" in imported) return imported;
+        const saved = imported;
+        // Refresh persistent `.agents/skills` for any active partner already binding this skill.
+        const allEnabledSkills = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
+        for (const partner of ws.listAgents(false, grant.agent.orgId)) {
+          if (!partner.skillIds.includes(saved.id)) continue;
+          const org = partner.orgId ? ws.findOrganization(partner.orgId) : undefined;
+          const dirs = org ? ws.ensureAgentDirectories(org, partner) : undefined;
+          const targetDir = partner.defaultCwd?.trim() || dirs?.workspaceDir;
+          if (targetDir) {
+            const bound = partner.skillIds
+              .map((sid) => allEnabledSkills.get(sid))
+              .filter((item): item is NonNullable<typeof item> => Boolean(item));
+            syncAgentSkillsToWorkspace(targetDir, bound);
+          }
+        }
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          skill: {
+            id: saved.id,
+            name: saved.name,
+            description: saved.description,
+            enabled: saved.enabled,
+            source: saved.source,
+          },
+        };
+      }
+
+      case "mcp_server_upsert": {
+        const name = String(args.name ?? "").trim();
+        const transport = (args.transport === "streamable_http" || args.transport === "sse" ? args.transport : "stdio") as McpServerTransport;
+        if (!name) throw new Error("MCP 服务名称不能为空。");
+        const saved = ws.upsertMcpServer({
+          ...(typeof args.id === "string" && args.id.trim() ? { id: args.id.trim() } : {}),
+          name,
+          transport,
+          ...(typeof args.command === "string" ? { command: args.command } : {}),
+          ...(Array.isArray(args.args) ? { args: args.args.map(String) } : {}),
+          ...(typeof args.url === "string" ? { url: args.url } : {}),
+          ...(args.env && typeof args.env === "object" && !Array.isArray(args.env)
+            ? { env: args.env as Record<string, string> }
+            : {}),
+          ...(args.headers && typeof args.headers === "object" && !Array.isArray(args.headers)
+            ? { headers: args.headers as Record<string, string> }
+            : {}),
+          ...(typeof args.enabled === "boolean" ? { enabled: args.enabled } : {}),
+        });
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          server: {
+            id: saved.id,
+            name: saved.name,
+            transport: saved.transport,
+            ...(saved.command ? { command: saved.command } : {}),
+            args: saved.args,
+            ...(saved.url ? { url: saved.url } : {}),
+            envKeys: saved.envKeys,
+            headerKeys: Object.keys(saved.headers ?? {}),
+            enabled: saved.enabled,
+          },
+        };
+      }
+
+      case "team_upsert_agent": {
+        const existingId = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
+        const existing = existingId ? ws.getAgent(existingId) : undefined;
+        if (existing && grant.agent.orgId && existing.orgId && existing.orgId !== grant.agent.orgId) {
+          throw new Error("不能跨组织修改其他组织的伙伴配置。");
+        }
+        const name = String(args.name ?? "").trim();
+        const description = String(args.description ?? "").trim();
+        const systemPrompt = String(args.systemPrompt ?? "").trim();
+        if (!name || !description || !systemPrompt) {
+          throw new Error("伙伴名称（name）、简介（description）与角色说明（systemPrompt）不能为空。");
+        }
+
+        // Validate skillIds & mcpServerIds against the shared catalogs so typos fail clearly
+        const allSkillsById = new Map(this.store.skills.list().map((s) => [s.id, s]));
+        const skillIds = Array.isArray(args.skillIds)
+          ? [...new Set(args.skillIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()))]
+          : undefined;
+        if (skillIds) {
+          for (const sid of skillIds) {
+            if (!allSkillsById.has(sid)) {
+              throw new Error(`技能「${sid}」尚未在共享技能库中注册，请先调用 skill_upsert 创建。`);
+            }
+          }
+        }
+
+        const mcpServerIds = Array.isArray(args.mcpServerIds)
+          ? [...new Set(args.mcpServerIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()))]
+          : undefined;
+        if (mcpServerIds) {
+          for (const serverId of mcpServerIds) {
+            if (!ws.findMcpServer(serverId)) {
+              throw new Error(`外部 MCP 服务「${serverId}」尚未在共享目录中注册，请先调用 mcp_server_upsert 创建。`);
+            }
+          }
+        }
+
+        const extensionIds = Array.isArray(args.extensionIds)
+          ? [...new Set(args.extensionIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()))]
+          : undefined;
+
+        let runtimeProviderId: string = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
+          ? args.runtimeProviderId.trim()
+          : (existing?.runtimeProviderId ?? "");
+        if (!runtimeProviderId) {
+          const allProviders = ws.listProviders();
+          const callerProvider = allProviders.find((p) => p.id === grant.agent.runtimeProviderId);
+          if (callerProvider && callerProvider.kind !== "builtin_api" && callerProvider.available) {
+            runtimeProviderId = callerProvider.id;
+          } else {
+            const readyExternal = allProviders.find((p) => p.kind !== "builtin_api" && p.available);
+            runtimeProviderId = readyExternal?.id ?? grant.agent.runtimeProviderId;
+          }
+        }
+        ws.getProvider(runtimeProviderId);
+
+        const modelOverride = typeof args.model === "string" ? args.model.trim() : undefined;
+        let runtimeOverride: Record<string, unknown> | undefined = existing?.runtimeOverride;
+        if (modelOverride !== undefined) {
+          if (modelOverride) {
+            runtimeOverride = { ...(existing?.runtimeOverride ?? {}), model: modelOverride };
+          } else if (existing?.runtimeOverride) {
+            const rest = { ...existing.runtimeOverride };
+            delete rest.model;
+            runtimeOverride = Object.keys(rest).length > 0 ? rest : undefined;
+          } else {
+            runtimeOverride = undefined;
+          }
+        }
+
+        const basePolicy: AgentMcpPolicy = existing?.mcpPolicy ?? {
+          team: true,
+          artifacts: true,
+          memoryRead: true,
+          memoryWrite: true,
+          extensions: true,
+          partnerAdmin: false,
+          serverIds: [],
+        };
+        const nextPolicy: AgentMcpPolicy = {
+          ...basePolicy,
+          ...(typeof args.team === "boolean" ? { team: args.team } : {}),
+          ...(typeof args.extensions === "boolean" ? { extensions: args.extensions } : {}),
+          ...(typeof args.partnerAdmin === "boolean" ? { partnerAdmin: args.partnerAdmin } : {}),
+          ...(mcpServerIds !== undefined ? { serverIds: mcpServerIds } : {}),
+        };
+
+        const upsertInput: AgentProfileInput = {
+          ...(existing ? { id: existing.id, slug: existing.slug, avatar: existing.avatar } : {}),
+          ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+          name,
+          ...(typeof args.roleTitle === "string" && args.roleTitle.trim() ? { roleTitle: args.roleTitle.trim() } : {}),
+          description,
+          systemPrompt,
+          runtimeProviderId,
+          ...(runtimeOverride !== undefined ? { runtimeOverride } : {}),
+          ...(typeof args.defaultCwd === "string" && args.defaultCwd.trim() ? { defaultCwd: args.defaultCwd.trim() } : {}),
+          ...(args.workspacePolicy === "shared" || args.workspacePolicy === "isolated_dir" || args.workspacePolicy === "git_worktree"
+            ? { workspacePolicy: args.workspacePolicy }
+            : {}),
+          ...(args.memoryMode === "private_only" || args.memoryMode === "read_global_write_private" || args.memoryMode === "shared_global"
+            ? { memoryMode: args.memoryMode }
+            : {}),
+          ...(skillIds !== undefined ? { skillIds } : {}),
+          ...(extensionIds !== undefined ? { extensionIds } : {}),
+          mcpPolicy: nextPolicy,
+        };
+        const saved = ws.upsertAgent(upsertInput);
+        ws.ensureAgentDirectChannel(saved);
+
+        const org = saved.orgId ? ws.findOrganization(saved.orgId) : undefined;
+        const dirs = org ? ws.ensureAgentDirectories(org, saved) : undefined;
+        const targetDir = saved.defaultCwd?.trim() || dirs?.workspaceDir || this.store.orgWorkspaceRoot(saved.orgId);
+
+        const boundSkills = saved.skillIds
+          .map((sid) => allSkillsById.get(sid))
+          .filter((s): s is NonNullable<typeof s> => Boolean(s && s.enabled));
+        const syncedSkills = syncAgentSkillsToWorkspace(targetDir, boundSkills);
+
+        const seededFiles: { relativePath: string; path: string; size: number }[] = [];
+        if (Array.isArray(args.seedFiles) && args.seedFiles.length > 0) {
+          const MAX_SEED_FILE_BYTES = 512 * 1024;
+          for (const rawEntry of args.seedFiles.slice(0, 24)) {
+            if (!rawEntry || typeof rawEntry !== "object") continue;
+            const entry = rawEntry as { relativePath?: unknown; content?: unknown };
+            const rel = typeof entry.relativePath === "string" ? entry.relativePath.trim().replaceAll("\\", "/") : "";
+            const content = typeof entry.content === "string" ? entry.content : "";
+            if (!rel) throw new Error("seedFiles.relativePath 不能为空。");
+            const firstSeg = rel.split("/").filter(Boolean)[0];
+            if (firstSeg === ".git" || rel.startsWith(".agents/skills/") || basename(rel) === "mcp.json") {
+              throw new Error(`不允许通过 seedFiles 写入受保护路径：${rel}`);
+            }
+            const bytes = Buffer.from(content, "utf8");
+            if (bytes.length > MAX_SEED_FILE_BYTES) {
+              throw new Error(`预置文件「${rel}」超过 512 KiB 大小限制。`);
+            }
+            const mat = materializeArtifactToDir(
+              targetDir,
+              { name: basename(rel), mimeType: inferMimeType(rel) },
+              bytes,
+              rel,
+            );
+            seededFiles.push({ relativePath: mat.relativePath, path: mat.path, size: mat.size });
+          }
+        }
+
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          agent: saved,
+          workspaceDir: targetDir,
+          syncedSkills: syncedSkills.map((s) => ({ id: s.id, name: s.name, path: s.path })),
+          boundMcpServerIds: saved.mcpPolicy.serverIds ?? [],
+          seededFiles,
         };
       }
 

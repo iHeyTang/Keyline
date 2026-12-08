@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { parseDocument } from "yaml";
-import { boundText } from "./protocol.ts";
+import { boundText, type LocalDiscoveredSkill } from "./protocol.ts";
 
 export interface AgentSkill {
   id: string;
@@ -13,9 +15,91 @@ export interface AgentSkill {
 }
 
 const MAX_SKILL_BYTES = 64 * 1024;
-const MAX_CUSTOM_SKILLS = 32;
+const MAX_CUSTOM_SKILLS = 128;
 const PAGE_CHARS = 4_096;
 const validId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function buildSkillMarkdown(input: {
+  id: string;
+  name?: string;
+  description: string;
+  instructions: string;
+}): string {
+  const id = input.id.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+  if (!id || !validId.test(id)) {
+    throw new Error("技能标识需由小写英文字母、数字和单个连字符组成（如 motion-video）。");
+  }
+  const description = input.description.trim().replace(/\r?\n+/g, " ").slice(0, 1_024);
+  if (!description) throw new Error("请填写技能说明（description）。");
+  const instructions = input.instructions.trim();
+  if (!instructions) throw new Error("请填写技能的具体步骤与使用说明。");
+  const displayName = input.name?.trim().replace(/[\r\n\u0000-\u001f\u007f]+/g, " ").slice(0, 120);
+  const frontmatter = [
+    "---",
+    `name: ${JSON.stringify(id)}`,
+    `description: ${JSON.stringify(description)}`,
+    ...(displayName && displayName !== id ? ["metadata:", `  display-name: ${JSON.stringify(displayName)}`] : []),
+    "---",
+  ].join("\n");
+  return `${frontmatter}\n\n${instructions}\n`;
+}
+
+export function formatSkillAsMarkdown(skill: Pick<AgentSkill, "id" | "name" | "description" | "instructions">): string {
+  return buildSkillMarkdown({
+    id: skill.id,
+    name: skill.name,
+    description: skill.description,
+    instructions: skill.instructions,
+  });
+}
+
+export function discoverLocalFilesystemSkills(extraRoots: readonly string[] = []): LocalDiscoveredSkill[] {
+  const home = homedir();
+  const roots = [
+    ...extraRoots,
+    join(home, ".agents", "skills"),
+    join(home, ".claude", "skills"),
+    join(home, ".codex", "skills"),
+    join(home, ".dsh", "skills"),
+  ];
+  const seen = new Set<string>();
+  const out: LocalDiscoveredSkill[] = [];
+  for (const root of roots) {
+    if (!root || !existsSync(root)) continue;
+    let entries;
+    try {
+      entries = readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (out.length >= 120) break;
+      if (entry.name.startsWith(".")) continue;
+      const skillDir = join(root, entry.name);
+      const skillPath = join(skillDir, "SKILL.md");
+      try {
+        if (!existsSync(skillPath)) continue;
+        const stat = lstatSync(skillPath);
+        if (!stat.isFile() || stat.size > MAX_SKILL_BYTES) continue;
+        const markdown = readFileSync(skillPath, "utf8");
+        const parsed = parseSkill(markdown, "custom");
+        if (builtins.has(parsed.id) || seen.has(parsed.id)) continue;
+        seen.add(parsed.id);
+        out.push({
+          id: parsed.id,
+          name: parsed.name,
+          description: parsed.description,
+          sourceDir: root,
+          sourcePath: skillPath,
+          markdown,
+        });
+      } catch {
+        // Ignore unreadable or non-standard SKILL.md files outside Keyline
+      }
+    }
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+}
 
 function parseSkill(markdown: unknown, source: AgentSkill["source"]): AgentSkill {
   if (typeof markdown !== "string" || Buffer.byteLength(markdown) > MAX_SKILL_BYTES || markdown.includes("\0")) {
@@ -114,7 +198,7 @@ export class SkillStore {
     if (!added) {
       const current = this.get(skill.id);
       if (current) return { conflict: { id: current.id, name: current.name } };
-      throw new Error("最多可导入 32 个技能，请先移除不再使用的技能。");
+      throw new Error(`最多可导入 ${MAX_CUSTOM_SKILLS} 个技能，请先移除不再使用的技能。`);
     }
     return customSkill(added);
   }

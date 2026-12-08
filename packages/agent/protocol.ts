@@ -257,6 +257,8 @@ export interface McpServerRecord {
   command?: string;
   args: string[];
   url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
   envKeys: string[];
   requireApprovalOnWrite: boolean;
   enabled: boolean;
@@ -265,6 +267,19 @@ export interface McpServerRecord {
   lastError?: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface McpServerInput {
+  id?: string;
+  name: string;
+  transport: McpServerTransport;
+  command?: string;
+  args?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  requireApprovalOnWrite?: boolean;
+  enabled?: boolean;
 }
 
 export interface UsageLedgerRecord {
@@ -312,12 +327,39 @@ export interface AgentAvatar {
   color?: string;
 }
 
+export interface AgentMcpServerConfig {
+  id: string;
+  name?: string;
+  transport: "stdio" | "http";
+  command?: string;
+  args?: string[];
+  url?: string;
+  headers?: Record<string, string>;
+  env?: Record<string, string>;
+  enabled?: boolean;
+}
+
 export interface AgentMcpPolicy {
   team: boolean;
   artifacts: boolean;
   memoryRead: boolean;
   memoryWrite: boolean;
   extensions: boolean;
+  /** Allows creating/updating partners, shared skills, and shared MCP servers. Auto-enabled on the workspace's first partner preset. */
+  partnerAdmin?: boolean;
+  /** Shared external MCP server IDs from Keyline's `mcp_servers` catalog bound to this partner. */
+  serverIds?: string[];
+  /** Optional inline server overrides (merged with shared `serverIds` at runtime). */
+  servers?: AgentMcpServerConfig[];
+}
+
+export interface LocalDiscoveredSkill {
+  id: string;
+  name: string;
+  description: string;
+  sourceDir: string;
+  sourcePath: string;
+  markdown: string;
 }
 
 export type AgentContextResource = "text" | "code" | "image" | "file" | "url";

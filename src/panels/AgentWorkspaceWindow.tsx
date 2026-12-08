@@ -922,12 +922,19 @@ export function AgentWorkspaceWindow({
         memoryMode: draft.memoryMode,
         systemPrompt: draft.systemPrompt,
         contextRules: draft.contextRules,
+        skillIds: draft.skillIds,
+        extensionIds: draft.extensionIds,
+        mcpPolicy: {
+          ...(existing?.mcpPolicy ?? {
+            artifacts: true,
+            memoryRead: true,
+            memoryWrite: true,
+          }),
+          ...draft.mcpPolicy,
+        },
         ...(existing ? {
           avatar: existing.avatar,
           maxConcurrency: existing.maxConcurrency,
-          skillIds: existing.skillIds,
-          extensionIds: existing.extensionIds,
-          mcpPolicy: existing.mcpPolicy,
         } : {}),
       });
       await loadBundle();

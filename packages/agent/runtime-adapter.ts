@@ -5,7 +5,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   boundText, errorMessage,
-  type AgentProfile, type ApprovalActionKind, type Artifact, type RuntimeKind,
+  type AgentMcpServerConfig, type AgentProfile, type ApprovalActionKind, type Artifact, type RuntimeKind,
   type RuntimeModelCatalog, type RuntimeModelOption,
   type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type RunUsage,
@@ -41,6 +41,7 @@ export interface RuntimeLaunchRequest {
   attachments: Artifact[];
   resumeSessionId?: string;
   mcpEndpoint?: RuntimeMcpEndpoint;
+  mcpServers?: AgentMcpServerConfig[];
   taskDir: string;
   timeoutMs: number;
   signal: AbortSignal;
@@ -657,6 +658,10 @@ export function buildDshRuntimePatchYaml(
   modelOverride?: string,
   platform = process.platform,
   fallbackSelection?: Partial<DshDefaultModelSelection>,
+  mcpConfig?: {
+    keyline?: Pick<RuntimeMcpEndpoint, "url" | "token">;
+    extraServers?: readonly AgentMcpServerConfig[];
+  },
 ): string {
   const lines: string[] = [
     "- id: authorization",
@@ -689,6 +694,61 @@ export function buildDshRuntimePatchYaml(
       "  config:",
       `    provider: ${JSON.stringify(defaultProvider)}`,
       `    model: ${JSON.stringify(fallbackSelection.model.trim())}`,
+    );
+  }
+
+  const dshMcpEntries: string[] = [];
+  if (mcpConfig?.keyline?.url && mcpConfig.keyline.token) {
+    dshMcpEntries.push(
+      "          keyline:",
+      "            transport: streamable-http",
+      `            url: ${JSON.stringify(mcpConfig.keyline.url)}`,
+      "            headers:",
+      `              Authorization: ${JSON.stringify(`Bearer ${mcpConfig.keyline.token}`)}`,
+      "            enabled: true",
+    );
+  }
+  for (const server of mcpConfig?.extraServers ?? []) {
+    if (server.enabled === false || !server.id || server.id === "keyline") continue;
+    if (server.transport === "http" && server.url) {
+      dshMcpEntries.push(
+        `          ${JSON.stringify(server.id)}:`,
+        "            transport: streamable-http",
+        `            url: ${JSON.stringify(server.url)}`,
+      );
+      if (server.headers && Object.keys(server.headers).length > 0) {
+        dshMcpEntries.push("            headers:");
+        for (const [k, v] of Object.entries(server.headers)) {
+          dshMcpEntries.push(`              ${JSON.stringify(k)}: ${JSON.stringify(v)}`);
+        }
+      }
+      dshMcpEntries.push("            enabled: true");
+    } else if (server.transport === "stdio" && server.command) {
+      dshMcpEntries.push(
+        `          ${JSON.stringify(server.id)}:`,
+        "            transport: stdio",
+        `            command: ${JSON.stringify(server.command)}`,
+      );
+      if (server.args && server.args.length > 0) {
+        dshMcpEntries.push(`            args: ${JSON.stringify(server.args)}`);
+      }
+      if (server.env && Object.keys(server.env).length > 0) {
+        dshMcpEntries.push("            env:");
+        for (const [k, v] of Object.entries(server.env)) {
+          dshMcpEntries.push(`              ${JSON.stringify(k)}: ${JSON.stringify(v)}`);
+        }
+      }
+      dshMcpEntries.push("            enabled: true");
+    }
+  }
+  if (dshMcpEntries.length > 0) {
+    lines.push(
+      "- insert:",
+      "    - id: mcp-manager",
+      "      name: \"@deepseek-ai/dsh-mcp-manager\"",
+      "      config:",
+      "        servers:",
+      ...dshMcpEntries,
     );
   }
   return lines.join("\n") + "\n";
@@ -941,6 +1001,31 @@ export function formatCliFailureMessage(raw: unknown, exitCode?: number | null):
   return `本地 CLI 执行失败：${detail}`;
 }
 
+function appendCodexMcpServerFlags(target: string[], extraServers?: readonly AgentMcpServerConfig[]) {
+  for (const server of extraServers ?? []) {
+    if (server.enabled === false || !server.id || server.id === "keyline") continue;
+    const safeKey = /^[a-z0-9_-]+$/i.test(server.id) ? server.id : JSON.stringify(server.id);
+    if (server.transport === "http" && server.url) {
+      target.push("-c", `mcp_servers.${safeKey}.url=${JSON.stringify(server.url)}`);
+      if (server.headers) {
+        for (const [hk, hv] of Object.entries(server.headers)) {
+          target.push("-c", `mcp_servers.${safeKey}.http_headers.${JSON.stringify(hk)}=${JSON.stringify(hv)}`);
+        }
+      }
+    } else if (server.transport === "stdio" && server.command) {
+      target.push("-c", `mcp_servers.${safeKey}.command=${JSON.stringify(server.command)}`);
+      if (server.args && server.args.length > 0) {
+        target.push("-c", `mcp_servers.${safeKey}.args=${JSON.stringify(server.args)}`);
+      }
+      if (server.env) {
+        for (const [ek, ev] of Object.entries(server.env)) {
+          target.push("-c", `mcp_servers.${safeKey}.env.${JSON.stringify(ek)}=${JSON.stringify(ev)}`);
+        }
+      }
+    }
+  }
+}
+
 export function buildCliProcessArgs(params: {
   executable: string;
   provider: Pick<RuntimeProviderRecord, "preset" | "command">;
@@ -948,10 +1033,11 @@ export function buildCliProcessArgs(params: {
   vars: Record<string, string>;
   useResume: boolean;
   mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "configFilePath">;
+  extraMcpServers?: readonly AgentMcpServerConfig[];
   dshPatchPath?: string;
   extraWritableDirs?: readonly string[];
 }): string[] {
-  const { executable, provider, cfg, vars, useResume, mcpEndpoint, dshPatchPath, extraWritableDirs } = params;
+  const { executable, provider, cfg, vars, useResume, mcpEndpoint, extraMcpServers, dshPatchPath, extraWritableDirs } = params;
   const template = useResume ? (cfg.resumeArgsTemplate ?? []) : (cfg.argsTemplate ?? []);
   const templateUsesModel = template.some((arg) => arg.includes("{{model}}"));
   const args = interpolateArgs(template, vars);
@@ -1015,6 +1101,9 @@ export function buildCliProcessArgs(params: {
         "-c", `mcp_servers.keyline.url=${JSON.stringify(mcpEndpoint.url)}`,
         "-c", `mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"`,
       );
+    }
+    if (cfg.mcpInjectMode === "codex_config" && extraMcpServers?.length) {
+      appendCodexMcpServerFlags(codexOptions, extraMcpServers);
     }
     if (codexOptions.length > 0) {
       args.splice(optionInsertIndex, 0, ...codexOptions);
@@ -1093,6 +1182,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
 
     const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
     const isDsh = request.provider.preset === "dsh" || exeName === "dsh";
+    const extraMcpServers = (request.mcpServers ?? request.agent.mcpPolicy?.servers ?? []).filter((s) => s.enabled !== false);
     const outputDir = join(request.taskDir, "outputs");
     let dshPatchPath: string | undefined;
     const extraWritableDirs: string[] = [];
@@ -1103,7 +1193,17 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       const modelOverride = typeof cfg.model === "string" ? cfg.model.trim() : undefined;
       writeFileSync(
         dshPatchPath,
-        buildDshRuntimePatchYaml(modelOverride, process.platform, readDshConfiguredSelection()),
+        buildDshRuntimePatchYaml(
+          modelOverride,
+          process.platform,
+          readDshConfiguredSelection(),
+          (request.mcpEndpoint || extraMcpServers.length > 0)
+            ? {
+              ...(request.mcpEndpoint ? { keyline: request.mcpEndpoint } : {}),
+              ...(extraMcpServers.length > 0 ? { extraServers: extraMcpServers } : {}),
+            }
+            : undefined,
+        ),
         { mode: 0o600 },
       );
       if (isAbsolute(outputDir) && outputDir !== request.cwd) extraWritableDirs.push(outputDir);
@@ -1134,6 +1234,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       vars,
       useResume,
       mcpEndpoint: request.mcpEndpoint,
+      ...(extraMcpServers.length > 0 ? { extraMcpServers } : {}),
       ...(dshPatchPath ? { dshPatchPath } : {}),
       ...(extraWritableDirs.length > 0 ? { extraWritableDirs } : {}),
     });
@@ -1528,15 +1629,36 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
         clientInfo: { name: "keyline", version: "0.4.0" },
       });
-      const mcpServers = request.mcpEndpoint ? [{
-        name: "keyline",
-        command: request.mcpEndpoint.stdioBridgeCommand,
-        args: request.mcpEndpoint.stdioBridgeArgs,
-        env: [
-          { name: "KEYLINE_MCP_URL", value: request.mcpEndpoint.url },
-          { name: "KEYLINE_MCP_TOKEN", value: request.mcpEndpoint.token },
-        ],
-      }] : [];
+      const mcpServers: Record<string, unknown>[] = [];
+      if (request.mcpEndpoint) {
+        mcpServers.push({
+          name: "keyline",
+          command: request.mcpEndpoint.stdioBridgeCommand,
+          args: request.mcpEndpoint.stdioBridgeArgs,
+          env: [
+            { name: "KEYLINE_MCP_URL", value: request.mcpEndpoint.url },
+            { name: "KEYLINE_MCP_TOKEN", value: request.mcpEndpoint.token },
+          ],
+        });
+      }
+      for (const server of request.mcpServers ?? request.agent.mcpPolicy?.servers ?? []) {
+        if (server.enabled === false || !server.id || server.id === "keyline") continue;
+        if (server.transport === "http" && server.url) {
+          mcpServers.push({
+            type: "http",
+            name: server.id,
+            url: server.url,
+            headers: Object.entries(server.headers ?? {}).map(([name, value]) => ({ name, value })),
+          });
+        } else if (server.transport === "stdio" && server.command) {
+          mcpServers.push({
+            name: server.id,
+            command: server.command,
+            args: server.args ?? [],
+            env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
+          });
+        }
+      }
       if (request.resumeSessionId) {
         try {
           await rpc("session/load", { sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers });

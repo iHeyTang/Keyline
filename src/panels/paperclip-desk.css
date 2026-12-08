@@ -7420,6 +7420,216 @@ button.pp-list-row[aria-selected="true"],
   color: #4ade80;
 }
 
+/* Partner Skills, Tools & Shared External MCP Catalog */
+.pp-set-pills-start {
+  justify-content: flex-start;
+}
+
+.pp-set-count-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--pp-row-selected);
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium);
+  vertical-align: 1px;
+}
+
+.pp-set-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pp-set-inline-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: 5px;
+  color: var(--keyline-accent);
+  font-family: var(--keyline-font-sans);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  cursor: pointer;
+  transition: background-color 110ms ease, opacity 110ms ease;
+}
+
+.pp-set-inline-btn:hover {
+  background: var(--pp-row-hover);
+}
+
+.pp-set-inline-btn-danger {
+  color: #dc2626;
+}
+
+.pp-mcp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-mcp-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--pp-paper-bg);
+  box-shadow: 0 0.5px 1px rgb(0 0 0 / 5%), 0 0 0 0.5px rgb(0 0 0 / 4%);
+}
+
+.pp-mcp-toggle {
+  flex: none;
+  min-width: 56px;
+}
+
+.pp-mcp-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-mcp-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pp-mcp-name {
+  font-size: 12.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-mcp-transport {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-mono);
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+.pp-mcp-endpoint {
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-mcp-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pp-cap-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin-top: 6px;
+}
+
+.pp-cap-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pp-cap-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pp-cap-field > span {
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-cap-input-full {
+  width: 100% !important;
+  height: 32px;
+}
+
+.pp-cap-textarea-mono {
+  font-family: var(--keyline-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pp-local-skill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.pp-local-skill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--pp-surface-subtle);
+}
+
+.pp-local-skill-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-modal-error {
+  margin: 0;
+  font-size: 12px;
+  color: #dc2626;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mcp-item {
+    background: rgb(255 255 255 / 6%);
+    box-shadow: 0 0 0 0.5px rgb(255 255 255 / 7%);
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-set-inline-btn-danger,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-modal-error {
+    color: #f87171;
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mcp-item {
+  background: rgb(255 255 255 / 6%);
+  box-shadow: 0 0 0 0.5px rgb(255 255 255 / 7%);
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-set-inline-btn-danger,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-modal-error {
+  color: #f87171;
+}
+
 @media (max-width: 640px) {
   .pp-em-split {
     grid-template-columns: minmax(0, 1fr);

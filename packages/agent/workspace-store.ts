@@ -7,7 +7,7 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_RUNTIME_PROVIDER_ID,
   DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, boundText,
   type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
-  type AgentMcpPolicy, type AgentMemoryMode, type AgentProfile, type AgentProfileInput,
+  type AgentMcpPolicy, type AgentMcpServerConfig, type AgentMemoryMode, type AgentProfile, type AgentProfileInput,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type BuiltinToolSyncItem,
   type Channel, type ChannelGuardrails, type ChannelInput, type ChannelKind, type ChannelMember,
@@ -16,6 +16,7 @@ import {
   type LightBrainConfig, type LightBrainMode, type MailboxKind, type MailboxMessage, type MailboxMessageInput,
   type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentRevision, type MatterDocumentStatus, type MatterEdge,
+  type McpServerInput, type McpServerRecord, type McpServerTransport,
   type Organization, type OrganizationInput,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
@@ -156,13 +157,89 @@ function assertOptionalPath(value: unknown, label: string): string | null {
   return value.trim();
 }
 
-function normalizeMcpPolicy(input?: Partial<AgentMcpPolicy>): AgentMcpPolicy {
+const SAFE_MCP_SERVER_ID = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+
+function normalizeStringRecord(raw: unknown, label: string, maxEntries = 24): Record<string, string> | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${label}必须是键值对象。`);
+  const out: Record<string, string> = {};
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > maxEntries) throw new Error(`${label}条目过多（最多 ${maxEntries} 项）。`);
+  for (const [k, v] of entries) {
+    const key = k.trim();
+    if (!key || key.length > 120 || /[\u0000-\u001F\u007F]/.test(key)) continue;
+    if (typeof v !== "string" || Buffer.byteLength(v) > 4_096 || /[\u0000-\u001F\u007F]/.test(v)) continue;
+    out[key] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function normalizeAgentMcpServers(raw: unknown): AgentMcpServerConfig[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: AgentMcpServerConfig[] = [];
+  for (const entry of raw) {
+    if (out.length >= 16) break;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    const rawId = typeof obj.id === "string" ? obj.id.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") : "";
+    if (!rawId || rawId === "keyline" || !SAFE_MCP_SERVER_ID.test(rawId) || seen.has(rawId)) continue;
+    const transport = obj.transport === "http" ? "http" : "stdio";
+    const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 80) : undefined;
+    const enabled = typeof obj.enabled === "boolean" ? obj.enabled : true;
+    if (transport === "http") {
+      const url = typeof obj.url === "string" ? obj.url.trim() : "";
+      if (!/^https?:\/\/\S+$/i.test(url) || url.length > 2_048) continue;
+      const headers = normalizeStringRecord(obj.headers, "MCP 请求头");
+      seen.add(rawId);
+      out.push({
+        id: rawId,
+        ...(name ? { name } : {}),
+        transport: "http",
+        url,
+        ...(headers ? { headers } : {}),
+        enabled,
+      });
+    } else {
+      const command = typeof obj.command === "string" ? obj.command.trim() : "";
+      if (!command || command.length > 512 || /[\u0000-\u001F\u007F]/.test(command)) continue;
+      const args = Array.isArray(obj.args)
+        ? obj.args.filter((v): v is string => typeof v === "string" && v.length <= 1_024 && !/[\u0000-\u001F\u007F]/.test(v)).slice(0, 32)
+        : [];
+      const env = normalizeStringRecord(obj.env, "MCP 环境变量");
+      seen.add(rawId);
+      out.push({
+        id: rawId,
+        ...(name ? { name } : {}),
+        transport: "stdio",
+        command,
+        ...(args.length > 0 ? { args } : {}),
+        ...(env ? { env } : {}),
+        enabled,
+      });
+    }
+  }
+  return out;
+}
+
+export const FIRST_AGENT_DEFAULT_SKILL_IDS = ["data-charts", "mermaid-diagrams"] as const;
+export const FIRST_AGENT_DEFAULT_EXTENSION_IDS = ["*"] as const;
+
+function normalizeMcpPolicy(input?: Partial<AgentMcpPolicy>, fallbackPartnerAdmin = false): AgentMcpPolicy {
+  const servers = normalizeAgentMcpServers(input?.servers);
+  const serverIds = Array.isArray(input?.serverIds)
+    ? [...new Set(input.serverIds.filter((v): v is string => typeof v === "string" && Boolean(v.trim())).map((v) => v.trim()))].slice(0, 32)
+    : [];
+  const partnerAdmin = typeof input?.partnerAdmin === "boolean" ? input.partnerAdmin : fallbackPartnerAdmin;
   return {
     team: typeof input?.team === "boolean" ? input.team : DEFAULT_MCP_POLICY.team,
     artifacts: typeof input?.artifacts === "boolean" ? input.artifacts : DEFAULT_MCP_POLICY.artifacts,
     memoryRead: typeof input?.memoryRead === "boolean" ? input.memoryRead : DEFAULT_MCP_POLICY.memoryRead,
     memoryWrite: typeof input?.memoryWrite === "boolean" ? input.memoryWrite : DEFAULT_MCP_POLICY.memoryWrite,
     extensions: typeof input?.extensions === "boolean" ? input.extensions : DEFAULT_MCP_POLICY.extensions,
+    ...(partnerAdmin ? { partnerAdmin: true } : { partnerAdmin: false }),
+    ...(serverIds.length > 0 ? { serverIds } : {}),
+    ...(servers.length > 0 ? { servers } : {}),
   };
 }
 
@@ -311,7 +388,7 @@ function agentFromRow(row: AgentRow): AgentProfile {
     workspacePolicy: row.workspace_policy,
     skillIds: parseJson<string[]>(row.skill_ids_json, []),
     extensionIds: parseJson<string[]>(row.extension_ids_json, []),
-    mcpPolicy: normalizeMcpPolicy(parseJson<Partial<AgentMcpPolicy>>(row.mcp_policy_json, {})),
+    mcpPolicy: normalizeMcpPolicy(parseJson<Partial<AgentMcpPolicy>>(row.mcp_policy_json, {}), Boolean(row.is_secretary)),
     ...(contextRules ? { contextRules } : {}),
     memoryMode: row.memory_mode,
     maxConcurrency: row.max_concurrency,
@@ -951,6 +1028,8 @@ export class WorkspaceStore {
         command TEXT,
         args_json TEXT NOT NULL DEFAULT '[]',
         url TEXT,
+        env_json TEXT NOT NULL DEFAULT '{}',
+        headers_json TEXT NOT NULL DEFAULT '{}',
         env_keys_json TEXT NOT NULL DEFAULT '[]',
         require_approval_on_write INTEGER NOT NULL DEFAULT 1 CHECK(require_approval_on_write IN (0, 1)),
         enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
@@ -1032,6 +1111,14 @@ export class WorkspaceStore {
     }
     if (!orgCols.some(({ name }) => name === "state_dir")) {
       this.db.exec("ALTER TABLE organizations ADD COLUMN state_dir TEXT");
+    }
+
+    const mcpCols = this.db.prepare("PRAGMA table_info(mcp_servers)").all() as { name: string }[];
+    if (!mcpCols.some(({ name }) => name === "env_json")) {
+      this.db.exec("ALTER TABLE mcp_servers ADD COLUMN env_json TEXT NOT NULL DEFAULT '{}'");
+    }
+    if (!mcpCols.some(({ name }) => name === "headers_json")) {
+      this.db.exec("ALTER TABLE mcp_servers ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'");
     }
 
     const ensureOrgCol = (table: string) => {
@@ -1709,19 +1796,53 @@ export class WorkspaceStore {
       : null;
     const defaultCwd = assertOptionalPath(input.defaultCwd, "默认工作目录");
     const runtimeOverride = input.runtimeOverride ? JSON.stringify(normalizeJsonObject(input.runtimeOverride, "执行器覆盖参数")) : null;
-    const skillIds = assertStringArray(input.skillIds, "技能列表");
-    const extensionIds = assertStringArray(input.extensionIds, "扩展白名单");
-    const mcpPolicy = normalizeMcpPolicy(input.mcpPolicy);
-    const contextRules = normalizeContextRules(input.contextRules);
-    const existingRow = this.db.prepare("SELECT org_id, slug, role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd FROM agents WHERE id = ?")
+    const existingRow = this.db.prepare(
+      "SELECT org_id, slug, role_title, reports_to_agent_id, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, is_secretary, monthly_budget_usd FROM agents WHERE id = ?",
+    )
       .get(id) as {
-        org_id?: string | null; slug?: string; role_title?: string | null; reports_to_agent_id?: string | null; context_rules_json?: string | null;
-        is_secretary?: number; monthly_budget_usd?: number | null;
+        org_id?: string | null; slug?: string; role_title?: string | null; reports_to_agent_id?: string | null;
+        skill_ids_json?: string; extension_ids_json?: string; mcp_policy_json?: string;
+        context_rules_json?: string | null; is_secretary?: number; monthly_budget_usd?: number | null;
       } | undefined;
+    const contextRules = normalizeContextRules(input.contextRules);
     const finalOrgId = input.orgId !== undefined
       ? (input.orgId ? assertId(input.orgId, "组织标识") : null)
       : (existingRow?.org_id ?? null);
     if (finalOrgId) this.getOrganization(finalOrgId);
+
+    // If creating the first active agent in an organization, automatically designate it as the org's default anchor
+    // and apply the First-Agent Default Capability Preset (unless caller explicitly overrides specific fields).
+    let finalIsSecretary = input.isSecretary !== undefined ? Number(Boolean(input.isSecretary)) : (existingRow?.is_secretary ?? 0);
+    if (!existingRow && finalOrgId && input.isSecretary === undefined) {
+      const hasOrgSecretary = this.db.prepare(
+        "SELECT 1 FROM agents WHERE org_id = ? AND archived = 0 AND is_secretary = 1 LIMIT 1",
+      ).get(finalOrgId);
+      if (!hasOrgSecretary) finalIsSecretary = 1;
+    }
+    const isNewFirstAgent = !existingRow && finalIsSecretary === 1;
+
+    const skillIds = input.skillIds !== undefined
+      ? [...new Set(assertStringArray(input.skillIds, "技能列表"))]
+      : existingRow
+        ? parseJson<string[]>(existingRow.skill_ids_json ?? "[]", [])
+        : (isNewFirstAgent ? [...FIRST_AGENT_DEFAULT_SKILL_IDS] : []);
+    const extensionIds = input.extensionIds !== undefined
+      ? [...new Set(assertStringArray(input.extensionIds, "扩展白名单"))]
+      : existingRow
+        ? parseJson<string[]>(existingRow.extension_ids_json ?? "[]", [])
+        : (isNewFirstAgent ? [...FIRST_AGENT_DEFAULT_EXTENSION_IDS] : []);
+    const existingMcpPolicy = existingRow?.mcp_policy_json
+      ? normalizeMcpPolicy(parseJson<Partial<AgentMcpPolicy>>(existingRow.mcp_policy_json, {}), Boolean(existingRow.is_secretary))
+      : undefined;
+    const mcpPolicy = input.mcpPolicy !== undefined
+      ? normalizeMcpPolicy(
+        {
+          ...(existingMcpPolicy ?? {}),
+          ...input.mcpPolicy,
+        },
+        finalIsSecretary === 1,
+      )
+      : (existingMcpPolicy ?? normalizeMcpPolicy(undefined, finalIsSecretary === 1));
 
     const requestedSlug = typeof input.slug === "string" ? input.slug.trim().toLowerCase() : "";
     let slug = requestedSlug;
@@ -1748,15 +1869,6 @@ export class WorkspaceStore {
     const finalContextRulesJson = input.contextRules !== undefined
       ? JSON.stringify(contextRules ?? {})
       : (existingRow?.context_rules_json ?? "{}");
-
-    // If creating the first active agent in an organization, automatically designate it as the org's default anchor.
-    let finalIsSecretary = input.isSecretary !== undefined ? Number(Boolean(input.isSecretary)) : (existingRow?.is_secretary ?? 0);
-    if (!existingRow && finalOrgId && input.isSecretary === undefined) {
-      const hasOrgSecretary = this.db.prepare(
-        "SELECT 1 FROM agents WHERE org_id = ? AND archived = 0 AND is_secretary = 1 LIMIT 1",
-      ).get(finalOrgId);
-      if (!hasOrgSecretary) finalIsSecretary = 1;
-    }
 
     const finalMonthlyBudget = input.monthlyBudgetUsd !== undefined
       ? (typeof input.monthlyBudgetUsd === "number" && Number.isFinite(input.monthlyBudgetUsd) && input.monthlyBudgetUsd >= 0 ? input.monthlyBudgetUsd : null)
@@ -3016,6 +3128,183 @@ export class WorkspaceStore {
     const rows = this.db.prepare("SELECT item_id FROM inbox_dismissals").all() as unknown as { item_id: string }[];
     return new Set(rows.map((r) => r.item_id));
   }
+
+  /* --------------------------------------------------------------------------
+     Shared External MCP Server Catalog (`mcp_servers`)
+     -------------------------------------------------------------------------- */
+
+  listMcpServers(enabledOnly = false): McpServerRecord[] {
+    const sql = enabledOnly
+      ? "SELECT * FROM mcp_servers WHERE enabled = 1 ORDER BY name ASC, id ASC"
+      : "SELECT * FROM mcp_servers ORDER BY name ASC, id ASC";
+    const rows = this.db.prepare(sql).all() as unknown as McpServerRow[];
+    return rows.map(mcpServerFromRow);
+  }
+
+  findMcpServer(id: string): McpServerRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM mcp_servers WHERE id = ?").get(id) as McpServerRow | undefined;
+    return row ? mcpServerFromRow(row) : undefined;
+  }
+
+  getMcpServer(id: string): McpServerRecord {
+    const found = this.findMcpServer(id);
+    if (!found) throw new Error("未找到指定的外部 MCP 服务。");
+    return found;
+  }
+
+  upsertMcpServer(input: McpServerInput, at = Date.now()): McpServerRecord {
+    const name = assertText(input.name, "MCP 服务名称", 80);
+    const rawId = typeof input.id === "string" && input.id.trim()
+      ? input.id.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "")
+      : name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+    const id = (rawId && rawId !== "keyline" && SAFE_MCP_SERVER_ID.test(rawId))
+      ? rawId
+      : `mcp-${randomUUID().slice(0, 8)}`;
+    const transport: McpServerTransport = input.transport === "streamable_http" || input.transport === "sse"
+      ? input.transport
+      : "stdio";
+    let command: string | null = null;
+    let args: string[] = [];
+    let url: string | null = null;
+    if (transport === "stdio") {
+      command = assertText(input.command, "MCP 启动命令", 512);
+      args = Array.isArray(input.args)
+        ? input.args.filter((v): v is string => typeof v === "string" && v.length <= 1_024 && !/[\u0000-\u001F\u007F]/.test(v)).slice(0, 32)
+        : [];
+    } else {
+      const cleanUrl = assertText(input.url, "MCP 服务地址", 2_048);
+      if (!/^https?:\/\/\S+$/i.test(cleanUrl)) throw new Error("MCP 服务地址必须以 http:// 或 https:// 开头。");
+      url = cleanUrl;
+    }
+    const env = normalizeStringRecord(input.env, "MCP 环境变量") ?? {};
+    const headers = normalizeStringRecord(input.headers, "MCP 请求头") ?? {};
+    const envKeys = Object.keys(env);
+    const enabled = typeof input.enabled === "boolean" ? Number(input.enabled) : 1;
+    const requireApproval = typeof input.requireApprovalOnWrite === "boolean" ? Number(input.requireApprovalOnWrite) : 1;
+
+    this.db.prepare(`INSERT INTO mcp_servers
+      (id, name, transport, command, args_json, url, env_json, headers_json, env_keys_json, require_approval_on_write, enabled, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'configured', ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        transport = excluded.transport,
+        command = excluded.command,
+        args_json = excluded.args_json,
+        url = excluded.url,
+        env_json = excluded.env_json,
+        headers_json = excluded.headers_json,
+        env_keys_json = excluded.env_keys_json,
+        require_approval_on_write = excluded.require_approval_on_write,
+        enabled = excluded.enabled,
+        updated_at = excluded.updated_at`)
+      .run(
+        id, name, transport, command, JSON.stringify(args), url,
+        JSON.stringify(env), JSON.stringify(headers), JSON.stringify(envKeys),
+        requireApproval, enabled, at, at,
+      );
+    return this.getMcpServer(id);
+  }
+
+  deleteMcpServer(id: string): { deleted: boolean } {
+    const existing = this.findMcpServer(id);
+    if (!existing) return { deleted: false };
+    this.db.prepare("DELETE FROM mcp_servers WHERE id = ?").run(existing.id);
+    // Clean up references from agents' mcp_policy_json.serverIds
+    const agents = this.listAgents(true);
+    for (const agent of agents) {
+      if (agent.mcpPolicy.serverIds?.includes(existing.id)) {
+        const nextPolicy: AgentMcpPolicy = {
+          ...agent.mcpPolicy,
+          serverIds: agent.mcpPolicy.serverIds.filter((sid) => sid !== existing.id),
+        };
+        this.db.prepare("UPDATE agents SET mcp_policy_json = ?, updated_at = ? WHERE id = ?")
+          .run(JSON.stringify(normalizeMcpPolicy(nextPolicy, Boolean(agent.isSecretary))), Date.now(), agent.id);
+      }
+    }
+    return { deleted: true };
+  }
+
+  /**
+   * Resolve all active external MCP servers bound to an agent by joining its shared
+   * `mcpPolicy.serverIds` against `mcp_servers` (plus any inline `mcpPolicy.servers`).
+   */
+  resolveAgentMcpServers(agent: Pick<AgentProfile, "mcpPolicy">): AgentMcpServerConfig[] {
+    const seen = new Set<string>();
+    const out: AgentMcpServerConfig[] = [];
+    for (const serverId of agent.mcpPolicy?.serverIds ?? []) {
+      const rec = this.findMcpServer(serverId);
+      if (!rec || !rec.enabled || seen.has(rec.id)) continue;
+      seen.add(rec.id);
+      if (rec.transport === "stdio" && rec.command) {
+        out.push({
+          id: rec.id,
+          name: rec.name,
+          transport: "stdio",
+          command: rec.command,
+          ...(rec.args.length > 0 ? { args: rec.args } : {}),
+          ...(rec.env && Object.keys(rec.env).length > 0 ? { env: rec.env } : {}),
+          enabled: true,
+        });
+      } else if ((rec.transport === "streamable_http" || rec.transport === "sse") && rec.url) {
+        out.push({
+          id: rec.id,
+          name: rec.name,
+          transport: "http",
+          url: rec.url,
+          ...(rec.headers && Object.keys(rec.headers).length > 0 ? { headers: rec.headers } : {}),
+          enabled: true,
+        });
+      }
+    }
+    for (const inline of agent.mcpPolicy?.servers ?? []) {
+      if (inline.enabled === false || !inline.id || seen.has(inline.id)) continue;
+      seen.add(inline.id);
+      out.push(inline);
+    }
+    return out;
+  }
+}
+
+interface McpServerRow {
+  id: string;
+  name: string;
+  transport: McpServerTransport;
+  command: string | null;
+  args_json: string;
+  url: string | null;
+  env_json?: string;
+  headers_json?: string;
+  env_keys_json: string;
+  require_approval_on_write: number;
+  enabled: number;
+  status: string;
+  last_synced_at: number | null;
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+function mcpServerFromRow(row: McpServerRow): McpServerRecord {
+  const env = normalizeStringRecord(parseJson<unknown>(row.env_json ?? "{}", {}), "MCP 环境变量");
+  const headers = normalizeStringRecord(parseJson<unknown>(row.headers_json ?? "{}", {}), "MCP 请求头");
+  return {
+    id: row.id,
+    name: row.name,
+    transport: row.transport,
+    ...(row.command ? { command: row.command } : {}),
+    args: safeJsonStringArray(row.args_json),
+    ...(row.url ? { url: row.url } : {}),
+    ...(env ? { env } : {}),
+    ...(headers ? { headers } : {}),
+    envKeys: safeJsonStringArray(row.env_keys_json),
+    requireApprovalOnWrite: row.require_approval_on_write !== 0,
+    enabled: row.enabled !== 0,
+    status: row.status,
+    ...(row.last_synced_at !== null ? { lastSyncedAt: row.last_synced_at } : {}),
+    ...(row.last_error ? { lastError: row.last_error } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 interface QuickActionRow {

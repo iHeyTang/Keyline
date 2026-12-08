@@ -6,7 +6,7 @@ import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, to
 import { summarizeContext } from "./context-summary.ts";
 import { applyRollup, rollupRecords, type ContextInput, type ContextRollup } from "./context-rollup.ts";
 import { streamWithContextRetry } from "./context-retry.ts";
-import { skillGuidance, skillPage } from "./skills.ts";
+import { buildSkillMarkdown, discoverLocalFilesystemSkills, skillGuidance, skillPage, type AgentSkill } from "./skills.ts";
 import { classifyFollowUp, type FollowUp } from "./follow-up.ts";
 import { isStandalonePreference } from "./preference-request.ts";
 import { verifiedHistoryAnswer, type HistoryPage } from "./history-answer.ts";
@@ -19,9 +19,9 @@ import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALI
 import { assistantTemplate, connect, listBuiltinProviderModels } from "./model.ts";
 import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT, KEYLINE_PRODUCT_SUMMARY, KEYLINE_REPLY_GUIDANCE, KEYLINE_VOICE } from "./product-context.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
-  type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
+  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type McpServerInput, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
@@ -41,7 +41,7 @@ import {
 } from "./runtime-adapter.ts";
 import {
   collectOutputArtifacts, ensureMatterSharedDir, materializeArtifactToDir,
-  prepareExecutionWorkspace, writeWorkspaceMcpConfig,
+  prepareExecutionWorkspace, syncAgentSkillsToWorkspace, writeWorkspaceMcpConfig,
 } from "./workspace-isolation.ts";
 import { AgentStore, decodeUpload } from "./store.ts";
 import { capabilityEvidenceScope, extensionInventoryEvidence, extensionList, hasDeclaredDesktopActions, toolCatalog, type ExtensionEntry } from "./tool-catalog.ts";
@@ -298,6 +298,78 @@ export class AgentEngine {
     this.scheduleMemoryJobs();
   }
 
+  private resolveAgentBoundSkills(agent: AgentProfile): AgentSkill[] {
+    if (!agent.skillIds.length) return [];
+    const byId = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
+    const out: AgentSkill[] = [];
+    for (const skillId of agent.skillIds) {
+      const found = byId.get(skillId);
+      if (found) out.push(found);
+    }
+    return out;
+  }
+
+  private syncAgentPersistentSkills(agent: AgentProfile) {
+    try {
+      const org = agent.orgId ? this.store.workspace.findOrganization(agent.orgId) : undefined;
+      const dirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
+      const targetDir = agent.defaultCwd?.trim() || dirs?.workspaceDir;
+      if (targetDir) {
+        syncAgentSkillsToWorkspace(targetDir, this.resolveAgentBoundSkills(agent));
+      }
+    } catch { /* non-fatal workspace sync */ }
+  }
+
+  private buildBoundCapabilitiesPrompt(
+    agent: AgentProfile,
+    syncedSkills: readonly { id: string; name: string; description: string; path: string; instructions: string }[],
+    resolvedMcpServers: readonly AgentMcpServerConfig[] = [],
+  ): string[] {
+    const sections: string[] = [];
+    if (syncedSkills.length > 0) {
+      const MAX_INLINE_SKILL_CHARS = 18_000;
+      let usedChars = 0;
+      const lines: string[] = [
+        "【已绑定的专属技能（Skills）】以下技能已同步至当前工作区 `.agents/skills/`，请在相关任务中严格遵循：",
+      ];
+      for (const skill of syncedSkills) {
+        lines.push(`- ${skill.name} (${skill.id}): ${skill.description}\n  文件：${skill.path}`);
+        if (usedChars + skill.instructions.length <= MAX_INLINE_SKILL_CHARS) {
+          lines.push(`  <skill id="${skill.id}">\n${skill.instructions}\n  </skill>`);
+          usedChars += skill.instructions.length;
+        } else {
+          lines.push(`  （完整规范较长，请直接读取上述 SKILL.md 文件）`);
+        }
+      }
+      sections.push(lines.join("\n"));
+    }
+
+    const enabledMcpServers = resolvedMcpServers.filter((s) => s.enabled !== false);
+    const hasCustomTools = agent.mcpPolicy.extensions !== false && agent.extensionIds.length > 0;
+    if (enabledMcpServers.length > 0 || hasCustomTools) {
+      const toolLines: string[] = ["【已绑定的工具与 MCP 能力】"];
+      if (hasCustomTools) {
+        const allowAll = agent.extensionIds.includes("*");
+        toolLines.push(
+          allowAll
+            ? "- Keyline 工具与扩展：已授权全部可用工具（可通过 MCP 工具 keyline_list_tools / keyline_run_tool / keyline_list_extensions / keyline_run_extension 查看并调用）。"
+            : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用）。`,
+        );
+      }
+      if (enabledMcpServers.length > 0) {
+        toolLines.push("- 已挂载外部 MCP 服务：");
+        for (const s of enabledMcpServers) {
+          const endpoint = s.transport === "http"
+            ? s.url
+            : [s.command, ...(s.args ?? [])].filter(Boolean).join(" ");
+          toolLines.push(`  - ${s.name ? `${s.name} (${s.id})` : s.id}: ${s.transport} · ${endpoint}`);
+        }
+      }
+      sections.push(toolLines.join("\n"));
+    }
+    return sections;
+  }
+
   private allActiveRuns(): ActiveRun[] {
     return [...this.foregroundRuns.values(), ...this.backgroundRuns.values()];
   }
@@ -362,12 +434,34 @@ export class AgentEngine {
     switch (method) {
       case "skills_list":
         return this.store.skills.list();
+      case "skills_discover_local":
+        return discoverLocalFilesystemSkills();
       case "skill_set_enabled":
         return this.store.skills.setEnabled(validation(args.id, "技能标识", 64), args.enabled);
       case "skill_import":
         return this.store.skills.import(args.markdown, args.replace);
+      case "skill_upsert": {
+        const id = validation(args.id, "技能标识", 64);
+        const description = validation(args.description, "技能简介", 1_024);
+        const instructions = validation(args.instructions, "技能说明", 60_000);
+        const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
+        const markdown = buildSkillMarkdown({ id, name, description, instructions });
+        return this.store.skills.import(markdown, args.replace !== false);
+      }
       case "skill_remove":
         return this.store.skills.remove(validation(args.id, "技能标识", 64));
+      case "mcp_servers_list":
+        return this.store.workspace.listMcpServers(Boolean(args.enabledOnly));
+      case "mcp_server_upsert": {
+        const saved = this.store.workspace.upsertMcpServer(args as unknown as McpServerInput);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "mcp_server_delete": {
+        const res = this.store.workspace.deleteMcpServer(validation(args.id, "MCP 服务标识", 64));
+        this.publish(this.snapshot());
+        return res;
+      }
       case "snapshot":
         return this.snapshot(
           typeof args.beforeRunId === "string" ? args.beforeRunId : undefined,
@@ -421,10 +515,27 @@ export class AgentEngine {
       }
       case "agent_get":
         return this.store.workspace.getAgent(validation(args.id, "智能体标识", 64));
+      case "agent_workspace_info": {
+        const agent = this.store.workspace.getAgent(validation(args.id, "智能体标识", 64));
+        const org = agent.orgId ? this.store.workspace.findOrganization(agent.orgId) : undefined;
+        const dirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
+        return {
+          agentId: agent.id,
+          workspaceDir: agent.defaultCwd?.trim() || dirs?.workspaceDir || this.store.orgWorkspaceRoot(agent.orgId),
+          personalWorkspaceDir: dirs?.workspaceDir,
+          boundSkills: this.resolveAgentBoundSkills(agent).map((s) => ({
+            id: s.id,
+            name: s.name,
+            description: s.description,
+          })),
+        };
+      }
       case "agent_upsert": {
         const input = args as unknown as AgentProfileInput;
         const orgId = input.orgId ?? (input.id ? undefined : (this.store.workspace.getActiveOrganizationId() ?? undefined));
-        return this.store.workspace.upsertAgent(orgId ? { ...input, orgId } : input);
+        const saved = this.store.workspace.upsertAgent(orgId ? { ...input, orgId } : input);
+        this.syncAgentPersistentSkills(saved);
+        return saved;
       }
       case "agent_archive":
         return this.store.workspace.setAgentArchived(validation(args.id, "智能体标识", 64), Boolean(args.archived));
@@ -1458,19 +1569,8 @@ export class AgentEngine {
       const baseCwd = explicitBaseCwd
         ?? (rootTaskId && policy === "shared" ? sharedDir : (agentDirs?.workspaceDir ?? orgWorkspaceDir));
       const v2Guidance = this.v2PromptLines(agent, Boolean(backgroundTaskId), backgroundTaskId, channel.id);
-      const briefLines = [
-        `# Keyline Task Brief`,
-        `- Channel: ${channel.title} (${channel.id}, ${channel.kind})`,
-        `- Agent: ${agent.name} (${agent.id}, role: ${role})`,
-        ...(agentDirs?.workspaceDir ? [`- Agent Personal Workspace: ${agentDirs.workspaceDir} (your persistent working directory across turns)`] : []),
-        ...(orgSharedDir ? [`- Organization Shared Directory: ${orgSharedDir} (shared files & docs across this organization)`] : []),
-        ...(task ? [`- Task: ${task.title} (${task.id})`] : []),
-        ...(rootTaskId ? [`- Root Matter ID: ${rootTaskId}`] : []),
-        ...(sharedDir ? [`- Shared Matter Directory: ${sharedDir} (read/write files shared across all subtasks & sibling experts on this Matter; use artifact_materialize with scope="shared" or scope="cwd" to save any binary/ZIP attachments directly to disk)`] : []),
-        ...(agent.systemPrompt.trim() ? [`\n## Role Instructions\n${agent.systemPrompt.trim()}`] : []),
-        ...(v2Guidance.length ? [`\n## Keyline Team Protocol\n${v2Guidance.join("\n")}`] : []),
-        `\n## Request\n${request.text}`,
-      ];
+      const boundSkills = this.resolveAgentBoundSkills(agent);
+      const extraMcpServers = this.store.workspace.resolveAgentMcpServers(agent);
 
       // Prepare separated execution directories:
       // - stateDir/runs/<runId> holds Keyline internal runtime files (brief.md, mcp.json, inputs, outputs)
@@ -1482,7 +1582,7 @@ export class AgentEngine {
         policy,
         baseCwd,
         rootTaskId,
-        briefMarkdown: briefLines.join("\n"),
+        briefMarkdown: "",
         attachments: submission.artifacts.map((artifact) => ({
           artifact,
           readBytes: () => this.store.readArtifactBytes(artifact.id),
@@ -1490,6 +1590,27 @@ export class AgentEngine {
       });
       workspaceCleanup = executionWorkspace.cleanup;
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
+
+      const syncedSkills = syncAgentSkillsToWorkspace(executionWorkspace.cwd, boundSkills);
+      const capabilityGuidance = this.buildBoundCapabilitiesPrompt(agent, syncedSkills, extraMcpServers);
+      const briefLines = [
+        `# Keyline Task Brief`,
+        `- Channel: ${channel.title} (${channel.id}, ${channel.kind})`,
+        `- Agent: ${agent.name} (${agent.id}, role: ${role})`,
+        ...(agentDirs?.workspaceDir ? [`- Agent Personal Workspace: ${agentDirs.workspaceDir} (your persistent working directory across turns)`] : []),
+        ...(orgSharedDir ? [`- Organization Shared Directory: ${orgSharedDir} (shared files & docs across this organization)`] : []),
+        ...(task ? [`- Task: ${task.title} (${task.id})`] : []),
+        ...(rootTaskId ? [`- Root Matter ID: ${rootTaskId}`] : []),
+        ...(sharedDir ? [`- Shared Matter Directory: ${sharedDir} (read/write files shared across all subtasks & sibling experts on this Matter; use artifact_materialize with scope="shared" or scope="cwd" to save any binary/ZIP attachments directly to disk)`] : []),
+        ...(agent.systemPrompt.trim() ? [`\n## Role Instructions\n${agent.systemPrompt.trim()}`] : []),
+        ...(capabilityGuidance.length ? [`\n## Bound Capabilities\n${capabilityGuidance.join("\n\n")}`] : []),
+        ...(v2Guidance.length ? [`\n## Keyline Team Protocol\n${v2Guidance.join("\n")}`] : []),
+        `\n## Request\n${request.text}`,
+      ];
+      try {
+        const { writeFileSync } = await import("node:fs");
+        writeFileSync(join(executionWorkspace.taskDir, "brief.md"), briefLines.join("\n"), { encoding: "utf8", mode: 0o600 });
+      } catch { /* non-fatal brief refresh */ }
 
       const issued = await this.mcp.issueToken({
         runId,
@@ -1507,7 +1628,7 @@ export class AgentEngine {
 
       // Write mcp.json strictly inside Keyline's internal stateDir/runs/<runId>/ (never inside agent cwd)
       const mcpEndpoint = { ...issued, configFilePath: executionWorkspace.mcpConfigPath };
-      writeWorkspaceMcpConfig(executionWorkspace.mcpConfigPath, mcpEndpoint);
+      writeWorkspaceMcpConfig(executionWorkspace.mcpConfigPath, mcpEndpoint, extraMcpServers);
 
       const configuredModel = typeof agent.runtimeOverride?.model === "string" && agent.runtimeOverride.model.trim()
         ? agent.runtimeOverride.model.trim()
@@ -1549,10 +1670,11 @@ export class AgentEngine {
         cwd: executionWorkspace.cwd,
         ...(orgSharedDir ? { orgSharedDir } : {}),
         prompt: request.text,
-        systemContext: [agent.systemPrompt, ...v2Guidance].filter(Boolean).join("\n\n"),
+        systemContext: [agent.systemPrompt, ...capabilityGuidance, ...v2Guidance].filter(Boolean).join("\n\n"),
         attachments: submission.artifacts,
         resumeSessionId: resumeSession?.externalSessionId,
         mcpEndpoint,
+        ...(extraMcpServers.length > 0 ? { mcpServers: extraMcpServers } : {}),
         taskDir: executionWorkspace.taskDir,
         timeoutMs: channel.guardrails.taskTimeoutMs,
         signal: active.externalAbort!.signal,
@@ -2600,9 +2722,20 @@ export class AgentEngine {
       return `- ${a.name} (id: ${a.id}, @${a.slug}${selfTag}, 负载: ${activeRuns}/${a.maxConcurrency}): ${summary}`;
     });
 
+    const provisionProtocol = agentProfile.mcpPolicy.partnerAdmin
+      ? [
+        "【创建与装配伙伴协议】你拥有伙伴、共享技能库与外部 MCP 目录的管理权限。当用户要求创建、招募或升级专业伙伴时，不要只写一段空泛提示词，而应通过共享能力目录完整装配：",
+        "1. 调用 skill_list 查看已有共享技能（可传 includeLocal=true 发现本机 ~/.agents/skills 等目录技能）与 mcp_server_list / keyline_list_tools 查看已注册的通用工具和外部 MCP 服务；",
+        "2. 若缺少所需领域规范或外部 MCP，调用 skill_upsert 沉淀可复用的共享 SKILL.md（含标准工作流 SOP、技术栈/命令选型、代码模板与验收标准），调用 mcp_server_upsert 注册通用外部 MCP 服务（stdio/http）；",
+        "3. 调用 team_upsert_agent 创建或更新伙伴，从共享目录按需勾选 skillIds、extensionIds（Keyline 工具白名单）与 mcpServerIds（外部 MCP 服务 ID 列表），并可通过 seedFiles 在该伙伴的持久化工作区预置脚手架、模板或脚本；",
+        "4. 检查本机运行所需 CLI 依赖（如 ffmpeg / node 等），最后向用户清楚列出该伙伴已绑定的技能、工具、MCP 与预置工作区内容。",
+      ]
+      : [];
+
     if (this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground, specialists.length)) {
       return [
         ...orgPrefix,
+        ...provisionProtocol,
         "【任务分流与立项协议】你可以在当前对话中直接解答轻量问题；也可以在需要深度执行、多步骤协作或异步推进时直接为用户创建顶层任务。",
         "判断规则：",
         "1. 轻量问答、即时讨论或单次简短整理：直接在当前对话回答，无需创建后台任务。",
@@ -2617,6 +2750,7 @@ export class AgentEngine {
       if (task?.taskKind === "matter") {
         return [
           ...orgPrefix,
+          ...provisionProtocol,
           `【任务负责人协议】你是任务「${task.title}」（rootTaskId: ${task.id}）的负责人，对最终交付结果负全责。`,
           "请根据任务目标与你自身专长，自主判断执行策略与协作时机：",
           "1. 若凭你自身能力即可高质量独立完成，直接执行并输出最终结果，无需强行拆分；",
@@ -2640,7 +2774,7 @@ export class AgentEngine {
       }
     }
 
-    return orgPrefix;
+    return [...orgPrefix, ...provisionProtocol];
   }
 
   private orchestrationTools(
