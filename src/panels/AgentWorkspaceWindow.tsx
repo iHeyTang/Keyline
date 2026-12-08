@@ -161,6 +161,19 @@ function readStoredChannel() {
   try { return localStorage.getItem(LAST_CHANNEL_KEY) || DEFAULT_CHANNEL; } catch { return DEFAULT_CHANNEL; }
 }
 
+function deriveTaskTitleFromText(raw: string): string {
+  const firstLine = raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^([#>*\-+]+|\d+[.)、])\s*/, "").trim())
+    .find(Boolean);
+  if (!firstLine) return "新任务";
+  const normalized = firstLine.replace(/\s+/g, " ").trim();
+  const sentence = normalized.split(/[。！？!?；;]/)[0]?.trim() ?? "";
+  const candidate = sentence.length >= 4 && sentence.length <= 36 ? sentence : normalized;
+  if (candidate.length <= 38) return candidate;
+  return `${candidate.slice(0, 37).trimEnd()}…`;
+}
+
 function normalizeSection(raw?: string | null): DeskSection {
   if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "team" || raw === "settings") {
     return raw;
@@ -326,12 +339,10 @@ export function AgentWorkspaceWindow({
   const [rulePromptTemplate, setRulePromptTemplate] = useState("");
 
   // Task form state
-  const [taskTitle, setTaskTitle] = useState("");
   const [taskText, setTaskText] = useState("");
   const [taskAssigneeId, setTaskAssigneeId] = useState("");
-  const [taskReviewerId, setTaskReviewerId] = useState("");
   const [taskGoalId, setTaskGoalId] = useState("");
-  const [taskDepId, setTaskDepId] = useState("");
+  const [submittingTask, setSubmittingTask] = useState(false);
 
   // Goal form state
   const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
@@ -971,12 +982,10 @@ export function AgentWorkspaceWindow({
   };
 
   const openNewTaskModal = (assigneeId?: string, goalId?: string) => {
-    setTaskTitle("");
     setTaskText("");
     setTaskAssigneeId(assigneeId ?? "");
-    setTaskReviewerId("");
     setTaskGoalId(goalId ?? "");
-    setTaskDepId("");
+    setSubmittingTask(false);
     setModal("task");
   };
 
@@ -1047,21 +1056,19 @@ export function AgentWorkspaceWindow({
 
   const submitTaskForm = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!taskTitle.trim() || !taskText.trim()) return;
+    const text = taskText.trim();
+    if (!text || submittingTask) return;
+    setSubmittingTask(true);
     try {
       const created = await workspaceRpc<MatterSummary>("matter_create", {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
         requestId: crypto.randomUUID(),
-        title: taskTitle.trim(),
-        text: taskText.trim(),
+        title: deriveTaskTitleFromText(text),
+        text,
         ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
         ...(taskAssigneeId ? { ownerAgentId: taskAssigneeId } : {}),
-        ...(taskReviewerId ? { reviewerAgentId: taskReviewerId } : {}),
         ...(taskGoalId ? { goalId: taskGoalId } : {}),
       });
-      if (taskDepId) {
-        await workspaceRpc("task_dependency_add", { taskId: created.task.id, dependsOnTaskId: taskDepId });
-      }
       setModal(null);
       setSelectedTaskId(created.task.id);
       setXrayMatterId(created.task.id);
@@ -1071,6 +1078,8 @@ export function AgentWorkspaceWindow({
       await loadMatterXray(created.task.id);
     } catch (failure) {
       setError(errorText(failure));
+    } finally {
+      setSubmittingTask(false);
     }
   };
 
@@ -1193,10 +1202,8 @@ export function AgentWorkspaceWindow({
       : "offline";
 
   const selectedProvider = (bundle?.providers ?? []).find((p) => p.id === agentProviderId);
-  const selectedTaskAssignee = (bundle?.agents ?? []).find((a) => a.id === taskAssigneeId);
-  const selectedTaskReviewer = (bundle?.agents ?? []).find((a) => a.id === taskReviewerId);
+  const selectedTaskAssignee = activeAgents.find((a) => a.id === taskAssigneeId);
   const selectedTaskGoal = (bundle?.goals ?? []).find((g) => g.id === taskGoalId);
-  const selectedTaskDep = matters.find((m) => m.task.id === taskDepId)?.task;
   const selectedGoalOwner = (bundle?.agents ?? []).find((a) => a.id === goalOwnerId);
   const selectedSchedAgent = (bundle?.agents ?? []).find((a) => a.id === schedAgentId);
 
@@ -2337,78 +2344,77 @@ export function AgentWorkspaceWindow({
         </Modal>
       )}
 
-      {/* Matter Create Modal */}
+      {/* Minimalist Quick Task Modal (Single Prompt Input + Optional Quiet Chips) */}
       {modal === "task" && (
-        <Modal open className="agent-form-modal"
+        <Modal
+          open
+          className="agent-form-modal pp-quick-task-modal"
           title="新建任务"
-          description="可指定一位伙伴负责，或留空由系统根据任务内容自动判断最合适的负责人；负责人会自行决定何时叫其他伙伴协作。"
-          onCancel={() => setModal(null)}
+          onCancel={() => { if (!submittingTask) setModal(null); }}
           actions={(
-            <>
-              <Button variant="text" onClick={() => setModal(null)}>取消</Button>
-              <Button variant="filled" className="agent-modal-primary"
-                disabled={!taskTitle.trim() || !taskText.trim()}
-                onClick={() => { void submitTaskForm(); }}>
-                派发任务
-              </Button>
-            </>
-          )}>
-          <form className="agent-modal-form" onSubmit={(e) => { void submitTaskForm(e); }}>
-            <div className="agent-modal-field">
-              <label htmlFor="task-title">任务标题</label>
-              <TextField id="task-title" required autoFocus value={taskTitle} placeholder="例如：梳理竞品对比并产出汇报大纲"
-                onChange={(e) => setTaskTitle(e.target.value)} />
-            </div>
-            <div className="agent-modal-grid">
-              <div className="agent-modal-field">
-                <label htmlFor="task-assignee">负责人（可选）</label>
-                <CapsuleSelect id="task-assignee" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : "自动判断（按专长匹配）"}
-                  value={taskAssigneeId}
-                  onChange={(e) => setTaskAssigneeId(e.target.value)}>
-                  <option value="">自动判断（按专长匹配）</option>
-                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                </CapsuleSelect>
+            <div className="pp-quick-task-footer">
+              <div className="pp-quick-task-meta">
+                {activeAgents.length > 1 && (
+                  <CapsuleSelect
+                    id="task-assignee"
+                    className="pp-quick-task-chip"
+                    variant="compact"
+                    aria-label="负责伙伴"
+                    selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : "自动指派"}
+                    value={taskAssigneeId}
+                    onChange={(e) => setTaskAssigneeId(e.target.value)}
+                  >
+                    <option value="">自动指派</option>
+                    {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </CapsuleSelect>
+                )}
+                {(bundle?.goals ?? []).length > 0 && (
+                  <CapsuleSelect
+                    id="task-goal"
+                    className="pp-quick-task-chip"
+                    variant="compact"
+                    aria-label="关联目标"
+                    selectedLabel={selectedTaskGoal ? selectedTaskGoal.title : "关联目标"}
+                    value={taskGoalId}
+                    onChange={(e) => setTaskGoalId(e.target.value)}
+                  >
+                    <option value="">不关联目标</option>
+                    {(bundle?.goals ?? []).map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
+                  </CapsuleSelect>
+                )}
               </div>
-              <div className="agent-modal-field">
-                <label htmlFor="task-reviewer">独立审校（可选）</label>
-                <CapsuleSelect id="task-reviewer" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedTaskReviewer ? selectedTaskReviewer.name : "无"}
-                  value={taskReviewerId}
-                  onChange={(e) => setTaskReviewerId(e.target.value)}>
-                  <option value="">无</option>
-                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                </CapsuleSelect>
-              </div>
-            </div>
-            <div className="agent-modal-grid">
-              <div className="agent-modal-field">
-                <label htmlFor="task-goal">关联目标（可选）</label>
-                <CapsuleSelect id="task-goal" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedTaskGoal ? selectedTaskGoal.title : "无"}
-                  value={taskGoalId}
-                  onChange={(e) => setTaskGoalId(e.target.value)}>
-                  <option value="">无</option>
-                  {(bundle?.goals ?? []).map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
-                </CapsuleSelect>
-              </div>
-              <div className="agent-modal-field">
-                <label htmlFor="task-dep">前置依赖（可选）</label>
-                <CapsuleSelect id="task-dep" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedTaskDep ? selectedTaskDep.title : "无前置依赖"}
-                  value={taskDepId}
-                  onChange={(e) => setTaskDepId(e.target.value)}>
-                  <option value="">无前置依赖</option>
-                  {matters.map((m) => <option key={m.task.id} value={m.task.id}>{m.task.title}</option>)}
-                </CapsuleSelect>
+              <div className="pp-quick-task-submit">
+                <Button variant="text" disabled={submittingTask} onClick={() => setModal(null)}>取消</Button>
+                <Button
+                  variant="filled"
+                  className="agent-modal-primary"
+                  disabled={submittingTask || !taskText.trim()}
+                  onClick={() => { void submitTaskForm(); }}
+                >
+                  {submittingTask ? "派发中…" : "派发任务"}
+                </Button>
               </div>
             </div>
-            <div className="agent-modal-field">
-              <label htmlFor="task-text">需求说明与期望结果</label>
-              <textarea id="task-text" className="keyline-input agent-modal-textarea" rows={4}
-                required value={taskText} placeholder="说明目标背景、交付标准与注意事项，细节由牵头负责人统筹拆解…"
-                onChange={(e) => setTaskText(e.target.value)} />
-            </div>
+          )}
+        >
+          <form className="pp-quick-task-form" onSubmit={(e) => { void submitTaskForm(e); }}>
+            <textarea
+              id="task-text"
+              className="pp-quick-task-input"
+              rows={5}
+              required
+              autoFocus
+              value={taskText}
+              placeholder="直接写下要推进的事、背景或交付要求，具体拆解与协作由伙伴自行决定…"
+              onChange={(e) => setTaskText(e.target.value)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  event.preventDefault();
+                  void submitTaskForm();
+                }
+              }}
+            />
           </form>
         </Modal>
       )}
