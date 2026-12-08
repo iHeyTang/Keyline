@@ -1099,19 +1099,9 @@ pub(crate) async fn agent_pick_directory(
         .unwrap_or("选择小工具文件夹")
         .to_owned();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(folder) = window
-            .app_handle()
-            .dialog()
-            .file()
-            .set_title(&dialog_title)
-            .set_parent(&window)
-            .blocking_pick_folder()
-        else {
+        let Some(path) = files::pick_folder(&window, &dialog_title)? else {
             return Ok(None);
         };
-        let path = folder
-            .into_path()
-            .map_err(|_| "所选文件夹路径不可用。")?;
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await

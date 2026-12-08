@@ -52,15 +52,22 @@ impl PanelAppearance {
                 radius: 20.0,
                 ambient_blur: 15.0,
             }
+        } else if label == "launcher" {
+            Self {
+                inset: LAUNCHER_SHADOW_INSET,
+                radius: 28.0,
+                ambient_blur: 27.0,
+            }
         } else {
             Self {
-                // Standalone windows use the full native frame for resizing and sheets.
-                inset: if crate::launcher::pinned::is_pinned_label(label) {
-                    0.0
+                // Standalone windows (pinned, workspace, settings) use the full native frame
+                // with no transparent shadow gutter.
+                inset: 0.0,
+                radius: if crate::launcher::pinned::is_pinned_label(label) {
+                    28.0
                 } else {
-                    LAUNCHER_SHADOW_INSET
+                    0.0
                 },
-                radius: 28.0,
                 ambient_blur: 27.0,
             }
         }
@@ -601,5 +608,33 @@ pub fn open_app(path: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err("macOS 无法打开这个应用。".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_appearance_applies_shadow_inset_only_to_transient_panels() {
+        let launcher = PanelAppearance::new("launcher");
+        assert_eq!(launcher.inset, LAUNCHER_SHADOW_INSET);
+        assert_eq!(launcher.radius, 28.0);
+
+        let context = PanelAppearance::new("context");
+        assert_eq!(context.inset, CONTEXT_SHADOW_INSET);
+        assert_eq!(context.radius, 20.0);
+
+        let pinned = PanelAppearance::new("pinned-extension-6359e39a-06bc-4ebc-9c58-7abaade7d901");
+        assert_eq!(pinned.inset, 0.0);
+        assert_eq!(pinned.radius, 28.0);
+
+        let workspace = PanelAppearance::new(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL);
+        assert_eq!(workspace.inset, 0.0);
+        assert_eq!(workspace.radius, 0.0);
+
+        let settings = PanelAppearance::new("settings");
+        assert_eq!(settings.inset, 0.0);
+        assert_eq!(settings.radius, 0.0);
     }
 }
