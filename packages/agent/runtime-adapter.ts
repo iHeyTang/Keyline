@@ -394,8 +394,9 @@ export function probeCodexAppServerModels(
     try {
       child = spawn(executable, ["app-server", "--listen", "stdio://"], {
         env: extendedEnv(),
-        stdio: ["pipe", "pipe", "ignore"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
+      child.stderr.resume();
     } catch {
       resolve([]);
       return;
