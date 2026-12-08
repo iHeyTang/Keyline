@@ -25,6 +25,10 @@ const WRITE_ERROR: &str = "无法写入所选文件。";
 #[derive(Default)]
 pub(crate) struct FileSaveState(Arc<Mutex<BTreeSet<String>>>);
 
+fn is_transient_panel(label: &str) -> bool {
+    matches!(label, "launcher" | "context")
+}
+
 pub(crate) fn window_slot(label: &str) -> Option<String> {
     (super::custom_views::allowed_window(label)
         || is_pinned_label(label)
@@ -38,7 +42,7 @@ impl FileSaveState {
         let mut active = self.0.lock().map_err(friendly)?;
         // The two transient panels use app-modal dialogs on macOS. A normal
         // pinned or workspace window owns its sheet independently of the transient panels.
-        let panel = matches!(label, "launcher" | "context");
+        let panel = is_transient_panel(label);
         if (panel && (active.contains("launcher") || active.contains("context")))
             || !active.insert(label.to_owned())
         {
@@ -67,7 +71,7 @@ pub(crate) fn has_open_dialog(app: &AppHandle, label: &str) -> bool {
 
 pub(crate) fn pick_files(window: &WebviewWindow, title: &'static str) -> Result<Vec<PathBuf>, String> {
     #[cfg(target_os = "macos")]
-    if !is_pinned_label(window.label()) {
+    if is_transient_panel(window.label()) {
         return crate::platform::run_panel_modal(window, move || {
             rfd::FileDialog::new()
                 .set_title(title)
@@ -91,10 +95,11 @@ pub(crate) fn pick_files(window: &WebviewWindow, title: &'static str) -> Result<
 
 pub(crate) fn pick_folder(
     window: &WebviewWindow,
-    title: &'static str,
+    title: &str,
 ) -> Result<Option<PathBuf>, String> {
     #[cfg(target_os = "macos")]
-    if !is_pinned_label(window.label()) {
+    if is_transient_panel(window.label()) {
+        let title = title.to_owned();
         return crate::platform::run_panel_modal(window, move || {
             rfd::FileDialog::new().set_title(title).pick_folder()
         });
@@ -116,7 +121,7 @@ pub(crate) fn save_file(
     name: String,
 ) -> Result<Option<PathBuf>, String> {
     #[cfg(target_os = "macos")]
-    if !is_pinned_label(window.label()) {
+    if is_transient_panel(window.label()) {
         return crate::platform::run_panel_modal(window, move || {
             rfd::FileDialog::new()
                 .set_title(title)
@@ -153,7 +158,7 @@ pub(crate) fn show_confirmation(
         let _ = sender.send(response);
     };
     #[cfg(target_os = "macos")]
-    if !is_pinned_label(window.label()) {
+    if is_transient_panel(window.label()) {
         crate::platform::panel_confirm(window, title.into(), message.into(), button.into(), done)?;
         return Ok(answer);
     }
@@ -341,5 +346,15 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         write_export(&path, &[]).unwrap();
         assert!(std::fs::read(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn transient_panel_modal_is_limited_to_launcher_and_context() {
+        assert!(is_transient_panel("launcher"));
+        assert!(is_transient_panel("context"));
+        assert!(!is_transient_panel(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL));
+        assert!(!is_transient_panel("settings"));
+        assert!(!is_transient_panel("extensions"));
+        assert!(!is_transient_panel("pinned-extension-6359e39a-06bc-4ebc-9c58-7abaade7d901"));
     }
 }
