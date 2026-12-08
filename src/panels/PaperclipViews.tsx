@@ -1020,7 +1020,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     items: [
       { id: "ai", label: "AI 服务", summary: "配置全局 AI 服务商、默认模型、API 密钥与界面主语言。" },
       { id: "agent", label: "Agent 模型", summary: "设置内置 Agent 默认使用的模型及联网搜索能力。" },
-      { id: "runtimes", label: "执行器与轻脑", summary: "管理本机 CLI 执行引擎、自定义命令与轻脑路由策略。" },
+      { id: "runtimes", label: "执行引擎", summary: "管理本机 CLI 执行引擎、自定义命令与后台智能辅助。" },
       { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
     ],
   },
