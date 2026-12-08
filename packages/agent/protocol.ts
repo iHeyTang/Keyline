@@ -370,6 +370,21 @@ export interface ActivityFeedItem {
   createdAt: number;
 }
 
+export interface RuntimeModelOption {
+  id: string;
+  displayName: string;
+  description?: string;
+  isDefault?: boolean;
+}
+
+export interface RuntimeModelCatalog {
+  providerId: string;
+  source: "live_cli" | "local_config" | "builtin_catalog" | "preset" | "none";
+  configuredDefault?: string;
+  models: RuntimeModelOption[];
+  note?: string;
+}
+
 export interface AgentProfile {
   id: string;
   orgId?: string;

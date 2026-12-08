@@ -17,13 +17,13 @@ import { reviewMemory } from "./memory-review.ts";
 import { calendarReference } from "./memory-time.ts";
 import { describeMemoryScope, memoryScopeMatcher, memoryScopeMentions, normalizeMemoryName } from "./memory-scope.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
-import { assistantTemplate, connect } from "./model.ts";
+import { assistantTemplate, connect, listBuiltinProviderModels } from "./model.ts";
 import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT, KEYLINE_PRODUCT_SUMMARY, KEYLINE_REPLY_GUIDANCE, KEYLINE_VOICE } from "./product-context.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
   type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type GoalInput, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
-  type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
+  type RuntimeModelCatalog, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
 } from "./protocol.ts";
@@ -36,6 +36,7 @@ import {
   KNOWN_LOCAL_PROVIDER_IDS,
   clearLoginShellPathCache,
   discoverKnownLocalProviders,
+  discoverRuntimeModels,
   probeLocalProvider,
 } from "./runtime-adapter.ts";
 import {
@@ -255,6 +256,7 @@ export class AgentEngine {
   private readonly publish: (snapshot: Snapshot) => void;
   private readonly foregroundRuns = new Map<string, ActiveRun>();
   private readonly backgroundRuns = new Map<string, ActiveRun>();
+  private readonly runtimeModelCache = new Map<string, { expiresAt: number; catalog: RuntimeModelCatalog }>();
   private readonly cliAdapter = new CliProcessAdapter();
   private readonly acpAdapter = new AcpLocalAdapter();
   private readonly orchestrator: TeamOrchestrator;
@@ -504,6 +506,13 @@ export class AgentEngine {
         return this.probeRuntimes(typeof args.providerId === "string" ? args.providerId : undefined);
       case "runtime_discover":
         return this.discoverRuntimes();
+      case "runtime_models":
+        return this.listRuntimeModels(
+          validation(args.providerId, "执行器标识", 64),
+          typeof args.aiProvider === "string" ? args.aiProvider.trim() : undefined,
+          typeof args.configuredModel === "string" ? args.configuredModel.trim() : undefined,
+          Boolean(args.refresh),
+        );
       case "run_logs":
         return this.store.runCliLogs(
           validation(args.runId, "运行标识", 64),
@@ -1084,6 +1093,7 @@ export class AgentEngine {
 
   private async probeRuntimes(providerId?: string) {
     clearLoginShellPathCache();
+    this.runtimeModelCache.clear();
     const targets = providerId ? [this.store.workspace.getProvider(providerId)] : this.store.workspace.listProviders();
     const now = Date.now();
     const results = [];
@@ -1106,6 +1116,7 @@ export class AgentEngine {
   }
 
   private async discoverRuntimes() {
+    this.runtimeModelCache.clear();
     const discovered = await discoverKnownLocalProviders();
     const now = Date.now();
     const discoveredIds = new Set<string>();
@@ -1167,6 +1178,41 @@ export class AgentEngine {
     }
 
     return this.store.workspace.listProviders();
+  }
+
+  private async listRuntimeModels(
+    providerId: string,
+    aiProvider?: string,
+    configuredModel?: string,
+    refresh = false,
+  ): Promise<RuntimeModelCatalog> {
+    const provider = this.store.workspace.getProvider(providerId);
+    if (provider.kind === "builtin_api") {
+      const targetProvider = aiProvider || this.lastConnection?.provider || "openai";
+      const targetDefault = configuredModel || this.lastConnection?.model || undefined;
+      const models = listBuiltinProviderModels(targetProvider, targetDefault);
+      return {
+        providerId: provider.id,
+        source: targetProvider === "compatible" ? "local_config" : "builtin_catalog",
+        ...(targetDefault ? { configuredDefault: targetDefault } : {}),
+        models,
+      };
+    }
+
+    const cacheKey = `${provider.id}:${provider.command ?? ""}:${provider.detectedVersion ?? ""}`;
+    const cached = this.runtimeModelCache.get(cacheKey);
+    if (!refresh && cached && cached.expiresAt > Date.now()) {
+      return cached.catalog;
+    }
+
+    const geminiModels = listBuiltinProviderModels("google").filter((item) => (
+      item.id.startsWith("gemini-")
+      && !item.id.includes("computer-use")
+      && !item.id.includes("robotics")
+    ));
+    const catalog = await discoverRuntimeModels(provider, geminiModels);
+    this.runtimeModelCache.set(cacheKey, { expiresAt: Date.now() + 60_000, catalog });
+    return catalog;
   }
 
   private invalidateMemory(scope: string, key: string) {
@@ -1292,9 +1338,11 @@ export class AgentEngine {
         needsConnection = true;
         continue;
       }
+      const bgOverrideModel = typeof agent.runtimeOverride?.model === "string" ? agent.runtimeOverride.model.trim() : "";
+      const bgConnection = bgOverrideModel ? { ...connection, model: bgOverrideModel } : connection;
       let api: ReturnType<typeof connect>;
       try {
-        api = connect(connection);
+        api = connect(bgConnection);
       } catch {
         needsConnection = true;
         continue;
@@ -1302,7 +1350,7 @@ export class AgentEngine {
       try {
         this.startRun({
           requestId: `background:${task.id}:${crypto.randomUUID()}`,
-          text: task.text, attachments, connection,
+          text: task.text, attachments, connection: bgConnection,
           channelId,
           agentId,
         }, api, task.id);
@@ -1342,7 +1390,12 @@ export class AgentEngine {
       return this.startExternalRun({ ...request, text, channelId: channel.id, agentId: agent.id }, agent, provider);
     }
     if (!request.connection) throw new Error("请先在「AI 服务」中配置连接，或为该智能体绑定本地 CLI 执行器。");
-    return this.startRun({ ...request, text, channelId: channel.id, agentId: agent.id }, connect(request.connection));
+    const overrideModel = typeof agent.runtimeOverride?.model === "string" ? agent.runtimeOverride.model.trim() : "";
+    const effectiveConnection = overrideModel ? { ...request.connection, model: overrideModel } : request.connection;
+    return this.startRun(
+      { ...request, connection: effectiveConnection, text, channelId: channel.id, agentId: agent.id },
+      connect(effectiveConnection),
+    );
   }
 
   private startRun(request: Send, api: ReturnType<typeof connect>, backgroundTaskId?: string) {

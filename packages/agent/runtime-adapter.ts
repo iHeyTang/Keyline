@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import {
   boundText, errorMessage,
   type AgentProfile, type ApprovalActionKind, type Artifact, type RuntimeKind,
+  type RuntimeModelCatalog, type RuntimeModelOption,
   type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
 } from "./protocol.ts";
 
@@ -324,6 +325,293 @@ export async function discoverKnownLocalProviders(): Promise<RuntimeProviderInpu
     } satisfies RuntimeProviderInput;
   }));
   return results.flatMap((entry) => entry ? [entry] : []);
+}
+
+function readCodexConfiguredDefault(): string | undefined {
+  try {
+    const codexHome = process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+    const configPath = join(codexHome, "config.toml");
+    if (!existsSync(configPath)) return undefined;
+    const raw = readFileSync(configPath, "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      if (trimmed.startsWith("[")) break; // top-level keys end at first TOML section
+      const match = /^model\s*=\s*["']([^"']+)["']/.exec(trimmed);
+      if (match?.[1]?.trim()) return match[1].trim();
+    }
+  } catch { /* ignore unreadable config */ }
+  return undefined;
+}
+
+function readCodexModelsCacheFallback(): RuntimeModelOption[] {
+  try {
+    const codexHome = process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+    const cachePath = join(codexHome, "models_cache.json");
+    if (!existsSync(cachePath)) return [];
+    const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as { models?: unknown[] };
+    if (!Array.isArray(parsed.models)) return [];
+    const out: RuntimeModelOption[] = [];
+    for (const item of parsed.models) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      if (obj.visibility === "hide" || obj.hidden === true) continue;
+      const id = typeof obj.slug === "string" ? obj.slug.trim()
+        : typeof obj.model === "string" ? obj.model.trim()
+          : typeof obj.id === "string" ? obj.id.trim() : "";
+      if (!id) continue;
+      out.push({
+        id,
+        displayName: typeof obj.display_name === "string" && obj.display_name.trim()
+          ? obj.display_name.trim()
+          : (typeof obj.displayName === "string" && obj.displayName.trim() ? obj.displayName.trim() : id),
+        ...(typeof obj.description === "string" && obj.description.trim() ? { description: obj.description.trim() } : {}),
+        ...(obj.isDefault === true ? { isDefault: true } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function probeCodexAppServerModels(
+  executable: string,
+  timeoutMs = 3_000,
+): Promise<RuntimeModelOption[]> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (models: RuntimeModelOption[]) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { rl.close(); } catch { /* ignore */ }
+      try { child.kill("SIGTERM"); } catch { /* ignore */ }
+      resolve(models);
+    };
+
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(executable, ["app-server", "--listen", "stdio://"], {
+        env: extendedEnv(),
+        stdio: ["pipe", "pipe", "ignore"],
+      });
+    } catch {
+      resolve([]);
+      return;
+    }
+
+    const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const timer = setTimeout(() => finish([]), timeoutMs);
+    timer.unref();
+
+    child.once("error", () => finish([]));
+    child.once("close", () => finish([]));
+
+    rl.on("line", (line) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (msg.id === 1 && msg.result) {
+        try {
+          child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`);
+          child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "model/list", params: { includeHidden: false } })}\n`);
+        } catch {
+          finish([]);
+        }
+        return;
+      }
+      if (msg.id === 2) {
+        const result = msg.result as { data?: unknown[] } | undefined;
+        const rows = Array.isArray(result?.data) ? result.data : [];
+        const models: RuntimeModelOption[] = [];
+        for (const row of rows) {
+          if (!row || typeof row !== "object") continue;
+          const item = row as Record<string, unknown>;
+          if (item.hidden === true) continue;
+          const id = typeof item.model === "string" && item.model.trim()
+            ? item.model.trim()
+            : (typeof item.id === "string" ? item.id.trim() : "");
+          if (!id) continue;
+          models.push({
+            id,
+            displayName: typeof item.displayName === "string" && item.displayName.trim() ? item.displayName.trim() : id,
+            ...(typeof item.description === "string" && item.description.trim() ? { description: item.description.trim() } : {}),
+            ...(item.isDefault === true ? { isDefault: true } : {}),
+          });
+        }
+        finish(models);
+      }
+    });
+
+    try {
+      child.stdin.write(`${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { clientInfo: { name: "keyline", version: "0.4.0" } },
+      })}\n`);
+    } catch {
+      finish([]);
+    }
+  });
+}
+
+function readJsonSettingsModel(filePath: string): string | undefined {
+  try {
+    if (!existsSync(filePath)) return undefined;
+    const obj = JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>;
+    if (typeof obj.model === "string" && obj.model.trim()) return obj.model.trim();
+    if (obj.model && typeof obj.model === "object") {
+      const nested = (obj.model as Record<string, unknown>).name;
+      if (typeof nested === "string" && nested.trim()) return nested.trim();
+    }
+  } catch { /* ignore */ }
+  return undefined;
+}
+
+function probeOpenCodeModels(executable: string, timeoutMs = 2_500): Promise<RuntimeModelOption[]> {
+  return new Promise((resolve) => {
+    execFile(executable, ["models"], { timeout: timeoutMs, env: extendedEnv() }, (error, stdout) => {
+      if (error || !stdout) {
+        resolve([]);
+        return;
+      }
+      const seen = new Set<string>();
+      const out: RuntimeModelOption[] = [];
+      for (const rawLine of stdout.split(/\r?\n/)) {
+        const id = rawLine.trim();
+        if (!id || id.includes(" ") || id.startsWith("WARNING") || seen.has(id)) continue;
+        seen.add(id);
+        out.push({ id, displayName: id });
+        if (out.length >= 60) break;
+      }
+      resolve(out);
+    });
+  });
+}
+
+const CLAUDE_OFFICIAL_MODELS: readonly RuntimeModelOption[] = [
+  { id: "sonnet", displayName: "Claude Sonnet（推荐）", description: "均衡速度与推理质量，适合日常开发与协作", isDefault: true },
+  { id: "opus", displayName: "Claude Opus", description: "最强深度推理与复杂架构分析" },
+  { id: "haiku", displayName: "Claude Haiku", description: "极速轻量响应，适合高频简单任务" },
+  { id: "sonnet[1m]", displayName: "Claude Sonnet 1M", description: "超长 1M 上下文窗口版本" },
+  { id: "opus[1m]", displayName: "Claude Opus 1M", description: "最强推理 + 1M 超长上下文窗口" },
+];
+
+export async function discoverRuntimeModels(
+  provider: RuntimeProviderRecord,
+  fallbackGeminiModels: RuntimeModelOption[] = [],
+): Promise<RuntimeModelCatalog> {
+  const preset = provider.preset?.toLowerCase();
+  const idLower = provider.id.toLowerCase();
+  const nameLower = provider.name.toLowerCase();
+  const executable = provider.command?.trim() ? resolveExecutable(provider.command.trim()) : undefined;
+  const exeName = executable ? basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "") : "";
+
+  if (preset === "codex" || idLower.includes("codex") || exeName === "codex") {
+    const configuredDefault = readCodexConfiguredDefault();
+    if (executable) {
+      const liveModels = await probeCodexAppServerModels(executable);
+      if (liveModels.length > 0) {
+        return {
+          providerId: provider.id,
+          source: "live_cli",
+          ...(configuredDefault ? { configuredDefault } : {}),
+          models: liveModels,
+        };
+      }
+    }
+    const cachedModels = readCodexModelsCacheFallback();
+    if (cachedModels.length > 0) {
+      return {
+        providerId: provider.id,
+        source: "local_config",
+        ...(configuredDefault ? { configuredDefault } : {}),
+        models: cachedModels,
+      };
+    }
+    return {
+      providerId: provider.id,
+      source: "none",
+      ...(configuredDefault ? { configuredDefault } : {}),
+      models: [],
+      note: "未能从本机 Codex CLI 读取模型列表，可直接输入模型 ID。",
+    };
+  }
+
+  if (preset === "claude" || idLower.includes("claude") || exeName === "claude") {
+    const configuredDefault = readJsonSettingsModel(join(homedir(), ".claude", "settings.json"));
+    const models = [...CLAUDE_OFFICIAL_MODELS];
+    if (configuredDefault && !models.some((m) => m.id === configuredDefault)) {
+      models.unshift({
+        id: configuredDefault,
+        displayName: configuredDefault,
+        description: "当前 ~/.claude/settings.json 默认模型",
+        isDefault: true,
+      });
+    }
+    return {
+      providerId: provider.id,
+      source: configuredDefault ? "local_config" : "preset",
+      ...(configuredDefault ? { configuredDefault } : {}),
+      models,
+    };
+  }
+
+  if (preset === "gemini" || idLower.includes("gemini") || exeName === "gemini") {
+    const configuredDefault = readJsonSettingsModel(join(homedir(), ".gemini", "settings.json"));
+    const models: RuntimeModelOption[] = fallbackGeminiModels.length > 0
+      ? [...fallbackGeminiModels]
+      : [
+        { id: "gemini-2.5-pro", displayName: "Gemini 2.5 Pro", description: "深度推理与复杂任务", isDefault: true },
+        { id: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash", description: "快速均衡响应" },
+        { id: "gemini-2.5-flash-lite", displayName: "Gemini 2.5 Flash-Lite", description: "超轻量极速模型" },
+      ];
+    if (configuredDefault && !models.some((m) => m.id === configuredDefault)) {
+      models.unshift({
+        id: configuredDefault,
+        displayName: configuredDefault,
+        description: "当前 ~/.gemini/settings.json 默认模型",
+        isDefault: true,
+      });
+    }
+    return {
+      providerId: provider.id,
+      source: configuredDefault ? "local_config" : "builtin_catalog",
+      ...(configuredDefault ? { configuredDefault } : {}),
+      models,
+    };
+  }
+
+  if (preset === "acp" || idLower.includes("opencode") || nameLower.includes("opencode") || exeName === "opencode") {
+    if (executable && exeName === "opencode") {
+      const liveModels = await probeOpenCodeModels(executable);
+      if (liveModels.length > 0) {
+        return {
+          providerId: provider.id,
+          source: "live_cli",
+          models: liveModels,
+        };
+      }
+    }
+    return {
+      providerId: provider.id,
+      source: "none",
+      models: [],
+      note: "该引擎沿用本机自身默认模型配置。",
+    };
+  }
+
+  return {
+    providerId: provider.id,
+    source: "none",
+    models: [],
+    note: "该 CLI 未公开模型列表接口，可直接输入自定义模型名或留空沿用默认。",
+  };
 }
 
 function interpolateArgs(template: string[], vars: Record<string, string>): string[] {

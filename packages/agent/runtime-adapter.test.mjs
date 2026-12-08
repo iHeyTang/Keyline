@@ -6,8 +6,10 @@ import { join } from "node:path";
 import {
   BUILTIN_CLI_PRESETS,
   buildCliProcessArgs,
+  discoverRuntimeModels,
   extractCliErrorMessage,
   formatCliFailureMessage,
+  probeCodexAppServerModels,
 } from "./runtime-adapter.ts";
 
 const SAMPLE_VARS = {
@@ -192,4 +194,68 @@ test("extractCliErrorMessage and formatCliFailureMessage unwrap nested JSON erro
     extractCliErrorMessage(noisyStderr),
     "Error: authentication token expired, please run codex login",
   );
+});
+
+test("probeCodexAppServerModels and discoverRuntimeModels return live models from app-server JSON-RPC", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-models-"));
+  const mockCodex = join(dir, "mock-codex.mjs");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.id === 1 && msg.method === "initialize") {
+    console.log(JSON.stringify({ id: 1, result: { userAgent: "mock-codex/1.0" } }));
+  } else if (msg.id === 2 && msg.method === "model/list") {
+    console.log(JSON.stringify({
+      id: 2,
+      result: {
+        data: [
+          { id: "gpt-5.5", model: "gpt-5.5", displayName: "GPT-5.5", description: "Frontier model", hidden: false, isDefault: true },
+          { id: "gpt-5.4", model: "gpt-5.4", displayName: "GPT-5.4", description: "Daily coding", hidden: false, isDefault: false },
+          { id: "internal-hidden", model: "internal-hidden", displayName: "Hidden", hidden: true },
+        ],
+      },
+    }));
+  }
+});
+`, { mode: 0o755 });
+
+  try {
+    const probed = await probeCodexAppServerModels(mockCodex, 2_000);
+    assert.equal(probed.length, 2);
+    assert.equal(probed[0].id, "gpt-5.5");
+    assert.equal(probed[0].isDefault, true);
+    assert.equal(probed[1].id, "gpt-5.4");
+
+    const catalog = await discoverRuntimeModels({
+      id: "rt:codex",
+      name: "Codex CLI",
+      kind: "cli_process",
+      preset: "codex",
+      command: mockCodex,
+      config: {},
+      available: true,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    assert.equal(catalog.source, "live_cli");
+    assert.deepEqual(catalog.models.map((m) => m.id), ["gpt-5.5", "gpt-5.4"]);
+
+    const claudeCatalog = await discoverRuntimeModels({
+      id: "rt:claude",
+      name: "Claude Code CLI",
+      kind: "cli_process",
+      preset: "claude",
+      command: "claude",
+      config: {},
+      available: true,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    assert.ok(claudeCatalog.models.some((m) => m.id === "sonnet"));
+    assert.ok(claudeCatalog.models.some((m) => m.id === "opus"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

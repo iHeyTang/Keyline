@@ -790,6 +790,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "runtime_provider_delete",
     "runtime_probe",
     "runtime_discover",
+    "runtime_models",
     "agents_list",
     "agent_get",
     "agent_upsert",

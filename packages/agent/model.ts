@@ -6,7 +6,7 @@ import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import type { Connection } from "./protocol.ts";
+import type { Connection, RuntimeModelOption } from "./protocol.ts";
 
 const providers = {
   openai: { create: openaiProvider, api: "openai-responses", baseUrl: "https://api.openai.com/v1" },
@@ -58,6 +58,62 @@ export function connect(connection: Connection) {
     return fetch(input, { ...init, headers });
   };
   return { models, model, apiKey: apiKey || "keyline-no-api-key", transport };
+}
+
+export function listBuiltinProviderModels(
+  provider: string,
+  configuredModel?: string,
+): RuntimeModelOption[] {
+  const cleanConfigured = configuredModel?.trim() || "";
+  if (!Object.hasOwn(providers, provider)) {
+    return cleanConfigured
+      ? [{ id: cleanConfigured, displayName: cleanConfigured, description: "当前配置的兼容服务模型", isDefault: true }]
+      : [];
+  }
+  const models = createModels({ authContext: {
+    env: async () => undefined,
+    fileExists: async () => false,
+  } });
+  const integration = providers[provider as keyof typeof providers];
+  models.setProvider(integration.create());
+  const raw = models.getModels(provider);
+
+  const formatCtx = (tokens?: number): string => {
+    if (!tokens || !Number.isFinite(tokens)) return "";
+    if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M 上下文`;
+    return `${Math.round(tokens / 1_000)}K 上下文`;
+  };
+
+  const options: RuntimeModelOption[] = raw.map((item) => {
+    const meta: string[] = [];
+    const ctx = formatCtx(item.contextWindow);
+    if (ctx) meta.push(ctx);
+    if (item.reasoning) meta.push("支持推理");
+    if (Array.isArray(item.input) && item.input.includes("image")) meta.push("图像");
+    return {
+      id: item.id,
+      displayName: item.name && item.name !== item.id ? item.name : item.id,
+      ...(meta.length ? { description: meta.join(" · ") } : {}),
+      ...(cleanConfigured && item.id === cleanConfigured ? { isDefault: true } : {}),
+    };
+  });
+
+  // Sort newer versions toward the top while keeping configured default pinned first.
+  options.sort((a, b) => {
+    if (a.isDefault && !b.isDefault) return -1;
+    if (!a.isDefault && b.isDefault) return 1;
+    return b.id.localeCompare(a.id, undefined, { numeric: true, sensitivity: "base" });
+  });
+
+  if (cleanConfigured && !options.some((item) => item.id === cleanConfigured)) {
+    options.unshift({
+      id: cleanConfigured,
+      displayName: cleanConfigured,
+      description: "当前全局默认模型",
+      isDefault: true,
+    });
+  }
+  return options;
 }
 
 export function assistantTemplate(model: Model<Api>): AssistantMessage {
