@@ -6,7 +6,7 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentFileGlyph } from "./AgentGlyph";
 import { AgentVisual } from "./AgentVisual";
 import { visualSourceLimit } from "./agent-visual-source";
-import { readAgentArtifactBlob, readAgentArtifactBytes } from "./agent-image";
+import { artifactStreamUrl, readAgentArtifactBlob, readAgentArtifactBytes } from "./agent-image";
 import {
   canOpenArtifactExternally,
   detectArtifactPreviewKind,
@@ -171,35 +171,49 @@ function OpenExternalArtifact({ file }: { file: AgentArtifactFile }) {
   </>;
 }
 
-function useArtifactBlobUrl(artifact: AgentArtifactFile, enabled: boolean) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+function useArtifactMediaSource(artifact: AgentArtifactFile, enabled: boolean) {
   const { id, name, mimeType, size } = artifact;
+  const streamUrl = useMemo(() => artifactStreamUrl({ id, name }), [id, name]);
+  const [stage, setStage] = useState<"stream" | "blob" | "failed">("stream");
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!enabled) return;
+    setStage("stream");
+    setBlobUrl(null);
+    setError(null);
+  }, [id, name]);
+
+  useEffect(() => {
+    if (!enabled || stage !== "blob") return;
     const controller = new AbortController();
-    let objectUrl: string | undefined;
-    setUrl(null);
+    let created: string | undefined;
+    setBlobUrl(null);
     setError(null);
     void readAgentArtifactBlob({ id, name, mimeType, size }, controller.signal)
       .then((blob) => {
         if (controller.signal.aborted) return;
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
+        created = URL.createObjectURL(blob);
+        setBlobUrl(created);
       })
       .catch((err) => {
         if (!controller.signal.aborted) {
           setError(errorText(err, "无法加载预览。"));
+          setStage("failed");
         }
       });
     return () => {
       controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (created) URL.revokeObjectURL(created);
     };
-  }, [enabled, id, name, mimeType, size]);
+  }, [enabled, stage, id, name, mimeType, size]);
 
-  return { url, error };
+  const handleMediaError = () => {
+    setStage((current) => (current === "stream" ? "blob" : "failed"));
+  };
+
+  const url = stage === "stream" ? streamUrl : stage === "blob" ? blobUrl : null;
+  return { url, stage, error, handleMediaError };
 }
 
 function InlineMediaArtifactCard({
@@ -211,27 +225,23 @@ function InlineMediaArtifactCard({
   kind: "video" | "audio" | "image";
   onOpenPreview(artifact: AgentArtifactFile): void;
 }) {
-  const { url, error } = useArtifactBlobUrl(artifact, true);
-  const [mediaFailed, setMediaFailed] = useState(false);
-
-  useEffect(() => {
-    setMediaFailed(false);
-  }, [artifact.id]);
+  const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, true);
 
   if (kind === "video") {
     return (
       <Card className="agent-media-card" data-media="video">
         <div className="agent-media-stage">
-          {url && !mediaFailed ? (
+          {url && stage !== "failed" ? (
             <video
+              key={url}
               className="agent-media-video"
               src={url}
               controls
               playsInline
               preload="metadata"
-              onError={() => setMediaFailed(true)}
+              onError={handleMediaError}
             />
-          ) : error || mediaFailed ? (
+          ) : stage === "failed" ? (
             <button type="button" className="agent-media-fallback" onClick={() => onOpenPreview(artifact)}>
               <FileMark file={artifact} />
               <span>{error || "内嵌播放器暂不支持该编码，点击打开预览或用系统应用播放"}</span>
@@ -284,15 +294,16 @@ function InlineMediaArtifactCard({
           </div>
         </div>
         <div className="agent-audio-inline-wrap">
-          {url && !mediaFailed ? (
+          {url && stage !== "failed" ? (
             <audio
+              key={url}
               className="agent-media-audio"
               src={url}
               controls
               preload="metadata"
-              onError={() => setMediaFailed(true)}
+              onError={handleMediaError}
             />
-          ) : error || mediaFailed ? (
+          ) : stage === "failed" ? (
             <p className="agent-file-notice">{error || "暂无法播放该音频，可点击右侧按钮保存或系统打开。"}</p>
           ) : (
             <div className="agent-media-loading-compact" role="status">正在加载音频…</div>
@@ -307,14 +318,15 @@ function InlineMediaArtifactCard({
     <Card className="agent-media-card" data-media="image">
       <button type="button" className="agent-image-inline-stage" aria-label={`预览图片 ${artifact.name}`}
         onClick={() => onOpenPreview(artifact)}>
-        {url && !mediaFailed ? (
+        {url && stage !== "failed" ? (
           <img
+            key={url}
             className="agent-media-image"
             src={url}
             alt={artifact.name}
-            onError={() => setMediaFailed(true)}
+            onError={handleMediaError}
           />
-        ) : error || mediaFailed ? (
+        ) : stage === "failed" ? (
           <span className="agent-media-fallback-inline">{error || "点击查看图片"}</span>
         ) : (
           <span className="agent-media-loading-compact" role="status">正在加载图片…</span>
@@ -524,24 +536,20 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
   const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">("table");
   const { id, name, mimeType, size } = artifact;
   const kind = detectArtifactPreviewKind(artifact);
+  const isStreamMediaKind = kind === "image" || kind === "video" || kind === "audio" || kind === "pdf";
+  const mediaSource = useArtifactMediaSource(artifact, isStreamMediaKind);
   const previewBytes = kind === "vega-lite" || kind === "mermaid"
     ? visualSourceLimit[kind] * 4
     : TEXT_PREVIEW_BYTES;
 
   useEffect(() => {
-    if (kind === "unsupported") return;
+    if (kind === "unsupported" || isStreamMediaKind) return;
     const controller = new AbortController();
-    let objectUrl: string | undefined;
 
     async function read() {
       setPreview(undefined);
       try {
-        if (kind === "image" || kind === "video" || kind === "audio" || kind === "pdf") {
-          const blob = await readAgentArtifactBlob({ id, name, mimeType, size }, controller.signal);
-          if (controller.signal.aborted) return;
-          objectUrl = URL.createObjectURL(blob);
-          setPreview({ kind, url: objectUrl });
-        } else if (kind === "zip") {
+        if (kind === "zip") {
           const bytes = await readAgentArtifactBytes({ id, name, mimeType, size }, controller.signal);
           if (controller.signal.aborted) return;
           setPreview({ kind: "zip", bytes, entries: parseZipDirectory(bytes) });
@@ -565,18 +573,38 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
     void read();
     return () => {
       controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [id, name, mimeType, size, kind, previewBytes, retry]);
+  }, [id, name, mimeType, size, kind, isStreamMediaKind, previewBytes, retry]);
+
+  const effectivePreview: PreviewState | undefined = useMemo(() => {
+    if (!isStreamMediaKind) return preview;
+    if (mediaSource.stage === "failed") {
+      const msg = mediaSource.error || (
+        kind === "video"
+          ? "内置播放器暂不支持此视频编码，请点击右上角「系统打开」或「保存」播放。"
+          : kind === "audio"
+            ? "内置播放器暂不支持此音频编码，请点击右上角「系统打开」或「保存」播放。"
+            : kind === "image"
+              ? "图片无法显示，可用系统应用打开或保存后查看。"
+              : "PDF 预览加载失败，请点击右上角「系统打开」或「保存」查看。"
+      );
+      return { kind: "error", message: msg };
+    }
+    if (!mediaSource.url) return undefined;
+    if (kind === "image") return { kind: "image", url: mediaSource.url };
+    if (kind === "video") return { kind: "video", url: mediaSource.url };
+    if (kind === "audio") return { kind: "audio", url: mediaSource.url };
+    return { kind: "pdf", url: mediaSource.url };
+  }, [isStreamMediaKind, kind, mediaSource.error, mediaSource.stage, mediaSource.url, preview]);
 
   const parsedCsv = useMemo(() => {
-    if (kind !== "csv" || preview?.kind !== "text") return null;
+    if (kind !== "csv" || effectivePreview?.kind !== "text") return null;
     const delimiter = fileExtension(name) === "tsv" || mimeType.includes("tab-separated") ? "\t" : ",";
-    return parseDelimitedTable(preview.text, delimiter, 200);
-  }, [kind, mimeType, name, preview]);
+    return parseDelimitedTable(effectivePreview.text, delimiter, 200);
+  }, [kind, mimeType, name, effectivePreview]);
 
-  const isMediaStage = preview?.kind === "image" || preview?.kind === "video" || preview?.kind === "audio";
-  const isFullBleed = preview?.kind === "pdf" || preview?.kind === "zip" || (kind === "html" && htmlViewMode === "render");
+  const isMediaStage = effectivePreview?.kind === "image" || effectivePreview?.kind === "video" || effectivePreview?.kind === "audio";
+  const isFullBleed = effectivePreview?.kind === "pdf" || effectivePreview?.kind === "zip" || (kind === "html" && htmlViewMode === "render");
 
   return (
     <section className="agent-file-preview" aria-label={`预览 ${name}`}>
@@ -587,7 +615,7 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
           <small>{formatArtifactDetails(artifact)}</small>
         </div>
         <div className="agent-file-header-actions">
-          {kind === "html" && preview?.kind === "text" && (
+          {kind === "html" && effectivePreview?.kind === "text" && (
             <div className="agent-file-mode-tabs" role="tablist">
               <button
                 type="button"
@@ -609,7 +637,7 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
               </button>
             </div>
           )}
-          {kind === "csv" && preview?.kind === "text" && (
+          {kind === "csv" && effectivePreview?.kind === "text" && (
             <div className="agent-file-mode-tabs" role="tablist">
               <button
                 type="button"
@@ -648,29 +676,33 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
             <FileMark file={artifact} />
             <p role="status">当前格式暂不支持内置渲染，可直接用系统应用打开或保存到电脑查看。</p>
           </div>
-        ) : !preview ? (
+        ) : !effectivePreview ? (
           <p role="status">正在读取文件…</p>
-        ) : preview.kind === "error" ? (
+        ) : effectivePreview.kind === "error" ? (
           <div className="agent-file-notice" role="alert">
-            <span>{preview.message}</span>
-            <Button variant="text" onClick={() => setRetry((n) => n + 1)}>重试</Button>
+            <span>{effectivePreview.message}</span>
+            {!isStreamMediaKind && (
+              <Button variant="text" onClick={() => setRetry((n) => n + 1)}>重试</Button>
+            )}
           </div>
-        ) : preview.kind === "image" ? (
+        ) : effectivePreview.kind === "image" ? (
           <img
-            src={preview.url}
+            key={effectivePreview.url}
+            src={effectivePreview.url}
             alt={name}
-            onError={() => setPreview({ kind: "error", message: "图片无法显示，可用系统应用打开或保存后查看。" })}
+            onError={mediaSource.handleMediaError}
           />
-        ) : preview.kind === "video" ? (
+        ) : effectivePreview.kind === "video" ? (
           <video
+            key={effectivePreview.url}
             className="agent-file-video-player"
-            src={preview.url}
+            src={effectivePreview.url}
             controls
             playsInline
             preload="metadata"
-            onError={() => setPreview({ kind: "error", message: "内置播放器暂不支持此视频编码，请点击右上角「系统打开」或「保存」播放。" })}
+            onError={mediaSource.handleMediaError}
           />
-        ) : preview.kind === "audio" ? (
+        ) : effectivePreview.kind === "audio" ? (
           <div className="agent-file-audio-stage">
             <div className="agent-file-audio-emblem" aria-hidden="true">
               <FileTypeIcon kind="audio" />
@@ -678,21 +710,22 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
             <strong>{name}</strong>
             <small>{formatArtifactDetails(artifact)}</small>
             <audio
+              key={effectivePreview.url}
               className="agent-file-audio-player"
-              src={preview.url}
+              src={effectivePreview.url}
               controls
               preload="metadata"
-              onError={() => setPreview({ kind: "error", message: "内置播放器暂不支持此音频编码，请点击右上角「系统打开」或「保存」播放。" })}
+              onError={mediaSource.handleMediaError}
             />
           </div>
-        ) : preview.kind === "pdf" ? (
-          <iframe className="agent-file-pdf" src={preview.url} title={name} />
-        ) : preview.kind === "zip" ? (
-          <ZipArchivePreview bytes={preview.bytes} entries={preview.entries} onOpenLink={onOpenLink} />
-        ) : !preview.text ? (
+        ) : effectivePreview.kind === "pdf" ? (
+          <iframe className="agent-file-pdf" src={effectivePreview.url} title={name} />
+        ) : effectivePreview.kind === "zip" ? (
+          <ZipArchivePreview bytes={effectivePreview.bytes} entries={effectivePreview.entries} onOpenLink={onOpenLink} />
+        ) : !effectivePreview.text ? (
           <p>文件为空。</p>
         ) : kind === "html" && htmlViewMode === "render" ? (
-          <iframe className="agent-file-html-frame" sandbox="" srcDoc={preview.text} title={name} />
+          <iframe className="agent-file-html-frame" sandbox="" srcDoc={effectivePreview.text} title={name} />
         ) : kind === "csv" && csvViewMode === "table" && parsedCsv && parsedCsv.headers.length > 0 ? (
           <div className="agent-csv-wrap">
             <table className="agent-csv-table">
@@ -713,20 +746,20 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
                 ))}
               </tbody>
             </table>
-            {(parsedCsv.truncatedRows || preview.truncated) && (
+            {(parsedCsv.truncatedRows || effectivePreview.truncated) && (
               <p className="agent-file-notice">表格已截断显示前 200 行，保存文件可查看全部数据。</p>
             )}
           </div>
-        ) : (kind === "mermaid" || kind === "vega-lite") && !preview.truncated ? (
-          <AgentVisual visual={{ kind, source: preview.text }} />
+        ) : (kind === "mermaid" || kind === "vega-lite") && !effectivePreview.truncated ? (
+          <AgentVisual visual={{ kind, source: effectivePreview.text }} />
         ) : (
           <article className="agent-file-document">
             {kind === "markdown" ? (
-              <AgentMarkdown text={preview.text} incomplete={false} onOpenLink={onOpenLink} />
+              <AgentMarkdown text={effectivePreview.text} incomplete={false} onOpenLink={onOpenLink} />
             ) : (
-              <pre data-plain-text={(kind === "text" && mimeType === "text/plain") || undefined}>{preview.text}</pre>
+              <pre data-plain-text={(kind === "text" && mimeType === "text/plain") || undefined}>{effectivePreview.text}</pre>
             )}
-            {preview.truncated && (
+            {effectivePreview.truncated && (
               <p className="agent-file-notice">已显示前 {previewBytes / 1024} KiB，保存文件可查看全部内容。</p>
             )}
           </article>

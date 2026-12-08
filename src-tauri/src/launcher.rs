@@ -1291,6 +1291,16 @@ pub fn run() {
                 });
             },
         )
+        .register_asynchronous_uri_scheme_protocol(
+            agent::ARTIFACT_SCHEME,
+            |context, request, responder| {
+                let app = context.app_handle().clone();
+                let label = context.webview_label().to_owned();
+                tauri::async_runtime::spawn_blocking(move || {
+                    responder.respond(agent::serve_artifact_protocol(&app, &label, request));
+                });
+            },
+        )
         .invoke_handler(tauri::generate_handler![
             app_catalog,
             desktop_material,

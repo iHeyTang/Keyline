@@ -33,7 +33,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data: blob:; frame-src keyline-view: http://keyline-view.localhost https://keyline-view.localhost; object-src 'none'; base-uri 'none'"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data: blob: keyline-artifact: http://keyline-artifact.localhost https://keyline-artifact.localhost; media-src 'self' data: blob: keyline-artifact: http://keyline-artifact.localhost https://keyline-artifact.localhost; frame-src 'self' blob: keyline-view: http://keyline-view.localhost https://keyline-view.localhost keyline-artifact: http://keyline-artifact.localhost https://keyline-artifact.localhost; object-src 'none'; base-uri 'none'"
     }
   },
   "bundle": {
