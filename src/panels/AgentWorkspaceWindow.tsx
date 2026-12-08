@@ -43,7 +43,6 @@ import {
   readAgentModelOverride,
   withAgentModelOverride,
 } from "./runtime-provider-picker";
-import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RunExecutionTrace } from "./RunExecutionTrace";
 import { RuntimeModelSelect, type RuntimeModelAiContext } from "./RuntimeModelSelect";
 import {
@@ -1846,10 +1845,7 @@ export function AgentWorkspaceWindow({
                                     <span>{runAgent ? agentCode(runAgent) : "AI"}</span>
                                   </span>
                                   <strong className="pp-assistant-name">{runAgent?.name ?? "智能体"}</strong>
-                                  <span className="pp-assistant-runtime">
-                                    {runProvider && <RuntimeEngineIcon provider={runProvider} size={12} />}
-                                    <span>{engineBadgeLabel}</span>
-                                  </span>
+                                  <span className="pp-assistant-runtime">{engineBadgeLabel}</span>
                                   {visibleReplies.length === 0 && (
                                     <time className="pp-msg-rel-time pp-assistant-head-time">
                                       {formatRelativeDay(run.updatedAt || run.createdAt)}
