@@ -1050,7 +1050,7 @@ export function MatterXrayView({
                   ["handoff", "交接 Handoff"],
                   ["comms", "委派与沟通"],
                   ["review", "质量审校"],
-                  ["recovery", "自救与拍板"],
+                  ["recovery", "排查与确认"],
                 ] as const).map(([key, label]) => (
                   <Button key={key} variant="capsule" aria-pressed={handoffCategory === key}
                     onClick={() => setHandoffCategory(key)}>

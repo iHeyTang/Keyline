@@ -8,12 +8,12 @@ import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
 import { DeskHeader } from "./DeskHeader";
 import { DecisionCard } from "./PaperclipViews";
 
-type InboxFilter = "pending" | InboxItemKind | "history";
+type InboxFilter = "pending" | "history";
 
 const KIND_META: Record<InboxItemKind, { label: string; dot: "warn" | "busy" | "ready" }> = {
-  decision: { label: "待拍板", dot: "warn" },
-  plan_review: { label: "待批计划", dot: "busy" },
-  matter_completed: { label: "已交付", dot: "ready" },
+  decision: { label: "待确认", dot: "warn" },
+  plan_review: { label: "待看方案", dot: "busy" },
+  matter_completed: { label: "已完成", dot: "ready" },
 };
 
 export function InboxView({
@@ -62,21 +62,13 @@ export function InboxView({
 
   const filteredItems = useMemo(() => {
     if (filter === "history") return allItems.filter((i) => i.status === "resolved");
-    if (filter === "pending") return allItems.filter((i) => i.status === "pending");
-    return allItems.filter((i) => i.status === "pending" && i.kind === filter);
+    return allItems.filter((i) => i.status === "pending");
   }, [allItems, filter]);
 
   const selected = useMemo(
     () => filteredItems.find((i) => i.id === selectedId) ?? filteredItems[0] ?? null,
     [filteredItems, selectedId],
   );
-
-  const counts = useMemo(() => ({
-    pending: pendingItems.length,
-    decision: pendingItems.filter((i) => i.kind === "decision").length,
-    plan_review: pendingItems.filter((i) => i.kind === "plan_review").length,
-    matter_completed: pendingItems.filter((i) => i.kind === "matter_completed").length,
-  }), [pendingItems]);
 
   const handleDismiss = async (itemId: string) => {
     if (dismissing) return;
@@ -102,10 +94,7 @@ export function InboxView({
       <div className="pp-subnav-bar">
         <div className="pp-filter-tabs" role="tablist" aria-label="筛选收件箱分类">
           {([
-            ["pending", "待处理", counts.pending],
-            ["decision", "决策", counts.decision],
-            ["plan_review", "计划", counts.plan_review],
-            ["matter_completed", "交付", counts.matter_completed],
+            ["pending", "待处理", pendingItems.length],
             ["history", "已处理", 0],
           ] as const).map(([key, label, count]) => (
             <button
@@ -153,6 +142,8 @@ export function InboxView({
                         <div className="pp-row-copy">
                           <span className="pp-row-title">{item.title}</span>
                           <span className="pp-row-sub">
+                            {meta.label}
+                            {" · "}
                             {agent ? `${agent.name} · ` : ""}
                             {item.summary}
                           </span>
@@ -202,7 +193,7 @@ export function InboxView({
               <div className="pp-tools-config-scroll">
                 <div className="pp-inbox-detail-head">
                   <h2 className="pp-insp-title">{selected.matter.task.title}</h2>
-                  <span className="pp-phase-pill" data-tone="ready">已交付</span>
+                  <span className="pp-phase-pill" data-tone="ready">已完成</span>
                 </div>
                 <p className="pp-decision-summary">
                   {selected.matter.bossSummary || selected.matter.task.result?.text || "已完成该任务。"}
@@ -210,7 +201,7 @@ export function InboxView({
                 <div className="pp-insp-group">
                   <div className="pp-kv-row">
                     <span className="pp-kv-key">负责人</span>
-                    <span className="pp-kv-val">{agentsById.get(selected.matter.ownerAgentId)?.name ?? "智能体"}</span>
+                    <span className="pp-kv-val">{agentsById.get(selected.matter.ownerAgentId)?.name ?? "伙伴"}</span>
                   </div>
                   {selected.matter.progressTotal > 1 && (
                     <div className="pp-kv-row">

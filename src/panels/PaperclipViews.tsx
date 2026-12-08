@@ -90,7 +90,7 @@ export const MATTER_PHASE_META: Record<MatterPhase, { label: string; tone: "busy
   planning: { label: "规划中", tone: "busy" },
   running: { label: "推进中", tone: "busy" },
   recovering: { label: "排查中", tone: "busy" },
-  needs_boss: { label: "待拍板", tone: "warn" },
+  needs_boss: { label: "待确认", tone: "warn" },
   finalizing: { label: "汇总中", tone: "busy" },
   completed: { label: "已完成", tone: "ready" },
   cancelled: { label: "已终止", tone: "muted" },
@@ -295,7 +295,7 @@ export function GoalsTasksView({
   onToggleSchedule: (scheduleId: string, enabled: boolean) => void;
   onDeleteSchedule: (scheduleId: string) => void;
 }) {
-  const [phaseFilter, setPhaseFilter] = useState<"all" | "needs_boss" | "active" | "completed" | "scheduled">("all");
+  const [phaseFilter, setPhaseFilter] = useState<"all" | "active" | "completed" | "scheduled">("all");
   const [goalFilter, setGoalFilter] = useState<string>("all");
   const [expandedMatters, setExpandedMatters] = useState<Set<string>>(() => new Set());
 
@@ -311,22 +311,24 @@ export function GoalsTasksView({
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const goalsById = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals]);
 
-  const isActivePhase = (phase: MatterPhase) =>
-    phase === "triaged" || phase === "planning" || phase === "running" || phase === "recovering" || phase === "finalizing";
-
-  const needsBossCount = useMemo(
-    () => matters.filter((m) => m.matterPhase === "needs_boss" || m.pendingDecisionCount > 0).length,
-    [matters],
+  const isActiveMatter = (m: MatterSummary) => (
+    m.matterPhase === "triaged"
+    || m.matterPhase === "planning"
+    || m.matterPhase === "running"
+    || m.matterPhase === "recovering"
+    || m.matterPhase === "finalizing"
+    || m.matterPhase === "needs_boss"
+    || m.pendingDecisionCount > 0
   );
+
   const activeCount = useMemo(
-    () => matters.filter((m) => isActivePhase(m.matterPhase)).length,
+    () => matters.filter((m) => isActiveMatter(m)).length,
     [matters],
   );
 
   const filteredMatters = useMemo(() => matters.filter((m) => {
     if (goalFilter !== "all" && m.task.goalId !== goalFilter) return false;
-    if (phaseFilter === "needs_boss") return m.matterPhase === "needs_boss" || m.pendingDecisionCount > 0;
-    if (phaseFilter === "active") return isActivePhase(m.matterPhase);
+    if (phaseFilter === "active") return isActiveMatter(m);
     if (phaseFilter === "completed") return m.matterPhase === "completed" || m.matterPhase === "cancelled";
     return true;
   }), [matters, phaseFilter, goalFilter]);
@@ -350,7 +352,6 @@ export function GoalsTasksView({
           <div className="pp-filter-tabs" role="tablist" aria-label="筛选任务">
             {([
               ["all", "全部", 0],
-              ["needs_boss", "待拍板", Math.max(needsBossCount, approvals.length)],
               ["active", "进行中", activeCount],
               ["completed", "已完成", 0],
               ["scheduled", "定时任务", schedules.length],
@@ -447,8 +448,8 @@ export function GoalsTasksView({
           </div>
         ) : (
           <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: "auto" }}>
-            {/* Pending Boss Decisions (Only Rendered When Urgent) */}
-            {approvals.length > 0 && (phaseFilter === "all" || phaseFilter === "needs_boss") && (
+            {/* Pending Decisions (Rendered at Top When Attention Is Needed) */}
+            {approvals.length > 0 && (phaseFilter === "all" || phaseFilter === "active") && (
               <div style={{ padding: "16px 32px 8px" }}>
                 <div className="pp-decision-stack">
                   {approvals.map((ap) => (
