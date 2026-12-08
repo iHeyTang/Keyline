@@ -1632,6 +1632,10 @@ export class AgentEngine {
             break;
           case "tool_start":
             closeOpenThinking();
+            if (partial.trim()) {
+              partial = "";
+              this.store.saveAssistant(runId, submission.assistantId, "");
+            }
             toolNamesById.set(event.id, event.name);
             active.phase = "tool";
             this.store.toolStart(runId, event.id, event.name, event.label, event.input);
