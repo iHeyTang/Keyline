@@ -68,7 +68,7 @@ test("fresh install starts with zero organizations and guides Org -> First Agent
   assert.equal(afterAgentBundle.organizations[0].memberCount, 1);
 });
 
-test("strictly isolates agents, slugs, channels, matters, goals, docs, and auto-routing across organizations", (t) => {
+test("strictly isolates agents, slugs, channels, matters, docs, and auto-routing across organizations", (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({}), () => {});
@@ -88,17 +88,11 @@ test("strictly isolates agents, slugs, channels, matters, goals, docs, and auto-
     slug: "lead",
     description: "负责 TypeScript 与 Rust 架构实现、接口调试与报错排查。",
   });
-  const goalA = engine.handle("goal_upsert", {
-    orgId: orgA.id,
-    title: "完成 v1.0 稳定版发布",
-    ownerAgentId: engA.id,
-  });
   const matterA = engine.handle("matter_create", {
     orgId: orgA.id,
     requestId: "req:org-a-task",
     title: "修复 TypeScript 报错",
     text: "排查并修复接口 TypeError 异常",
-    goalId: goalA.id,
   });
   assert.equal(matterA.ownerAgentId, engA.id);
   assert.equal(matterA.task.orgId, orgA.id);
@@ -124,7 +118,6 @@ test("strictly isolates agents, slugs, channels, matters, goals, docs, and auto-
   assert.equal(emptyOrgB.activeOrgId, orgB.id);
   assert.equal(emptyOrgB.agents.length, 0);
   assert.equal(emptyOrgB.matters.length, 0);
-  assert.equal(emptyOrgB.goals.length, 0);
   assert.equal(emptyOrgB.inbox.length, 0);
 
   const writerB = engine.handle("agent_upsert", {
@@ -153,7 +146,6 @@ test("strictly isolates agents, slugs, channels, matters, goals, docs, and auto-
   assert.equal(bundleB.activeOrgId, orgB.id);
   assert.deepEqual(bundleB.agents.map((a) => a.id), [writerB.id]);
   assert.deepEqual(bundleB.matters.map((m) => m.task.id), [matterB.task.id]);
-  assert.equal(bundleB.goals.length, 0);
   assert.equal(bundleB.inbox.some((i) => i.document?.id === docA.id), false);
 
   // Switch back to Org A -> sees ONLY Org A's data (including Org A's proposed plan in Inbox)
@@ -162,7 +154,6 @@ test("strictly isolates agents, slugs, channels, matters, goals, docs, and auto-
   assert.equal(bundleA.activeOrgId, orgA.id);
   assert.deepEqual(bundleA.agents.map((a) => a.id), [engA.id]);
   assert.deepEqual(bundleA.matters.map((m) => m.task.id), [matterA.task.id]);
-  assert.deepEqual(bundleA.goals.map((g) => g.id), [goalA.id]);
   assert.equal(bundleA.inbox.some((i) => i.document?.id === docA.id), true);
 
   // Delete Org A -> smoothly falls back to Org B; delete Org B -> back to zero orgs (onboarding state)

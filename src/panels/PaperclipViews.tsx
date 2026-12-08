@@ -2,7 +2,7 @@ import { lazy, Suspense, useMemo, useState } from "react";
 import { Button, CapsuleSelect, Switch } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import type {
-  AgentProfile, ApprovalRequest, DecisionOption, GoalRecord,
+  AgentProfile, ApprovalRequest, DecisionOption,
   MatterPhase, MatterSummary, RuntimeProviderRecord, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
@@ -266,8 +266,7 @@ export function DecisionCard({
    1. Tasks View — Paperclip-Aligned Single-Column Airy Task Tree
    ============================================================================ */
 
-export function GoalsTasksView({
-  goals,
+export function TasksView({
   matters,
   agents,
   schedules,
@@ -276,15 +275,11 @@ export function GoalsTasksView({
   onAgentFilterChange,
   onOpenMatterXray,
   onResolveApproval,
-  onOpenNewGoal,
-  onEditGoal,
-  onToggleGoalStatus,
-  onDeleteGoal,
+  onCreateTask,
   onCreateSchedule,
   onToggleSchedule,
   onDeleteSchedule,
 }: {
-  goals: GoalRecord[];
   matters: MatterSummary[];
   agents: AgentProfile[];
   schedules: TaskSchedule[];
@@ -293,16 +288,12 @@ export function GoalsTasksView({
   onAgentFilterChange?: (agentId: string) => void;
   onOpenMatterXray: (rootTaskId: string, tab?: "overview" | "dag" | "handoff") => void;
   onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
-  onOpenNewGoal: () => void;
-  onEditGoal: (goal: GoalRecord) => void;
-  onToggleGoalStatus: (goal: GoalRecord) => void;
-  onDeleteGoal: (goalId: string) => void;
+  onCreateTask: (assigneeId?: string) => void;
   onCreateSchedule: () => void;
   onToggleSchedule: (scheduleId: string, enabled: boolean) => void;
   onDeleteSchedule: (scheduleId: string) => void;
 }) {
   const [phaseFilter, setPhaseFilter] = useState<"all" | "active" | "completed" | "scheduled">("all");
-  const [goalFilter, setGoalFilter] = useState<string>("all");
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
   const [expandedMatters, setExpandedMatters] = useState<Set<string>>(() => new Set());
 
@@ -320,7 +311,6 @@ export function GoalsTasksView({
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
-  const goalsById = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals]);
 
   const effectiveAgentFilter = currentAgentFilter !== "all" && activeAgents.some((a) => a.id === currentAgentFilter)
     ? currentAgentFilter
@@ -360,13 +350,10 @@ export function GoalsTasksView({
   );
 
   const filteredMatters = useMemo(() => agentScopedMatters.filter((m) => {
-    if (goalFilter !== "all" && m.task.goalId !== goalFilter) return false;
     if (phaseFilter === "active") return isActiveMatter(m);
     if (phaseFilter === "completed") return m.matterPhase === "completed" || m.matterPhase === "cancelled";
     return true;
-  }), [agentScopedMatters, phaseFilter, goalFilter]);
-
-  const activeGoal = goalFilter !== "all" ? goalsById.get(goalFilter) : undefined;
+  }), [agentScopedMatters, phaseFilter]);
 
   return (
     <div className="pp-view-shell">
@@ -375,7 +362,7 @@ export function GoalsTasksView({
         actions={phaseFilter === "scheduled" ? (
           <Button variant="glass" onClick={onCreateSchedule}>+ 新建定时任务</Button>
         ) : (
-          <Button variant="glass" onClick={onOpenNewGoal}>新建目标</Button>
+          <Button variant="glass" onClick={() => onCreateTask(activeFilterAgent?.id)}>+ 新建任务</Button>
         )}
       />
 
@@ -404,21 +391,6 @@ export function GoalsTasksView({
           </div>
 
           <div className="pp-subnav-tools">
-            {activeGoal && (
-              <>
-                <button type="button" className="pp-text-link" onClick={() => onEditGoal(activeGoal)}>编辑目标</button>
-                <button type="button" className="pp-text-link" onClick={() => onToggleGoalStatus(activeGoal)}>
-                  {activeGoal.status === "completed" ? "重启" : "标记完成"}
-                </button>
-                <button type="button" className="pp-text-link" data-destructive="true" onClick={() => {
-                  onDeleteGoal(activeGoal.id);
-                  setGoalFilter("all");
-                }}>
-                  删除
-                </button>
-                <button type="button" className="pp-text-link" onClick={() => setGoalFilter("all")}>清除目标</button>
-              </>
-            )}
             {activeAgents.length > 0 && (
               <CapsuleSelect
                 variant="compact"
@@ -436,28 +408,6 @@ export function GoalsTasksView({
             )}
           </div>
         </div>
-
-        {/* Optional Lightweight Goal Filter Chips (Only Rendered When User Created Goals) */}
-        {phaseFilter !== "scheduled" && goals.length > 0 && (
-          <div className="pp-goals-strip" aria-label="按目标筛选">
-            {goals.map((g) => {
-              const pct = g.totalTasks > 0 ? Math.round((g.completedTasks / g.totalTasks) * 100) : 0;
-              const selected = goalFilter === g.id;
-              return (
-                <button
-                  key={g.id}
-                  type="button"
-                  className="pp-goal-chip"
-                  data-selected={selected || undefined}
-                  onClick={() => setGoalFilter(selected ? "all" : g.id)}
-                >
-                  <span>{g.title}</span>
-                  <span className="pp-goal-chip-pct">{pct}%</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
 
         {/* Main Scroll Area */}
         {phaseFilter === "scheduled" ? (
@@ -534,7 +484,7 @@ export function GoalsTasksView({
                     </button>
                   </>
                 ) : (
-                  "暂无任务。点击左侧「新建任务」或在「对话」中交代需求。"
+                  "暂无任务。点击右上角「+ 新建任务」或在「对话」中交代需求。"
                 )}
               </div>
             ) : (

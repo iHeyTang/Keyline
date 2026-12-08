@@ -404,7 +404,6 @@ export class LocalMcpBridge {
               ownerAgentId: { type: "string" },
               collaboratorAgentIds: { type: "array", items: { type: "string" } },
               bossSummary: { type: "string" },
-              goalId: { type: "string" },
             },
             required: ["title", "brief"],
             additionalProperties: false,
@@ -795,7 +794,6 @@ export class LocalMcpBridge {
           taskKind: "matter",
           matterPhase: "planning",
           bossSummary,
-          ...(typeof args.goalId === "string" && args.goalId.trim() ? { goalId: args.goalId.trim() } : {}),
         });
         ws.sendMail({
           channelId: grant.channelId,

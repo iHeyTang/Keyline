@@ -8,7 +8,7 @@ import {
 
 export type BackgroundTaskInput = Pick<BackgroundTask,
   "orgId" | "title" | "text" | "sourceRunId" | "sourceMessageId" | "channelId" | "assigneeAgentId" |
-  "creatorAgentId" | "reviewerAgentId" | "parentTaskId" | "goalId" |
+  "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
   "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "maxReviewRounds" | "priority"
@@ -28,7 +28,7 @@ interface WorkRun {
 
 type TaskRow = Omit<BackgroundTask,
   "orgId" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
-  "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" | "goalId" |
+  "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
@@ -46,7 +46,6 @@ type TaskRow = Omit<BackgroundTask,
   creatorAgentId: string | null;
   reviewerAgentId: string | null;
   parentTaskId: string | null;
-  goalId: string | null;
   taskKind: TaskKind | null;
   rootTaskId: string | null;
   ownerAgentId: string | null;
@@ -83,7 +82,7 @@ type ScheduleRow = Omit<TaskSchedule,
 const DISCUSSION_ONLY = "(background_tasks.mode IS 'foreground' AND substr(background_tasks.request_id, 1, 6) = 'topic:')";
 const taskColumns = `id, org_id AS orgId, title, text, status, run_id AS runId, source_run_id AS sourceRunId,
   channel_id AS channelId, assignee_agent_id AS assigneeAgentId, creator_agent_id AS creatorAgentId,
-  reviewer_agent_id AS reviewerAgentId, parent_task_id AS parentTaskId, goal_id AS goalId,
+  reviewer_agent_id AS reviewerAgentId, parent_task_id AS parentTaskId,
   task_kind AS taskKind, root_task_id AS rootTaskId, owner_agent_id AS ownerAgentId,
   collaborator_ids_json AS collaboratorIdsJson, matter_phase AS matterPhase,
   progress_done AS progressDone, progress_total AS progressTotal,
@@ -120,7 +119,7 @@ function parseStringList(raw: string | null): string[] {
 
 function taskFromRow({
   orgId, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
-  channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId, goalId,
+  channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId,
   taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
   workspaceMode, workspacePath, reviewRound, maxReviewRounds, priority,
@@ -141,7 +140,6 @@ function taskFromRow({
     ...(creatorAgentId ? { creatorAgentId } : {}),
     ...(reviewerAgentId ? { reviewerAgentId } : {}),
     ...(parentTaskId ? { parentTaskId } : {}),
-    ...(goalId ? { goalId } : {}),
     ...(taskKind ? { taskKind } : {}),
     ...(rootTaskId ? { rootTaskId } : {}),
     ...(ownerAgentId ? { ownerAgentId } : {}),
@@ -275,7 +273,6 @@ export class BackgroundStore {
       ["creator_agent_id", "TEXT"],
       ["reviewer_agent_id", "TEXT"],
       ["parent_task_id", "TEXT"],
-      ["goal_id", "TEXT"],
       ["workspace_mode", "TEXT NOT NULL DEFAULT 'isolated_dir'"],
       ["workspace_path", "TEXT"],
       ["review_round", "INTEGER NOT NULL DEFAULT 0"],
@@ -312,7 +309,7 @@ export class BackgroundStore {
       CREATE INDEX IF NOT EXISTS background_tasks_channel_idx ON background_tasks(channel_id, status, updated_at);
       CREATE INDEX IF NOT EXISTS background_tasks_assignee_idx ON background_tasks(assignee_agent_id, status);
       CREATE INDEX IF NOT EXISTS background_tasks_parent_idx ON background_tasks(parent_task_id);
-      CREATE INDEX IF NOT EXISTS background_tasks_goal_idx ON background_tasks(goal_id);
+      DROP INDEX IF EXISTS background_tasks_goal_idx;
       CREATE INDEX IF NOT EXISTS background_tasks_kind_root_idx ON background_tasks(task_kind, root_task_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS background_tasks_owner_idx ON background_tasks(owner_agent_id, matter_phase);
       CREATE INDEX IF NOT EXISTS task_schedules_org_idx ON task_schedules(org_id, enabled, next_at);
@@ -355,7 +352,7 @@ export class BackgroundStore {
     const {
       orgId, requestId, title, text, sourceRunId, sourceMessageId, attachments = [],
       channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, creatorAgentId, reviewerAgentId,
-      parentTaskId, goalId, workspaceMode = "isolated_dir", workspacePath, maxReviewRounds = 3, priority = 0,
+      parentTaskId, workspaceMode = "isolated_dir", workspacePath, maxReviewRounds = 3, priority = 0,
       maxRecoveryAttempts = 3, bossSummary,
     } = input;
     const id = randomUUID();
@@ -388,16 +385,16 @@ export class BackgroundStore {
 
     const inserted = this.db.prepare(`INSERT INTO background_tasks
       (id, org_id, request_id, title, text, attachments, status, source_run_id, source_message_id,
-       channel_id, assignee_agent_id, creator_agent_id, reviewer_agent_id, parent_task_id, goal_id,
+       channel_id, assignee_agent_id, creator_agent_id, reviewer_agent_id, parent_task_id,
        task_kind, root_task_id, owner_agent_id, collaborator_ids_json, matter_phase,
        progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
        workspace_mode, workspace_path, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(id, resolvedOrgId, requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, assigneeAgentId ?? null, creatorAgentId ?? null,
-        reviewerAgentId ?? null, parentTaskId ?? null, goalId ?? null,
+        reviewerAgentId ?? null, parentTaskId ?? null,
         taskKind, resolvedRootTaskId, ownerAgentId, JSON.stringify(collaborators), matterPhase,
         progressTotal, Math.max(1, Math.min(10, Math.round(maxRecoveryAttempts))), bossSummary ?? null,
         workspaceMode, workspacePath ?? null,
@@ -423,7 +420,7 @@ export class BackgroundStore {
     return rows.map(taskFromRow);
   }
 
-  listMatters(filter: { orgId?: string; phase?: MatterPhase; goalId?: string; channelId?: string; limit?: number } = {}): BackgroundTask[] {
+  listMatters(filter: { orgId?: string; phase?: MatterPhase; channelId?: string; limit?: number } = {}): BackgroundTask[] {
     const conditions = ["task_kind = 'matter'", HAS_VISIBLE_WORK];
     const params: (string | number)[] = [];
     if (filter.orgId) {
@@ -433,10 +430,6 @@ export class BackgroundStore {
     if (filter.phase) {
       conditions.push("matter_phase = ?");
       params.push(filter.phase);
-    }
-    if (filter.goalId) {
-      conditions.push("goal_id = ?");
-      params.push(filter.goalId);
     }
     if (filter.channelId) {
       conditions.push("channel_id = ?");
