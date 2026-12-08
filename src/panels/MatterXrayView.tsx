@@ -100,6 +100,12 @@ function isActiveMatterPhase(phase: MatterPhase): boolean {
     || phase === "recovering" || phase === "finalizing";
 }
 
+function isInitialMatterDispatchEvent(ev: MatterTimelineItem, rootTaskId?: string): boolean {
+  if (ev.kind !== "mail" || ev.subKind !== "delegate" || ev.fromAgentId) return false;
+  if (rootTaskId && ev.taskId && ev.taskId !== rootTaskId) return false;
+  return true;
+}
+
 export function MatterXrayView({
   xray,
   fallbackMatter,
@@ -208,11 +214,11 @@ export function MatterXrayView({
     let hasBoss = false;
     for (const ev of timeline) {
       if (ev.fromAgentId) ids.add(ev.fromAgentId);
-      else hasBoss = true;
+      else if (ev.subKind === "boss_instruction") hasBoss = true;
       if (ev.toAgentId) ids.add(ev.toAgentId);
     }
     const list: { id: string; label: string; agent?: AgentProfile }[] = [];
-    if (hasBoss) list.push({ id: "__boss__", label: "你（老板）" });
+    if (hasBoss) list.push({ id: "__boss__", label: "你" });
     for (const id of ids) {
       const ag = agentsById.get(id);
       list.push({ id, label: ag?.name ?? id, agent: ag });
@@ -223,7 +229,7 @@ export function MatterXrayView({
   const filteredTimeline = useMemo(() => timeline.filter((ev) => {
     if (!matchesHandoffCategory(ev, handoffCategory)) return false;
     if (timelineTaskFilter && ev.taskId !== timelineTaskFilter) return false;
-    if (participantFilter === "__boss__") return !ev.fromAgentId;
+    if (participantFilter === "__boss__") return !ev.fromAgentId && ev.subKind === "boss_instruction";
     if (participantFilter !== "all") {
       return ev.fromAgentId === participantFilter || ev.toAgentId === participantFilter;
     }
@@ -231,8 +237,10 @@ export function MatterXrayView({
   }), [timeline, handoffCategory, timelineTaskFilter, participantFilter]);
 
   const threadTimeline = useMemo(
-    () => [...timeline].sort((a, b) => a.at - b.at),
-    [timeline],
+    () => timeline
+      .filter((ev) => !isInitialMatterDispatchEvent(ev, matter?.task.id))
+      .sort((a, b) => a.at - b.at),
+    [timeline, matter?.task.id],
   );
 
   if (!matter) {
@@ -430,7 +438,7 @@ export function MatterXrayView({
 
                   {/* Chronological Thread Stream (Boss Instructions + Agent Updates / Handoffs / Reviews) */}
                   {threadTimeline.map((ev) => {
-                    const isBossMsg = ev.subKind === "boss_instruction" || !ev.fromAgentId;
+                    const isBossMsg = ev.subKind === "boss_instruction";
                     if (isBossMsg) {
                       const bossText = ev.body || ev.title;
                       return (
@@ -589,11 +597,11 @@ export function MatterXrayView({
               )}
             </div>
 
-            {/* Right Properties Rail: Owner, Progress, Deliverables & Quick X-Ray Jumps */}
-            <aside className="pp-task-props-rail" aria-label="任务属性与产物">
+            {/* Right Properties Rail: Task Summary & Deliverables */}
+            <aside className="pp-task-props-rail" aria-label="任务信息与交付文件">
               <div className="pp-xray-card">
                 <div className="pp-section-label">
-                  <span>属性</span>
+                  <span>任务信息</span>
                   {matter.progressTotal > 1 && (
                     <span className="pp-mono">{matter.progressDone}/{matter.progressTotal} ({pct}%)</span>
                   )}
@@ -604,12 +612,16 @@ export function MatterXrayView({
                   </div>
                 )}
                 <div className="pp-kv-row">
+                  <span className="pp-kv-key">状态</span>
+                  <span className="pp-kv-val">{phaseMeta.label}</span>
+                </div>
+                <div className="pp-kv-row">
                   <span className="pp-kv-key">负责人</span>
                   <span className="pp-kv-val">{owner?.name ?? matter.ownerAgentId}</span>
                 </div>
                 {collaborators.length > 0 && (
                   <div className="pp-kv-row">
-                    <span className="pp-kv-key">协助</span>
+                    <span className="pp-kv-key">协助伙伴</span>
                     <span className="pp-kv-val">
                       {collaborators.map((ag) => ag.name).join("、")}
                     </span>
@@ -645,12 +657,14 @@ export function MatterXrayView({
 
               <div className="pp-xray-card">
                 <div className="pp-section-label">
-                  <span>交付产物</span>
-                  <span className="pp-mono">{artifacts.length} 项</span>
+                  <span>交付文件</span>
+                  {artifacts.length > 0 && (
+                    <span className="pp-mono">{artifacts.length} 项</span>
+                  )}
                 </div>
                 {artifacts.length === 0 ? (
                   <div className="pp-empty-note" style={{ textAlign: "left", padding: "4px 2px" }}>
-                    暂未生成文件型交付产物；伙伴发布后将自动汇总于此。
+                    暂无交付文件，伙伴完成后会自动汇总到这里。
                   </div>
                 ) : (
                   <div className="pp-xray-list">
@@ -659,30 +673,6 @@ export function MatterXrayView({
                     ))}
                   </div>
                 )}
-              </div>
-
-              <div className="pp-xray-card">
-                <div className="pp-section-label"><span>幕后透视</span></div>
-                <div className="pp-xray-jump-stack">
-                  <button type="button" className="pp-xray-jump-tile" onClick={() => setTab("dag")}>
-                    <div>
-                      <div className="pp-row-title">子任务与 DAG 依赖图</div>
-                      <div className="pp-row-sub">
-                        {subtasks.length} 项子任务 · {edges.length} 条依赖边 · {dagLayout.layerCount || 1} 层拓扑
-                      </div>
-                    </div>
-                    <span className="pp-inline-matter-link">展开 →</span>
-                  </button>
-                  <button type="button" className="pp-xray-jump-tile" onClick={() => setTab("handoff")}>
-                    <div>
-                      <div className="pp-row-title">协作与 Handoff 实录</div>
-                      <div className="pp-row-sub">
-                        {timeline.length} 条交接、审校、自救与决策记录
-                      </div>
-                    </div>
-                    <span className="pp-inline-matter-link">展开 →</span>
-                  </button>
-                </div>
               </div>
             </aside>
           </div>
@@ -1047,7 +1037,7 @@ export function MatterXrayView({
               <SegmentedCapsule aria-label="按协作记录类型筛选">
                 {([
                   ["all", `全部 (${timeline.length})`],
-                  ["handoff", "交接 Handoff"],
+                  ["handoff", "任务交接"],
                   ["comms", "委派与沟通"],
                   ["review", "质量审校"],
                   ["recovery", "排查与确认"],
@@ -1098,14 +1088,17 @@ export function MatterXrayView({
 
             {filteredTimeline.length === 0 ? (
               <div className="pp-xray-card">
-                <div className="pp-empty-note">当前筛选条件下暂无 Agent 协作或 Handoff 记录。</div>
+                <div className="pp-empty-note">当前筛选条件下暂无协作记录。</div>
               </div>
             ) : (
               <div className="pp-handoff-stream">
                 {filteredTimeline.map((ev) => {
                   const fromAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : undefined;
                   const toAgent = ev.toAgentId ? agentsById.get(ev.toAgentId) : undefined;
-                  const fromName = ev.fromAgentId ? (fromAgent?.name ?? ev.fromAgentId) : "你（老板）";
+                  const isSystemDispatch = !ev.fromAgentId && ev.subKind !== "boss_instruction";
+                  const fromName = ev.fromAgentId
+                    ? (fromAgent?.name ?? ev.fromAgentId)
+                    : (isSystemDispatch ? "系统派单" : "你");
                   const toName = ev.toAgentId ? (toAgent?.name ?? ev.toAgentId) : undefined;
                   const kindMeta = TIMELINE_SUBKIND_META[ev.subKind] ?? { label: ev.subKind, tone: "muted" as const };
                   const linkedSub = ev.taskId ? subtaskById.get(ev.taskId) : undefined;
@@ -1124,7 +1117,7 @@ export function MatterXrayView({
                         <div className="pp-handoff-actors">
                           <span className="pp-handoff-actor">
                             <span className="pp-dag-mini-av" data-tone={fromAgent ? agentTone(fromAgent) : "general"} aria-hidden="true">
-                              {fromAgent ? agentCode(fromAgent) : "你"}
+                              {fromAgent ? agentCode(fromAgent) : (isSystemDispatch ? "系" : "你")}
                             </span>
                             <strong>{fromName}</strong>
                           </span>
