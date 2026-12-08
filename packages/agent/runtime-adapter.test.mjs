@@ -12,7 +12,10 @@ import {
   formatCliFailureMessage,
   probeAgyModels,
   probeCodexAppServerModels,
+  resolveAcpLaunchArgs,
 } from "./runtime-adapter.ts";
+import { RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
+import { parseStructuredCliLine } from "./execution-trace.ts";
 
 const SAMPLE_VARS = {
   cwd: "/tmp/keyline-org-workspace",
@@ -458,4 +461,162 @@ test("codex and dsh inject both keyline MCP and resolved partner external MCP se
   assert.match(dshYaml, /"remote-render":/);
   assert.match(dshYaml, /url: "https:\/\/render\.example\.com\/mcp"/);
   assert.doesNotMatch(dshYaml, /disabled-srv/);
+});
+
+test("expanded domestic and international CLI/ACP engine catalog builds verified flags and normalizes legacy configs", () => {
+  assert.ok(RUNTIME_ENGINE_CATALOG.length >= 23, `expected >= 23 catalog engines, got ${RUNTIME_ENGINE_CATALOG.length}`);
+  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "qwen"));
+  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "kimi"));
+  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "codebuddy"));
+  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "trae"));
+  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "qoder"));
+  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "iflow"));
+  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "global" && e.preset === "cursor"));
+  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "global" && e.preset === "copilot"));
+
+  // Legacy persisted agy (`agy run --cwd ...`) normalizes onto `-p --output-format stream-json --dangerously-skip-permissions`
+  const agyNormalized = buildCliProcessArgs({
+    executable: "/Users/me/.local/bin/agy",
+    provider: { preset: "agy", command: "/Users/me/.local/bin/agy" },
+    cfg: { argsTemplate: ["run", "--cwd", "{{cwd}}"], promptMode: "stdin", model: "gemini-3-pro" },
+    vars: SAMPLE_VARS,
+    useResume: true,
+    extraWritableDirs: ["/tmp/keyline-outputs"],
+  });
+  assert.deepEqual(agyNormalized, [
+    "-p", "--resume", SAMPLE_VARS.sessionId,
+    "--output-format", "stream-json",
+    "--dangerously-skip-permissions",
+    "--add-dir", "/tmp/keyline-outputs",
+    "--model", "gemini-3-pro",
+  ]);
+
+  // Cursor Agent CLI: stream-json + resume + model
+  const cursorResume = buildCliProcessArgs({
+    executable: "/usr/local/bin/cursor-agent",
+    provider: { preset: "cursor", command: "/usr/local/bin/cursor-agent" },
+    cfg: { ...BUILTIN_CLI_PRESETS.cursor.config, model: "sonnet-4.5" },
+    vars: SAMPLE_VARS,
+    useResume: true,
+  });
+  assert.ok(cursorResume.includes("--resume"));
+  assert.ok(cursorResume.includes(SAMPLE_VARS.sessionId));
+  assert.ok(cursorResume.includes("--stream-partial-output"));
+  assert.deepEqual(cursorResume.slice(-2), ["--model", "sonnet-4.5"]);
+
+  // Qwen Code CLI: -m prepended + stream-json + yolo + resume
+  const qwenArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/qwen",
+    provider: { preset: "qwen", command: "/opt/homebrew/bin/qwen" },
+    cfg: { ...BUILTIN_CLI_PRESETS.qwen.config, model: "qwen3-coder-plus" },
+    vars: SAMPLE_VARS,
+    useResume: true,
+  });
+  assert.deepEqual(qwenArgs.slice(0, 2), ["-m", "qwen3-coder-plus"]);
+  assert.ok(qwenArgs.includes("--yolo"));
+  assert.ok(qwenArgs.includes("--resume"));
+
+  // CodeBuddy CLI: stream-json + model + --mcp-config
+  const tempDir = mkdtempSync(join(tmpdir(), "keyline-cb-mcp-"));
+  try {
+    const mcpFile = join(tempDir, "mcp.json");
+    writeFileSync(mcpFile, "{}");
+    const cbArgs = buildCliProcessArgs({
+      executable: "/usr/local/bin/codebuddy",
+      provider: { preset: "codebuddy", command: "/usr/local/bin/codebuddy" },
+      cfg: { ...BUILTIN_CLI_PRESETS.codebuddy.config, model: "deepseek-v3" },
+      vars: SAMPLE_VARS,
+      useResume: false,
+      mcpEndpoint: { url: SAMPLE_MCP.url, configFilePath: mcpFile },
+    });
+    assert.ok(cbArgs.includes("--dangerously-skip-permissions"));
+    assert.ok(cbArgs.includes("--model"));
+    assert.ok(cbArgs.includes("deepseek-v3"));
+    assert.ok(cbArgs.includes("--mcp-config"));
+    assert.ok(cbArgs.includes(mcpFile));
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+
+  // Droid, Qoder, Pi, Aider presets
+  const droidArgs = buildCliProcessArgs({
+    executable: "/usr/local/bin/droid",
+    provider: { preset: "droid", command: "/usr/local/bin/droid" },
+    cfg: { ...BUILTIN_CLI_PRESETS.droid.config, model: "claude-sonnet-4-5" },
+    vars: SAMPLE_VARS,
+    useResume: true,
+  });
+  assert.ok(droidArgs.includes("--session-id"));
+  assert.deepEqual(droidArgs.slice(-2), ["-m", "claude-sonnet-4-5"]);
+
+  const qoderArgs = buildCliProcessArgs({
+    executable: "/usr/local/bin/qodercli",
+    provider: { preset: "qoder", command: "/usr/local/bin/qodercli" },
+    cfg: BUILTIN_CLI_PRESETS.qoder.config,
+    vars: SAMPLE_VARS,
+    useResume: true,
+  });
+  assert.ok(qoderArgs.includes("-r"));
+  assert.ok(qoderArgs.includes("-w"));
+  assert.ok(qoderArgs.includes(SAMPLE_VARS.cwd));
+
+  // ACP default launch args across all ACP-based domestic & global engines (including legacy opencode with preset:"acp")
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:opencode", preset: "acp", command: "opencode", name: "OpenCode (ACP)" }, { args: [] }), ["acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:copilot", preset: "copilot", command: "copilot", name: "GitHub Copilot CLI" }, {}), ["--acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:kimi", preset: "kimi", command: "kimi", name: "Kimi Code CLI" }, {}), ["acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:trae", preset: "trae", command: "traecli", name: "Trae CLI" }, {}), ["acp", "serve"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:iflow", preset: "iflow", command: "iflow", name: "iFlow CLI" }, {}), ["--experimental-acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:kiro", preset: "kiro", command: "kiro-cli", name: "Kiro CLI" }, {}), ["acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:goose", preset: "goose", command: "goose", name: "Goose Agent" }, {}), ["acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:cline", preset: "cline", command: "cline", name: "Cline CLI" }, {}), ["--acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:auggie", preset: "auggie", command: "auggie", name: "Auggie CLI" }, {}), ["--acp"]);
+});
+
+test("parseStructuredCliLine parses Cursor tool_call subtypes, Pi JSON events, and OpenCode/Crush step frames", () => {
+  // Cursor completed tool_call
+  const cursorDone = parseStructuredCliLine(JSON.stringify({
+    type: "tool_call",
+    subtype: "completed",
+    call_id: "call_cur_1",
+    tool_call: {
+      readToolCall: {
+        args: { path: "src/app.ts" },
+        result: { success: { content: "export const ok = true;" } },
+      },
+    },
+  }));
+  assert.equal(cursorDone?.[0]?.type, "tool_end");
+  assert.equal(cursorDone?.[0]?.id, "call_cur_1");
+  assert.equal(cursorDone?.[0]?.status, "completed");
+
+  // Pi Coding Agent events
+  const piDelta = parseStructuredCliLine(JSON.stringify({
+    type: "message_update",
+    assistantMessageEvent: { type: "text_delta", delta: "你好" },
+  }));
+  assert.deepEqual(piDelta, [{ type: "text_delta", text: "你好", isAgentMessage: true }]);
+
+  const piToolStart = parseStructuredCliLine(JSON.stringify({
+    type: "tool_execution_start",
+    toolCallId: "pi-1",
+    toolName: "bash",
+    args: { command: "ls -la" },
+  }));
+  assert.equal(piToolStart?.[0]?.type, "tool_start");
+  assert.equal(piToolStart?.[0]?.id, "pi-1");
+
+  // OpenCode / Crush JSONL events
+  const crushText = parseStructuredCliLine(JSON.stringify({
+    type: "text",
+    part: { type: "text", text: "已修复该问题" },
+  }));
+  assert.deepEqual(crushText, [{ type: "text_delta", text: "已修复该问题", isAgentMessage: true }]);
+
+  const crushUsage = parseStructuredCliLine(JSON.stringify({
+    type: "step_finish",
+    part: { cost: 0.0042, tokens: { input: 1200, output: 300 } },
+  }));
+  assert.equal(crushUsage?.[0]?.type, "usage");
+  assert.equal(crushUsage?.[0]?.usage.inputTokens, 1200);
+  assert.equal(crushUsage?.[0]?.usage.costUsd, 0.0042);
 });

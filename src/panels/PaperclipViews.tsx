@@ -1,6 +1,7 @@
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Button, CapsuleSelect, Switch } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
+import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
   AgentProfile, ApprovalRequest, DecisionOption,
   MatterPhase, MatterSummary, RuntimeProviderRecord, TaskSchedule,
@@ -84,6 +85,8 @@ function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
   if (provider.preset === "claude") return ver ? `Claude ${ver}` : "Claude Code";
   if (provider.preset === "gemini") return ver ? `Gemini ${ver}` : "Gemini CLI";
   if (provider.preset === "dsh") return ver ? `DeepSeek ${ver}` : "DeepSeek Harness";
+  const entry = findRuntimeCatalogEntry(provider);
+  if (entry) return ver ? `${entry.shortName} ${ver}` : entry.shortName;
   return provider.name;
 }
 

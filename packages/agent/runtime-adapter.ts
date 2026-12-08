@@ -10,6 +10,7 @@ import {
   type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type RunUsage,
 } from "./protocol.ts";
+import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 
 export interface RuntimeProbeResult {
@@ -93,6 +94,7 @@ export interface CliProcessConfig {
 
 export interface AcpLocalConfig {
   args?: string[];
+  model?: string;
   env?: Record<string, string>;
 }
 
@@ -104,7 +106,16 @@ const USER_BIN_DIRS = [
   join(homedir(), ".gemini", "antigravity", "bin"),
   join(homedir(), "Library", "Application Support", "Antigravity", "bin"),
   join(homedir(), ".antigravity", "bin"),
+  join(homedir(), ".cursor", "bin"),
+  join(homedir(), ".opencode", "bin"),
+  join(homedir(), ".amp", "bin"),
+  join(homedir(), ".factory", "bin"),
+  join(homedir(), ".qoder", "bin"),
+  join(homedir(), ".codebuddy", "bin"),
+  join(homedir(), ".kimi", "bin"),
+  join(homedir(), ".trae", "bin"),
   join(homedir(), ".local", "bin"),
+  join(homedir(), "go", "bin"),
   join(homedir(), "Library", "pnpm"),
   join(homedir(), ".pnpm-global", "bin"),
   join(homedir(), ".bun", "bin"),
@@ -262,7 +273,8 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
     kind: "cli_process",
     command: "gemini",
     config: {
-      argsTemplate: ["-p", "{{prompt}}", "--output-format", "stream-json"],
+      argsTemplate: ["-p", "{{prompt}}", "--output-format", "stream-json", "--yolo"],
+      resumeArgsTemplate: ["-p", "{{prompt}}", "--resume", "{{sessionId}}", "--output-format", "stream-json", "--yolo"],
       promptMode: "arg",
       outputMode: "jsonl",
       mcpInjectMode: "env_only",
@@ -273,9 +285,10 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
     kind: "cli_process",
     command: "agy",
     config: {
-      argsTemplate: ["run", "--cwd", "{{cwd}}"],
+      argsTemplate: ["-p", "--output-format", "stream-json", "--dangerously-skip-permissions"],
+      resumeArgsTemplate: ["-p", "--resume", "{{sessionId}}", "--output-format", "stream-json", "--dangerously-skip-permissions"],
       promptMode: "stdin",
-      outputMode: "plain_text",
+      outputMode: "jsonl",
       mcpInjectMode: "env_only",
     },
   },
@@ -296,6 +309,164 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
       outputMode: "jsonl",
       mcpInjectMode: "env_only",
     },
+  },
+  cursor: {
+    name: "Cursor Agent CLI",
+    kind: "cli_process",
+    command: "cursor-agent",
+    config: {
+      argsTemplate: ["-p", "--output-format", "stream-json", "--stream-partial-output", "--force", "--trust"],
+      resumeArgsTemplate: ["-p", "--resume", "{{sessionId}}", "--output-format", "stream-json", "--stream-partial-output", "--force", "--trust"],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+      mcpInjectMode: "env_only",
+    },
+  },
+  copilot: {
+    name: "GitHub Copilot CLI",
+    kind: "acp_local",
+    command: "copilot",
+    config: { args: ["--acp"] },
+  },
+  opencode: {
+    name: "OpenCode (ACP)",
+    kind: "acp_local",
+    command: "opencode",
+    config: { args: ["acp"] },
+  },
+  kiro: {
+    name: "Kiro CLI",
+    kind: "acp_local",
+    command: "kiro-cli",
+    config: { args: ["acp"] },
+  },
+  goose: {
+    name: "Goose Agent",
+    kind: "acp_local",
+    command: "goose",
+    config: { args: ["acp"] },
+  },
+  cline: {
+    name: "Cline CLI",
+    kind: "acp_local",
+    command: "cline",
+    config: { args: ["--acp"] },
+  },
+  auggie: {
+    name: "Auggie CLI",
+    kind: "acp_local",
+    command: "auggie",
+    config: { args: ["--acp"] },
+  },
+  droid: {
+    name: "Factory Droid",
+    kind: "cli_process",
+    command: "droid",
+    config: {
+      argsTemplate: ["exec", "--output-format", "stream-json", "--auto", "high"],
+      resumeArgsTemplate: ["exec", "--output-format", "stream-json", "--auto", "high", "--session-id", "{{sessionId}}"],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+      mcpInjectMode: "env_only",
+    },
+  },
+  amp: {
+    name: "Amp CLI",
+    kind: "cli_process",
+    command: "amp",
+    config: {
+      argsTemplate: ["--execute", "--stream-json", "--dangerously-allow-all"],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+      mcpInjectMode: "env_only",
+    },
+  },
+  pi: {
+    name: "Pi Coding Agent",
+    kind: "cli_process",
+    command: "pi",
+    config: {
+      argsTemplate: ["--mode", "json", "-p", "{{prompt}}"],
+      promptMode: "arg",
+      outputMode: "jsonl",
+      mcpInjectMode: "env_only",
+    },
+  },
+  crush: {
+    name: "Crush CLI",
+    kind: "cli_process",
+    command: "crush",
+    config: {
+      argsTemplate: ["run", "--format", "json", "{{prompt}}"],
+      promptMode: "arg",
+      outputMode: "jsonl",
+      mcpInjectMode: "env_only",
+    },
+  },
+  aider: {
+    name: "Aider CLI",
+    kind: "cli_process",
+    command: "aider",
+    config: {
+      argsTemplate: ["--yes-always", "--no-pretty", "--no-stream", "--message", "{{prompt}}"],
+      promptMode: "arg",
+      outputMode: "plain_text",
+      mcpInjectMode: "env_only",
+    },
+  },
+  qwen: {
+    name: "Qwen Code CLI",
+    kind: "cli_process",
+    command: "qwen",
+    config: {
+      argsTemplate: ["-p", "{{prompt}}", "--output-format", "stream-json", "--yolo"],
+      resumeArgsTemplate: ["-p", "{{prompt}}", "--resume", "{{sessionId}}", "--output-format", "stream-json", "--yolo"],
+      promptMode: "arg",
+      outputMode: "jsonl",
+      mcpInjectMode: "env_only",
+    },
+  },
+  kimi: {
+    name: "Kimi Code CLI",
+    kind: "acp_local",
+    command: "kimi",
+    config: { args: ["acp"] },
+  },
+  codebuddy: {
+    name: "CodeBuddy CLI",
+    kind: "cli_process",
+    command: "codebuddy",
+    config: {
+      argsTemplate: ["-p", "--output-format", "stream-json", "--dangerously-skip-permissions"],
+      resumeArgsTemplate: ["-p", "--resume", "{{sessionId}}", "--output-format", "stream-json", "--dangerously-skip-permissions"],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+      mcpInjectMode: "claude_config",
+    },
+  },
+  trae: {
+    name: "Trae CLI",
+    kind: "acp_local",
+    command: "traecli",
+    config: { args: ["acp", "serve"] },
+  },
+  qoder: {
+    name: "Qoder CLI",
+    kind: "cli_process",
+    command: "qodercli",
+    config: {
+      argsTemplate: ["-p", "{{prompt}}", "--output-format", "json", "--yolo", "-w", "{{cwd}}"],
+      resumeArgsTemplate: ["-p", "{{prompt}}", "-r", "{{sessionId}}", "--output-format", "json", "--yolo", "-w", "{{cwd}}"],
+      promptMode: "arg",
+      outputMode: "jsonl",
+      mcpInjectMode: "env_only",
+    },
+  },
+  iflow: {
+    name: "iFlow CLI",
+    kind: "acp_local",
+    command: "iflow",
+    config: { args: ["--experimental-acp"] },
   },
   acp: {
     name: "ACP Agent",
@@ -341,14 +512,13 @@ const KNOWN_LOCAL_PROVIDER_CANDIDATES: readonly {
   command: string;
   name: string;
   extraPaths?: readonly string[];
-}[] = [
-  { id: "rt:codex", preset: "codex", command: "codex", name: "Codex CLI" },
-  { id: "rt:claude", preset: "claude", command: "claude", name: "Claude Code CLI" },
-  { id: "rt:gemini", preset: "gemini", command: "gemini", name: "Gemini CLI" },
-  { id: "rt:agy", preset: "agy", command: "agy", name: "Antigravity CLI" },
-  { id: "rt:dsh", preset: "dsh", command: "dsh", name: "DeepSeek Harness", extraPaths: DSH_APP_CLI_PATHS },
-  { id: "rt:opencode", preset: "acp", command: "opencode", name: "OpenCode (ACP)" },
-];
+}[] = RUNTIME_ENGINE_CATALOG.map((entry) => ({
+  id: entry.id,
+  preset: entry.preset,
+  command: entry.command,
+  name: entry.name,
+  ...(entry.preset === "dsh" ? { extraPaths: DSH_APP_CLI_PATHS } : {}),
+}));
 
 export const KNOWN_LOCAL_PROVIDER_IDS: ReadonlySet<string> = new Set(
   KNOWN_LOCAL_PROVIDER_CANDIDATES.map((item) => item.id),
@@ -906,7 +1076,7 @@ export async function discoverRuntimeModels(
     };
   }
 
-  if (preset === "acp" || idLower.includes("opencode") || nameLower.includes("opencode") || exeName === "opencode") {
+  if (preset === "opencode" || preset === "acp" || idLower.includes("opencode") || nameLower.includes("opencode") || exeName === "opencode") {
     if (executable && exeName === "opencode") {
       const liveModels = await probeOpenCodeModels(executable);
       if (liveModels.length > 0) {
@@ -922,6 +1092,42 @@ export async function discoverRuntimeModels(
       source: "none",
       models: [],
       note: "该引擎沿用本机自身默认模型配置。",
+    };
+  }
+
+  if (preset === "qwen" || idLower.includes("qwen") || exeName === "qwen") {
+    const configuredDefault = readJsonSettingsModel(join(homedir(), ".qwen", "settings.json"));
+    const models: RuntimeModelOption[] = [
+      { id: "qwen3-coder-plus", displayName: "Qwen3-Coder-Plus", description: "通义千问主力代码与工程模型", isDefault: true },
+      { id: "qwen3-coder-flash", displayName: "Qwen3-Coder-Flash", description: "快速轻量代码与问答模型" },
+      { id: "coder-model", displayName: "Qwen OAuth 默认模型", description: "Qwen OAuth 账号默认代码模型" },
+    ];
+    if (configuredDefault && !models.some((m) => m.id === configuredDefault)) {
+      models.unshift({
+        id: configuredDefault,
+        displayName: configuredDefault,
+        description: "当前 ~/.qwen/settings.json 默认模型",
+        isDefault: true,
+      });
+    }
+    return {
+      providerId: provider.id,
+      source: configuredDefault ? "local_config" : "preset",
+      ...(configuredDefault ? { configuredDefault } : {}),
+      models,
+    };
+  }
+
+  const catalogEntry = findRuntimeCatalogEntry(provider);
+  if (catalogEntry && catalogEntry.modelSuggestions.length > 0) {
+    return {
+      providerId: provider.id,
+      source: "preset",
+      models: catalogEntry.modelSuggestions.map((id, idx) => ({
+        id,
+        displayName: id,
+        ...(idx === 0 ? { isDefault: true } : {}),
+      })),
     };
   }
 
@@ -1114,13 +1320,46 @@ export function buildCliProcessArgs(params: {
     return args;
   }
 
+  const isAgyCli = provider.preset === "agy" || exeName === "agy";
+  if (isAgyCli) {
+    // Normalize older persisted rt:agy rows that used legacy `agy run --cwd ...`
+    if (args.length === 0 || args[0] === "run") {
+      args.length = 0;
+      args.push(
+        "-p",
+        ...(useResume && vars.sessionId ? ["--resume", vars.sessionId] : []),
+        "--output-format", "stream-json",
+        "--dangerously-skip-permissions",
+      );
+    }
+    for (const dir of extraWritableDirs ?? []) {
+      const clean = dir.trim();
+      if (clean && !args.includes(clean)) {
+        args.push("--add-dir", clean);
+      }
+    }
+    if (modelOverride && !templateUsesModel && !hasModelFlag(args)) {
+      args.push("--model", modelOverride);
+    }
+    return args;
+  }
+
   if (modelOverride && !templateUsesModel && !hasModelFlag(args)) {
-    if (provider.preset === "claude" || exeName === "claude") {
+    if (
+      provider.preset === "claude" || exeName === "claude"
+      || provider.preset === "cursor" || exeName === "cursor-agent"
+      || provider.preset === "codebuddy" || exeName === "codebuddy"
+      || provider.preset === "pi" || exeName === "pi"
+      || provider.preset === "aider" || exeName === "aider"
+    ) {
       args.push("--model", modelOverride);
-    } else if (provider.preset === "gemini" || exeName === "gemini") {
+    } else if (
+      provider.preset === "gemini" || exeName === "gemini"
+      || provider.preset === "qwen" || exeName === "qwen"
+    ) {
       args.unshift("-m", modelOverride);
-    } else if (provider.preset === "agy" || exeName === "agy") {
-      args.push("--model", modelOverride);
+    } else if (provider.preset === "droid" || exeName === "droid") {
+      args.push("-m", modelOverride);
     }
   }
 
@@ -1182,6 +1421,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
 
     const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
     const isDsh = request.provider.preset === "dsh" || exeName === "dsh";
+    const isAgy = request.provider.preset === "agy" || exeName === "agy";
     const extraMcpServers = (request.mcpServers ?? request.agent.mcpPolicy?.servers ?? []).filter((s) => s.enabled !== false);
     const outputDir = join(request.taskDir, "outputs");
     let dshPatchPath: string | undefined;
@@ -1206,6 +1446,12 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         ),
         { mode: 0o600 },
       );
+      if (isAbsolute(outputDir) && outputDir !== request.cwd) extraWritableDirs.push(outputDir);
+      if (request.orgSharedDir && isAbsolute(request.orgSharedDir) && request.orgSharedDir !== request.cwd) {
+        extraWritableDirs.push(request.orgSharedDir);
+      }
+    } else if (isAgy) {
+      mkdirSync(outputDir, { recursive: true, mode: 0o700 });
       if (isAbsolute(outputDir) && outputDir !== request.cwd) extraWritableDirs.push(outputDir);
       if (request.orgSharedDir && isAbsolute(request.orgSharedDir) && request.orgSharedDir !== request.cwd) {
         extraWritableDirs.push(request.orgSharedDir);
@@ -1458,6 +1704,25 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
   }
 }
 
+export function resolveAcpLaunchArgs(
+  provider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "name">,
+  cfg: AcpLocalConfig,
+): string[] {
+  if (Array.isArray(cfg.args) && cfg.args.length > 0) {
+    return [...cfg.args];
+  }
+  const matchedPreset = provider.preset && provider.preset !== "acp" && provider.preset !== "custom"
+    ? provider.preset
+    : findRuntimeCatalogEntry(provider)?.preset;
+  if (matchedPreset && BUILTIN_CLI_PRESETS[matchedPreset]?.kind === "acp_local") {
+    const presetArgs = (BUILTIN_CLI_PRESETS[matchedPreset].config as AcpLocalConfig).args;
+    if (Array.isArray(presetArgs) && presetArgs.length > 0) {
+      return [...presetArgs];
+    }
+  }
+  return [];
+}
+
 export class AcpLocalAdapter implements AgentRuntimeAdapter {
   readonly kind: RuntimeKind = "acp_local";
 
@@ -1475,7 +1740,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     const executable = resolveExecutable(rawCommand);
     if (!executable) throw new Error(`找不到 ACP 可执行文件：${rawCommand}`);
 
-    const child = spawn(executable, cfg.args ?? [], {
+    const launchArgs = resolveAcpLaunchArgs(request.provider, cfg);
+    const child = spawn(executable, launchArgs, {
       cwd: request.cwd,
       env: extendedEnv({
         ...(cfg.env ?? {}),
@@ -1483,6 +1749,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         KEYLINE_CHANNEL_ID: request.channelId,
         KEYLINE_AGENT_ID: request.agent.id,
         KEYLINE_TASK_DIR: request.taskDir,
+        KEYLINE_OUTPUT_DIR: join(request.taskDir, "outputs"),
         ...(request.mcpEndpoint ? {
           KEYLINE_MCP_URL: request.mcpEndpoint.url,
           KEYLINE_MCP_TOKEN: request.mcpEndpoint.token,
@@ -1672,7 +1939,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         activeSessionId = String(created?.sessionId ?? "");
       }
       if (!activeSessionId) throw new Error("ACP Agent 未返回有效的 sessionId。");
-      emit({ type: "session_bound", externalSessionId: activeSessionId });
+      const acpModelOverride = typeof cfg.model === "string" ? cfg.model.trim() : "";
+      if (acpModelOverride) {
+        try {
+          await rpc("session/set_model", { sessionId: activeSessionId, modelId: acpModelOverride });
+        } catch {
+          // Best-effort: some ACP servers configure model exclusively via their own local settings.
+        }
+      }
+      emit({ type: "session_bound", externalSessionId: activeSessionId, ...(acpModelOverride ? { model: acpModelOverride } : {}) });
 
       const result = await rpc("session/prompt", {
         sessionId: activeSessionId,
