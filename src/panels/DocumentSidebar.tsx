@@ -21,17 +21,30 @@ const DOC_KIND_LABEL: Record<MatterDocumentKind, string> = {
   doc: "Doc",
 };
 
+const shortClockFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+const shortDateFormatter = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" });
+
 export function formatRelativeDay(ts: number): string {
   const diff = Date.now() - ts;
   if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
-  if (diff < 24 * 3_600_000) {
-    const today = new Date();
-    const d = new Date(ts);
-    if (d.getDate() === today.getDate() && d.getMonth() === today.getMonth()) return "Today";
-    return `${Math.floor(diff / 3_600_000)}h ago`;
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  const today = new Date();
+  const d = new Date(ts);
+  const sameDay = d.getFullYear() === today.getFullYear()
+    && d.getMonth() === today.getMonth()
+    && d.getDate() === today.getDate();
+  if (sameDay) {
+    return `${Math.max(1, Math.floor(diff / 3_600_000))} 小时前`;
   }
-  return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" }).format(ts);
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (
+    d.getFullYear() === yesterday.getFullYear()
+    && d.getMonth() === yesterday.getMonth()
+    && d.getDate() === yesterday.getDate()
+  ) {
+    return `昨天 ${shortClockFormatter.format(ts)}`;
+  }
+  return shortDateFormatter.format(ts);
 }
 
 /** Paperclip-style inline pill: [ 📄 Open Plan in the sidebar ] */
