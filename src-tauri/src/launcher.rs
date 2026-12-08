@@ -1083,8 +1083,8 @@ where
 fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let builder = WebviewWindowBuilder::new(app, AGENT_WORKSPACE_WINDOW_LABEL, WebviewUrl::default())
         .title(workspace_window_title(app))
-        .inner_size(1220.0, 780.0)
-        .min_inner_size(880.0, 580.0)
+        .inner_size(1220.0, 820.0)
+        .min_inner_size(960.0, 720.0)
         .center()
         .visible(false)
         .focused(false);
