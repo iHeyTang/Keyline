@@ -17,7 +17,10 @@
   vertical-align: middle;
   color: var(--settings-muted);
 }
-.agent-skill-title:hover { color: var(--settings-accent-ink); }
+.agent-skill-title:hover,
+.agent-skill-title:hover .keyline-disclosure-chevron {
+  color: var(--keyline-accent);
+}
 .agent-skills-empty { padding: var(--keyline-space-12); }
 .agent-skills-notice { margin-block: var(--keyline-space-8) 0; }
 

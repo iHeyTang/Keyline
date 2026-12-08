@@ -1002,13 +1002,17 @@ export function PartnerSettingsView({
           {/* Floating / Sticky Save Bar (Only when creating, dirty, or brief saved confirmation) */}
           {(creating || isDirty || savedToast) && (
             <div className="pp-partner-savebar" role="status">
-              <div className="pp-partner-savebar-inner">
+              <div
+                className="pp-partner-savebar-inner"
+                data-saved={(savedToast && !isDirty && !creating) || undefined}
+              >
                 {savedToast && !isDirty && !creating ? (
-                  <span className="pp-partner-saved-msg">设定已保存</span>
+                  <span className="pp-partner-saved-msg">✓ 设定已保存</span>
                 ) : (
                   <>
                     <span className="pp-partner-dirty-msg">
-                      {creating ? "填写名称即可创建新伙伴" : "有未保存的更改"}
+                      <span className="pp-partner-dirty-dot" aria-hidden="true" />
+                      <span>{creating ? "填写名称即可创建新伙伴" : "有未保存的更改"}</span>
                     </span>
                     <div className="pp-partner-savebar-actions">
                       {(!creating || agents.length > 0) && (
@@ -1018,7 +1022,7 @@ export function PartnerSettingsView({
                       )}
                       <Button
                         variant="filled"
-                        className="agent-modal-primary"
+                        className="agent-modal-primary pp-partner-save-btn"
                         disabled={saving || !draft.name.trim()}
                         onClick={() => { void handleSubmit(); }}
                       >
