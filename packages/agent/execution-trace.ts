@@ -719,11 +719,34 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
   }
 
   if (type === "tool_call") {
+    const toolCallObj = asRecord(obj.tool_call);
+    const firstNestedKey = toolCallObj ? Object.keys(toolCallObj)[0] : undefined;
+    const nestedCall = firstNestedKey ? asRecord(toolCallObj?.[firstNestedKey]) : undefined;
     const name = typeof obj.tool === "string" ? obj.tool
-      : typeof obj.name === "string" ? obj.name : "tool";
+      : typeof obj.name === "string" ? obj.name
+        : firstNestedKey ? firstNestedKey.replace(/ToolCall$/i, "") : "tool";
     const id = typeof obj.callId === "string" && obj.callId.trim() ? obj.callId.trim()
-      : typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `tool-${name}`;
-    const params = obj.input ?? obj.arguments ?? obj.args;
+      : typeof obj.call_id === "string" && obj.call_id.trim() ? obj.call_id.trim()
+        : typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `tool-${name}`;
+    const params = obj.input ?? obj.arguments ?? obj.args ?? nestedCall?.args;
+    const subtype = typeof obj.subtype === "string" ? obj.subtype.toLowerCase() : "";
+    if (subtype === "completed" || subtype === "failed" || subtype === "error") {
+      const resultRec = asRecord(nestedCall?.result);
+      const errRec = resultRec?.rejected ?? resultRec?.error ?? obj.error;
+      const failed = subtype === "failed" || subtype === "error" || Boolean(errRec);
+      const output = extractToolResultContent(resultRec?.success ?? nestedCall?.result ?? obj.result ?? obj.output);
+      actions.push({
+        type: "tool_end",
+        id,
+        name,
+        label: summarizeToolCallLabel(name, params),
+        input: stringifyMaybe(params),
+        status: failed ? "failed" : "completed",
+        ...(output ? { output } : {}),
+        ...(failed ? { error: unwrapStructuredError(errRec) || output || "工具执行失败" } : {}),
+      });
+      return actions;
+    }
     actions.push({
       type: "tool_start",
       id,
@@ -731,6 +754,69 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
       label: summarizeToolCallLabel(name, params),
       input: stringifyMaybe(params),
     });
+    return actions;
+  }
+
+  // Pi Coding Agent (--mode json) events
+  if (type === "tool_execution_start") {
+    const name = typeof obj.toolName === "string" ? obj.toolName : (typeof obj.name === "string" ? obj.name : "tool");
+    const id = typeof obj.toolCallId === "string" && obj.toolCallId.trim() ? obj.toolCallId.trim() : `pi-${name}`;
+    actions.push({
+      type: "tool_start",
+      id,
+      name,
+      label: summarizeToolCallLabel(name, obj.args),
+      input: stringifyMaybe(obj.args),
+    });
+    return actions;
+  }
+
+  if (type === "tool_execution_end") {
+    const name = typeof obj.toolName === "string" ? obj.toolName : (typeof obj.name === "string" ? obj.name : "tool");
+    const id = typeof obj.toolCallId === "string" && obj.toolCallId.trim() ? obj.toolCallId.trim() : `pi-${name}`;
+    const failed = obj.isError === true;
+    const output = extractToolResultContent(obj.result);
+    actions.push({
+      type: "tool_end",
+      id,
+      name,
+      status: failed ? "failed" : "completed",
+      ...(output ? { output } : {}),
+      ...(failed ? { error: output || "工具执行失败" } : {}),
+    });
+    return actions;
+  }
+
+  if (type === "message_update" && asRecord(obj.assistantMessageEvent)) {
+    const evt = asRecord(obj.assistantMessageEvent)!;
+    if (evt.type === "text_delta" && typeof evt.delta === "string" && evt.delta) {
+      actions.push({ type: "text_delta", text: evt.delta, isAgentMessage: true });
+    } else if (evt.type === "thinking_delta" && typeof evt.delta === "string" && evt.delta) {
+      actions.push({ type: "thinking", text: evt.delta, final: false });
+    }
+    return actions;
+  }
+
+  // OpenCode / Crush JSONL events (step_start / step_finish / text part)
+  if (type === "step_start") {
+    if (topSessionId) actions.push({ type: "session", sessionId: topSessionId, model: topModel });
+    actions.push({ type: "turn_start" });
+    return actions;
+  }
+
+  if (type === "step_finish") {
+    const part = asRecord(obj.part);
+    const cost = asNumber(part?.cost ?? obj.cost);
+    const usage = extractUsageObject(part?.tokens ?? obj.tokens ?? obj.usage, topModel, cost);
+    if (usage) actions.push({ type: "usage", usage });
+    return actions;
+  }
+
+  if (type === "text" && asRecord(obj.part)) {
+    const partText = asRecord(obj.part)?.text;
+    if (typeof partText === "string" && partText) {
+      actions.push({ type: "text_delta", text: partText, isAgentMessage: true });
+    }
     return actions;
   }
 

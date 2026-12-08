@@ -1,5 +1,6 @@
 import { useId } from "react";
 import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 
 export type RuntimeEngineBrand =
   | "builtin_api"
@@ -9,36 +10,81 @@ export type RuntimeEngineBrand =
   | "agy"
   | "dsh"
   | "opencode"
+  | "cursor"
+  | "copilot"
+  | "kiro"
+  | "goose"
+  | "cline"
+  | "auggie"
+  | "droid"
+  | "amp"
+  | "pi"
+  | "crush"
+  | "aider"
+  | "qwen"
+  | "kimi"
+  | "codebuddy"
+  | "trae"
+  | "qoder"
+  | "iflow"
+  | "acp"
   | "custom";
 
 type RuntimeIconSource = Pick<RuntimeProviderRecord, "kind" | "preset" | "id" | "name" | "command">;
 
 export function resolveRuntimeEngineBrand(provider: RuntimeIconSource): RuntimeEngineBrand {
   if (provider.kind === "builtin_api" || provider.id === "builtin-api") return "builtin_api";
-  const preset = provider.preset?.toLowerCase();
-  const id = provider.id.toLowerCase();
-  const name = provider.name.toLowerCase();
-  const cmd = (provider.command ?? "").toLowerCase();
-
-  if (preset === "codex" || id.includes("codex") || name.includes("codex") || cmd.endsWith("/codex") || cmd === "codex") {
-    return "codex";
-  }
-  if (preset === "claude" || id.includes("claude") || name.includes("claude") || cmd.endsWith("/claude") || cmd === "claude") {
-    return "claude";
-  }
-  if (preset === "gemini" || id.includes("gemini") || name.includes("gemini") || cmd.endsWith("/gemini") || cmd === "gemini") {
-    return "gemini";
-  }
-  if (preset === "agy" || id.includes("agy") || name.includes("antigravity") || cmd.endsWith("/agy") || cmd === "agy") {
-    return "agy";
-  }
-  if (preset === "dsh" || id.includes("dsh") || name.includes("deepseek") || name.includes("dsh") || cmd.endsWith("/dsh") || cmd === "dsh") {
-    return "dsh";
-  }
-  if (preset === "acp" || id.includes("opencode") || name.includes("opencode") || cmd.includes("opencode")) {
-    return "opencode";
-  }
+  const catalogEntry = findRuntimeCatalogEntry(provider);
+  if (catalogEntry) return catalogEntry.preset;
+  if (provider.preset === "acp" || provider.kind === "acp_local") return "acp";
   return "custom";
+}
+
+function MonogramBadge({
+  label,
+  color,
+  size,
+  monochrome,
+  className,
+}: {
+  label: string;
+  color: string;
+  size: number;
+  monochrome: boolean;
+  className?: string;
+}) {
+  return (
+    <svg
+      className={className}
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <rect
+        x="2.5"
+        y="2.5"
+        width="19"
+        height="19"
+        rx="5.5"
+        fill={monochrome ? "currentColor" : color}
+        fillOpacity={monochrome ? 0.14 : 0.16}
+        stroke={monochrome ? "currentColor" : color}
+        strokeWidth="1.7"
+      />
+      <text
+        x="12"
+        y="15.8"
+        textAnchor="middle"
+        fill={monochrome ? "currentColor" : color}
+        fontSize={label.length > 1 ? "9.5" : "11.5"}
+        fontWeight="700"
+        fontFamily="system-ui, -apple-system, sans-serif"
+      >
+        {label}
+      </text>
+    </svg>
+  );
 }
 
 export function RuntimeEngineIcon({
@@ -178,6 +224,97 @@ export function RuntimeEngineIcon({
             fill={monochrome ? "currentColor" : "#0284c7"}
             stroke="none"
           />
+        </svg>
+      );
+
+    case "cursor":
+      return (
+        <svg
+          className={className}
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke={monochrome ? "currentColor" : "#111827"}
+          strokeWidth="1.9"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 2.8 20 7.4v9.2L12 21.2 4 16.6V7.4L12 2.8Z" fill={monochrome ? "currentColor" : "#1f2937"} fillOpacity={0.14} />
+          <path d="M12 2.8v9.2m0 0 8-4.6m-8 4.6-8-4.6" />
+        </svg>
+      );
+
+    case "copilot":
+      return (
+        <svg
+          className={className}
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke={monochrome ? "currentColor" : "#6e40c9"}
+          strokeWidth="1.85"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5.5 10.5A6.5 6.5 0 0 1 18.5 10.5v4.3a2.7 2.7 0 0 1-2.7 2.7H8.2a2.7 2.7 0 0 1-2.7-2.7v-4.3Z" />
+          <circle cx="9.6" cy="12.2" r="1.2" fill="currentColor" stroke="none" />
+          <circle cx="14.4" cy="12.2" r="1.2" fill="currentColor" stroke="none" />
+          <path d="M3 12.2v2.1M21 12.2v2.1" />
+        </svg>
+      );
+
+    case "qwen":
+      return <MonogramBadge label="Q" color="#6366f1" size={size} monochrome={monochrome} className={className} />;
+    case "kimi":
+      return <MonogramBadge label="K" color="#0f766e" size={size} monochrome={monochrome} className={className} />;
+    case "codebuddy":
+      return <MonogramBadge label="CB" color="#0052d9" size={size} monochrome={monochrome} className={className} />;
+    case "trae":
+      return <MonogramBadge label="T" color="#10b981" size={size} monochrome={monochrome} className={className} />;
+    case "qoder":
+      return <MonogramBadge label="Qd" color="#ea580c" size={size} monochrome={monochrome} className={className} />;
+    case "iflow":
+      return <MonogramBadge label="iF" color="#0284c7" size={size} monochrome={monochrome} className={className} />;
+    case "kiro":
+      return <MonogramBadge label="Kr" color="#7c3aed" size={size} monochrome={monochrome} className={className} />;
+    case "goose":
+      return <MonogramBadge label="Gs" color="#16a34a" size={size} monochrome={monochrome} className={className} />;
+    case "cline":
+      return <MonogramBadge label="Cl" color="#2563eb" size={size} monochrome={monochrome} className={className} />;
+    case "auggie":
+      return <MonogramBadge label="Au" color="#4f46e5" size={size} monochrome={monochrome} className={className} />;
+    case "droid":
+      return <MonogramBadge label="Dr" color="#e11d48" size={size} monochrome={monochrome} className={className} />;
+    case "amp":
+      return <MonogramBadge label="A" color="#dc2626" size={size} monochrome={monochrome} className={className} />;
+    case "pi":
+      return <MonogramBadge label="π" color="#ca8a04" size={size} monochrome={monochrome} className={className} />;
+    case "crush":
+      return <MonogramBadge label="Cr" color="#db2777" size={size} monochrome={monochrome} className={className} />;
+    case "aider":
+      return <MonogramBadge label="Ai" color="#059669" size={size} monochrome={monochrome} className={className} />;
+
+    case "acp":
+      return (
+        <svg
+          className={className}
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke={monochrome ? "currentColor" : "#0891b2"}
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="6.5" cy="12" r="3" />
+          <circle cx="17.5" cy="6.5" r="3" />
+          <circle cx="17.5" cy="17.5" r="3" />
+          <path d="M9.2 10.6 14.8 7.9M9.2 13.4l5.6 2.7" />
         </svg>
       );
 

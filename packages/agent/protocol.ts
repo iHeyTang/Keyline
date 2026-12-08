@@ -11,7 +11,32 @@ export const DEFAULT_CHANNEL_ID = "channel:general";
 export const DEFAULT_SECRETARY_CHANNEL_ID = "channel:secretary";
 
 export type RuntimeKind = "builtin_api" | "acp_local" | "cli_process";
-export type RuntimePreset = "codex" | "claude" | "gemini" | "agy" | "dsh" | "acp" | "custom";
+export type RuntimePreset =
+  | "codex"
+  | "claude"
+  | "gemini"
+  | "agy"
+  | "dsh"
+  | "cursor"
+  | "copilot"
+  | "opencode"
+  | "kiro"
+  | "goose"
+  | "cline"
+  | "auggie"
+  | "droid"
+  | "amp"
+  | "pi"
+  | "crush"
+  | "aider"
+  | "qwen"
+  | "kimi"
+  | "codebuddy"
+  | "trae"
+  | "qoder"
+  | "iflow"
+  | "acp"
+  | "custom";
 export type WorkspacePolicy = "shared" | "isolated_dir" | "git_worktree";
 export type AgentMemoryMode = "shared_global" | "private_only" | "read_global_write_private";
 export type ChannelKind = "direct" | "team";
