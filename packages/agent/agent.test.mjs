@@ -1379,7 +1379,7 @@ test("provides capability facts without writing the reply or displaying internal
       const prefix = "Current capability facts: ";
       const facts = JSON.parse(system.split("\n").find((line) => line.startsWith(prefix)).slice(prefix.length));
       assert.equal(facts.desktopHelp, [repeat, specific].includes(current) ? "unconfirmed" : "available");
-      assert.equal(facts.workExamples.includes("find public information and check its sources"), current === overview);
+      assert.equal(facts.workExamples.includes("find public information and check its sources"), false);
       assert.ok(facts.workExamples.includes("read and explain an image the user shares"));
       assert.doesNotMatch(system, /right mouse button/);
       if (current === repeat) assert.match(system, /The user is revisiting this question/);
@@ -1452,19 +1452,19 @@ test("provides capability facts without writing the reply or displaying internal
     return { items: extensions, total: extensions.length };
   }, mockDeepSeekFetch(data, model.connection.baseUrl));
   const connection = { provider: "deepseek", model: "deepseek-flash", apiKey, primaryLanguage: "zh-CN" };
-  const submit = async (text, deepseekWebSearch = false) => {
+  const submit = async (text) => {
     const requestId = "case-" + model.payloads.length;
-    const { runId } = await agent.request("send", { requestId, text, connection: { ...connection, deepseekWebSearch } });
+    const { runId } = await agent.request("send", { requestId, text, connection });
     const snapshot = await agent.wait((state) => done(state, runId));
     const run = snapshot.runs.find(({ id }) => id === runId);
     assert.equal(run.status, "completed", run.error);
     return { run, answer: snapshot.messages.find(({ runId: id, role }) => id === runId && role === "assistant").text };
   };
   await submit("介绍一下你自己");
-  const first = await submit(overview, true);
+  const first = await submit(overview);
   const retried = await submit(repeat);
   await agent.request("restart");
-  const restarted = await submit(overview, true);
+  const restarted = await submit(overview);
   const natural = await submit(paraphrase);
   const delegated = await submit(delegation);
   const aboutProduct = await submit(product);
@@ -1858,166 +1858,6 @@ test("direct answers have no timeline, including conversations saved by older ru
   const history = await restored.request("snapshot");
   assert.equal(history.runs[0].thinking, undefined);
   assert.deepEqual(history.messages, ready.messages);
-});
-
-test("searches and reads DeepSeek web sources in the Agent loop when enabled", { timeout: 15_000 }, async (t) => {
-  const apiKey = "fixture-deepseek-key";
-  const query = "最新全国 GDP site:stats.gov.cn";
-  const url = "https://www.stats.gov.cn/fixture-gdp";
-  const title = "最新国内生产总值核算结果";
-  const summary = "最新 GDP 数据已经发布。";
-  const date = "2026-10-20T00:00:00Z";
-  const alternateQuery = "前三季度国内生产总值";
-  const alternateUrl = "https://www.stats.gov.cn/fixture-quarters";
-  const searches = new Map([
-    [query, [{ url, title, date, snippet: summary }]],
-    [alternateQuery, Array.from({ length: 7 }, (_, index) => ({
-      url: index === 0 ? alternateUrl : `${alternateUrl}-${index + 1}`,
-      title: `${title} ${"较长标题".repeat(37)} ${index + 1}`,
-      date,
-      snippet: index === 0 ? '{"保留":"普通摘要文本"}'
-        : `${"来源段落。".repeat(450)} 第 ${index + 1} 条尾部${index === 6 ? ` Bearer ${apiKey}` : ""}`,
-    }))],
-  ]);
-  const content = "# 核算结果\n\n示例数据为 123 万亿元。";
-  const answer = `最新数据为 123 万亿元。[${title}](${url})`;
-  const tools = ["web_search", "web_read"];
-  const webRequests = [];
-  const model = await localModel(t, ({ payload, send, finish, sequence }) => {
-    const names = toolNames(payload);
-    if (sequence === 5) {
-      assert.deepEqual(names, initialTools);
-      send({ role: "assistant", content: "未启用联网。" });
-      send({}, "stop");
-    } else {
-      assert.deepEqual(names, [...(sequence === 1 ? initialTools : commonTools), ...tools].sort());
-      if (sequence === 1) {
-        send({
-          role: "assistant",
-          tool_calls: [query, alternateQuery].map((value, index) => ({
-            index, id: `search-${index + 1}`, type: "function",
-            function: { name: tools[0], arguments: JSON.stringify({ query: value }) },
-          })),
-        });
-        send({}, "tool_calls");
-      } else if (sequence === 2) {
-        const result = payload.messages.find(({ tool_call_id }) => tool_call_id === "search-1");
-        assert.ok(result?.content.includes(url));
-        assert.ok(result.content.includes(summary));
-        const alternate = payload.messages.find(({ tool_call_id }) => tool_call_id === "search-2");
-        const modelExcerpt = JSON.parse(alternate.content);
-        assert.equal(modelExcerpt.results[0].url, alternateUrl);
-        assert.equal(modelExcerpt.totalResults, searches.get(alternateQuery).length);
-        assert.ok(Buffer.byteLength(alternate.content) < 4_200);
-        assert.ok(!alternate.content.includes(apiKey));
-        callTool(send, tools[1], "fetch-1", { url });
-      } else if (sequence === 3) {
-        const result = payload.messages.find(({ tool_call_id }) => tool_call_id === "fetch-1");
-        assert.ok(result?.content.includes("123 万亿元"));
-        assert.ok(result.content.includes(title));
-        callTool(send, tools[1], "fetch-outside", { url: "https://www.stats.gov.cn/other-page" });
-      } else {
-        assert.equal(sequence, 4);
-        const result = payload.messages.find(({ tool_call_id }) => tool_call_id === "fetch-outside");
-        assert.ok(result?.content.includes("请使用本次搜索结果或用户提供的公开网页链接"));
-        send({ role: "assistant", content: answer });
-        send({}, "stop");
-      }
-    }
-    finish();
-  }, {
-    authorization: `Bearer ${apiKey}`,
-    webTools(path, payload) {
-      webRequests.push({ path, payload });
-      if (path === "/v1/tools/search") {
-        return { results: searches.get(payload.query) };
-      }
-      assert.equal(path, "/v1/tools/fetch");
-      return { title, content };
-    },
-  });
-  const data = realpathSync(dataDirectory(t));
-  const agent = boot(t, data, undefined, mockDeepSeekFetch(data, model.connection.baseUrl));
-  const connection = { provider: "deepseek", model: "deepseek-flash", apiKey, primaryLanguage: "zh-CN" };
-  const { runId } = await agent.request("send", {
-    requestId: "deepseek-search", text: "全国的 GDP 有多少？",
-    connection: { ...connection, deepseekWebSearch: true },
-  });
-  const ready = await agent.wait((snapshot) => done(snapshot, runId));
-  assert.equal(ready.runs[0].status, "completed", ready.runs[0].error);
-  assert.equal(ready.messages[1].text, answer);
-  const trace = ready.runs[0].tools;
-  assert.deepEqual(trace.map(({ id, name, status }) => [id, name, status]), [
-    ["search-1", tools[0], "completed"], ["search-2", tools[0], "completed"],
-    ["fetch-1", tools[1], "completed"], ["fetch-outside", tools[1], "failed"],
-  ]);
-  for (const [index, [searchQuery, results]] of [...searches].entries()) {
-    const search = trace[index];
-    const live = await agent.wait((snapshot) => snapshot.runs[0]?.tools.some(
-      ({ id, status }) => id === search.id && status === "running",
-    ));
-    assert.deepEqual(JSON.parse(live.runs[0].tools.find(({ id }) => id === search.id).input), { query: searchQuery });
-    assert.deepEqual(JSON.parse(search.input), { query: searchQuery });
-    if (index === 0) {
-      assert.deepEqual(JSON.parse(search.output), { results });
-    } else {
-      assert.equal(search.outputDeferred, true);
-      assert.equal(search.output, undefined);
-      const full = await agent.request("tool_output", { runId, toolCallId: search.id });
-      assert.ok(Buffer.byteLength(full.output) > 32_000, "The expanded transcript preserves the full search response.");
-      assert.deepEqual(JSON.parse(full.output), {
-        results: results.map(({ snippet, ...entry }) => ({ ...entry, snippet: snippet.replaceAll(apiKey, "[已隐藏]") })),
-      });
-      assert.ok(!full.output.includes(apiKey));
-    }
-  }
-  assert.deepEqual(JSON.parse(trace[2].input), { url });
-  assert.deepEqual(JSON.parse(trace[2].output), { url, title, content });
-  assert.deepEqual(JSON.parse(trace[3].input), { url: "https://www.stats.gov.cn/other-page" });
-  assert.match(trace[3].error, /请使用本次搜索结果或用户提供的公开网页链接/);
-  assert.ok(!JSON.stringify(ready).includes(apiKey));
-  assert.equal(model.payloads.length, 4);
-  assert.match(model.payloads[0].messages.find(({ role }) => role === "system")?.content ?? "", /\b\d{4}-\d{2}-\d{2}\b/);
-  assert.deepEqual(webRequests.map(({ path }) => path), ["/v1/tools/search", "/v1/tools/search", "/v1/tools/fetch"]);
-  assert.equal(webRequests[0].payload.query, query);
-  assert.equal(webRequests[0].payload.ori_question, undefined);
-  assert.equal(webRequests[1].payload.query, alternateQuery);
-  assert.deepEqual(webRequests[2].payload, { url });
-
-  const disabled = await agent.request("send", {
-    requestId: "deepseek-off", text: "全国的 GDP 有多少？", connection,
-  });
-  const result = await agent.wait((snapshot) => done(snapshot, disabled.runId));
-  const run = result.runs.find(({ id }) => id === disabled.runId);
-  assert.equal(run.status, "completed", run.error);
-  assert.deepEqual(run.tools, []);
-  assert.equal(model.payloads.length, 5);
-  assert.equal(webRequests.length, 3);
-  await agent.terminate();
-
-  const legacyToolNames = new DatabaseSync(join(data, "agent.sqlite"));
-  legacyToolNames.prepare("UPDATE tool_executions SET name = 'keyline_web_search' WHERE name = 'web_search'").run();
-  legacyToolNames.prepare("UPDATE tool_executions SET name = 'keyline_read_web_page' WHERE name = 'web_read'").run();
-  legacyToolNames.close();
-  const restored = boot(t, data);
-  const history = await restored.request("snapshot");
-  assert.deepEqual(history.runs.find(({ id }) => id === runId).tools, trace);
-  const fullAfterRestart = await restored.request("tool_output", { runId, toolCallId: "search-2" });
-  assert.equal(JSON.parse(fullAfterRestart.output).results.at(-1).snippet,
-    searches.get(alternateQuery).at(-1).snippet.replaceAll(apiKey, "[已隐藏]"));
-  await assert.rejects(restored.request("tool_output", { runId, toolCallId: "fetch-1" }), /找不到/);
-  await assert.rejects(restored.request("tool_output", { runId: disabled.runId, toolCallId: "search-2" }), /找不到/);
-  await restored.terminate();
-
-  // Earlier history used this table without storing tool previews.
-  const database = new DatabaseSync(join(data, "agent.sqlite"));
-  database.exec("ALTER TABLE tool_executions DROP COLUMN input; ALTER TABLE tool_executions DROP COLUMN output");
-  database.close();
-  const migrated = boot(t, data);
-  const olderTrace = (await migrated.request("snapshot")).runs.find(({ id }) => id === runId).tools;
-  assert.deepEqual(olderTrace, trace.map(({ input, output, outputDeferred, ...step }) => step));
-  await migrated.terminate();
-  assert.equal(webRequests.length, 3);
 });
 
 test("stops a real provider stream and restores interrupted work without replay", { timeout: 15_000 }, async (t) => {

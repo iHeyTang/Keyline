@@ -172,7 +172,7 @@ export function Launcher() {
             id: `ag:${ag.id}`,
             title: ag.name,
             subtitle: ag.roleTitle || ag.description,
-            badge: p && p.kind !== "builtin_api" ? (p.preset?.toUpperCase() ?? "CLI") : "API",
+            badge: p && p.kind !== "builtin_api" ? (p.preset?.toUpperCase() ?? "CLI") : "CLI",
             agentId: ag.id,
           },
         });

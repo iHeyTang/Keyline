@@ -22,13 +22,6 @@ interface AiSettings {
   hasApiKey: boolean;
 }
 
-interface AgentWebSearchSettings {
-  gatewayId: string;
-  provider: Provider;
-  model: string | null;
-  deepseekWebSearch: boolean;
-}
-
 export function errorMessage(error: unknown) {
   return typeof error === "string" ? error : "操作失败，请重试。";
 }
@@ -36,8 +29,6 @@ export function errorMessage(error: unknown) {
 export function AiPreferences() {
   const [saved, setSaved] = useState<AiSettings | null>(null);
   const [form, setForm] = useState<AiSettings | null>(null);
-  const [savedWebSearch, setSavedWebSearch] = useState(false);
-  const [webSearch, setWebSearch] = useState(false);
   const [key, setKey] = useState<string>();
   const [editingKey, setEditingKey] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -52,27 +43,19 @@ export function AiPreferences() {
   const draftKey = key === "" ? "" : key?.trim() || undefined;
   const removalPending = hasApiKey && draftKey === "";
   const showKeyInput = !hasApiKey || editingKey;
-  const aiFieldsDirty = Boolean(form && saved && (
+  const isDirty = Boolean(form && saved && (
     form.provider !== saved.provider
     || form.model.trim() !== saved.model
     || (form.provider === "compatible" && formBaseUrl !== saved.baseUrl)
     || form.primaryLanguage !== saved.primaryLanguage
     || draftKey !== undefined
   ));
-  const webSearchDirty = Boolean(form?.provider === "deepseek" && webSearch !== savedWebSearch);
-  const isDirty = aiFieldsDirty || webSearchDirty;
 
   function load() {
     setError("");
-    void Promise.all([
-      invoke<AiSettings>("ai_settings"),
-      invoke<AgentWebSearchSettings>("agent_settings").catch(() => null),
-    ]).then(([value, agentValue]) => {
+    void invoke<AiSettings>("ai_settings").then((value) => {
       setSaved(value);
       setForm(value);
-      const ws = Boolean(agentValue?.provider === "deepseek" && agentValue.deepseekWebSearch);
-      setSavedWebSearch(ws);
-      setWebSearch(ws);
     }).catch((failure: unknown) => { setError(errorMessage(failure)); });
   }
 
@@ -103,30 +86,12 @@ export function AiPreferences() {
     setSavedMessage("");
     const { provider, model, baseUrl, primaryLanguage } = form;
     try {
-      let nextSettings = saved!;
-      if (aiFieldsDirty) {
-        nextSettings = await invoke<AiSettings>("save_ai_settings", {
-          settings: { provider, model, baseUrl, primaryLanguage, apiKey: draftKey },
-        });
-        setSaved(nextSettings);
-        setForm(nextSettings);
-        resetKey();
-      }
-      if (nextSettings.provider === "deepseek" && (webSearchDirty || (aiFieldsDirty && saved?.provider !== "deepseek"))) {
-        const currentAgent = await invoke<AgentWebSearchSettings>("agent_settings");
-        const updatedAgent = await invoke<AgentWebSearchSettings>("save_agent_settings", {
-          settings: {
-            gatewayId: currentAgent.gatewayId,
-            model: currentAgent.model,
-            deepseekWebSearch: webSearch,
-          },
-        });
-        setSavedWebSearch(updatedAgent.deepseekWebSearch);
-        setWebSearch(updatedAgent.deepseekWebSearch);
-      } else if (nextSettings.provider !== "deepseek") {
-        setSavedWebSearch(false);
-        setWebSearch(false);
-      }
+      const nextSettings = await invoke<AiSettings>("save_ai_settings", {
+        settings: { provider, model, baseUrl, primaryLanguage, apiKey: draftKey },
+      });
+      setSaved(nextSettings);
+      setForm(nextSettings);
+      resetKey();
       setSavedMessage("已保存");
     } catch (failure) {
       setError(errorMessage(failure));
@@ -165,7 +130,7 @@ export function AiPreferences() {
                       }} />
                   </SettingsRow>
                 )}
-                <SettingsRow label="默认模型" htmlFor="ai-model" description="供 Keyline 的 AI 功能使用。">
+                <SettingsRow label="默认模型" htmlFor="ai-model" description="供 Keyline 扩展的 AI 能力与后台辅助使用。">
                   <SettingsInput id="ai-model" className="settings-control-wide" value={form.model} required spellCheck={false}
                     autoComplete="off" onChange={(event) => { update({ model: event.target.value }); }} />
                 </SettingsRow>
@@ -204,22 +169,6 @@ export function AiPreferences() {
                     </div>
                   )}
                 </SettingsRow>
-                {form.provider === "deepseek" && (
-                  <SettingsRow
-                    label="联网搜索"
-                    htmlFor="ai-deepseek-web-search"
-                    description="允许使用 DeepSeek 时调用内置联网搜索，沿用当前 API 密钥并按调用计费。"
-                  >
-                    <SettingsSwitch
-                      id="ai-deepseek-web-search"
-                      checked={webSearch}
-                      onChange={(event) => {
-                        setWebSearch(event.target.checked);
-                        setSavedMessage("");
-                      }}
-                    />
-                  </SettingsRow>
-                )}
               </SettingsGroup>
               <SettingsGroup title="语言">
                 <SettingsRow label="主语言" htmlFor="ai-language">

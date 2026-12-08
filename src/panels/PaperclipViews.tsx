@@ -14,7 +14,7 @@ import { readAgentModelOverride } from "./runtime-provider-picker";
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
 
-export type SettingsPageId = "ai" | "runtimes" | "skills" | "shortcuts" | "context" | "agent";
+export type SettingsPageId = "ai" | "runtimes" | "skills" | "shortcuts" | "context";
 
 export interface CapabilityItem {
   id: string;
@@ -78,8 +78,7 @@ export function agentTone(agent?: AgentProfile): string {
 }
 
 function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
-  if (!provider) return "Keyline API";
-  if (provider.kind === "builtin_api") return "Keyline API";
+  if (!provider || provider.kind === "builtin_api") return "未绑定引擎";
   const ver = provider.detectedVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0];
   if (provider.preset === "codex") return ver ? `Codex ${ver}` : "Codex CLI";
   if (provider.preset === "claude") return ver ? `Claude ${ver}` : "Claude Code";
@@ -960,10 +959,8 @@ export function CapabilitiesView({
    4. Integrated Settings View — Master-Detail Sidebar + Clean Paper Sheet
    ============================================================================ */
 
-type VisibleSettingsPageId = Exclude<SettingsPageId, "agent">;
-
 interface SettingsNavItem {
-  id: VisibleSettingsPageId;
+  id: SettingsPageId;
   label: string;
   summary: string;
 }
@@ -972,7 +969,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
   {
     title: "智能与能力",
     items: [
-      { id: "ai", label: "AI 服务", summary: "配置全局 AI 服务商、默认模型、API 密钥与界面主语言。" },
+      { id: "ai", label: "AI 服务", summary: "配置全局 AI 服务商、默认模型、API 密钥与界面主语言，供扩展与后台辅助使用。" },
       { id: "runtimes", label: "执行引擎", summary: "管理本机 CLI 执行引擎、自定义命令与后台智能辅助。" },
       { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
     ],
@@ -988,7 +985,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
 
 const ALL_SETTINGS_ITEMS: readonly SettingsNavItem[] = SETTINGS_GROUPS.flatMap((group) => group.items);
 
-function SettingsNavIcon({ kind }: { kind: VisibleSettingsPageId }) {
+function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
   switch (kind) {
     case "ai":
       return (
@@ -1039,7 +1036,7 @@ export function SettingsView({
   backLabel?: string;
   onBack?: () => void;
 }) {
-  const activePage: VisibleSettingsPageId = page === "agent" ? "ai" : page;
+  const activePage: SettingsPageId = ALL_SETTINGS_ITEMS.some((item) => item.id === page) ? page : "runtimes";
   const activeMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === activePage) ?? ALL_SETTINGS_ITEMS[0]!;
 
   return (

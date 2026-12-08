@@ -1155,7 +1155,7 @@ export function AgentView({ draft: mainDraft, onDraftChange: onMainDraftChange, 
           setMemoryOpen(!memoryOpen);
         }}>记忆</Button>
         <Button variant="text" onClick={() => void invoke("agent_workspace_open").catch((failure) => setError(displayError(failure)))}>多智能体</Button>
-        <Button variant="text" onClick={() => void invoke("show_settings", { page: "agent" }).catch((failure) => setError(displayError(failure)))}>Agent 设置</Button>
+        <Button variant="text" onClick={() => void invoke("show_settings", { page: "runtimes" }).catch((failure) => setError(displayError(failure)))}>执行引擎</Button>
         <Tooltip content={layout.open && !memoryOpen ? "收起工作台" : "展开工作台"} renderAnchor={(props) =>
           <Button {...props} ref={workbenchToggle} className="agent-workbench-toggle" variant="text"
             aria-label="工作台" aria-expanded={layout.open && !memoryOpen} aria-controls={workbenchId} onClick={toggleWorkbench}>

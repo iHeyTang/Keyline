@@ -40,7 +40,6 @@ import {
   type FirstAgentPayload,
 } from "./OnboardingFlow";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
-import type { RuntimeModelAiContext } from "./RuntimeModelSelect";
 import {
   findCanonicalDirectChannel,
   isExpertDirectSelected,
@@ -302,7 +301,6 @@ export function AgentWorkspaceWindow({
 
   // Partner workspace state
   const [pendingCreatePartner, setPendingCreatePartner] = useState(false);
-  const [agentFormAiSettings, setAgentFormAiSettings] = useState<RuntimeModelAiContext | null>(null);
   const consumePendingCreatePartner = useCallback(() => setPendingCreatePartner(false), []);
 
   // Task form state
@@ -887,13 +885,6 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  useEffect(() => {
-    if (section !== "team") return;
-    void invoke<RuntimeModelAiContext>("ai_settings")
-      .then((value) => setAgentFormAiSettings(value))
-      .catch(() => {});
-  }, [section]);
-
   // --- Modal Openers ---
 
   const openCreatePartner = () => {
@@ -1378,7 +1369,6 @@ export function AgentWorkspaceWindow({
             providers={bundle?.providers ?? []}
             activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
             matterCountByAgent={matterCountByAgent}
-            aiSettings={agentFormAiSettings}
             probingCli={probing}
             cliFeedback={cliFeedback}
             startInCreateMode={pendingCreatePartner}
