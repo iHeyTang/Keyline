@@ -3532,15 +3532,14 @@ button.pp-list-row[aria-selected="true"],
 .pp-assistant-runtime {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1.5px 7px 1.5px 5px;
-  border-radius: 6px;
-  background: var(--pp-surface-subtle);
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
   font-family: var(--keyline-font-sans);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1.4;
-  color: var(--keyline-text-secondary);
+  color: var(--pp-ink-faint);
 }
 
 .pp-assistant-head-time {
@@ -3556,260 +3555,199 @@ button.pp-list-row[aria-selected="true"],
 }
 
 /* ============================================================================
-   Unified Codex-Style Visual Execution Trace (All Engines)
+   Quiet Borderless Execution Trace (Orca / Paperclip / Codex Hairline Style)
+   Low-priority ambient info: zero boxes, zero pills, muted typography only.
    ============================================================================ */
 
-.pp-exec-trace {
+.pp-trace {
   display: flex;
   flex-direction: column;
+  gap: 4px;
   min-width: 0;
   max-width: 100%;
-  border-radius: 10px;
-  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
-.pp-exec-trace[data-open="true"] {
-  background: color-mix(in srgb, var(--pp-surface-subtle) 78%, transparent);
-  border: 1px solid var(--pp-hairline);
+.pp-trace-live-only {
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  min-height: 20px;
 }
 
-.pp-exec-summary {
+.pp-trace-live-text {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-trace-trigger {
   appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
+  align-self: flex-start;
   max-width: 100%;
-  min-height: 28px;
-  padding: 4px 10px;
+  padding: 1px 0;
   border: 0;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--pp-surface-subtle) 78%, transparent);
-  color: var(--keyline-text-secondary);
+  background: transparent;
+  color: var(--pp-ink-faint);
   font-family: var(--keyline-font-sans);
   font-size: 12px;
-  line-height: 1.4;
+  font-weight: 400;
+  line-height: 1.45;
   text-align: left;
   cursor: pointer;
-  align-self: flex-start;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: color 120ms ease;
 }
 
-.pp-exec-summary:hover {
-  background: var(--pp-nav-active-bg);
-  color: var(--keyline-text-primary);
+.pp-trace-trigger:hover {
+  color: var(--keyline-text-secondary);
 }
 
-.pp-exec-trace[data-open="true"] > .pp-exec-summary {
-  width: 100%;
-  align-self: stretch;
-  padding: 7px 11px;
-  border-radius: 9px 9px 0 0;
-  background: transparent;
-  border-bottom: 1px solid var(--pp-hairline);
-  color: var(--keyline-text-primary);
+.pp-trace[data-open="true"] > .pp-trace-trigger,
+.pp-trace[data-running="true"] > .pp-trace-trigger {
+  color: var(--keyline-text-secondary);
 }
 
-.pp-exec-trace[data-open="true"] > .pp-exec-summary:hover {
-  background: var(--pp-row-hover);
-}
-
-.pp-exec-summary-text {
+.pp-trace-summary {
   min-width: 0;
-  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
-.pp-exec-trace[data-open="true"] > .pp-exec-summary > .pp-exec-summary-text {
-  flex: 1 1 auto;
-}
-
-.pp-exec-token-pill {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--keyline-text-secondary) 9%, transparent);
-  color: var(--pp-ink-faint);
-  font-family: var(--keyline-font-mono);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.pp-exec-chevron {
+.pp-trace-chev {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 12px;
-  font-size: 13px;
+  width: 11px;
+  font-size: 12px;
   line-height: 1;
-  color: var(--pp-ink-faint);
-  transition: transform 140ms ease, color 120ms ease;
+  opacity: 0.72;
+  transition: transform 130ms ease, opacity 120ms ease;
 }
 
-.pp-exec-chevron[data-open="true"] {
+.pp-trace-chev[data-open="true"] {
   transform: rotate(90deg);
-  color: var(--keyline-text-secondary);
+  opacity: 1;
 }
 
-.pp-exec-status-icon {
+.pp-trace-dot {
   flex: none;
-  color: var(--pp-ink-faint);
-}
-
-.pp-exec-status-icon[data-tone="ok"] {
-  color: #16a34a;
-}
-
-.pp-exec-status-icon[data-tone="warn"] {
-  color: #d97706;
-}
-
-.pp-exec-pulse {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin: 0 3px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
-  background: var(--keyline-accent, #2563eb);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--keyline-accent, #2563eb) 45%, transparent);
-  animation: pp-exec-pulse 1.5s ease-out infinite;
+  background: var(--keyline-text-secondary);
+  opacity: 0.75;
+  animation: pp-trace-breathe 1.6s ease-in-out infinite;
 }
 
-@keyframes pp-exec-pulse {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--keyline-accent, #2563eb) 45%, transparent);
-  }
-  70% {
-    box-shadow: 0 0 0 5px transparent;
-  }
-  100% {
-    box-shadow: 0 0 0 0 transparent;
-  }
+@keyframes pp-trace-breathe {
+  0%, 100% { opacity: 0.32; }
+  50% { opacity: 0.92; }
 }
 
-.pp-exec-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 9px 11px 10px;
-  min-width: 0;
-}
-
-.pp-exec-timeline {
+.pp-trace-rail {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  margin: 2px 0 3px 3px;
+  padding: 2px 0 2px 12px;
+  border-inline-start: 1px solid var(--pp-hairline-strong);
+  min-width: 0;
+}
+
+.pp-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
   margin: 0;
   padding: 0;
   list-style: none;
   min-width: 0;
 }
 
-.pp-exec-step {
-  position: relative;
+.pp-trace-item {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  column-gap: 8px;
+  grid-template-columns: 15px minmax(0, 1fr);
+  column-gap: 7px;
   align-items: start;
   min-width: 0;
 }
 
-.pp-exec-step + .pp-exec-step::before {
-  content: "";
-  position: absolute;
-  left: 8.5px;
-  top: -7px;
-  height: 7px;
-  width: 1px;
-  background: var(--pp-hairline-strong);
-}
-
-.pp-exec-step-icon {
+.pp-trace-glyph {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 20px;
-  color: var(--keyline-text-secondary);
+  width: 15px;
+  height: 18px;
+  color: var(--pp-ink-faint);
 }
 
-.pp-exec-step[data-kind="command"] .pp-exec-step-icon {
-  color: var(--keyline-text-primary);
-}
-
-.pp-exec-step[data-kind="file_change"] .pp-exec-step-icon {
-  color: #2563eb;
-}
-
-.pp-exec-step[data-kind="error"] .pp-exec-step-icon,
-.pp-exec-step[data-status="failed"] .pp-exec-step-icon {
+.pp-trace-item[data-status="failed"] > .pp-trace-glyph,
+.pp-trace-item[data-kind="error"] > .pp-trace-glyph {
   color: #dc2626;
+  opacity: 0.85;
 }
 
-.pp-exec-step-main {
+.pp-trace-item-body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 
-.pp-exec-step-head {
+.pp-trace-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 20px;
+  min-height: 18px;
   min-width: 0;
-  color: var(--keyline-text-primary);
+  color: var(--keyline-text-secondary);
   font-size: 12px;
   line-height: 1.45;
 }
 
-.pp-exec-step-btn {
+.pp-trace-row-btn {
   appearance: none;
   width: 100%;
-  padding: 2px 6px;
-  margin: -2px 0;
-  box-sizing: border-box;
+  padding: 0;
   border: 0;
-  border-radius: 6px;
   background: transparent;
   text-align: left;
   cursor: pointer;
-  transition: background-color 110ms ease;
+  transition: color 110ms ease;
 }
 
-.pp-exec-step-btn:hover {
-  background: var(--pp-row-hover);
+.pp-trace-row-btn:hover {
+  color: var(--keyline-text-primary);
 }
 
-.pp-exec-step-title {
+.pp-trace-row-text {
   min-width: 0;
   flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
 }
 
-.pp-exec-step-title[data-mono="true"] {
+.pp-trace-row-text[data-mono="true"] {
   font-family: var(--keyline-font-mono);
   font-size: 11.5px;
-  font-weight: 500;
 }
 
-.pp-exec-cmd-prompt {
-  margin-inline-end: 5px;
+.pp-trace-dollar {
+  margin-inline-end: 4px;
   color: var(--pp-ink-faint);
   user-select: none;
 }
 
-.pp-exec-step-sub {
+.pp-trace-row-sub {
   flex: 0 1 auto;
-  max-width: 180px;
+  max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3817,7 +3755,7 @@ button.pp-list-row[aria-selected="true"],
   color: var(--pp-ink-faint);
 }
 
-.pp-exec-step-right {
+.pp-trace-row-meta {
   flex: none;
   margin-inline-start: auto;
   display: inline-flex;
@@ -3825,211 +3763,155 @@ button.pp-list-row[aria-selected="true"],
   gap: 6px;
 }
 
-.pp-exec-step-dur {
+.pp-trace-dur {
   font-size: 11px;
   color: var(--pp-ink-faint);
   font-variant-numeric: tabular-nums;
 }
 
-.pp-exec-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 6px;
-  height: 17px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1;
+.pp-trace-state {
+  font-size: 11px;
+  color: var(--pp-ink-faint);
 }
 
-.pp-exec-pill[data-tone="running"] {
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 12%, transparent);
-  color: var(--keyline-accent, #2563eb);
-}
-
-.pp-exec-pill[data-tone="failed"] {
-  background: rgb(220 38 38 / 10%);
+.pp-trace-state[data-tone="failed"] {
   color: #dc2626;
 }
 
-.pp-exec-inline-toggle {
+.pp-trace-thought-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pp-trace-thought {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--pp-ink-faint);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pp-trace-thought[data-clamped="true"] {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.pp-trace-more-btn {
   appearance: none;
-  margin-inline-start: auto;
-  padding: 0 5px;
+  padding: 0;
   border: 0;
-  border-radius: 5px;
   background: transparent;
   color: var(--pp-ink-faint);
   font-size: 11px;
   cursor: pointer;
 }
 
-.pp-exec-inline-toggle:hover {
-  background: var(--pp-row-hover);
-  color: var(--keyline-text-primary);
-}
-
-.pp-exec-thought-text {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.58;
+.pp-trace-more-btn:hover {
   color: var(--keyline-text-secondary);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  -webkit-user-select: text;
-  user-select: text;
 }
 
-.pp-exec-thought-text[data-clamped="true"] {
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.pp-exec-file-list {
+.pp-trace-files {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
-  padding-top: 1px;
+  gap: 3px 10px;
 }
 
-.pp-exec-file-chip {
+.pp-trace-file {
   display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  align-items: baseline;
+  gap: 4px;
   max-width: 100%;
-  padding: 2px 7px 2px 5px;
-  border-radius: 6px;
-  background: var(--pp-paper-bg);
-  border: 1px solid var(--pp-hairline);
   font-family: var(--keyline-font-mono);
   font-size: 11px;
-  color: var(--keyline-text-primary);
-}
-
-.pp-exec-file-badge {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.pp-exec-file-badge[data-tone="add"] {
-  background: rgb(22 163 74 / 12%);
-  color: #15803d;
-}
-
-.pp-exec-file-badge[data-tone="update"] {
-  background: rgb(37 99 235 / 11%);
-  color: #1d4ed8;
-}
-
-.pp-exec-file-badge[data-tone="delete"] {
-  background: rgb(220 38 38 / 11%);
-  color: #b91c1c;
-}
-
-.pp-exec-file-path {
-  min-width: 0;
+  color: var(--pp-ink-faint);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pp-exec-plan-list {
+.pp-trace-file-mark {
+  flex: none;
+  font-weight: 600;
+}
+
+.pp-trace-file-mark[data-tone="add"] { color: #16a34a; }
+.pp-trace-file-mark[data-tone="update"] { color: var(--keyline-text-secondary); }
+.pp-trace-file-mark[data-tone="delete"] { color: #dc2626; }
+
+.pp-trace-plan {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   margin: 0;
-  padding: 2px 0 0;
+  padding: 0;
   list-style: none;
 }
 
-.pp-exec-plan-item {
+.pp-trace-plan-row {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 5px;
   font-size: 12px;
-  line-height: 1.5;
-  color: var(--keyline-text-secondary);
-}
-
-.pp-exec-plan-item[data-state="completed"] {
+  line-height: 1.48;
   color: var(--pp-ink-faint);
 }
 
-.pp-exec-plan-item[data-state="in_progress"] {
-  color: var(--keyline-text-primary);
-  font-weight: 500;
+.pp-trace-plan-row[data-state="in_progress"] {
+  color: var(--keyline-text-secondary);
 }
 
-.pp-exec-plan-mark {
+.pp-trace-plan-mark {
   flex: none;
-  width: 12px;
+  width: 11px;
+  font-size: 10.5px;
   text-align: center;
-  font-size: 11px;
 }
 
-.pp-exec-plan-item[data-state="completed"] .pp-exec-plan-mark {
-  color: #16a34a;
-}
-
-.pp-exec-plan-item[data-state="in_progress"] .pp-exec-plan-mark {
-  color: var(--keyline-accent, #2563eb);
-}
-
-.pp-exec-error-box {
-  padding: 7px 10px;
-  border-radius: 7px;
-  background: rgb(220 38 38 / 6%);
-  color: #b91c1c;
+.pp-trace-err-text {
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.5;
+  color: #b91c1c;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   -webkit-user-select: text;
   user-select: text;
 }
 
-.pp-exec-detail-tray {
+.pp-trace-output {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   margin-top: 2px;
   min-width: 0;
 }
 
-.pp-exec-kv-block {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.pp-exec-kv-label {
-  font-size: 10.5px;
-  font-weight: 500;
+.pp-trace-output-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
   color: var(--pp-ink-faint);
 }
 
-.pp-exec-pre {
+.pp-trace-pre {
   margin: 0;
-  padding: 7px 9px;
-  border-radius: 7px;
-  background: var(--pp-paper-bg);
-  border: 1px solid var(--pp-hairline);
-  color: var(--keyline-text-primary);
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
   font-family: var(--keyline-font-mono);
   font-size: 11px;
-  line-height: 1.52;
-  max-height: 210px;
+  line-height: 1.5;
+  max-height: 180px;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -4038,89 +3920,32 @@ button.pp-list-row[aria-selected="true"],
   user-select: text;
 }
 
-.pp-exec-pre-cmd {
-  background: color-mix(in srgb, var(--pp-surface-subtle) 65%, var(--pp-paper-bg));
-  color: var(--keyline-text-secondary);
+.pp-trace-pre-muted {
+  color: var(--pp-ink-faint);
 }
 
-.pp-exec-pre-err {
-  border-color: rgb(220 38 38 / 22%);
-  background: rgb(220 38 38 / 5%);
+.pp-trace-pre-err {
   color: #b91c1c;
+  background: rgb(220 38 38 / 5%);
 }
 
-.pp-exec-empty-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--keyline-text-secondary);
-}
-
-.pp-exec-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  padding-top: 7px;
-  border-top: 1px solid var(--pp-hairline);
-  font-size: 11px;
-  color: var(--pp-ink-faint);
-}
-
-.pp-exec-meta-items {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  min-width: 0;
-}
-
-.pp-exec-meta-mono {
-  font-family: var(--keyline-font-mono);
-  font-size: 10.5px;
-}
-
-.pp-exec-raw-toggle {
-  appearance: none;
-  flex: none;
-  padding: 1px 6px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--keyline-text-secondary);
-  font-size: 11px;
-  cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
-}
-
-.pp-exec-raw-toggle:hover {
-  background: var(--pp-row-hover);
-  color: var(--keyline-text-primary);
-}
-
-.pp-exec-raw-drawer {
-  min-width: 0;
-}
-
-.pp-exec-raw-pre {
-  max-height: 180px;
-  font-size: 10.5px;
-  color: var(--keyline-text-secondary);
-}
-
-.pp-exec-detail-muted {
+.pp-trace-muted {
   font-size: 11.5px;
   color: var(--pp-ink-faint);
 }
 
-.pp-exec-detail-inline-err {
-  flex-direction: row;
-  align-items: center;
-  font-size: 11.5px;
-  color: var(--keyline-text-secondary);
+.pp-trace-diag {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding-top: 2px;
+  min-width: 0;
+}
+
+.pp-trace-diag > .pp-trace-pre {
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .pp-xray-trace-wrap {
@@ -6587,32 +6412,15 @@ button.pp-list-row[aria-selected="true"],
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-engine-search-clear:hover {
     background: rgb(255 255 255 / 18%);
   }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-status-icon[data-tone="ok"] {
-    color: #4ade80;
-  }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-status-icon[data-tone="warn"] {
-    color: #fbbf24;
-  }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-step[data-kind="file_change"] .pp-exec-step-icon {
-    color: #60a5fa;
-  }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-step[data-kind="error"] .pp-exec-step-icon,
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-step[data-status="failed"] .pp-exec-step-icon,
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-pill[data-tone="failed"],
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-error-box,
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-pre-err {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-item[data-status="failed"] > .pp-trace-glyph,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-item[data-kind="error"] > .pp-trace-glyph,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-state[data-tone="failed"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-err-text,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-pre-err,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-file-mark[data-tone="delete"] {
     color: #f87171;
   }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-file-badge[data-tone="add"] {
-    color: #4ade80;
-  }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-file-badge[data-tone="update"] {
-    color: #60a5fa;
-  }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-file-badge[data-tone="delete"] {
-    color: #f87171;
-  }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-exec-plan-item[data-state="completed"] .pp-exec-plan-mark {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-file-mark[data-tone="add"] {
     color: #4ade80;
   }
 }
@@ -6649,39 +6457,16 @@ button.pp-list-row[aria-selected="true"],
   background: rgb(255 255 255 / 18%);
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-status-icon[data-tone="ok"] {
-  color: #4ade80;
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-status-icon[data-tone="warn"] {
-  color: #fbbf24;
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-step[data-kind="file_change"] .pp-exec-step-icon {
-  color: #60a5fa;
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-step[data-kind="error"] .pp-exec-step-icon,
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-step[data-status="failed"] .pp-exec-step-icon,
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-pill[data-tone="failed"],
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-error-box,
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-pre-err {
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-item[data-status="failed"] > .pp-trace-glyph,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-item[data-kind="error"] > .pp-trace-glyph,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-state[data-tone="failed"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-err-text,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-pre-err,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-file-mark[data-tone="delete"] {
   color: #f87171;
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-file-badge[data-tone="add"] {
-  color: #4ade80;
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-file-badge[data-tone="update"] {
-  color: #60a5fa;
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-file-badge[data-tone="delete"] {
-  color: #f87171;
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-exec-plan-item[data-state="completed"] .pp-exec-plan-mark {
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-file-mark[data-tone="add"] {
   color: #4ade80;
 }
 

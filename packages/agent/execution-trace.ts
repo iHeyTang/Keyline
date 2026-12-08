@@ -1332,6 +1332,18 @@ export function formatElapsedDuration(seconds: number): string {
   return rem === 0 ? `${minutes} 分钟` : `${minutes} 分 ${rem} 秒`;
 }
 
+export function hasMeaningfulExecutionSteps(
+  trace: ParsedExecutionTrace,
+  runStatus?: Run["status"],
+): boolean {
+  return trace.steps.some((step) => {
+    // Failed runs already render a dedicated error disclosure below; only show the
+    // execution trace when real intermediate steps (thinking, commands, edits, tools) ran.
+    if (step.kind === "error" && runStatus === "failed") return false;
+    return true;
+  });
+}
+
 export function summarizeExecutionTrace(
   run: Pick<Run, "status" | "phase" | "createdAt" | "updatedAt">,
   trace: ParsedExecutionTrace,
@@ -1342,24 +1354,22 @@ export function summarizeExecutionTrace(
   const seconds = run.createdAt !== undefined && endMs !== undefined
     ? Math.max(0, Math.floor((endMs - run.createdAt) / 1000))
     : undefined;
-  const durationPart = seconds !== undefined ? `用时 ${formatElapsedDuration(seconds)}` : undefined;
+  const durationPart = seconds !== undefined && seconds > 0 ? formatElapsedDuration(seconds) : undefined;
 
   if (running) {
     const active = [...trace.steps].reverse().find((s) => s.status === "running");
-    let head = "正在执行";
+    let head = "思考中";
     if (active) {
-      if (active.kind === "command") head = `正在运行 ${truncateText(active.title, 40)}`;
+      if (active.kind === "command") head = `正在运行 ${truncateText(active.title, 44)}`;
       else if (active.kind === "file_change") head = `正在${active.title}`;
       else if (active.kind === "file_read") head = `正在${active.title}`;
       else if (active.kind === "web_search") head = active.title;
-      else if (active.kind === "thinking") head = "正在思考";
+      else if (active.kind === "thinking") head = "思考中";
       else head = active.title;
     } else if (run.phase === "answer") {
-      head = "正在生成回复";
-    } else {
-      head = "正在思考";
+      head = "正在回复";
     }
-    return [head, durationPart].filter(Boolean).join(" · ");
+    return seconds !== undefined && seconds >= 2 ? `${head} · ${formatElapsedDuration(seconds)}` : `${head}…`;
   }
 
   let thoughtCount = 0;
@@ -1368,7 +1378,6 @@ export function summarizeExecutionTrace(
   let fileReadCount = 0;
   let webSearchCount = 0;
   let otherToolCount = 0;
-  let errorCount = 0;
 
   for (const step of trace.steps) {
     switch (step.kind) {
@@ -1382,29 +1391,25 @@ export function summarizeExecutionTrace(
       case "plan":
         otherToolCount += 1;
         break;
-      case "error": errorCount += 1; break;
-      case "terminal": break;
+      case "error":
+      case "terminal":
+        break;
     }
   }
 
   const parts: string[] = [];
-  if (run.status === "failed") {
-    parts.push("执行中断");
-  } else if (run.status === "stopped") {
-    parts.push("已停止");
-  } else if (run.status === "interrupted") {
-    parts.push("运行中断");
-  }
-
   if (commandCount > 0) parts.push(`运行 ${commandCount} 条命令`);
   if (fileChangeCount > 0) parts.push(`修改 ${fileChangeCount} 个文件`);
   if (fileReadCount > 0) parts.push(`查阅 ${fileReadCount} 处文件`);
   if (webSearchCount > 0) parts.push(`搜索 ${webSearchCount} 次网页`);
   if (otherToolCount > 0) parts.push(`调用 ${otherToolCount} 个工具`);
-  if (parts.length === 0 && thoughtCount > 0) parts.push("已思考");
-  if (parts.length === 0 && errorCount > 0) parts.push(`${errorCount} 项异常`);
-  if (parts.length === 0) parts.push("执行过程");
 
+  if (parts.length === 0 && thoughtCount > 0) {
+    return durationPart ? `已思考 ${durationPart}` : "已思考";
+  }
+  if (parts.length === 0) {
+    return durationPart ? `执行过程 · ${durationPart}` : "执行过程";
+  }
   if (durationPart) parts.push(durationPart);
   return parts.join(" · ");
 }

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildRunExecutionTrace,
+  hasMeaningfulExecutionSteps,
   parseCliLogsToTrace,
   parseStructuredCliLine,
   stripAnsi,
@@ -25,9 +26,16 @@ test("Codex CLI simple turn extracts session and token usage without duplicating
   assert.equal(trace.structuredFromLogs, true);
   assert.equal(trace.sessionId, "01a253ac-7050-7492-b6c5-affb895e3b73");
   assert.equal(trace.steps.length, 0);
+  assert.equal(hasMeaningfulExecutionSteps(trace, "completed"), false);
   assert.equal(trace.usage?.inputTokens, 31786);
   assert.equal(trace.usage?.cachedInputTokens, 8576);
   assert.equal(trace.usage?.outputTokens, 21);
+
+  // Immediately failed run with only an error should not show redundant trace above AgentRunError
+  const failedOnlyTrace = parseCliLogsToTrace([
+    { seq: 1, stream: "stdout", line: JSON.stringify({ type: "turn.failed", error: { message: "model not found" } }) },
+  ]);
+  assert.equal(hasMeaningfulExecutionSteps(failedOnlyTrace, "failed"), false);
 });
 
 test("Codex CLI multi-step execution visualizes reasoning, commands, file changes, MCP, search, and todo list", () => {
@@ -66,9 +74,10 @@ test("Codex CLI multi-step execution visualizes reasoning, commands, file change
     { status: "completed", createdAt: 1000, updatedAt: 7000 },
     trace,
   );
+  assert.equal(hasMeaningfulExecutionSteps(trace, "completed"), true);
   assert.ok(summary.includes("运行 2 条命令"));
   assert.ok(summary.includes("修改 2 个文件"));
-  assert.ok(summary.includes("用时 6 秒"));
+  assert.ok(summary.includes("6 秒"));
 });
 
 test("Claude Code stream-json parses init, thinking, Bash/Edit/Read tool_use + tool_result, and result usage", () => {

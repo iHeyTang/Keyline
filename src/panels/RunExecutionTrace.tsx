@@ -4,7 +4,7 @@ import { Button } from "../../packages/ui/index.js";
 import type { Run, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
   buildRunExecutionTrace,
-  formatCompactTokens,
+  hasMeaningfulExecutionSteps,
   stripAnsi,
   summarizeExecutionTrace,
   type ExecutionStep,
@@ -12,7 +12,6 @@ import {
   type FileChangeItem,
 } from "../../packages/agent/execution-trace.ts";
 import { getAgentToolPresentation } from "./agent-tool-presentation";
-import { providerDisplayLabel } from "./runtime-provider-picker";
 import type { CliLogEntry } from "./PaperclipViews";
 
 export interface RunExecutionTraceProps {
@@ -22,102 +21,77 @@ export interface RunExecutionTraceProps {
   finalReplyText?: string;
   onLoadLogs?: (runId: string) => void;
   onOpenLink: (url: string) => void;
-  compact?: boolean;
+  /** Only enabled in Task X-Ray / Inspector drawers where raw diagnostic logs are useful */
+  showDiagnostics?: boolean;
 }
 
-function StepKindIcon({ kind }: { kind: ExecutionStepKind }) {
+function StepGlyph({ kind }: { kind: ExecutionStepKind }) {
   switch (kind) {
     case "thinking":
       return (
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 2.2c2.5 0 4.4 1.7 4.4 4.1 0 1.4-.6 2.5-1.6 3.3-.4.3-.6.8-.6 1.3v.5H5.8v-.5c0-.5-.2-1-.6-1.3-1-.8-1.6-1.9-1.6-3.3C3.6 3.9 5.5 2.2 8 2.2Z" />
-          <path d="M6.2 13.4h3.6" />
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none" />
+          <circle cx="3.6" cy="8" r="1.2" fill="currentColor" stroke="none" />
+          <circle cx="12.4" cy="8" r="1.2" fill="currentColor" stroke="none" />
         </svg>
       );
     case "command":
     case "terminal":
       return (
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="m3.5 5 3.2 3-3.2 3" />
-          <path d="M8.5 11.2h4" />
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m3.8 5.2 3 2.8-3 2.8" />
+          <path d="M8.5 11h3.7" />
         </svg>
       );
     case "file_change":
       return (
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M9.5 2.5H4.8A1.3 1.3 0 0 0 3.5 3.8v8.4a1.3 1.3 0 0 0 1.3 1.3h6.4a1.3 1.3 0 0 0 1.3-1.3V5.5L9.5 2.5Z" />
           <path d="M9.5 2.5v3h3" />
-          <path d="M6.2 9.5h3.6M8 7.7v3.6" />
+          <path d="M6.4 9.6h3.2M8 8v3.2" />
         </svg>
       );
     case "file_read":
       return (
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M9.5 2.5H4.8A1.3 1.3 0 0 0 3.5 3.8v8.4a1.3 1.3 0 0 0 1.3 1.3h6.4a1.3 1.3 0 0 0 1.3-1.3V5.5L9.5 2.5Z" />
-          <path d="M6 8.2h4M6 10.6h2.6" />
+          <path d="M6 8.3h4M6 10.7h2.5" />
         </svg>
       );
     case "web_search":
       return (
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="7.2" cy="7.2" r="4.2" />
-          <path d="m10.4 10.4 3.1 3.1" />
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="7.2" cy="7.2" r="4" />
+          <path d="m10.3 10.3 3 3" />
         </svg>
       );
     case "plan":
       return (
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M6.8 4.2h6.2M6.8 8h6.2M6.8 11.8h6.2" />
-          <path d="m2.7 4.2 1 1 1.7-1.8M2.7 8l1 1 1.7-1.8M3.3 11.8h.8" />
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6.8 4.4h6M6.8 8h6M6.8 11.6h6" />
+          <path d="m2.8 4.4 1 1 1.6-1.7M2.8 8l1 1 1.6-1.7M3.4 11.6h.8" />
         </svg>
       );
     case "mcp":
       return (
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M6 2.8v3.1M10 2.8v3.1M4.3 5.9h7.4v1.7a3.7 3.7 0 0 1-7.4 0V5.9ZM8 11.3v2.3" />
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6 3v2.9M10 3v2.9M4.5 5.9h7v1.6a3.5 3.5 0 0 1-7 0V5.9ZM8 11v2.2" />
         </svg>
       );
     case "error":
       return (
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="8" cy="8" r="5.6" />
-          <path d="M8 5v3.4M8 10.8v.1" />
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.3" />
+          <path d="M8 5.2v3.1M8 10.7v.1" />
         </svg>
       );
     default:
       return (
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M9.9 2.7a3.2 3.2 0 0 0-4.1 4.2L2.8 9.9a1.6 1.6 0 0 0 2.3 2.3l3-3a3.2 3.2 0 0 0 4.2-4.1l-1.9 1.9-2.2-.6-.6-2.2 2.3-1.5Z" />
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M9.8 2.8a3.1 3.1 0 0 0-4 4.1L2.9 9.8a1.5 1.5 0 0 0 2.2 2.2l2.9-2.9a3.1 3.1 0 0 0 4.1-4l-1.8 1.8-2.1-.6-.6-2.1 2.2-1.4Z" />
         </svg>
       );
   }
-}
-
-function StatusGlyph({ status }: { status: Run["status"] }) {
-  if (status === "running") {
-    return <span className="pp-exec-pulse" aria-hidden="true" />;
-  }
-  if (status === "failed") {
-    return (
-      <svg className="pp-exec-status-icon" data-tone="warn" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-        <circle cx="8" cy="8" r="5.5" />
-        <path d="M8 5.1v3.2M8 10.8v.1" />
-      </svg>
-    );
-  }
-  if (status === "stopped" || status === "interrupted") {
-    return (
-      <svg className="pp-exec-status-icon" data-tone="muted" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-        <circle cx="8" cy="8" r="5.5" />
-        <rect x="6" y="6" width="4" height="4" rx="0.8" fill="currentColor" stroke="none" />
-      </svg>
-    );
-  }
-  return (
-    <svg className="pp-exec-status-icon" data-tone="ok" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="m3.6 8.3 2.8 2.8 6-6.2" />
-    </svg>
-  );
 }
 
 function formatPrettyJson(raw?: string): string {
@@ -133,25 +107,23 @@ function formatPrettyJson(raw?: string): string {
   return trimmed;
 }
 
-function fileChangeBadge(kind: FileChangeItem["kind"]): { symbol: string; label: string; tone: string } {
+function fileChangeSymbol(kind: FileChangeItem["kind"]): { symbol: string; tone: string } {
   switch (kind) {
-    case "add": return { symbol: "+", label: "新增", tone: "add" };
-    case "delete": return { symbol: "−", label: "删除", tone: "delete" };
-    case "rename": return { symbol: "→", label: "重命名", tone: "update" };
-    default: return { symbol: "~", label: "修改", tone: "update" };
+    case "add": return { symbol: "+", tone: "add" };
+    case "delete": return { symbol: "−", tone: "delete" };
+    case "rename": return { symbol: "→", tone: "update" };
+    default: return { symbol: "~", tone: "update" };
   }
 }
 
-function stepDurationLabel(step: ExecutionStep): string | undefined {
+function stepDurationShort(step: ExecutionStep): string | undefined {
   if (step.startedAt === undefined || step.finishedAt === undefined) return undefined;
-  const ms = Math.max(0, step.finishedAt - step.startedAt);
-  if (ms < 1_000) return undefined;
-  const secs = Math.round(ms / 1000);
-  if (secs < 60) return `${secs}s`;
-  return `${Math.floor(secs / 60)}m ${secs % 60}s`;
+  const secs = Math.floor(Math.max(0, step.finishedAt - step.startedAt) / 1000);
+  if (secs < 1) return undefined;
+  return secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m${secs % 60}s`;
 }
 
-function ExecutionStepRow({
+function TraceStepItem({
   runId,
   step,
   onOpenLink,
@@ -160,8 +132,7 @@ function ExecutionStepRow({
   step: ExecutionStep;
   onOpenLink: (url: string) => void;
 }) {
-  const autoOpenError = step.status === "failed" && step.kind === "command" && Boolean(step.output || step.error);
-  const [expanded, setExpanded] = useState(autoOpenError);
+  const [expanded, setExpanded] = useState(false);
   const [deferredRead, setDeferredRead] = useState<{ output: string } | { error: string } | undefined>();
   const readingDeferred = useRef(false);
 
@@ -184,60 +155,50 @@ function ExecutionStepRow({
     })();
   }, [expanded, isDeferredTool, step.tool, deferredRead, runId]);
 
-  const duration = stepDurationLabel(step);
+  const duration = stepDurationShort(step);
 
-  // 1. Thinking / Reasoning step
+  // Quiet inline reasoning prose — no redundant "思考过程" header line
   if (step.kind === "thinking") {
     const text = step.detail?.trim() ?? "";
-    const isLong = text.length > 180 || text.split(/\r?\n/).length > 3;
+    if (!text) return null;
+    const isLong = text.length > 160 || text.split(/\r?\n/).length > 2;
     return (
-      <li className="pp-exec-step" data-kind="thinking" data-status={step.status}>
-        <span className="pp-exec-step-icon">
-          <StepKindIcon kind="thinking" />
+      <li className="pp-trace-item" data-kind="thinking" data-status={step.status}>
+        <span className="pp-trace-glyph">
+          <StepGlyph kind="thinking" />
         </span>
-        <div className="pp-exec-step-main">
-          <div className="pp-exec-step-head">
-            <span className="pp-exec-step-title">{step.title}</span>
-            {step.status === "running" && <span className="pp-exec-pill" data-tone="running">思考中</span>}
-            {duration && <span className="pp-exec-step-dur">{duration}</span>}
+        <div className="pp-trace-item-body">
+          <div className="pp-trace-thought-wrap">
+            <p className="pp-trace-thought" data-clamped={(isLong && !expanded) || undefined}>
+              {text}
+            </p>
             {isLong && (
               <button
                 type="button"
-                className="pp-exec-inline-toggle"
+                className="pp-trace-more-btn"
                 onClick={() => setExpanded((prev) => !prev)}
               >
                 {expanded ? "收起" : "展开"}
               </button>
             )}
           </div>
-          {text && (
-            <p
-              className="pp-exec-thought-text"
-              data-clamped={(isLong && !expanded) || undefined}
-            >
-              {text}
-            </p>
-          )}
         </div>
       </li>
     );
   }
 
-  // 2. Plan / Checklist step
+  // Quiet inline plan / checklist
   if (step.kind === "plan" && step.planItems && step.planItems.length > 0) {
     return (
-      <li className="pp-exec-step" data-kind="plan" data-status={step.status}>
-        <span className="pp-exec-step-icon">
-          <StepKindIcon kind="plan" />
+      <li className="pp-trace-item" data-kind="plan" data-status={step.status}>
+        <span className="pp-trace-glyph">
+          <StepGlyph kind="plan" />
         </span>
-        <div className="pp-exec-step-main">
-          <div className="pp-exec-step-head">
-            <span className="pp-exec-step-title">{step.title}</span>
-          </div>
-          <ul className="pp-exec-plan-list">
+        <div className="pp-trace-item-body">
+          <ul className="pp-trace-plan">
             {step.planItems.map((item, idx) => (
-              <li key={`${idx}-${item.text}`} className="pp-exec-plan-item" data-state={item.status}>
-                <span className="pp-exec-plan-mark" aria-hidden="true">
+              <li key={`${idx}-${item.text}`} className="pp-trace-plan-row" data-state={item.status}>
+                <span className="pp-trace-plan-mark" aria-hidden="true">
                   {item.status === "completed" ? "✓" : item.status === "in_progress" ? "●" : "○"}
                 </span>
                 <span>{item.text}</span>
@@ -249,26 +210,22 @@ function ExecutionStepRow({
     );
   }
 
-  // 3. Error step
+  // Error step (only shown if non-redundant)
   if (step.kind === "error") {
+    const msg = step.detail || step.error;
+    if (!msg) return null;
     return (
-      <li className="pp-exec-step" data-kind="error" data-status="failed">
-        <span className="pp-exec-step-icon">
-          <StepKindIcon kind="error" />
+      <li className="pp-trace-item" data-kind="error" data-status="failed">
+        <span className="pp-trace-glyph">
+          <StepGlyph kind="error" />
         </span>
-        <div className="pp-exec-step-main">
-          <div className="pp-exec-step-head">
-            <span className="pp-exec-step-title">{step.title}</span>
-          </div>
-          {(step.detail || step.error) && (
-            <div className="pp-exec-error-box">{step.detail || step.error}</div>
-          )}
+        <div className="pp-trace-item-body">
+          <div className="pp-trace-err-text">{msg}</div>
         </div>
       </li>
     );
   }
 
-  // 4. Command / File Change / File Read / Web Search / MCP / Generic Tool / Terminal
   const hasRichWebSearch = step.kind === "web_search"
     && step.tool
     && step.tool.name === "web_search"
@@ -281,27 +238,23 @@ function ExecutionStepRow({
     || (step.kind !== "command" && step.kind !== "file_change" && step.input?.trim()),
   );
 
-  const headContent = (
+  const rowLabel = (
     <>
-      <span className="pp-exec-step-title" data-mono={step.kind === "command" || undefined}>
-        {step.kind === "command" && <span className="pp-exec-cmd-prompt" aria-hidden="true">$</span>}
+      <span className="pp-trace-row-text" data-mono={step.kind === "command" || undefined}>
+        {step.kind === "command" && <span className="pp-trace-dollar" aria-hidden="true">$</span>}
         {step.title}
       </span>
-      {step.subtitle && <span className="pp-exec-step-sub">{step.subtitle}</span>}
-      <span className="pp-exec-step-right">
-        {step.status === "running" && (
-          <span className="pp-exec-pill" data-tone="running">运行中</span>
-        )}
+      {step.subtitle && <span className="pp-trace-row-sub">{step.subtitle}</span>}
+      <span className="pp-trace-row-meta">
+        {step.status === "running" && <span className="pp-trace-state" data-tone="running">运行中</span>}
         {step.status === "failed" && (
-          <span className="pp-exec-pill" data-tone="failed">
+          <span className="pp-trace-state" data-tone="failed">
             {step.exitCode !== undefined ? `退出 ${step.exitCode}` : "失败"}
           </span>
         )}
-        {duration && step.status !== "running" && (
-          <span className="pp-exec-step-dur">{duration}</span>
-        )}
+        {duration && step.status !== "running" && <span className="pp-trace-dur">{duration}</span>}
         {hasDetails && (
-          <span className="pp-exec-chevron" data-open={expanded || undefined} aria-hidden="true">›</span>
+          <span className="pp-trace-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
         )}
       </span>
     </>
@@ -315,7 +268,7 @@ function ExecutionStepRow({
       if (!step.tool.outputDeferred || loadedOutput !== undefined) {
         const Details = pres.Details;
         detailNode = (
-          <div className="pp-exec-detail-tray">
+          <div className="pp-trace-output">
             <Details
               tool={loadedOutput !== undefined ? { ...step.tool, output: loadedOutput } : step.tool}
               onOpenLink={onOpenLink}
@@ -324,25 +277,23 @@ function ExecutionStepRow({
         );
       } else if (deferredRead && "error" in deferredRead) {
         detailNode = (
-          <div className="pp-exec-detail-tray pp-exec-detail-inline-err">
+          <div className="pp-trace-output pp-trace-output-inline">
             <span>{deferredRead.error}</span>
             <Button variant="text" size="small" onClick={() => setDeferredRead(undefined)}>重试</Button>
           </div>
         );
       } else {
-        detailNode = <div className="pp-exec-detail-tray pp-exec-detail-muted">正在读取搜索结果…</div>;
+        detailNode = <div className="pp-trace-output pp-trace-muted">正在读取…</div>;
       }
     } else if (step.kind === "command" || step.kind === "terminal") {
       detailNode = (
-        <div className="pp-exec-detail-tray">
+        <div className="pp-trace-output">
           {step.command && step.command.includes("\n") && (
-            <pre className="pp-exec-pre pp-exec-pre-cmd">{step.command}</pre>
+            <pre className="pp-trace-pre pp-trace-pre-muted">{step.command}</pre>
           )}
-          {step.output?.trim() && (
-            <pre className="pp-exec-pre">{step.output.trim()}</pre>
-          )}
+          {step.output?.trim() && <pre className="pp-trace-pre">{step.output.trim()}</pre>}
           {step.error?.trim() && (!step.output?.trim() || !step.output.includes(step.error)) && (
-            <pre className="pp-exec-pre pp-exec-pre-err">{step.error.trim()}</pre>
+            <pre className="pp-trace-pre pp-trace-pre-err">{step.error.trim()}</pre>
           )}
         </div>
       );
@@ -350,57 +301,42 @@ function ExecutionStepRow({
       const inputPretty = formatPrettyJson(step.input);
       const outputPretty = formatPrettyJson(step.output);
       detailNode = (
-        <div className="pp-exec-detail-tray">
-          {inputPretty && (
-            <div className="pp-exec-kv-block">
-              <span className="pp-exec-kv-label">参数</span>
-              <pre className="pp-exec-pre">{inputPretty}</pre>
-            </div>
-          )}
-          {outputPretty && (
-            <div className="pp-exec-kv-block">
-              <span className="pp-exec-kv-label">输出</span>
-              <pre className="pp-exec-pre">{outputPretty}</pre>
-            </div>
-          )}
-          {step.error?.trim() && (
-            <div className="pp-exec-kv-block">
-              <span className="pp-exec-kv-label">错误</span>
-              <pre className="pp-exec-pre pp-exec-pre-err">{step.error.trim()}</pre>
-            </div>
-          )}
+        <div className="pp-trace-output">
+          {inputPretty && <pre className="pp-trace-pre pp-trace-pre-muted">{inputPretty}</pre>}
+          {outputPretty && <pre className="pp-trace-pre">{outputPretty}</pre>}
+          {step.error?.trim() && <pre className="pp-trace-pre pp-trace-pre-err">{step.error.trim()}</pre>}
         </div>
       );
     }
   }
 
   return (
-    <li className="pp-exec-step" data-kind={step.kind} data-status={step.status}>
-      <span className="pp-exec-step-icon">
-        <StepKindIcon kind={step.kind} />
+    <li className="pp-trace-item" data-kind={step.kind} data-status={step.status}>
+      <span className="pp-trace-glyph">
+        <StepGlyph kind={step.kind} />
       </span>
-      <div className="pp-exec-step-main">
+      <div className="pp-trace-item-body">
         {hasDetails ? (
           <button
             type="button"
-            className="pp-exec-step-head pp-exec-step-btn"
+            className="pp-trace-row pp-trace-row-btn"
             aria-expanded={expanded}
             onClick={() => setExpanded((prev) => !prev)}
           >
-            {headContent}
+            {rowLabel}
           </button>
         ) : (
-          <div className="pp-exec-step-head">{headContent}</div>
+          <div className="pp-trace-row">{rowLabel}</div>
         )}
 
         {step.kind === "file_change" && step.files && step.files.length > 0 && (
-          <div className="pp-exec-file-list">
+          <div className="pp-trace-files">
             {step.files.map((f, idx) => {
-              const badge = fileChangeBadge(f.kind);
+              const mark = fileChangeSymbol(f.kind);
               return (
-                <span key={`${idx}-${f.path}`} className="pp-exec-file-chip" title={`${badge.label}: ${f.path}`}>
-                  <span className="pp-exec-file-badge" data-tone={badge.tone}>{badge.symbol}</span>
-                  <span className="pp-exec-file-path">{f.path}</span>
+                <span key={`${idx}-${f.path}`} className="pp-trace-file">
+                  <span className="pp-trace-file-mark" data-tone={mark.tone}>{mark.symbol}</span>
+                  <span>{f.path}</span>
                 </span>
               );
             })}
@@ -415,12 +351,11 @@ function ExecutionStepRow({
 
 export function RunExecutionTrace({
   run,
-  provider,
   cliLogs,
   finalReplyText,
   onLoadLogs,
   onOpenLink,
-  compact = false,
+  showDiagnostics = false,
 }: RunExecutionTraceProps) {
   const running = run.status === "running";
   const [now, setNow] = useState(Date.now);
@@ -440,15 +375,13 @@ export function RunExecutionTrace({
   );
 
   const isExternalRuntime = Boolean(run.runtimeKind && run.runtimeKind !== "builtin_api");
-  const open = manualOpen !== null ? manualOpen : running;
 
-  // Hydrate persisted CLI logs once for historical runs that lack structured usage/steps,
-  // or whenever the user opens the trace on an external runtime run.
+  // Silently hydrate persisted CLI logs for older runs that may contain tool/command steps
+  // recorded before structured DB persistence; if none exist, nothing renders.
   const shouldHydrateHistorical = Boolean(
     !running
     && isExternalRuntime
     && cliLogs === undefined
-    && !run.usage
     && run.tools.length === 0
     && !(run.thinking?.length),
   );
@@ -457,13 +390,12 @@ export function RunExecutionTrace({
     if (!onLoadLogs || cliLogs !== undefined || requestedLogsRef.current) return;
     const hasLogsToFetch = isExternalRuntime || (run.cliLogCount ?? 0) > 0;
     if (!hasLogsToFetch) return;
-    if (open || showRawLogs || shouldHydrateHistorical) {
+    if (shouldHydrateHistorical || showRawLogs) {
       requestedLogsRef.current = true;
       onLoadLogs(run.id);
     }
-  }, [onLoadLogs, cliLogs, isExternalRuntime, run.cliLogCount, run.id, open, showRawLogs, shouldHydrateHistorical]);
+  }, [onLoadLogs, cliLogs, isExternalRuntime, run.cliLogCount, run.id, shouldHydrateHistorical, showRawLogs]);
 
-  // Reset fetch guard if run switches from running -> finished so final logs can be fetched if expanded
   const prevStatusRef = useRef(run.status);
   useEffect(() => {
     if (prevStatusRef.current === "running" && run.status !== "running") {
@@ -472,86 +404,64 @@ export function RunExecutionTrace({
     prevStatusRef.current = run.status;
   }, [run.status]);
 
-  // Visibility check: show for running turns, any turn with steps, external engines, or turns with usage/logs
-  const hasVisibleContent = running
-    || trace.steps.length > 0
-    || isExternalRuntime
-    || trace.hasRawLogs
-    || run.status === "failed"
-    || Boolean(trace.usage);
-
-  if (!hasVisibleContent) return null;
-
-  const summaryText = summarizeExecutionTrace(run, trace, now);
-  const engineLabel = provider
-    ? providerDisplayLabel(provider)
-    : run.runtimeKind === "acp_local"
-      ? "ACP 引擎"
-      : run.runtimeKind === "cli_process"
-        ? "本地 CLI"
-        : "内置 API";
-
-  const tokenPill = trace.usage && (trace.usage.inputTokens !== undefined || trace.usage.outputTokens !== undefined)
-    ? `${formatCompactTokens(trace.usage.inputTokens ?? 0)} → ${formatCompactTokens(trace.usage.outputTokens ?? 0)} tok`
-    : undefined;
-
-  const usageTooltip = trace.usage
-    ? [
-      trace.usage.inputTokens !== undefined ? `输入 ${trace.usage.inputTokens.toLocaleString()} tokens` : null,
-      trace.usage.cachedInputTokens ? `缓存命中 ${trace.usage.cachedInputTokens.toLocaleString()}` : null,
-      trace.usage.outputTokens !== undefined ? `输出 ${trace.usage.outputTokens.toLocaleString()} tokens` : null,
-      trace.usage.reasoningTokens ? `推理 ${trace.usage.reasoningTokens.toLocaleString()}` : null,
-      trace.usage.costUsd ? `费用 $${trace.usage.costUsd.toFixed(4)}` : null,
-    ].filter(Boolean).join(" · ")
-    : undefined;
-
-  const shortSession = trace.sessionId ? trace.sessionId.slice(0, 8) : undefined;
-  const rawLogLines = cliLogs ?? [];
-  const hasMetaFooter = Boolean(
-    trace.model
-    || shortSession
-    || usageTooltip
-    || trace.hasRawLogs
-    || isExternalRuntime,
+  const visibleSteps = useMemo(
+    () => trace.steps.filter((step) => {
+      if (step.kind === "error" && run.status === "failed" && !showDiagnostics) return false;
+      if (step.kind === "thinking" && !step.detail?.trim()) return false;
+      return true;
+    }),
+    [trace.steps, run.status, showDiagnostics],
   );
 
+  const meaningful = hasMeaningfulExecutionSteps(trace, run.status);
+
+  // In normal chat: hide completely when finished with zero actual reasoning/tool/command steps!
+  if (!running && !meaningful && !(showDiagnostics && trace.hasRawLogs)) {
+    return null;
+  }
+
+  const summaryText = summarizeExecutionTrace(run, trace, now);
+  const canExpand = visibleSteps.length > 0 || (showDiagnostics && trace.hasRawLogs);
+  const open = canExpand ? (manualOpen !== null ? manualOpen : running && visibleSteps.length > 0) : false;
+
+  // Running with no steps yet: single whisper-quiet borderless status line
+  if (running && !canExpand) {
+    return (
+      <div className="pp-trace pp-trace-live-only" role="status" aria-live="polite">
+        <span className="pp-trace-dot" aria-hidden="true" />
+        <span className="pp-trace-live-text">{summaryText}</span>
+      </div>
+    );
+  }
+
+  const rawLogLines = cliLogs ?? [];
+
   return (
-    <section
-      className="pp-exec-trace"
-      data-open={open || undefined}
-      data-status={run.status}
-      data-compact={compact || undefined}
-      aria-label="执行过程"
-    >
+    <div className="pp-trace" data-open={open || undefined} data-running={running || undefined}>
       <button
         type="button"
-        className="pp-exec-summary"
+        className="pp-trace-trigger"
         aria-expanded={open}
         onClick={() => {
           const next = !open;
           setManualOpen(next);
-          if (next && onLoadLogs && cliLogs === undefined && (isExternalRuntime || (run.cliLogCount ?? 0) > 0)) {
+          if (next && showDiagnostics && onLoadLogs && cliLogs === undefined && trace.hasRawLogs) {
             requestedLogsRef.current = true;
             onLoadLogs(run.id);
           }
         }}
       >
-        <StatusGlyph status={run.status} />
-        <span className="pp-exec-summary-text">{summaryText}</span>
-        {tokenPill && (
-          <span className="pp-exec-token-pill" title={usageTooltip}>
-            {tokenPill}
-          </span>
-        )}
-        <span className="pp-exec-chevron" data-open={open || undefined} aria-hidden="true">›</span>
+        {running && <span className="pp-trace-dot" aria-hidden="true" />}
+        <span className="pp-trace-summary">{summaryText}</span>
+        <span className="pp-trace-chev" data-open={open || undefined} aria-hidden="true">›</span>
       </button>
 
       {open && (
-        <div className="pp-exec-body">
-          {trace.steps.length > 0 ? (
-            <ol className="pp-exec-timeline" role="list" aria-label="执行步骤">
-              {trace.steps.map((step) => (
-                <ExecutionStepRow
+        <div className="pp-trace-rail">
+          {visibleSteps.length > 0 && (
+            <ol className="pp-trace-list" role="list" aria-label="执行步骤">
+              {visibleSteps.map((step) => (
+                <TraceStepItem
                   key={step.id}
                   runId={run.id}
                   step={step}
@@ -559,71 +469,37 @@ export function RunExecutionTrace({
                 />
               ))}
             </ol>
-          ) : (
-            <div className="pp-exec-empty-row">
-              {running ? (
-                <>
-                  <span className="pp-exec-pulse" aria-hidden="true" />
-                  <span>正在等待 {engineLabel} 返回执行进展…</span>
-                </>
-              ) : isExternalRuntime && cliLogs === undefined ? (
-                <span>正在读取执行记录…</span>
-              ) : run.status === "failed" ? (
-                <span>本次执行在生成步骤前中断，可在下方查看原因或展开原始输出排查。</span>
-              ) : (
-                <span>本次由 {engineLabel} 直接完成回复，未调用外部工具或终端命令。</span>
-              )}
-            </div>
           )}
 
-          {hasMetaFooter && (
-            <div className="pp-exec-footer">
-              <div className="pp-exec-meta-items">
-                <span>{engineLabel}</span>
-                {trace.model && <span className="pp-exec-meta-mono">{trace.model}</span>}
-                {shortSession && (
-                  <span className="pp-exec-meta-mono" title={`会话 ID: ${trace.sessionId}`}>
-                    会话 {shortSession}
-                  </span>
-                )}
-                {usageTooltip && <span>{usageTooltip}</span>}
-              </div>
-              {(trace.hasRawLogs || isExternalRuntime) && (
-                <button
-                  type="button"
-                  className="pp-exec-raw-toggle"
-                  onClick={() => {
-                    const next = !showRawLogs;
-                    setShowRawLogs(next);
-                    if (next && onLoadLogs && cliLogs === undefined) {
-                      requestedLogsRef.current = true;
-                      onLoadLogs(run.id);
-                    }
-                  }}
-                >
-                  {showRawLogs
-                    ? "收起原始输出"
-                    : `原始输出${trace.rawLogCount > 0 ? ` (${trace.rawLogCount})` : ""}`}
-                </button>
-              )}
-            </div>
-          )}
-
-          {showRawLogs && (
-            <div className="pp-exec-raw-drawer">
-              {cliLogs === undefined ? (
-                <div className="pp-exec-detail-muted">正在读取原始输出…</div>
-              ) : rawLogLines.length > 0 ? (
-                <pre className="pp-exec-pre pp-exec-raw-pre">
-                  {rawLogLines.map((l) => `[${l.stream}] ${stripAnsi(l.line)}`).join("\n")}
-                </pre>
-              ) : (
-                <div className="pp-exec-detail-muted">暂无原始终端输出</div>
+          {showDiagnostics && trace.hasRawLogs && (
+            <div className="pp-trace-diag">
+              <button
+                type="button"
+                className="pp-trace-more-btn"
+                onClick={() => {
+                  const next = !showRawLogs;
+                  setShowRawLogs(next);
+                  if (next && onLoadLogs && cliLogs === undefined) {
+                    requestedLogsRef.current = true;
+                    onLoadLogs(run.id);
+                  }
+                }}
+              >
+                {showRawLogs ? "收起原始日志" : `查看原始日志 (${trace.rawLogCount})`}
+              </button>
+              {showRawLogs && (
+                cliLogs === undefined ? (
+                  <div className="pp-trace-muted">正在读取…</div>
+                ) : rawLogLines.length > 0 ? (
+                  <pre className="pp-trace-pre pp-trace-pre-muted">
+                    {rawLogLines.map((l) => `[${l.stream}] ${stripAnsi(l.line)}`).join("\n")}
+                  </pre>
+                ) : null
               )}
             </div>
           )}
         </div>
       )}
-    </section>
+    </div>
   );
 }

@@ -983,7 +983,7 @@ export function MatterXrayView({
                         cliLogs={subLogs}
                         onLoadLogs={onLoadLogs}
                         onOpenLink={onOpenLink}
-                        compact
+                        showDiagnostics
                       />
                     </div>
                   )}
@@ -1151,7 +1151,7 @@ export function MatterXrayView({
                             cliLogs={linkedLogs}
                             onLoadLogs={onLoadLogs}
                             onOpenLink={onOpenLink}
-                            compact
+                            showDiagnostics
                           />
                         </div>
                       )}
