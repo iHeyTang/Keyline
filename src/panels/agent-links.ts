@@ -1,15 +1,71 @@
-const internalLink = /^keyline:\/\/(message|task|artifact)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$/u;
+const uuidLink = /^keyline:\/\/(message|artifact)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$/u;
+const taskLink = /^keyline:\/\/task\/([a-zA-Z0-9._:-]{1,120})$/u;
+const inboxLink = /^keyline:\/\/inbox\/?$/u;
+const agentLink = /^keyline:\/\/(?:agent|partner)\/([^/?#\s]+)(?:\/(chat|config))?(?:\?([^#\s]*))?(?:#(config))?$/u;
 
-export function agentInternalLink(href: string) {
-  const record = /^keyline:\/\/extension\/([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)\/record\/([^/?#\s]+)$/u.exec(href);
-  if (record && record[0] === href && record[1].length <= 100 && record[2].length <= 3072) {
+export type AgentInternalLink =
+  | { kind: "message"; id: string }
+  | { kind: "artifact"; id: string }
+  | { kind: "task"; id: string }
+  | { kind: "inbox" }
+  | { kind: "agent"; id: string; view: "chat" | "config"; prefill?: string }
+  | { kind: "record"; id: string; extensionId: string };
+
+export function agentInternalLink(href: string): AgentInternalLink | undefined {
+  const trimmed = href.trim();
+  if (!trimmed.startsWith("keyline://")) return undefined;
+
+  if (inboxLink.test(trimmed)) {
+    return { kind: "inbox" };
+  }
+
+  const record = /^keyline:\/\/extension\/([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)\/record\/([^/?#\s]+)$/u.exec(trimmed);
+  if (record && record[0] === trimmed && record[1].length <= 100 && record[2].length <= 3072) {
     try {
       const id = decodeURIComponent(record[2]);
-      if (id.length && id.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(id)) return { kind: "record" as const, id, extensionId: record[1] };
-    } catch { return undefined; }
+      if (id.length && id.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(id)) {
+        return { kind: "record", id, extensionId: record[1] };
+      }
+    } catch {
+      return undefined;
+    }
   }
-  const match = href.match(internalLink);
-  return match?.[0] === href ? { kind: match[1] as "task" | "message" | "artifact", id: match[2].toLowerCase() } : undefined;
+
+  const agentMatch = agentLink.exec(trimmed);
+  if (agentMatch && agentMatch[0] === trimmed) {
+    try {
+      const id = decodeURIComponent(agentMatch[1]!).trim();
+      if (!id || id.length > 160 || /[\u0000-\u001f\u007f/\\]/u.test(id) || id === "." || id === "..") {
+        return undefined;
+      }
+      const view: "chat" | "config" = agentMatch[2] === "config" || agentMatch[4] === "config" ? "config" : "chat";
+      let prefill: string | undefined;
+      if (agentMatch[3]) {
+        const params = new URLSearchParams(agentMatch[3]);
+        const rawPrefill = params.get("prefill") ?? params.get("prompt") ?? params.get("message");
+        if (rawPrefill && rawPrefill.trim()) {
+          prefill = rawPrefill.trim().slice(0, 1200);
+        }
+      }
+      return { kind: "agent", id, view, ...(prefill ? { prefill } : {}) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  const taskMatch = taskLink.exec(trimmed);
+  if (taskMatch && taskMatch[0] === trimmed) {
+    const rawId = taskMatch[1]!;
+    const isUuid = /^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/u.test(rawId);
+    return { kind: "task", id: isUuid ? rawId.toLowerCase() : rawId };
+  }
+
+  const match = uuidLink.exec(trimmed);
+  if (match && match[0] === trimmed) {
+    return { kind: match[1] as "message" | "artifact", id: match[2]!.toLowerCase() };
+  }
+
+  return undefined;
 }
 
 export function agentExternalUrl(href: string): URL | undefined {
@@ -17,5 +73,11 @@ export function agentExternalUrl(href: string): URL | undefined {
   try {
     const url = new URL(href);
     if (url.hostname && !url.username && !url.password) return url;
-  } catch { return undefined; }
+  } catch {
+    return undefined;
+  }
+}
+
+export function isSafeAgentHref(href: string): boolean {
+  return Boolean(agentInternalLink(href) || agentExternalUrl(href));
 }

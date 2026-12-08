@@ -2736,13 +2736,23 @@ export class AgentEngine {
       return `- ${a.name} (id: ${a.id}, @${a.slug}${selfTag}, 负载: ${activeRuns}/${a.maxConcurrency}): ${summary}`;
     });
 
+    const snippetProtocol = [
+      "【自定义交互片段与内部跳转语法】Keyline 会把以下标准 Markdown 语法渲染为可点击的原生交互卡片与行内跳转胶囊，用于引导用户一键跳转：",
+      "- 行内跳转：`[伙伴名](keyline://agent/<agentId>)`（直达该伙伴对话，可附 `?prefill=预填内容`）、`[配置](keyline://agent/<agentId>/config)`、`[任务名](keyline://task/<taskId>)`、`[文件名](keyline://artifact/<artifactId>)`、`[收件箱](keyline://inbox)`。",
+      "- 交互卡片块（使用 ```keyline-card 代码块输出单条 JSON 对象或数组，支持 `partner` / `task` / `action` 三种类型）：",
+      "  ```keyline-card",
+      '  {"type":"partner","agentId":"<agentId>","summary":"一句话说明适合交给 Ta 做什么","actionLabel":"开始对话","prefill":"可选：点击后预填的开场指令"}',
+      "  ```",
+      "- 当你创建、更新或向用户推荐其他伙伴（或引导查看某个任务）时，优先在回复中附上对应的 `keyline-card` 卡片或 `keyline://agent/<agentId>` 链接，方便用户一键跳转，而不要只写纯文字路径（如「去伙伴里找某某」）。",
+    ];
+
     const provisionProtocol = agentProfile.mcpPolicy.partnerAdmin
       ? [
         "【创建与装配伙伴协议】你拥有伙伴、共享技能库与外部 MCP 目录的管理权限。当用户要求创建、招募或升级专业伙伴时，不要只写一段空泛提示词，而应通过共享能力目录完整装配：",
         "1. 调用 skill_list 查看已有共享技能（可传 includeLocal=true 发现本机 ~/.agents/skills 等目录技能）与 mcp_server_list / keyline_list_tools 查看已注册的通用工具和外部 MCP 服务；",
         "2. 若缺少所需领域规范或外部 MCP，调用 skill_upsert 沉淀可复用的共享 SKILL.md（含标准工作流 SOP、技术栈/命令选型、代码模板与验收标准），调用 mcp_server_upsert 注册通用外部 MCP 服务（stdio/http）；",
         "3. 调用 team_upsert_agent 创建或更新伙伴，从共享目录按需勾选 skillIds、extensionIds（Keyline 工具白名单）与 mcpServerIds（外部 MCP 服务 ID 列表），并可通过 seedFiles 在该伙伴的持久化工作区预置脚手架、模板或脚本；",
-        "4. 检查本机运行所需 CLI 依赖（如 ffmpeg / node 等），最后向用户清楚列出该伙伴已绑定的技能、工具、MCP 与预置工作区内容。",
+        "4. 检查本机运行所需 CLI 依赖（如 ffmpeg / node 等），最后向用户清楚列出该伙伴已绑定的技能、工具、MCP 与预置工作区内容，并在回复末尾附上 `team_upsert_agent` 返回的 `keyline-card`（`type: \"partner\"`）交互卡片，让用户点击即可直接跳转到新伙伴对话。",
       ]
       : [];
 
@@ -2750,6 +2760,7 @@ export class AgentEngine {
       const canTeam = agentProfile.mcpPolicy.team !== false;
       return [
         ...orgPrefix,
+        ...snippetProtocol,
         ...provisionProtocol,
         "【对话中主动识别并立项协议】你可以在当前对话中直接解答轻量问题；当用户提出的是需要后台执行、多步骤生产、渲染/编译/运行脚本或产出正式交付物的工作时，必须主动调用 matter_create 创建 1 个顶层任务在后台推进，不要在当前聊天里长时间阻塞执行。",
         "判断规则：",
@@ -2770,6 +2781,7 @@ export class AgentEngine {
       if (task?.taskKind === "matter") {
         return [
           ...orgPrefix,
+          ...snippetProtocol,
           ...provisionProtocol,
           `【任务负责人协议】你是任务「${task.title}」（rootTaskId: ${task.id}）的负责人，对最终交付结果负全责。`,
           "请根据任务目标与你自身专长，自主判断执行策略与协作时机：",
@@ -2794,7 +2806,7 @@ export class AgentEngine {
       }
     }
 
-    return [...orgPrefix, ...provisionProtocol];
+    return [...orgPrefix, ...snippetProtocol, ...provisionProtocol];
   }
 
   private orchestrationTools(

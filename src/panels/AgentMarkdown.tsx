@@ -3,6 +3,8 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import { AgentVisual, type AgentVisualSpec } from "./AgentVisual";
+import { AgentSnippetBlock } from "./AgentSnippetCard";
+import { isSnippetFenceLanguage, parseAgentSnippetBlock } from "./agent-snippets";
 import { agentInternalLink, agentExternalUrl } from "./agent-links";
 import { AgentReferenceLink } from "./AgentReferenceLink";
 import { visualKind } from "./agent-visual-source";
@@ -15,21 +17,46 @@ interface AgentMarkdownProps {
   onOpenVisual?: (visual: AgentVisualSpec) => void;
 }
 
-const VisualContext = createContext<{ lines?: string[]; onOpenVisual?: AgentMarkdownProps["onOpenVisual"] }>({});
+const VisualContext = createContext<{
+  lines?: string[];
+  onOpenLink?: (href: string) => void;
+  onOpenVisual?: AgentMarkdownProps["onOpenVisual"];
+}>({});
+
+function isUnclosedFence(lines: string[] | undefined, startLine?: number, endLine?: number): boolean {
+  if (!lines || !startLine || !endLine) return false;
+  const opening = lines[startLine - 1]?.match(/(`{3,}|~{3,})/)?.[1];
+  const closing = lines[endLine - 1]?.match(/^[\s>]*(`{3,}|~{3,})\s*$/)?.[1];
+  return !opening || !closing || closing[0] !== opening[0] || closing.length < opening.length;
+}
 
 const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
-  const { lines, onOpenVisual } = useContext(VisualContext);
+  const { lines, onOpenLink, onOpenVisual } = useContext(VisualContext);
   const code = node?.children.length === 1 ? node.children[0] : undefined;
   if (code?.type !== "element" || code.tagName !== "code") return <pre {...props}>{children}</pre>;
   const classes = code.properties.className;
-  const kind = Array.isArray(classes) ? classes.map((name) => visualKind(String(name).replace(/^language-/, ""))).find(Boolean) : undefined;
-  if (!kind) return <pre {...props}>{children}</pre>;
-  if (lines && node?.position) {
-    const opening = lines[node.position.start.line - 1]?.match(/(`{3,}|~{3,})/)?.[1];
-    const closing = lines[node.position.end.line - 1]?.match(/^[\s>]*(`{3,}|~{3,})\s*$/)?.[1];
-    if (!opening || !closing || closing[0] !== opening[0] || closing.length < opening.length) {
-      return <p className="agent-visual-pending" role="status">正在生成图表…</p>;
+  const languages = Array.isArray(classes)
+    ? classes.map((name) => String(name).replace(/^language-/, ""))
+    : [];
+
+  // 1. Keyline Custom Interactive Snippet Cards (```keyline-card / ```keyline-snippet / ```keyline)
+  if (languages.some(isSnippetFenceLanguage)) {
+    if (isUnclosedFence(lines, node?.position?.start.line, node?.position?.end.line)) {
+      return <p className="agent-visual-pending" role="status">正在渲染交互卡片…</p>;
     }
+    const source = code.children.map((part) => (part.type === "text" ? part.value : "")).join("").trimEnd();
+    const cards = parseAgentSnippetBlock(source);
+    if (cards && onOpenLink) {
+      return <AgentSnippetBlock cards={cards} onOpenLink={onOpenLink} />;
+    }
+    return <pre {...props}>{children}</pre>;
+  }
+
+  // 2. Mermaid / Vega-Lite visual blocks
+  const kind = languages.map((lang) => visualKind(lang)).find(Boolean);
+  if (!kind) return <pre {...props}>{children}</pre>;
+  if (isUnclosedFence(lines, node?.position?.start.line, node?.position?.end.line)) {
+    return <p className="agent-visual-pending" role="status">正在生成图表…</p>;
   }
   const source = code.children.map((part) => part.type === "text" ? part.value : "").join("").trimEnd();
   return <AgentVisual visual={{ kind, source }} onOpenVisual={onOpenVisual} />;
@@ -39,7 +66,10 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
   const displayText = useMemo(() => stripAgentDirectives(text), [text]);
   const footnotePrefix = `agent-footnote-${useId()}-`;
   const footnoteLabelId = `${footnotePrefix}label`;
-  const visuals = useMemo(() => ({ lines: incomplete ? displayText.split("\n") : undefined, onOpenVisual }), [incomplete, displayText, onOpenVisual]);
+  const visuals = useMemo(
+    () => ({ lines: incomplete ? displayText.split("\n") : undefined, onOpenLink, onOpenVisual }),
+    [incomplete, displayText, onOpenLink, onOpenVisual],
+  );
   const components = useMemo<Components>(() => ({
     pre: MarkdownPre,
     a: ({ node: _, href, children, "aria-describedby": description, ...attributes }) => {

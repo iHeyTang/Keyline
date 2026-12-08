@@ -1,0 +1,212 @@
+import type { AgentProfile } from "../../packages/agent/protocol.ts";
+import { isSafeAgentHref } from "./agent-links.ts";
+
+export interface PartnerSnippetCard {
+  type: "partner";
+  agentId?: string;
+  slug?: string;
+  name?: string;
+  role?: string;
+  summary?: string;
+  tags?: string[];
+  actionLabel?: string;
+  prefill?: string;
+  showConfig?: boolean;
+}
+
+export interface TaskSnippetCard {
+  type: "task";
+  taskId: string;
+  title?: string;
+  summary?: string;
+  actionLabel?: string;
+}
+
+export interface ActionSnippetButton {
+  label: string;
+  href: string;
+  tone?: "primary" | "secondary";
+}
+
+export interface ActionSnippetCard {
+  type: "action";
+  title: string;
+  description?: string;
+  badge?: string;
+  actions: ActionSnippetButton[];
+}
+
+export type AgentSnippetCardData =
+  | PartnerSnippetCard
+  | TaskSnippetCard
+  | ActionSnippetCard;
+
+const SNIPPET_LANGUAGES = new Set(["keyline-card", "keyline-snippet", "keyline"]);
+const MAX_CARDS_PER_BLOCK = 8;
+
+export function isSnippetFenceLanguage(language: string): boolean {
+  return SNIPPET_LANGUAGES.has(language.trim().toLowerCase());
+}
+
+function cleanString(value: unknown, maxLen: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+function cleanTags(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const list = value
+    .map((item) => cleanString(item, 32))
+    .filter((item): item is string => Boolean(item))
+    .slice(0, 6);
+  return list.length > 0 ? list : undefined;
+}
+
+function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const rawType = typeof rec.type === "string" ? rec.type.trim().toLowerCase() : "";
+
+  if (rawType === "partner" || rawType === "agent") {
+    const agentId = cleanString(rec.agentId ?? rec.id, 160);
+    const slug = cleanString(rec.slug, 120);
+    const name = cleanString(rec.name ?? rec.title, 120);
+    if (!agentId && !slug && !name) return null;
+    const role = cleanString(rec.role ?? rec.roleTitle ?? rec.subtitle, 120);
+    const summary = cleanString(rec.summary ?? rec.description, 320);
+    const tags = cleanTags(rec.tags);
+    const actionLabel = cleanString(rec.actionLabel ?? rec.cta, 40);
+    const prefill = cleanString(rec.prefill ?? rec.prompt ?? rec.message, 1200);
+    const showConfig = rec.showConfig !== false;
+    return {
+      type: "partner",
+      ...(agentId ? { agentId } : {}),
+      ...(slug ? { slug } : {}),
+      ...(name ? { name } : {}),
+      ...(role ? { role } : {}),
+      ...(summary ? { summary } : {}),
+      ...(tags ? { tags } : {}),
+      ...(actionLabel ? { actionLabel } : {}),
+      ...(prefill ? { prefill } : {}),
+      showConfig,
+    };
+  }
+
+  if (rawType === "task" || rawType === "matter") {
+    const taskId = cleanString(rec.taskId ?? rec.matterId ?? rec.id, 120);
+    if (!taskId) return null;
+    const title = cleanString(rec.title, 180);
+    const summary = cleanString(rec.summary ?? rec.description, 320);
+    const actionLabel = cleanString(rec.actionLabel ?? rec.cta, 40);
+    return {
+      type: "task",
+      taskId,
+      ...(title ? { title } : {}),
+      ...(summary ? { summary } : {}),
+      ...(actionLabel ? { actionLabel } : {}),
+    };
+  }
+
+  if (rawType === "action" || rawType === "actions" || rawType === "link" || rawType === "links" || rawType === "callout") {
+    const title = cleanString(rec.title ?? rec.name, 160);
+    const description = cleanString(rec.description ?? rec.summary, 360);
+    const badge = cleanString(rec.badge, 40);
+    const rawActions = Array.isArray(rec.actions)
+      ? rec.actions
+      : rec.href
+        ? [{ label: rec.actionLabel ?? rec.cta ?? "前往查看", href: rec.href, tone: "primary" }]
+        : [];
+    const actions: ActionSnippetButton[] = [];
+    for (const entry of rawActions.slice(0, 6)) {
+      if (!entry || typeof entry !== "object") continue;
+      const item = entry as Record<string, unknown>;
+      const label = cleanString(item.label ?? item.title, 60);
+      const href = cleanString(item.href ?? item.url, 1500);
+      if (!label || !href || !isSafeAgentHref(href)) continue;
+      const tone = item.tone === "primary" || item.style === "primary" ? "primary" : "secondary";
+      actions.push({ label, href, tone });
+    }
+    if (!title && actions.length === 0) return null;
+    if (actions.length > 0 && !actions.some((a) => a.tone === "primary")) {
+      actions[0]!.tone = "primary";
+    }
+    return {
+      type: "action",
+      title: title || "快捷入口",
+      ...(description ? { description } : {}),
+      ...(badge ? { badge } : {}),
+      actions,
+    };
+  }
+
+  return null;
+}
+
+function parseJsonTolerant(source: string): unknown {
+  const trimmed = source.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // Tolerate trailing commas before `}` or `]` that LLMs occasionally emit
+    const withoutTrailingCommas = trimmed.replace(/,\s*([}\]])/g, "$1");
+    try {
+      return JSON.parse(withoutTrailingCommas);
+    } catch {
+      return null;
+    }
+  }
+}
+
+export function parseAgentSnippetBlock(source: string): AgentSnippetCardData[] | null {
+  const parsed = parseJsonTolerant(source);
+  if (!parsed) return null;
+
+  let candidates: unknown[];
+  if (Array.isArray(parsed)) {
+    candidates = parsed;
+  } else if (typeof parsed === "object" && parsed !== null && Array.isArray((parsed as Record<string, unknown>).items)) {
+    candidates = (parsed as Record<string, unknown>).items as unknown[];
+  } else {
+    candidates = [parsed];
+  }
+
+  const cards = candidates
+    .slice(0, MAX_CARDS_PER_BLOCK)
+    .map(parseSingleCard)
+    .filter((card): card is AgentSnippetCardData => card !== null);
+
+  return cards.length > 0 ? cards : null;
+}
+
+export function resolveAgentRef(
+  agents: Pick<AgentProfile, "id" | "slug" | "name" | "archived">[],
+  ref: string | { agentId?: string; slug?: string; name?: string },
+): (typeof agents)[number] | undefined {
+  const active = agents.filter((a) => !a.archived);
+  const pool = active.length > 0 ? active : agents;
+
+  const queries = typeof ref === "string"
+    ? [ref]
+    : [ref.agentId, ref.slug, ref.name].filter((v): v is string => Boolean(v && v.trim()));
+
+  for (const raw of queries) {
+    const q = raw.trim();
+    if (!q) continue;
+    const lower = q.toLowerCase();
+    const stripped = lower.replace(/^@/, "").replace(/^agent:/, "");
+
+    const byId = pool.find((a) => a.id === q || a.id.toLowerCase() === lower);
+    if (byId) return byId;
+
+    const bySlug = pool.find((a) => a.slug.toLowerCase() === lower || a.slug.toLowerCase() === stripped);
+    if (bySlug) return bySlug;
+
+    const byName = pool.find((a) => a.name.trim().toLowerCase() === lower);
+    if (byName) return byName;
+  }
+
+  return undefined;
+}

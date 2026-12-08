@@ -379,6 +379,10 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.ok(existsSync(provisioned.syncedSkills[0].path));
   assert.equal(provisioned.seededFiles.length, 1);
   assert.equal(readFileSync(provisioned.seededFiles[0].path, "utf8"), "export const FPS = 30;\n");
+  assert.equal(provisioned.chatLink, `keyline://agent/${provisioned.agent.id}`);
+  assert.equal(provisioned.configLink, `keyline://agent/${provisioned.agent.id}/config`);
+  assert.match(provisioned.cardSnippet, /^```keyline-card\n/);
+  assert.ok(provisioned.cardSnippet.includes(provisioned.agent.id));
   assert.ok(matterChangedCount >= 3);
 
   // Path traversal in seedFiles is rejected
@@ -489,6 +493,8 @@ test("any specialist partner in foreground chat can launch a background Matter v
   const created = JSON.parse(createRes.json.result.content[0].text);
   assert.equal(created.ownerAgentId, motionDirector.id);
   assert.equal(created.ownerName, "动效导演");
+  assert.equal(created.taskLink, `keyline://task/${created.matterId}`);
+  assert.equal(created.ownerChatLink, `keyline://agent/${motionDirector.id}`);
   assert.equal(createdTasks.length, 1);
 
   // 3. Explicit delegation to another partner also works
