@@ -5,6 +5,7 @@ import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import {
   MAX_INLINE_RUNTIME_SLOTS,
+  cliModelPresetsForProvider,
   filterRuntimeProviders,
   isRuntimeProviderReady,
   providerDisplayLabel,
@@ -152,6 +153,7 @@ export interface FirstAgentPayload {
   description: string;
   systemPrompt: string;
   runtimeProviderId: string;
+  model?: string;
   color: string;
 }
 
@@ -825,6 +827,110 @@ function RuntimeEnginePickerModal({
   );
 }
 
+function CliModelOverrideModal({
+  open,
+  provider,
+  value,
+  onSave,
+  onClose,
+}: {
+  open: boolean;
+  provider: RuntimeProviderRecord;
+  value: string;
+  onSave: (model: string) => void;
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const presetSpec = useMemo(() => cliModelPresetsForProvider(provider), [provider]);
+
+  useEffect(() => {
+    if (!open) return;
+    setDraft(value);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [open, value, provider.id]);
+
+  if (!open) return null;
+
+  const handleSubmit = (event?: FormEvent) => {
+    event?.preventDefault();
+    onSave(draft.trim());
+    onClose();
+  };
+
+  return (
+    <Modal
+      open
+      className="pp-org-modal pp-cli-model-modal"
+      title={`为「${providerDisplayLabel(provider)}」指定模型`}
+      description={presetSpec.hint}
+      onCancel={onClose}
+      actions={(
+        <div className="pp-org-modal-footer">
+          <button
+            type="button"
+            className="pp-org-ghost-btn"
+            onClick={onClose}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className="pp-onboard-primary-btn pp-org-save-btn"
+            onClick={() => handleSubmit()}
+          >
+            应用
+          </button>
+        </div>
+      )}
+    >
+      <form className="pp-org-modal-form" onSubmit={handleSubmit}>
+        <div className="pp-onboard-field">
+          <label className="pp-onboard-label" htmlFor="pp-cli-model-input">
+            模型名称
+            <span className="pp-onboard-optional">留空沿用本机默认</span>
+          </label>
+          <input
+            id="pp-cli-model-input"
+            ref={inputRef}
+            type="text"
+            autoComplete="off"
+            spellCheck={false}
+            className="pp-onboard-input pp-mono"
+            value={draft}
+            maxLength={120}
+            placeholder={presetSpec.placeholder}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          {presetSpec.suggestions.length > 0 && (
+            <div className="pp-cli-model-chips" role="group" aria-label="常用模型">
+              <button
+                type="button"
+                className="pp-onboard-chip"
+                data-selected={!draft.trim() || undefined}
+                onClick={() => setDraft("")}
+              >
+                沿用默认
+              </button>
+              {presetSpec.suggestions.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  className="pp-onboard-chip pp-mono"
+                  data-selected={draft.trim() === item || undefined}
+                  onClick={() => setDraft(item)}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 export function FirstAgentOnboardingStage({
   organization,
   organizations = [],
@@ -859,6 +965,8 @@ export function FirstAgentOnboardingStage({
   const [aiSettings, setAiSettings] = useState<AiModelSettings | null>(null);
   const [aiConfigOpen, setAiConfigOpen] = useState(false);
   const [enginePickerOpen, setEnginePickerOpen] = useState(false);
+  const [cliModelByProvider, setCliModelByProvider] = useState<Record<string, string>>({});
+  const [cliModelModalOpen, setCliModelModalOpen] = useState(false);
   const orgMenuRef = useRef<HTMLDivElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
 
@@ -919,6 +1027,10 @@ export function FirstAgentOnboardingStage({
     [providers, selectedProvider?.id, providerId],
   );
 
+  const activeCliModel = selectedProvider && selectedProvider.kind === "cli_process"
+    ? (cliModelByProvider[selectedProvider.id] ?? "").trim()
+    : "";
+
   const submit = () => {
     if (!name.trim() || submitting) return;
     void onCreateAgent({
@@ -927,6 +1039,7 @@ export function FirstAgentOnboardingStage({
       description: description.trim() || roleTitle.trim() || `${name.trim()}，协助完成组织目标。`,
       systemPrompt: systemPrompt.trim(),
       runtimeProviderId: selectedProvider?.id ?? providerId,
+      ...(activeCliModel ? { model: activeCliModel } : {}),
       color,
     });
   };
@@ -1236,14 +1349,25 @@ export function FirstAgentOnboardingStage({
                       </button>
                     </>
                   ) : (
-                    <span
-                      className="pp-runtime-caption-text"
-                      data-tone={selectedProvider.available ? "ready" : "warn"}
-                    >
-                      {selectedProvider.available
-                        ? `本机已就绪${compactVersion(selectedProvider.detectedVersion) ? ` · ${compactVersion(selectedProvider.detectedVersion)}` : ""}`
-                        : "未在 PATH 中检测到该 CLI，请先安装或切换其他引擎"}
-                    </span>
+                    <>
+                      <span
+                        className="pp-runtime-caption-text"
+                        data-tone={selectedProvider.available ? "ready" : "warn"}
+                      >
+                        {selectedProvider.available
+                          ? `本机已就绪${compactVersion(selectedProvider.detectedVersion) ? ` · ${compactVersion(selectedProvider.detectedVersion)}` : ""}${activeCliModel ? ` · 模型 ${activeCliModel}` : ""}`
+                          : "未在 PATH 中检测到该 CLI，请先安装或切换其他引擎"}
+                      </span>
+                      {selectedProvider.kind === "cli_process" && (
+                        <button
+                          type="button"
+                          className="pp-onboard-link-btn"
+                          onClick={() => setCliModelModalOpen(true)}
+                        >
+                          {activeCliModel ? "修改模型" : "指定模型"}
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -1286,6 +1410,18 @@ export function FirstAgentOnboardingStage({
           onDiscoverRuntimes={onDiscoverRuntimes}
           onSelect={(nextId) => setProviderId(nextId)}
           onClose={() => setEnginePickerOpen(false)}
+        />
+      )}
+
+      {cliModelModalOpen && selectedProvider && selectedProvider.kind === "cli_process" && (
+        <CliModelOverrideModal
+          open
+          provider={selectedProvider}
+          value={activeCliModel}
+          onSave={(model) => {
+            setCliModelByProvider((prev) => ({ ...prev, [selectedProvider.id]: model }));
+          }}
+          onClose={() => setCliModelModalOpen(false)}
         />
       )}
     </div>

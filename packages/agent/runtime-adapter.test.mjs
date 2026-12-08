@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BUILTIN_CLI_PRESETS, buildCliProcessArgs } from "./runtime-adapter.ts";
+import {
+  BUILTIN_CLI_PRESETS,
+  buildCliProcessArgs,
+  extractCliErrorMessage,
+  formatCliFailureMessage,
+} from "./runtime-adapter.ts";
 
 const SAMPLE_VARS = {
   cwd: "/tmp/keyline-org-workspace",
@@ -107,4 +112,84 @@ test("claude preset keeps its flags and appends --mcp-config when file exists", 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("model override injects -m / --model cleanly for codex, claude, and gemini without duplicating", () => {
+  const codexExec = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/codex",
+    provider: { preset: "codex", command: "/opt/homebrew/bin/codex" },
+    cfg: { ...BUILTIN_CLI_PRESETS.codex.config, model: "gpt-5.4" },
+    vars: SAMPLE_VARS,
+    useResume: false,
+    mcpEndpoint: SAMPLE_MCP,
+  });
+  const mIdx = codexExec.indexOf("-m");
+  assert.ok(mIdx > 0 && codexExec[mIdx + 1] === "gpt-5.4");
+  assert.equal(codexExec[codexExec.length - 1], "-");
+
+  const codexResume = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/codex",
+    provider: { preset: "codex", command: "/opt/homebrew/bin/codex" },
+    cfg: { ...BUILTIN_CLI_PRESETS.codex.config, model: "gpt-5.3-codex" },
+    vars: SAMPLE_VARS,
+    useResume: true,
+    mcpEndpoint: SAMPLE_MCP,
+  });
+  const resumeMIdx = codexResume.indexOf("-m");
+  assert.ok(resumeMIdx > 1 && codexResume[resumeMIdx + 1] === "gpt-5.3-codex");
+  assert.ok(resumeMIdx < codexResume.indexOf(SAMPLE_VARS.sessionId));
+
+  const claudeArgs = buildCliProcessArgs({
+    executable: "/usr/local/bin/claude",
+    provider: { preset: "claude", command: "/usr/local/bin/claude" },
+    cfg: { ...BUILTIN_CLI_PRESETS.claude.config, model: "sonnet" },
+    vars: SAMPLE_VARS,
+    useResume: false,
+  });
+  assert.deepEqual(claudeArgs.slice(-2), ["--model", "sonnet"]);
+
+  const geminiArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/gemini",
+    provider: { preset: "gemini", command: "/opt/homebrew/bin/gemini" },
+    cfg: { ...BUILTIN_CLI_PRESETS.gemini.config, model: "gemini-2.5-pro" },
+    vars: SAMPLE_VARS,
+    useResume: false,
+  });
+  assert.deepEqual(geminiArgs.slice(0, 2), ["-m", "gemini-2.5-pro"]);
+});
+
+test("extractCliErrorMessage and formatCliFailureMessage unwrap nested JSON errors and strip noisy boilerplate", () => {
+  const nestedCodex = JSON.stringify({
+    type: "turn.failed",
+    error: {
+      message: JSON.stringify({
+        type: "error",
+        status: 400,
+        error: {
+          type: "invalid_request_error",
+          message: "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
+          code: "model_not_found",
+          subreason: "model_not_in_accessible_catalog",
+        },
+      }),
+    },
+  });
+  assert.equal(
+    extractCliErrorMessage(nestedCodex),
+    "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
+  );
+  const formatted = formatCliFailureMessage(nestedCodex, 1);
+  assert.ok(formatted.includes("The 'gpt-6.2-sol' model is not supported"));
+  assert.ok(!formatted.includes('"invalid_request_error"'), "Raw nested JSON braces should be stripped");
+  assert.ok(formatted.includes("提示：可在「专家 → 编辑专家」中指定兼容模型"));
+
+  const noisyStderr = [
+    "Reading prompt from stdin...",
+    "2026-12-08T03:22:19.712524Z ERROR codex_core::session::session: failed to load skill /tmp/a/SKILL.md: invalid YAML",
+    "Error: authentication token expired, please run codex login",
+  ].join("\n");
+  assert.equal(
+    extractCliErrorMessage(noisyStderr),
+    "Error: authentication token expired, please run codex login",
+  );
 });

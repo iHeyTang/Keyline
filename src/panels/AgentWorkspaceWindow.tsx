@@ -39,6 +39,11 @@ import {
   type FirstAgentPayload,
 } from "./OnboardingFlow";
 import {
+  cliModelPresetsForProvider,
+  readAgentModelOverride,
+  withAgentModelOverride,
+} from "./runtime-provider-picker";
+import {
   findCanonicalDirectChannel,
   isExpertDirectSelected,
   isTopicChannel,
@@ -303,6 +308,7 @@ export function AgentWorkspaceWindow({
   const [agentReportsTo, setAgentReportsTo] = useState("");
   const [agentDesc, setAgentDesc] = useState("");
   const [agentProviderId, setAgentProviderId] = useState("builtin-api");
+  const [agentCliModel, setAgentCliModel] = useState("");
   const [agentCwd, setAgentCwd] = useState("");
   const [agentPolicy, setAgentPolicy] = useState<WorkspacePolicy>("isolated_dir");
   const [agentMemoryMode, setAgentMemoryMode] = useState<AgentMemoryMode>("read_global_write_private");
@@ -552,6 +558,7 @@ export function AgentWorkspaceWindow({
         description: payload.description,
         systemPrompt: payload.systemPrompt,
         runtimeProviderId: payload.runtimeProviderId,
+        ...(payload.model?.trim() ? { runtimeOverride: { model: payload.model.trim() } } : {}),
         avatar: { icon: "sparkles", color: payload.color },
         workspacePolicy: "isolated_dir",
         memoryMode: "read_global_write_private",
@@ -910,6 +917,7 @@ export function AgentWorkspaceWindow({
     setAgentReportsTo("");
     setAgentDesc("");
     setAgentProviderId(provider?.id ?? "builtin-api");
+    setAgentCliModel("");
     setAgentCwd("");
     setAgentPolicy("isolated_dir");
     setAgentMemoryMode("read_global_write_private");
@@ -930,6 +938,7 @@ export function AgentWorkspaceWindow({
     setAgentReportsTo(agent.reportsToAgentId ?? "");
     setAgentDesc(agent.description);
     setAgentProviderId(agent.runtimeProviderId);
+    setAgentCliModel(readAgentModelOverride(agent));
     setAgentCwd(agent.defaultCwd ?? "");
     setAgentPolicy(agent.workspacePolicy === "git_worktree" ? "isolated_dir" : agent.workspacePolicy);
     setAgentMemoryMode(agent.memoryMode);
@@ -985,6 +994,11 @@ export function AgentWorkspaceWindow({
     event?.preventDefault();
     if (!agentName.trim()) return;
     const existing = editingAgentId ? agentsById.get(editingAgentId) : undefined;
+    const targetProvider = (bundle?.providers ?? []).find((p) => p.id === agentProviderId);
+    const nextRuntimeOverride = withAgentModelOverride(
+      existing?.runtimeOverride,
+      targetProvider?.kind === "cli_process" ? agentCliModel : "",
+    );
     const extensionsList = ruleExtensions.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
     const keywordsList = ruleKeywords.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
     try {
@@ -997,6 +1011,7 @@ export function AgentWorkspaceWindow({
         reportsToAgentId: agentReportsTo || undefined,
         description: agentDesc.trim(),
         runtimeProviderId: agentProviderId,
+        ...(nextRuntimeOverride ? { runtimeOverride: nextRuntimeOverride } : {}),
         defaultCwd: agentCwd.trim() || undefined,
         workspacePolicy: agentPolicy,
         memoryMode: agentMemoryMode,
@@ -1012,7 +1027,6 @@ export function AgentWorkspaceWindow({
         ...(existing ? {
           avatar: existing.avatar,
           maxConcurrency: existing.maxConcurrency,
-          runtimeOverride: existing.runtimeOverride,
           skillIds: existing.skillIds,
           extensionIds: existing.extensionIds,
           mcpPolicy: existing.mcpPolicy,
@@ -2097,12 +2111,55 @@ export function AgentWorkspaceWindow({
               <CapsuleSelect id="agent-provider" className="agent-modal-select" variant="compact"
                 selectedLabel={selectedProvider ? `${selectedProvider.name}${selectedProvider.available ? "" : " (未检测到)"}` : "选择引擎"}
                 value={agentProviderId}
-                onChange={(e) => setAgentProviderId(e.target.value)}>
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  if (nextId !== agentProviderId) {
+                    setAgentProviderId(nextId);
+                    setAgentCliModel("");
+                  }
+                }}>
                 {(bundle?.providers ?? []).map((p) => (
                   <option key={p.id} value={p.id}>{p.name}{p.available ? "" : " (未检测到)"}</option>
                 ))}
               </CapsuleSelect>
             </div>
+            {selectedProvider && selectedProvider.kind === "cli_process" && (() => {
+              const modelSpec = cliModelPresetsForProvider(selectedProvider);
+              return (
+                <div className="agent-modal-field">
+                  <label htmlFor="agent-cli-model">模型覆盖（可选，留空沿用本机 CLI 默认）</label>
+                  <TextField
+                    id="agent-cli-model"
+                    value={agentCliModel}
+                    placeholder={modelSpec.placeholder}
+                    onChange={(e) => setAgentCliModel(e.target.value)}
+                  />
+                  {modelSpec.suggestions.length > 0 && (
+                    <div className="pp-cli-model-chips" role="group" aria-label="常用模型">
+                      <button
+                        type="button"
+                        className="pp-onboard-chip"
+                        data-selected={!agentCliModel.trim() || undefined}
+                        onClick={() => setAgentCliModel("")}
+                      >
+                        沿用默认
+                      </button>
+                      {modelSpec.suggestions.map((item) => (
+                        <button
+                          key={item}
+                          type="button"
+                          className="pp-onboard-chip pp-mono"
+                          data-selected={agentCliModel.trim() === item || undefined}
+                          onClick={() => setAgentCliModel(item)}
+                        >
+                          {item}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             {cliFeedback && (
               <div className="pp-feedback-banner" data-tone={cliFeedback.tone}>
                 {cliFeedback.text}

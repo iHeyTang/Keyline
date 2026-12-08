@@ -66,6 +66,7 @@ export interface AgentRuntimeAdapter {
 }
 
 export interface CliProcessConfig {
+  model?: string;
   argsTemplate?: string[];
   resumeArgsTemplate?: string[];
   promptMode?: "stdin" | "arg" | "file";
@@ -329,6 +330,70 @@ function interpolateArgs(template: string[], vars: Record<string, string>): stri
   return template.map((arg) => arg.replace(/\{\{(\w+)\}\}/g, (_, key: string) => vars[key] ?? ""));
 }
 
+function hasModelFlag(args: readonly string[]): boolean {
+  return args.some((arg) => arg === "-m" || arg === "--model" || arg.startsWith("--model="));
+}
+
+function unwrapCliErrorPayload(value: unknown, depth = 0): string {
+  if (depth > 12 || value == null) return "";
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    for (const candidate of [obj.error, obj.message, obj.detail, obj.reason, obj.result]) {
+      const extracted = unwrapCliErrorPayload(candidate, depth + 1);
+      if (extracted) return extracted;
+    }
+    return "";
+  }
+  if (typeof value !== "string") return String(value).trim();
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      const extracted = unwrapCliErrorPayload(parsed, depth + 1);
+      if (extracted) return extracted;
+    } catch { /* fall through */ }
+  }
+
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(firstBrace, lastBrace + 1)) as unknown;
+      const extracted = unwrapCliErrorPayload(parsed, depth + 1);
+      if (extracted) return extracted;
+    } catch { /* fall through */ }
+  }
+
+  return trimmed;
+}
+
+const NOISE_STDERR_LINE = /^(?:Reading prompt from stdin\.{0,3}|WARNING:\s*proceeding, even though we could not update PATH:.*|\d{4}-\d{2}-\d{2}T\S+\s+(?:WARN|ERROR)\s+codex_core::session::session:\s*failed to load skill\b.*)$/i;
+
+export function extractCliErrorMessage(raw: unknown): string {
+  const direct = unwrapCliErrorPayload(raw);
+  if (!direct) return "";
+  const lines = direct.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length <= 1) return direct;
+  const meaningful = lines.filter((line) => !NOISE_STDERR_LINE.test(line));
+  const selected = meaningful.length > 0 ? meaningful : lines;
+  const unwrappedLines = selected.map((line) => unwrapCliErrorPayload(line) || line);
+  return unwrappedLines.join("\n").trim();
+}
+
+const MODEL_ERROR_PATTERN = /\bmodel_not_found\b|\bmodel_not_in_accessible_catalog\b|model\b[^.\n]{0,64}\bnot supported\b|\bunknown model\b|\binvalid model\b/i;
+
+export function formatCliFailureMessage(raw: unknown, exitCode?: number | null): string {
+  const rawString = typeof raw === "string" ? raw : (raw && typeof raw === "object" ? JSON.stringify(raw) : "");
+  const clean = extractCliErrorMessage(raw);
+  const detail = boundText(clean || `退出码 ${exitCode ?? "unknown"}`, 480);
+  if (MODEL_ERROR_PATTERN.test(rawString) || MODEL_ERROR_PATTERN.test(detail)) {
+    return `本地 CLI 执行失败：${detail}\n提示：可在「专家 → 编辑专家」中指定兼容模型，或调整本机 CLI 默认配置。`;
+  }
+  return `本地 CLI 执行失败：${detail}`;
+}
+
 export function buildCliProcessArgs(params: {
   executable: string;
   provider: Pick<RuntimeProviderRecord, "preset" | "command">;
@@ -339,8 +404,10 @@ export function buildCliProcessArgs(params: {
 }): string[] {
   const { executable, provider, cfg, vars, useResume, mcpEndpoint } = params;
   const template = useResume ? (cfg.resumeArgsTemplate ?? []) : (cfg.argsTemplate ?? []);
+  const templateUsesModel = template.some((arg) => arg.includes("{{model}}"));
   const args = interpolateArgs(template, vars);
 
+  const modelOverride = typeof cfg.model === "string" ? cfg.model.trim() : "";
   const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
   const isCodexExec = (
     provider.preset === "codex"
@@ -357,6 +424,9 @@ export function buildCliProcessArgs(params: {
     if (!args.includes("--skip-git-repo-check")) {
       codexOptions.push("--skip-git-repo-check");
     }
+    if (modelOverride && !templateUsesModel && !hasModelFlag(args)) {
+      codexOptions.push("-m", modelOverride);
+    }
     if (mcpEndpoint && cfg.mcpInjectMode === "codex_config") {
       codexOptions.push(
         "-c", `mcp_servers.keyline.url=${JSON.stringify(mcpEndpoint.url)}`,
@@ -370,6 +440,16 @@ export function buildCliProcessArgs(params: {
       args.push("-");
     }
     return args;
+  }
+
+  if (modelOverride && !templateUsesModel && !hasModelFlag(args)) {
+    if (provider.preset === "claude" || exeName === "claude") {
+      args.push("--model", modelOverride);
+    } else if (provider.preset === "gemini" || exeName === "gemini") {
+      args.unshift("-m", modelOverride);
+    } else if (provider.preset === "agy" || exeName === "agy") {
+      args.push("--model", modelOverride);
+    }
   }
 
   if (mcpEndpoint) {
@@ -435,6 +515,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       taskDir: request.taskDir,
       briefFile,
       prompt: fullPrompt,
+      model: typeof cfg.model === "string" ? cfg.model.trim() : "",
       sessionId: request.resumeSessionId ?? "",
       runId: request.runId,
       channelId: request.channelId,
@@ -513,14 +594,17 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         return true;
       }
       if (type === "turn.failed") {
-        const err = obj.error as { message?: unknown } | undefined;
-        if (typeof err?.message === "string" && err.message.trim()) {
-          lastJsonError = boundText(err.message.trim(), 600);
+        const extracted = extractCliErrorMessage(obj.error ?? obj.message ?? obj);
+        if (extracted) {
+          lastJsonError = JSON.stringify(obj.error ?? obj);
         }
         return true;
       }
-      if (type === "error" && typeof obj.message === "string" && obj.message.trim()) {
-        lastJsonError = boundText(obj.message.trim(), 600);
+      if (type === "error") {
+        const extracted = extractCliErrorMessage(obj.error ?? obj.message ?? obj);
+        if (extracted) {
+          lastJsonError = JSON.stringify(obj);
+        }
         return true;
       }
       if (type === "item.started" || type === "item.completed") {
@@ -577,8 +661,14 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         return true;
       }
       if (type === "result") {
-        if (typeof obj.result === "string" && obj.result.trim()) finalJsonResult = obj.result.trim();
-        else if (typeof obj.text === "string" && obj.text.trim()) finalJsonResult = obj.text.trim();
+        if (obj.is_error === true) {
+          const extracted = extractCliErrorMessage(obj.result ?? obj.error ?? obj.message ?? obj);
+          if (extracted) lastJsonError = JSON.stringify(obj);
+        } else if (typeof obj.result === "string" && obj.result.trim()) {
+          finalJsonResult = obj.result.trim();
+        } else if (typeof obj.text === "string" && obj.text.trim()) {
+          finalJsonResult = obj.text.trim();
+        }
         return true;
       }
       if (typeof obj.text === "string" && obj.text) {
@@ -639,8 +729,11 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         return;
       }
       if (code !== 0) {
-        const detail = lastJsonError || stderrTail.trim() || `退出码 ${code ?? "unknown"}`;
-        emit({ type: "failed", error: `本地 CLI 执行失败：${boundText(detail, 600)}`, recoverable: true });
+        emit({
+          type: "failed",
+          error: formatCliFailureMessage(lastJsonError || stderrTail.trim(), code),
+          recoverable: true,
+        });
         return;
       }
       let finalText = finalJsonResult || collectedText.trim();

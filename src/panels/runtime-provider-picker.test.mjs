@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  cliModelPresetsForProvider,
   filterRuntimeProviders,
+  readAgentModelOverride,
   selectVisibleRuntimeProviders,
+  withAgentModelOverride,
 } from "./runtime-provider-picker.ts";
 
 function makeProvider(id, overrides = {}) {
@@ -77,4 +80,19 @@ test("filters providers by search query and ready status", () => {
 
   const byShortLabel = filterRuntimeProviders(providers, "claude code", "all", { hasApiKey: false });
   assert.deepEqual(byShortLabel.map((p) => p.id), ["rt:claude"]);
+});
+
+test("manages per-agent CLI model overrides and provider suggestions cleanly", () => {
+  const codexSpec = cliModelPresetsForProvider(makeProvider("rt:codex", { preset: "codex", name: "Codex CLI" }));
+  assert.ok(codexSpec.suggestions.includes("gpt-5.4"));
+
+  const claudeSpec = cliModelPresetsForProvider(makeProvider("rt:claude", { preset: "claude", name: "Claude Code CLI" }));
+  assert.ok(claudeSpec.suggestions.includes("sonnet"));
+
+  assert.equal(readAgentModelOverride({ runtimeOverride: { model: " gpt-5.4 " } }), "gpt-5.4");
+  assert.equal(readAgentModelOverride({}), "");
+
+  assert.deepEqual(withAgentModelOverride({ env: { FOO: "1" } }, "gpt-5.4"), { env: { FOO: "1" }, model: "gpt-5.4" });
+  assert.deepEqual(withAgentModelOverride({ env: { FOO: "1" }, model: "gpt-5.4" }, ""), { env: { FOO: "1" } });
+  assert.equal(withAgentModelOverride({ model: "gpt-5.4" }, "  "), undefined);
 });
