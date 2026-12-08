@@ -2,16 +2,33 @@ import { useEffect, useMemo, useState } from "react";
 import { Button, Modal, SegmentedCapsule } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask,
-  MatterDocument, MatterPhase, MatterSummary, MatterTimelineItem, MatterXray,
+  MatterDocument, MatterPhase, MatterRunSummary, MatterSummary, MatterTimelineItem, MatterXray, Run,
 } from "../../packages/agent/protocol.ts";
 import { collectDagLineage, computeMatterDagLayout, formatDurationMs } from "../shared/matter-dag-layout";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
 import { DeskHeader } from "./DeskHeader";
+import { RunExecutionTrace } from "./RunExecutionTrace";
 import {
   agentCode, agentTone, DecisionCard, MATTER_PHASE_META, type CliLogEntry,
 } from "./PaperclipViews";
+
+function matterRunSummaryToRun(summary: MatterRunSummary): Run {
+  return {
+    id: summary.runId,
+    status: summary.status,
+    error: summary.error,
+    createdAt: summary.startedAt,
+    updatedAt: summary.finishedAt ?? summary.updatedAt,
+    taskId: summary.taskId,
+    agentId: summary.agentId,
+    runtimeKind: summary.runtimeKind,
+    cliLogCount: summary.cliLogCount,
+    tools: summary.tools,
+    artifacts: [],
+  };
+}
 
 export type XrayTab = "overview" | "dag" | "handoff";
 
@@ -959,42 +976,16 @@ export function MatterXrayView({
                     </div>
                   )}
 
-                  {runInfo && runInfo.tools.length > 0 && (
-                    <details className="pp-xray-disclosure">
-                      <summary>原始工具调用明细 ({runInfo.tools.length})</summary>
-                      <div className="pp-xray-body">
-                        {runInfo.tools.map((tool) => (
-                          <div key={tool.id} className="pp-xray-tool-item">
-                            <div className="pp-xray-subtask-top">
-                              <span className="pp-mono">{tool.label || tool.name}</span>
-                              <span className="pp-mono">{tool.status}</span>
-                            </div>
-                            {tool.error && <div className="pp-xray-event-body keyline-error-text">{tool.error}</div>}
-                            {tool.output && <pre className="pp-xray-tool-pre">{tool.output}</pre>}
-                          </div>
-                        ))}
-                      </div>
-                    </details>
-                  )}
-
-                  {runInfo && (runInfo.cliLogCount > 0 || (runInfo.runtimeKind && runInfo.runtimeKind !== "builtin_api")) && (
-                    <details
-                      className="pp-xray-disclosure"
-                      onToggle={(e) => {
-                        if (e.currentTarget.open && !subLogs) onLoadLogs(runInfo.runId);
-                      }}
-                    >
-                      <summary>终端 / CLI 运行日志 ({runInfo.cliLogCount || (subLogs?.length ?? "按需加载")})</summary>
-                      <div className="pp-xray-body">
-                        {subLogs ? (
-                          subLogs.length > 0 ? (
-                            <pre className="pp-log-box">
-                              {subLogs.slice(-80).map((l) => `[${l.stream}] ${l.line}`).join("\n")}
-                            </pre>
-                          ) : <div className="pp-empty-note" style={{ padding: 6 }}>暂无终端日志</div>
-                        ) : <div className="pp-empty-note" style={{ padding: 6 }}>正在读取日志…</div>}
-                      </div>
-                    </details>
+                  {runInfo && (runInfo.tools.length > 0 || runInfo.cliLogCount > 0 || (runInfo.runtimeKind && runInfo.runtimeKind !== "builtin_api")) && (
+                    <div className="pp-xray-trace-wrap">
+                      <RunExecutionTrace
+                        run={matterRunSummaryToRun(runInfo)}
+                        cliLogs={subLogs}
+                        onLoadLogs={onLoadLogs}
+                        onOpenLink={onOpenLink}
+                        compact
+                      />
+                    </div>
                   )}
 
                   <div className="pp-insp-foot">
@@ -1154,34 +1145,15 @@ export function MatterXrayView({
                       )}
 
                       {linkedRun && (linkedRun.tools.length > 0 || linkedRun.cliLogCount > 0) && (
-                        <details
-                          className="pp-handoff-raw-details"
-                          onToggle={(e) => {
-                            if (e.currentTarget.open && linkedRun.cliLogCount > 0 && !linkedLogs) {
-                              onLoadLogs(linkedRun.runId);
-                            }
-                          }}
-                        >
-                          <summary>
-                            展开底层执行日志（{linkedRun.tools.length} 次工具调用{linkedRun.cliLogCount > 0 ? ` · ${linkedRun.cliLogCount} 行 CLI 输出` : ""}）
-                          </summary>
-                          <div className="pp-xray-body">
-                            {linkedRun.tools.map((tool) => (
-                              <div key={tool.id} className="pp-xray-tool-item">
-                                <div className="pp-xray-subtask-top">
-                                  <span className="pp-mono">{tool.label || tool.name}</span>
-                                  <span className="pp-mono">{tool.status}</span>
-                                </div>
-                                {tool.output && <pre className="pp-xray-tool-pre">{tool.output}</pre>}
-                              </div>
-                            ))}
-                            {linkedLogs && linkedLogs.length > 0 && (
-                              <pre className="pp-log-box">
-                                {linkedLogs.slice(-60).map((l) => `[${l.stream}] ${l.line}`).join("\n")}
-                              </pre>
-                            )}
-                          </div>
-                        </details>
+                        <div className="pp-xray-trace-wrap">
+                          <RunExecutionTrace
+                            run={matterRunSummaryToRun(linkedRun)}
+                            cliLogs={linkedLogs}
+                            onLoadLogs={onLoadLogs}
+                            onOpenLink={onOpenLink}
+                            compact
+                          />
+                        </div>
                       )}
                     </article>
                   );

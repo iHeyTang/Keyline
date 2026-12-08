@@ -8,7 +8,9 @@ import {
   type AgentProfile, type ApprovalActionKind, type Artifact, type RuntimeKind,
   type RuntimeModelCatalog, type RuntimeModelOption,
   type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
+  type RunUsage,
 } from "./protocol.ts";
+import { parseStructuredCliLine } from "./execution-trace.ts";
 
 export interface RuntimeProbeResult {
   available: boolean;
@@ -50,12 +52,22 @@ export interface RuntimeLaunchRequest {
 }
 
 export type RuntimeEvent =
-  | { type: "session_bound"; externalSessionId: string }
+  | { type: "session_bound"; externalSessionId: string; model?: string }
   | { type: "thinking"; detail: string }
   | { type: "text_delta"; text: string }
   | { type: "cli_log"; stream: "stdout" | "stderr"; line: string }
   | { type: "tool_start"; id: string; name: string; label?: string; input?: string }
-  | { type: "tool_end"; id: string; status: "completed" | "failed"; output?: string; error?: string }
+  | {
+    type: "tool_end";
+    id: string;
+    name?: string;
+    label?: string;
+    input?: string;
+    status: "completed" | "failed";
+    output?: string;
+    error?: string;
+  }
+  | { type: "usage"; usage: RunUsage }
   | { type: "artifact_produced"; path: string; name: string; mimeType?: string }
   | { type: "completed"; finalText: string }
   | { type: "failed"; error: string; recoverable?: boolean };
@@ -231,9 +243,9 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
     kind: "cli_process",
     command: "gemini",
     config: {
-      argsTemplate: ["-p", "{{prompt}}"],
+      argsTemplate: ["-p", "{{prompt}}", "--output-format", "stream-json"],
       promptMode: "arg",
-      outputMode: "plain_text",
+      outputMode: "jsonl",
       mcpInjectMode: "env_only",
     },
   },
@@ -850,6 +862,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     let lastJsonError = "";
     let stderrTail = "";
     let timedOut = false;
+    let bufferedThought = "";
 
     const onAbort = () => killGracefully(child);
     request.signal.addEventListener("abort", onAbort, { once: true });
@@ -859,111 +872,81 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     }, Math.max(5_000, request.timeoutMs));
     timeout.unref();
 
-    const bindSession = (id: unknown) => {
+    const bindSession = (id: unknown, model?: string) => {
       if (!sessionBound && typeof id === "string" && id.trim()) {
         sessionBound = true;
-        emit({ type: "session_bound", externalSessionId: id.trim() });
+        emit({ type: "session_bound", externalSessionId: id.trim(), ...(model ? { model } : {}) });
       }
     };
 
-    const parseJsonLine = (line: string) => {
-      let obj: Record<string, unknown>;
-      try {
-        obj = JSON.parse(line) as Record<string, unknown>;
-      } catch {
-        return false;
-      }
-      if (!obj || typeof obj !== "object") return false;
-      bindSession(obj.thread_id ?? obj.session_id ?? obj.sessionId);
+    const flushThought = () => {
+      const clean = bufferedThought.trim();
+      bufferedThought = "";
+      if (clean) emit({ type: "thinking", detail: boundText(clean, 1_600) });
+    };
 
-      // Codex CLI --json & Claude Code --output-format stream-json formats
-      const type = obj.type;
-      if (type === "thread.started") {
-        bindSession(obj.thread_id);
-        return true;
-      }
-      if (type === "turn.failed") {
-        const extracted = extractCliErrorMessage(obj.error ?? obj.message ?? obj);
-        if (extracted) {
-          lastJsonError = JSON.stringify(obj.error ?? obj);
-        }
-        return true;
-      }
-      if (type === "error") {
-        const extracted = extractCliErrorMessage(obj.error ?? obj.message ?? obj);
-        if (extracted) {
-          lastJsonError = JSON.stringify(obj);
-        }
-        return true;
-      }
-      if (type === "item.started" || type === "item.completed") {
-        const item = obj.item as Record<string, unknown> | undefined;
-        if (type === "item.completed" && item?.type === "agent_message" && typeof item.text === "string" && item.text) {
-          collectedText = boundText(collectedText + (collectedText ? "\n" : "") + item.text, MAX_OUTPUT_BYTES);
-          emit({ type: "text_delta", text: item.text });
-        } else if (type === "item.completed" && item?.type === "reasoning" && typeof item.text === "string" && item.text) {
-          emit({ type: "thinking", detail: boundText(item.text, 800) });
-        } else if (item?.type === "command_execution" || item?.type === "mcp_tool_call") {
-          const callId = typeof item.id === "string" ? item.id : `cli-${Date.now()}`;
-          const name = typeof item.tool === "string" ? item.tool : typeof item.command === "string" ? item.command : String(item.type);
-          if (type === "item.started") {
-            emit({ type: "tool_start", id: callId, name, label: basename(name).slice(0, 64) });
-          } else {
-            const failed = item.status === "failed" || (typeof item.exit_code === "number" && item.exit_code !== 0);
+    const parseJsonLine = (line: string): boolean => {
+      const actions = parseStructuredCliLine(line);
+      if (actions === null) return false;
+      for (const action of actions) {
+        switch (action.type) {
+          case "session":
+            if (action.sessionId) bindSession(action.sessionId, action.model);
+            if (action.model) emit({ type: "usage", usage: { model: action.model } });
+            break;
+          case "thinking":
+            if (action.final) {
+              bufferedThought = "";
+              if (action.text.trim()) emit({ type: "thinking", detail: boundText(action.text.trim(), 1_600) });
+            } else {
+              bufferedThought = boundText(bufferedThought + action.text, 2_400);
+            }
+            break;
+          case "tool_start":
+            flushThought();
+            emit({
+              type: "tool_start",
+              id: action.id,
+              name: action.name,
+              ...(action.label ? { label: action.label } : {}),
+              ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+            });
+            break;
+          case "tool_end":
+            flushThought();
             emit({
               type: "tool_end",
-              id: callId,
-              status: failed ? "failed" : "completed",
-              ...(typeof item.aggregated_output === "string" ? { output: boundText(item.aggregated_output, 2_000) } : {}),
+              id: action.id,
+              ...(action.name ? { name: action.name } : {}),
+              ...(action.label ? { label: action.label } : {}),
+              ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+              status: action.status,
+              ...(action.output ? { output: boundText(action.output, 2_400) } : {}),
+              ...(action.error ? { error: boundText(action.error, 800) } : {}),
             });
-          }
+            break;
+          case "text_delta":
+            flushThought();
+            collectedText = boundText(
+              collectedText + (collectedText && action.isAgentMessage && !collectedText.endsWith("\n") && !action.text.startsWith("\n") ? "\n" : "") + action.text,
+              MAX_OUTPUT_BYTES,
+            );
+            emit({ type: "text_delta", text: action.text });
+            break;
+          case "final_result":
+            flushThought();
+            finalJsonResult = action.text;
+            break;
+          case "usage":
+            emit({ type: "usage", usage: action.usage });
+            break;
+          case "error":
+            flushThought();
+            if (action.raw || action.message) lastJsonError = action.raw || action.message;
+            break;
+          case "turn_start":
+            break;
         }
-        return true;
-      }
-      if (type === "assistant" && obj.message && typeof obj.message === "object") {
-        const content = (obj.message as { content?: unknown[] }).content;
-        if (Array.isArray(content)) {
-          for (const block of content) {
-            if (!block || typeof block !== "object") continue;
-            const part = block as Record<string, unknown>;
-            if (part.type === "text" && typeof part.text === "string" && part.text) {
-              collectedText = boundText(collectedText + part.text, MAX_OUTPUT_BYTES);
-              emit({ type: "text_delta", text: part.text });
-            } else if (part.type === "tool_use" && typeof part.name === "string") {
-              emit({
-                type: "tool_start",
-                id: typeof part.id === "string" ? part.id : `tool-${Date.now()}`,
-                name: part.name,
-                input: part.input ? boundText(JSON.stringify(part.input), 1_000) : undefined,
-              });
-            }
-          }
-        }
-        return true;
-      }
-      if (type === "content_block_delta" && obj.delta && typeof obj.delta === "object") {
-        const delta = obj.delta as Record<string, unknown>;
-        if (typeof delta.text === "string" && delta.text) {
-          collectedText = boundText(collectedText + delta.text, MAX_OUTPUT_BYTES);
-          emit({ type: "text_delta", text: delta.text });
-        }
-        return true;
-      }
-      if (type === "result") {
-        if (obj.is_error === true) {
-          const extracted = extractCliErrorMessage(obj.result ?? obj.error ?? obj.message ?? obj);
-          if (extracted) lastJsonError = JSON.stringify(obj);
-        } else if (typeof obj.result === "string" && obj.result.trim()) {
-          finalJsonResult = obj.result.trim();
-        } else if (typeof obj.text === "string" && obj.text.trim()) {
-          finalJsonResult = obj.text.trim();
-        }
-        return true;
-      }
-      if (typeof obj.text === "string" && obj.text) {
-        collectedText = boundText(collectedText + obj.text, MAX_OUTPUT_BYTES);
-        emit({ type: "text_delta", text: obj.text });
-        return true;
       }
       return true;
     };
@@ -984,6 +967,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           emit({ type: "text_delta", text: rawLine + "\n" });
         }
       } else if (outputMode === "plain_text") {
+        // Also sniff structured JSONL frames when a CLI emits stream-json despite plain_text config
+        if (rawLine.trim().startsWith("{") && parseJsonLine(rawLine)) {
+          return;
+        }
         collectedText = boundText(collectedText + (collectedText ? "\n" : "") + rawLine, MAX_OUTPUT_BYTES);
         emit({ type: "text_delta", text: rawLine + "\n" });
       }
@@ -1009,6 +996,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         child.once("error", reject);
         child.once("close", (exitCode) => resolve(exitCode));
       });
+      flushThought();
       if (request.signal.aborted) {
         emit({ type: "failed", error: "运行已停止。" });
         return;
@@ -1080,8 +1068,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     let nextRpcId = 1;
     let activeSessionId = "";
     let collectedText = "";
+    let thoughtBuffer = "";
     let timedOut = false;
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+
+    const flushAcpThought = () => {
+      const clean = thoughtBuffer.trim();
+      thoughtBuffer = "";
+      if (clean) emit({ type: "thinking", detail: boundText(clean, 1_600) });
+    };
 
     const sendFrame = (payload: object) => {
       if (!child.killed && child.stdin.writable) {
@@ -1134,36 +1129,40 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       // Incoming ACP notification: session/update
       if (frame.method === "session/update" && frame.params && typeof frame.params === "object") {
-        const params = frame.params as Record<string, unknown>;
-        const update = (params.update && typeof params.update === "object" ? params.update : params) as Record<string, unknown>;
-        const kind = update.sessionUpdate ?? update.type;
-        if (kind === "agent_message_chunk") {
-          const content = update.content as { text?: unknown } | undefined;
-          const chunk = typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
-          if (chunk) {
-            collectedText = boundText(collectedText + chunk, MAX_OUTPUT_BYTES);
-            emit({ type: "text_delta", text: chunk });
-          }
-        } else if (kind === "agent_thought_chunk") {
-          const content = update.content as { text?: unknown } | undefined;
-          const detail = typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
-          if (detail) emit({ type: "thinking", detail: boundText(detail, 800) });
-        } else if (kind === "tool_call") {
-          emit({
-            type: "tool_start",
-            id: String(update.toolCallId ?? `acp-${Date.now()}`),
-            name: String(update.title ?? update.name ?? "tool"),
-            label: typeof update.title === "string" ? update.title : undefined,
-          });
-        } else if (kind === "tool_call_update") {
-          const status = update.status === "failed" ? "failed" : update.status === "completed" ? "completed" : undefined;
-          if (status) {
-            emit({
-              type: "tool_end",
-              id: String(update.toolCallId ?? ""),
-              status,
-              ...(typeof update.output === "string" ? { output: boundText(update.output, 2_000) } : {}),
-            });
+        emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
+        const actions = parseStructuredCliLine(line) ?? [];
+        for (const action of actions) {
+          switch (action.type) {
+            case "text_delta":
+              flushAcpThought();
+              collectedText = boundText(collectedText + action.text, MAX_OUTPUT_BYTES);
+              emit({ type: "text_delta", text: action.text });
+              break;
+            case "thinking":
+              thoughtBuffer = boundText(thoughtBuffer + action.text, 2_400);
+              break;
+            case "tool_start":
+              flushAcpThought();
+              emit({
+                type: "tool_start",
+                id: action.id,
+                name: action.name,
+                ...(action.label ? { label: action.label } : {}),
+                ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+              });
+              break;
+            case "tool_end":
+              flushAcpThought();
+              emit({
+                type: "tool_end",
+                id: action.id,
+                ...(action.name ? { name: action.name } : {}),
+                ...(action.label ? { label: action.label } : {}),
+                status: action.status,
+                ...(action.output ? { output: boundText(action.output, 2_400) } : {}),
+                ...(action.error ? { error: boundText(action.error, 800) } : {}),
+              });
+              break;
           }
         }
         return;
@@ -1232,6 +1231,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         sessionId: activeSessionId,
         prompt: [{ type: "text", text: composeCliPrompt(request) }],
       }) as { text?: string; stopReason?: string } | undefined;
+      flushAcpThought();
 
       if (request.signal.aborted) {
         emit({ type: "failed", error: "运行已停止。" });

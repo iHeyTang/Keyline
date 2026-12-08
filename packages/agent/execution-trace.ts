@@ -1,0 +1,1410 @@
+import type { Run, RunUsage, ThinkingStep, ToolExecution } from "./protocol.ts";
+
+export type ExecutionStepKind =
+  | "thinking"
+  | "command"
+  | "file_change"
+  | "file_read"
+  | "web_search"
+  | "mcp"
+  | "plan"
+  | "tool"
+  | "error"
+  | "terminal";
+
+export interface FileChangeItem {
+  path: string;
+  kind: "add" | "update" | "delete" | "rename";
+}
+
+export interface PlanChecklistItem {
+  text: string;
+  status: "completed" | "in_progress" | "pending";
+}
+
+export interface ExecutionStep {
+  id: string;
+  kind: ExecutionStepKind;
+  title: string;
+  subtitle?: string;
+  status: "running" | "completed" | "failed";
+  order: number;
+  startedAt?: number;
+  finishedAt?: number;
+  command?: string;
+  exitCode?: number;
+  files?: FileChangeItem[];
+  planItems?: PlanChecklistItem[];
+  detail?: string;
+  input?: string;
+  output?: string;
+  error?: string;
+  tool?: ToolExecution;
+}
+
+export interface CliLogRecord {
+  seq?: number;
+  stream: string;
+  line: string;
+  createdAt?: number;
+}
+
+export interface ParsedExecutionTrace {
+  steps: ExecutionStep[];
+  usage?: RunUsage;
+  sessionId?: string;
+  model?: string;
+  hasRawLogs: boolean;
+  rawLogCount: number;
+  structuredFromLogs: boolean;
+}
+
+export type ParsedStreamAction =
+  | { type: "session"; sessionId?: string; model?: string }
+  | { type: "turn_start" }
+  | { type: "thinking"; id?: string; text: string; final: boolean }
+  | {
+    type: "tool_start";
+    id: string;
+    name: string;
+    label?: string;
+    input?: string;
+  }
+  | {
+    type: "tool_end";
+    id: string;
+    name?: string;
+    label?: string;
+    status: "completed" | "failed";
+    input?: string;
+    output?: string;
+    error?: string;
+  }
+  | { type: "text_delta"; text: string; isAgentMessage?: boolean }
+  | { type: "final_result"; text: string }
+  | { type: "usage"; usage: RunUsage }
+  | { type: "error"; message: string; raw?: string };
+
+const ANSI_ESCAPE_RE = /\u001B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001B]*(?:\u0007|\u001B\\))/g;
+
+const NOISE_LOG_LINE_RE = /^(?:Reading prompt from stdin\.{0,3}|WARNING:\s*proceeding, even though we could not update PATH:.*|\d{4}-\d{2}-\d{2}T\S+\s+(?:WARN|ERROR|INFO)\s+(?:codex_core::session::session:\s*failed to load skill|codex_models_manager::manager:\s*failed to refresh available models|codex_core::.*|codex_otel::.*)\b.*)$/i;
+
+const INTERNAL_OVERVIEW_TOOL = "capability_overview";
+const LEGACY_OVERVIEW_LABEL = "核对可用能力";
+
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI_ESCAPE_RE, "");
+}
+
+export function isNoiseLogLine(line: string): boolean {
+  const cleaned = stripAnsi(line).trim();
+  if (!cleaned) return true;
+  return NOISE_LOG_LINE_RE.test(cleaned);
+}
+
+function truncateText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return text.slice(0, Math.max(0, maxChars - 1)) + "…";
+}
+
+function shortPath(filePath: string): string {
+  const clean = filePath.trim().replace(/\\/g, "/");
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length <= 2) return clean;
+  return parts.slice(-2).join("/");
+}
+
+function tryParseJson(text?: string): unknown {
+  if (!text) return undefined;
+  const trimmed = text.trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return undefined;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function stringifyMaybe(value: unknown, maxChars = 2_000): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? truncateText(trimmed, maxChars) : undefined;
+  }
+  try {
+    return truncateText(JSON.stringify(value), maxChars);
+  } catch {
+    return truncateText(String(value), maxChars);
+  }
+}
+
+export function unwrapStructuredError(value: unknown, depth = 0): string {
+  if (depth > 10 || value == null) return "";
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    for (const candidate of [obj.error, obj.message, obj.detail, obj.reason, obj.result]) {
+      const extracted = unwrapStructuredError(candidate, depth + 1);
+      if (extracted) return extracted;
+    }
+    return "";
+  }
+  if (typeof value !== "string") return String(value).trim();
+  const trimmed = stripAnsi(value).trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    const parsed = tryParseJson(trimmed);
+    if (parsed !== undefined) {
+      const extracted = unwrapStructuredError(parsed, depth + 1);
+      if (extracted) return extracted;
+    }
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const parsed = tryParseJson(trimmed.slice(firstBrace, lastBrace + 1));
+    if (parsed !== undefined) {
+      const extracted = unwrapStructuredError(parsed, depth + 1);
+      if (extracted) return extracted;
+    }
+  }
+  return trimmed;
+}
+
+export function unwrapShellCommand(rawCommand: string): string {
+  const trimmed = rawCommand.trim();
+  // Strip common shell wrapper like: /bin/zsh -lc '...' or bash -lc "..."
+  const match = /^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+-(?:l?c)\s+(['"])([\s\S]*)\1$/u.exec(trimmed);
+  if (match?.[2]) return match[2].trim();
+  return trimmed;
+}
+
+function extractToolResultContent(content: unknown): string | undefined {
+  if (typeof content === "string") {
+    const trimmed = content.trim();
+    return trimmed ? truncateText(stripAnsi(trimmed), 2_400) : undefined;
+  }
+  if (Array.isArray(content)) {
+    const texts: string[] = [];
+    for (const item of content) {
+      if (typeof item === "string") texts.push(item);
+      else {
+        const rec = asRecord(item);
+        if (typeof rec?.text === "string") texts.push(rec.text);
+        else if (typeof rec?.content === "string") texts.push(rec.content);
+      }
+    }
+    const joined = texts.join("\n").trim();
+    return joined ? truncateText(stripAnsi(joined), 2_400) : undefined;
+  }
+  return stringifyMaybe(content, 2_400);
+}
+
+function extractReasoningText(item: Record<string, unknown>): string {
+  if (typeof item.text === "string" && item.text.trim()) return item.text.trim();
+  if (typeof item.thinking === "string" && item.thinking.trim()) return item.thinking.trim();
+  if (Array.isArray(item.summary)) {
+    const parts = item.summary.flatMap((part) => {
+      if (typeof part === "string" && part.trim()) return [part.trim()];
+      const rec = asRecord(part);
+      return typeof rec?.text === "string" && rec.text.trim() ? [rec.text.trim()] : [];
+    });
+    if (parts.length > 0) return parts.join("\n");
+  }
+  if (typeof item.summary === "string" && item.summary.trim()) return item.summary.trim();
+  return "";
+}
+
+function normalizeFileChanges(raw: unknown): FileChangeItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FileChangeItem[] = [];
+  for (const item of raw) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const path = typeof rec.path === "string" ? rec.path.trim()
+      : typeof rec.file_path === "string" ? rec.file_path.trim() : "";
+    if (!path) continue;
+    const rawKind = String(rec.kind ?? rec.type ?? "update").toLowerCase();
+    const kind: FileChangeItem["kind"] =
+      rawKind === "add" || rawKind === "added" || rawKind === "create" || rawKind === "created" ? "add"
+        : rawKind === "delete" || rawKind === "deleted" || rawKind === "remove" || rawKind === "removed" ? "delete"
+          : rawKind === "rename" || rawKind === "move" || rawKind === "moved" ? "rename"
+            : "update";
+    out.push({ path, kind });
+  }
+  return out;
+}
+
+function normalizePlanItems(raw: unknown): PlanChecklistItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PlanChecklistItem[] = [];
+  for (const item of raw) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const text = typeof rec.text === "string" ? rec.text.trim()
+      : typeof rec.content === "string" ? rec.content.trim()
+        : typeof rec.title === "string" ? rec.title.trim() : "";
+    if (!text) continue;
+    let status: PlanChecklistItem["status"] = "pending";
+    if (rec.completed === true || rec.status === "completed" || rec.status === "done") {
+      status = "completed";
+    } else if (rec.status === "in_progress" || rec.status === "running" || rec.status === "active") {
+      status = "in_progress";
+    }
+    out.push({ text, status });
+  }
+  return out;
+}
+
+export function mergeUsage(base: RunUsage | undefined, next: RunUsage | undefined): RunUsage | undefined {
+  if (!next) return base;
+  if (!base) return { ...next };
+  const merged: RunUsage = {
+    ...(base.model || next.model ? { model: next.model ?? base.model } : {}),
+    ...(next.inputTokens !== undefined || base.inputTokens !== undefined
+      ? { inputTokens: next.inputTokens ?? base.inputTokens } : {}),
+    ...(next.cachedInputTokens !== undefined || base.cachedInputTokens !== undefined
+      ? { cachedInputTokens: next.cachedInputTokens ?? base.cachedInputTokens } : {}),
+    ...(next.cacheWriteTokens !== undefined || base.cacheWriteTokens !== undefined
+      ? { cacheWriteTokens: next.cacheWriteTokens ?? base.cacheWriteTokens } : {}),
+    ...(next.outputTokens !== undefined || base.outputTokens !== undefined
+      ? { outputTokens: next.outputTokens ?? base.outputTokens } : {}),
+    ...(next.reasoningTokens !== undefined || base.reasoningTokens !== undefined
+      ? { reasoningTokens: next.reasoningTokens ?? base.reasoningTokens } : {}),
+    ...(next.costUsd !== undefined || base.costUsd !== undefined
+      ? { costUsd: next.costUsd ?? base.costUsd } : {}),
+  };
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+export function accumulateUsage(base: RunUsage | undefined, delta: RunUsage | undefined): RunUsage | undefined {
+  if (!delta) return base;
+  if (!base) return { ...delta };
+  const add = (a?: number, b?: number) => (a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0));
+  return {
+    ...(delta.model || base.model ? { model: delta.model ?? base.model } : {}),
+    ...(add(base.inputTokens, delta.inputTokens) !== undefined ? { inputTokens: add(base.inputTokens, delta.inputTokens) } : {}),
+    ...(add(base.cachedInputTokens, delta.cachedInputTokens) !== undefined ? { cachedInputTokens: add(base.cachedInputTokens, delta.cachedInputTokens) } : {}),
+    ...(add(base.cacheWriteTokens, delta.cacheWriteTokens) !== undefined ? { cacheWriteTokens: add(base.cacheWriteTokens, delta.cacheWriteTokens) } : {}),
+    ...(add(base.outputTokens, delta.outputTokens) !== undefined ? { outputTokens: add(base.outputTokens, delta.outputTokens) } : {}),
+    ...(add(base.reasoningTokens, delta.reasoningTokens) !== undefined ? { reasoningTokens: add(base.reasoningTokens, delta.reasoningTokens) } : {}),
+    ...(add(base.costUsd, delta.costUsd) !== undefined ? { costUsd: add(base.costUsd, delta.costUsd) } : {}),
+  };
+}
+
+function extractUsageObject(raw: unknown, model?: string, costUsd?: number): RunUsage | undefined {
+  const obj = asRecord(raw);
+  if (!obj && costUsd === undefined) return undefined;
+  const inputTokens = asNumber(obj?.input_tokens ?? obj?.input ?? obj?.prompt_tokens ?? obj?.inputTokens);
+  const cachedInputTokens = asNumber(
+    obj?.cached_input_tokens ?? obj?.cache_read_input_tokens ?? obj?.cacheRead ?? obj?.cached ?? obj?.cachedInputTokens,
+  );
+  const cacheWriteTokens = asNumber(
+    obj?.cache_write_input_tokens ?? obj?.cache_creation_input_tokens ?? obj?.cacheWrite ?? obj?.cacheWriteTokens,
+  );
+  const outputTokens = asNumber(obj?.output_tokens ?? obj?.output ?? obj?.completion_tokens ?? obj?.outputTokens);
+  const reasoningTokens = asNumber(obj?.reasoning_output_tokens ?? obj?.reasoning_tokens ?? obj?.reasoningTokens);
+  const totalCost = costUsd ?? asNumber(asRecord(obj?.cost)?.total ?? obj?.total_cost_usd ?? obj?.costUsd);
+  const usage: RunUsage = {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(totalCost !== undefined ? { costUsd: totalCost } : {}),
+    ...(model ? { model } : {}),
+  };
+  return Object.keys(usage).length > 0 ? usage : undefined;
+}
+
+export function summarizeToolCallLabel(name: string, input?: unknown): string {
+  const rec = typeof input === "string" ? asRecord(tryParseJson(input)) : asRecord(input);
+  const lower = name.trim().toLowerCase();
+
+  if (lower === "command_execution" || lower === "bash" || lower === "run_shell_command"
+    || lower === "run_command" || lower === "shell" || lower === "execute") {
+    const cmd = typeof rec?.command === "string" ? unwrapShellCommand(rec.command)
+      : typeof rec?.cmd === "string" ? unwrapShellCommand(rec.cmd) : "";
+    if (cmd) return truncateText(cmd.split(/\r?\n/)[0]!.trim(), 84);
+    const desc = typeof rec?.description === "string" ? rec.description.trim() : "";
+    if (desc) return truncateText(desc, 84);
+    return "运行命令";
+  }
+
+  if (lower === "file_change") {
+    const changes = normalizeFileChanges(rec?.changes);
+    if (changes.length === 1) return shortPath(changes[0]!.path);
+    if (changes.length > 1) return `${shortPath(changes[0]!.path)} 等 ${changes.length} 个文件`;
+    return "修改文件";
+  }
+
+  if (lower === "edit" || lower === "multiedit" || lower === "write" || lower === "notebookedit"
+    || lower === "write_file" || lower === "replace" || lower === "edit_file" || lower === "create_file"
+    || lower === "apply_patch") {
+    const target = typeof rec?.file_path === "string" ? rec.file_path
+      : typeof rec?.path === "string" ? rec.path
+        : typeof rec?.notebook_path === "string" ? rec.notebook_path : "";
+    if (target) return shortPath(target);
+    return lower === "write" || lower === "write_file" || lower === "create_file" ? "写入文件" : "编辑文件";
+  }
+
+  if (lower === "read" || lower === "read_file" || lower === "view_file") {
+    const target = typeof rec?.file_path === "string" ? rec.file_path
+      : typeof rec?.path === "string" ? rec.path : "";
+    return target ? shortPath(target) : "读取文件";
+  }
+
+  if (lower === "grep" || lower === "search_file_content" || lower === "glob" || lower === "find_files"
+    || lower === "ls" || lower === "list_directory") {
+    const pattern = typeof rec?.pattern === "string" ? rec.pattern
+      : typeof rec?.query === "string" ? rec.query
+        : typeof rec?.path === "string" ? shortPath(rec.path) : "";
+    return pattern ? truncateText(pattern, 72) : name;
+  }
+
+  if (lower === "web_search" || lower === "websearch" || lower === "google_web_search") {
+    const query = typeof rec?.query === "string" ? rec.query.trim() : "";
+    return query ? truncateText(query, 72) : "搜索网页";
+  }
+
+  if (lower === "webfetch" || lower === "web_fetch" || lower === "web_read") {
+    const url = typeof rec?.url === "string" ? rec.url.trim() : "";
+    return url ? truncateText(url, 72) : "读取网页";
+  }
+
+  if (lower === "todo_list" || lower === "todowrite" || lower === "plan" || lower === "update_plan") {
+    return "更新任务清单";
+  }
+
+  if (lower.startsWith("mcp__")) {
+    const parts = name.split("__").filter(Boolean);
+    if (parts.length >= 3) return `${parts[1]} · ${parts.slice(2).join("__")}`;
+  }
+
+  return name;
+}
+
+/**
+ * Parse a single structured JSON line from Codex CLI, Claude Code CLI, Gemini CLI,
+ * ACP JSON-RPC, or compatible JSONL engines into unified actions.
+ * Returns null if the line is not recognized JSON.
+ */
+export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | null {
+  const trimmed = rawLine.trim();
+  if (!trimmed.startsWith("{")) return null;
+  let obj: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    obj = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  const actions: ParsedStreamAction[] = [];
+  const type = typeof obj.type === "string" ? obj.type : "";
+
+  // Check for ACP JSON-RPC notification frame (session/update)
+  if (obj.method === "session/update" && asRecord(obj.params)) {
+    const params = asRecord(obj.params)!;
+    const update = asRecord(params.update) ?? params;
+    const kind = String(update.sessionUpdate ?? update.type ?? "");
+    if (kind === "agent_message_chunk") {
+      const text = typeof asRecord(update.content)?.text === "string"
+        ? String(asRecord(update.content)!.text)
+        : (typeof update.text === "string" ? update.text : "");
+      if (text) actions.push({ type: "text_delta", text, isAgentMessage: true });
+      return actions;
+    }
+    if (kind === "agent_thought_chunk") {
+      const text = typeof asRecord(update.content)?.text === "string"
+        ? String(asRecord(update.content)!.text)
+        : (typeof update.text === "string" ? update.text : "");
+      if (text) actions.push({ type: "thinking", text, final: false });
+      return actions;
+    }
+    if (kind === "tool_call") {
+      const id = String(update.toolCallId ?? `acp-${Date.now()}`);
+      const acpKind = typeof update.kind === "string" ? update.kind.toLowerCase() : "";
+      const mappedName = acpKind === "execute" ? "command_execution"
+        : acpKind === "edit" || acpKind === "delete" || acpKind === "move" ? "file_change"
+          : acpKind === "read" ? "read_file"
+            : acpKind === "search" ? "grep"
+              : acpKind === "fetch" ? "web_fetch"
+                : String(update.title ?? update.name ?? "tool");
+      const label = typeof update.title === "string" && update.title.trim()
+        ? update.title.trim()
+        : summarizeToolCallLabel(mappedName, update.rawInput);
+      actions.push({
+        type: "tool_start",
+        id,
+        name: mappedName,
+        label,
+        input: stringifyMaybe(update.rawInput ?? update.locations),
+      });
+      return actions;
+    }
+    if (kind === "tool_call_update") {
+      const status = update.status === "failed" ? "failed"
+        : update.status === "completed" ? "completed" : undefined;
+      if (status) {
+        const output = extractToolResultContent(update.content) ?? stringifyMaybe(update.rawOutput ?? update.output);
+        actions.push({
+          type: "tool_end",
+          id: String(update.toolCallId ?? ""),
+          ...(typeof update.title === "string" && update.title.trim() ? { label: update.title.trim() } : {}),
+          status,
+          ...(output ? { output } : {}),
+          ...(status === "failed" ? { error: output || "ACP 工具执行失败" } : {}),
+        });
+      }
+      return actions;
+    }
+    if (kind === "plan" && Array.isArray(update.entries)) {
+      actions.push({
+        type: "tool_end",
+        id: "acp-plan",
+        name: "plan",
+        label: "更新任务清单",
+        status: "completed",
+        output: stringifyMaybe({ items: update.entries }),
+      });
+      return actions;
+    }
+    return actions;
+  }
+
+  // Claude Code --include-partial-messages wrapper: { type: "stream_event", event: { ... } }
+  if (type === "stream_event" && asRecord(obj.event)) {
+    return parseStructuredCliLine(JSON.stringify(obj.event));
+  }
+
+  // Session / init frames across Codex, Claude Code, Gemini CLI
+  const topSessionId = typeof obj.thread_id === "string" ? obj.thread_id
+    : typeof obj.session_id === "string" ? obj.session_id
+      : typeof obj.sessionId === "string" ? obj.sessionId : undefined;
+  const topModel = typeof obj.model === "string" ? obj.model : undefined;
+
+  if (type === "thread.started") {
+    actions.push({ type: "session", sessionId: topSessionId, model: topModel });
+    return actions;
+  }
+  if (type === "turn.started") {
+    actions.push({ type: "turn_start" });
+    return actions;
+  }
+  if (type === "turn.completed") {
+    const usage = extractUsageObject(obj.usage, topModel);
+    if (usage) actions.push({ type: "usage", usage });
+    return actions;
+  }
+  if (type === "turn.failed" || type === "error") {
+    const msg = unwrapStructuredError(obj.error ?? obj.message ?? obj);
+    if (msg) actions.push({ type: "error", message: msg, raw: trimmed });
+    return actions;
+  }
+
+  // Codex CLI items: item.started / item.updated / item.completed
+  if (type === "item.started" || type === "item.updated" || type === "item.completed") {
+    const item = asRecord(obj.item);
+    if (!item) return actions;
+    const itemType = typeof item.type === "string" ? item.type : "";
+    const itemId = typeof item.id === "string" && item.id.trim() ? item.id.trim() : `codex-${itemType}`;
+    const isCompleted = type === "item.completed";
+
+    if (itemType === "agent_message") {
+      if (isCompleted && typeof item.text === "string" && item.text) {
+        actions.push({ type: "text_delta", text: item.text, isAgentMessage: true });
+      }
+      return actions;
+    }
+
+    if (itemType === "reasoning") {
+      const text = extractReasoningText(item);
+      if (text) actions.push({ type: "thinking", id: itemId, text, final: isCompleted });
+      return actions;
+    }
+
+    if (itemType === "command_execution") {
+      const rawCommand = typeof item.command === "string"
+        ? item.command
+        : Array.isArray(item.command) ? item.command.map(String).join(" ") : "";
+      const cleanCmd = unwrapShellCommand(rawCommand);
+      const label = truncateText(cleanCmd.split(/\r?\n/)[0]?.trim() || "运行命令", 84);
+      const exitCode = asNumber(item.exit_code);
+      const inputPayload = stringifyMaybe({
+        command: cleanCmd || rawCommand,
+        ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
+      });
+      if (!isCompleted) {
+        actions.push({
+          type: "tool_start",
+          id: itemId,
+          name: "command_execution",
+          label,
+          input: inputPayload,
+        });
+      } else {
+        const failed = item.status === "failed" || item.status === "declined" || (exitCode !== undefined && exitCode !== 0);
+        const output = typeof item.aggregated_output === "string" && item.aggregated_output.trim()
+          ? truncateText(stripAnsi(item.aggregated_output), 2_400) : undefined;
+        actions.push({
+          type: "tool_end",
+          id: itemId,
+          name: "command_execution",
+          label,
+          input: inputPayload,
+          status: failed ? "failed" : "completed",
+          ...(output ? { output } : {}),
+          ...(failed ? { error: exitCode !== undefined ? `命令退出码 ${exitCode}` : "命令执行失败" } : {}),
+        });
+      }
+      return actions;
+    }
+
+    if (itemType === "file_change") {
+      const changes = normalizeFileChanges(item.changes);
+      const label = changes.length === 1
+        ? shortPath(changes[0]!.path)
+        : changes.length > 1
+          ? `${shortPath(changes[0]!.path)} 等 ${changes.length} 个文件`
+          : "修改文件";
+      const inputPayload = stringifyMaybe({ changes });
+      if (!isCompleted) {
+        actions.push({ type: "tool_start", id: itemId, name: "file_change", label, input: inputPayload });
+      } else {
+        const failed = item.status === "failed";
+        actions.push({
+          type: "tool_end",
+          id: itemId,
+          name: "file_change",
+          label,
+          input: inputPayload,
+          status: failed ? "failed" : "completed",
+          ...(failed ? { error: "文件修改未能应用" } : {}),
+        });
+      }
+      return actions;
+    }
+
+    if (itemType === "mcp_tool_call") {
+      const server = typeof item.server === "string" ? item.server.trim() : "";
+      const tool = typeof item.tool === "string" ? item.tool.trim() : "mcp_tool_call";
+      const name = server ? `mcp__${server}__${tool}` : tool;
+      const label = server ? `${server} · ${tool}` : tool;
+      const inputPayload = stringifyMaybe(item.arguments);
+      if (!isCompleted) {
+        actions.push({ type: "tool_start", id: itemId, name, label, input: inputPayload });
+      } else {
+        const errText = item.error ? unwrapStructuredError(item.error) : undefined;
+        const failed = item.status === "failed" || Boolean(errText);
+        const output = extractToolResultContent(asRecord(item.result)?.content) ?? stringifyMaybe(item.result);
+        actions.push({
+          type: "tool_end",
+          id: itemId,
+          name,
+          label,
+          input: inputPayload,
+          status: failed ? "failed" : "completed",
+          ...(output ? { output } : {}),
+          ...(failed ? { error: errText || "MCP 工具调用失败" } : {}),
+        });
+      }
+      return actions;
+    }
+
+    if (itemType === "web_search") {
+      const actionRec = asRecord(item.action);
+      const query = typeof item.query === "string" && item.query.trim()
+        ? item.query.trim()
+        : (typeof actionRec?.query === "string" ? actionRec.query.trim() : "");
+      const label = query ? truncateText(query, 72) : "搜索网页";
+      const inputPayload = stringifyMaybe(query ? { query } : item.action);
+      if (!isCompleted) {
+        actions.push({ type: "tool_start", id: itemId, name: "web_search", label, input: inputPayload });
+      } else {
+        actions.push({
+          type: "tool_end",
+          id: itemId,
+          name: "web_search",
+          label,
+          input: inputPayload,
+          status: item.status === "failed" ? "failed" : "completed",
+        });
+      }
+      return actions;
+    }
+
+    if (itemType === "todo_list") {
+      const items = normalizePlanItems(item.items);
+      const outputPayload = stringifyMaybe({ items });
+      if (!isCompleted) {
+        actions.push({ type: "tool_start", id: itemId, name: "todo_list", label: "更新任务清单" });
+      } else {
+        actions.push({
+          type: "tool_end",
+          id: itemId,
+          name: "todo_list",
+          label: "更新任务清单",
+          status: "completed",
+          output: outputPayload,
+        });
+      }
+      return actions;
+    }
+
+    if (itemType === "error") {
+      const msg = unwrapStructuredError(item.message ?? item.error ?? item);
+      if (msg) actions.push({ type: "error", message: msg, raw: trimmed });
+      return actions;
+    }
+
+    return actions;
+  }
+
+  // Claude Code system / assistant / user / content_block_delta / result
+  if (type === "system") {
+    const subtype = typeof obj.subtype === "string" ? obj.subtype : "";
+    if (subtype === "init" || topSessionId || topModel) {
+      actions.push({ type: "session", sessionId: topSessionId, model: topModel });
+    }
+    if (subtype === "hook_response" && (obj.outcome === "error" || (typeof obj.exit_code === "number" && obj.exit_code !== 0))) {
+      const msg = unwrapStructuredError(obj.stderr ?? obj.output ?? obj.error);
+      if (msg) actions.push({ type: "error", message: msg, raw: trimmed });
+    }
+    return actions;
+  }
+
+  if (type === "init") {
+    // Gemini CLI stream-json init
+    actions.push({ type: "session", sessionId: topSessionId, model: topModel });
+    return actions;
+  }
+
+  if (type === "assistant" && asRecord(obj.message)) {
+    const message = asRecord(obj.message)!;
+    const msgModel = typeof message.model === "string" ? message.model : topModel;
+    if (topSessionId || msgModel) {
+      actions.push({ type: "session", sessionId: topSessionId, model: msgModel });
+    }
+    const content = Array.isArray(message.content) ? message.content : [];
+    for (const block of content) {
+      const part = asRecord(block);
+      if (!part) continue;
+      if (part.type === "thinking") {
+        const text = typeof part.thinking === "string" ? part.thinking.trim()
+          : (typeof part.text === "string" ? part.text.trim() : "");
+        if (text) actions.push({ type: "thinking", text, final: true });
+      } else if (part.type === "tool_use" && typeof part.name === "string") {
+        const id = typeof part.id === "string" && part.id ? part.id : `tool-${part.name}`;
+        actions.push({
+          type: "tool_start",
+          id,
+          name: part.name,
+          label: summarizeToolCallLabel(part.name, part.input),
+          input: stringifyMaybe(part.input),
+        });
+      } else if (part.type === "text" && typeof part.text === "string" && part.text) {
+        actions.push({ type: "text_delta", text: part.text, isAgentMessage: true });
+      }
+    }
+    const usage = extractUsageObject(message.usage, msgModel);
+    if (usage) actions.push({ type: "usage", usage });
+    return actions;
+  }
+
+  if (type === "user" && asRecord(obj.message)) {
+    const message = asRecord(obj.message)!;
+    const content = Array.isArray(message.content) ? message.content : [];
+    for (const block of content) {
+      const part = asRecord(block);
+      if (!part || part.type !== "tool_result") continue;
+      const toolUseId = typeof part.tool_use_id === "string" ? part.tool_use_id : "";
+      if (!toolUseId) continue;
+      const output = extractToolResultContent(part.content);
+      const isError = part.is_error === true;
+      actions.push({
+        type: "tool_end",
+        id: toolUseId,
+        status: isError ? "failed" : "completed",
+        ...(output ? { output } : {}),
+        ...(isError ? { error: output || "工具执行失败" } : {}),
+      });
+    }
+    return actions;
+  }
+
+  if (type === "content_block_delta" && asRecord(obj.delta)) {
+    const delta = asRecord(obj.delta)!;
+    if (delta.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
+      actions.push({ type: "thinking", text: delta.thinking, final: false });
+    } else if (typeof delta.text === "string" && delta.text) {
+      actions.push({ type: "text_delta", text: delta.text, isAgentMessage: true });
+    }
+    return actions;
+  }
+
+  // Gemini CLI stream-json: message / tool_use / tool_result
+  if (type === "message") {
+    if (obj.role === "assistant" && typeof obj.content === "string" && obj.content) {
+      actions.push({ type: "text_delta", text: obj.content, isAgentMessage: true });
+    }
+    return actions;
+  }
+
+  if (type === "tool_use") {
+    const name = typeof obj.tool_name === "string" ? obj.tool_name
+      : typeof obj.name === "string" ? obj.name : "tool";
+    const id = typeof obj.tool_id === "string" ? obj.tool_id
+      : typeof obj.id === "string" ? obj.id : `tool-${name}`;
+    const params = obj.parameters ?? obj.args ?? obj.input;
+    actions.push({
+      type: "tool_start",
+      id,
+      name,
+      label: summarizeToolCallLabel(name, params),
+      input: stringifyMaybe(params),
+    });
+    return actions;
+  }
+
+  if (type === "tool_result") {
+    const id = typeof obj.tool_id === "string" ? obj.tool_id
+      : typeof obj.tool_use_id === "string" ? obj.tool_use_id
+        : typeof obj.id === "string" ? obj.id : "";
+    const isError = obj.status === "error" || obj.status === "failed" || obj.is_error === true;
+    const output = extractToolResultContent(obj.output ?? obj.result ?? obj.content);
+    if (id) {
+      actions.push({
+        type: "tool_end",
+        id,
+        ...(typeof obj.tool_name === "string" ? { name: obj.tool_name } : {}),
+        status: isError ? "failed" : "completed",
+        ...(output ? { output } : {}),
+        ...(isError ? { error: unwrapStructuredError(obj.error ?? output) || "工具执行失败" } : {}),
+      });
+    }
+    return actions;
+  }
+
+  if (type === "result") {
+    if (topSessionId) actions.push({ type: "session", sessionId: topSessionId, model: topModel });
+    const costUsd = asNumber(obj.total_cost_usd);
+    const usage = extractUsageObject(obj.usage ?? obj.stats, topModel, costUsd);
+    if (usage) actions.push({ type: "usage", usage });
+    if (obj.is_error === true || obj.status === "error") {
+      const msg = unwrapStructuredError(obj.result ?? obj.error ?? obj.message ?? obj);
+      if (msg) actions.push({ type: "error", message: msg, raw: trimmed });
+    } else if (typeof obj.result === "string" && obj.result.trim()) {
+      actions.push({ type: "final_result", text: obj.result.trim() });
+    } else if (typeof obj.text === "string" && obj.text.trim()) {
+      actions.push({ type: "final_result", text: obj.text.trim() });
+    }
+    return actions;
+  }
+
+  // Fallback for recognized generic JSON stream lines
+  if (topSessionId) {
+    actions.push({ type: "session", sessionId: topSessionId, model: topModel });
+  }
+  if (typeof obj.text === "string" && obj.text) {
+    actions.push({ type: "text_delta", text: obj.text, isAgentMessage: true });
+    return actions;
+  }
+
+  // Recognized JSON frame even if no visible action (e.g. ping / metadata / content_block_stop)
+  if (type || obj.jsonrpc === "2.0" || topSessionId) {
+    return actions;
+  }
+  return null;
+}
+
+function visibleThinkingStep(step: ThinkingStep, internalLabels: ReadonlySet<string>): ThinkingStep[] {
+  const { detail } = step;
+  if (!detail) return [step];
+  const footer = detail.match(/(?:^|\n\n)准备调用「([^」\n]+(?:」、「[^」\n]+)*)」。$/u);
+  if (!footer) return [step];
+  const labels = footer[1]!.split("」、「");
+  const visible = labels.filter((label) => !internalLabels.has(label));
+  if (visible.length === labels.length) return [step];
+  if (!visible.length) return [];
+  const preparation = `准备调用「${visible.join("」、「")}」。`;
+  const note = detail.slice(0, footer.index);
+  return [{ ...step, detail: note ? `${note}\n\n${preparation}` : preparation }];
+}
+
+export function classifyToolExecution(tool: ToolExecution, fallbackOrder: number): ExecutionStep {
+  const lower = tool.name.trim().toLowerCase();
+  const parsedInput = asRecord(tryParseJson(tool.input));
+  const parsedOutput = asRecord(tryParseJson(tool.output));
+  const order = tool.order ?? fallbackOrder;
+
+  // 1. Command execution
+  if (lower === "command_execution" || lower === "bash" || lower === "run_shell_command"
+    || lower === "run_command" || lower === "shell" || lower === "execute") {
+    const rawCmd = typeof parsedInput?.command === "string" ? parsedInput.command
+      : typeof parsedInput?.cmd === "string" ? parsedInput.cmd
+        : (tool.label ?? "");
+    const cleanCmd = rawCmd ? unwrapShellCommand(rawCmd) : "";
+    const exitCode = asNumber(parsedInput?.exit_code ?? parsedOutput?.exit_code);
+    const title = cleanCmd ? truncateText(cleanCmd.split(/\r?\n/)[0]!.trim(), 96) : "运行命令";
+    return {
+      id: `tool-${tool.id}`,
+      kind: "command",
+      title,
+      command: cleanCmd || undefined,
+      exitCode,
+      status: tool.status,
+      order,
+      startedAt: tool.startedAt,
+      finishedAt: tool.finishedAt,
+      output: tool.output ? stripAnsi(tool.output) : undefined,
+      error: tool.error,
+      tool,
+    };
+  }
+
+  // 2. File change / edit / write
+  if (lower === "file_change" || lower === "edit" || lower === "multiedit" || lower === "write"
+    || lower === "notebookedit" || lower === "write_file" || lower === "replace"
+    || lower === "edit_file" || lower === "create_file" || lower === "delete_file" || lower === "apply_patch") {
+    let files = normalizeFileChanges(parsedInput?.changes ?? parsedOutput?.changes);
+    if (files.length === 0) {
+      const targetPath = typeof parsedInput?.file_path === "string" ? parsedInput.file_path
+        : typeof parsedInput?.path === "string" ? parsedInput.path
+          : typeof parsedInput?.notebook_path === "string" ? parsedInput.notebook_path : "";
+      if (targetPath) {
+        const kind: FileChangeItem["kind"] =
+          lower === "write" || lower === "write_file" || lower === "create_file" ? "add"
+            : lower === "delete_file" ? "delete" : "update";
+        files = [{ path: targetPath, kind }];
+      }
+    }
+    const verb = tool.status === "running" ? "正在修改" : "已修改";
+    const title = files.length === 1
+      ? `${files[0]!.kind === "add" ? "写入" : files[0]!.kind === "delete" ? "删除" : "修改"} ${shortPath(files[0]!.path)}`
+      : files.length > 1
+        ? `${verb} ${files.length} 个文件`
+        : (tool.label?.trim() || `${verb}文件`);
+    return {
+      id: `tool-${tool.id}`,
+      kind: "file_change",
+      title,
+      files: files.length > 0 ? files : undefined,
+      status: tool.status,
+      order,
+      startedAt: tool.startedAt,
+      finishedAt: tool.finishedAt,
+      input: tool.input,
+      output: tool.output,
+      error: tool.error,
+      tool,
+    };
+  }
+
+  // 3. File read / workspace search
+  if (lower === "read" || lower === "read_file" || lower === "view_file"
+    || lower === "grep" || lower === "search_file_content" || lower === "glob"
+    || lower === "find_files" || lower === "ls" || lower === "list_directory") {
+    const isSearch = lower === "grep" || lower === "search_file_content" || lower === "glob" || lower === "find_files";
+    const isList = lower === "ls" || lower === "list_directory";
+    const target = typeof parsedInput?.pattern === "string" ? parsedInput.pattern
+      : typeof parsedInput?.query === "string" ? parsedInput.query
+        : typeof parsedInput?.file_path === "string" ? shortPath(parsedInput.file_path)
+          : typeof parsedInput?.path === "string" ? shortPath(parsedInput.path)
+            : (tool.label?.trim() || "");
+    const action = isSearch ? "检索" : isList ? "查看目录" : "读取";
+    const title = target ? `${action} ${truncateText(target, 80)}` : `${action}文件`;
+    return {
+      id: `tool-${tool.id}`,
+      kind: "file_read",
+      title,
+      subtitle: typeof parsedInput?.path === "string" && isSearch ? shortPath(parsedInput.path) : undefined,
+      status: tool.status,
+      order,
+      startedAt: tool.startedAt,
+      finishedAt: tool.finishedAt,
+      input: tool.input,
+      output: tool.output,
+      error: tool.error,
+      tool,
+    };
+  }
+
+  // 4. Web search / web fetch
+  if (lower === "web_search" || lower === "websearch" || lower === "google_web_search"
+    || lower === "webfetch" || lower === "web_fetch" || lower === "web_read") {
+    const isFetch = lower === "webfetch" || lower === "web_fetch" || lower === "web_read";
+    const query = typeof parsedInput?.query === "string" ? parsedInput.query.trim()
+      : typeof parsedInput?.url === "string" ? parsedInput.url.trim()
+        : (tool.label?.trim() || "");
+    const prefix = isFetch
+      ? (tool.status === "running" ? "正在读取网页" : "读取网页")
+      : (tool.status === "running" ? "正在搜索网页" : "搜索网页");
+    const title = query && query !== prefix && query !== "搜索网页"
+      ? `${prefix} · ${truncateText(query, 76)}`
+      : prefix;
+    return {
+      id: `tool-${tool.id}`,
+      kind: "web_search",
+      title,
+      status: tool.status,
+      order,
+      startedAt: tool.startedAt,
+      finishedAt: tool.finishedAt,
+      input: tool.input,
+      output: tool.output,
+      error: tool.error,
+      tool,
+    };
+  }
+
+  // 5. Plan / checklist
+  if (lower === "todo_list" || lower === "todowrite" || lower === "plan" || lower === "update_plan") {
+    const planItems = normalizePlanItems(
+      parsedOutput?.items ?? parsedOutput?.todos ?? parsedInput?.todos ?? parsedInput?.items,
+    );
+    const doneCount = planItems.filter((item) => item.status === "completed").length;
+    const title = planItems.length > 0
+      ? `执行计划 · ${doneCount}/${planItems.length} 已完成`
+      : (tool.label?.trim() || "更新执行计划");
+    return {
+      id: `tool-${tool.id}`,
+      kind: "plan",
+      title,
+      planItems: planItems.length > 0 ? planItems : undefined,
+      status: tool.status,
+      order,
+      startedAt: tool.startedAt,
+      finishedAt: tool.finishedAt,
+      input: tool.input,
+      output: tool.output,
+      error: tool.error,
+      tool,
+    };
+  }
+
+  // 6. MCP tool calls
+  if (lower === "mcp_tool_call" || lower.startsWith("mcp__")) {
+    const label = tool.label?.trim() || summarizeToolCallLabel(tool.name, tool.input);
+    return {
+      id: `tool-${tool.id}`,
+      kind: "mcp",
+      title: label,
+      status: tool.status,
+      order,
+      startedAt: tool.startedAt,
+      finishedAt: tool.finishedAt,
+      input: tool.input,
+      output: tool.output,
+      error: tool.error,
+      tool,
+    };
+  }
+
+  // 7. Generic / built-in / extension tools
+  const displayName = tool.label?.trim() || tool.name;
+  const title = tool.status === "running"
+    ? `正在调用 ${displayName}`
+    : tool.status === "failed"
+      ? `${displayName} 失败`
+      : displayName;
+  return {
+    id: `tool-${tool.id}`,
+    kind: "tool",
+    title,
+    status: tool.status,
+    order,
+    startedAt: tool.startedAt,
+    finishedAt: tool.finishedAt,
+    input: tool.input,
+    output: tool.output,
+    error: tool.error,
+    tool,
+  };
+}
+
+export function parseCliLogsToTrace(
+  logs: readonly CliLogRecord[],
+  finalReplyText?: string,
+): ParsedExecutionTrace {
+  let sessionId: string | undefined;
+  let model: string | undefined;
+  let usage: RunUsage | undefined;
+  let structuredCount = 0;
+
+  const steps: ExecutionStep[] = [];
+  const toolIndexById = new Map<string, number>();
+  const thoughtIndexById = new Map<string, number>();
+  const plainStdoutLines: string[] = [];
+  const plainStderrLines: string[] = [];
+  const seenErrors = new Set<string>();
+  let orderCounter = 1;
+
+  for (const entry of logs) {
+    const seq = entry.seq ?? orderCounter++;
+    const rawLine = entry.line ?? "";
+    const actions = entry.stream !== "stderr" ? parseStructuredCliLine(rawLine) : null;
+
+    if (actions !== null) {
+      structuredCount += 1;
+      for (const action of actions) {
+        switch (action.type) {
+          case "session":
+            if (action.sessionId) sessionId = action.sessionId;
+            if (action.model) model = action.model;
+            break;
+          case "usage":
+            usage = mergeUsage(usage, action.usage);
+            break;
+          case "thinking": {
+            const key = action.id ?? `thought-${thoughtIndexById.size + 1}`;
+            const existingIdx = action.id ? thoughtIndexById.get(key) : undefined;
+            if (existingIdx !== undefined) {
+              const prev = steps[existingIdx]!;
+              steps[existingIdx] = {
+                ...prev,
+                detail: action.final ? action.text : `${prev.detail ?? ""}${action.text}`,
+                status: action.final ? "completed" : "running",
+                finishedAt: action.final ? entry.createdAt : prev.finishedAt,
+              };
+            } else {
+              const idx = steps.length;
+              thoughtIndexById.set(key, idx);
+              steps.push({
+                id: `log-thinking-${key}-${seq}`,
+                kind: "thinking",
+                title: "思考过程",
+                detail: action.text,
+                status: action.final ? "completed" : "running",
+                order: seq,
+                startedAt: entry.createdAt,
+                finishedAt: action.final ? entry.createdAt : undefined,
+              });
+            }
+            break;
+          }
+          case "tool_start": {
+            const toolExec: ToolExecution = {
+              id: action.id,
+              name: action.name,
+              label: action.label,
+              input: action.input,
+              status: "running",
+              startedAt: entry.createdAt,
+              order: seq,
+            };
+            const existingIdx = toolIndexById.get(action.id);
+            const classified = classifyToolExecution(toolExec, seq);
+            if (existingIdx !== undefined) {
+              steps[existingIdx] = { ...steps[existingIdx]!, ...classified, order: steps[existingIdx]!.order };
+            } else {
+              toolIndexById.set(action.id, steps.length);
+              steps.push(classified);
+            }
+            break;
+          }
+          case "tool_end": {
+            const existingIdx = toolIndexById.get(action.id);
+            const prevStep = existingIdx !== undefined ? steps[existingIdx] : undefined;
+            const prevTool = prevStep?.tool;
+            const mergedTool: ToolExecution = {
+              id: action.id,
+              name: action.name || prevTool?.name || "tool",
+              label: action.label || prevTool?.label,
+              input: action.input || prevTool?.input,
+              output: action.output ?? prevTool?.output,
+              error: action.error ?? prevTool?.error,
+              status: action.status,
+              startedAt: prevTool?.startedAt ?? entry.createdAt,
+              finishedAt: entry.createdAt,
+              order: prevStep?.order ?? seq,
+            };
+            const classified = classifyToolExecution(mergedTool, mergedTool.order ?? seq);
+            if (existingIdx !== undefined) {
+              steps[existingIdx] = classified;
+            } else {
+              toolIndexById.set(action.id, steps.length);
+              steps.push(classified);
+            }
+            break;
+          }
+          case "error": {
+            const clean = action.message.trim();
+            if (clean && !seenErrors.has(clean)) {
+              seenErrors.add(clean);
+              steps.push({
+                id: `log-error-${seq}`,
+                kind: "error",
+                title: "执行报错",
+                detail: clean,
+                error: clean,
+                status: "failed",
+                order: seq,
+                startedAt: entry.createdAt,
+                finishedAt: entry.createdAt,
+              });
+            }
+            break;
+          }
+          case "turn_start":
+          case "text_delta":
+          case "final_result":
+            break;
+        }
+      }
+      continue;
+    }
+
+    // Non-structured stdout/stderr line
+    if (isNoiseLogLine(rawLine)) continue;
+    const cleaned = stripAnsi(rawLine).trim();
+    if (!cleaned) continue;
+    if (entry.stream === "stderr") {
+      const unwrapped = unwrapStructuredError(cleaned);
+      if (unwrapped && !isNoiseLogLine(unwrapped)) {
+        plainStderrLines.push(unwrapped);
+      }
+    } else {
+      plainStdoutLines.push(cleaned);
+    }
+  }
+
+  // Add non-noise stderr as error/notice if not already covered by structured errors
+  if (plainStderrLines.length > 0) {
+    const uniqueStderr = plainStderrLines.filter((line) => !seenErrors.has(line));
+    if (uniqueStderr.length > 0) {
+      const joined = uniqueStderr.join("\n");
+      steps.push({
+        id: "log-stderr",
+        kind: "error",
+        title: "终端诊断输出",
+        detail: joined,
+        error: joined,
+        status: "failed",
+        order: orderCounter++,
+      });
+    }
+  }
+
+  // For plain-text CLIs (no structured JSONL), attach terminal output if it adds info beyond final reply
+  const normalizedReply = finalReplyText?.trim() ?? "";
+  if (structuredCount === 0 && plainStdoutLines.length > 0) {
+    const joined = plainStdoutLines.join("\n").trim();
+    if (joined && joined !== normalizedReply) {
+      steps.push({
+        id: "log-terminal",
+        kind: "terminal",
+        title: `终端输出 · ${plainStdoutLines.length} 行`,
+        output: truncateText(joined, 3_000),
+        status: "completed",
+        order: orderCounter++,
+      });
+    }
+  }
+
+  return {
+    steps: steps.sort((a, b) => a.order - b.order),
+    usage,
+    sessionId,
+    model: model ?? usage?.model,
+    hasRawLogs: logs.length > 0,
+    rawLogCount: logs.length,
+    structuredFromLogs: structuredCount > 0,
+  };
+}
+
+export function buildRunExecutionTrace(
+  run: Run,
+  cliLogs?: readonly CliLogRecord[],
+  finalReplyText?: string,
+): ParsedExecutionTrace {
+  const running = run.status === "running";
+  const recordedTools = run.tools ?? [];
+  const internalLabels = new Set([INTERNAL_OVERVIEW_TOOL, LEGACY_OVERVIEW_LABEL]);
+  const visibleTools = recordedTools.filter(({ name, label }) => {
+    if (name !== INTERNAL_OVERVIEW_TOOL) return true;
+    if (label) internalLabels.add(label);
+    return false;
+  });
+
+  const visibleThinking = (run.thinking ?? []).flatMap((step) => visibleThinkingStep(step, internalLabels));
+  const phase = run.phase ?? (recordedTools.some((t) => t.status === "running") ? "tool" : "thinking");
+  const preparing = running && (phase === "thinking" || (phase === "tool" && !visibleTools.some((t) => t.status === "running")));
+  const activeThinking = preparing
+    ? visibleThinking.filter((s) => s.finishedAt === undefined).at(-1)
+    : undefined;
+
+  const runSteps: ExecutionStep[] = [];
+  for (const step of visibleThinking) {
+    const isActive = step === activeThinking;
+    const detail = step.detail?.trim() || (isActive ? run.draftText?.trim() : "") || "";
+    if (!detail && !isActive) continue;
+    runSteps.push({
+      id: `thinking-${step.id}`,
+      kind: "thinking",
+      title: isActive ? "正在思考" : "思考过程",
+      detail: detail || "正在分析问题与上下文…",
+      status: isActive ? "running" : "completed",
+      order: step.order,
+      startedAt: step.startedAt,
+      finishedAt: step.finishedAt,
+    });
+  }
+
+  visibleTools.forEach((tool, index) => {
+    runSteps.push(classifyToolExecution(tool, 10_000 + index));
+  });
+
+  runSteps.sort((a, b) => a.order - b.order);
+
+  const fromLogs = cliLogs && cliLogs.length > 0
+    ? parseCliLogsToTrace(cliLogs, finalReplyText)
+    : undefined;
+
+  // Prefer structured run steps when available; augment or fall back to parsed CLI logs
+  // (especially for historical runs recorded before structured persistence, or error details).
+  let steps = runSteps;
+  if (fromLogs) {
+    if (runSteps.length === 0) {
+      steps = fromLogs.steps;
+    } else {
+      // Append any structured error / plan steps from logs not represented in runSteps
+      const existingErrors = new Set(runSteps.filter((s) => s.kind === "error").map((s) => s.detail));
+      const extraErrors = fromLogs.steps.filter((s) => s.kind === "error" && s.detail && !existingErrors.has(s.detail));
+      if (extraErrors.length > 0) {
+        steps = [...runSteps, ...extraErrors];
+      }
+    }
+  }
+
+  // If still running and no active step yet, include a clean live thinking indicator
+  if (running && !steps.some((s) => s.status === "running") && phase !== "answer") {
+    steps = [
+      ...steps,
+      {
+        id: "live-thinking",
+        kind: "thinking",
+        title: "正在思考",
+        detail: run.draftText?.trim() || undefined,
+        status: "running",
+        order: Number.MAX_SAFE_INTEGER,
+        startedAt: run.createdAt,
+      },
+    ];
+  }
+
+  const mergedUsage = mergeUsage(fromLogs?.usage, run.usage);
+  const rawLogCount = cliLogs?.length ?? run.cliLogCount ?? 0;
+
+  return {
+    steps,
+    usage: mergedUsage,
+    sessionId: run.externalSessionId ?? fromLogs?.sessionId,
+    model: run.runtimeModel ?? mergedUsage?.model ?? fromLogs?.model,
+    hasRawLogs: rawLogCount > 0,
+    rawLogCount,
+    structuredFromLogs: fromLogs?.structuredFromLogs ?? false,
+  };
+}
+
+export function formatCompactTokens(count: number): string {
+  if (!Number.isFinite(count) || count < 0) return "0";
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(Math.round(count));
+}
+
+export function formatElapsedDuration(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  if (safe < 60) return `${safe} 秒`;
+  const minutes = Math.floor(safe / 60);
+  const rem = safe % 60;
+  return rem === 0 ? `${minutes} 分钟` : `${minutes} 分 ${rem} 秒`;
+}
+
+export function summarizeExecutionTrace(
+  run: Pick<Run, "status" | "phase" | "createdAt" | "updatedAt">,
+  trace: ParsedExecutionTrace,
+  nowMs?: number,
+): string {
+  const running = run.status === "running";
+  const endMs = running ? (nowMs ?? Date.now()) : (run.status === "interrupted" ? undefined : run.updatedAt);
+  const seconds = run.createdAt !== undefined && endMs !== undefined
+    ? Math.max(0, Math.floor((endMs - run.createdAt) / 1000))
+    : undefined;
+  const durationPart = seconds !== undefined ? `用时 ${formatElapsedDuration(seconds)}` : undefined;
+
+  if (running) {
+    const active = [...trace.steps].reverse().find((s) => s.status === "running");
+    let head = "正在执行";
+    if (active) {
+      if (active.kind === "command") head = `正在运行 ${truncateText(active.title, 40)}`;
+      else if (active.kind === "file_change") head = `正在${active.title}`;
+      else if (active.kind === "file_read") head = `正在${active.title}`;
+      else if (active.kind === "web_search") head = active.title;
+      else if (active.kind === "thinking") head = "正在思考";
+      else head = active.title;
+    } else if (run.phase === "answer") {
+      head = "正在生成回复";
+    } else {
+      head = "正在思考";
+    }
+    return [head, durationPart].filter(Boolean).join(" · ");
+  }
+
+  let thoughtCount = 0;
+  let commandCount = 0;
+  let fileChangeCount = 0;
+  let fileReadCount = 0;
+  let webSearchCount = 0;
+  let otherToolCount = 0;
+  let errorCount = 0;
+
+  for (const step of trace.steps) {
+    switch (step.kind) {
+      case "thinking": thoughtCount += 1; break;
+      case "command": commandCount += 1; break;
+      case "file_change": fileChangeCount += step.files?.length || 1; break;
+      case "file_read": fileReadCount += 1; break;
+      case "web_search": webSearchCount += 1; break;
+      case "mcp":
+      case "tool":
+      case "plan":
+        otherToolCount += 1;
+        break;
+      case "error": errorCount += 1; break;
+      case "terminal": break;
+    }
+  }
+
+  const parts: string[] = [];
+  if (run.status === "failed") {
+    parts.push("执行中断");
+  } else if (run.status === "stopped") {
+    parts.push("已停止");
+  } else if (run.status === "interrupted") {
+    parts.push("运行中断");
+  }
+
+  if (commandCount > 0) parts.push(`运行 ${commandCount} 条命令`);
+  if (fileChangeCount > 0) parts.push(`修改 ${fileChangeCount} 个文件`);
+  if (fileReadCount > 0) parts.push(`查阅 ${fileReadCount} 处文件`);
+  if (webSearchCount > 0) parts.push(`搜索 ${webSearchCount} 次网页`);
+  if (otherToolCount > 0) parts.push(`调用 ${otherToolCount} 个工具`);
+  if (parts.length === 0 && thoughtCount > 0) parts.push("已思考");
+  if (parts.length === 0 && errorCount > 0) parts.push(`${errorCount} 项异常`);
+  if (parts.length === 0) parts.push("执行过程");
+
+  if (durationPart) parts.push(durationPart);
+  return parts.join(" · ");
+}
