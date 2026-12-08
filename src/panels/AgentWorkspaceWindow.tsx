@@ -8,14 +8,13 @@ import {
   Button, CapsuleSelect, Modal, TextField,
 } from "../../packages/ui/index.js";
 import type {
-  ActivityFeedItem, AgentContextResource, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact,
+  ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
   BackgroundTask, Channel, ExtensionHandoff, GoalRecord, GoalStatus, InboxItem, LightBrainConfig,
   MailboxMessage, MatterDocument, MatterSummary, MatterXray, Organization,
-  Run, RuntimeProviderRecord, Snapshot, TaskSchedule, WorkspacePolicy,
+  Run, RuntimeProviderRecord, Snapshot, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import { extractMentionTokens, matchAgentMentionQuery } from "../../packages/agent/agent-mention.ts";
 import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
-import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentComposer, MAX_ATTACHMENT_BYTES, type DraftUpdate } from "./AgentComposer";
@@ -23,9 +22,10 @@ import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentRunError } from "./AgentRunError";
 import {
-  agentCode, agentTone, DecisionCard, GoalsTasksView, MATTER_PHASE_META, SettingsView, TeamOrgView,
+  agentCode, agentTone, DecisionCard, GoalsTasksView, MATTER_PHASE_META, SettingsView,
   type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
+import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
 import { MatterXrayView, type XrayTab } from "./MatterXrayView";
 import {
   DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
@@ -39,12 +39,8 @@ import {
   OrgSwitcher,
   type FirstAgentPayload,
 } from "./OnboardingFlow";
-import {
-  readAgentModelOverride,
-  withAgentModelOverride,
-} from "./runtime-provider-picker";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
-import { RuntimeModelSelect, type RuntimeModelAiContext } from "./RuntimeModelSelect";
+import type { RuntimeModelAiContext } from "./RuntimeModelSelect";
 import {
   findCanonicalDirectChannel,
   isExpertDirectSelected,
@@ -107,20 +103,6 @@ const DEFAULT_SECRETARY_CHANNEL_ID = DEFAULT_CHANNEL;
 const LAST_CHANNEL_KEY = "keyline.agent.v2.lastTopicId";
 const LAST_SECTION_KEY = "keyline.paperclip.section";
 const clockFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-
-const WORKSPACE_POLICY_LABELS: Record<WorkspacePolicy, string> = {
-  isolated_dir: "安全隔离（自动）",
-  git_worktree: "安全隔离（自动）",
-  shared: "直接修改原目录",
-};
-
-const MEMORY_MODE_LABELS: Record<AgentMemoryMode, string> = {
-  read_global_write_private: "读全局偏好 · 写私有记忆",
-  private_only: "完全隔离（仅私有记忆）",
-  shared_global: "共享全局记忆",
-};
-
-const ALL_RESOURCES: AgentContextResource[] = ["code", "text", "image", "file", "url"];
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -316,27 +298,12 @@ export function AgentWorkspaceWindow({
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
-  const [modal, setModal] = useState<"agent" | "task" | "goal" | "schedule" | null>(null);
+  const [modal, setModal] = useState<"task" | "goal" | "schedule" | null>(null);
 
-  // Agent form state
-  const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
-  const [agentName, setAgentName] = useState("");
-  const [agentRoleTitle, setAgentRoleTitle] = useState("");
-  const [agentReportsTo, setAgentReportsTo] = useState("");
-  const [agentDesc, setAgentDesc] = useState("");
-  const [agentProviderId, setAgentProviderId] = useState("builtin-api");
-  const [agentCliModel, setAgentCliModel] = useState("");
+  // Partner workspace state
+  const [pendingCreatePartner, setPendingCreatePartner] = useState(false);
   const [agentFormAiSettings, setAgentFormAiSettings] = useState<RuntimeModelAiContext | null>(null);
-  const [agentCwd, setAgentCwd] = useState("");
-  const [agentPolicy, setAgentPolicy] = useState<WorkspacePolicy>("isolated_dir");
-  const [agentMemoryMode, setAgentMemoryMode] = useState<AgentMemoryMode>("read_global_write_private");
-  const [agentPrompt, setAgentPrompt] = useState("");
-  const [ruleEnabled, setRuleEnabled] = useState(true);
-  const [ruleResources, setRuleResources] = useState<AgentContextResource[]>(["text"]);
-  const [ruleExtensions, setRuleExtensions] = useState("");
-  const [ruleKeywords, setRuleKeywords] = useState("");
-  const [ruleActionLabel, setRuleActionLabel] = useState("");
-  const [rulePromptTemplate, setRulePromptTemplate] = useState("");
+  const consumePendingCreatePartner = useCallback(() => setPendingCreatePartner(false), []);
 
   // Task form state
   const [taskText, setTaskText] = useState("");
@@ -926,50 +893,18 @@ export function AgentWorkspaceWindow({
     }
   };
 
+  useEffect(() => {
+    if (section !== "team") return;
+    void invoke<RuntimeModelAiContext>("ai_settings")
+      .then((value) => setAgentFormAiSettings(value))
+      .catch(() => {});
+  }, [section]);
+
   // --- Modal Openers ---
 
-  const openCreateAgentModal = (provider?: RuntimeProviderRecord) => {
-    setEditingAgentId(null);
-    setAgentName(provider ? provider.name.replace(/\s*CLI$/i, " 专员") : "");
-    setAgentRoleTitle("");
-    setAgentReportsTo("");
-    setAgentDesc("");
-    setAgentProviderId(provider?.id ?? "builtin-api");
-    setAgentCliModel("");
-    setAgentCwd("");
-    setAgentPolicy("isolated_dir");
-    setAgentMemoryMode("read_global_write_private");
-    setAgentPrompt("");
-    setRuleEnabled(true);
-    setRuleResources(["text", "file"]);
-    setRuleExtensions("");
-    setRuleKeywords("");
-    setRuleActionLabel("");
-    setRulePromptTemplate("");
-    setModal("agent");
-    void invoke<RuntimeModelAiContext>("ai_settings").then((value) => setAgentFormAiSettings(value)).catch(() => {});
-  };
-
-  const openEditAgentModal = (agent: AgentProfile) => {
-    setEditingAgentId(agent.id);
-    setAgentName(agent.name);
-    setAgentRoleTitle(agent.roleTitle ?? "");
-    setAgentReportsTo(agent.reportsToAgentId ?? "");
-    setAgentDesc(agent.description);
-    setAgentProviderId(agent.runtimeProviderId);
-    setAgentCliModel(readAgentModelOverride(agent));
-    setAgentCwd(agent.defaultCwd ?? "");
-    setAgentPolicy(agent.workspacePolicy === "git_worktree" ? "isolated_dir" : agent.workspacePolicy);
-    setAgentMemoryMode(agent.memoryMode);
-    setAgentPrompt(agent.systemPrompt);
-    setRuleEnabled(agent.contextRules?.enabled !== false);
-    setRuleResources(agent.contextRules?.resources ?? ["text"]);
-    setRuleExtensions((agent.contextRules?.extensions ?? []).join(", "));
-    setRuleKeywords((agent.contextRules?.keywords ?? []).join(", "));
-    setRuleActionLabel(agent.contextRules?.actionLabel ?? "");
-    setRulePromptTemplate(agent.contextRules?.promptTemplate ?? "");
-    setModal("agent");
-    void invoke<RuntimeModelAiContext>("ai_settings").then((value) => setAgentFormAiSettings(value)).catch(() => {});
+  const openCreatePartner = () => {
+    setPendingCreatePartner(true);
+    setSection("team");
   };
 
   const openNewGoalModal = (existing?: GoalRecord) => {
@@ -1008,36 +943,22 @@ export function AgentWorkspaceWindow({
 
   // --- Form Submissions ---
 
-  const submitAgentForm = async (event?: FormEvent) => {
-    event?.preventDefault();
-    if (!agentName.trim()) return;
-    const existing = editingAgentId ? agentsById.get(editingAgentId) : undefined;
-    const nextRuntimeOverride = withAgentModelOverride(existing?.runtimeOverride, agentCliModel);
-    const extensionsList = ruleExtensions.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-    const keywordsList = ruleKeywords.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
+  const handleSavePartner = async ({ existing, draft }: PartnerSavePayload): Promise<AgentProfile | undefined> => {
     try {
-      await workspaceRpc<AgentProfile>("agent_upsert", {
-        ...(editingAgentId ? { id: editingAgentId } : {}),
-        ...(activeOrgId && !editingAgentId ? { orgId: activeOrgId } : {}),
-        ...(existing ? { slug: existing.slug } : {}),
-        name: agentName.trim(),
-        roleTitle: agentRoleTitle.trim(),
-        reportsToAgentId: agentReportsTo || undefined,
-        description: agentDesc.trim(),
-        runtimeProviderId: agentProviderId,
-        ...(nextRuntimeOverride ? { runtimeOverride: nextRuntimeOverride } : {}),
-        defaultCwd: agentCwd.trim() || undefined,
-        workspacePolicy: agentPolicy,
-        memoryMode: agentMemoryMode,
-        systemPrompt: agentPrompt.trim(),
-        contextRules: {
-          enabled: ruleEnabled,
-          resources: ruleResources,
-          ...(extensionsList.length ? { extensions: extensionsList } : {}),
-          ...(keywordsList.length ? { keywords: keywordsList } : {}),
-          ...(ruleActionLabel.trim() ? { actionLabel: ruleActionLabel.trim() } : {}),
-          ...(rulePromptTemplate.trim() ? { promptTemplate: rulePromptTemplate.trim() } : {}),
-        },
+      const saved = await workspaceRpc<AgentProfile>("agent_upsert", {
+        ...(existing ? { id: existing.id, slug: existing.slug } : {}),
+        ...(activeOrgId && !existing ? { orgId: activeOrgId } : {}),
+        name: draft.name,
+        roleTitle: draft.roleTitle,
+        ...(existing?.reportsToAgentId ? { reportsToAgentId: existing.reportsToAgentId } : {}),
+        description: draft.description,
+        runtimeProviderId: draft.runtimeProviderId,
+        ...(draft.runtimeOverride ? { runtimeOverride: draft.runtimeOverride } : {}),
+        defaultCwd: draft.defaultCwd,
+        workspacePolicy: draft.workspacePolicy,
+        memoryMode: draft.memoryMode,
+        systemPrompt: draft.systemPrompt,
+        contextRules: draft.contextRules,
         ...(existing ? {
           avatar: existing.avatar,
           maxConcurrency: existing.maxConcurrency,
@@ -1046,11 +967,11 @@ export function AgentWorkspaceWindow({
           mcpPolicy: existing.mcpPolicy,
         } : {}),
       });
-      setModal(null);
-      setEditingAgentId(null);
       await loadBundle();
+      return saved;
     } catch (failure) {
       setError(errorText(failure));
+      return undefined;
     }
   };
 
@@ -1201,7 +1122,6 @@ export function AgentWorkspaceWindow({
       ? "ready"
       : "offline";
 
-  const selectedProvider = (bundle?.providers ?? []).find((p) => p.id === agentProviderId);
   const selectedTaskAssignee = activeAgents.find((a) => a.id === taskAssigneeId);
   const selectedTaskGoal = (bundle?.goals ?? []).find((g) => g.id === taskGoalId);
   const selectedGoalOwner = (bundle?.agents ?? []).find((a) => a.id === goalOwnerId);
@@ -1485,14 +1405,19 @@ export function AgentWorkspaceWindow({
         )}
 
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "team" && (
-          <TeamOrgView
-            agents={bundle?.agents ?? []}
+          <PartnerSettingsView
+            agents={activeAgents}
             providers={bundle?.providers ?? []}
             matters={matters}
             activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
-            onCreateAgent={(p) => openCreateAgentModal(p)}
-            onEditAgent={(a) => openEditAgentModal(a)}
-            onDeleteAgent={(agentId) => handleArchiveAgent(agentId)}
+            aiSettings={agentFormAiSettings}
+            probingCli={probing}
+            cliFeedback={cliFeedback}
+            startInCreateMode={pendingCreatePartner}
+            onCreateModeEntered={consumePendingCreatePartner}
+            onSaveAgent={handleSavePartner}
+            onArchiveAgent={handleArchiveAgent}
+            onDiscoverCli={handleDiscoverCli}
             onOpenAgentChat={(agentId) => {
               const ag = agentsById.get(agentId);
               if (ag) {
@@ -1626,7 +1551,7 @@ export function AgentWorkspaceWindow({
                   <div className="pp-conv-group">
                     <div className="pp-rail-group-head">
                       <span>伙伴</span>
-                      <Button variant="text" size="small" onClick={() => openCreateAgentModal()}>
+                      <Button variant="text" size="small" onClick={openCreatePartner}>
                         + 新建
                       </Button>
                     </div>
@@ -2108,186 +2033,6 @@ export function AgentWorkspaceWindow({
           onCancel={() => setChatPreviewArtifact(null)}
           actions={<Button variant="filled" onClick={() => setChatPreviewArtifact(null)}>关闭</Button>}>
           <AgentArtifactPreview artifact={chatPreviewArtifact} onOpenLink={openExternalLink} />
-        </Modal>
-      )}
-
-      {/* Agent Create / Edit Modal (Flat User-Defined Bot + Collapsible Advanced Settings) */}
-      {modal === "agent" && (
-        <Modal
-          open
-          className="agent-form-modal"
-          title={editingAgentId ? `编辑伙伴 · ${agentName || "未命名"}` : "新建伙伴"}
-          description="自由定义伙伴的名称、专长简介、使用引擎与提示词；系统自动指派任务时会依据这里的专长描述匹配。"
-          onCancel={() => { setModal(null); setEditingAgentId(null); }}
-          actions={(
-            <>
-              <Button variant="text" onClick={() => { setModal(null); setEditingAgentId(null); }}>取消</Button>
-              <Button variant="filled" className="agent-modal-primary"
-                disabled={!agentName.trim()}
-                onClick={() => { void submitAgentForm(); }}>
-                {editingAgentId ? "保存设定" : "创建伙伴"}
-              </Button>
-            </>
-          )}
-        >
-          <form className="agent-modal-form" onSubmit={(e) => { void submitAgentForm(e); }}>
-            <div className="agent-modal-grid">
-              <div className="agent-modal-field">
-                <label htmlFor="agent-name">名称</label>
-                <TextField id="agent-name" required autoFocus value={agentName} placeholder="自由起名，如：幕僚长、大管家、代码搭档…"
-                  onChange={(e) => setAgentName(e.target.value)} />
-              </div>
-              <div className="agent-modal-field">
-                <label htmlFor="agent-role-title">角色定位（可选）</label>
-                <TextField id="agent-role-title" value={agentRoleTitle} placeholder="例如：Chief of Staff / 前端研发 / 文案策划"
-                  onChange={(e) => setAgentRoleTitle(e.target.value)} />
-              </div>
-            </div>
-
-            <div className="agent-modal-field">
-              <label htmlFor="agent-desc">专长与职责简介</label>
-              <TextField id="agent-desc" value={agentDesc} placeholder="说明这位伙伴擅长做什么，派单不指定对象时系统会据此自动匹配负责人"
-                onChange={(e) => setAgentDesc(e.target.value)} />
-            </div>
-
-            <div className="agent-modal-field">
-              <div className="pp-field-label-row">
-                <label htmlFor="agent-provider">使用引擎</label>
-                <button
-                  type="button"
-                  className="pp-text-link"
-                  disabled={probing}
-                  onClick={() => { void handleDiscoverCli(); }}
-                >
-                  {probing ? "扫描中…" : "刷新本机 CLI"}
-                </button>
-              </div>
-              <CapsuleSelect id="agent-provider" className="agent-modal-select" variant="compact"
-                selectedLabel={selectedProvider ? `${selectedProvider.name}${selectedProvider.available ? "" : " (未检测到)"}` : "选择引擎"}
-                value={agentProviderId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  if (nextId !== agentProviderId) {
-                    setAgentProviderId(nextId);
-                    setAgentCliModel("");
-                  }
-                }}>
-                {(bundle?.providers ?? []).map((p) => (
-                  <option key={p.id} value={p.id}>{p.name}{p.available ? "" : " (未检测到)"}</option>
-                ))}
-              </CapsuleSelect>
-            </div>
-            {selectedProvider && (
-              <div className="agent-modal-field">
-                <label>使用模型</label>
-                <RuntimeModelSelect
-                  provider={selectedProvider}
-                  value={agentCliModel}
-                  aiSettings={agentFormAiSettings}
-                  onChange={setAgentCliModel}
-                />
-              </div>
-            )}
-            {cliFeedback && (
-              <div className="pp-feedback-banner" data-tone={cliFeedback.tone}>
-                {cliFeedback.text}
-              </div>
-            )}
-
-            <div className="agent-modal-field">
-              <label htmlFor="agent-prompt">专属角色提示词</label>
-              <textarea id="agent-prompt" className="keyline-input agent-modal-textarea" rows={3}
-                value={agentPrompt} placeholder="定义该伙伴的身份、专长边界与输出规范…"
-                onChange={(e) => setAgentPrompt(e.target.value)} />
-            </div>
-
-            <details className="pp-xray-disclosure">
-              <summary>高级选项（工作目录 · 隔离策略 · 右键呼出）</summary>
-              <div className="pp-xray-body" style={{ gap: 10 }}>
-                <div className="agent-modal-grid">
-                  <div className="agent-modal-field">
-                    <label htmlFor="agent-policy">工作区隔离</label>
-                    <CapsuleSelect id="agent-policy" className="agent-modal-select" variant="compact"
-                      selectedLabel={WORKSPACE_POLICY_LABELS[agentPolicy]}
-                      value={agentPolicy === "git_worktree" ? "isolated_dir" : agentPolicy}
-                      onChange={(e) => setAgentPolicy(e.target.value as WorkspacePolicy)}>
-                      <option value="isolated_dir">{WORKSPACE_POLICY_LABELS.isolated_dir}</option>
-                      <option value="shared">{WORKSPACE_POLICY_LABELS.shared}</option>
-                    </CapsuleSelect>
-                  </div>
-                  <div className="agent-modal-field">
-                    <label htmlFor="agent-memory-mode">记忆隔离模式</label>
-                    <CapsuleSelect id="agent-memory-mode" className="agent-modal-select" variant="compact"
-                      selectedLabel={MEMORY_MODE_LABELS[agentMemoryMode]}
-                      value={agentMemoryMode}
-                      onChange={(e) => setAgentMemoryMode(e.target.value as AgentMemoryMode)}>
-                      <option value="read_global_write_private">{MEMORY_MODE_LABELS.read_global_write_private}</option>
-                      <option value="private_only">{MEMORY_MODE_LABELS.private_only}</option>
-                      <option value="shared_global">{MEMORY_MODE_LABELS.shared_global}</option>
-                    </CapsuleSelect>
-                  </div>
-                </div>
-
-                <div className="agent-modal-field">
-                  <label htmlFor="agent-cwd">默认工作目录（可选）</label>
-                  <TextField id="agent-cwd" value={agentCwd} placeholder="/path/to/workspace"
-                    onChange={(e) => setAgentCwd(e.target.value)} />
-                </div>
-
-                <div className="agent-modal-field">
-                  <label>右键菜单呼出规则（可选）</label>
-                  <div className="pp-rule-checks">
-                    <label className="pp-rule-check">
-                      <input className="keyline-checkbox" type="checkbox" checked={ruleEnabled} onChange={(e) => setRuleEnabled(e.target.checked)} />
-                      <span>启用右键呼出</span>
-                    </label>
-                    {ALL_RESOURCES.map((res) => (
-                      <label key={res} className="pp-rule-check">
-                        <input className="keyline-checkbox" type="checkbox" disabled={!ruleEnabled}
-                          checked={ruleResources.includes(res)}
-                          onChange={(e) => {
-                            setRuleResources((prev) => e.target.checked
-                              ? [...new Set([...prev, res])]
-                              : prev.filter((x) => x !== res));
-                          }} />
-                        <span>{RESOURCE_LABELS[res]}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {ruleEnabled && (
-                  <div className="agent-modal-grid">
-                    <div className="agent-modal-field">
-                      <label htmlFor="rule-exts">匹配文件后缀（可选）</label>
-                      <TextField id="rule-exts" value={ruleExtensions} placeholder=".ts, .rs, .py, .json"
-                        onChange={(e) => setRuleExtensions(e.target.value)} />
-                    </div>
-                    <div className="agent-modal-field">
-                      <label htmlFor="rule-kws">触发关键词（逗号分隔，可选）</label>
-                      <TextField id="rule-kws" value={ruleKeywords} placeholder="error, 报错, bug"
-                        onChange={(e) => setRuleKeywords(e.target.value)} />
-                    </div>
-                  </div>
-                )}
-
-                {ruleEnabled && (
-                  <div className="agent-modal-grid">
-                    <div className="agent-modal-field">
-                      <label htmlFor="rule-action-label">快捷动作说明</label>
-                      <TextField id="rule-action-label" value={ruleActionLabel} placeholder="例如：分析代码 / 排查报错"
-                        onChange={(e) => setRuleActionLabel(e.target.value)} />
-                    </div>
-                    <div className="agent-modal-field">
-                      <label htmlFor="rule-prompt">提示模板（{"{{input}}"}）</label>
-                      <TextField id="rule-prompt" value={rulePromptTemplate} placeholder="请处理以下内容：\n\n{{input}}"
-                        onChange={(e) => setRulePromptTemplate(e.target.value)} />
-                    </div>
-                  </div>
-                )}
-              </div>
-            </details>
-          </form>
         </Modal>
       )}
 
