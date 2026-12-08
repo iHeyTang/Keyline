@@ -5,7 +5,7 @@ import {
   type FormEvent,
 } from "react";
 import {
-  Button, CapsuleSelect, Modal, TextField, Tooltip,
+  Button, CapsuleSelect, Modal, TextField,
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentContextResource, AgentMemoryMode, AgentProfile, ApprovalRequest, Artifact,
@@ -286,8 +286,10 @@ export function AgentWorkspaceWindow({
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
+  const chatMenuRef = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(true);
   const [showLatest, setShowLatest] = useState(false);
+  const [chatMenuOpen, setChatMenuOpen] = useState(false);
 
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -447,6 +449,8 @@ export function AgentWorkspaceWindow({
     [bundle, agentsById],
   );
   const runningRun = bundle?.snapshot.runs.find((r) => r.status === "running");
+  const hasRuns = Boolean(bundle?.snapshot.runs.length);
+  const canRestart = Boolean(currentChannel && hasRuns && !sending && !restarting && !runningRun);
 
   const matters = useMemo(() => bundle?.matters ?? [], [bundle?.matters]);
   const mattersBySourceRun = useMemo(() => {
@@ -741,6 +745,14 @@ export function AgentWorkspaceWindow({
 
   const handleComposerSubmit = async (submission: AgentDraft) => {
     if (sending || !currentChannel) return;
+    const trimmed = submission.text.trim().toLowerCase();
+    if (submission.attachments.length === 0 && (trimmed === "/new" || trimmed === "/clear")) {
+      updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
+      if (canRestart) {
+        await handleRestartChannel();
+      }
+      return;
+    }
     const ok = await sendPayload(submission, currentChannel.id);
     if (ok) updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
   };
@@ -771,15 +783,27 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const handleResetCliSession = async () => {
-    if (!currentChannel) return;
-    try {
-      await workspaceRpc("channel_session_reset", { channelId: currentChannel.id });
-      await loadBundle(currentChannel.id);
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
+  useEffect(() => {
+    setChatMenuOpen(false);
+  }, [currentChannel?.id, section]);
+
+  useEffect(() => {
+    if (!chatMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && chatMenuRef.current?.contains(target)) return;
+      setChatMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setChatMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [chatMenuOpen]);
 
   const handleDiscoverCli = async () => {
     setProbing(true);
@@ -1182,8 +1206,6 @@ export function AgentWorkspaceWindow({
     () => (bundle?.agents ?? []).filter((a) => !a.isSecretary && !a.archived).length,
     [bundle?.agents],
   );
-  const hasRuns = Boolean(bundle?.snapshot.runs.length);
-  const canRestart = Boolean(currentChannel && hasRuns && !sending && !restarting && !runningRun);
   const starterPrompts = useMemo(
     () => starterPromptsFor(primaryAgent ?? secretaryAgent),
     [primaryAgent, secretaryAgent],
@@ -1537,6 +1559,49 @@ export function AgentWorkspaceWindow({
                   <Button variant="glass" onClick={() => openNewTaskModal(primaryAgent?.id)}>
                     转为任务
                   </Button>
+                  <div className="pp-header-more" ref={chatMenuRef}>
+                    <Button
+                      variant="glass"
+                      iconOnly
+                      aria-label="更多操作"
+                      title="更多操作"
+                      aria-haspopup="menu"
+                      aria-expanded={chatMenuOpen}
+                      onClick={() => setChatMenuOpen((open) => !open)}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                        <circle cx="3.2" cy="8" r="1.15" />
+                        <circle cx="8" cy="8" r="1.15" />
+                        <circle cx="12.8" cy="8" r="1.15" />
+                      </svg>
+                    </Button>
+                    {chatMenuOpen && (
+                      <div className="pp-header-menu" role="menu" aria-label="对话操作">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="pp-header-menu-item"
+                          disabled={!canRestart}
+                          onClick={() => {
+                            setChatMenuOpen(false);
+                            void handleRestartChannel();
+                          }}
+                        >
+                          <span className="pp-header-menu-icon" aria-hidden="true">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M2.8 8a5.2 5.2 0 1 0 1.4-3.55L2.8 5.8" />
+                              <path d="M2.8 2.8v3h3" />
+                            </svg>
+                          </span>
+                          <span className="pp-header-menu-copy">
+                            <span className="pp-header-menu-title">重新开始</span>
+                            <span className="pp-header-menu-sub">清空上下文与引擎会话，保留历史记录</span>
+                          </span>
+                          <span className="pp-header-menu-kbd">/new</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
             />
@@ -2015,28 +2080,6 @@ export function AgentWorkspaceWindow({
                 onSubmit={handleComposerSubmit}
                 onOpenTask={() => setSection("tasks")}
                 onOpenMessage={() => {}}
-                leadingAction={(
-                  <>
-                    {hasRuns && (
-                      <Tooltip className="agent-composer-restart" placement="up"
-                        content="开启新上下文，保留历史与记忆。"
-                        renderAnchor={(props) => (
-                          <Button {...props} variant="text" disabled={!canRestart} aria-busy={restarting}
-                            onClick={() => { void handleRestartChannel(); }}>
-                            重新开始
-                          </Button>
-                        )} />
-                    )}
-                    {primaryProvider && primaryProvider.kind !== "builtin_api" && (
-                      <Tooltip placement="up" content="清空本地 CLI 持久会话 ID。"
-                        renderAnchor={(props) => (
-                          <Button {...props} variant="text" onClick={() => { void handleResetCliSession(); }}>
-                            重置 CLI 会话
-                          </Button>
-                        )} />
-                    )}
-                  </>
-                )}
                 runActions={runningRun ? (
                   <Button variant="filled" iconOnly disabled={stopping}
                     aria-label={stopping ? "正在停止" : "停止"} title="停止"

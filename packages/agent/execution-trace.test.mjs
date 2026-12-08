@@ -427,6 +427,20 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 900,
       assert.equal(savedRun.tools.length, 1);
       assert.equal(savedRun.tools[0].status, "failed");
       assert.equal(savedRun.tools[0].label, "false");
+
+      // Verify unified restart marks conversation boundary AND resets bound CLI sessions on this channel
+      store.workspace.bindChannelSession({
+        channelId: directChannel.id,
+        agentId: codexAgent.id,
+        runtimeProviderId: "rt:codex",
+        externalSessionId: "thr-live-1",
+        cwd: dir,
+      });
+      assert.equal(store.workspace.getActiveSession(directChannel.id, codexAgent.id)?.externalSessionId, "thr-live-1");
+      store.restart(directChannel.id);
+      assert.equal(store.workspace.getActiveSession(directChannel.id, codexAgent.id), undefined);
+      const afterRestart = store.snapshot(undefined, directChannel.id);
+      assert.ok(afterRestart.runs.find((r) => r.id === sub.id)?.restartAfter !== undefined);
     } finally {
       store.close();
     }

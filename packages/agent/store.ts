@@ -577,9 +577,11 @@ export class AgentStore {
       if (this.db.prepare("SELECT 1 FROM runs WHERE status = 'running' AND background_task_id IS NULL AND channel_id = ? LIMIT 1").get(channel.id)) {
         throw new Error("请等当前回复结束后再重新开始。");
       }
+      const now = Date.now();
       this.db.prepare(`INSERT OR IGNORE INTO conversation_restarts (after_run_id, created_at)
         SELECT r.id, ? FROM runs r WHERE ${MAIN_DISPLAY_RUN} AND r.channel_id = ? ORDER BY r.rowid DESC LIMIT 1`)
-        .run(Date.now(), channel.id);
+        .run(now, channel.id);
+      this.workspace.resetChannelSessions(channel.id, undefined, now);
     });
   }
 
