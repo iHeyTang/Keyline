@@ -286,7 +286,7 @@ export function TasksView({
   approvals: ApprovalRequest[];
   agentFilter?: string;
   onAgentFilterChange?: (agentId: string) => void;
-  onOpenMatterXray: (rootTaskId: string, tab?: "overview" | "dag" | "handoff") => void;
+  onOpenMatterXray: (rootTaskId: string) => void;
   onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
   onCreateTask: (assigneeId?: string) => void;
   onCreateSchedule: () => void;
@@ -467,7 +467,7 @@ export function TasksView({
                       approval={ap}
                       agent={agentsById.get(ap.agentId)}
                       onResolve={onResolveApproval}
-                      onOpenMatter={(rootId) => onOpenMatterXray(rootId, "overview")}
+                      onOpenMatter={(rootId) => onOpenMatterXray(rootId)}
                     />
                   ))}
                 </div>
@@ -524,7 +524,7 @@ export function TasksView({
                           <button
                             type="button"
                             className="pp-matter-row"
-                            onClick={() => onOpenMatterXray(matter.task.id, "overview")}
+                            onClick={() => onOpenMatterXray(matter.task.id)}
                           >
                             <MatterStatusGlyph phase={matter.matterPhase} />
                             <div className="pp-matter-copy">
@@ -553,7 +553,7 @@ export function TasksView({
                                   key={sub.id}
                                   type="button"
                                   className="pp-subtask-tree-row"
-                                  onClick={() => onOpenMatterXray(matter.task.id, "dag")}
+                                  onClick={() => onOpenMatterXray(matter.task.id)}
                                 >
                                   <SubtaskStatusGlyph status={sub.status} />
                                   <span className="pp-subtask-tree-title">{sub.title}</span>
@@ -603,7 +603,7 @@ export function TeamOrgView({
   onDeleteAgent: (agentId: string) => Promise<void> | void;
   onOpenAgentChat: (agentId: string) => void;
   onOpenNewTask: (agentId: string) => void;
-  onOpenMatterXray: (rootTaskId: string, tab?: "overview" | "dag" | "handoff") => void;
+  onOpenMatterXray: (rootTaskId: string) => void;
 }) {
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -769,7 +769,7 @@ export function TeamOrgView({
                         key={m.task.id}
                         type="button"
                         className="pp-agent-task-item"
-                        onClick={() => onOpenMatterXray(m.task.id, "overview")}
+                        onClick={() => onOpenMatterXray(m.task.id)}
                       >
                         <span className="pp-dot" data-state={pm.tone === "muted" ? "offline" : pm.tone} />
                         <span className="pp-agent-task-title">{m.task.title}</span>
