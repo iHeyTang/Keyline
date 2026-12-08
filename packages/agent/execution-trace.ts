@@ -1318,6 +1318,20 @@ export function formatElapsedDuration(seconds: number): string {
   return rem === 0 ? `${minutes} 分钟` : `${minutes} 分 ${rem} 秒`;
 }
 
+export function formatRunElapsedDuration(
+  run: Pick<Run, "status" | "createdAt" | "updatedAt">,
+): string | undefined {
+  if (run.status === "running" || run.status === "interrupted") return undefined;
+  if (run.createdAt === undefined || run.updatedAt === undefined) return undefined;
+  const ms = run.updatedAt - run.createdAt;
+  if (!Number.isFinite(ms) || ms <= 0) return undefined;
+  if (ms < 1000) {
+    const tenths = Math.max(1, Math.round(ms / 100));
+    return tenths >= 10 ? "1 秒" : `${(tenths / 10).toFixed(1)} 秒`;
+  }
+  return formatElapsedDuration(Math.round(ms / 1000));
+}
+
 export function hasMeaningfulExecutionSteps(
   trace: ParsedExecutionTrace,
   _runStatus?: Run["status"],
@@ -1329,14 +1343,18 @@ export function summarizeExecutionTrace(
   run: Pick<Run, "status" | "phase" | "createdAt" | "updatedAt">,
   trace: ParsedExecutionTrace,
   nowMs?: number,
+  options?: { includeDuration?: boolean },
 ): string {
   const running = run.status === "running";
   const activeWorking = running && run.phase !== "answer";
+  const includeDuration = options?.includeDuration ?? true;
   const endMs = activeWorking ? (nowMs ?? Date.now()) : (run.status === "interrupted" ? undefined : run.updatedAt);
   const seconds = run.createdAt !== undefined && endMs !== undefined
     ? Math.max(0, Math.floor((endMs - run.createdAt) / 1000))
     : undefined;
-  const durationPart = seconds !== undefined && seconds > 0 ? formatElapsedDuration(seconds) : undefined;
+  const durationPart = includeDuration && seconds !== undefined && seconds > 0
+    ? formatElapsedDuration(seconds)
+    : undefined;
 
   if (activeWorking) {
     const active = [...trace.steps].reverse().find((s) => s.status === "running");
@@ -1385,6 +1403,7 @@ export function summarizeExecutionTrace(
   if (otherToolCount > 0) parts.push(`调用 ${otherToolCount} 个工具`);
 
   if (parts.length === 0 && thoughtCount > 0) {
+    if (!includeDuration) return "思考过程";
     return durationPart ? `已思考 ${durationPart}` : "已思考";
   }
   if (parts.length === 0) {
