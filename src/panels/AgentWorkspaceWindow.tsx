@@ -215,8 +215,10 @@ function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
     case "chat":
       return (
         <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3.2 5.2A2.2 2.2 0 0 1 5.4 3h9.2a2.2 2.2 0 0 1 2.2 2.2v6.6A2.2 2.2 0 0 1 14.6 14H8.2l-3.6 2.8V14h-.2a1.2 1.2 0 0 1-1.2-1.2V5.2Z" />
-          <path d="M6.8 7.5h6.4M6.8 10.4h4.2" />
+          <circle cx="10" cy="5.2" r="2.3" />
+          <circle cx="4.8" cy="14.2" r="2" />
+          <circle cx="15.2" cy="14.2" r="2" />
+          <path d="M10 7.5v2.6m0 0H4.8v2.1m5.2-2.1h5.2v2.1" />
         </svg>
       );
     case "inbox":
@@ -261,6 +263,7 @@ export function AgentWorkspaceWindow({
 
   const setSection = useCallback((next: DeskSection) => {
     setSectionState(next);
+    if (next !== "chat") setPartnerConfigMode(null);
     try { localStorage.setItem(LAST_SECTION_KEY, next); } catch { /* ignore */ }
   }, []);
 
@@ -1116,11 +1119,9 @@ export function AgentWorkspaceWindow({
         setSection("inbox");
       } else if (key === "3") {
         event.preventDefault();
-        setPartnerConfigMode(null);
         setSection("chat");
       } else if (key === "k") {
         event.preventDefault();
-        setPartnerConfigMode(null);
         setSection("chat");
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
@@ -1214,16 +1215,13 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`对话与伙伴 (${macShortcut}3)`}
+            title={`伙伴 (${macShortcut}3)`}
             aria-current={!showFirstAgentOnboarding && section === "chat" ? "page" : undefined}
             disabled={activeAgents.length === 0}
-            onClick={() => {
-              setPartnerConfigMode(null);
-              setSection("chat");
-            }}
+            onClick={() => setSection("chat")}
           >
             <NavIcon kind="chat" />
-            <span className="pp-nav-label">对话</span>
+            <span className="pp-nav-label">伙伴</span>
           </button>
         </nav>
 
@@ -1565,7 +1563,9 @@ export function AgentWorkspaceWindow({
                             className="pp-conv-row"
                             aria-current={isDirectSelected ? "true" : undefined}
                             onClick={() => {
-                              setPartnerConfigMode(null);
+                              if (partnerConfigMode !== null) {
+                                setPartnerConfigMode({ mode: "edit", agentId: ag.id });
+                              }
                               void ensureDirectChannel(ag);
                             }}
                           >
