@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { deflateRawSync } from "node:zlib";
+import test from "node:test";
+import {
+  canOpenArtifactExternally,
+  detectArtifactPreviewKind,
+  extractZipEntryBytes,
+  formatArtifactDetails,
+  inferPreviewMimeType,
+  parseDelimitedTable,
+  parseZipDirectory,
+} from "./artifact-preview-model.ts";
+
+function buildTestZip(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const item of entries) {
+    const nameBytes = Buffer.from(item.name, "utf8");
+    const raw = Buffer.from(item.content, "utf8");
+    const method = item.deflate ? 8 : 0;
+    const payload = item.deflate ? deflateRawSync(raw) : raw;
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt32LE(0, 14);
+    localHeader.writeUInt32LE(payload.length, 18);
+    localHeader.writeUInt32LE(raw.length, 22);
+    localHeader.writeUInt16LE(nameBytes.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+    localParts.push(localHeader, nameBytes, payload);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0, 8);
+    centralHeader.writeUInt16LE(method, 10);
+    centralHeader.writeUInt32LE(0, 16);
+    centralHeader.writeUInt32LE(payload.length, 20);
+    centralHeader.writeUInt32LE(raw.length, 24);
+    centralHeader.writeUInt16LE(nameBytes.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt32LE(offset, 42);
+    centralParts.push(centralHeader, nameBytes);
+
+    offset += localHeader.length + nameBytes.length + payload.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return new Uint8Array(Buffer.concat([...localParts, centralDir, eocd]));
+}
+
+test("detectArtifactPreviewKind and inferPreviewMimeType classify video, audio, images, PDF, ZIP, HTML, CSV, code, and text even from octet-stream", () => {
+  assert.equal(detectArtifactPreviewKind({ name: "片头.mp4", mimeType: "application/octet-stream" }), "video");
+  assert.equal(inferPreviewMimeType({ name: "片头.mp4", mimeType: "application/octet-stream" }), "video/mp4");
+  assert.equal(detectArtifactPreviewKind({ name: "clip.mov", mimeType: "video/quicktime" }), "video");
+  assert.equal(detectArtifactPreviewKind({ name: "bgm.mp3", mimeType: "application/octet-stream" }), "audio");
+  assert.equal(inferPreviewMimeType({ name: "bgm.mp3", mimeType: "" }), "audio/mpeg");
+  assert.equal(detectArtifactPreviewKind({ name: "voice.m4a", mimeType: "audio/mp4" }), "audio");
+  assert.equal(detectArtifactPreviewKind({ name: "logo.svg", mimeType: "image/svg+xml" }), "image");
+  assert.equal(detectArtifactPreviewKind({ name: "cover.webp", mimeType: "application/octet-stream" }), "image");
+  assert.equal(detectArtifactPreviewKind({ name: "report.pdf", mimeType: "application/octet-stream" }), "pdf");
+  assert.equal(detectArtifactPreviewKind({ name: "project.zip", mimeType: "application/octet-stream" }), "zip");
+  assert.equal(detectArtifactPreviewKind({ name: "index.html", mimeType: "text/html" }), "html");
+  assert.equal(detectArtifactPreviewKind({ name: "metrics.csv", mimeType: "application/octet-stream" }), "csv");
+  assert.equal(detectArtifactPreviewKind({ name: "intro.tsx", mimeType: "application/octet-stream" }), "code");
+  assert.equal(detectArtifactPreviewKind({ name: "subtitles.srt", mimeType: "application/x-subrip" }), "text");
+  assert.equal(detectArtifactPreviewKind({ name: "chart.vl.json", mimeType: "application/json" }), "vega-lite");
+  assert.equal(detectArtifactPreviewKind({ name: "flow.mmd", mimeType: "text/plain" }), "mermaid");
+
+  assert.match(formatArtifactDetails({ name: "片头.mp4", mimeType: "video/mp4", size: 2.7 * 1024 * 1024 }), /MP4 视频 · 2\.7 MiB/);
+  assert.match(formatArtifactDetails({ name: "bgm.mp3", mimeType: "audio/mpeg", size: 512 * 1024 }), /MP3 音频 · 512 KiB/);
+  assert.match(formatArtifactDetails({ name: "工程.zip", mimeType: "application/zip", size: 8400 }), /ZIP 压缩包/);
+
+  // Security allowlist for system open
+  assert.equal(canOpenArtifactExternally("片头.mp4"), true);
+  assert.equal(canOpenArtifactExternally("bgm.mp3"), true);
+  assert.equal(canOpenArtifactExternally("slides.pptx"), true);
+  assert.equal(canOpenArtifactExternally("run.sh"), false);
+  assert.equal(canOpenArtifactExternally("installer.dmg"), false);
+  assert.equal(canOpenArtifactExternally("script.command"), false);
+});
+
+test("parseDelimitedTable parses RFC-4180 CSV with quoted commas and escaped quotes", () => {
+  const csv = 'name,note,score\n"Alice, A.","Says ""hi""",98\nBob,Simple,87\n';
+  const parsed = parseDelimitedTable(csv, ",");
+  assert.deepEqual(parsed.headers, ["name", "note", "score"]);
+  assert.deepEqual(parsed.rows, [
+    ["Alice, A.", 'Says "hi"', "98"],
+    ["Bob", "Simple", "87"],
+  ]);
+  assert.equal(parsed.truncatedRows, false);
+});
+
+test("parseZipDirectory and extractZipEntryBytes list and decompress stored and deflated ZIP files", async () => {
+  const zip = buildTestZip([
+    { name: "src/Intro.tsx", content: "export const FPS = 30;\n", deflate: true },
+    { name: "README.md", content: "# 片头工程\n1080x1920", deflate: false },
+  ]);
+  const entries = parseZipDirectory(zip);
+  assert.deepEqual(entries.map((e) => e.name), ["README.md", "src/Intro.tsx"]);
+
+  const readmeBytes = await extractZipEntryBytes(zip, entries[0]);
+  assert.equal(new TextDecoder().decode(readmeBytes), "# 片头工程\n1080x1920");
+
+  const tsxBytes = await extractZipEntryBytes(zip, entries[1]);
+  assert.equal(new TextDecoder().decode(tsxBytes), "export const FPS = 30;\n");
+});

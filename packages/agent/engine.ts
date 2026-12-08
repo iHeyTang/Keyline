@@ -2695,12 +2695,15 @@ export class AgentEngine {
     channelId: string | undefined,
     agentProfile: AgentProfile,
     startedInBackground: boolean,
-    activeAgentCount?: number,
   ): boolean {
-    if (startedInBackground || !agentProfile.isSecretary) return false;
-    if (channelId === DEFAULT_SECRETARY_CHANNEL_ID || channelId?.startsWith("channel:sec:")) return true;
-    const count = activeAgentCount ?? this.store.workspace.listAgents(false, agentProfile.orgId).length;
-    return count > 1;
+    if (startedInBackground) return false;
+    return Boolean(
+      agentProfile.orgId
+      || agentProfile.isSecretary
+      || channelId === DEFAULT_SECRETARY_CHANNEL_ID
+      || channelId?.startsWith("channel:sec:")
+      || channelId?.startsWith("channel:dm:"),
+    );
   }
 
   private v2PromptLines(
@@ -2732,16 +2735,22 @@ export class AgentEngine {
       ]
       : [];
 
-    if (this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground, specialists.length)) {
+    if (this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground)) {
+      const canTeam = agentProfile.mcpPolicy.team !== false;
       return [
         ...orgPrefix,
         ...provisionProtocol,
-        "【任务分流与立项协议】你可以在当前对话中直接解答轻量问题；也可以在需要深度执行、多步骤协作或异步推进时直接为用户创建顶层任务。",
+        "【对话中主动识别并立项协议】你可以在当前对话中直接解答轻量问题；当用户提出的是需要后台执行、多步骤生产、渲染/编译/运行脚本或产出正式交付物的工作时，必须主动调用 matter_create 创建 1 个顶层任务在后台推进，不要在当前聊天里长时间阻塞执行。",
         "判断规则：",
-        "1. 轻量问答、即时讨论或单次简短整理：直接在当前对话回答，无需创建后台任务。",
+        "1. 轻量问答、即时讨论、澄清需求或几秒内可完成的简短文字整理：直接在当前对话回答，无需立项。",
         "2. 需要方案评审、计划确认或沉淀长文档：调用 matter_doc_write（如 docKey='plan', kind='plan', status='proposed' 或 docKey='review.md', kind='review'）写入版本化文档，供用户在右侧文档栏阅读或批复。",
-        "3. 复杂、多步骤、耗时后台执行或需要专长协作：调用 secretary_create_matter 创建 1 个顶层任务，从下方智能体列表中选出最合适的负责人（ownerAgentId，若留空则由系统按专长自动指派），并在回复中用 1~2 句话告知用户已交由谁负责推进。",
-        "当前可用智能体列表：\n" + rosterLines.join("\n"),
+        "3. 需要正式产出或耗时执行的工作（例如：生成或剪辑视频/音频、编写或改造代码工程、批量处理文件、深度调研报告、创建并装配新伙伴，或需要多伙伴协作推进的事项）：",
+        `   - 立即调用 matter_create 创建 1 个顶层任务（填写简洁 title、完整自包含 brief 与 1 句 bossSummary）；`,
+        canTeam
+          ? `   - 若任务符合你的专长（尤其是用户直接来找你办的事），将 ownerAgentId 设为 "${agentProfile.id}" 或留空由自己负责；若明显更适合其他伙伴主导，则指定对应的 ownerAgentId，必要时补充 collaboratorAgentIds；`
+          : `   - 将 ownerAgentId 设为 "${agentProfile.id}"（由你自己在后台推进）；`,
+        "   - 调用 matter_create 成功后，只需在当前对话用 1~2 句话确认已开启后台任务与负责人并立即结束本轮回复，让后台任务接管完整执行与交付，不要在同一轮对话里重复同步干完。",
+        ...(canTeam && rosterLines.length > 0 ? ["当前空间可用伙伴列表：\n" + rosterLines.join("\n")] : []),
       ];
     }
 
@@ -2790,16 +2799,17 @@ export class AgentEngine {
     );
 
     if (foregroundDeskEnabled) {
+      const canDelegateTeam = agentProfile.mcpPolicy.team !== false;
       tools.push({
-        name: "secretary_create_matter",
-        label: "立项并指派负责人",
-        description: "For complex, multi-step, async, or specialist work, create 1 top-level Matter, assign a single Lead Owner and optional collaborators, and wake the Lead Owner in the background. Do NOT call for simple Q&A.",
+        name: "matter_create",
+        label: "开启后台任务",
+        description: "Start 1 tracked background Task/Matter when the user asks for substantive, multi-step, long-running, or deliverable-producing work. Defaults ownerAgentId to yourself when you are handling your own specialty. Do NOT call for simple Q&A.",
         parameters: toolSchema({
-          title: { type: "string", description: "Concise Matter title shown to the Boss." },
-          brief: { type: "string", description: "Self-contained brief including Boss's requirements, context, and expected deliverables." },
-          ownerAgentId: { type: "string", description: "Agent ID of the single Lead Owner responsible for the outcome." },
+          title: { type: "string", description: "Concise Matter title shown on the Task card." },
+          brief: { type: "string", description: "Self-contained brief including user's requirements, context, and expected deliverables." },
+          ownerAgentId: { type: "string", description: "Optional Lead Owner agent ID; defaults to yourself unless delegating to another partner." },
           collaboratorAgentIds: { type: "array", items: { type: "string" }, description: "Optional collaborating specialist agent IDs." },
-          bossSummary: { type: "string", description: "1-line calm status summary shown on the Boss card." },
+          bossSummary: { type: "string", description: "1-line calm status summary shown on the inline Task card." },
         }, ["title", "brief"]),
         replay: "never",
         execute: async (_id, raw, signal) => {
@@ -2811,16 +2821,20 @@ export class AgentEngine {
           const agents = ws.listAgents(false, agentProfile.orgId);
           const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
             ? args.ownerAgentId.trim() : undefined;
-          const autoDecision = requestedOwner
-            ? (() => {
-              const found = ws.getAgent(requestedOwner);
-              return { owner: found, collaboratorIds: [] as string[], reason: `已交由「${found.name}」负责推进` };
-            })()
-            : selectBestOwnerLocally(agents, title, brief, this.activeCounts().byAgent);
+          const autoDecision = !canDelegateTeam
+            ? { owner: agentProfile, collaboratorIds: [] as string[], reason: `已由「${agentProfile.name}」开启后台推进` }
+            : requestedOwner
+              ? (() => {
+                const found = ws.getAgent(requestedOwner);
+                return { owner: found, collaboratorIds: [] as string[], reason: `已交由「${found.name}」负责推进` };
+              })()
+              : !agentProfile.isSecretary
+                ? { owner: agentProfile, collaboratorIds: [] as string[], reason: `已由「${agentProfile.name}」开启后台推进` }
+                : selectBestOwnerLocally(agents, title, brief, this.activeCounts().byAgent);
           const owner = autoDecision.owner;
-          const collaboratorIds = Array.isArray(args.collaboratorAgentIds)
+          const collaboratorIds = canDelegateTeam && Array.isArray(args.collaboratorAgentIds)
             ? [...new Set(args.collaboratorAgentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id !== owner.id))]
-            : autoDecision.collaboratorIds;
+            : (canDelegateTeam ? autoDecision.collaboratorIds : []);
           for (const cid of collaboratorIds) ws.getAgent(cid);
           const bossSummary = typeof args.bossSummary === "string" && args.bossSummary.trim()
             ? boundText(args.bossSummary.trim(), 180)

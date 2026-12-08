@@ -13,6 +13,7 @@ import {
 } from "./protocol.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
 import type { AgentStore } from "./store.ts";
+import { selectBestOwnerLocally } from "./task-router.ts";
 import {
   ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
   syncAgentSkillsToWorkspace,
@@ -394,24 +395,6 @@ export class LocalMcpBridge {
           },
         },
       );
-      if (grant.agent.isSecretary || grant.role === "leader") {
-        tools.push({
-          name: "secretary_create_matter",
-          description: "Create 1 top-level Matter for complex/async/multi-expert work, appoint a single Lead Owner and collaborators, and wake the Lead Owner in the background.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              title: { type: "string" },
-              brief: { type: "string" },
-              ownerAgentId: { type: "string" },
-              collaboratorAgentIds: { type: "array", items: { type: "string" } },
-              bossSummary: { type: "string" },
-            },
-            required: ["title", "brief"],
-            additionalProperties: false,
-          },
-        });
-      }
       if (grant.role === "reviewer" || grant.role === "leader") {
         tools.push({
           name: "team_submit_review",
@@ -429,6 +412,25 @@ export class LocalMcpBridge {
           },
         });
       }
+    }
+
+    if (!grant.taskId) {
+      tools.push({
+        name: "matter_create",
+        description: "Start 1 tracked background Task/Matter when the user asks for substantive, multi-step, long-running, or deliverable-producing work (e.g. generating/editing video or audio, writing/refactoring code, deep research, batch processing, or multi-partner collaboration). Defaults ownerAgentId to yourself unless another partner is clearly better suited. Do NOT call for quick Q&A.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string", description: "Concise task title shown on the Task card." },
+            brief: { type: "string", description: "Complete, self-contained instructions, context, and expected deliverables." },
+            ownerAgentId: { type: "string", description: "Optional lead owner agent ID; omit to assign yourself (or auto-route when acting as coordinator)." },
+            collaboratorAgentIds: { type: "array", items: { type: "string" } },
+            bossSummary: { type: "string", description: "1-line calm status summary shown on the inline task card." },
+          },
+          required: ["title", "brief"],
+          additionalProperties: false,
+        },
+      });
     }
 
     if (policy.artifacts) {
@@ -753,7 +755,9 @@ export class LocalMcpBridge {
         return { tools: this.toolsForGrant(grant) };
       case "tools/call": {
         const name = String(params.name ?? "");
-        const allowed = this.toolsForGrant(grant).some((tool) => tool.name === name);
+        const grantTools = this.toolsForGrant(grant);
+        const allowed = grantTools.some((tool) => tool.name === name)
+          || (name === "secretary_create_matter" && grantTools.some((tool) => tool.name === "matter_create"));
         if (!allowed) throw new Error(`当前智能体无权调用 MCP 工具：${name}`);
         const args = (params.arguments && typeof params.arguments === "object"
           ? params.arguments : {}) as Record<string, unknown>;
@@ -873,24 +877,35 @@ export class LocalMcpBridge {
         });
       }
 
+      case "matter_create":
       case "secretary_create_matter": {
         const title = String(args.title ?? "").trim();
         const brief = String(args.brief ?? "").trim();
         if (!title || !brief) throw new Error("事项标题和任务说明不能为空。");
+        const canDelegateTeam = grant.agent.mcpPolicy.team !== false;
         const agents = ws.listAgents(false, grant.agent.orgId);
         const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
           ? args.ownerAgentId.trim() : undefined;
-        let ownerAgent = requestedOwner ? ws.getAgent(requestedOwner) : undefined;
-        if (!ownerAgent) {
-          ownerAgent = agents.find((a) => !a.isSecretary && a.id !== "agent:general") ?? agents.find((a) => a.id === DEFAULT_SECRETARY_AGENT_ID) ?? grant.agent;
+        let ownerAgent: AgentProfile | undefined;
+        if (!canDelegateTeam) {
+          ownerAgent = grant.agent;
+        } else if (requestedOwner) {
+          ownerAgent = ws.getAgent(requestedOwner);
+        } else if (!grant.agent.isSecretary) {
+          // A specialist chatting directly with the user owns the task by default unless explicitly delegating.
+          ownerAgent = grant.agent;
+        } else if (agents.length > 0) {
+          ownerAgent = selectBestOwnerLocally(agents, title, brief, this.callbacks.listRunningAgentCounts()).owner;
+        } else {
+          ownerAgent = agents.find((a) => a.id === DEFAULT_SECRETARY_AGENT_ID) ?? grant.agent;
         }
-        const collaboratorIds = Array.isArray(args.collaboratorAgentIds)
+        const collaboratorIds = canDelegateTeam && Array.isArray(args.collaboratorAgentIds)
           ? [...new Set(args.collaboratorAgentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id !== ownerAgent!.id))]
           : [];
         for (const cid of collaboratorIds) ws.getAgent(cid);
         const bossSummary = typeof args.bossSummary === "string" && args.bossSummary.trim()
           ? boundText(args.bossSummary.trim(), 180)
-          : `已交由 ${ownerAgent.name} 牵头推进`;
+          : (ownerAgent.id === grant.agentId ? `已由 ${ownerAgent.name} 开启后台推进` : `已交由 ${ownerAgent.name} 牵头推进`);
         const matter = this.store.createBackgroundTask({
           ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
           requestId: `matter:${grant.runId}:${randomBytes(6).toString("hex")}`,
@@ -913,7 +928,7 @@ export class LocalMcpBridge {
           fromAgentId: grant.agentId,
           toAgentId: ownerAgent.id,
           kind: "delegate",
-          subject: `秘书立项委派：${matter.title}`,
+          subject: ownerAgent.id === grant.agentId ? `开启任务：${matter.title}` : `任务指派：${matter.title}`,
           body: brief,
           metadata: { collaboratorIds },
         });
