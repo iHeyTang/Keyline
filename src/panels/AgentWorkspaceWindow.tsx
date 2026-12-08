@@ -1772,16 +1772,6 @@ export function AgentWorkspaceWindow({
                                       <strong className="pp-assistant-name">{runAgent?.name ?? "智能体"}</strong>
                                     </>
                                   )}
-                                  headerTrailing={visibleReplies.length === 0 && run.status !== "running" ? (
-                                    <div className="pp-msg-meta pp-assistant-head-time">
-                                      <time className="pp-msg-rel-time">
-                                        {formatRelativeDay(run.updatedAt || run.createdAt)}
-                                      </time>
-                                      {runDurationLabel && (
-                                        <span className="pp-msg-duration">· 耗时 {runDurationLabel}</span>
-                                      )}
-                                    </div>
-                                  ) : undefined}
                                 />
 
                                 {visibleReplies.map((msg, replyIdx) => (
@@ -1790,6 +1780,12 @@ export function AgentWorkspaceWindow({
                                     <div className="pp-assistant-body">
                                       <AgentMarkdown text={msg.text} incomplete={run.status === "running"}
                                         onOpenLink={openExternalLink} />
+                                      {replyIdx === visibleReplies.length - 1
+                                        && (run.status === "stopped" || run.status === "interrupted") && (
+                                        <p className="pp-assistant-terminal-note" role="status">
+                                          {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
+                                        </p>
+                                      )}
                                     </div>
                                     {run.status !== "running" && (
                                       <div className="pp-assistant-foot">
@@ -1894,10 +1890,21 @@ export function AgentWorkspaceWindow({
                                   <div className="agent-run-outcome"><AgentRunError error={run.error} /></div>
                                 )}
                                 {(run.status === "stopped" || run.status === "interrupted")
-                                  && visibleReplies.length === 0
-                                  && run.error?.trim() && (
-                                  <div className="agent-run-outcome" role="status">
-                                    {run.error.trim()}
+                                  && visibleReplies.length === 0 && (
+                                  <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                                    {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
+                                  </div>
+                                )}
+                                {visibleReplies.length === 0 && run.status !== "running" && (
+                                  <div className="pp-assistant-foot">
+                                    <div className="pp-msg-meta">
+                                      <time className="pp-msg-rel-time">
+                                        {formatRelativeDay(run.updatedAt || run.createdAt)}
+                                      </time>
+                                      {runDurationLabel && (
+                                        <span className="pp-msg-duration">· 耗时 {runDurationLabel}</span>
+                                      )}
+                                    </div>
                                   </div>
                                 )}
                               </div>
