@@ -1517,31 +1517,6 @@ export function AgentWorkspaceWindow({
               ) : undefined}
               actions={(
                 <>
-                  <button
-                    type="button"
-                    className="pp-topbar-icon-btn"
-                    data-active={docSidebarOpen || undefined}
-                    data-has-count={channelDocs.length > 0 || undefined}
-                    aria-pressed={docSidebarOpen}
-                    aria-label={docSidebarOpen ? "收起文档侧栏" : "打开文档侧栏"}
-                    title={docSidebarOpen
-                      ? "收起文档侧栏"
-                      : channelDocs.length > 0
-                        ? `文档侧栏 (${channelDocs.length})`
-                        : "文档侧栏"}
-                    onClick={() => setDocSidebarVisible(!docSidebarOpen)}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      {docSidebarOpen && (
-                        <path d="M10.25 3.4h1.3c1.05 0 1.55.45 1.55 1.55v6.1c0 1.1-.5 1.55-1.55 1.55h-1.3V3.4Z" fill="currentColor" fillOpacity="0.16" stroke="none" />
-                      )}
-                      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
-                      <path d="M10.25 2.75v10.5" />
-                    </svg>
-                    {channelDocs.length > 0 && (
-                      <span className="pp-topbar-icon-count">{channelDocs.length}</span>
-                    )}
-                  </button>
                   <div className="pp-header-more" ref={chatMenuRef}>
                     <button
                       type="button"
@@ -1554,9 +1529,9 @@ export function AgentWorkspaceWindow({
                       onClick={() => setChatMenuOpen((open) => !open)}
                     >
                       <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                        <circle cx="4.25" cy="8" r="1.05" />
+                        <circle cx="8" cy="4.25" r="1.05" />
                         <circle cx="8" cy="8" r="1.05" />
-                        <circle cx="11.75" cy="8" r="1.05" />
+                        <circle cx="8" cy="11.75" r="1.05" />
                       </svg>
                     </button>
                     {chatMenuOpen && (
@@ -1586,6 +1561,31 @@ export function AgentWorkspaceWindow({
                       </div>
                     )}
                   </div>
+                  <button
+                    type="button"
+                    className="pp-topbar-icon-btn"
+                    data-active={docSidebarOpen || undefined}
+                    data-has-count={channelDocs.length > 0 || undefined}
+                    aria-pressed={docSidebarOpen}
+                    aria-label={docSidebarOpen ? "收起文档侧栏" : "打开文档侧栏"}
+                    title={docSidebarOpen
+                      ? "收起文档侧栏"
+                      : channelDocs.length > 0
+                        ? `文档侧栏 (${channelDocs.length})`
+                        : "文档侧栏"}
+                    onClick={() => setDocSidebarVisible(!docSidebarOpen)}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      {docSidebarOpen && (
+                        <path d="M10.25 3.4h1.3c1.05 0 1.55.45 1.55 1.55v6.1c0 1.1-.5 1.55-1.55 1.55h-1.3V3.4Z" fill="currentColor" fillOpacity="0.16" stroke="none" />
+                      )}
+                      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
+                      <path d="M10.25 2.75v10.5" />
+                    </svg>
+                    {channelDocs.length > 0 && (
+                      <span className="pp-topbar-icon-count">{channelDocs.length}</span>
+                    )}
+                  </button>
                 </>
               )}
             />
