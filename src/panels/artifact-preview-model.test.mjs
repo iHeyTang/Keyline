@@ -3,9 +3,11 @@ import { deflateRawSync } from "node:zlib";
 import test from "node:test";
 import {
   canOpenArtifactExternally,
+  computeInlineMediaLayout,
   detectArtifactPreviewKind,
   extractZipEntryBytes,
   formatArtifactDetails,
+  formatMediaTime,
   inferPreviewMimeType,
   parseDelimitedTable,
   parseZipDirectory,
@@ -119,4 +121,54 @@ test("parseZipDirectory and extractZipEntryBytes list and decompress stored and 
 
   const tsxBytes = await extractZipEntryBytes(zip, entries[1]);
   assert.equal(new TextDecoder().decode(tsxBytes), "export const FPS = 30;\n");
+});
+
+test("computeInlineMediaLayout sizes portrait, square, and landscape videos tightly without black pillarboxes", () => {
+  // 9:16 portrait video (1080x1920) -> 236x420 exact fit
+  const vertical = computeInlineMediaLayout(1080, 1920, "video");
+  assert.deepEqual(vertical, {
+    cardWidth: 236,
+    stageWidth: 236,
+    stageHeight: 420,
+    aspectRatio: "1080 / 1920",
+    exactFit: true,
+  });
+
+  // 16:9 landscape video (1920x1080) -> 440x248 exact fit
+  const wide = computeInlineMediaLayout(1920, 1080, "video");
+  assert.deepEqual(wide, {
+    cardWidth: 440,
+    stageWidth: 440,
+    stageHeight: 248,
+    aspectRatio: "1920 / 1080",
+    exactFit: true,
+  });
+
+  // 1:1 square video -> 340x340 exact fit
+  const square = computeInlineMediaLayout(1080, 1080, "video");
+  assert.deepEqual(square, {
+    cardWidth: 340,
+    stageWidth: 340,
+    stageHeight: 340,
+    aspectRatio: "1080 / 1080",
+    exactFit: true,
+  });
+
+  // Ultra-tall 9:21 video caps height and keeps minimum card width
+  const ultraTall = computeInlineMediaLayout(900, 2100, "video");
+  assert.equal(ultraTall.cardWidth, 228);
+  assert.equal(ultraTall.stageWidth, 180);
+  assert.equal(ultraTall.stageHeight, 420);
+  assert.equal(ultraTall.exactFit, false);
+
+  // Invalid dimensions
+  assert.equal(computeInlineMediaLayout(0, 1080, "video"), null);
+  assert.equal(computeInlineMediaLayout(Number.NaN, 1080, "video"), null);
+
+  // Time formatting
+  assert.equal(formatMediaTime(0), "0:00");
+  assert.equal(formatMediaTime(4.8), "0:04");
+  assert.equal(formatMediaTime(65), "1:05");
+  assert.equal(formatMediaTime(3661), "1:01:01");
+  assert.equal(formatMediaTime(Number.NaN), "0:00");
 });

@@ -378,3 +378,80 @@ export async function extractZipEntryBytes(
   }
   throw new Error(`暂不支持该压缩方式（method ${entry.compressionMethod}），请保存后解压查看。`);
 }
+
+/* --------------------------------------------------------------------------
+   Media Aspect-Ratio Layout & Time Formatting
+   -------------------------------------------------------------------------- */
+
+export interface InlineMediaLayout {
+  cardWidth: number;
+  stageWidth: number;
+  stageHeight: number;
+  aspectRatio: string;
+  exactFit: boolean;
+}
+
+/**
+ * Computes tight inline card & media stage dimensions from natural video/image pixels
+ * so portrait (9:16), square (1:1), and landscape (16:9) media render without black pillarboxes.
+ */
+export function computeInlineMediaLayout(
+  naturalWidth: number,
+  naturalHeight: number,
+  kind: "video" | "image" = "video",
+): InlineMediaLayout | null {
+  if (
+    !Number.isFinite(naturalWidth)
+    || !Number.isFinite(naturalHeight)
+    || naturalWidth <= 0
+    || naturalHeight <= 0
+  ) {
+    return null;
+  }
+  const ratio = naturalWidth / naturalHeight;
+  const minCardWidth = kind === "video" ? 228 : 200;
+  let maxWidth: number;
+  let maxHeight: number;
+  if (ratio < 0.9) {
+    maxWidth = kind === "video" ? 320 : 300;
+    maxHeight = kind === "video" ? 420 : 340;
+  } else if (ratio <= 1.1) {
+    maxWidth = kind === "video" ? 340 : 300;
+    maxHeight = kind === "video" ? 340 : 300;
+  } else {
+    maxWidth = kind === "video" ? 440 : 400;
+    maxHeight = kind === "video" ? 340 : 300;
+  }
+
+  let stageWidth: number;
+  let stageHeight: number;
+  if (maxWidth / ratio <= maxHeight) {
+    stageWidth = maxWidth;
+    stageHeight = Math.round(maxWidth / ratio);
+  } else {
+    stageHeight = maxHeight;
+    stageWidth = Math.round(maxHeight * ratio);
+  }
+
+  const cardWidth = Math.max(minCardWidth, stageWidth);
+  return {
+    cardWidth,
+    stageWidth,
+    stageHeight,
+    aspectRatio: `${Math.round(naturalWidth)} / ${Math.round(naturalHeight)}`,
+    exactFit: cardWidth === stageWidth,
+  };
+}
+
+export function formatMediaTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const whole = Math.floor(seconds);
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  const ss = String(s).padStart(2, "0");
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${ss}`;
+  }
+  return `${m}:${ss}`;
+}

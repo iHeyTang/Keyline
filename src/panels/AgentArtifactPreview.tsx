@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { Button, Card, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -9,11 +9,13 @@ import { visualSourceLimit } from "./agent-visual-source";
 import { artifactStreamUrl, readAgentArtifactBlob, readAgentArtifactBytes } from "./agent-image";
 import {
   canOpenArtifactExternally,
+  computeInlineMediaLayout,
   detectArtifactPreviewKind,
   extractZipEntryBytes,
   fileExtension,
   formatArtifactDetails,
   formatArtifactSize,
+  formatMediaTime,
   inferPreviewMimeType,
   parseDelimitedTable,
   parseZipDirectory,
@@ -27,6 +29,67 @@ import "./agent-artifact.css";
 export type AgentArtifactFile = Pick<Artifact, "id" | "name" | "mimeType" | "size">;
 
 const TEXT_PREVIEW_BYTES = 256 * 1024;
+const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.5] as const;
+
+interface MediaDimensions {
+  width: number;
+  height: number;
+}
+
+const mediaDimensionsCache = new Map<string, MediaDimensions>();
+
+function rememberMediaDimensions(id: string, width: number, height: number): MediaDimensions | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  const dims = { width: Math.round(width), height: Math.round(height) };
+  mediaDimensionsCache.set(id, dims);
+  if (mediaDimensionsCache.size > 120) {
+    const oldest = mediaDimensionsCache.keys().next().value;
+    if (oldest !== undefined) mediaDimensionsCache.delete(oldest);
+  }
+  return dims;
+}
+
+function PlayGlyph({ size = 13 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="currentColor">
+      <path d="M4.3 2.9c0-.8.86-1.3 1.56-.9l7.7 4.45c.7.4.7 1.4 0 1.8l-7.7 4.45c-.7.4-1.56-.1-1.56-.9V2.9Z" />
+    </svg>
+  );
+}
+
+function PauseGlyph({ size = 13 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="currentColor">
+      <rect x="3.5" y="2.6" width="3.2" height="10.8" rx="1" />
+      <rect x="9.3" y="2.6" width="3.2" height="10.8" rx="1" />
+    </svg>
+  );
+}
+
+function VolumeGlyph({ muted, size = 13 }: { muted: boolean; size?: number }) {
+  return muted ? (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.6 6.2H5L8.4 3.4v9.2L5 9.8H2.6a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8Z" fill="currentColor" stroke="none" />
+      <path d="M10.8 5.8 14.2 10.2M14.2 5.8l-3.4 4.4" />
+    </svg>
+  ) : (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.6 6.2H5L8.4 3.4v9.2L5 9.8H2.6a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8Z" fill="currentColor" stroke="none" />
+      <path d="M10.8 5.6a3.3 3.3 0 0 1 0 4.8M12.7 3.8a5.8 5.8 0 0 1 0 8.4" />
+    </svg>
+  );
+}
+
+function FullscreenGlyph({ size = 13 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.8 6V3.6a.8.8 0 0 1 .8-.8H6M10 2.8h2.4a.8.8 0 0 1 .8.8V6M13.2 10v2.4a.8.8 0 0 1-.8.8H10M6 13.2H3.6a.8.8 0 0 1-.8-.8V10" />
+    </svg>
+  );
+}
 
 function FileTypeIcon({ kind }: { kind: ArtifactPreviewKind }) {
   switch (kind) {
@@ -216,6 +279,533 @@ function useArtifactMediaSource(artifact: AgentArtifactFile, enabled: boolean) {
   return { url, stage, error, handleMediaError };
 }
 
+function MediaScrubber({
+  currentTime,
+  duration,
+  bufferedEnd,
+  onSeek,
+  onScrubStateChange,
+  tone,
+}: {
+  currentTime: number;
+  duration: number;
+  bufferedEnd: number;
+  onSeek(time: number): void;
+  onScrubStateChange?(scrubbing: boolean): void;
+  tone: "overlay" | "surface";
+}) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [dragRatio, setDragRatio] = useState<number | null>(null);
+
+  const ratioFromPointer = useCallback((clientX: number) => {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return 0;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  }, []);
+
+  const commitRatio = useCallback((ratio: number) => {
+    if (Number.isFinite(duration) && duration > 0) {
+      onSeek(ratio * duration);
+    }
+  }, [duration, onSeek]);
+
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const ratio = ratioFromPointer(e.clientX);
+    setDragRatio(ratio);
+    onScrubStateChange?.(true);
+    commitRatio(ratio);
+  };
+
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (dragRatio === null) return;
+    e.stopPropagation();
+    const ratio = ratioFromPointer(e.clientX);
+    setDragRatio(ratio);
+    commitRatio(ratio);
+  };
+
+  const finishDrag = (e: PointerEvent<HTMLDivElement>) => {
+    if (dragRatio === null) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setDragRatio(null);
+    onScrubStateChange?.(false);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    const step = duration <= 30 ? 1 : 5;
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      onSeek(Math.min(duration, currentTime + step));
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      onSeek(Math.max(0, currentTime - step));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      onSeek(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      onSeek(duration);
+    }
+  };
+
+  const playedRatio = dragRatio !== null
+    ? dragRatio
+    : (Number.isFinite(duration) && duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0);
+  const bufferedRatio = Number.isFinite(duration) && duration > 0
+    ? Math.min(1, Math.max(0, bufferedEnd / duration))
+    : 0;
+
+  return (
+    <div
+      ref={trackRef}
+      className="agent-media-scrubber"
+      data-tone={tone}
+      data-dragging={dragRatio !== null || undefined}
+      role="slider"
+      tabIndex={0}
+      aria-label="播放进度"
+      aria-valuemin={0}
+      aria-valuemax={Math.round(duration || 0)}
+      aria-valuenow={Math.round(currentTime || 0)}
+      aria-valuetext={`${formatMediaTime(currentTime)} / ${formatMediaTime(duration)}`}
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      onKeyDown={handleKeyDown}
+    >
+      <div className="agent-media-scrubber-rail">
+        <div className="agent-media-scrubber-buffered" style={{ width: `${bufferedRatio * 100}%` }} />
+        <div className="agent-media-scrubber-fill" style={{ width: `${playedRatio * 100}%` }} />
+        <div className="agent-media-scrubber-thumb" style={{ left: `${playedRatio * 100}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function ArtifactVideoPlayer({
+  url,
+  variant,
+  onDimensions,
+  onError,
+}: {
+  url: string;
+  variant: "inline" | "modal";
+  onDimensions?(dims: MediaDimensions): void;
+  onError(): void;
+}) {
+  const shellRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const hideTimerRef = useRef<number | null>(null);
+
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [rateIndex, setRateIndex] = useState(0);
+  const [pointerActive, setPointerActive] = useState(false);
+  const [scrubbing, setScrubbing] = useState(false);
+  const [focusedInside, setFocusedInside] = useState(false);
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const revealControlsBriefly = useCallback(() => {
+    setPointerActive(true);
+    clearHideTimer();
+    hideTimerRef.current = window.setTimeout(() => {
+      setPointerActive(false);
+      hideTimerRef.current = null;
+    }, 1800);
+  }, [clearHideTimer]);
+
+  useEffect(() => {
+    setPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setBufferedEnd(0);
+    setRateIndex(0);
+    clearHideTimer();
+  }, [url, clearHideTimer]);
+
+  useEffect(() => () => clearHideTimer(), [clearHideTimer]);
+
+  const syncDimensions = useCallback((el: HTMLVideoElement) => {
+    if (el.videoWidth > 0 && el.videoHeight > 0) {
+      onDimensions?.({ width: el.videoWidth, height: el.videoHeight });
+    }
+  }, [onDimensions]);
+
+  const syncBuffered = useCallback((el: HTMLVideoElement) => {
+    if (el.buffered.length > 0) {
+      setBufferedEnd(el.buffered.end(el.buffered.length - 1));
+    }
+  }, []);
+
+  const togglePlay = useCallback(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.paused || el.ended) {
+      if (el.ended) el.currentTime = 0;
+      void el.play().catch(() => {});
+      revealControlsBriefly();
+    } else {
+      el.pause();
+    }
+  }, [revealControlsBriefly]);
+
+  const seekTo = useCallback((time: number) => {
+    const el = videoRef.current;
+    if (!el || !Number.isFinite(time)) return;
+    const clamped = Math.min(Math.max(0, time), Number.isFinite(el.duration) ? el.duration : time);
+    el.currentTime = clamped;
+    setCurrentTime(clamped);
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.muted || el.volume === 0) {
+      el.muted = false;
+      if (el.volume === 0) el.volume = 0.8;
+    } else {
+      el.muted = true;
+    }
+  }, []);
+
+  const setAudioVolume = useCallback((next: number) => {
+    const el = videoRef.current;
+    if (!el) return;
+    const clamped = Math.min(1, Math.max(0, next));
+    el.volume = clamped;
+    el.muted = clamped === 0;
+  }, []);
+
+  const cycleRate = useCallback(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const nextIndex = (rateIndex + 1) % PLAYBACK_RATES.length;
+    el.playbackRate = PLAYBACK_RATES[nextIndex]!;
+    setRateIndex(nextIndex);
+  }, [rateIndex]);
+
+  const toggleFullscreen = useCallback(() => {
+    const shell = shellRef.current;
+    const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    if (!shell) return;
+    if (document.fullscreenElement === shell) {
+      void document.exitFullscreen?.().catch(() => {});
+      return;
+    }
+    if (typeof shell.requestFullscreen === "function") {
+      void shell.requestFullscreen().catch(() => {
+        video?.webkitEnterFullscreen?.();
+      });
+      return;
+    }
+    video?.webkitEnterFullscreen?.();
+  }, []);
+
+  const handleShellKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (variant !== "modal") return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement) return;
+    if (e.key === " " || e.key === "k" || e.key === "K") {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.key === "m" || e.key === "M") {
+      e.preventDefault();
+      toggleMute();
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      seekTo(currentTime + (duration <= 30 ? 2 : 5));
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      seekTo(currentTime - (duration <= 30 ? 2 : 5));
+    }
+  };
+
+  const controlsVisible = !playing || pointerActive || scrubbing || focusedInside;
+  const effectiveMuted = muted || volume === 0;
+  const playbackRate = PLAYBACK_RATES[rateIndex]!;
+
+  return (
+    <div
+      ref={shellRef}
+      className="agent-video-shell"
+      data-variant={variant}
+      data-controls-visible={controlsVisible || undefined}
+      tabIndex={variant === "modal" ? 0 : undefined}
+      onKeyDown={handleShellKeyDown}
+      onPointerMove={() => {
+        if (playing) revealControlsBriefly();
+      }}
+      onPointerLeave={() => {
+        if (playing) {
+          clearHideTimer();
+          setPointerActive(false);
+        }
+      }}
+      onFocusCapture={() => setFocusedInside(true)}
+      onBlurCapture={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setFocusedInside(false);
+        }
+      }}
+    >
+      <video
+        key={url}
+        ref={videoRef}
+        className="agent-video-element"
+        src={url}
+        playsInline
+        preload="metadata"
+        onClick={(e) => {
+          e.stopPropagation();
+          togglePlay();
+        }}
+        onDoubleClick={variant === "modal" ? (e) => {
+          e.stopPropagation();
+          toggleFullscreen();
+        } : undefined}
+        onLoadedMetadata={(e) => {
+          const el = e.currentTarget;
+          syncDimensions(el);
+          setDuration(Number.isFinite(el.duration) ? el.duration : 0);
+          syncBuffered(el);
+        }}
+        onLoadedData={(e) => syncDimensions(e.currentTarget)}
+        onDurationChange={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d)) setDuration(d);
+        }}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onProgress={(e) => syncBuffered(e.currentTarget)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => {
+          setPlaying(false);
+          clearHideTimer();
+          setPointerActive(false);
+        }}
+        onEnded={() => {
+          setPlaying(false);
+          clearHideTimer();
+          setPointerActive(false);
+        }}
+        onVolumeChange={(e) => {
+          setMuted(e.currentTarget.muted);
+          setVolume(e.currentTarget.volume);
+        }}
+        onError={onError}
+      />
+
+      {!playing && (
+        <button
+          type="button"
+          className="agent-video-center-play"
+          aria-label="播放视频"
+          onClick={(e) => {
+            e.stopPropagation();
+            togglePlay();
+          }}
+        >
+          <PlayGlyph size={variant === "modal" ? 20 : 16} />
+        </button>
+      )}
+
+      <div
+        className="agent-video-controls"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <MediaScrubber
+          currentTime={currentTime}
+          duration={duration}
+          bufferedEnd={bufferedEnd}
+          onSeek={seekTo}
+          onScrubStateChange={setScrubbing}
+          tone="overlay"
+        />
+        <div className="agent-video-controls-row">
+          <button
+            type="button"
+            className="agent-video-ctl-btn"
+            aria-label={playing ? "暂停" : "播放"}
+            onClick={togglePlay}
+          >
+            {playing ? <PauseGlyph size={12} /> : <PlayGlyph size={12} />}
+          </button>
+
+          <span className="agent-video-time">
+            {formatMediaTime(currentTime)} / {formatMediaTime(duration)}
+          </span>
+
+          <span className="agent-video-spacer" />
+
+          {variant === "modal" && (
+            <button
+              type="button"
+              className="agent-video-rate-btn"
+              aria-label={`倍速 ${playbackRate}x`}
+              title="切换倍速"
+              onClick={cycleRate}
+            >
+              {playbackRate}×
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="agent-video-ctl-btn"
+            aria-label={effectiveMuted ? "取消静音" : "静音"}
+            onClick={toggleMute}
+          >
+            <VolumeGlyph muted={effectiveMuted} size={13} />
+          </button>
+
+          {variant === "modal" && (
+            <>
+              <input
+                type="range"
+                className="agent-video-volume-slider"
+                min={0}
+                max={1}
+                step={0.05}
+                value={effectiveMuted ? 0 : volume}
+                aria-label="音量"
+                onChange={(e) => setAudioVolume(Number(e.target.value))}
+              />
+              <button
+                type="button"
+                className="agent-video-ctl-btn"
+                aria-label="全屏播放"
+                title="全屏"
+                onClick={toggleFullscreen}
+              >
+                <FullscreenGlyph size={13} />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ArtifactAudioPlayer({
+  url,
+  onError,
+}: {
+  url: string;
+  onError(): void;
+}) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
+  const [muted, setMuted] = useState(false);
+
+  useEffect(() => {
+    setPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setBufferedEnd(0);
+  }, [url]);
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused || el.ended) {
+      if (el.ended) el.currentTime = 0;
+      void el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+  };
+
+  const seekTo = useCallback((time: number) => {
+    const el = audioRef.current;
+    if (!el || !Number.isFinite(time)) return;
+    const clamped = Math.min(Math.max(0, time), Number.isFinite(el.duration) ? el.duration : time);
+    el.currentTime = clamped;
+    setCurrentTime(clamped);
+  }, []);
+
+  const toggleMute = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.muted = !el.muted;
+  };
+
+  return (
+    <div className="agent-audio-player-bar">
+      <audio
+        key={url}
+        ref={audioRef}
+        src={url}
+        preload="metadata"
+        onLoadedMetadata={(e) => {
+          const el = e.currentTarget;
+          if (Number.isFinite(el.duration)) setDuration(el.duration);
+          if (el.buffered.length > 0) setBufferedEnd(el.buffered.end(el.buffered.length - 1));
+        }}
+        onDurationChange={(e) => {
+          if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration);
+        }}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onProgress={(e) => {
+          if (e.currentTarget.buffered.length > 0) {
+            setBufferedEnd(e.currentTarget.buffered.end(e.currentTarget.buffered.length - 1));
+          }
+        }}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => setPlaying(false)}
+        onVolumeChange={(e) => setMuted(e.currentTarget.muted)}
+        onError={onError}
+      />
+      <button
+        type="button"
+        className="agent-audio-play-btn"
+        aria-label={playing ? "暂停音频" : "播放音频"}
+        onClick={togglePlay}
+      >
+        {playing ? <PauseGlyph size={11} /> : <PlayGlyph size={11} />}
+      </button>
+      <MediaScrubber
+        currentTime={currentTime}
+        duration={duration}
+        bufferedEnd={bufferedEnd}
+        onSeek={seekTo}
+        tone="surface"
+      />
+      <span className="agent-audio-time">
+        {formatMediaTime(currentTime)} / {formatMediaTime(duration)}
+      </span>
+      <button
+        type="button"
+        className="agent-audio-mute-btn"
+        aria-label={muted ? "取消静音" : "静音"}
+        onClick={toggleMute}
+      >
+        <VolumeGlyph muted={muted} size={13} />
+      </button>
+    </div>
+  );
+}
+
 function InlineMediaArtifactCard({
   artifact,
   kind,
@@ -226,19 +816,44 @@ function InlineMediaArtifactCard({
   onOpenPreview(artifact: AgentArtifactFile): void;
 }) {
   const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, true);
+  const [dimensions, setDimensions] = useState<MediaDimensions | null>(
+    () => mediaDimensionsCache.get(artifact.id) ?? null,
+  );
+
+  useEffect(() => {
+    setDimensions(mediaDimensionsCache.get(artifact.id) ?? null);
+  }, [artifact.id]);
+
+  const handleDimensions = useCallback((dims: MediaDimensions) => {
+    const saved = rememberMediaDimensions(artifact.id, dims.width, dims.height);
+    if (saved) setDimensions(saved);
+  }, [artifact.id]);
+
+  const mediaLayout = useMemo(
+    () => (dimensions && (kind === "video" || kind === "image")
+      ? computeInlineMediaLayout(dimensions.width, dimensions.height, kind)
+      : null),
+    [dimensions, kind],
+  );
 
   if (kind === "video") {
+    const cardStyle: CSSProperties | undefined = mediaLayout
+      ? { width: `min(100%, ${mediaLayout.cardWidth}px)` }
+      : undefined;
+    const stageStyle: CSSProperties | undefined = mediaLayout
+      ? mediaLayout.exactFit
+        ? { aspectRatio: mediaLayout.aspectRatio, maxHeight: `${mediaLayout.stageHeight}px` }
+        : { height: `${mediaLayout.stageHeight}px` }
+      : undefined;
+
     return (
-      <Card className="agent-media-card" data-media="video">
-        <div className="agent-media-stage">
+      <Card className="agent-media-card" data-media="video" data-sized={Boolean(mediaLayout) || undefined} style={cardStyle}>
+        <div className="agent-media-stage" data-sized={Boolean(mediaLayout) || undefined} style={stageStyle}>
           {url && stage !== "failed" ? (
-            <video
-              key={url}
-              className="agent-media-video"
-              src={url}
-              controls
-              playsInline
-              preload="metadata"
+            <ArtifactVideoPlayer
+              url={url}
+              variant="inline"
+              onDimensions={handleDimensions}
               onError={handleMediaError}
             />
           ) : stage === "failed" ? (
@@ -295,14 +910,7 @@ function InlineMediaArtifactCard({
         </div>
         <div className="agent-audio-inline-wrap">
           {url && stage !== "failed" ? (
-            <audio
-              key={url}
-              className="agent-media-audio"
-              src={url}
-              controls
-              preload="metadata"
-              onError={handleMediaError}
-            />
+            <ArtifactAudioPlayer url={url} onError={handleMediaError} />
           ) : stage === "failed" ? (
             <p className="agent-file-notice">{error || "暂无法播放该音频，可点击右侧按钮保存或系统打开。"}</p>
           ) : (
@@ -314,16 +922,37 @@ function InlineMediaArtifactCard({
   }
 
   // Image inline thumbnail card
+  const imageCardStyle: CSSProperties | undefined = mediaLayout
+    ? { width: `min(100%, ${mediaLayout.cardWidth}px)` }
+    : undefined;
+  const imageStageStyle: CSSProperties | undefined = mediaLayout
+    ? mediaLayout.exactFit
+      ? { aspectRatio: mediaLayout.aspectRatio, maxHeight: `${mediaLayout.stageHeight}px` }
+      : { height: `${mediaLayout.stageHeight}px` }
+    : undefined;
+
   return (
-    <Card className="agent-media-card" data-media="image">
-      <button type="button" className="agent-image-inline-stage" aria-label={`预览图片 ${artifact.name}`}
-        onClick={() => onOpenPreview(artifact)}>
+    <Card className="agent-media-card" data-media="image" data-sized={Boolean(mediaLayout) || undefined} style={imageCardStyle}>
+      <button
+        type="button"
+        className="agent-image-inline-stage"
+        data-sized={Boolean(mediaLayout) || undefined}
+        style={imageStageStyle}
+        aria-label={`预览图片 ${artifact.name}`}
+        onClick={() => onOpenPreview(artifact)}
+      >
         {url && stage !== "failed" ? (
           <img
             key={url}
             className="agent-media-image"
             src={url}
             alt={artifact.name}
+            onLoad={(e) => {
+              const el = e.currentTarget;
+              if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                handleDimensions({ width: el.naturalWidth, height: el.naturalHeight });
+              }
+            }}
             onError={handleMediaError}
           />
         ) : stage === "failed" ? (
@@ -537,6 +1166,19 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
   const { id, name, mimeType, size } = artifact;
   const kind = detectArtifactPreviewKind(artifact);
   const isStreamMediaKind = kind === "image" || kind === "video" || kind === "audio" || kind === "pdf";
+  const [mediaDimensions, setMediaDimensions] = useState<MediaDimensions | null>(
+    () => mediaDimensionsCache.get(id) ?? null,
+  );
+
+  useEffect(() => {
+    setMediaDimensions(mediaDimensionsCache.get(id) ?? null);
+  }, [id]);
+
+  const handleModalMediaDimensions = useCallback((dims: MediaDimensions) => {
+    const saved = rememberMediaDimensions(id, dims.width, dims.height);
+    if (saved) setMediaDimensions(saved);
+  }, [id]);
+
   const mediaSource = useArtifactMediaSource(artifact, isStreamMediaKind);
   const previewBytes = kind === "vega-lite" || kind === "mermaid"
     ? visualSourceLimit[kind] * 4
@@ -612,7 +1254,10 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
         <FileMark file={artifact} />
         <div className="agent-file-meta">
           <strong>{name}</strong>
-          <small>{formatArtifactDetails(artifact)}</small>
+          <small>
+            {formatArtifactDetails(artifact)}
+            {mediaDimensions ? ` · ${mediaDimensions.width} × ${mediaDimensions.height}` : ""}
+          </small>
         </div>
         <div className="agent-file-header-actions">
           {kind === "html" && effectivePreview?.kind === "text" && (
@@ -690,16 +1335,19 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
             key={effectivePreview.url}
             src={effectivePreview.url}
             alt={name}
+            onLoad={(e) => {
+              const el = e.currentTarget;
+              if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                handleModalMediaDimensions({ width: el.naturalWidth, height: el.naturalHeight });
+              }
+            }}
             onError={mediaSource.handleMediaError}
           />
         ) : effectivePreview.kind === "video" ? (
-          <video
-            key={effectivePreview.url}
-            className="agent-file-video-player"
-            src={effectivePreview.url}
-            controls
-            playsInline
-            preload="metadata"
+          <ArtifactVideoPlayer
+            url={effectivePreview.url}
+            variant="modal"
+            onDimensions={handleModalMediaDimensions}
             onError={mediaSource.handleMediaError}
           />
         ) : effectivePreview.kind === "audio" ? (
@@ -709,14 +1357,9 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
             </div>
             <strong>{name}</strong>
             <small>{formatArtifactDetails(artifact)}</small>
-            <audio
-              key={effectivePreview.url}
-              className="agent-file-audio-player"
-              src={effectivePreview.url}
-              controls
-              preload="metadata"
-              onError={mediaSource.handleMediaError}
-            />
+            <div className="agent-file-audio-player">
+              <ArtifactAudioPlayer url={effectivePreview.url} onError={mediaSource.handleMediaError} />
+            </div>
           </div>
         ) : effectivePreview.kind === "pdf" ? (
           <iframe className="agent-file-pdf" src={effectivePreview.url} title={name} />
