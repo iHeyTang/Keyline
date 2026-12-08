@@ -5,6 +5,7 @@ import {
   type BackgroundTask, type DecisionOption, type ReviewVerdict, type TaskReview,
 } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
+import { extractReadableSummary } from "./text-sanitize.ts";
 
 export interface OrchestratorCallbacks {
   onStateChange: (channelId: string) => void;
@@ -530,10 +531,10 @@ export class TeamOrchestrator {
           bossSummary: `已拆分为 ${subtasks.length} 项协作步骤（已完成 ${done}/${subtasks.length}）`,
         });
       } else {
-        const firstLine = resultText.trim().split(/\r?\n/, 1)[0] || "已完成并整理交付";
+        const firstLine = extractReadableSummary(resultText, 140) || "已完成并整理交付";
         this.store.updateMatterMeta(task.id, {
           matterPhase: "completed",
-          bossSummary: boundText(firstLine, 140),
+          bossSummary: firstLine,
         });
       }
     } else if (isRecovery && rootId !== task.id) {
@@ -551,7 +552,7 @@ export class TeamOrchestrator {
         });
         this.store.updateMatterMeta(rootId, {
           matterPhase: "running",
-          bossSummary: boundText(resultText.trim().split(/\r?\n/, 1)[0] || "负责人已完成排查并恢复推进", 140),
+          bossSummary: extractReadableSummary(resultText, 140) || "负责人已完成排查并恢复推进",
         });
       }
     }

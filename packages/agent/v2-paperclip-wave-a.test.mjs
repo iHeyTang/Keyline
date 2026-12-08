@@ -7,6 +7,7 @@ import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
+import { extractReadableSummary, stripAgentDirectives } from "./text-sanitize.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 import {
   ensureMatterSharedDir, listSharedWorkspaceFiles, materializeArtifactToDir,
@@ -293,6 +294,50 @@ test("unified Inbox aggregates decisions, proposed plans, and completed matters 
 
     const withHistory = await engine.handle("inbox_list", { includeResolved: true });
     assert.equal(withHistory.filter((i) => i.status === "resolved").length, 2);
+
+    // Verify leaked ::browser-complete{...} directives in historical bossSummary are stripped cleanly
+    const messyMatter = store.createBackgroundTask({
+      requestId: "req:inbox-messy-directive",
+      title: "创建视频动效伙伴",
+      text: "创建动效导演",
+      channelId: "channel:secretary",
+      creatorAgentId: "agent:coordinator",
+      assigneeAgentId: "agent:coordinator",
+      ownerAgentId: "agent:coordinator",
+      taskKind: "matter",
+      matterPhase: "completed",
+      bossSummary: '::browser-complete{title="Created and verified video partner"} 已在个人空间创建伙伴动效导演',
+    });
+    store.updateMatterMeta(messyMatter.id, {
+      matterPhase: "completed",
+      bossSummary: '::browser-complete{title="Created and verified video partner"} 已在个人空间创建伙伴动效导演',
+    });
+
+    const refreshed = await engine.handle("inbox_list", { includeResolved: false });
+    const messyItem = refreshed.find((item) => item.rootTaskId === messyMatter.id);
+    assert.ok(messyItem, "completed matter should appear in pending inbox");
+    assert.equal(messyItem.title, "创建视频动效伙伴");
+    assert.equal(messyItem.summary, "已在个人空间创建伙伴动效导演");
+    assert.equal(messyItem.summary.includes("::browser-complete"), false);
+
+    // Batch dismiss via itemIds
+    const batchRes = await engine.handle("inbox_dismiss", { itemIds: [messyItem.id] });
+    assert.deepEqual(batchRes, { dismissed: 1 });
+    const afterBatch = await engine.handle("inbox_list", { includeResolved: false });
+    assert.equal(afterBatch.some((item) => item.id === messyItem.id), false);
+
+    // Directive sanitizer preserves fenced code blocks while cleaning top-level directives
+    const mixed = [
+      '::browser-complete{title="Created"} 已完成配置。',
+      "",
+      "```txt",
+      '::browser-complete{title="keep inside code block"}',
+      "```",
+    ].join("\n");
+    const stripped = stripAgentDirectives(mixed);
+    assert.equal(stripped.startsWith("已完成配置。"), true);
+    assert.equal(stripped.includes('::browser-complete{title="keep inside code block"}'), true);
+    assert.equal(extractReadableSummary('::browser-complete{title="only directive"}'), "");
   } finally {
     engine.close();
     store.close();

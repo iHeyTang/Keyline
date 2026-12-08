@@ -806,18 +806,43 @@ export function AgentWorkspaceWindow({
     }
   }, []);
 
+  const dismissCompletedMatterNotice = useCallback((rootTaskId: string) => {
+    const noticeId = `inbox:matter:${rootTaskId}`;
+    const hasNotice = (bundle?.inbox ?? []).some(
+      (item) => item.id === noticeId && item.kind === "matter_completed",
+    );
+    if (!hasNotice) return;
+    setBundle((prev) => {
+      if (!prev?.inbox?.length) return prev;
+      return { ...prev, inbox: prev.inbox.filter((item) => item.id !== noticeId) };
+    });
+    void workspaceRpc("inbox_dismiss", { itemId: noticeId }).catch(() => {});
+  }, [bundle?.inbox]);
+
   const openMatterXray = useCallback((rootTaskId: string) => {
     setSelectedTaskId(rootTaskId);
     setXrayMatterId(rootTaskId);
     setSection("tasks");
+    dismissCompletedMatterNotice(rootTaskId);
     void loadMatterXray(rootTaskId);
-  }, [loadMatterXray, setSection]);
+  }, [dismissCompletedMatterNotice, loadMatterXray, setSection]);
 
   useEffect(() => {
     if (section !== "tasks") return;
     const targetId = xrayMatterId ?? selectedTaskId ?? matters[0]?.task.id;
     if (targetId) void loadMatterXray(targetId);
   }, [section, xrayMatterId, selectedTaskId, matters, loadMatterXray]);
+
+  useEffect(() => {
+    if (section !== "tasks" || !xrayMatterId) return;
+    const noticeId = `inbox:matter:${xrayMatterId}`;
+    const hasPendingNotice = (bundle?.inbox ?? []).some(
+      (item) => item.id === noticeId && item.kind === "matter_completed",
+    );
+    if (hasPendingNotice) {
+      dismissCompletedMatterNotice(xrayMatterId);
+    }
+  }, [section, xrayMatterId, bundle?.inbox, dismissCompletedMatterNotice]);
 
   const resolveApproval = async (
     approvalId: string,
@@ -1657,11 +1682,16 @@ export function AgentWorkspaceWindow({
                       className="pp-rail-matter-btn"
                       onClick={() => setSection(inboxPendingCount > 0 ? "inbox" : "tasks")}
                     >
-                      <span className="pp-dot" data-state={inboxUrgentCount > 0 ? "warn" : "busy"} />
+                      <span
+                        className="pp-dot"
+                        data-state={inboxUrgentCount > 0 ? "warn" : inboxPendingCount > 0 ? "ready" : "busy"}
+                      />
                       <span className="pp-rail-matter-text">
-                        {inboxPendingCount > 0
-                          ? `${inboxPendingCount} 项待处理 · ${activeMatterCount} 件进行中`
-                          : `${activeMatterCount} 件任务推进中`}
+                        {inboxUrgentCount > 0
+                          ? (activeMatterCount > 0 ? `${inboxUrgentCount} 项待确认 · ${activeMatterCount} 件进行中` : `${inboxUrgentCount} 项待确认`)
+                          : inboxPendingCount > 0
+                            ? (activeMatterCount > 0 ? `${inboxPendingCount} 项待验收 · ${activeMatterCount} 件进行中` : `${inboxPendingCount} 项待验收`)
+                            : `${activeMatterCount} 件任务推进中`}
                       </span>
                       <span className="pp-mono">→</span>
                     </button>
