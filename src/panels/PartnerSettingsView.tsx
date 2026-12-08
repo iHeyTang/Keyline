@@ -190,6 +190,7 @@ export interface PartnerSettingsViewProps {
   agents: AgentProfile[];
   providers: RuntimeProviderRecord[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
+  matterCountByAgent: Record<string, number>;
   aiSettings?: RuntimeModelAiContext | null;
   probingCli: boolean;
   cliFeedback: { tone: "success" | "error"; text: string } | null;
@@ -200,12 +201,14 @@ export interface PartnerSettingsViewProps {
   onDiscoverCli: () => Promise<void>;
   onOpenAgentChat: (agentId: string) => void;
   onOpenNewTask: (agentId: string) => void;
+  onViewPartnerTasks: (agentId: string) => void;
 }
 
 export function PartnerSettingsView({
   agents,
   providers,
   activeRunCounts,
+  matterCountByAgent,
   aiSettings,
   probingCli,
   cliFeedback,
@@ -216,6 +219,7 @@ export function PartnerSettingsView({
   onDiscoverCli,
   onOpenAgentChat,
   onOpenNewTask,
+  onViewPartnerTasks,
 }: PartnerSettingsViewProps) {
   const providersById = useMemo(
     () => new Map(providers.map((p) => [p.id, p])),
@@ -462,6 +466,7 @@ export function PartnerSettingsView({
   };
 
   const selectedBusy = selectedAgent ? (activeRunCounts.byAgent[selectedAgent.id] ?? 0) > 0 : false;
+  const selectedMatterCount = selectedAgent ? (matterCountByAgent[selectedAgent.id] ?? 0) : 0;
   const selectedProviderLive = selectedAgent ? providersById.get(selectedAgent.runtimeProviderId) : selectedProvider;
   const selectedStatus: "busy" | "ready" | "offline" = selectedBusy
     ? "busy"
@@ -623,6 +628,18 @@ export function PartnerSettingsView({
                         {selectedAgent.roleTitle ? `${selectedAgent.roleTitle} · ` : ""}
                         {runtimeShortLabel(selectedProviderLive)}
                         {selectedStatus === "busy" ? " · 工作中" : selectedStatus === "offline" ? " · 引擎未就绪" : " · 就绪"}
+                        {selectedMatterCount > 0 && (
+                          <>
+                            {" · "}
+                            <button
+                              type="button"
+                              className="pp-partner-hero-sub-link"
+                              onClick={() => onViewPartnerTasks(selectedAgent.id)}
+                            >
+                              {selectedMatterCount} 项任务 ›
+                            </button>
+                          </>
+                        )}
                       </p>
                     </div>
                   </div>
@@ -674,17 +691,37 @@ export function PartnerSettingsView({
                               </div>
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="pp-header-menu-item pp-header-menu-item-danger"
-                              onClick={() => setConfirmRemove(true)}
-                            >
-                              <span className="pp-header-menu-copy">
-                                <span className="pp-header-menu-title">移除伙伴</span>
-                                <span className="pp-header-menu-sub">从当前空间归档，不再参与协作</span>
-                              </span>
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="pp-header-menu-item"
+                                onClick={() => {
+                                  setMoreMenuOpen(false);
+                                  onViewPartnerTasks(selectedAgent.id);
+                                }}
+                              >
+                                <span className="pp-header-menu-copy">
+                                  <span className="pp-header-menu-title">查看参与的任务</span>
+                                  <span className="pp-header-menu-sub">在「任务」页按此伙伴筛选</span>
+                                </span>
+                                {selectedMatterCount > 0 && (
+                                  <span className="pp-header-menu-badge">{selectedMatterCount}</span>
+                                )}
+                              </button>
+                              <div className="pp-header-menu-sep" role="separator" />
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="pp-header-menu-item pp-header-menu-item-danger"
+                                onClick={() => setConfirmRemove(true)}
+                              >
+                                <span className="pp-header-menu-copy">
+                                  <span className="pp-header-menu-title">移除伙伴</span>
+                                  <span className="pp-header-menu-sub">从当前空间归档，不再参与协作</span>
+                                </span>
+                              </button>
+                            </>
                           )}
                         </div>
                       )}

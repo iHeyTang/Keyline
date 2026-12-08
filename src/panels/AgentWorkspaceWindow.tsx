@@ -260,6 +260,7 @@ export function AgentWorkspaceWindow({
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
   const [channelId, setChannelIdState] = useState<string>(() => initialChannelId || readStoredChannel());
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [taskAgentFilter, setTaskAgentFilter] = useState<string>("all");
   const [xrayMatterId, setXrayMatterId] = useState<string | null>(null);
   const [xrayInitialTab, setXrayInitialTab] = useState<XrayTab>("overview");
   const [localDraft, setLocalDraft] = useState<AgentDraft>(emptyAgentDraft);
@@ -468,6 +469,7 @@ export function AgentWorkspaceWindow({
     setCreatingOrg(false);
     setXrayMatterId(null);
     setSelectedTaskId(null);
+    setTaskAgentFilter("all");
     setActiveDocId(null);
     setDocSidebarVisible(false);
     try {
@@ -520,6 +522,7 @@ export function AgentWorkspaceWindow({
     const res = await workspaceRpc<{ deleted: boolean; nextActiveOrgId: string | null }>("organization_delete", { id });
     setXrayMatterId(null);
     setSelectedTaskId(null);
+    setTaskAgentFilter("all");
     setActiveDocId(null);
     setDocSidebarVisible(false);
     setCreatingOrg(false);
@@ -1107,6 +1110,22 @@ export function AgentWorkspaceWindow({
     )).length,
     [matters],
   );
+  const matterCountByAgent = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const m of matters) {
+      const involved = new Set<string>([m.ownerAgentId, ...m.collaboratorIds]);
+      for (const id of involved) {
+        if (!id) continue;
+        counts[id] = (counts[id] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [matters]);
+  const openPartnerTasks = useCallback((agentId: string) => {
+    setTaskAgentFilter(agentId);
+    setXrayMatterId(null);
+    setSection("tasks");
+  }, [setSection]);
   const backstageExpertCount = useMemo(
     () => (bundle?.agents ?? []).filter((a) => !a.isSecretary && !a.archived).length,
     [bundle?.agents],
@@ -1377,6 +1396,8 @@ export function AgentWorkspaceWindow({
             agents={bundle?.agents ?? []}
             schedules={bundle?.schedules ?? []}
             approvals={pendingApprovals}
+            agentFilter={taskAgentFilter}
+            onAgentFilterChange={setTaskAgentFilter}
             onOpenMatterXray={openMatterXray}
             onResolveApproval={(id, status, chosenOptionId, note) => {
               void resolveApproval(id, status, chosenOptionId, note);
@@ -1409,6 +1430,7 @@ export function AgentWorkspaceWindow({
             agents={activeAgents}
             providers={bundle?.providers ?? []}
             activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
+            matterCountByAgent={matterCountByAgent}
             aiSettings={agentFormAiSettings}
             probingCli={probing}
             cliFeedback={cliFeedback}
@@ -1424,6 +1446,7 @@ export function AgentWorkspaceWindow({
               }
             }}
             onOpenNewTask={(agentId) => openNewTaskModal(agentId)}
+            onViewPartnerTasks={openPartnerTasks}
           />
         )}
 
