@@ -4,6 +4,7 @@ import { Button } from "../../packages/ui/index.js";
 import type { Run, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
   buildRunExecutionTrace,
+  formatElapsedDuration,
   hasMeaningfulExecutionSteps,
   stripAnsi,
   summarizeExecutionTrace,
@@ -42,12 +43,10 @@ export interface RunExecutionTraceProps {
   showDiagnostics?: boolean;
   /**
    * Optional inline header prefix (e.g. avatar + agent name).
-   * When provided, all run statuses and the trace toggle render inline after it
+   * When provided, live status and the trace toggle render inline after it
    * on a single header row, with any expanded step rail directly beneath.
    */
   headerLeading?: ReactNode;
-  /** Optional trailing header slot (e.g. timestamp when no reply body exists) */
-  headerTrailing?: ReactNode;
 }
 
 function StepGlyph({ kind }: { kind: ExecutionStepKind }) {
@@ -383,29 +382,38 @@ export function RunExecutionTrace({
   onOpenLink,
   showDiagnostics = false,
   headerLeading,
-  headerTrailing,
 }: RunExecutionTraceProps) {
   const running = run.status === "running";
   const hasReply = hasVisibleReply ?? Boolean(finalReplyText?.trim());
-  const answeringWithText = running && hasReply;
-  const showLiveWorking = running && !answeringWithText;
-  const showAnsweringPulse = running && answeringWithText;
   const [now, setNow] = useState(Date.now);
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const [showRawLogs, setShowRawLogs] = useState(false);
   const requestedLogsRef = useRef(false);
 
   useEffect(() => {
-    if (!showLiveWorking) return;
+    if (!running) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [showLiveWorking]);
+  }, [running]);
 
   const trace = useMemo(
     () => buildRunExecutionTrace(run, cliLogs, finalReplyText),
     [run, cliLogs, finalReplyText],
   );
+
+  const hasActiveStep = useMemo(
+    () => trace.steps.some((step) => step.status === "running"),
+    [trace.steps],
+  );
+  const showLiveWorking = running && (!hasReply || hasActiveStep);
+  const showAnsweringPulse = running && !showLiveWorking;
+  const liveElapsedSeconds = running && run.createdAt !== undefined
+    ? Math.max(0, Math.floor((now - run.createdAt) / 1000))
+    : undefined;
+  const liveElapsedLabel = liveElapsedSeconds !== undefined && liveElapsedSeconds >= 1
+    ? formatElapsedDuration(liveElapsedSeconds)
+    : undefined;
 
   const isExternalRuntime = Boolean(run.runtimeKind && run.runtimeKind !== "builtin_api");
 
@@ -449,13 +457,14 @@ export function RunExecutionTrace({
   const meaningful = hasMeaningfulExecutionSteps(trace, run.status);
   const canExpand = visibleSteps.length > 0 || (showDiagnostics && trace.hasRawLogs);
   const showTraceTrigger = showLiveWorking
-    || (canExpand && (answeringWithText || (!running && (meaningful || (showDiagnostics && trace.hasRawLogs)))));
+    || (canExpand && (showAnsweringPulse || (!running && (meaningful || (showDiagnostics && trace.hasRawLogs)))));
 
-  const effectiveRunForSummary = answeringWithText
-    ? { ...run, phase: "answer" as const }
-    : (showLiveWorking && run.phase === "answer" ? { ...run, phase: "thinking" as const } : run);
-  // In inline chat header, completed runs show elapsed duration in the footer/meta row instead of duplicating it here.
-  const includeHeaderDuration = !headerLeading || running;
+  const effectiveRunForSummary = showLiveWorking
+    ? (run.phase === "answer" ? { ...run, phase: "thinking" as const } : run)
+    : (running ? { ...run, phase: "answer" as const } : run);
+  // In inline chat header, completed runs show elapsed duration in the footer and live answering
+  // runs display their own ticking elapsed clock beside the disclosure button.
+  const includeHeaderDuration = !headerLeading || showLiveWorking;
   const summaryText = showTraceTrigger
     ? summarizeExecutionTrace(effectiveRunForSummary, trace, now, { includeDuration: includeHeaderDuration })
     : "";
@@ -519,33 +528,14 @@ export function RunExecutionTrace({
   ) : null;
 
   if (headerLeading) {
-    const terminalStatusLabel = run.status === "failed"
-      ? "运行失败"
-      : run.status === "stopped"
-        ? "已停止"
-        : run.status === "interrupted"
-          ? "已中断"
-          : undefined;
-    const terminalTitle = run.status === "interrupted" && run.error?.trim() ? run.error.trim() : undefined;
-
     return (
       <div
         className="pp-trace pp-trace-with-header"
         data-open={open || undefined}
-        data-running={showLiveWorking || undefined}
+        data-running={running || undefined}
       >
         <div className="pp-assistant-header">
           {headerLeading}
-          {terminalStatusLabel && (
-            <span
-              className="pp-assistant-status"
-              data-tone={run.status === "failed" ? "failed" : "muted"}
-              role="status"
-              title={terminalTitle}
-            >
-              {terminalStatusLabel}
-            </span>
-          )}
           {showTraceTrigger && (
             canExpand ? (
               <button
@@ -566,9 +556,13 @@ export function RunExecutionTrace({
             )
           )}
           {showAnsweringPulse && (
-            <span className="pp-trace-dot" aria-label="回复生成中" title="回复生成中" />
+            <span className="pp-trace-live-inline" role="status" aria-live="polite">
+              <span className="pp-trace-dot" aria-hidden="true" />
+              <span className="pp-trace-live-text">
+                {liveElapsedLabel ? `生成中 · ${liveElapsedLabel}` : "生成中…"}
+              </span>
+            </span>
           )}
-          {headerTrailing}
         </div>
         {railNode}
       </div>

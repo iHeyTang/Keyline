@@ -3854,32 +3854,23 @@ button.pp-list-row[aria-selected="true"],
   white-space: nowrap;
 }
 
-.pp-assistant-status {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.45;
-  color: var(--pp-ink-faint);
-  white-space: nowrap;
-}
-
-.pp-assistant-status[data-tone="failed"] {
-  color: #dc2626;
-}
-
-.pp-assistant-head-time {
-  flex: none;
-  margin-inline-start: auto;
-}
-
 .pp-assistant-body {
   font-size: 13.5px;
   line-height: 1.7;
   color: var(--keyline-text-primary);
   padding-left: 0;
   min-width: 0;
+}
+
+.pp-assistant-terminal-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--pp-ink-faint);
+}
+
+.pp-assistant-body > .pp-assistant-terminal-note {
+  margin-top: 6px;
 }
 
 /* ============================================================================
@@ -6790,7 +6781,6 @@ button.pp-list-row[aria-selected="true"],
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-engine-search-clear:hover {
     background: rgb(255 255 255 / 18%);
   }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-assistant-status[data-tone="failed"],
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-item[data-status="failed"] > .pp-trace-glyph,
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-item[data-kind="error"] > .pp-trace-glyph,
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-state[data-tone="failed"],
@@ -6838,7 +6828,6 @@ button.pp-list-row[aria-selected="true"],
   background: rgb(255 255 255 / 18%);
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-assistant-status[data-tone="failed"],
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-item[data-status="failed"] > .pp-trace-glyph,
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-item[data-kind="error"] > .pp-trace-glyph,
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-state[data-tone="failed"],
