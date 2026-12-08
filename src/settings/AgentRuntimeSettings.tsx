@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Button } from "../../packages/ui/index.js";
-import type { LightBrainConfig, LightBrainMode, RuntimeKind, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import type { LightBrainConfig, RuntimeKind, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { errorMessage } from "./Preferences";
@@ -10,13 +10,6 @@ const RUNTIME_KIND_LABELS: Record<RuntimeKind, string> = {
   builtin_api: "内置 API",
   cli_process: "通用 CLI 进程",
   acp_local: "ACP 协议代理",
-};
-
-const LIGHT_BRAIN_LABELS: Record<LightBrainMode, string> = {
-  auto: "自动（优先 API，无 Key 自动降级）",
-  api: "仅用 HTTP API",
-  local_cli: "使用本地 CLI 执行器",
-  disabled: "禁用轻脑（纯显式路由）",
 };
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -69,13 +62,28 @@ export default function AgentRuntimeSettings() {
     }
   }
 
-  async function updateLightBrain(patch: Partial<LightBrainConfig>) {
+  async function toggleAutomation(
+    key: "enableAutoRouting" | "enableMemoryReview" | "enableContextSummary",
+    enabled: boolean,
+  ) {
+    if (!lightBrain) return;
+    const isActive = lightBrain.mode !== "disabled";
+    const next = {
+      enableAutoRouting: isActive && lightBrain.enableAutoRouting,
+      enableMemoryReview: isActive && lightBrain.enableMemoryReview,
+      enableContextSummary: isActive && lightBrain.enableContextSummary,
+      [key]: enabled,
+    };
+    const anyEnabled = next.enableAutoRouting || next.enableMemoryReview || next.enableContextSummary;
     setBusy(true);
     setError("");
     try {
-      const updated = await workspaceRpc<LightBrainConfig>("workspace_light_brain_set", patch);
+      const updated = await workspaceRpc<LightBrainConfig>("workspace_light_brain_set", {
+        ...next,
+        mode: anyEnabled ? "auto" : "disabled",
+      });
       setLightBrain(updated);
-      setStatus("轻脑设置已保存。");
+      setStatus("后台辅助设置已保存。");
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -200,30 +208,42 @@ export default function AgentRuntimeSettings() {
       </form>
 
       {lightBrain && (
-        <SettingsGroup title="双轨轻脑与调度">
-          <SettingsRow label="轻脑模式" htmlFor="lb-mode" description="无 API Key 时可设为本地 CLI 或禁用，由专职智能体直接接管。">
-            <SettingsSelect id="lb-mode"
-              selectedLabel={LIGHT_BRAIN_LABELS[lightBrain.mode]}
-              value={lightBrain.mode}
+        <SettingsGroup title="后台智能辅助">
+          <SettingsRow
+            label="自动分派与后台转任务"
+            htmlFor="lb-auto-routing"
+            description="未指定伙伴时自动匹配负责人，并将复杂耗时请求拆为后台任务。"
+          >
+            <SettingsSwitch
+              id="lb-auto-routing"
+              checked={lightBrain.mode !== "disabled" && lightBrain.enableAutoRouting}
               disabled={busy}
-              onChange={(e) => { void updateLightBrain({ mode: e.target.value as LightBrainMode }); }}>
-              <option value="auto">{LIGHT_BRAIN_LABELS.auto}</option>
-              <option value="api">{LIGHT_BRAIN_LABELS.api}</option>
-              <option value="local_cli">{LIGHT_BRAIN_LABELS.local_cli}</option>
-              <option value="disabled">{LIGHT_BRAIN_LABELS.disabled}</option>
-            </SettingsSelect>
+              onChange={(e) => { void toggleAutomation("enableAutoRouting", e.target.checked); }}
+            />
           </SettingsRow>
-          <SettingsRow label="自动任务路由" htmlFor="lb-auto-routing" description="自动将耗时请求拆分或转移到后台任务。">
-            <SettingsSwitch id="lb-auto-routing" checked={lightBrain.enableAutoRouting} disabled={busy}
-              onChange={(e) => { void updateLightBrain({ enableAutoRouting: e.target.checked }); }} />
+          <SettingsRow
+            label="自动整理长期记忆"
+            htmlFor="lb-memory-review"
+            description="每轮回复后自动提炼你的偏好与约束（纯本地 CLI 场景可关闭以减少额外调用）。"
+          >
+            <SettingsSwitch
+              id="lb-memory-review"
+              checked={lightBrain.mode !== "disabled" && lightBrain.enableMemoryReview}
+              disabled={busy}
+              onChange={(e) => { void toggleAutomation("enableMemoryReview", e.target.checked); }}
+            />
           </SettingsRow>
-          <SettingsRow label="自动长期记忆整理" htmlFor="lb-memory-review" description="每轮回复后自动提炼偏好与约束（纯本地 CLI 模式可关闭以省耗时）。">
-            <SettingsSwitch id="lb-memory-review" checked={lightBrain.enableMemoryReview} disabled={busy}
-              onChange={(e) => { void updateLightBrain({ enableMemoryReview: e.target.checked }); }} />
-          </SettingsRow>
-          <SettingsRow label="自动上下文滚动摘要" htmlFor="lb-context-summary" description="上下文接近预算时自动压缩早期轮次。">
-            <SettingsSwitch id="lb-context-summary" checked={lightBrain.enableContextSummary} disabled={busy}
-              onChange={(e) => { void updateLightBrain({ enableContextSummary: e.target.checked }); }} />
+          <SettingsRow
+            label="长对话自动摘要"
+            htmlFor="lb-context-summary"
+            description="对话接近上下文上限时自动压缩早期轮次。"
+          >
+            <SettingsSwitch
+              id="lb-context-summary"
+              checked={lightBrain.mode !== "disabled" && lightBrain.enableContextSummary}
+              disabled={busy}
+              onChange={(e) => { void toggleAutomation("enableContextSummary", e.target.checked); }}
+            />
           </SettingsRow>
         </SettingsGroup>
       )}

@@ -116,7 +116,7 @@ export function AgentPreferences({
         <SettingsHeading id="agent-settings-heading" title="Agent 设置" actions={
           <SegmentedCapsule aria-label="Agent 设置分类">
             <Button variant="capsule" aria-pressed={activeSection === "model"} onClick={() => setSection("model")}>模型</Button>
-            <Button variant="capsule" aria-pressed={activeSection === "runtimes"} onClick={() => setSection("runtimes")}>执行器与轻脑</Button>
+            <Button variant="capsule" aria-pressed={activeSection === "runtimes"} onClick={() => setSection("runtimes")}>执行引擎</Button>
             <Button variant="capsule" aria-pressed={activeSection === "skills"} onClick={() => setSection("skills")}>技能</Button>
           </SegmentedCapsule>
         } />
