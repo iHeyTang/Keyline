@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, Modal, SegmentedCapsule } from "../../packages/ui/index.js";
+import { Button, Modal } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask,
   MatterDocument, MatterPhase, MatterRunSummary, MatterSummary, MatterTimelineItem, MatterXray, Run,
 } from "../../packages/agent/protocol.ts";
-import { collectDagLineage, computeMatterDagLayout, formatDurationMs } from "../shared/matter-dag-layout";
+import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
+import { formatDurationMs } from "../shared/matter-dag-layout";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
@@ -30,10 +31,6 @@ function matterRunSummaryToRun(summary: MatterRunSummary): Run {
   };
 }
 
-export type XrayTab = "overview" | "dag" | "handoff";
-
-type HandoffCategory = "all" | "handoff" | "comms" | "review" | "recovery";
-
 const exactClockFormatter = new Intl.DateTimeFormat("zh-CN", {
   month: "2-digit",
   day: "2-digit",
@@ -54,14 +51,14 @@ function formatThreadTime(ts: number): string {
 const SUBTASK_STATUS_META: Record<BackgroundTask["status"], { label: string; tone: "ready" | "busy" | "warn" | "error" | "muted" }> = {
   completed: { label: "已完成", tone: "ready" },
   running: { label: "执行中", tone: "busy" },
-  queued: { label: "等待前置", tone: "muted" },
+  queued: { label: "排队中", tone: "muted" },
   failed: { label: "受阻", tone: "error" },
-  interrupted: { label: "中断", tone: "warn" },
+  interrupted: { label: "已中断", tone: "warn" },
   stopped: { label: "已停止", tone: "muted" },
 };
 
 const TIMELINE_SUBKIND_META: Record<string, { label: string; tone: "accent" | "ready" | "warn" | "purple" | "error" | "muted" }> = {
-  handoff: { label: "产物交接", tone: "accent" },
+  handoff: { label: "任务交接", tone: "accent" },
   delegate: { label: "任务委派", tone: "accent" },
   question: { label: "内部求助", tone: "purple" },
   answer: { label: "内部答复", tone: "purple" },
@@ -74,26 +71,11 @@ const TIMELINE_SUBKIND_META: Record<string, { label: string; tone: "accent" | "r
   rejected: { label: "已驳回", tone: "error" },
   status: { label: "进度同步", tone: "muted" },
   failure_report: { label: "异常回报", tone: "warn" },
-  recovery_action: { label: "负责人自救", tone: "accent" },
-  escalation: { label: "呈报老板", tone: "warn" },
-  boss_instruction: { label: "老板指示", tone: "warn" },
-  completed: { label: "完成里程碑", tone: "ready" },
+  recovery_action: { label: "自动重试", tone: "accent" },
+  escalation: { label: "需要确认", tone: "warn" },
+  boss_instruction: { label: "补充说明", tone: "warn" },
+  completed: { label: "阶段完成", tone: "ready" },
 };
-
-function matchesHandoffCategory(ev: MatterTimelineItem, cat: HandoffCategory): boolean {
-  if (cat === "all") return true;
-  if (cat === "handoff") return ev.subKind === "handoff" || ev.kind === "subtask_event";
-  if (cat === "comms") return ev.subKind === "delegate" || ev.subKind === "question" || ev.subKind === "answer" || ev.subKind === "status";
-  if (cat === "review") return ev.kind === "review" || ev.subKind === "review_request" || ev.subKind === "review_verdict";
-  if (cat === "recovery") {
-    return ev.kind === "decision"
-      || ev.subKind === "failure_report"
-      || ev.subKind === "recovery_action"
-      || ev.subKind === "escalation"
-      || ev.subKind === "boss_instruction";
-  }
-  return true;
-}
 
 function isActiveMatterPhase(phase: MatterPhase): boolean {
   return phase === "triaged" || phase === "planning" || phase === "running"
@@ -112,7 +94,6 @@ export function MatterXrayView({
   agents,
   approvals,
   logsByRun,
-  initialTab = "overview",
   onBack,
   onRefresh,
   onResolveApproval,
@@ -127,7 +108,6 @@ export function MatterXrayView({
   agents: AgentProfile[];
   approvals: ApprovalRequest[];
   logsByRun: Record<string, CliLogEntry[]>;
-  initialTab?: XrayTab;
   onBack: () => void;
   onRefresh: (rootTaskId: string) => void;
   onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
@@ -137,26 +117,22 @@ export function MatterXrayView({
   onLoadLogs: (runId: string) => void;
   onOpenLink: (url: string) => void;
 }) {
-  const [tab, setTab] = useState<XrayTab>(initialTab);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [dagCompact, setDagCompact] = useState(false);
-  const [subtaskFilter, setSubtaskFilter] = useState<"all" | "active" | "completed" | "blocked">("all");
-  const [handoffCategory, setHandoffCategory] = useState<HandoffCategory>("all");
-  const [participantFilter, setParticipantFilter] = useState<string>("all");
-  const [timelineTaskFilter, setTimelineTaskFilter] = useState<string | null>(null);
   const [instructionText, setInstructionText] = useState("");
   const [instructing, setInstructing] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [docSidebarOpen, setDocSidebarOpen] = useState(false);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [expandedSubtaskId, setExpandedSubtaskId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const matter = xray?.matter ?? fallbackMatter;
   const matterId = matter?.task.id;
 
   useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab, matterId]);
+    setExpandedSubtaskId(null);
+    setDocSidebarOpen(false);
+    setActiveDocId(null);
+  }, [matterId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -172,13 +148,13 @@ export function MatterXrayView({
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const subtasks = useMemo(() => xray?.subtasks ?? [], [xray?.subtasks]);
-  const edges = useMemo(() => xray?.edges ?? [], [xray?.edges]);
   const timeline = useMemo(() => xray?.timeline ?? [], [xray?.timeline]);
-  const artifacts = useMemo(() => xray?.artifacts ?? matter?.task.result?.artifacts ?? [], [xray?.artifacts, matter?.task.result?.artifacts]);
+  const artifacts = useMemo(
+    () => xray?.artifacts ?? matter?.task.result?.artifacts ?? [],
+    [xray?.artifacts, matter?.task.result?.artifacts],
+  );
   const artifactsById = useMemo(() => new Map(artifacts.map((a) => [a.id, a])), [artifacts]);
   const runsByTask = xray?.runsByTask ?? {};
-  const reviewsByTask = xray?.reviewsByTask ?? {};
-  const subtaskById = useMemo(() => new Map(subtasks.map((s) => [s.id, s])), [subtasks]);
 
   const pendingDecisions = useMemo(() => {
     if (!matterId) return [];
@@ -186,55 +162,6 @@ export function MatterXrayView({
     if (fromXray) return fromXray;
     return approvals.filter((a) => a.rootTaskId === matterId || a.taskId === matterId);
   }, [matterId, xray?.decisions, approvals]);
-
-  const dagLayout = useMemo(() => computeMatterDagLayout(subtasks, edges), [subtasks, edges]);
-  const effectiveSelectedNodeId = selectedNodeId && subtaskById.has(selectedNodeId)
-    ? selectedNodeId
-    : (dagLayout.nodes[0]?.id ?? null);
-  const activeNodeLayout = useMemo(
-    () => dagLayout.nodes.find((n) => n.id === effectiveSelectedNodeId) ?? null,
-    [dagLayout.nodes, effectiveSelectedNodeId],
-  );
-  const lineage = useMemo(
-    () => collectDagLineage(selectedNodeId && subtaskById.has(selectedNodeId) ? selectedNodeId : null, dagLayout.edges),
-    [selectedNodeId, subtaskById, dagLayout.edges],
-  );
-
-  const filteredSubtasks = useMemo(() => dagLayout.nodes.filter((n) => {
-    const st = n.task.status;
-    if (subtaskFilter === "active") return st === "running" || st === "queued";
-    if (subtaskFilter === "completed") return st === "completed";
-    if (subtaskFilter === "blocked") return st === "failed" || st === "interrupted" || st === "stopped";
-    return true;
-  }), [dagLayout.nodes, subtaskFilter]);
-
-  // Build dynamic participant filter chips from timeline records
-  const participants = useMemo(() => {
-    const ids = new Set<string>();
-    let hasBoss = false;
-    for (const ev of timeline) {
-      if (ev.fromAgentId) ids.add(ev.fromAgentId);
-      else if (ev.subKind === "boss_instruction") hasBoss = true;
-      if (ev.toAgentId) ids.add(ev.toAgentId);
-    }
-    const list: { id: string; label: string; agent?: AgentProfile }[] = [];
-    if (hasBoss) list.push({ id: "__boss__", label: "你" });
-    for (const id of ids) {
-      const ag = agentsById.get(id);
-      list.push({ id, label: ag?.name ?? id, agent: ag });
-    }
-    return list;
-  }, [timeline, agentsById]);
-
-  const filteredTimeline = useMemo(() => timeline.filter((ev) => {
-    if (!matchesHandoffCategory(ev, handoffCategory)) return false;
-    if (timelineTaskFilter && ev.taskId !== timelineTaskFilter) return false;
-    if (participantFilter === "__boss__") return !ev.fromAgentId && ev.subKind === "boss_instruction";
-    if (participantFilter !== "all") {
-      return ev.fromAgentId === participantFilter || ev.toAgentId === participantFilter;
-    }
-    return true;
-  }), [timeline, handoffCategory, timelineTaskFilter, participantFilter]);
 
   const threadTimeline = useMemo(
     () => timeline
@@ -249,7 +176,7 @@ export function MatterXrayView({
         <DeskHeader
           leading={<Button variant="glass" onClick={onBack}>← 返回任务</Button>}
           title="任务详情"
-          subtitle="正在读取任务进展与协作记录…"
+          subtitle="正在读取任务进展…"
         />
         <section className="pp-xray-shell">
           <div className="pp-empty-note">正在读取任务详情…</div>
@@ -263,8 +190,13 @@ export function MatterXrayView({
   const pct = matter.progressTotal > 0
     ? Math.round((matter.progressDone / matter.progressTotal) * 100)
     : (matter.matterPhase === "completed" ? 100 : 0);
-  const collaborators = matter.collaboratorIds.map((id) => agentsById.get(id)).filter((a): a is AgentProfile => Boolean(a));
-  const rootRun = runsByTask[matter.task.id];
+  const collaborators = matter.collaboratorIds
+    .map((id) => agentsById.get(id))
+    .filter((a): a is AgentProfile => Boolean(a));
+  const rootRunSummary = runsByTask[matter.task.id];
+  const rootRun = rootRunSummary ? matterRunSummaryToRun(rootRunSummary) : undefined;
+  const rootLogs = rootRunSummary ? logsByRun[rootRunSummary.runId] : undefined;
+  const rootDurationLabel = rootRun ? formatRunElapsedDuration(rootRun) : undefined;
 
   const sendInstruction = async () => {
     if (!instructionText.trim() || instructing) return;
@@ -275,18 +207,6 @@ export function MatterXrayView({
     } finally {
       setInstructing(false);
     }
-  };
-
-  const openNodeInDag = (taskId: string) => {
-    setSelectedNodeId(taskId);
-    setTab("dag");
-  };
-
-  const openTaskInHandoff = (taskId: string) => {
-    setTimelineTaskFilter(taskId);
-    setHandoffCategory("all");
-    setParticipantFilter("all");
-    setTab("handoff");
   };
 
   const matterDocs = xray?.documents ?? [];
@@ -305,6 +225,22 @@ export function MatterXrayView({
     } catch { /* ignore clipboard failures */ }
   };
 
+  const ownerHeaderLeading = (
+    <>
+      <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(owner)} aria-hidden="true">
+        <span>{owner ? agentCode(owner) : "PM"}</span>
+      </span>
+      <strong className="pp-assistant-name">{owner?.name ?? matter.ownerAgentId}</strong>
+    </>
+  );
+
+  const hasFinalReport = Boolean(matter.task.result?.text?.trim());
+  const isTerminalWithoutReport = !hasFinalReport
+    && (matter.task.status === "failed" || matter.task.status === "stopped" || matter.task.status === "interrupted");
+  const showInterimOwnerTurn = !hasFinalReport && !isTerminalWithoutReport && (
+    isActiveMatterPhase(matter.matterPhase) || threadTimeline.length === 0
+  );
+
   return (
     <div className="pp-view-shell">
       <DeskHeader
@@ -322,37 +258,24 @@ export function MatterXrayView({
         )}
         actions={(
           <>
-            <SegmentedCapsule aria-label="任务详情视角切换">
-              <Button variant="capsule" aria-pressed={tab === "overview"} onClick={() => setTab("overview")}>
-                对话
+            {(matterDocs.length > 0 || docSidebarOpen) && (
+              <Button
+                variant="glass"
+                aria-pressed={docSidebarOpen}
+                onClick={() => setDocSidebarOpen((v) => !v)}
+              >
+                {docSidebarOpen ? "收起文档" : `文档 (${matterDocs.length})`}
               </Button>
-              <Button variant="capsule" aria-pressed={tab === "dag"} onClick={() => setTab("dag")}>
-                子任务{subtasks.length > 0 ? ` (${subtasks.length})` : ""}
-              </Button>
-              <Button variant="capsule" aria-pressed={tab === "handoff"} onClick={() => setTab("handoff")}>
-                协作{timeline.length > 0 ? ` (${timeline.length})` : ""}
-              </Button>
-            </SegmentedCapsule>
-            <Button
-              variant="glass"
-              aria-pressed={docSidebarOpen}
-              onClick={() => setDocSidebarOpen((v) => !v)}
-            >
-              {docSidebarOpen ? "收起文档" : `文档${matterDocs.length > 0 ? ` (${matterDocs.length})` : ""}`}
-            </Button>
+            )}
             <Button variant="glass" onClick={() => onRefresh(matter.task.id)}>刷新</Button>
           </>
         )}
       />
-      <div className="pp-xray-split-wrap" data-doc-open={docSidebarOpen || undefined}>
-      <section className="pp-xray-shell" aria-label={`任务详情：${matter.task.title}`}>
 
-        {/* ============================================================
-            TAB 1: Paperclip Live Task Thread + Properties Rail
-            ============================================================ */}
-        {tab === "overview" && (
+      <div className="pp-xray-split-wrap" data-doc-open={docSidebarOpen || undefined}>
+        <section className="pp-xray-shell" aria-label={`任务详情：${matter.task.title}`}>
           <div className="pp-xray-thread-layout">
-            {/* Main Column: Live Conversational Task Thread + Pinned Composer */}
+            {/* Main Column: Unified Conversational Task Thread + Composer */}
             <div className="pp-task-thread-col">
               <div className="pp-task-thread-stream" role="region" aria-label="任务对话与进展记录">
                 <div className="pp-task-thread-inner">
@@ -391,8 +314,8 @@ export function MatterXrayView({
                     </div>
                   )}
 
-                  {/* Initial Task Brief as Right-Aligned Tahoe Blue Bubble */}
-                  <article className="pp-user-msg-wrap" aria-label="初始任务交代">
+                  {/* Initial User Prompt */}
+                  <article className="pp-user-msg-wrap" aria-label="任务要求">
                     <div className="pp-chat-user-bubble">
                       <p className="pp-user-bubble-text">{matter.task.text}</p>
                     </div>
@@ -415,34 +338,13 @@ export function MatterXrayView({
                     </div>
                   </article>
 
-                  {/* Lead Owner Current Progress Summary (when no timeline updates exist yet) */}
-                  {threadTimeline.length === 0 && !matter.task.result?.text && (
-                    <article className="pp-assistant-msg" aria-label={owner?.name ?? "牵头负责人"}>
-                      <div className="pp-assistant-header">
-                        <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(owner)} aria-hidden="true">
-                          <span>{owner ? agentCode(owner) : "PM"}</span>
-                        </span>
-                        <strong className="pp-assistant-name">{owner?.name ?? matter.ownerAgentId}</strong>
-                        <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
-                          <span>{phaseMeta.label}</span>
-                        </span>
-                      </div>
-                      <div className="pp-assistant-body">
-                        <AgentMarkdown text={matter.bossSummary} incomplete={isActiveMatterPhase(matter.matterPhase)} onOpenLink={onOpenLink} />
-                      </div>
-                      <div className="pp-assistant-foot">
-                        <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
-                      </div>
-                    </article>
-                  )}
-
-                  {/* Chronological Thread Stream (Boss Instructions + Agent Updates / Handoffs / Reviews) */}
+                  {/* Chronological Thread Stream (Follow-ups + Partner Updates / Subtask Milestones / Reviews) */}
                   {threadTimeline.map((ev) => {
                     const isBossMsg = ev.subKind === "boss_instruction";
                     if (isBossMsg) {
                       const bossText = ev.body || ev.title;
                       return (
-                        <article key={ev.id} className="pp-user-msg-wrap" aria-label="你的补充指示">
+                        <article key={ev.id} className="pp-user-msg-wrap" aria-label="补充说明">
                           <div className="pp-chat-user-bubble">
                             <p className="pp-user-bubble-text">{bossText}</p>
                           </div>
@@ -472,21 +374,41 @@ export function MatterXrayView({
                     const linkedArtifacts = (ev.artifactIds ?? [])
                       .map((id) => artifactsById.get(id))
                       .filter((a): a is Artifact => Boolean(a));
+                    const linkedRunSummary = ev.taskId && ev.taskId !== matter.task.id
+                      ? runsByTask[ev.taskId]
+                      : undefined;
+                    const linkedRun = linkedRunSummary ? matterRunSummaryToRun(linkedRunSummary) : undefined;
+                    const linkedLogs = linkedRunSummary ? logsByRun[linkedRunSummary.runId] : undefined;
                     const bodyText = ev.body || ev.title;
+                    const actorHeader = (
+                      <>
+                        <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(fromAgent)} aria-hidden="true">
+                          <span>{fromAgent ? agentCode(fromAgent) : "AI"}</span>
+                        </span>
+                        <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? "伙伴"}</strong>
+                        {toAgent && (
+                          <span className="pp-thread-to-chip">→ {toAgent.name}</span>
+                        )}
+                        <span className="pp-handoff-kind-pill" data-tone={kindMeta.tone}>
+                          {kindMeta.label}
+                        </span>
+                      </>
+                    );
                     return (
                       <article key={ev.id} className="pp-assistant-msg" aria-label={fromAgent?.name ?? "伙伴"}>
-                        <div className="pp-assistant-header">
-                          <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(fromAgent)} aria-hidden="true">
-                            <span>{fromAgent ? agentCode(fromAgent) : "AI"}</span>
-                          </span>
-                          <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? "伙伴"}</strong>
-                          {toAgent && (
-                            <span className="pp-thread-to-chip">→ {toAgent.name}</span>
-                          )}
-                          <span className="pp-handoff-kind-pill" data-tone={kindMeta.tone}>
-                            {kindMeta.label}
-                          </span>
-                        </div>
+                        {linkedRun && (linkedRun.tools.length > 0 || (linkedRun.cliLogCount ?? 0) > 0) ? (
+                          <RunExecutionTrace
+                            run={linkedRun}
+                            cliLogs={linkedLogs}
+                            finalReplyText={bodyText}
+                            hasVisibleReply={Boolean(bodyText.trim())}
+                            onLoadLogs={onLoadLogs}
+                            onOpenLink={onOpenLink}
+                            headerLeading={actorHeader}
+                          />
+                        ) : (
+                          <div className="pp-assistant-header">{actorHeader}</div>
+                        )}
                         {ev.title && ev.body && ev.title !== ev.body && (
                           <div className="pp-thread-item-title">{ev.title}</div>
                         )}
@@ -496,8 +418,12 @@ export function MatterXrayView({
                         {linkedArtifacts.length > 0 && (
                           <div className="pp-handoff-artifacts">
                             {linkedArtifacts.map((art) => (
-                              <button key={art.id} type="button" className="pp-xray-mini-btn"
-                                onClick={() => setPreviewArtifact(art)}>
+                              <button
+                                key={art.id}
+                                type="button"
+                                className="pp-xray-mini-btn"
+                                onClick={() => setPreviewArtifact(art)}
+                              >
                                 📎 {art.name}
                               </button>
                             ))}
@@ -515,15 +441,6 @@ export function MatterXrayView({
                             >
                               <CopyActionIcon copied={copiedId === ev.id} />
                             </button>
-                            {ev.taskId && subtaskById.has(ev.taskId) && (
-                              <button
-                                type="button"
-                                className="pp-msg-action-btn"
-                                onClick={() => openNodeInDag(ev.taskId!)}
-                              >
-                                查看子任务
-                              </button>
-                            )}
                           </div>
                           <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
                         </div>
@@ -531,16 +448,114 @@ export function MatterXrayView({
                     );
                   })}
 
-                  {/* Final Lead Owner Delivery Report */}
-                  {matter.task.result?.text && (
-                    <article className="pp-assistant-msg pp-thread-final-report" aria-label={`${owner?.name ?? "牵头负责人"}最终汇报`}>
-                      <div className="pp-assistant-header">
-                        <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(owner)} aria-hidden="true">
-                          <span>{owner ? agentCode(owner) : "PM"}</span>
-                        </span>
-                        <strong className="pp-assistant-name">{owner?.name ?? matter.ownerAgentId}</strong>
-                        <span className="pp-handoff-kind-pill" data-tone="ready">最终交付汇报</span>
+                  {/* Active / Interim Owner Progress (with live execution trace & ticking clock) */}
+                  {showInterimOwnerTurn && (
+                    <article className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
+                      {rootRun ? (
+                        <RunExecutionTrace
+                          run={rootRun}
+                          cliLogs={rootLogs}
+                          hasVisibleReply={false}
+                          onLoadLogs={onLoadLogs}
+                          onOpenLink={onOpenLink}
+                          headerLeading={ownerHeaderLeading}
+                        />
+                      ) : (
+                        <div className="pp-assistant-header">
+                          {ownerHeaderLeading}
+                          <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
+                            <span>{phaseMeta.label}</span>
+                          </span>
+                        </div>
+                      )}
+                      {matter.bossSummary && (
+                        <div className="pp-assistant-body">
+                          <AgentMarkdown
+                            text={matter.bossSummary}
+                            incomplete={isActiveMatterPhase(matter.matterPhase)}
+                            onOpenLink={onOpenLink}
+                          />
+                        </div>
+                      )}
+                      {!isActiveMatterPhase(matter.matterPhase) && (
+                        <div className="pp-assistant-foot">
+                          <div className="pp-msg-meta">
+                            <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
+                            {rootDurationLabel && (
+                              <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </article>
+                  )}
+
+                  {/* Terminal Stopped / Interrupted / Failed Outcome (when no reply text exists) */}
+                  {isTerminalWithoutReport && (
+                    <article className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
+                      {rootRun ? (
+                        <RunExecutionTrace
+                          run={rootRun}
+                          cliLogs={rootLogs}
+                          hasVisibleReply={false}
+                          onLoadLogs={onLoadLogs}
+                          onOpenLink={onOpenLink}
+                          headerLeading={ownerHeaderLeading}
+                        />
+                      ) : (
+                        <div className="pp-assistant-header">{ownerHeaderLeading}</div>
+                      )}
+                      <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                        {matter.task.error?.trim() || (
+                          matter.task.status === "stopped"
+                            ? "已停止"
+                            : matter.task.status === "failed"
+                              ? "任务未能完成"
+                              : "运行已中断"
+                        )}
                       </div>
+                      <div className="pp-assistant-foot">
+                        <div className="pp-msg-meta">
+                          <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
+                          {rootDurationLabel && (
+                            <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  )}
+
+                  {/* Final Delivery Report (with inline execution trace right on the owner's header) */}
+                  {hasFinalReport && matter.task.result?.text && (
+                    <article
+                      className={threadTimeline.length > 0 ? "pp-assistant-msg pp-thread-final-report" : "pp-assistant-msg"}
+                      aria-label={`${owner?.name ?? "负责人"}回复`}
+                    >
+                      {rootRun ? (
+                        <RunExecutionTrace
+                          run={rootRun}
+                          cliLogs={rootLogs}
+                          finalReplyText={matter.task.result.text}
+                          hasVisibleReply
+                          onLoadLogs={onLoadLogs}
+                          onOpenLink={onOpenLink}
+                          headerLeading={(
+                            <>
+                              {ownerHeaderLeading}
+                              {threadTimeline.length > 0 && (
+                                <span className="pp-handoff-kind-pill" data-tone="ready">最终汇报</span>
+                              )}
+                            </>
+                          )}
+                        />
+                      ) : (
+                        <div className="pp-assistant-header">
+                          {ownerHeaderLeading}
+                          {threadTimeline.length > 0 && (
+                            <span className="pp-handoff-kind-pill" data-tone="ready">最终汇报</span>
+                          )}
+                        </div>
+                      )}
                       <div className="pp-assistant-body">
                         <AgentMarkdown text={matter.task.result.text} incomplete={false} onOpenLink={onOpenLink} />
                       </div>
@@ -557,14 +572,19 @@ export function MatterXrayView({
                             <CopyActionIcon copied={copiedId === "final-report"} />
                           </button>
                         </div>
-                        <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
+                        <div className="pp-msg-meta">
+                          <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
+                          {rootDurationLabel && (
+                            <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
+                          )}
+                        </div>
                       </div>
                     </article>
                   )}
                 </div>
               </div>
 
-              {/* Live Pinned Thread Composer */}
+              {/* Pinned Thread Composer */}
               {matter.matterPhase !== "cancelled" && (
                 <div className="pp-task-thread-composer">
                   <div className="pp-task-composer-shell">
@@ -597,7 +617,7 @@ export function MatterXrayView({
               )}
             </div>
 
-            {/* Right Properties Rail: Task Summary & Deliverables */}
+            {/* Right Properties Rail: Task Info, Optional Subtasks List, Deliverables */}
             <aside className="pp-task-props-rail" aria-label="任务信息与交付文件">
               <div className="pp-xray-card">
                 <div className="pp-section-label">
@@ -627,16 +647,10 @@ export function MatterXrayView({
                     </span>
                   </div>
                 )}
-                {matter.subtaskCount > 0 && (
-                  <div className="pp-kv-row">
-                    <span className="pp-kv-key">子任务</span>
-                    <span className="pp-kv-val pp-mono">{matter.subtaskCount} 项</span>
-                  </div>
-                )}
-                {rootRun && (
+                {rootRunSummary && (
                   <div className="pp-kv-row">
                     <span className="pp-kv-key">耗时</span>
-                    <span className="pp-kv-val pp-mono">{formatDurationMs(rootRun.durationMs)}</span>
+                    <span className="pp-kv-val pp-mono">{formatDurationMs(rootRunSummary.durationMs)}</span>
                   </div>
                 )}
                 {(isActiveMatterPhase(matter.matterPhase) || matter.matterPhase === "cancelled" || matter.task.status === "failed" || matter.task.status === "stopped") && (
@@ -654,6 +668,77 @@ export function MatterXrayView({
                   </div>
                 )}
               </div>
+
+              {subtasks.length > 0 && (
+                <div className="pp-xray-card">
+                  <div className="pp-section-label">
+                    <span>子任务</span>
+                    <span className="pp-mono">{subtasks.filter((s) => s.status === "completed").length}/{subtasks.length}</span>
+                  </div>
+                  <div className="pp-subtask-side-list">
+                    {subtasks.map((sub) => {
+                      const stMeta = SUBTASK_STATUS_META[sub.status] ?? SUBTASK_STATUS_META.queued;
+                      const assignee = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : undefined;
+                      const subRunSummary = runsByTask[sub.id];
+                      const subRun = subRunSummary ? matterRunSummaryToRun(subRunSummary) : undefined;
+                      const subLogs = subRunSummary ? logsByRun[subRunSummary.runId] : undefined;
+                      const expanded = expandedSubtaskId === sub.id;
+                      return (
+                        <div key={sub.id} className="pp-subtask-side-item" data-expanded={expanded || undefined}>
+                          <button
+                            type="button"
+                            className="pp-subtask-side-head"
+                            aria-expanded={expanded}
+                            onClick={() => setExpandedSubtaskId(expanded ? null : sub.id)}
+                          >
+                            <span className="pp-dot" data-state={stMeta.tone === "muted" ? "offline" : stMeta.tone} />
+                            <span className="pp-subtask-side-title">{sub.title}</span>
+                            <span className="pp-subtask-side-meta">
+                              {assignee?.name ?? stMeta.label}
+                            </span>
+                          </button>
+                          {expanded && (
+                            <div className="pp-subtask-side-body">
+                              <div className="pp-subtask-side-status">
+                                <span>{stMeta.label}</span>
+                                {subRunSummary && (
+                                  <span className="pp-mono">{formatDurationMs(subRunSummary.durationMs)}</span>
+                                )}
+                              </div>
+                              {sub.text && <p className="pp-subtask-side-desc">{sub.text}</p>}
+                              {sub.error && (
+                                <p className="pp-subtask-side-err">{sub.error}</p>
+                              )}
+                              {subRun && (subRun.tools.length > 0 || (subRun.cliLogCount ?? 0) > 0) && (
+                                <RunExecutionTrace
+                                  run={subRun}
+                                  cliLogs={subLogs}
+                                  onLoadLogs={onLoadLogs}
+                                  onOpenLink={onOpenLink}
+                                />
+                              )}
+                              {(sub.status === "running" || sub.status === "failed" || sub.status === "stopped" || sub.status === "interrupted") && (
+                                <div className="pp-subtask-side-actions">
+                                  {sub.status === "running" && (
+                                    <Button variant="glass" size="small" data-destructive="" onClick={() => onStopTask(sub.id)}>
+                                      停止
+                                    </Button>
+                                  )}
+                                  {(sub.status === "failed" || sub.status === "stopped" || sub.status === "interrupted") && (
+                                    <Button variant="glass" size="small" onClick={() => onRetryTask(sub.id)}>
+                                      重试
+                                    </Button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="pp-xray-card">
                 <div className="pp-section-label">
@@ -676,548 +761,37 @@ export function MatterXrayView({
               </div>
             </aside>
           </div>
+        </section>
+
+        {docSidebarOpen && (
+          <DocumentSidebar
+            documents={matterDocs}
+            activeDocId={activeDocId}
+            agentsById={agentsById}
+            defaultChannelId={matter.task.channelId}
+            defaultRootTaskId={matter.task.id}
+            onSelectDoc={setActiveDocId}
+            onClose={() => setDocSidebarOpen(false)}
+            onDocumentChanged={(saved) => {
+              setActiveDocId(saved.id);
+              onRefresh(matter.task.id);
+            }}
+            onOpenLink={onOpenLink}
+          />
         )}
-
-        {/* ============================================================
-            TAB 2: Interactive Subtask Tree & DAG Dependency Graph
-            ============================================================ */}
-        {tab === "dag" && (
-          <div className="pp-xray-dag-layout">
-            <div className="pp-xray-dag-stage">
-              <div className="pp-dag-canvas-card">
-                <div className="pp-dag-toolbar">
-                  <div className="pp-dag-legend">
-                    <span className="pp-dag-legend-item"><span className="pp-dot" data-state="ready" />已完成</span>
-                    <span className="pp-dag-legend-item"><span className="pp-dot" data-state="busy" />执行中</span>
-                    <span className="pp-dag-legend-item"><span className="pp-dot" data-state="offline" />等待前置</span>
-                    <span className="pp-dag-legend-item"><span className="pp-dot" data-state="error" />受阻</span>
-                    <span className="pp-dag-legend-item pp-dag-legend-dash">虚线：质量审校</span>
-                  </div>
-                  <div className="pp-dag-toolbar-actions">
-                    {selectedNodeId && (
-                      <button type="button" className="pp-text-link" onClick={() => setSelectedNodeId(null)}>
-                        清除高亮
-                      </button>
-                    )}
-                    <Button variant="glass" size="small" onClick={() => setDagCompact((v) => !v)}>
-                      {dagCompact ? "标准视图 (100%)" : "紧凑视图 (85%)"}
-                    </Button>
-                  </div>
-                </div>
-
-                {dagLayout.nodes.length === 0 ? (
-                  <div className="pp-dag-empty">
-                    <div className="pp-dag-single-node">
-                      <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(owner)} aria-hidden="true">
-                        <span>{owner ? agentCode(owner) : "PM"}</span>
-                      </span>
-                      <div>
-                        <div className="pp-row-title">{matter.task.title}</div>
-                        <div className="pp-row-sub">
-                          当前由 {owner?.name ?? "牵头负责人"} 单步直接推进，尚未拆分为多阶段子任务。
-                        </div>
-                      </div>
-                      <span className="pp-phase-pill" data-tone={phaseMeta.tone}>{phaseMeta.label}</span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="pp-dag-scroll">
-                    <div
-                      className="pp-dag-canvas"
-                      style={{
-                        width: dagLayout.width,
-                        height: dagLayout.height,
-                        transform: dagCompact ? "scale(0.85)" : undefined,
-                        transformOrigin: "top left",
-                      }}
-                    >
-                      <svg
-                        className="pp-dag-svg"
-                        width={dagLayout.width}
-                        height={dagLayout.height}
-                        viewBox={`0 0 ${dagLayout.width} ${dagLayout.height}`}
-                        aria-hidden="true"
-                      >
-                        <defs>
-                          <marker id="pp-dag-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="currentColor" />
-                          </marker>
-                        </defs>
-                        {dagLayout.edges.map((edge) => {
-                          const hasFocus = Boolean(selectedNodeId && subtaskById.has(selectedNodeId));
-                          const isActive = lineage.edgeKeys.has(edge.key);
-                          return (
-                            <path
-                              key={edge.key}
-                              d={edge.path}
-                              className="pp-dag-edge"
-                              data-kind={edge.kind}
-                              data-active={isActive || undefined}
-                              data-dimmed={(hasFocus && !isActive) || undefined}
-                              markerEnd="url(#pp-dag-arrow)"
-                            />
-                          );
-                        })}
-                      </svg>
-
-                      {dagLayout.nodes.map((node) => {
-                        const sub = node.task;
-                        const assignee = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : undefined;
-                        const stMeta = SUBTASK_STATUS_META[sub.status] ?? SUBTASK_STATUS_META.queued;
-                        const runInfo = runsByTask[sub.id];
-                        const reviews = reviewsByTask[sub.id] ?? [];
-                        const isSelected = activeNodeLayout?.id === node.id;
-                        const hasFocus = Boolean(selectedNodeId && subtaskById.has(selectedNodeId));
-                        const isRelated = node.id === selectedNodeId || lineage.upstream.has(node.id) || lineage.downstream.has(node.id);
-                        const duration = formatDurationMs(
-                          runInfo?.durationMs ?? (sub.finishedAt ? sub.finishedAt - sub.createdAt : undefined),
-                        );
-
-                        return (
-                          <button
-                            key={node.id}
-                            type="button"
-                            className="pp-dag-node"
-                            style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
-                            data-status={stMeta.tone}
-                            data-kind={sub.taskKind ?? "subtask"}
-                            data-selected={isSelected || undefined}
-                            data-related={(hasFocus && isRelated && node.id !== selectedNodeId) || undefined}
-                            data-dimmed={(hasFocus && !isRelated) || undefined}
-                            onClick={() => {
-                              setSelectedNodeId(node.id);
-                              if (runInfo?.runId && runInfo.cliLogCount > 0 && !logsByRun[runInfo.runId]) {
-                                onLoadLogs(runInfo.runId);
-                              }
-                            }}
-                          >
-                            <div className="pp-dag-node-top">
-                              <span className="pp-dot" data-state={stMeta.tone === "muted" ? "offline" : stMeta.tone} />
-                              <span className="pp-mono">
-                                {sub.taskKind === "review" ? "QA 审校" : `L${node.layer + 1}`}
-                              </span>
-                              {reviews.length > 0 && (
-                                <span className="pp-dag-review-pill">审校 {reviews.length} 轮</span>
-                              )}
-                              {duration && <span className="pp-mono" style={{ marginLeft: "auto" }}>{duration}</span>}
-                            </div>
-                            <div className="pp-dag-node-title">{sub.title}</div>
-                            <div className="pp-dag-node-foot">
-                              <span className="pp-dag-node-agent">
-                                <span className="pp-dag-mini-av" data-tone={agentTone(assignee)} aria-hidden="true">
-                                  {assignee ? agentCode(assignee) : "AG"}
-                                </span>
-                                <span>{assignee?.name ?? "伙伴"}</span>
-                              </span>
-                              <span className="pp-dag-node-status" data-tone={stMeta.tone}>{stMeta.label}</span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Structured Subtask Checklist Underneath DAG */}
-              {dagLayout.nodes.length > 0 && (
-                <div className="pp-xray-sublist-wrap">
-                  <div className="pp-toolbar-inline" style={{ marginBottom: 8 }}>
-                    <SegmentedCapsule aria-label="按子任务状态筛选">
-                      {([
-                        ["all", `全部 (${dagLayout.nodes.length})`],
-                        ["active", "执行/排队"],
-                        ["completed", "已完成"],
-                        ["blocked", "受阻"],
-                      ] as const).map(([key, label]) => (
-                        <Button key={key} variant="capsule" aria-pressed={subtaskFilter === key}
-                          onClick={() => setSubtaskFilter(key)}>
-                          {label}
-                        </Button>
-                      ))}
-                    </SegmentedCapsule>
-                    <span className="pp-mono">点击任意项在右侧检视输入、输出与工具调用</span>
-                  </div>
-
-                  <div className="pp-section-card">
-                    {filteredSubtasks.length === 0 ? (
-                      <div className="pp-empty-note">当前筛选条件下暂无子任务。</div>
-                    ) : (
-                      filteredSubtasks.map((node) => {
-                        const sub = node.task;
-                        const assignee = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : undefined;
-                        const stMeta = SUBTASK_STATUS_META[sub.status] ?? SUBTASK_STATUS_META.queued;
-                        const runInfo = runsByTask[sub.id];
-                        const duration = formatDurationMs(
-                          runInfo?.durationMs ?? (sub.finishedAt ? sub.finishedAt - sub.createdAt : undefined),
-                        );
-                        return (
-                          <button
-                            key={sub.id}
-                            type="button"
-                            className="pp-list-row"
-                            aria-selected={activeNodeLayout?.id === node.id}
-                            onClick={() => setSelectedNodeId(node.id)}
-                          >
-                            <div className="pp-row-lead">
-                              <span className="pp-dot" data-state={stMeta.tone === "muted" ? "offline" : stMeta.tone} />
-                              <span className="pp-mono">L{node.layer + 1}</span>
-                              <div className="pp-row-copy">
-                                <span className="pp-row-title">{sub.title}</span>
-                                <span className="pp-row-sub">
-                                  {assignee?.name ?? "伙伴"}
-                                  {node.upstreamIds.length > 0
-                                    ? ` · 前置：${node.upstreamIds.map((id) => subtaskById.get(id)?.title).filter(Boolean).join("、")}`
-                                    : " · 起点步骤"}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="pp-row-trail">
-                              {duration && <span className="pp-mono">{duration}</span>}
-                              <span className="pp-phase-pill" data-tone={stMeta.tone === "error" ? "warn" : stMeta.tone}>
-                                {stMeta.label}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Right Subtask Detail Drawer */}
-            {activeNodeLayout && (() => {
-              const sub = activeNodeLayout.task;
-              const assignee = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : undefined;
-              const stMeta = SUBTASK_STATUS_META[sub.status] ?? SUBTASK_STATUS_META.queued;
-              const runInfo = runsByTask[sub.id];
-              const subReviews = reviewsByTask[sub.id] ?? [];
-              const subArtifacts = sub.result?.artifacts ?? [];
-              const subLogs = runInfo?.runId ? logsByRun[runInfo.runId] : undefined;
-              const duration = formatDurationMs(
-                runInfo?.durationMs ?? (sub.finishedAt ? sub.finishedAt - sub.createdAt : undefined),
-              );
-
-              return (
-                <aside className="pp-xray-node-drawer" aria-label="子任务详情">
-                  <div className="pp-insp-top">
-                    <span className="pp-phase-pill" data-tone={stMeta.tone === "error" ? "warn" : stMeta.tone}>
-                      <span className="pp-dot" data-state={stMeta.tone === "muted" ? "offline" : stMeta.tone} />
-                      <span>{stMeta.label}</span>
-                    </span>
-                    <span className="pp-mono">
-                      {sub.taskKind === "review" ? "质量审校" : `拓扑 L${activeNodeLayout.layer + 1}`}
-                      {duration ? ` · ${duration}` : ""}
-                    </span>
-                  </div>
-                  <h3 className="pp-insp-title">{sub.title}</h3>
-
-                  <div className="pp-insp-group">
-                    <div className="pp-kv-row">
-                      <span className="pp-kv-key">执行伙伴</span>
-                      <span className="pp-kv-val">{assignee?.name ?? sub.assigneeAgentId ?? "未指定"}</span>
-                    </div>
-                    {runInfo?.runtimeKind && (
-                      <div className="pp-kv-row">
-                        <span className="pp-kv-key">执行引擎</span>
-                        <span className="pp-kv-val pp-mono">{runInfo.runtimeKind}</span>
-                      </div>
-                    )}
-                    <div className="pp-kv-row">
-                      <span className="pp-kv-key">工具调用</span>
-                      <span className="pp-kv-val pp-mono">{runInfo?.tools.length ?? 0} 次</span>
-                    </div>
-                  </div>
-
-                  {(activeNodeLayout.upstreamIds.length > 0 || activeNodeLayout.downstreamIds.length > 0) && (
-                    <div className="pp-insp-group">
-                      <div className="pp-insp-heading">依赖关系跳转</div>
-                      {activeNodeLayout.upstreamIds.length > 0 && (
-                        <div className="pp-dep-chip-group">
-                          <span className="pp-kv-key">前置依赖：</span>
-                          {activeNodeLayout.upstreamIds.map((id) => (
-                            <button key={id} type="button" className="pp-xray-mini-btn" onClick={() => setSelectedNodeId(id)}>
-                              ← {subtaskById.get(id)?.title ?? id.slice(0, 8)}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {activeNodeLayout.downstreamIds.length > 0 && (
-                        <div className="pp-dep-chip-group">
-                          <span className="pp-kv-key">解锁下游：</span>
-                          {activeNodeLayout.downstreamIds.map((id) => (
-                            <button key={id} type="button" className="pp-xray-mini-btn" onClick={() => setSelectedNodeId(id)}>
-                              {subtaskById.get(id)?.title ?? id.slice(0, 8)} →
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="pp-insp-group">
-                    <div className="pp-insp-heading">任务指令</div>
-                    <div className="pp-insp-callout" style={{ marginTop: 0 }}>{sub.text}</div>
-                  </div>
-
-                  {sub.result?.text && (
-                    <div className="pp-insp-group">
-                      <div className="pp-insp-heading">执行结果</div>
-                      <div className="pp-insp-callout" style={{ marginTop: 0 }}>{sub.result.text}</div>
-                    </div>
-                  )}
-
-                  {sub.error && (
-                    <div className="pp-insp-group">
-                      <div className="pp-insp-heading">异常/备注</div>
-                      <div className="pp-insp-callout keyline-error-text" style={{ marginTop: 0 }}>{sub.error}</div>
-                    </div>
-                  )}
-
-                  {subArtifacts.length > 0 && (
-                    <div className="pp-insp-group">
-                      <div className="pp-insp-heading">步骤产物 ({subArtifacts.length})</div>
-                      {subArtifacts.map((art) => (
-                        <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
-                      ))}
-                    </div>
-                  )}
-
-                  {subReviews.length > 0 && (
-                    <div className="pp-insp-group">
-                      <div className="pp-insp-heading">质量审校记录 ({subReviews.length})</div>
-                      {subReviews.map((rev) => (
-                        <div key={rev.id} className="pp-xray-event" style={{ marginTop: 6 }}>
-                          <div className="pp-xray-subtask-top">
-                            <span className="pp-mono">第 {rev.round} 轮 · {TIMELINE_SUBKIND_META[rev.verdict]?.label ?? rev.verdict}</span>
-                            <span className="pp-mono">{exactClockFormatter.format(rev.decidedAt ?? rev.createdAt)}</span>
-                          </div>
-                          {rev.summary && <div className="pp-xray-event-body">{rev.summary}</div>}
-                          {rev.issues.length > 0 && (
-                            <ul className="pp-xray-issues">
-                              {rev.issues.map((issue, idx) => <li key={idx}>{issue}</li>)}
-                            </ul>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {runInfo && (runInfo.tools.length > 0 || runInfo.cliLogCount > 0 || (runInfo.runtimeKind && runInfo.runtimeKind !== "builtin_api")) && (
-                    <div className="pp-xray-trace-wrap">
-                      <RunExecutionTrace
-                        run={matterRunSummaryToRun(runInfo)}
-                        cliLogs={subLogs}
-                        onLoadLogs={onLoadLogs}
-                        onOpenLink={onOpenLink}
-                        showDiagnostics
-                      />
-                    </div>
-                  )}
-
-                  <div className="pp-insp-foot">
-                    <Button variant="glass" onClick={() => openTaskInHandoff(sub.id)}>
-                      在协作实录中查看此步骤 →
-                    </Button>
-                  </div>
-                </aside>
-              );
-            })()}
-          </div>
-        )}
-
-        {/* ============================================================
-            TAB 3: Agent-to-Agent Communication & Handoff Timeline
-            ============================================================ */}
-        {tab === "handoff" && (
-          <div className="pp-scroll">
-            <div className="pp-handoff-toolbar">
-              <SegmentedCapsule aria-label="按协作记录类型筛选">
-                {([
-                  ["all", `全部 (${timeline.length})`],
-                  ["handoff", "任务交接"],
-                  ["comms", "委派与沟通"],
-                  ["review", "质量审校"],
-                  ["recovery", "排查与确认"],
-                ] as const).map(([key, label]) => (
-                  <Button key={key} variant="capsule" aria-pressed={handoffCategory === key}
-                    onClick={() => setHandoffCategory(key)}>
-                    {label}
-                  </Button>
-                ))}
-              </SegmentedCapsule>
-
-              {timelineTaskFilter && (
-                <button type="button" className="pp-xray-filter-chip" onClick={() => setTimelineTaskFilter(null)}>
-                  <span>步骤：{subtaskById.get(timelineTaskFilter)?.title ?? timelineTaskFilter.slice(0, 8)}</span>
-                  <span>×</span>
-                </button>
-              )}
-            </div>
-
-            {participants.length > 1 && (
-              <div className="pp-handoff-participants" role="group" aria-label="按参与角色筛选">
-                <button
-                  type="button"
-                  className="pp-participant-pill"
-                  aria-pressed={participantFilter === "all"}
-                  onClick={() => setParticipantFilter("all")}
-                >
-                  全部成员
-                </button>
-                {participants.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="pp-participant-pill"
-                    aria-pressed={participantFilter === p.id}
-                    onClick={() => setParticipantFilter(participantFilter === p.id ? "all" : p.id)}
-                  >
-                    {p.agent && (
-                      <span className="pp-dag-mini-av" data-tone={agentTone(p.agent)} aria-hidden="true">
-                        {agentCode(p.agent)}
-                      </span>
-                    )}
-                    <span>{p.label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {filteredTimeline.length === 0 ? (
-              <div className="pp-xray-card">
-                <div className="pp-empty-note">当前筛选条件下暂无协作记录。</div>
-              </div>
-            ) : (
-              <div className="pp-handoff-stream">
-                {filteredTimeline.map((ev) => {
-                  const fromAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : undefined;
-                  const toAgent = ev.toAgentId ? agentsById.get(ev.toAgentId) : undefined;
-                  const isSystemDispatch = !ev.fromAgentId && ev.subKind !== "boss_instruction";
-                  const fromName = ev.fromAgentId
-                    ? (fromAgent?.name ?? ev.fromAgentId)
-                    : (isSystemDispatch ? "系统派单" : "你");
-                  const toName = ev.toAgentId ? (toAgent?.name ?? ev.toAgentId) : undefined;
-                  const kindMeta = TIMELINE_SUBKIND_META[ev.subKind] ?? { label: ev.subKind, tone: "muted" as const };
-                  const linkedSub = ev.taskId ? subtaskById.get(ev.taskId) : undefined;
-                  const nextAction = typeof ev.metadata?.nextAction === "string" ? ev.metadata.nextAction : undefined;
-                  const issues = Array.isArray(ev.metadata?.issues)
-                    ? ev.metadata.issues.filter((x): x is string => typeof x === "string")
-                    : [];
-                  const chosenOptionId = typeof ev.metadata?.chosenOptionId === "string" ? ev.metadata.chosenOptionId : undefined;
-                  const linkedRun = ev.taskId ? runsByTask[ev.taskId] : undefined;
-                  const linkedLogs = linkedRun?.runId ? logsByRun[linkedRun.runId] : undefined;
-
-                  return (
-                    <article key={ev.id} className="pp-handoff-card" data-tone={kindMeta.tone}>
-                      <div className="pp-handoff-spine-dot" data-tone={kindMeta.tone} aria-hidden="true" />
-                      <div className="pp-handoff-card-head">
-                        <div className="pp-handoff-actors">
-                          <span className="pp-handoff-actor">
-                            <span className="pp-dag-mini-av" data-tone={fromAgent ? agentTone(fromAgent) : "general"} aria-hidden="true">
-                              {fromAgent ? agentCode(fromAgent) : (isSystemDispatch ? "系" : "你")}
-                            </span>
-                            <strong>{fromName}</strong>
-                          </span>
-                          {toName && (
-                            <>
-                              <span className="pp-handoff-arrow" aria-hidden="true">→</span>
-                              <span className="pp-handoff-actor">
-                                <span className="pp-dag-mini-av" data-tone={toAgent ? agentTone(toAgent) : "coordinator"} aria-hidden="true">
-                                  {toAgent ? agentCode(toAgent) : "AG"}
-                                </span>
-                                <strong>{toName}</strong>
-                              </span>
-                            </>
-                          )}
-                          <span className="pp-handoff-kind-pill" data-tone={kindMeta.tone}>{kindMeta.label}</span>
-                          {chosenOptionId && <span className="pp-mono">选项：{chosenOptionId}</span>}
-                        </div>
-
-                        <div className="pp-handoff-meta">
-                          {linkedSub && (
-                            <button type="button" className="pp-xray-mini-btn" onClick={() => openNodeInDag(linkedSub.id)}>
-                              步骤：{linkedSub.title}
-                            </button>
-                          )}
-                          <time className="pp-mono">{exactClockFormatter.format(ev.at)}</time>
-                        </div>
-                      </div>
-
-                      <div className="pp-handoff-title">{ev.title}</div>
-                      {ev.body && <div className="pp-handoff-body">{ev.body}</div>}
-
-                      {nextAction && (
-                        <div className="pp-handoff-next">
-                          <span>交接下游动作：</span>
-                          <strong>{nextAction}</strong>
-                        </div>
-                      )}
-
-                      {issues.length > 0 && (
-                        <ul className="pp-xray-issues">
-                          {issues.map((issue, idx) => <li key={idx}>{issue}</li>)}
-                        </ul>
-                      )}
-
-                      {ev.artifactIds && ev.artifactIds.length > 0 && (
-                        <div className="pp-handoff-artifacts">
-                          {ev.artifactIds.map((artId) => {
-                            const art = artifactsById.get(artId);
-                            if (!art) return <span key={artId} className="pp-xray-mini-chip">产物 {artId.slice(0, 8)}</span>;
-                            return (
-                              <button key={art.id} type="button" className="pp-xray-mini-btn" onClick={() => setPreviewArtifact(art)}>
-                                📎 {art.name}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {linkedRun && (linkedRun.tools.length > 0 || linkedRun.cliLogCount > 0) && (
-                        <div className="pp-xray-trace-wrap">
-                          <RunExecutionTrace
-                            run={matterRunSummaryToRun(linkedRun)}
-                            cliLogs={linkedLogs}
-                            onLoadLogs={onLoadLogs}
-                            onOpenLink={onOpenLink}
-                            showDiagnostics
-                          />
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-
-      {docSidebarOpen && (
-        <DocumentSidebar
-          documents={matterDocs}
-          activeDocId={activeDocId}
-          agentsById={agentsById}
-          defaultChannelId={matter.task.channelId}
-          defaultRootTaskId={matter.task.id}
-          onSelectDoc={setActiveDocId}
-          onClose={() => setDocSidebarOpen(false)}
-          onDocumentChanged={(saved) => {
-            setActiveDocId(saved.id);
-            onRefresh(matter.task.id);
-          }}
-          onOpenLink={onOpenLink}
-        />
-      )}
       </div>
 
-      <Modal open={Boolean(previewArtifact)} title={previewArtifact?.name ?? ""}
-        onCancel={() => setPreviewArtifact(null)}>
-        {previewArtifact && <AgentArtifactPreview artifact={previewArtifact} onOpenLink={onOpenLink} />}
-      </Modal>
+      {previewArtifact && (
+        <Modal
+          open
+          className="agent-artifact-modal"
+          title={previewArtifact.name}
+          onCancel={() => setPreviewArtifact(null)}
+          actions={<Button variant="text" onClick={() => setPreviewArtifact(null)}>关闭</Button>}
+        >
+          <AgentArtifactPreview artifact={previewArtifact} onOpenLink={onOpenLink} />
+        </Modal>
+      )}
     </div>
   );
 }

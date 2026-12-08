@@ -26,7 +26,7 @@ import {
   type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
 import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
-import { MatterXrayView, type XrayTab } from "./MatterXrayView";
+import { MatterXrayView } from "./MatterXrayView";
 import {
   DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
 } from "./DocumentSidebar";
@@ -260,7 +260,6 @@ export function AgentWorkspaceWindow({
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskAgentFilter, setTaskAgentFilter] = useState<string>("all");
   const [xrayMatterId, setXrayMatterId] = useState<string | null>(null);
-  const [xrayInitialTab, setXrayInitialTab] = useState<XrayTab>("overview");
   const [localDraft, setLocalDraft] = useState<AgentDraft>(emptyAgentDraft);
   const activeDraft = controlledDraft ?? localDraft;
   const updateDraft: DraftUpdate = useCallback((next) => {
@@ -809,10 +808,9 @@ export function AgentWorkspaceWindow({
     }
   }, []);
 
-  const openMatterXray = useCallback((rootTaskId: string, tab: XrayTab = "overview") => {
+  const openMatterXray = useCallback((rootTaskId: string) => {
     setSelectedTaskId(rootTaskId);
     setXrayMatterId(rootTaskId);
-    setXrayInitialTab(tab);
     setSection("tasks");
     void loadMatterXray(rootTaskId);
   }, [loadMatterXray, setSection]);
@@ -1292,7 +1290,7 @@ export function AgentWorkspaceWindow({
             agents={bundle?.agents ?? []}
             onRefresh={() => { void loadBundle(); }}
             onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
-            onOpenMatter={(rootTaskId) => openMatterXray(rootTaskId, "overview")}
+            onOpenMatter={(rootTaskId) => openMatterXray(rootTaskId)}
             onOpenLink={openExternalLink}
           />
         )}
@@ -1304,7 +1302,6 @@ export function AgentWorkspaceWindow({
             agents={bundle?.agents ?? []}
             approvals={pendingApprovals}
             logsByRun={logsByRun}
-            initialTab={xrayInitialTab}
             onBack={() => setXrayMatterId(null)}
             onRefresh={(rootTaskId) => {
               void loadBundle();
@@ -1619,7 +1616,7 @@ export function AgentWorkspaceWindow({
                         void resolveApproval(id, status, chosenOptionId, note);
                       }}
                       onOpenMatter={(rootId) => {
-                        openMatterXray(rootId, "overview");
+                        openMatterXray(rootId);
                       }}
                     />
                     {pendingApprovals.length > 1 && (
@@ -1847,7 +1844,7 @@ export function AgentWorkspaceWindow({
                                       key={matter.task.id}
                                       type="button"
                                       className="pp-inline-matter-card"
-                                      onClick={() => openMatterXray(matter.task.id, "overview")}
+                                      onClick={() => openMatterXray(matter.task.id)}
                                     >
                                       <div className="pp-inline-matter-head">
                                         <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(owner)} aria-hidden="true">
