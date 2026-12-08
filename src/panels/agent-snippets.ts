@@ -181,10 +181,10 @@ export function parseAgentSnippetBlock(source: string): AgentSnippetCardData[] |
   return cards.length > 0 ? cards : null;
 }
 
-export function resolveAgentRef(
-  agents: Pick<AgentProfile, "id" | "slug" | "name" | "archived">[],
+export function resolveAgentRef<T extends Pick<AgentProfile, "id" | "slug" | "name" | "archived">>(
+  agents: T[],
   ref: string | { agentId?: string; slug?: string; name?: string },
-): (typeof agents)[number] | undefined {
+): T | undefined {
   const active = agents.filter((a) => !a.archived);
   const pool = active.length > 0 ? active : agents;
 
