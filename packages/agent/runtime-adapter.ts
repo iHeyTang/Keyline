@@ -10,7 +10,7 @@ import {
   type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type RunUsage,
 } from "./protocol.ts";
-import { parseStructuredCliLine } from "./execution-trace.ts";
+import { isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 
 export interface RuntimeProbeResult {
   available: boolean;
@@ -670,7 +670,7 @@ function unwrapCliErrorPayload(value: unknown, depth = 0): string {
   return trimmed;
 }
 
-const NOISE_STDERR_LINE = /^(?:Reading prompt from stdin\.{0,3}|WARNING:\s*proceeding, even though we could not update PATH:.*|\d{4}-\d{2}-\d{2}T\S+\s+(?:WARN|ERROR)\s+codex_core::session::session:\s*failed to load skill\b.*)$/i;
+const NOISE_STDERR_LINE = /^(?:Reading prompt from stdin\.{0,3}|WARNING:\s*proceeding, even though we could not update PATH:.*|WARNING:\s*This thread is configured to ask a human for approval\b.*|-\s*To (?:review requests yourself|change the thread's saved reviewer|disable approval prompts)\b.*|\d{4}-\d{2}-\d{2}T\S+\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+[a-z0-9_]+(?:::[a-z0-9_]+)+\b.*)$/i;
 
 export function extractCliErrorMessage(raw: unknown): string {
   const direct = unwrapCliErrorPayload(raw);
@@ -858,8 +858,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const sessionRegex = cfg.sessionIdPattern ? new RegExp(cfg.sessionIdPattern) : undefined;
     let sessionBound = false;
     let collectedText = "";
+    let fallbackLastText = "";
     let finalJsonResult = "";
     let lastJsonError = "";
+    let hadFatalResultError = false;
     let stderrTail = "";
     let timedOut = false;
     let bufferedThought = "";
@@ -885,6 +887,14 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       if (clean) emit({ type: "thinking", detail: boundText(clean, 1_600) });
     };
 
+    const promotePreToolNarration = () => {
+      const preText = collectedText.trim();
+      if (!preText) return;
+      fallbackLastText = preText;
+      collectedText = "";
+      emit({ type: "thinking", detail: boundText(preText, 1_600) });
+    };
+
     const parseJsonLine = (line: string): boolean => {
       const actions = parseStructuredCliLine(line);
       if (actions === null) return false;
@@ -904,6 +914,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             break;
           case "tool_start":
             flushThought();
+            promotePreToolNarration();
             emit({
               type: "tool_start",
               id: action.id,
@@ -914,6 +925,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             break;
           case "tool_end":
             flushThought();
+            promotePreToolNarration();
             emit({
               type: "tool_end",
               id: action.id,
@@ -942,7 +954,12 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             break;
           case "error":
             flushThought();
-            if (action.raw || action.message) lastJsonError = action.raw || action.message;
+            if (!isTransientRetryMessage(action.message)) {
+              if (action.raw || action.message) lastJsonError = action.raw || action.message;
+              if (action.raw?.includes('"type":"result"') && action.raw.includes('"is_error":true')) {
+                hadFatalResultError = true;
+              }
+            }
             break;
           case "turn_start":
             break;
@@ -1005,7 +1022,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         emit({ type: "failed", error: "本地 CLI 执行超时。", recoverable: true });
         return;
       }
-      if (code !== 0) {
+      if (code !== 0 || (hadFatalResultError && !finalJsonResult)) {
         emit({
           type: "failed",
           error: formatCliFailureMessage(lastJsonError || stderrTail.trim(), code),
@@ -1013,7 +1030,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         });
         return;
       }
-      let finalText = finalJsonResult || collectedText.trim();
+      let finalText = finalJsonResult || collectedText.trim() || fallbackLastText.trim();
       if (outputMode === "file_output") {
         const fileTarget = cfg.outputFile
           ? (isAbsolute(cfg.outputFile) ? cfg.outputFile : join(request.taskDir, cfg.outputFile))

@@ -36,6 +36,44 @@ test("Codex CLI simple turn extracts session and token usage without duplicating
     { seq: 1, stream: "stdout", line: JSON.stringify({ type: "turn.failed", error: { message: "model not found" } }) },
   ]);
   assert.equal(hasMeaningfulExecutionSteps(failedOnlyTrace, "failed"), false);
+
+  // Real-world Codex simple turn with Rust tracing stderr, approval warning, and recovered Reconnecting... 2/5
+  const realCodexNoisyLogs = [
+    { seq: 1, stream: "stderr", line: "WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives." },
+    { seq: 2, stream: "stderr", line: "- To review requests yourself, run this turn from the TUI." },
+    { seq: 3, stream: "stderr", line: "2026-12-08T05:16:17.274916Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown" },
+    { seq: 4, stream: "stderr", line: "2026-12-08T05:16:18.492480Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown" },
+    { seq: 5, stream: "stdout", line: JSON.stringify({ type: "thread.started", thread_id: "01a25416-1c2b-74c0-9783-132c2d671606" }) },
+    { seq: 6, stream: "stdout", line: JSON.stringify({ type: "turn.started" }) },
+    { seq: 7, stream: "stdout", line: JSON.stringify({ type: "error", message: "Reconnecting... 2/5 (stream disconnected before completion: Connection reset by peer (os error 54))" }) },
+    { seq: 8, stream: "stdout", line: JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: "你好，我在。有什么想聊的，或需要我帮你推进的？" } }) },
+    { seq: 9, stream: "stdout", line: JSON.stringify({ type: "turn.completed", usage: { input_tokens: 27492, cached_input_tokens: 14976, output_tokens: 12 } }) },
+  ];
+  const noisyTrace = parseCliLogsToTrace(realCodexNoisyLogs, "你好，我在。有什么想聊的，或需要我帮你推进的？");
+  assert.equal(noisyTrace.steps.length, 0);
+  assert.equal(hasMeaningfulExecutionSteps(noisyTrace, "completed"), false);
+
+  // Truncated >4KB Claude system/hook_response JSONL frame must never leak into plain-text terminal step
+  const claudeTruncatedLogs = [
+    { seq: 1, stream: "stdout", line: '{"type":"system","subtype":"hook_response","output":"very long truncated payload…' },
+    { seq: 2, stream: "stdout", line: JSON.stringify({ type: "result", result: "Hi!", usage: { input_tokens: 100, output_tokens: 5 } }) },
+  ];
+  const claudeTruncTrace = parseCliLogsToTrace(claudeTruncatedLogs, "Hi!");
+  assert.equal(claudeTruncTrace.steps.length, 0);
+  assert.equal(hasMeaningfulExecutionSteps(claudeTruncTrace, "completed"), false);
+
+  // Real Codex pre-tool narration + command_execution + final answer
+  const codexNarrationLogs = [
+    { seq: 1, stream: "stderr", line: "WARNING: This thread is configured to ask a human for approval." },
+    { seq: 2, stream: "stdout", line: JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: "我用命令查看当前目录。" } }) },
+    { seq: 3, stream: "stdout", line: JSON.stringify({ type: "item.started", item: { id: "item_1", type: "command_execution", command: "/bin/zsh -lc ls", status: "in_progress" } }) },
+    { seq: 4, stream: "stdout", line: JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: "/bin/zsh -lc ls", aggregated_output: "README.md\npackage.json\n", exit_code: 0, status: "completed" } }) },
+    { seq: 5, stream: "stdout", line: JSON.stringify({ type: "item.completed", item: { id: "item_2", type: "agent_message", text: "当前目录包含 README.md 和 package.json。" } }) },
+  ];
+  const narrationTrace = parseCliLogsToTrace(codexNarrationLogs, "当前目录包含 README.md 和 package.json。");
+  assert.deepEqual(narrationTrace.steps.map((s) => s.kind), ["thinking", "command"]);
+  assert.equal(narrationTrace.steps[0].detail, "我用命令查看当前目录。");
+  assert.equal(narrationTrace.steps[1].title, "ls");
 });
 
 test("Codex CLI multi-step execution visualizes reasoning, commands, file changes, MCP, search, and todo list", () => {

@@ -87,7 +87,11 @@ export type ParsedStreamAction =
 
 const ANSI_ESCAPE_RE = /\u001B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001B]*(?:\u0007|\u001B\\))/g;
 
-const NOISE_LOG_LINE_RE = /^(?:Reading prompt from stdin\.{0,3}|WARNING:\s*proceeding, even though we could not update PATH:.*|\d{4}-\d{2}-\d{2}T\S+\s+(?:WARN|ERROR|INFO)\s+(?:codex_core::session::session:\s*failed to load skill|codex_models_manager::manager:\s*failed to refresh available models|codex_core::.*|codex_otel::.*)\b.*)$/i;
+const NOISE_LOG_LINE_RE = /^(?:Reading prompt from stdin\.{0,3}|WARNING:\s*proceeding, even though we could not update PATH:.*|WARNING:\s*This thread is configured to ask a human for approval\b.*|-\s*To (?:review requests yourself|change the thread's saved reviewer|disable approval prompts)\b.*|hook:\s+.*|\(node:\d+\)\s+(?:ExperimentalWarning|DeprecationWarning):.*|\(Use `node --trace-warnings.*|\d{4}-\d{2}-\d{2}T\S+\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+[a-z0-9_]+(?:::[a-z0-9_]+)+\b.*)$/i;
+
+const TRANSIENT_RETRY_RE = /^(?:Reconnecting\.{0,3}\s*\d+\/\d+|Retrying\b)/i;
+
+const TRUNCATED_JSON_FRAME_RE = /^\{\s*"(?:type|jsonrpc|session_id|thread_id|method)"\s*:/;
 
 const INTERNAL_OVERVIEW_TOOL = "capability_overview";
 const LEGACY_OVERVIEW_LABEL = "核对可用能力";
@@ -100,6 +104,10 @@ export function isNoiseLogLine(line: string): boolean {
   const cleaned = stripAnsi(line).trim();
   if (!cleaned) return true;
   return NOISE_LOG_LINE_RE.test(cleaned);
+}
+
+export function isTransientRetryMessage(text: string): boolean {
+  return TRANSIENT_RETRY_RE.test(stripAnsi(text).trim());
 }
 
 function truncateText(text: string, maxChars: number): string {
@@ -182,9 +190,11 @@ export function unwrapStructuredError(value: unknown, depth = 0): string {
 
 export function unwrapShellCommand(rawCommand: string): string {
   const trimmed = rawCommand.trim();
-  // Strip common shell wrapper like: /bin/zsh -lc '...' or bash -lc "..."
-  const match = /^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+-(?:l?c)\s+(['"])([\s\S]*)\1$/u.exec(trimmed);
-  if (match?.[2]) return match[2].trim();
+  // Strip common shell wrapper like: /bin/zsh -lc '...' or /bin/zsh -lc ls
+  const quoted = /^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+-(?:l?c)\s+(['"])([\s\S]*)\1$/u.exec(trimmed);
+  if (quoted?.[2]) return quoted[2].trim();
+  const unquoted = /^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+-(?:l?c)\s+([\s\S]+)$/u.exec(trimmed);
+  if (unquoted?.[1]) return unquoted[1].trim();
   return trimmed;
 }
 
@@ -509,7 +519,9 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
   }
   if (type === "turn.failed" || type === "error") {
     const msg = unwrapStructuredError(obj.error ?? obj.message ?? obj);
-    if (msg) actions.push({ type: "error", message: msg, raw: trimmed });
+    if (msg && !(type === "error" && isTransientRetryMessage(msg))) {
+      actions.push({ type: "error", message: msg, raw: trimmed });
+    }
     return actions;
   }
 
@@ -1046,9 +1058,26 @@ export function parseCliLogsToTrace(
   const toolIndexById = new Map<string, number>();
   const thoughtIndexById = new Map<string, number>();
   const plainStdoutLines: string[] = [];
-  const plainStderrLines: string[] = [];
-  const seenErrors = new Set<string>();
+  let pendingNarration: { text: string; seq: number; createdAt?: number } | undefined;
   let orderCounter = 1;
+
+  const promotePendingNarration = () => {
+    if (!pendingNarration) return;
+    const text = pendingNarration.text.trim();
+    const { seq, createdAt } = pendingNarration;
+    pendingNarration = undefined;
+    if (!text) return;
+    steps.push({
+      id: `log-narration-${seq}`,
+      kind: "thinking",
+      title: "思考过程",
+      detail: text,
+      status: "completed",
+      order: seq,
+      startedAt: createdAt,
+      finishedAt: createdAt,
+    });
+  };
 
   for (const entry of logs) {
     const seq = entry.seq ?? orderCounter++;
@@ -1094,6 +1123,7 @@ export function parseCliLogsToTrace(
             break;
           }
           case "tool_start": {
+            promotePendingNarration();
             const toolExec: ToolExecution = {
               id: action.id,
               name: action.name,
@@ -1114,6 +1144,7 @@ export function parseCliLogsToTrace(
             break;
           }
           case "tool_end": {
+            promotePendingNarration();
             const existingIdx = toolIndexById.get(action.id);
             const prevStep = existingIdx !== undefined ? steps[existingIdx] : undefined;
             const prevTool = prevStep?.tool;
@@ -1138,26 +1169,13 @@ export function parseCliLogsToTrace(
             }
             break;
           }
-          case "error": {
-            const clean = action.message.trim();
-            if (clean && !seenErrors.has(clean)) {
-              seenErrors.add(clean);
-              steps.push({
-                id: `log-error-${seq}`,
-                kind: "error",
-                title: "执行报错",
-                detail: clean,
-                error: clean,
-                status: "failed",
-                order: seq,
-                startedAt: entry.createdAt,
-                finishedAt: entry.createdAt,
-              });
+          case "text_delta":
+            if (action.isAgentMessage && action.text.trim()) {
+              pendingNarration = { text: action.text.trim(), seq, createdAt: entry.createdAt };
             }
             break;
-          }
+          case "error":
           case "turn_start":
-          case "text_delta":
           case "final_result":
             break;
         }
@@ -1165,35 +1183,13 @@ export function parseCliLogsToTrace(
       continue;
     }
 
-    // Non-structured stdout/stderr line
+    // Raw stderr is process-level diagnostics (Rust tracing, approval notices, etc.),
+    // never an agent execution step. Truncated JSONL frames are also skipped.
+    if (entry.stream === "stderr") continue;
     if (isNoiseLogLine(rawLine)) continue;
     const cleaned = stripAnsi(rawLine).trim();
-    if (!cleaned) continue;
-    if (entry.stream === "stderr") {
-      const unwrapped = unwrapStructuredError(cleaned);
-      if (unwrapped && !isNoiseLogLine(unwrapped)) {
-        plainStderrLines.push(unwrapped);
-      }
-    } else {
-      plainStdoutLines.push(cleaned);
-    }
-  }
-
-  // Add non-noise stderr as error/notice if not already covered by structured errors
-  if (plainStderrLines.length > 0) {
-    const uniqueStderr = plainStderrLines.filter((line) => !seenErrors.has(line));
-    if (uniqueStderr.length > 0) {
-      const joined = uniqueStderr.join("\n");
-      steps.push({
-        id: "log-stderr",
-        kind: "error",
-        title: "终端诊断输出",
-        detail: joined,
-        error: joined,
-        status: "failed",
-        order: orderCounter++,
-      });
-    }
+    if (!cleaned || TRUNCATED_JSON_FRAME_RE.test(cleaned)) continue;
+    plainStdoutLines.push(cleaned);
   }
 
   // For plain-text CLIs (no structured JSONL), attach terminal output if it adds info beyond final reply
@@ -1271,21 +1267,9 @@ export function buildRunExecutionTrace(
     ? parseCliLogsToTrace(cliLogs, finalReplyText)
     : undefined;
 
-  // Prefer structured run steps when available; augment or fall back to parsed CLI logs
-  // (especially for historical runs recorded before structured persistence, or error details).
-  let steps = runSteps;
-  if (fromLogs) {
-    if (runSteps.length === 0) {
-      steps = fromLogs.steps;
-    } else {
-      // Append any structured error / plan steps from logs not represented in runSteps
-      const existingErrors = new Set(runSteps.filter((s) => s.kind === "error").map((s) => s.detail));
-      const extraErrors = fromLogs.steps.filter((s) => s.kind === "error" && s.detail && !existingErrors.has(s.detail));
-      if (extraErrors.length > 0) {
-        steps = [...runSteps, ...extraErrors];
-      }
-    }
-  }
+  // Prefer structured run steps when available; fall back to parsed CLI logs for
+  // historical runs recorded before structured persistence.
+  let steps = runSteps.length > 0 ? runSteps : (fromLogs?.steps ?? []);
 
   // If still running and no active step yet, include a clean live thinking indicator
   if (running && !steps.some((s) => s.status === "running") && phase !== "answer") {
@@ -1334,14 +1318,9 @@ export function formatElapsedDuration(seconds: number): string {
 
 export function hasMeaningfulExecutionSteps(
   trace: ParsedExecutionTrace,
-  runStatus?: Run["status"],
+  _runStatus?: Run["status"],
 ): boolean {
-  return trace.steps.some((step) => {
-    // Failed runs already render a dedicated error disclosure below; only show the
-    // execution trace when real intermediate steps (thinking, commands, edits, tools) ran.
-    if (step.kind === "error" && runStatus === "failed") return false;
-    return true;
-  });
+  return trace.steps.some((step) => step.kind !== "error");
 }
 
 export function summarizeExecutionTrace(
