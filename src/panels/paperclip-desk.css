@@ -5034,8 +5034,7 @@ button.pp-list-row[aria-selected="true"],
 
 .pp-task-thread-composer {
   flex: none;
-  padding: 12px 32px 18px;
-  border-top: 1px solid var(--pp-hairline);
+  padding: 6px 32px 18px;
   background: var(--pp-paper-bg);
 }
 
