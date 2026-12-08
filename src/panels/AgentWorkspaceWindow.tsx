@@ -1170,27 +1170,6 @@ export function AgentWorkspaceWindow({
     window.setTimeout(() => setCopiedMsgId((prev) => (prev === msgId ? null : prev)), 1500);
   }, []);
 
-  const handleSaveReplyAsDoc = useCallback(async (runId: string, text: string) => {
-    if (!text.trim()) return;
-    const firstHeading = text.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean) ?? "方案文档";
-    const looksLikePlan = /计划|方案|步骤|plan|roadmap|里程碑/i.test(firstHeading);
-    try {
-      const saved = await workspaceRpc<MatterDocument>("doc_upsert", {
-        channelId: currentChannel?.id ?? DEFAULT_SECRETARY_CHANNEL_ID,
-        docKey: looksLikePlan ? "plan" : `note-${runId.slice(0, 8)}.md`,
-        title: looksLikePlan ? firstHeading.slice(0, 48) : `${firstHeading.slice(0, 36)}.md`,
-        kind: looksLikePlan ? "plan" : "doc",
-        content: text,
-        sourceRunId: runId,
-        authorType: "user",
-        summary: "从秘书回复沉淀到侧栏文档",
-      });
-      await loadBundle();
-      openDocumentInSidebar(saved);
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  }, [currentChannel?.id, loadBundle, openDocumentInSidebar]);
   const activeMatterCount = useMemo(
     () => matters.filter((m) => (
       m.matterPhase === "triaged" || m.matterPhase === "planning" || m.matterPhase === "running"
@@ -1875,16 +1854,6 @@ export function AgentWorkspaceWindow({
                                           >
                                             {copiedMsgId === msg.id ? "已复制" : "复制"}
                                           </button>
-                                          {msg.text.trim().length > 40 && (
-                                            <button
-                                              type="button"
-                                              className="pp-msg-action-btn"
-                                              title="将此回复保存为右侧计划/文档"
-                                              onClick={() => { void handleSaveReplyAsDoc(run.id, msg.text); }}
-                                            >
-                                              存为侧栏文档
-                                            </button>
-                                          )}
                                         </div>
                                       </div>
                                     )}
