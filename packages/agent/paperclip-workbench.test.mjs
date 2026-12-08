@@ -14,7 +14,7 @@ function tempDir(t) {
   return dir;
 }
 
-test("supports Paperclip goals with task progress rollups, org hierarchy, capability grants, and activity feed", (t) => {
+test("supports Paperclip org hierarchy, tasks, capability grants, and activity feed", (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
   seedTestTeam(store.workspace);
@@ -32,29 +32,13 @@ test("supports Paperclip goals with task progress rollups, org hierarchy, capabi
   assert.equal(coder.reportsToAgentId, "agent:coordinator");
   assert.ok(coder.contextRules?.resources.includes("code"));
 
-  // Goal CRUD + task rollup
-  const goal = engine.handle("goal_upsert", {
-    title: "Q1 发布桌面版 Keyline 指挥台",
-    description: "完成纯 Paperclip 多智能体控制台与规则路由",
-    ownerAgentId: "agent:coordinator",
-  });
-  assert.equal(goal.status, "active");
-  assert.equal(goal.totalTasks, 0);
-
   const task = store.createBackgroundTask({
-    requestId: "goal-task-1",
+    requestId: "workbench-task-1",
     title: "实现规则路由单测",
     text: "为随境菜单补充资源到 Agent 路由单测",
     assigneeAgentId: "agent:coder",
-    goalId: goal.id,
   });
-  assert.equal(task.goalId, goal.id);
-
-  const goalsAfterTask = engine.handle("goals_list", {});
-  const updatedGoal = goalsAfterTask.find((g) => g.id === goal.id);
-  assert.equal(updatedGoal.totalTasks, 1);
-  assert.equal(updatedGoal.runningTasks, 1);
-  assert.equal(updatedGoal.completedTasks, 0);
+  assert.equal(task.assigneeAgentId, "agent:coder");
 
   // Capability grants toggle
   const granted = engine.handle("agent_set_extensions", {
@@ -68,14 +52,8 @@ test("supports Paperclip goals with task progress rollups, org hierarchy, capabi
   assert.ok(feed.some((item) => item.kind === "task" && item.taskId === task.id));
 
   const bundle = engine.handle("channel_workspace_bundle", {});
-  assert.ok(Array.isArray(bundle.goals) && bundle.goals.some((g) => g.id === goal.id));
   assert.ok(Array.isArray(bundle.allTasks) && bundle.allTasks.some((x) => x.id === task.id));
   assert.ok(Array.isArray(bundle.activity));
-
-  // Delete goal unlinks task safely
-  const deleted = engine.handle("goal_delete", { id: goal.id });
-  assert.deepEqual(deleted, { deleted: true });
-  assert.equal(store.background.findTask(task.id)?.goalId, undefined);
 });
 
 test("routes right-click context resources to matching agents by rules", (t) => {

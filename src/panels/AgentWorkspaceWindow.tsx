@@ -9,7 +9,7 @@ import {
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
-  BackgroundTask, Channel, ExtensionHandoff, GoalRecord, GoalStatus, InboxItem, LightBrainConfig,
+  BackgroundTask, Channel, ExtensionHandoff, InboxItem, LightBrainConfig,
   MailboxMessage, MatterDocument, MatterSummary, MatterXray, Organization,
   Run, RuntimeProviderRecord, Snapshot, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
@@ -22,7 +22,7 @@ import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentRunError } from "./AgentRunError";
 import {
-  agentCode, agentTone, DecisionCard, GoalsTasksView, MATTER_PHASE_META, SettingsView,
+  agentCode, agentTone, DecisionCard, MATTER_PHASE_META, SettingsView, TasksView,
   type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
 import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
@@ -76,7 +76,6 @@ interface WorkspaceBundle {
   lightBrain: LightBrainConfig;
   approvals: ApprovalRequest[];
   mailbox: MailboxMessage[];
-  goals?: GoalRecord[];
   matters?: MatterSummary[];
   allTasks?: BackgroundTask[];
   schedules?: TaskSchedule[];
@@ -299,7 +298,7 @@ export function AgentWorkspaceWindow({
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
-  const [modal, setModal] = useState<"task" | "goal" | "schedule" | null>(null);
+  const [modal, setModal] = useState<"task" | "schedule" | null>(null);
 
   // Partner workspace state
   const [pendingCreatePartner, setPendingCreatePartner] = useState(false);
@@ -309,15 +308,7 @@ export function AgentWorkspaceWindow({
   // Task form state
   const [taskText, setTaskText] = useState("");
   const [taskAssigneeId, setTaskAssigneeId] = useState("");
-  const [taskGoalId, setTaskGoalId] = useState("");
   const [submittingTask, setSubmittingTask] = useState(false);
-
-  // Goal form state
-  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
-  const [goalTitle, setGoalTitle] = useState("");
-  const [goalDesc, setGoalDesc] = useState("");
-  const [goalStatus, setGoalStatus] = useState<GoalStatus>("active");
-  const [goalOwnerId, setGoalOwnerId] = useState("");
 
   // Schedule form state
   const [schedTitle, setSchedTitle] = useState("");
@@ -910,19 +901,9 @@ export function AgentWorkspaceWindow({
     setSection("team");
   };
 
-  const openNewGoalModal = (existing?: GoalRecord) => {
-    setEditingGoalId(existing?.id ?? null);
-    setGoalTitle(existing?.title ?? "");
-    setGoalDesc(existing?.description ?? "");
-    setGoalStatus(existing?.status ?? "active");
-    setGoalOwnerId(existing?.ownerAgentId ?? (bundle?.agents?.[0]?.id ?? ""));
-    setModal("goal");
-  };
-
-  const openNewTaskModal = (assigneeId?: string, goalId?: string) => {
+  const openNewTaskModal = (assigneeId?: string) => {
     setTaskText("");
     setTaskAssigneeId(assigneeId ?? "");
-    setTaskGoalId(goalId ?? "");
     setSubmittingTask(false);
     setModal("task");
   };
@@ -991,7 +972,6 @@ export function AgentWorkspaceWindow({
         text,
         ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
         ...(taskAssigneeId ? { ownerAgentId: taskAssigneeId } : {}),
-        ...(taskGoalId ? { goalId: taskGoalId } : {}),
       });
       setModal(null);
       setSelectedTaskId(created.task.id);
@@ -1004,26 +984,6 @@ export function AgentWorkspaceWindow({
       setError(errorText(failure));
     } finally {
       setSubmittingTask(false);
-    }
-  };
-
-  const submitGoalForm = async (event?: FormEvent) => {
-    event?.preventDefault();
-    if (!goalTitle.trim()) return;
-    try {
-      await workspaceRpc<GoalRecord>("goal_upsert", {
-        ...(editingGoalId ? { id: editingGoalId } : {}),
-        ...(activeOrgId ? { orgId: activeOrgId } : {}),
-        title: goalTitle.trim(),
-        description: goalDesc.trim(),
-        status: goalStatus,
-        ...(goalOwnerId ? { ownerAgentId: goalOwnerId } : {}),
-      });
-      setModal(null);
-      setEditingGoalId(null);
-      await loadBundle();
-    } catch (failure) {
-      setError(errorText(failure));
     }
   };
 
@@ -1142,8 +1102,6 @@ export function AgentWorkspaceWindow({
       : "offline";
 
   const selectedTaskAssignee = activeAgents.find((a) => a.id === taskAssigneeId);
-  const selectedTaskGoal = (bundle?.goals ?? []).find((g) => g.id === taskGoalId);
-  const selectedGoalOwner = (bundle?.agents ?? []).find((a) => a.id === goalOwnerId);
   const selectedSchedAgent = (bundle?.agents ?? []).find((a) => a.id === schedAgentId);
 
   useEffect(() => {
@@ -1390,8 +1348,7 @@ export function AgentWorkspaceWindow({
         )}
 
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && !xrayMatterId && (
-          <GoalsTasksView
-            goals={bundle?.goals ?? []}
+          <TasksView
             matters={matters}
             agents={bundle?.agents ?? []}
             schedules={bundle?.schedules ?? []}
@@ -1402,17 +1359,7 @@ export function AgentWorkspaceWindow({
             onResolveApproval={(id, status, chosenOptionId, note) => {
               void resolveApproval(id, status, chosenOptionId, note);
             }}
-            onOpenNewGoal={() => openNewGoalModal()}
-            onEditGoal={(g) => openNewGoalModal(g)}
-            onToggleGoalStatus={(g) => {
-              const nextStatus: GoalStatus = g.status === "completed" ? "active" : "completed";
-              void workspaceRpc("goal_upsert", {
-                id: g.id, title: g.title, description: g.description, status: nextStatus, ownerAgentId: g.ownerAgentId,
-              }).then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
-            onDeleteGoal={(id) => {
-              void workspaceRpc("goal_delete", { id }).then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
+            onCreateTask={(assigneeId) => openNewTaskModal(assigneeId)}
             onCreateSchedule={() => openNewScheduleModal()}
             onToggleSchedule={(scheduleId, enabled) => {
               void invoke("agent_schedule_set_enabled", { scheduleId, enabled })
@@ -2057,59 +2004,6 @@ export function AgentWorkspaceWindow({
         </Modal>
       )}
 
-      {/* Goal Create / Edit Modal */}
-      {modal === "goal" && (
-        <Modal open className="agent-form-modal"
-          title={editingGoalId ? "编辑目标" : "新建高层目标"}
-          description="将具体任务关联到目标，指挥台自动汇总完成进度与交付状态。"
-          onCancel={() => { setModal(null); setEditingGoalId(null); }}
-          actions={(
-            <>
-              <Button variant="text" onClick={() => { setModal(null); setEditingGoalId(null); }}>取消</Button>
-              <Button variant="filled" className="agent-modal-primary" disabled={!goalTitle.trim()}
-                onClick={() => { void submitGoalForm(); }}>
-                {editingGoalId ? "保存修改" : "创建目标"}
-              </Button>
-            </>
-          )}>
-          <form className="agent-modal-form" onSubmit={(e) => { void submitGoalForm(e); }}>
-            <div className="agent-modal-field">
-              <label htmlFor="goal-title">目标标题</label>
-              <TextField id="goal-title" required autoFocus value={goalTitle} placeholder="例如：Q2 产品发布准备"
-                onChange={(e) => setGoalTitle(e.target.value)} />
-            </div>
-            <div className="agent-modal-grid">
-              <div className="agent-modal-field">
-                <label htmlFor="goal-owner">负责伙伴</label>
-                <CapsuleSelect id="goal-owner" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedGoalOwner ? selectedGoalOwner.name : "选择负责人"}
-                  value={goalOwnerId}
-                  onChange={(e) => setGoalOwnerId(e.target.value)}>
-                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                </CapsuleSelect>
-              </div>
-              <div className="agent-modal-field">
-                <label htmlFor="goal-status">目标状态</label>
-                <CapsuleSelect id="goal-status" className="agent-modal-select" variant="compact"
-                  selectedLabel={goalStatus === "active" ? "进行中" : goalStatus === "paused" ? "已暂停" : "已完成"}
-                  value={goalStatus}
-                  onChange={(e) => setGoalStatus(e.target.value as GoalStatus)}>
-                  <option value="active">进行中</option>
-                  <option value="paused">已暂停</option>
-                  <option value="completed">已完成</option>
-                </CapsuleSelect>
-              </div>
-            </div>
-            <div className="agent-modal-field">
-              <label htmlFor="goal-desc">目标背景与验收标准</label>
-              <textarea id="goal-desc" className="keyline-input agent-modal-textarea" rows={3}
-                value={goalDesc} placeholder="清晰说明完成标志与关键约束…"
-                onChange={(e) => setGoalDesc(e.target.value)} />
-            </div>
-          </form>
-        </Modal>
-      )}
-
       {/* Minimalist Quick Task Modal (Single Prompt Input + Optional Quiet Chips) */}
       {modal === "task" && (
         <Modal
@@ -2132,20 +2026,6 @@ export function AgentWorkspaceWindow({
                   >
                     <option value="">自动指派</option>
                     {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                  </CapsuleSelect>
-                )}
-                {(bundle?.goals ?? []).length > 0 && (
-                  <CapsuleSelect
-                    id="task-goal"
-                    className="pp-quick-task-chip"
-                    variant="compact"
-                    aria-label="关联目标"
-                    selectedLabel={selectedTaskGoal ? selectedTaskGoal.title : "关联目标"}
-                    value={taskGoalId}
-                    onChange={(e) => setTaskGoalId(e.target.value)}
-                  >
-                    <option value="">不关联目标</option>
-                    {(bundle?.goals ?? []).map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
                   </CapsuleSelect>
                 )}
               </div>

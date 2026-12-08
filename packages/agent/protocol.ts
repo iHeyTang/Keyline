@@ -331,33 +331,6 @@ export interface AgentContextRules {
   promptTemplate?: string;
 }
 
-export type GoalStatus = "active" | "paused" | "completed" | "archived";
-
-export interface GoalRecord {
-  id: string;
-  orgId?: string;
-  title: string;
-  description: string;
-  status: GoalStatus;
-  ownerAgentId?: string;
-  parentGoalId?: string;
-  totalTasks: number;
-  completedTasks: number;
-  runningTasks: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface GoalInput {
-  id?: string;
-  orgId?: string;
-  title: string;
-  description?: string;
-  status?: GoalStatus;
-  ownerAgentId?: string;
-  parentGoalId?: string;
-}
-
 export interface ActivityFeedItem {
   id: string;
   kind: "task" | "approval" | "review" | "mail";
@@ -817,7 +790,6 @@ export interface BackgroundTask {
   creatorAgentId?: string;
   reviewerAgentId?: string;
   parentTaskId?: string;
-  goalId?: string;
   taskKind?: TaskKind;
   rootTaskId?: string;
   ownerAgentId?: string;

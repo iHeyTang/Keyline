@@ -1313,50 +1313,8 @@ button.pp-list-row[aria-selected="true"],
 }
 
 /* ============================================================================
-   Lightweight Goal Filter Chips & Shared Inline Controls
+   Shared Inline Controls
    ============================================================================ */
-
-.pp-goals-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 10px 28px 0;
-}
-
-.pp-goal-chip {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 27px;
-  padding: 0 10px;
-  border: 1px solid var(--pp-hairline);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--keyline-text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-  transition: background-color 100ms ease, border-color 100ms ease, color 100ms ease;
-}
-
-.pp-goal-chip:hover {
-  background: var(--pp-row-hover);
-  color: var(--keyline-text-primary);
-}
-
-.pp-goal-chip[data-selected="true"] {
-  border-color: var(--pp-hairline-strong);
-  background: var(--pp-row-selected);
-  color: var(--keyline-text-primary);
-  font-weight: var(--keyline-font-weight-medium);
-}
-
-.pp-goal-chip-pct {
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--pp-ink-faint);
-}
 
 .pp-progress-bar {
   height: 3px;

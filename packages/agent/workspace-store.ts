@@ -12,7 +12,7 @@ import {
   type BuiltinToolSyncItem,
   type Channel, type ChannelGuardrails, type ChannelInput, type ChannelKind, type ChannelMember,
   type ChannelMemberInput, type ChannelRole, type ChannelSession, type ChannelSessionStatus,
-  type DecisionOption, type GoalInput, type GoalRecord, type GoalStatus,
+  type DecisionOption,
   type LightBrainConfig, type LightBrainMode, type MailboxKind, type MailboxMessage, type MailboxMessageInput,
   type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentRevision, type MatterDocumentStatus, type MatterEdge,
@@ -45,7 +45,6 @@ const QUICK_ACTION_TRANSFORMS: QuickActionTransform[] = [
   "strip_formatting", "json_format", "json_minify", "url_decode", "url_encode",
 ];
 const QUICK_ACTION_ACCEPTS: QuickActionAcceptsInput[] = ["any", "text", "image", "none"];
-const GOAL_STATUSES: GoalStatus[] = ["active", "paused", "completed", "archived"];
 const CONTEXT_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "url"];
 
 function normalizeContextRules(value: unknown): AgentContextRules | undefined {
@@ -818,19 +817,6 @@ export class WorkspaceStore {
         updated_at INTEGER NOT NULL
       ) STRICT;
 
-      CREATE TABLE IF NOT EXISTS goals (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        description TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'completed', 'archived')),
-        owner_agent_id TEXT REFERENCES agents(id),
-        parent_goal_id TEXT REFERENCES goals(id) ON DELETE SET NULL,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      ) STRICT;
-
-      CREATE INDEX IF NOT EXISTS goals_status_idx ON goals(status, updated_at DESC);
-
       CREATE INDEX IF NOT EXISTS quick_actions_order_idx ON quick_actions(pinned DESC, sort_order ASC, created_at ASC);
 
       CREATE INDEX IF NOT EXISTS channels_activity_idx ON channels(archived, pinned DESC, last_activity_at DESC);
@@ -1056,13 +1042,14 @@ export class WorkspaceStore {
     };
     ensureOrgCol("agents");
     ensureOrgCol("channels");
-    ensureOrgCol("goals");
     ensureOrgCol("matter_documents");
+    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'goals'").get()) {
+      this.db.exec("UPDATE goals SET parent_goal_id = NULL; DROP TABLE IF EXISTS goals;");
+    }
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
       CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
       CREATE INDEX IF NOT EXISTS channels_org_idx ON channels(org_id, archived, pinned DESC, last_activity_at DESC);
-      CREATE INDEX IF NOT EXISTS goals_org_idx ON goals(org_id, status, updated_at DESC);
       CREATE INDEX IF NOT EXISTS matter_docs_org_idx ON matter_documents(org_id, updated_at DESC);
     `);
   }
@@ -1146,10 +1133,9 @@ export class WorkspaceStore {
 
     const runCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM runs").get() as { n: number } | undefined)?.n ?? 0);
     const taskCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM background_tasks").get() as { n: number } | undefined)?.n ?? 0);
-    const goalCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM goals").get() as { n: number } | undefined)?.n ?? 0);
     const customAgentCount = Number((this.db.prepare("SELECT COUNT(*) AS n FROM agents WHERE is_builtin = 0").get() as { n: number } | undefined)?.n ?? 0);
 
-    if (runCount === 0 && taskCount === 0 && goalCount === 0 && customAgentCount === 0) {
+    if (runCount === 0 && taskCount === 0 && customAgentCount === 0) {
       return;
     }
 
@@ -1160,7 +1146,6 @@ export class WorkspaceStore {
       .run(defaultOrgId, at, at);
     this.db.prepare("UPDATE agents SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
     this.db.prepare("UPDATE channels SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
-    this.db.prepare("UPDATE goals SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
     this.db.prepare("UPDATE background_tasks SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
     this.db.prepare("UPDATE task_schedules SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
     this.db.prepare("UPDATE matter_documents SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
@@ -2491,72 +2476,7 @@ export class WorkspaceStore {
     return { deleted: Number(result.changes) > 0 };
   }
 
-  // --- Paperclip Goals & Activity Feed ---
-
-  listGoals(includeArchived = false, orgId?: string): GoalRecord[] {
-    const conditions: string[] = [];
-    const params: string[] = [];
-    if (!includeArchived) conditions.push("g.status != 'archived'");
-    if (orgId) {
-      conditions.push("g.org_id = ?");
-      params.push(orgId);
-    }
-    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-    const rows = this.db.prepare(`SELECT g.*,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter') AS total_tasks,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter' AND t.status = 'completed') AS completed_tasks,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter' AND t.status IN ('running', 'queued')) AS running_tasks
-      FROM goals g ${where}
-      ORDER BY CASE g.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 WHEN 'completed' THEN 2 ELSE 3 END, g.updated_at DESC`)
-      .all(...params) as unknown as GoalRow[];
-    return rows.map(goalFromRow);
-  }
-
-  getGoal(id: string): GoalRecord {
-    const cleanId = assertId(id, "目标标识");
-    const row = this.db.prepare(`SELECT g.*,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter') AS total_tasks,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter' AND t.status = 'completed') AS completed_tasks,
-      (SELECT COUNT(*) FROM background_tasks t WHERE t.goal_id = g.id AND t.task_kind = 'matter' AND t.status IN ('running', 'queued')) AS running_tasks
-      FROM goals g WHERE g.id = ?`).get(cleanId) as unknown as GoalRow | undefined;
-    if (!row) throw new Error("找不到这个目标。");
-    return goalFromRow(row);
-  }
-
-  upsertGoal(input: GoalInput, at = Date.now()): GoalRecord {
-    const id = input.id ? assertId(input.id, "目标标识") : `goal:${randomUUID().slice(0, 10)}`;
-    const title = assertText(input.title, "目标标题", 160);
-    const description = assertText(input.description ?? "", "目标描述", 2_000, true);
-    const status = input.status ?? "active";
-    if (!GOAL_STATUSES.includes(status)) throw new Error("目标状态无效。");
-    const ownerAgentId = input.ownerAgentId ? assertId(input.ownerAgentId, "负责智能体标识") : null;
-    const ownerAgent = ownerAgentId ? this.getAgent(ownerAgentId) : undefined;
-    const existingGoal = this.db.prepare("SELECT org_id FROM goals WHERE id = ?").get(id) as { org_id?: string | null } | undefined;
-    const finalOrgId = input.orgId !== undefined
-      ? (input.orgId ? assertId(input.orgId, "组织标识") : null)
-      : (existingGoal?.org_id ?? ownerAgent?.orgId ?? null);
-    if (finalOrgId) this.getOrganization(finalOrgId);
-    const parentGoalId = input.parentGoalId && input.parentGoalId !== id
-      ? assertId(input.parentGoalId, "上级目标标识")
-      : null;
-    this.db.prepare(`INSERT INTO goals
-      (id, org_id, title, description, status, owner_agent_id, parent_goal_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        org_id = COALESCE(excluded.org_id, goals.org_id),
-        title = excluded.title, description = excluded.description, status = excluded.status,
-        owner_agent_id = excluded.owner_agent_id, parent_goal_id = excluded.parent_goal_id,
-        updated_at = excluded.updated_at`)
-      .run(id, finalOrgId, title, description, status, ownerAgentId, parentGoalId, at, at);
-    return this.getGoal(id);
-  }
-
-  deleteGoal(id: string): { deleted: boolean } {
-    const cleanId = assertId(id, "目标标识");
-    this.db.prepare("UPDATE background_tasks SET goal_id = NULL WHERE goal_id = ?").run(cleanId);
-    const result = this.db.prepare("DELETE FROM goals WHERE id = ?").run(cleanId);
-    return { deleted: Number(result.changes) > 0 };
-  }
+  // --- Activity Feed ---
 
   listActivityFeed(limit = 40, orgId?: string): ActivityFeedItem[] {
     const cap = Math.max(1, Math.min(100, limit));
@@ -3096,38 +3016,6 @@ export class WorkspaceStore {
     const rows = this.db.prepare("SELECT item_id FROM inbox_dismissals").all() as unknown as { item_id: string }[];
     return new Set(rows.map((r) => r.item_id));
   }
-}
-
-interface GoalRow {
-  id: string;
-  org_id?: string | null;
-  title: string;
-  description: string;
-  status: GoalStatus;
-  owner_agent_id: string | null;
-  parent_goal_id: string | null;
-  total_tasks: number;
-  completed_tasks: number;
-  running_tasks: number;
-  created_at: number;
-  updated_at: number;
-}
-
-function goalFromRow(row: GoalRow): GoalRecord {
-  return {
-    id: row.id,
-    ...(row.org_id ? { orgId: row.org_id } : {}),
-    title: row.title,
-    description: row.description,
-    status: row.status,
-    ...(row.owner_agent_id ? { ownerAgentId: row.owner_agent_id } : {}),
-    ...(row.parent_goal_id ? { parentGoalId: row.parent_goal_id } : {}),
-    totalTasks: Number(row.total_tasks ?? 0),
-    completedTasks: Number(row.completed_tasks ?? 0),
-    runningTasks: Number(row.running_tasks ?? 0),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
 }
 
 interface QuickActionRow {

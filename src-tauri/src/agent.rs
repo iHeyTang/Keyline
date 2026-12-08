@@ -106,7 +106,6 @@ pub(crate) struct BackgroundRequest {
     title: Option<String>,
     assignee_agent_id: Option<String>,
     reviewer_agent_id: Option<String>,
-    goal_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -823,9 +822,6 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "quick_action_delete",
     "launcher_pins_get",
     "launcher_pins_set",
-    "goals_list",
-    "goal_upsert",
-    "goal_delete",
     "activity_feed",
     "agent_set_extensions",
     "agent_set_secretary",
@@ -1244,7 +1240,6 @@ pub(crate) async fn agent_task_submit(window: WebviewWindow, request: Background
         title,
         assignee_agent_id,
         reviewer_agent_id,
-        goal_id,
     } = request;
     message.validate()?;
     if title.as_ref().is_some_and(|title| title.len() > 480) {
@@ -1283,9 +1278,6 @@ pub(crate) async fn agent_task_submit(window: WebviewWindow, request: Background
         }
         if let Some(reviewer) = reviewer_agent_id {
             args["reviewerAgentId"] = json!(reviewer);
-        }
-        if let Some(goal_id) = goal_id {
-            args["goalId"] = json!(goal_id);
         }
         let response = agent.call_client(&client, "background_submit", args)?;
         agent.consume_attachments(&message.attachments);

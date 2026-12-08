@@ -912,7 +912,7 @@ export class AgentStore {
     };
   }
 
-  listMatters(filter: { orgId?: string; phase?: MatterPhase; goalId?: string; channelId?: string; limit?: number } = {}): MatterSummary[] {
+  listMatters(filter: { orgId?: string; phase?: MatterPhase; channelId?: string; limit?: number } = {}): MatterSummary[] {
     return this.background.listMatters(filter).map((t) => this.buildMatterSummary(t, true));
   }
 
@@ -1642,7 +1642,7 @@ export class AgentStore {
 
   /**
    * Permanently deletes an organization, all of its SQLite rows (agents, channels,
-   * messages, runs, tasks, goals, docs, schedules, approvals, mailbox, artifacts,
+   * messages, runs, tasks, docs, schedules, approvals, mailbox, artifacts,
    * org/agent-private memories), its Keyline internal state directory
    * (`<dataDir>/runtime-state/orgs/<folder>`), and its managed workspace directory
    * (`<dataDir>/workspaces/<folder>`, never touching user-bound external folders).
@@ -1688,7 +1688,6 @@ export class AgentStore {
     this.transaction(() => {
       const agentIds = toIdList(this.db.prepare("SELECT id FROM agents WHERE org_id = ?").all(cleanId));
       const channelIds = toIdList(this.db.prepare("SELECT id FROM channels WHERE org_id = ?").all(cleanId));
-      const goalIds = toIdList(this.db.prepare("SELECT id FROM goals WHERE org_id = ?").all(cleanId));
 
       const taskIdSet = new Set<string>(toIdList(this.db.prepare("SELECT id FROM background_tasks WHERE org_id = ?").all(cleanId)));
       if (channelIds.length) {
@@ -1843,7 +1842,7 @@ export class AgentStore {
         WHERE NOT EXISTS (SELECT 1 FROM memory_task_runs mtr WHERE mtr.task_id = memory_tasks.id)
           AND NOT EXISTS (SELECT 1 FROM memory_episodes me WHERE me.task_id = memory_tasks.id)`);
 
-      // 5. Run child records, messages, runs, tasks, schedules, goals
+      // 5. Run child records, messages, runs, tasks, schedules
       deleteByIds("events", "run_id", runIds);
       deleteByIds("checkpoints", "run_id", runIds);
       deleteByIds("tool_executions", "run_id", runIds);
@@ -1860,9 +1859,6 @@ export class AgentStore {
       nullifyByIds("background_tasks", "root_task_id", taskIds);
       deleteByIds("background_tasks", "id", taskIds);
       deleteByIds("task_schedules", "id", scheduleIds);
-
-      nullifyByIds("goals", "parent_goal_id", goalIds);
-      deleteByIds("goals", "id", goalIds);
 
       // 6. Channels, members, sessions, quick actions refs, agents, organization
       deleteByIds("channel_sessions", "channel_id", channelIds);

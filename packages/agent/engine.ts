@@ -22,7 +22,7 @@ import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT,
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type GoalInput, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
@@ -546,7 +546,6 @@ export class AgentEngine {
           mailbox: hasActiveChannel ? this.store.workspace.listMail({ channelId: activeChannel, limit: 50 }) : [],
           quickActions: this.store.workspace.listQuickActions(),
           launcherPins: this.store.workspace.getLauncherPins(),
-          goals: this.store.workspace.listGoals(false, orgScope),
           matters: this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 }),
           allTasks: this.store.listAllBackgroundTasks(80, orgScope),
           schedules: this.store.listTaskSchedules(undefined, orgScope),
@@ -708,7 +707,6 @@ export class AgentEngine {
         return this.store.listMatters({
           ...(orgId ? { orgId } : {}),
           ...(typeof args.phase === "string" ? { phase: args.phase as MatterPhase } : {}),
-          ...(typeof args.goalId === "string" && args.goalId.trim() ? { goalId: args.goalId.trim() } : {}),
           ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
           ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
         });
@@ -754,7 +752,6 @@ export class AgentEngine {
         const explicitSummary = typeof args.bossSummary === "string" && args.bossSummary.trim()
           ? boundText(args.bossSummary.trim(), 180)
           : undefined;
-        const goalId = typeof args.goalId === "string" && args.goalId.trim() ? args.goalId.trim() : undefined;
         const sourceRunId = typeof args.sourceRunId === "string" && args.sourceRunId.trim() ? args.sourceRunId.trim() : undefined;
         const reviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
           ? args.reviewerAgentId.trim() : undefined;
@@ -779,7 +776,6 @@ export class AgentEngine {
             taskKind: "matter",
             matterPhase: "planning",
             bossSummary: explicitSummary ?? boundText(decision.reason, 180),
-            ...(goalId ? { goalId } : {}),
             ...(sourceRunId ? { sourceRunId } : {}),
             ...(reviewerAgentId ? { reviewerAgentId } : {}),
           });
@@ -830,24 +826,6 @@ export class AgentEngine {
           validation(args.taskId, "事项标识", 64),
           validation(args.instruction, "补充指示", MAX_TEXT_BYTES),
         );
-      }
-      case "goals_list": {
-        const orgId = typeof args.orgId === "string" && args.orgId.trim()
-          ? args.orgId.trim()
-          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
-        return this.store.workspace.listGoals(Boolean(args.includeArchived), orgId);
-      }
-      case "goal_upsert": {
-        const input = args as unknown as GoalInput;
-        const orgId = input.orgId ?? (this.store.workspace.getActiveOrganizationId() ?? undefined);
-        const saved = this.store.workspace.upsertGoal(orgId ? { ...input, orgId } : input);
-        this.publish(this.snapshot());
-        return saved;
-      }
-      case "goal_delete": {
-        const res = this.store.workspace.deleteGoal(validation(args.id, "目标标识", 64));
-        this.publish(this.snapshot());
-        return res;
       }
       case "activity_feed": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
@@ -973,7 +951,6 @@ export class AgentEngine {
           ...(typeof args.creatorAgentId === "string" ? { creatorAgentId: args.creatorAgentId } : {}),
           ...(reviewerAgentId ? { reviewerAgentId } : {}),
           ...(typeof args.parentTaskId === "string" ? { parentTaskId: args.parentTaskId } : {}),
-          ...(typeof args.goalId === "string" && args.goalId.trim() ? { goalId: args.goalId.trim() } : {}),
           ...(typeof args.workspaceMode === "string" ? { workspaceMode: args.workspaceMode as "shared" | "isolated_dir" | "git_worktree" } : {}),
           ...(typeof args.workspacePath === "string" ? { workspacePath: args.workspacePath } : {}),
           ...(typeof args.maxReviewRounds === "number" ? { maxReviewRounds: args.maxReviewRounds } : {}),
@@ -2697,7 +2674,6 @@ export class AgentEngine {
           ownerAgentId: { type: "string", description: "Agent ID of the single Lead Owner responsible for the outcome." },
           collaboratorAgentIds: { type: "array", items: { type: "string" }, description: "Optional collaborating specialist agent IDs." },
           bossSummary: { type: "string", description: "1-line calm status summary shown on the Boss card." },
-          goalId: { type: "string", description: "Optional parent Goal ID." },
         }, ["title", "brief"]),
         replay: "never",
         execute: async (_id, raw, signal) => {
@@ -2737,7 +2713,6 @@ export class AgentEngine {
             taskKind: "matter",
             matterPhase: "planning",
             bossSummary,
-            ...(typeof args.goalId === "string" && args.goalId.trim() ? { goalId: args.goalId.trim() } : {}),
           });
           ws.sendMail({
             channelId: active.channelId,
