@@ -407,3 +407,143 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.match(md, /^---\nname: "test-skill"\n/);
   assert.match(md, /display-name: "测试技能"/);
 });
+
+test("any specialist partner in foreground chat can launch a background Matter via matter_create", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const org = store.workspace.upsertOrganization({ name: "视频工作室" });
+  const lead = store.workspace.upsertAgent({
+    orgId: org.id,
+    name: "幕僚长",
+    description: "统筹全局",
+  });
+  const motionDirector = store.workspace.upsertAgent({
+    orgId: org.id,
+    name: "动效导演",
+    description: "纯代码动效与视频剪辑",
+  });
+  assert.equal(Boolean(motionDirector.isSecretary), false);
+
+  const soloSpecialist = store.workspace.upsertAgent({
+    orgId: org.id,
+    name: "独立画师",
+    description: "独立出图",
+    mcpPolicy: { team: false },
+  });
+
+  const createdTasks = [];
+  const bridge = new LocalMcpBridge(store, {
+    hostCall: async () => ({}),
+    onTaskCreated: (taskId, channelId) => { createdTasks.push({ taskId, channelId }); },
+    onMailSent: () => {},
+    onSubmitReview: () => ({}),
+    requestApproval: async () => "approved",
+    listRunningAgentCounts: () => ({}),
+  });
+  t.after(() => bridge.close());
+
+  const dmChannel = store.workspace.ensureAgentDirectChannel(motionDirector);
+  const taskDir = join(dir, "task-dir");
+  const cwd = join(dir, "cwd");
+  mkdirSync(taskDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+
+  const fgRun = store.begin({
+    requestId: "motion-fg-chat",
+    text: "给我的频道做一个 5 秒竖屏片头",
+    channelId: dmChannel.id,
+    agentId: motionDirector.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "给我的频道做一个 5 秒竖屏片头");
+
+  const fgGrant = await bridge.issueToken({
+    runId: fgRun.id,
+    channelId: dmChannel.id,
+    agentId: motionDirector.id,
+    role: "worker",
+    agent: motionDirector,
+    taskDir,
+    cwd,
+  });
+
+  // 1. Non-secretary specialist gets matter_create in foreground chat
+  const tools = (await mcpPost(fgGrant.url, fgGrant.token, {
+    jsonrpc: "2.0", id: 1, method: "tools/list",
+  })).json.result.tools.map((x) => x.name);
+  assert.ok(tools.includes("matter_create"));
+
+  // 2. Calling matter_create without ownerAgentId defaults to the specialist itself
+  const createRes = await mcpPost(fgGrant.url, fgGrant.token, {
+    jsonrpc: "2.0", id: 2, method: "tools/call",
+    params: {
+      name: "matter_create",
+      arguments: {
+        title: "制作 5 秒竖屏频道片头",
+        brief: "生成 1080x1920 30fps 5 秒代码动效片头，交付 MP4 成片与可编辑工程。",
+        bossSummary: "正在由动效导演制作 5 秒竖屏片头",
+      },
+    },
+  });
+  const created = JSON.parse(createRes.json.result.content[0].text);
+  assert.equal(created.ownerAgentId, motionDirector.id);
+  assert.equal(created.ownerName, "动效导演");
+  assert.equal(createdTasks.length, 1);
+
+  // 3. Explicit delegation to another partner also works
+  const delegatedRes = await mcpPost(fgGrant.url, fgGrant.token, {
+    jsonrpc: "2.0", id: 3, method: "tools/call",
+    params: {
+      name: "secretary_create_matter",
+      arguments: {
+        title: "规划季度内容日历",
+        brief: "整理未来 12 周视频选题与排期。",
+        ownerAgentId: lead.id,
+      },
+    },
+  });
+  const delegated = JSON.parse(delegatedRes.json.result.content[0].text);
+  assert.equal(delegated.ownerAgentId, lead.id);
+
+  // 4. Even a partner with team=false can start a background Matter for itself (cannot delegate to others)
+  const soloGrant = await bridge.issueToken({
+    runId: fgRun.id,
+    channelId: dmChannel.id,
+    agentId: soloSpecialist.id,
+    role: "worker",
+    agent: soloSpecialist,
+    taskDir,
+    cwd,
+  });
+  const soloRes = await mcpPost(soloGrant.url, soloGrant.token, {
+    jsonrpc: "2.0", id: 4, method: "tools/call",
+    params: {
+      name: "matter_create",
+      arguments: {
+        title: "绘制封面图",
+        brief: "生成 3 版频道封面方案",
+        ownerAgentId: lead.id,
+      },
+    },
+  });
+  const soloCreated = JSON.parse(soloRes.json.result.content[0].text);
+  assert.equal(soloCreated.ownerAgentId, soloSpecialist.id);
+
+  // 5. Inside a background task (grant.taskId set), matter_create is NOT exposed to avoid recursion
+  const bgGrant = await bridge.issueToken({
+    runId: fgRun.id,
+    channelId: dmChannel.id,
+    agentId: motionDirector.id,
+    taskId: created.matterId,
+    rootTaskId: created.matterId,
+    role: "leader",
+    agent: motionDirector,
+    taskDir,
+    cwd,
+  });
+  const bgTools = (await mcpPost(bgGrant.url, bgGrant.token, {
+    jsonrpc: "2.0", id: 5, method: "tools/list",
+  })).json.result.tools.map((x) => x.name);
+  assert.equal(bgTools.includes("matter_create"), false);
+});

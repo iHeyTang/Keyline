@@ -559,6 +559,13 @@ export function MatterXrayView({
                       <div className="pp-assistant-body">
                         <AgentMarkdown text={matter.task.result.text} incomplete={false} onOpenLink={onOpenLink} />
                       </div>
+                      {artifacts.length > 0 && (
+                        <div className="agent-artifacts">
+                          {artifacts.map((art) => (
+                            <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
+                          ))}
+                        </div>
+                      )}
                       <div className="pp-assistant-foot">
                         <div className="pp-assistant-actions">
                           <button
@@ -754,7 +761,7 @@ export function MatterXrayView({
                 ) : (
                   <div className="pp-xray-list">
                     {artifacts.map((art) => (
-                      <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
+                      <AgentArtifactCard key={art.id} artifact={art} inlineMedia={false} onOpenPreview={() => setPreviewArtifact(art)} />
                     ))}
                   </div>
                 )}
@@ -784,7 +791,7 @@ export function MatterXrayView({
       {previewArtifact && (
         <Modal
           open
-          className="agent-artifact-modal"
+          className="agent-artifact-modal agent-preview-modal"
           title={previewArtifact.name}
           onCancel={() => setPreviewArtifact(null)}
           actions={<Button variant="text" onClick={() => setPreviewArtifact(null)}>关闭</Button>}

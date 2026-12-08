@@ -1367,6 +1367,7 @@ pub fn run() {
             agent::agent_artifact_get,
             agent::agent_artifact_read,
             agent::agent_artifact_save,
+            agent::agent_artifact_open,
             extensions::extension_generate_text,
             extensions::extension_ai_configuration_key,
             extensions::extension_matcher_source,

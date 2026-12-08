@@ -1576,6 +1576,40 @@ struct ArtifactChunk {
     base64: String,
 }
 
+const SAFE_OPEN_ARTIFACT_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mov", "webm", "ogv",
+    "mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac",
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "heic", "heif", "tiff", "svg",
+    "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "xml", "yaml", "yml", "toml", "srt", "vtt", "log",
+    "docx", "pptx", "xlsx", "rtf", "zip",
+];
+
+fn read_artifact_bytes_blocking(app: &AppHandle, id: &str, expected_size: usize) -> Result<Vec<u8>, String> {
+    let agent = app.state::<AgentState>();
+    let mut bytes = Vec::with_capacity(expected_size);
+    while bytes.len() < expected_size {
+        let offset = bytes.len();
+        let chunk: ArtifactChunk = serde_json::from_value(agent.call(
+            app,
+            "artifact_read",
+            json!({ "id": id, "offset": offset, "length": ARTIFACT_CHUNK_SIZE }),
+        )?)
+        .map_err(|_| PROTOCOL_ERROR)?;
+        let data = STANDARD.decode(&chunk.base64).map_err(|_| PROTOCOL_ERROR)?;
+        let end = offset + data.len();
+        if chunk.offset != offset
+            || data.is_empty()
+            || data.len() > ARTIFACT_CHUNK_SIZE
+            || end > expected_size
+            || chunk.next_offset != (end < expected_size).then_some(end)
+        {
+            return Err(PROTOCOL_ERROR.into());
+        }
+        bytes.extend(data);
+    }
+    Ok(bytes)
+}
+
 #[tauri::command]
 pub(crate) async fn agent_artifact_save(
     window: WebviewWindow,
@@ -1601,30 +1635,49 @@ pub(crate) async fn agent_artifact_save(
         return Ok(false);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let agent = app.state::<AgentState>();
-        let mut bytes = Vec::with_capacity(artifact.size);
-        while bytes.len() < artifact.size {
-            let offset = bytes.len();
-            let chunk: ArtifactChunk = serde_json::from_value(agent.call(
-                &app,
-                "artifact_read",
-                json!({ "id": id, "offset": offset, "length": ARTIFACT_CHUNK_SIZE }),
-            )?)
-            .map_err(|_| PROTOCOL_ERROR)?;
-            let data = STANDARD.decode(&chunk.base64).map_err(|_| PROTOCOL_ERROR)?;
-            let end = offset + data.len();
-            if chunk.offset != offset
-                || data.is_empty()
-                || data.len() > ARTIFACT_CHUNK_SIZE
-                || end > artifact.size
-                || chunk.next_offset != (end < artifact.size).then_some(end)
-            {
-                return Err(PROTOCOL_ERROR.into());
-            }
-            bytes.extend(data);
-        }
+        let bytes = read_artifact_bytes_blocking(&app, &id, artifact.size)?;
         files::write_export(&path, &bytes)?;
         Ok(true)
+    })
+    .await
+    .map_err(|_| WORKER_ERROR)?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_artifact_open(window: WebviewWindow, id: String) -> Result<(), String> {
+    let app = launcher_only(&window)?;
+    if !valid_id(&id) {
+        return Err("附件标识无效。".into());
+    }
+    let artifact: Artifact =
+        serde_json::from_value(invoke(app.clone(), "artifact_get", json!({ "id": id })).await?)
+            .map_err(|_| PROTOCOL_ERROR)?;
+    if artifact.size > ARTIFACT_MAX_BYTES {
+        return Err("文件超出可预览的大小。".into());
+    }
+    let name = files::sanitize_name(&artifact.name);
+    let ext = std::path::Path::new(&name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err("出于安全考虑，此类型文件请先保存后再手动处理。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = read_artifact_bytes_blocking(&app, &id, artifact.size)?;
+        let dir = std::env::temp_dir().join("keyline-artifact-preview").join(&id);
+        std::fs::create_dir_all(&dir).map_err(|_| "无法创建临时预览目录。")?;
+        let target = dir.join(&name);
+        std::fs::write(&target, &bytes).map_err(|_| "无法写入临时预览文件。")?;
+        #[cfg(target_os = "macos")]
+        let opened = Command::new("/usr/bin/open")
+            .arg(&target)
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(target_os = "windows")]
+        let opened = crate::platform::open_app(&target).is_ok();
+        opened.then_some(()).ok_or_else(|| "无法使用系统应用打开该文件。".into())
     })
     .await
     .map_err(|_| WORKER_ERROR)?
