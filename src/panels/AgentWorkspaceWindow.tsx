@@ -51,7 +51,7 @@ import {
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
-export type DeskSection = "chat" | "inbox" | "tasks" | "team" | "settings";
+export type DeskSection = "chat" | "inbox" | "tasks" | "settings";
 
 export interface AgentWorkspaceProps {
   embedded?: boolean;
@@ -86,7 +86,7 @@ interface WorkspaceBundle {
 }
 
 interface WorkspaceOpenTarget {
-  section?: DeskSection | "dashboard" | "capabilities";
+  section?: DeskSection | "team" | "dashboard" | "capabilities";
   settingsPage?: SettingsPageId;
   channelId?: string;
   agentId?: string;
@@ -155,9 +155,10 @@ function deriveTaskTitleFromText(raw: string): string {
 }
 
 function normalizeSection(raw?: string | null): DeskSection {
-  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "team" || raw === "settings") {
+  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "settings") {
     return raw;
   }
+  if (raw === "team") return "chat";
   return "tasks";
 }
 
@@ -232,15 +233,6 @@ function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
           <path d="M6.8 10.1 9 12.3l4.4-4.6" />
         </svg>
       );
-    case "team":
-      return (
-        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="10" cy="5.2" r="2.3" />
-          <circle cx="4.8" cy="14.2" r="2" />
-          <circle cx="15.2" cy="14.2" r="2" />
-          <path d="M10 7.5v2.6m0 0H4.8v2.1m5.2-2.1h5.2v2.1" />
-        </svg>
-      );
   }
 }
 
@@ -297,9 +289,10 @@ export function AgentWorkspaceWindow({
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
   const [modal, setModal] = useState<"task" | "schedule" | null>(null);
 
-  // Partner workspace state
-  const [pendingCreatePartner, setPendingCreatePartner] = useState(false);
-  const consumePendingCreatePartner = useCallback(() => setPendingCreatePartner(false), []);
+  // Partner configuration panel inside unified Chat view (edit active partner or create new partner)
+  const [partnerConfigMode, setPartnerConfigMode] = useState<
+    null | { mode: "edit"; agentId: string } | { mode: "create" }
+  >(null);
 
   // Task form state
   const [taskText, setTaskText] = useState("");
@@ -459,6 +452,7 @@ export function AgentWorkspaceWindow({
     setTaskAgentFilter("all");
     setActiveDocId(null);
     setDocSidebarVisible(false);
+    setPartnerConfigMode(null);
     try {
       await workspaceRpc("organization_set_active", { orgId });
       const next = await loadBundle("", orgId);
@@ -485,6 +479,7 @@ export function AgentWorkspaceWindow({
       setSelectedTaskId(null);
       setActiveDocId(null);
       setDocSidebarVisible(false);
+      setPartnerConfigMode(null);
       await loadBundle("", created.id);
       setSection("chat");
     } catch (failure) {
@@ -512,6 +507,7 @@ export function AgentWorkspaceWindow({
     setTaskAgentFilter("all");
     setActiveDocId(null);
     setDocSidebarVisible(false);
+    setPartnerConfigMode(null);
     setCreatingOrg(false);
     const next = await loadBundle("", res.nextActiveOrgId ?? undefined);
     const nextCh = next ? resolveActiveDirectChannel(next.channels, "", next.agents) : undefined;
@@ -876,8 +872,8 @@ export function AgentWorkspaceWindow({
   // --- Modal Openers ---
 
   const openCreatePartner = () => {
-    setPendingCreatePartner(true);
-    setSection("team");
+    setSection("chat");
+    setPartnerConfigMode({ mode: "create" });
   };
 
   const openNewTaskModal = (assigneeId?: string) => {
@@ -898,7 +894,18 @@ export function AgentWorkspaceWindow({
   const handleArchiveAgent = async (agentId: string) => {
     try {
       await workspaceRpc("agent_archive", { id: agentId, archived: true });
-      await loadBundle();
+      const next = await loadBundle();
+      if (next && currentChannel?.primaryAgentId === agentId) {
+        const fallbackCh = resolveActiveDirectChannel(next.channels, "", next.agents);
+        if (fallbackCh) {
+          setChannelId(fallbackCh.id);
+        } else {
+          const nextActiveAgent = next.agents.find((a) => !a.archived);
+          if (nextActiveAgent) {
+            await ensureDirectChannel(nextActiveAgent);
+          }
+        }
+      }
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -1109,12 +1116,11 @@ export function AgentWorkspaceWindow({
         setSection("inbox");
       } else if (key === "3") {
         event.preventDefault();
+        setPartnerConfigMode(null);
         setSection("chat");
-      } else if (key === "4") {
-        event.preventDefault();
-        setSection("team");
       } else if (key === "k") {
         event.preventDefault();
+        setPartnerConfigMode(null);
         setSection("chat");
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
@@ -1208,25 +1214,16 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`对话 (${macShortcut}3)`}
+            title={`对话与伙伴 (${macShortcut}3)`}
             aria-current={!showFirstAgentOnboarding && section === "chat" ? "page" : undefined}
             disabled={activeAgents.length === 0}
-            onClick={() => setSection("chat")}
+            onClick={() => {
+              setPartnerConfigMode(null);
+              setSection("chat");
+            }}
           >
             <NavIcon kind="chat" />
             <span className="pp-nav-label">对话</span>
-          </button>
-
-          <button
-            type="button"
-            className="pp-nav-item"
-            title={`伙伴 (${macShortcut}4)`}
-            aria-current={!showFirstAgentOnboarding && section === "team" ? "page" : undefined}
-            disabled={activeAgents.length === 0}
-            onClick={() => setSection("team")}
-          >
-            <NavIcon kind="team" />
-            <span className="pp-nav-label">伙伴</span>
           </button>
         </nav>
 
@@ -1356,29 +1353,6 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "team" && (
-          <PartnerSettingsView
-            agents={activeAgents}
-            providers={bundle?.providers ?? []}
-            activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
-            matterCountByAgent={matterCountByAgent}
-            probingCli={probing}
-            startInCreateMode={pendingCreatePartner}
-            onCreateModeEntered={consumePendingCreatePartner}
-            onSaveAgent={handleSavePartner}
-            onArchiveAgent={handleArchiveAgent}
-            onDiscoverCli={handleDiscoverCli}
-            onOpenAgentChat={(agentId) => {
-              const ag = agentsById.get(agentId);
-              if (ag) {
-                void ensureDirectChannel(ag).then(() => setSection("chat"));
-              }
-            }}
-            onOpenNewTask={(agentId) => openNewTaskModal(agentId)}
-            onViewPartnerTasks={openPartnerTasks}
-          />
-        )}
-
         {section === "settings" && (
           <SettingsView
             page={settingsPage}
@@ -1388,8 +1362,25 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "chat" && (
+        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "chat" && (() => {
+          const editingPartner = partnerConfigMode?.mode === "edit"
+            ? (agentsById.get(partnerConfigMode.agentId) ?? primaryAgent)
+            : undefined;
+          const isConfigOpen = partnerConfigMode !== null;
+          return (
           <div className="pp-view-shell">
+            {isConfigOpen ? (
+              <DeskHeader
+                leading={(
+                  <Button variant="glass" onClick={() => setPartnerConfigMode(null)}>
+                    ← 返回对话
+                  </Button>
+                )}
+                title={partnerConfigMode.mode === "create"
+                  ? "新建伙伴"
+                  : `${editingPartner?.name ?? "伙伴"} · 配置`}
+              />
+            ) : (
             <DeskHeader
               title={currentChannel && isTopicChannel(currentChannel)
                 ? currentChannel.title
@@ -1418,6 +1409,55 @@ export function AgentWorkspaceWindow({
                     </button>
                     {chatMenuOpen && (
                       <div className="pp-header-menu" role="menu" aria-label="对话操作">
+                        {primaryAgent && (
+                          <>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="pp-header-menu-item"
+                              onClick={() => {
+                                setChatMenuOpen(false);
+                                setPartnerConfigMode({ mode: "edit", agentId: primaryAgent.id });
+                              }}
+                            >
+                              <span className="pp-header-menu-icon" aria-hidden="true">
+                                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                                  <line x1="2.5" y1="4.5" x2="13.5" y2="4.5" />
+                                  <circle cx="6" cy="4.5" r="1.5" fill="currentColor" stroke="none" />
+                                  <line x1="2.5" y1="8" x2="13.5" y2="8" />
+                                  <circle cx="10.5" cy="8" r="1.5" fill="currentColor" stroke="none" />
+                                  <line x1="2.5" y1="11.5" x2="13.5" y2="11.5" />
+                                  <circle cx="5" cy="11.5" r="1.5" fill="currentColor" stroke="none" />
+                                </svg>
+                              </span>
+                              <span className="pp-header-menu-copy">
+                                <span className="pp-header-menu-title">伙伴配置</span>
+                                <span className="pp-header-menu-sub">引擎、提示词、技能、工具与外部 MCP</span>
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="pp-header-menu-item"
+                              onClick={() => {
+                                setChatMenuOpen(false);
+                                openNewTaskModal(primaryAgent.id);
+                              }}
+                            >
+                              <span className="pp-header-menu-icon" aria-hidden="true">
+                                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                                  <rect x="2.6" y="2.6" width="10.8" height="10.8" rx="2.4" />
+                                  <path d="M5.5 8.1 7.2 9.8 10.6 6.2" />
+                                </svg>
+                              </span>
+                              <span className="pp-header-menu-copy">
+                                <span className="pp-header-menu-title">派发任务</span>
+                                <span className="pp-header-menu-sub">交给「{primaryAgent.name}」在后台推进</span>
+                              </span>
+                            </button>
+                            <div className="pp-header-menu-sep" role="separator" />
+                          </>
+                        )}
                         <button
                           type="button"
                           role="menuitem"
@@ -1471,7 +1511,8 @@ export function AgentWorkspaceWindow({
                 </>
               )}
             />
-            <div className="pp-chat-layout" data-doc-open={docSidebarOpen || undefined}>
+            )}
+            <div className="pp-chat-layout" data-doc-open={(docSidebarOpen && !isConfigOpen) || undefined}>
               {/* Minimalist 1:1 Chat Rail: Flat Expert List + Optional Branched Conversations */}
               <aside className="pp-chat-sessions-pane" aria-label="伙伴与对话列表">
                 <div className="pp-chat-sessions-search">
@@ -1509,7 +1550,11 @@ export function AgentWorkspaceWindow({
                       <div className="pp-empty-note" style={{ padding: "12px 8px" }}>未找到匹配的伙伴</div>
                     ) : (
                       directChatAgents.map((ag) => {
-                        const isDirectSelected = isExpertDirectSelected(currentChannel, ag.id);
+                        const isDirectSelected = partnerConfigMode?.mode === "create"
+                          ? false
+                          : partnerConfigMode?.mode === "edit"
+                            ? editingPartner?.id === ag.id
+                            : isExpertDirectSelected(currentChannel, ag.id);
                         const busyCount = bundle?.activeRunCounts.byAgent[ag.id] ?? 0;
                         const p = providersById.get(ag.runtimeProviderId);
                         const dotState: "busy" | "ready" | "offline" = busyCount > 0 ? "busy" : p?.available ? "ready" : "offline";
@@ -1520,6 +1565,7 @@ export function AgentWorkspaceWindow({
                             className="pp-conv-row"
                             aria-current={isDirectSelected ? "true" : undefined}
                             onClick={() => {
+                              setPartnerConfigMode(null);
                               void ensureDirectChannel(ag);
                             }}
                           >
@@ -1539,6 +1585,19 @@ export function AgentWorkspaceWindow({
                         );
                       })
                     )}
+                    {partnerConfigMode?.mode === "create" && (
+                      <div className="pp-conv-row pp-partner-draft-row" aria-current="true">
+                        <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
+                          <span>+</span>
+                        </span>
+                        <span className="pp-conv-copy">
+                          <span className="pp-conv-top">
+                            <span className="pp-conv-name">新伙伴</span>
+                          </span>
+                          <span className="pp-conv-sub">创建中…</span>
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {topicChannels.length > 0 && (
@@ -1547,7 +1606,7 @@ export function AgentWorkspaceWindow({
                         <span>历史独立对话</span>
                       </div>
                       {topicChannels.map((ch) => {
-                        const isSelected = isTopicSelected(currentChannel, ch.id);
+                        const isSelected = !isConfigOpen && isTopicSelected(currentChannel, ch.id);
                         const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
                         return (
                           <div key={ch.id} className="pp-conv-row-wrap">
@@ -1555,7 +1614,10 @@ export function AgentWorkspaceWindow({
                               type="button"
                               className="pp-conv-row"
                               aria-current={isSelected ? "true" : undefined}
-                              onClick={() => setChannelId(ch.id)}
+                              onClick={() => {
+                                setPartnerConfigMode(null);
+                                setChannelId(ch.id);
+                              }}
                             >
                               <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
                                 <span>{chAgent ? agentCode(chAgent) : "AI"}</span>
@@ -1607,6 +1669,40 @@ export function AgentWorkspaceWindow({
                 )}
               </aside>
 
+              {isConfigOpen ? (
+                <PartnerSettingsView
+                  key={partnerConfigMode.mode === "create" ? "create" : `edit:${editingPartner?.id ?? ""}`}
+                  embedded
+                  agents={activeAgents}
+                  providers={bundle?.providers ?? []}
+                  activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
+                  matterCountByAgent={matterCountByAgent}
+                  probingCli={probing}
+                  targetAgentId={editingPartner?.id}
+                  startInCreateMode={partnerConfigMode.mode === "create"}
+                  onClose={() => setPartnerConfigMode(null)}
+                  onSavedAgent={(saved, wasCreating) => {
+                    if (wasCreating) {
+                      setPartnerConfigMode(null);
+                      void ensureDirectChannel(saved);
+                    }
+                  }}
+                  onSaveAgent={handleSavePartner}
+                  onArchiveAgent={handleArchiveAgent}
+                  onDiscoverCli={handleDiscoverCli}
+                  onOpenAgentChat={(agentId) => {
+                    setPartnerConfigMode(null);
+                    const ag = agentsById.get(agentId);
+                    if (ag) void ensureDirectChannel(ag);
+                  }}
+                  onOpenNewTask={(agentId) => openNewTaskModal(agentId)}
+                  onViewPartnerTasks={(agentId) => {
+                    setPartnerConfigMode(null);
+                    openPartnerTasks(agentId);
+                  }}
+                />
+              ) : (
+              <>
               <div className="pp-chat-main agent-view">
 
               {pendingApprovals.length > 0 && (() => {
@@ -1977,9 +2073,12 @@ export function AgentWorkspaceWindow({
                   onOpenLink={openExternalLink}
                 />
               )}
+              </>
+              )}
             </div>
           </div>
-        )}
+          );
+        })()}
         </DeskHeaderProvider>
       </main>
       </div>
