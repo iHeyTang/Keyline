@@ -622,7 +622,6 @@ export function AgentWorkspaceWindow({
       if (target.taskId) {
         setSelectedTaskId(target.taskId);
         setXrayMatterId(target.taskId);
-        setXrayInitialTab("overview");
         setSection("tasks");
         return;
       }
@@ -956,7 +955,6 @@ export function AgentWorkspaceWindow({
       setModal(null);
       setSelectedTaskId(created.task.id);
       setXrayMatterId(created.task.id);
-      setXrayInitialTab("overview");
       setSection("tasks");
       await loadBundle();
       await loadMatterXray(created.task.id);
