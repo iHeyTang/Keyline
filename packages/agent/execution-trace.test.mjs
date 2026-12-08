@@ -285,9 +285,27 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 900,
     // Verify AgentStore SQLite round-trip preserves external CLI thinking, failed toolEnd, usage, providerId, cliLogCount
     const store = new AgentStore(dbDir);
     try {
+      const org = store.workspace.upsertOrganization({ name: "Test Org", activate: true });
+      store.workspace.upsertProvider({
+        id: "rt:codex",
+        name: "Codex CLI",
+        kind: "cli_process",
+        preset: "codex",
+        command: mockCli,
+        available: true,
+      });
+      const codexAgent = store.workspace.upsertAgent({
+        orgId: org.id,
+        name: "幕僚长",
+        runtimeProviderId: "rt:codex",
+      });
+      const directChannel = store.workspace.ensureDirectChannel(codexAgent.id, org.id);
+
       const sub = store.begin({
         requestId: "req-1",
         text: "hello",
+        channelId: directChannel.id,
+        agentId: codexAgent.id,
         connection: { provider: "openai", model: "gpt-5.4", apiKey: null },
       }, "hello");
       store.event(sub.id, "started", { provider: "rt:codex", runtimeKind: "cli_process", model: "gpt-5.4" });
@@ -302,6 +320,7 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 900,
       const snap = store.snapshot(undefined, sub.channelId);
       const savedRun = snap.runs.find((r) => r.id === sub.id);
       assert.ok(savedRun);
+      assert.equal(savedRun.runtimeKind, "cli_process");
       assert.equal(savedRun.runtimeProviderId, "rt:codex");
       assert.equal(savedRun.runtimeModel, "gpt-5.4");
       assert.equal(savedRun.cliLogCount, 1);
