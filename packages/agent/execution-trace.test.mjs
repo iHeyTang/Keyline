@@ -429,7 +429,7 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 900,
       assert.equal(savedRun.tools[0].label, "false");
 
       // Verify unified restart marks conversation boundary AND resets bound CLI sessions on this channel
-      store.workspace.bindChannelSession({
+      store.workspace.upsertSession({
         channelId: directChannel.id,
         agentId: codexAgent.id,
         runtimeProviderId: "rt:codex",
