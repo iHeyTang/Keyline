@@ -22,11 +22,12 @@ import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT,
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type GoalInput, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus,
+  type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type GoalInput, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
 } from "./protocol.ts";
+import { accumulateUsage, mergeUsage } from "./execution-trace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { importMicroToolPackage, runMicroToolSandbox } from "./micro-tool-runner.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
@@ -1535,7 +1536,35 @@ export class AgentEngine {
       const mcpEndpoint = { ...issued, configFilePath: executionWorkspace.mcpConfigPath };
       writeWorkspaceMcpConfig(executionWorkspace.mcpConfigPath, mcpEndpoint);
 
-      this.store.event(runId, "started", { provider: provider.id, runtimeKind: provider.kind, cwd: executionWorkspace.cwd });
+      const configuredModel = typeof agent.runtimeOverride?.model === "string" && agent.runtimeOverride.model.trim()
+        ? agent.runtimeOverride.model.trim()
+        : (typeof provider.config?.model === "string" && provider.config.model.trim() ? provider.config.model.trim() : undefined);
+
+      this.store.event(runId, "started", {
+        provider: provider.id,
+        runtimeKind: provider.kind,
+        ...(configuredModel ? { model: configuredModel } : {}),
+        cwd: executionWorkspace.cwd,
+      });
+
+      let thinkingOrdinal = 1;
+      let openThinkingOrdinal: number | undefined = thinkingOrdinal;
+      const toolNamesById = new Map<string, string>();
+      let externalUsage: RunUsage | undefined = configuredModel ? { model: configuredModel } : undefined;
+      this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
+      publish();
+
+      const closeOpenThinking = (detail?: string) => {
+        if (openThinkingOrdinal === undefined) return;
+        const ord = openThinkingOrdinal;
+        openThinkingOrdinal = undefined;
+        if (detail && detail.trim()) {
+          this.store.thinkingEnd(runId, ord, boundText(detail.trim(), 1_600));
+        } else {
+          this.store.event(runId, "model_finished", { ordinal: ord });
+        }
+      };
+
       const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
 
       await adapter.run({
@@ -1567,6 +1596,10 @@ export class AgentEngine {
         switch (event.type) {
           case "session_bound":
             this.store.setRunExternalSession(runId, event.externalSessionId);
+            if (event.model) {
+              externalUsage = mergeUsage(externalUsage, { model: event.model });
+              if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
+            }
             this.store.workspace.upsertSession({
               channelId: channel.id,
               agentId: agent.id,
@@ -1577,10 +1610,18 @@ export class AgentEngine {
             });
             break;
           case "thinking":
-            this.store.thinkingEnd(runId, 1, event.detail);
+            if (openThinkingOrdinal !== undefined) {
+              closeOpenThinking(event.detail);
+            } else {
+              thinkingOrdinal += 1;
+              this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
+              this.store.thinkingEnd(runId, thinkingOrdinal, boundText(event.detail, 1_600));
+            }
             publish();
             break;
           case "text_delta":
+            closeOpenThinking();
+            active.phase = "answer";
             partial = boundText(partial + event.text, MAX_ANSWER_BYTES);
             this.store.saveAssistant(runId, submission.assistantId, partial);
             if (Date.now() - lastPublish >= 80) publish();
@@ -1590,15 +1631,29 @@ export class AgentEngine {
             this.store.event(runId, "cli_log", { stream: event.stream, line: event.line });
             break;
           case "tool_start":
+            closeOpenThinking();
+            toolNamesById.set(event.id, event.name);
             active.phase = "tool";
             this.store.toolStart(runId, event.id, event.name, event.label, event.input);
             publish();
             break;
-          case "tool_end":
-            this.store.toolEnd(runId, event.id, event.id, event.error, event.output);
+          case "tool_end": {
+            closeOpenThinking();
+            const toolName = event.name || toolNamesById.get(event.id) || "tool";
+            this.store.toolEnd(runId, event.id, toolName, event.error, event.output, {
+              status: event.status,
+              label: event.label,
+              input: event.input,
+            });
             publish();
             break;
+          }
+          case "usage":
+            externalUsage = mergeUsage(externalUsage, event.usage);
+            if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
+            break;
           case "completed":
+            closeOpenThinking();
             answer = boundText(event.finalText, MAX_ANSWER_BYTES);
             active.phase = "answer";
             this.store.saveAssistant(runId, submission.assistantId, answer);
@@ -1606,11 +1661,14 @@ export class AgentEngine {
             failure = undefined;
             break;
           case "failed":
+            closeOpenThinking();
             status = active.stopRequested ? "stopped" : "failed";
             failure = active.stopRequested ? undefined : event.error;
             break;
         }
       });
+
+      closeOpenThinking();
 
       // Auto-collect any deliverable files placed in taskDir/outputs/
       collectOutputArtifacts(executionWorkspace.outputsDir, (name, mimeType, bytes) =>
@@ -1660,6 +1718,7 @@ export class AgentEngine {
     let toolCount = 0;
     let workSteps = 0;
     let routed = false;
+    let builtinUsage: RunUsage | undefined;
     const turnCheckpoints: Checkpoint[] = [];
     const toolSummaries: string[] = [];
     const unresolved: string[] = [];
@@ -2376,7 +2435,22 @@ export class AgentEngine {
           }
           case "message_end": {
             if (event.message.role !== "assistant") break;
-            const { stopReason, content, errorMessage: modelError } = event.message;
+            const { stopReason, content, errorMessage: modelError, usage: msgUsage } = event.message;
+            if (msgUsage && typeof msgUsage === "object") {
+              const delta: RunUsage = {
+                ...(typeof msgUsage.input === "number" ? { inputTokens: msgUsage.input } : {}),
+                ...(typeof msgUsage.cacheRead === "number" && msgUsage.cacheRead > 0 ? { cachedInputTokens: msgUsage.cacheRead } : {}),
+                ...(typeof msgUsage.cacheWrite === "number" && msgUsage.cacheWrite > 0 ? { cacheWriteTokens: msgUsage.cacheWrite } : {}),
+                ...(typeof msgUsage.output === "number" ? { outputTokens: msgUsage.output } : {}),
+                ...(typeof msgUsage.cost?.total === "number" && msgUsage.cost.total > 0 ? { costUsd: msgUsage.cost.total } : {}),
+                model: api.model.id,
+              };
+              builtinUsage = accumulateUsage(builtinUsage, delta);
+            }
+            const modelThinking = content
+              .flatMap((part) => part.type === "thinking" && typeof part.thinking === "string" && part.thinking.trim()
+                ? [cleanText(part.thinking.trim(), apiKey)] : [])
+              .join("\n\n");
             const requestedTools = content.flatMap((part) => part.type === "toolCall" ? [part.name] : []);
             const usesTools = stopReason === "toolUse" || requestedTools.length > 0;
             if (usesTools) enterToolPhase();
@@ -2410,7 +2484,10 @@ export class AgentEngine {
               const labels = [...new Set(publicTools.map((name) => toolLabels.get(name) ?? name))];
               const next = labels.length ? `准备调用${labels.map((label) => `「${label}」`).join("、")}。` : "准备调用工具。";
               const note = publicTools.length === requestedTools.length ? text.trim() : "";
-              finishModelRequest(note ? `${note}\n\n${next}` : next);
+              const combined = [modelThinking, note, next].filter(Boolean).join("\n\n");
+              finishModelRequest(combined);
+            } else if (modelThinking) {
+              finishModelRequest(modelThinking);
             } else {
               finishModelRequest();
             }
@@ -2497,6 +2574,9 @@ export class AgentEngine {
         failure = undefined;
       }
       finishModelRequest();
+      if (builtinUsage) {
+        this.store.event(runId, "run_usage", builtinUsage);
+      }
       const finalText = answer || partial;
       if (status === "completed" && !finalText) {
         status = "failed";

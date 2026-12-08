@@ -696,6 +696,16 @@ export interface ThinkingStep {
   order: number;
 }
 
+export interface RunUsage {
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
+  outputTokens?: number;
+  reasoningTokens?: number;
+  costUsd?: number;
+  model?: string;
+}
+
 export interface Run {
   id: string;
   filteredReplyId?: string;
@@ -712,9 +722,13 @@ export interface Run {
   channelId?: string;
   agentId?: string;
   runtimeKind?: RuntimeKind;
+  runtimeProviderId?: string;
+  runtimeModel?: string;
   externalSessionId?: string;
   workspacePath?: string;
   parentRunId?: string;
+  cliLogCount?: number;
+  usage?: RunUsage;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
   artifacts: Artifact[];

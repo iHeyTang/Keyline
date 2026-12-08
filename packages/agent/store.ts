@@ -15,9 +15,10 @@ import {
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
   type ExtensionHandoff, type InboxItem, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterXray,
   type Memory, type MessageReference, type Run,
-  type RunStatus, type RuntimeKind, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskReview,
+  type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskReview,
   type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
+import { mergeUsage } from "./execution-trace.ts";
 
 interface ArtifactRecord extends Artifact {
   runId: string | null;
@@ -174,7 +175,7 @@ export interface TaskComparisonRecord {
 
 interface ActivityEvent {
   seq: number;
-  kind: "model_request" | "model_finished" | "thinking_finished" | "tool_started" | "tool_finished";
+  kind: "started" | "run_usage" | "model_request" | "model_finished" | "thinking_finished" | "tool_started" | "tool_finished";
   createdAt: number;
   payload: string;
 }
@@ -182,14 +183,33 @@ interface ActivityEvent {
 function timeline(events: ActivityEvent[]) {
   const thinking = new Map<number, ThinkingStep>();
   const toolTiming = new Map<string, Pick<ToolExecution, "order" | "startedAt" | "finishedAt">>();
+  let runtimeProviderId: string | undefined;
+  let runtimeModel: string | undefined;
+  let usage: RunUsage | undefined;
   for (const { seq, kind, createdAt, payload } of events) {
-    let data: { ordinal?: unknown; detail?: unknown; id?: unknown } | null;
+    let data: Record<string, unknown> | null;
     try {
       data = unpack(payload);
     } catch {
       continue;
     }
     if (!data || typeof data !== "object") continue;
+    if (kind === "started") {
+      if (typeof data.provider === "string" && data.provider.trim()) {
+        runtimeProviderId = data.provider.trim();
+      }
+      if (typeof data.model === "string" && data.model.trim()) {
+        runtimeModel = data.model.trim();
+      }
+      continue;
+    }
+    if (kind === "run_usage") {
+      usage = mergeUsage(usage, data as RunUsage);
+      if (typeof data.model === "string" && data.model.trim()) {
+        runtimeModel = data.model.trim();
+      }
+      continue;
+    }
     if (kind === "model_request" || kind === "model_finished" || kind === "thinking_finished") {
       const { ordinal, detail } = data;
       if (typeof ordinal !== "number" || !Number.isSafeInteger(ordinal) || ordinal < 1) continue;
@@ -202,6 +222,9 @@ function timeline(events: ActivityEvent[]) {
       } else if (step && step.finishedAt === undefined) {
         step.finishedAt = createdAt;
         if (typeof detail === "string" && detail) step.detail = detail;
+      } else if (!step && typeof detail === "string" && detail.trim()) {
+        // External CLI / ACP adapters can emit reasoning steps directly without a prior model_request.
+        thinking.set(ordinal, { id: ordinal, startedAt: createdAt, finishedAt: createdAt, order: seq, detail: detail.trim() });
       }
     } else if (typeof data.id === "string") {
       const timing = toolTiming.get(data.id) ?? { order: seq };
@@ -210,7 +233,7 @@ function timeline(events: ActivityEvent[]) {
       toolTiming.set(data.id, timing);
     }
   }
-  return { thinking: [...thinking.values()], toolTiming };
+  return { thinking: [...thinking.values()], toolTiming, runtimeProviderId, runtimeModel, usage };
 }
 
 export class AgentStore {
@@ -1937,13 +1960,25 @@ export class AgentStore {
     });
   }
 
-  toolEnd(runId: string, id: string, name: string, error?: string, output?: string) {
+  toolEnd(
+    runId: string,
+    id: string,
+    name: string,
+    error?: string,
+    output?: string,
+    opts?: { status?: "completed" | "failed"; label?: string; input?: string },
+  ) {
     this.transaction(() => {
-      const status = error ? "failed" : "completed";
-      this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, status, error, output)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(run_id, id) DO UPDATE SET status = excluded.status, error = excluded.error, output = excluded.output`)
-        .run(runId, id, name, status, error ?? null, output ?? null);
+      const status = opts?.status ?? (error ? "failed" : "completed");
+      this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, error, input, output)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(run_id, id) DO UPDATE SET
+          status = excluded.status,
+          error = excluded.error,
+          label = COALESCE(excluded.label, tool_executions.label),
+          input = COALESCE(excluded.input, tool_executions.input),
+          output = COALESCE(excluded.output, tool_executions.output)`)
+        .run(runId, id, name, opts?.label ?? null, status, error ?? null, opts?.input ?? null, output ?? null);
       this.event(runId, "tool_finished", { id, name, status, error });
     });
   }
@@ -2338,8 +2373,9 @@ export class AgentStore {
     FROM calls ORDER BY rowid`);
     const activityByRun = this.db.prepare(`SELECT seq, CASE WHEN kind = 'answer_finished' THEN 'model_finished' ELSE kind END AS kind,
       created_at AS createdAt, payload FROM events
-      WHERE run_id = ? AND kind IN ('model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
+      WHERE run_id = ? AND kind IN ('started', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
       ORDER BY seq`);
+    const cliLogCountByRun = this.db.prepare(`SELECT COUNT(*) AS count FROM events WHERE run_id = ? AND kind = 'cli_log'`);
     const getMessages = this.db.prepare(`SELECT ${messageColumns} FROM messages m WHERE m.run_id = ? ORDER BY m.rowid`);
     const messages: ConversationMessage[] = [];
     const runs = rows.map(({
@@ -2369,7 +2405,18 @@ export class AgentStore {
         messages.push(message);
       }
       if (hideActivity) return { ...summary, tools: [], artifacts: [] };
-      const { thinking: activity, toolTiming } = timeline(activityByRun.all(run.id) as unknown as ActivityEvent[]);
+      const {
+        thinking: activity,
+        toolTiming,
+        runtimeProviderId,
+        runtimeModel,
+        usage,
+      } = timeline(activityByRun.all(run.id) as unknown as ActivityEvent[]);
+      const cliCountRow = cliLogCountByRun.get(run.id) as { count?: number } | undefined;
+      const cliLogCount = typeof cliCountRow?.count === "number" ? cliCountRow.count : 0;
+      const resolvedProviderId = runtimeKind === "builtin_api"
+        ? "builtin-api"
+        : runtimeProviderId;
       const tools = (byRun.all(...WEB_SEARCH_HISTORY_NAMES, INLINE_SEARCH_OUTPUT_BYTES, run.id) as unknown as
           (ToolExecution & { deferred: number | null })[])
         .map(({ error, label, input, output, deferred, ...tool }) => ({
@@ -2381,6 +2428,10 @@ export class AgentStore {
       const artifacts = this.runArtifacts(run.id).filter(({ id }) => !inputs.has(id));
       const extensions = this.runExtensions(run.id);
       return { ...summary, ...(filteredReplyId ? { filteredReplyId } : {}),
+        ...(resolvedProviderId ? { runtimeProviderId: resolvedProviderId } : {}),
+        ...(runtimeModel ? { runtimeModel } : {}),
+        ...(usage ? { usage } : {}),
+        ...(cliLogCount > 0 ? { cliLogCount } : {}),
         ...(thinking.length ? { thinking } : {}), tools, artifacts,
         ...(extensions.length ? { extensions } : {}) };
     });

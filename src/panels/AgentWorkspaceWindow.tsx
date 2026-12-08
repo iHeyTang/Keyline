@@ -39,9 +39,12 @@ import {
   type FirstAgentPayload,
 } from "./OnboardingFlow";
 import {
+  providerDisplayLabel,
   readAgentModelOverride,
   withAgentModelOverride,
 } from "./runtime-provider-picker";
+import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
+import { RunExecutionTrace } from "./RunExecutionTrace";
 import { RuntimeModelSelect, type RuntimeModelAiContext } from "./RuntimeModelSelect";
 import {
   findCanonicalDirectChannel,
@@ -799,14 +802,19 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const loadRunLogs = async (runId: string) => {
+  const loadingLogsRef = useRef<Set<string>>(new Set());
+  const loadRunLogs = useCallback(async (runId: string) => {
+    if (loadingLogsRef.current.has(runId)) return;
+    loadingLogsRef.current.add(runId);
     try {
-      const entries = await workspaceRpc<CliLogEntry[]>("run_logs", { runId, limit: 200 });
+      const entries = await workspaceRpc<CliLogEntry[]>("run_logs", { runId, limit: 250 });
       setLogsByRun((prev) => ({ ...prev, [runId]: entries }));
-    } catch (failure) {
-      setError(errorText(failure));
+    } catch {
+      setLogsByRun((prev) => (prev[runId] ? prev : { ...prev, [runId]: [] }));
+    } finally {
+      loadingLogsRef.current.delete(runId);
     }
-  };
+  }, []);
 
   const loadMatterXray = useCallback(async (rootTaskId: string) => {
     try {
@@ -1787,10 +1795,34 @@ export function AgentWorkspaceWindow({
                         const runMessages = bundle!.snapshot.messages.filter((m) => m.runId === run.id);
                         const prompts = runMessages.filter((m) => m.role === "user");
                         const replies = runMessages.filter((m) => m.role === "assistant");
+                        const visibleReplies = replies.filter((m) => m.text.trim().length > 0 || (m.attachments?.length ?? 0) > 0);
+                        const combinedReplyText = visibleReplies.map((m) => m.text).filter(Boolean).join("\n\n");
                         const runAgent = (run.agentId ? agentsById.get(run.agentId) : undefined) ?? primaryAgent ?? secretaryAgent;
+                        const agentProvider = runAgent?.runtimeProviderId ? providersById.get(runAgent.runtimeProviderId) : undefined;
+                        const runProvider = (run.runtimeProviderId ? providersById.get(run.runtimeProviderId) : undefined)
+                          ?? (run.runtimeKind === "builtin_api" ? providersById.get("builtin-api") : undefined)
+                          ?? (agentProvider && (!run.runtimeKind || agentProvider.kind === run.runtimeKind) ? agentProvider : undefined);
+                        const fallbackEngineLabel = run.runtimeKind === "acp_local"
+                          ? "ACP 引擎"
+                          : run.runtimeKind === "cli_process"
+                            ? "本地 CLI"
+                            : "内置 API";
+                        const engineBadgeLabel = runProvider ? providerDisplayLabel(runProvider) : fallbackEngineLabel;
                         const runMatters = mattersBySourceRun.get(run.id) ?? [];
                         const runDocs = docsBySourceRun.get(run.id) ?? [];
                         const logs = logsByRun[run.id];
+                        const hasAssistantTurn = run.status === "running"
+                          || visibleReplies.length > 0
+                          || (run.thinking?.length ?? 0) > 0
+                          || run.tools.length > 0
+                          || runMatters.length > 0
+                          || runDocs.length > 0
+                          || run.status === "failed"
+                          || run.status === "stopped"
+                          || run.status === "interrupted"
+                          || run.artifacts.length > 0
+                          || Boolean(run.runtimeKind && run.runtimeKind !== "builtin_api")
+                          || (run.cliLogCount ?? 0) > 0;
                         return (
                           <div key={run.id} className="agent-turn pp-paperclip-turn">
                             {prompts.map((msg) => (
@@ -1807,20 +1839,36 @@ export function AgentWorkspaceWindow({
                               </article>
                             ))}
 
-                            {(replies.length > 0 || runMatters.length > 0 || runDocs.length > 0 || run.status === "failed" || run.status === "stopped" || run.artifacts.length > 0 || (run.runtimeKind && run.runtimeKind !== "builtin_api")) && (
-                              <div className="agent-reply pp-assistant-turn">
-                                {replies.map((msg) => (
+                            {hasAssistantTurn && (
+                              <div className="agent-reply pp-assistant-turn" aria-label={runAgent?.name ?? "智能体"}>
+                                <div className="pp-assistant-header">
+                                  <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(runAgent)} aria-hidden="true">
+                                    <span>{runAgent ? agentCode(runAgent) : "AI"}</span>
+                                  </span>
+                                  <strong className="pp-assistant-name">{runAgent?.name ?? "智能体"}</strong>
+                                  <span className="pp-assistant-runtime">
+                                    {runProvider && <RuntimeEngineIcon provider={runProvider} size={12} />}
+                                    <span>{engineBadgeLabel}</span>
+                                  </span>
+                                  {visibleReplies.length === 0 && (
+                                    <time className="pp-msg-rel-time pp-assistant-head-time">
+                                      {formatRelativeDay(run.updatedAt || run.createdAt)}
+                                    </time>
+                                  )}
+                                </div>
+
+                                <RunExecutionTrace
+                                  run={run}
+                                  provider={runProvider}
+                                  cliLogs={logs}
+                                  finalReplyText={combinedReplyText}
+                                  onLoadLogs={loadRunLogs}
+                                  onOpenLink={openExternalLink}
+                                />
+
+                                {visibleReplies.map((msg) => (
                                   <article key={msg.id} className="pp-assistant-msg"
                                     aria-label={runAgent?.name ?? "智能体"}>
-                                    <div className="pp-assistant-header">
-                                      <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(runAgent)} aria-hidden="true">
-                                        <span>{runAgent ? agentCode(runAgent) : "AI"}</span>
-                                      </span>
-                                      <strong className="pp-assistant-name">{runAgent?.name ?? "智能体"}</strong>
-                                      {run.runtimeKind && run.runtimeKind !== "builtin_api" && (
-                                        <span className="pp-assistant-runtime">{run.runtimeKind}</span>
-                                      )}
-                                    </div>
                                     <div className="pp-assistant-body">
                                       <AgentMarkdown text={msg.text} incomplete={run.status === "running"}
                                         onOpenLink={openExternalLink} />
@@ -1923,23 +1971,6 @@ export function AgentWorkspaceWindow({
                                         onOpenPreview={() => setChatPreviewArtifact(art)} />
                                     ))}
                                   </div>
-                                )}
-
-                                {run.runtimeKind && run.runtimeKind !== "builtin_api" && (
-                                  <details className="agent-disclosure agent-run-progress"
-                                    onToggle={(e) => { if (e.currentTarget.open && !logs) void loadRunLogs(run.id); }}>
-                                    <summary className="agent-run-summary">
-                                      <span>执行输出 ({run.runtimeKind})</span>
-                                      <span className="keyline-disclosure-chevron agent-disclosure-chevron" aria-hidden="true" />
-                                    </summary>
-                                    {logs ? (
-                                      logs.length > 0 ? (
-                                        <pre className="agent-cli-log">
-                                          {logs.map((l) => `[${l.stream}] ${l.line}`).join("\n")}
-                                        </pre>
-                                      ) : <div className="agent-wb-card-meta">暂无终端日志</div>
-                                    ) : <div className="agent-wb-card-meta">正在读取日志…</div>}
-                                  </details>
                                 )}
 
                                 {run.status === "failed" && (
