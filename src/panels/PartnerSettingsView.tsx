@@ -12,7 +12,7 @@ import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { DeskHeader } from "./DeskHeader";
 import { agentCode, MATTER_PHASE_META } from "./PaperclipViews";
 import { readAgentModelOverride, withAgentModelOverride } from "./runtime-provider-picker";
-import { RuntimeModelSelect, type RuntimeModelAiContext } from "./RuntimeModelSelect";
+import { RuntimeEngineModelField, type RuntimeModelAiContext } from "./RuntimeModelSelect";
 
 const WORKSPACE_POLICY_LABELS: Record<WorkspacePolicy, string> = {
   isolated_dir: "安全隔离（自动）",
@@ -756,65 +756,25 @@ export function PartnerSettingsView({
               <div className="pp-set-section">
                 <div className="pp-set-section-head">
                   <h3>引擎与模型</h3>
-                  <button
-                    type="button"
-                    className="pp-text-link"
-                    disabled={probingCli}
-                    onClick={() => { void onDiscoverCli(); }}
-                  >
-                    {probingCli ? "检测中…" : "刷新本机 CLI"}
-                  </button>
                 </div>
                 <div className="pp-set-card">
-                  <div className="pp-set-row">
-                    <div className="pp-set-copy">
-                      <label className="pp-set-label" htmlFor="partner-provider">执行引擎</label>
-                    </div>
-                    <div className="pp-set-control">
-                      <CapsuleSelect
-                        id="partner-provider"
-                        className="pp-set-select"
-                        variant="compact"
-                        selectedLabel={selectedProvider
-                          ? `${selectedProvider.name}${selectedProvider.available ? "" : " (未检测到)"}`
-                          : "选择引擎"}
-                        value={draft.providerId}
-                        onChange={(e) => {
-                          const nextId = e.target.value;
-                          if (nextId !== draft.providerId) {
-                            setDraft((prev) => ({ ...prev, providerId: nextId, cliModel: "" }));
-                          }
-                        }}
-                      >
-                        {providers.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}{p.available ? "" : " (未检测到)"}
-                          </option>
-                        ))}
-                      </CapsuleSelect>
-                    </div>
-                  </div>
-                  {selectedProvider && (
-                    <div className="pp-set-row pp-set-row-model">
-                      <div className="pp-set-copy">
-                        <span className="pp-set-label">使用模型</span>
-                      </div>
-                      <div className="pp-set-control pp-set-control-model">
-                        <RuntimeModelSelect
-                          provider={selectedProvider}
-                          value={draft.cliModel}
-                          aiSettings={aiSettings}
-                          onChange={(model) => setDraft((prev) => ({ ...prev, cliModel: model }))}
-                        />
-                      </div>
-                    </div>
-                  )}
+                  <RuntimeEngineModelField
+                    providers={providers}
+                    providerId={draft.providerId}
+                    modelId={draft.cliModel}
+                    aiSettings={aiSettings}
+                    probingCli={probingCli}
+                    cliFeedback={cliFeedback}
+                    onDiscoverCli={onDiscoverCli}
+                    onChange={(nextProviderId, nextModelId) => {
+                      setDraft((prev) => ({
+                        ...prev,
+                        providerId: nextProviderId,
+                        cliModel: nextModelId,
+                      }));
+                    }}
+                  />
                 </div>
-                {cliFeedback && (
-                  <div className="pp-feedback-banner" data-tone={cliFeedback.tone} style={{ marginTop: 8 }}>
-                    {cliFeedback.text}
-                  </div>
-                )}
               </div>
 
               {/* Section 3: 专属角色提示词 */}
