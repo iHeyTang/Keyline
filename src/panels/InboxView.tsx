@@ -6,7 +6,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { extractReadableSummary, stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
 import { formatDurationMs } from "../shared/matter-dag-layout";
-import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
+import { AgentArtifactCard, AgentArtifactPreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
 import { DeskHeader } from "./DeskHeader";
@@ -92,7 +92,7 @@ export function InboxView({
   const [allItems, setAllItems] = useState<InboxItem[]>(pendingItems);
   const [selectedId, setSelectedId] = useState<string>("");
   const [dismissing, setDismissing] = useState(false);
-  const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
+  const [previewArtifact, setPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [extraArtifactsByMatter, setExtraArtifactsByMatter] = useState<Record<string, Artifact[]>>({});
 
   const agentsById = useMemo(
@@ -353,10 +353,19 @@ export function InboxView({
                     {selected.approval.summary && (
                       <p className="pp-decision-summary">{stripAgentDirectives(selected.approval.summary)}</p>
                     )}
-                    {selected.approval.resolutionNote && (
+                    {selected.approval.chosenOptionId && (() => {
+                      const chosen = selected.approval.options?.find((opt) => opt.id === selected.approval!.chosenOptionId);
+                      return chosen ? (
+                        <div className="pp-inbox-resolution-note">
+                          <span className="pp-inbox-section-kicker">已选方案</span>
+                          <p>{chosen.label}</p>
+                        </div>
+                      ) : null;
+                    })()}
+                    {selected.approval.decisionNote && (
                       <div className="pp-inbox-resolution-note">
                         <span className="pp-inbox-section-kicker">你的补充说明</span>
-                        <p>{selected.approval.resolutionNote}</p>
+                        <p>{selected.approval.decisionNote}</p>
                       </div>
                     )}
                     {selected.approval.rootTaskId && (
@@ -377,7 +386,7 @@ export function InboxView({
               const matter = selected.matter;
               const owner = agentsById.get(matter.ownerAgentId);
               const ownerName = owner?.name ?? "伙伴";
-              const startedAt = matter.task.startedAt ?? matter.task.createdAt;
+              const startedAt = matter.task.createdAt;
               const finishedAt = matter.task.finishedAt ?? matter.task.updatedAt;
               const durationMs = finishedAt > startedAt ? finishedAt - startedAt : 0;
               const rawReport = matter.task.result?.text?.trim()
@@ -406,10 +415,10 @@ export function InboxView({
                     <span className="pp-inbox-meta-chip">
                       <span
                         className="pp-avatar-xs"
-                        data-tone={agentTone(owner?.id ?? matter.ownerAgentId)}
+                        data-tone={agentTone(owner)}
                         aria-hidden="true"
                       >
-                        {agentCode(ownerName)}
+                        {owner ? agentCode(owner) : ownerName.slice(0, 1)}
                       </span>
                       <span>负责人：{ownerName}</span>
                     </span>
