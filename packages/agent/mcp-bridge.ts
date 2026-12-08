@@ -783,6 +783,8 @@ export class LocalMcpBridge {
               id: profile.id, slug: profile.slug, name: profile.name,
               description: profile.description, role: member.role,
               activeRuns: loads[profile.id] ?? 0, maxConcurrency: profile.maxConcurrency,
+              chatLink: `keyline://agent/${profile.id}`,
+              configLink: `keyline://agent/${profile.id}/config`,
             };
           });
         }
@@ -790,6 +792,8 @@ export class LocalMcpBridge {
           id: profile.id, slug: profile.slug, name: profile.name,
           description: profile.description, role: "worker",
           activeRuns: loads[profile.id] ?? 0, maxConcurrency: profile.maxConcurrency,
+          chatLink: `keyline://agent/${profile.id}`,
+          configLink: `keyline://agent/${profile.id}/config`,
         }));
       }
 
@@ -940,6 +944,8 @@ export class LocalMcpBridge {
           ownerName: ownerAgent.name,
           collaboratorIds,
           matterPhase: matter.matterPhase,
+          taskLink: `keyline://task/${matter.id}`,
+          ownerChatLink: `keyline://agent/${ownerAgent.id}`,
         };
       }
 
@@ -1718,12 +1724,29 @@ export class LocalMcpBridge {
         }
 
         this.callbacks.onMatterChanged?.(grant.channelId);
+        const chatLink = `keyline://agent/${saved.id}`;
+        const configLink = `keyline://agent/${saved.id}/config`;
+        const cardSnippet = [
+          "```keyline-card",
+          JSON.stringify({
+            type: "partner",
+            agentId: saved.id,
+            name: saved.name,
+            ...(saved.roleTitle ? { role: saved.roleTitle } : {}),
+            summary: saved.description,
+            actionLabel: `与${saved.name}对话`,
+          }),
+          "```",
+        ].join("\n");
         return {
           agent: saved,
           workspaceDir: targetDir,
           syncedSkills: syncedSkills.map((s) => ({ id: s.id, name: s.name, path: s.path })),
           boundMcpServerIds: saved.mcpPolicy.serverIds ?? [],
           seededFiles,
+          chatLink,
+          configLink,
+          cardSnippet,
         };
       }
 

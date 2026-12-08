@@ -3,16 +3,33 @@ import { Button, Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/button.css";
 import "../../packages/ui/tooltip.css";
 import { AgentFileGlyph, AgentTopicGlyph } from "./AgentGlyph";
-import { agentInternalLink } from "./agent-links";
+import { agentInternalLink, type AgentInternalLink } from "./agent-links";
+import { resolveAgentRef } from "./agent-snippets";
+import { partnerMonogram, useKeylineMarkdownWorkspace } from "./AgentSnippetCard";
+import "./agent-snippet.css";
 
-type ReferenceKind = NonNullable<ReturnType<typeof agentInternalLink>>["kind"];
+type ReferenceKind = AgentInternalLink["kind"];
 const hints: Record<ReferenceKind, string> = {
-  message: "跳到原消息", artifact: "在工作台预览产物", record: "查看原记录", task: "查看任务或话题",
+  message: "跳到原消息",
+  artifact: "在工作台预览产物",
+  record: "查看原记录",
+  task: "查看任务或话题",
+  agent: "跳转到伙伴对话",
+  inbox: "打开收件箱",
 };
 
 function ReferenceGlyph({ kind }: { kind: ReferenceKind }) {
   if (kind === "artifact") return <AgentFileGlyph size={16} />;
   if (kind === "task") return <AgentTopicGlyph create={false} />;
+  if (kind === "inbox") {
+    return (
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none"
+        stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2.5 9.2 4.1 3.6a1 1 0 0 1 .96-.72h5.88a1 1 0 0 1 .96.72l1.6 5.6v3.1a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V9.2Z" />
+        <path d="M2.6 9.2h3.1l1 1.6h2.6l1-1.6h3.1" />
+      </svg>
+    );
+  }
   return <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"
     stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
     {kind === "message"
@@ -24,7 +41,9 @@ function ReferenceGlyph({ kind }: { kind: ReferenceKind }) {
 export function AgentReferenceLink({ href, onOpenLink, children, className }: {
   href: string; onOpenLink(href: string): void; children: ReactNode; className?: string;
 }) {
-  const kind = agentInternalLink(href)?.kind;
+  const parsed = agentInternalLink(href);
+  const { agents } = useKeylineMarkdownWorkspace();
+  const kind = parsed?.kind;
   const linkProps = {
     href, tabIndex: 0, className: ["agent-markdown-link", className].filter(Boolean).join(" "),
     "data-reference-kind": kind ?? "external",
@@ -32,6 +51,37 @@ export function AgentReferenceLink({ href, onOpenLink, children, className }: {
     onAuxClick(event: MouseEvent<HTMLAnchorElement>) { event.preventDefault(); },
   };
   if (!kind) return <a {...linkProps} title={href}>{children}</a>;
+
+  if (parsed?.kind === "agent") {
+    const resolved = resolveAgentRef(agents, parsed.id);
+    const labelText = resolved?.name || parsed.id;
+    const tip = parsed.view === "config"
+      ? `打开「${labelText}」伙伴配置`
+      : parsed.prefill
+        ? `跳转到「${labelText}」对话并预填消息`
+        : `跳转到「${labelText}」对话`;
+    return (
+      <Tooltip
+        className="agent-reference-anchor"
+        placement="up"
+        content={tip}
+        renderAnchor={(hint) => (
+          <a
+            {...linkProps}
+            {...hint}
+            className={["agent-partner-pill", className].filter(Boolean).join(" ")}
+          >
+            <span className="agent-partner-pill-avatar" aria-hidden="true">
+              {partnerMonogram(labelText)}
+            </span>
+            <span className="agent-reference-label">{children}</span>
+            <span className="agent-partner-pill-arrow" aria-hidden="true">↗</span>
+          </a>
+        )}
+      />
+    );
+  }
+
   return <Tooltip className="agent-reference-anchor" placement="up" content={hints[kind]} renderAnchor={(hint) =>
     <Button {...linkProps} {...hint} as="a" variant={kind === "artifact" ? "capsule" : "filled"}>
       <ReferenceGlyph kind={kind} /><span className="agent-reference-label">{children}</span>

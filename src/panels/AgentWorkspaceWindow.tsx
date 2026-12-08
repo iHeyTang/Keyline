@@ -21,6 +21,9 @@ import { AgentComposer, MAX_ATTACHMENT_BYTES, type DraftUpdate } from "./AgentCo
 import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentRunError } from "./AgentRunError";
+import { KeylineMarkdownWorkspaceProvider } from "./AgentSnippetCard";
+import { agentInternalLink } from "./agent-links";
+import { resolveAgentRef } from "./agent-snippets";
 import {
   agentCode, agentTone, DecisionCard, MATTER_PHASE_META, SettingsView, TasksView,
   type CliLogEntry, type SettingsPageId,
@@ -425,10 +428,6 @@ export function AgentWorkspaceWindow({
     }
     return map;
   }, [matters]);
-
-  const openExternalLink = useCallback((url: string) => {
-    void invoke("agent_open_link", { url }).catch((failure) => setError(errorText(failure)));
-  }, []);
 
   const organizations = useMemo(() => bundle?.organizations ?? [], [bundle?.organizations]);
   const activeOrgId = bundle?.activeOrgId ?? null;
@@ -844,6 +843,51 @@ export function AgentWorkspaceWindow({
     }
   }, [section, xrayMatterId, bundle?.inbox, dismissCompletedMatterNotice]);
 
+  const openExternalLink = useCallback((url: string) => {
+    const internal = agentInternalLink(url);
+    if (internal) {
+      if (internal.kind === "agent") {
+        const targetAgent = resolveAgentRef(bundle?.agents ?? [], internal.id);
+        if (!targetAgent) {
+          setError(`未找到伙伴「${internal.id}」。`);
+          return;
+        }
+        setSection("chat");
+        if (internal.view === "config") {
+          setPartnerConfigMode({ mode: "edit", agentId: targetAgent.id });
+          void ensureDirectChannel(targetAgent).catch((failure) => setError(errorText(failure)));
+        } else {
+          setPartnerConfigMode(null);
+          if (internal.prefill) {
+            updateDraft((prev) => ({ ...prev, text: internal.prefill! }));
+          }
+          void ensureDirectChannel(targetAgent)
+            .then(() => {
+              requestAnimationFrame(() => composerRef.current?.focus());
+            })
+            .catch((failure) => setError(errorText(failure)));
+        }
+        return;
+      }
+      if (internal.kind === "task") {
+        openMatterXray(internal.id);
+        return;
+      }
+      if (internal.kind === "inbox") {
+        setSection("inbox");
+        return;
+      }
+      if (internal.kind === "artifact") {
+        void invoke<Artifact>("agent_artifact_get", { id: internal.id })
+          .then((file) => setChatPreviewArtifact(file))
+          .catch((failure) => setError(errorText(failure)));
+        return;
+      }
+      return;
+    }
+    void invoke("agent_open_link", { url }).catch((failure) => setError(errorText(failure)));
+  }, [bundle?.agents, ensureDirectChannel, openMatterXray, setSection, updateDraft]);
+
   const resolveApproval = async (
     approvalId: string,
     status: "approved" | "rejected",
@@ -1166,6 +1210,7 @@ export function AgentWorkspaceWindow({
     || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
   return (
+    <KeylineMarkdownWorkspaceProvider agents={bundle?.agents ?? []} matters={matters}>
     <div
       className="pp-desk"
       data-full-bleed={hideSidebar ? "true" : undefined}
@@ -2248,5 +2293,6 @@ export function AgentWorkspaceWindow({
         }}
       />
     </div>
+    </KeylineMarkdownWorkspaceProvider>
   );
 }
