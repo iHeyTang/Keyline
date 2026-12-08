@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildRunExecutionTrace,
+  formatRunElapsedDuration,
   hasMeaningfulExecutionSteps,
   parseCliLogsToTrace,
   parseStructuredCliLine,
@@ -298,6 +299,14 @@ test("Running turns never fabricate placeholder thinking text and settle cleanly
   const answeringTrace = buildRunExecutionTrace(answeringRun);
   assert.equal(answeringTrace.steps.length, 1);
   assert.equal(summarizeExecutionTrace(answeringRun, answeringTrace, 15_000), "运行 1 条命令 · 4 秒");
+  assert.equal(summarizeExecutionTrace(answeringRun, answeringTrace, 15_000, { includeDuration: false }), "运行 1 条命令");
+
+  // 4. Reply duration formatting covers sub-second, seconds, minutes, and hides running/interrupted
+  assert.equal(formatRunElapsedDuration({ status: "completed", createdAt: 1_000, updatedAt: 1_420 }), "0.4 秒");
+  assert.equal(formatRunElapsedDuration({ status: "completed", createdAt: 1_000, updatedAt: 5_200 }), "4 秒");
+  assert.equal(formatRunElapsedDuration({ status: "completed", createdAt: 1_000, updatedAt: 76_000 }), "1 分 15 秒");
+  assert.equal(formatRunElapsedDuration({ status: "running", createdAt: 1_000, updatedAt: 5_000 }), undefined);
+  assert.equal(formatRunElapsedDuration({ status: "interrupted", createdAt: 1_000, updatedAt: 5_000 }), undefined);
 });
 
 test("CliProcessAdapter emits structured thinking, failed tool status, and usage, and AgentStore persists them cleanly", async () => {

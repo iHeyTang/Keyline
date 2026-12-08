@@ -9,7 +9,7 @@ import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview"
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
 import { DeskHeader } from "./DeskHeader";
-import { RunExecutionTrace } from "./RunExecutionTrace";
+import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
   agentCode, agentTone, DecisionCard, MATTER_PHASE_META, type CliLogEntry,
 } from "./PaperclipViews";
@@ -388,7 +388,23 @@ export function MatterXrayView({
                     <div className="pp-chat-user-bubble">
                       <p className="pp-user-bubble-text">{matter.task.text}</p>
                     </div>
-                    <time className="pp-msg-rel-time">{formatThreadTime(matter.task.createdAt)}</time>
+                    <div className="pp-user-foot">
+                      {matter.task.text.trim() && (
+                        <div className="pp-user-actions">
+                          <button
+                            type="button"
+                            className="pp-msg-action-btn pp-msg-icon-btn"
+                            data-copied={copiedId === "task-brief" || undefined}
+                            aria-label={copiedId === "task-brief" ? "已复制" : "复制"}
+                            title={copiedId === "task-brief" ? "已复制" : "复制"}
+                            onClick={() => { void handleCopyText("task-brief", matter.task.text); }}
+                          >
+                            <CopyActionIcon copied={copiedId === "task-brief"} />
+                          </button>
+                        </div>
+                      )}
+                      <time className="pp-msg-rel-time">{formatThreadTime(matter.task.createdAt)}</time>
+                    </div>
                   </article>
 
                   {/* Lead Owner Current Progress Summary (when no timeline updates exist yet) */}
@@ -416,12 +432,29 @@ export function MatterXrayView({
                   {threadTimeline.map((ev) => {
                     const isBossMsg = ev.subKind === "boss_instruction" || !ev.fromAgentId;
                     if (isBossMsg) {
+                      const bossText = ev.body || ev.title;
                       return (
                         <article key={ev.id} className="pp-user-msg-wrap" aria-label="你的补充指示">
                           <div className="pp-chat-user-bubble">
-                            <p className="pp-user-bubble-text">{ev.body || ev.title}</p>
+                            <p className="pp-user-bubble-text">{bossText}</p>
                           </div>
-                          <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
+                          <div className="pp-user-foot">
+                            {bossText.trim() && (
+                              <div className="pp-user-actions">
+                                <button
+                                  type="button"
+                                  className="pp-msg-action-btn pp-msg-icon-btn"
+                                  data-copied={copiedId === ev.id || undefined}
+                                  aria-label={copiedId === ev.id ? "已复制" : "复制"}
+                                  title={copiedId === ev.id ? "已复制" : "复制"}
+                                  onClick={() => { void handleCopyText(ev.id, bossText); }}
+                                >
+                                  <CopyActionIcon copied={copiedId === ev.id} />
+                                </button>
+                              </div>
+                            )}
+                            <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
+                          </div>
                         </article>
                       );
                     }
@@ -466,10 +499,13 @@ export function MatterXrayView({
                           <div className="pp-assistant-actions">
                             <button
                               type="button"
-                              className="pp-msg-action-btn"
+                              className="pp-msg-action-btn pp-msg-icon-btn"
+                              data-copied={copiedId === ev.id || undefined}
+                              aria-label={copiedId === ev.id ? "已复制" : "复制"}
+                              title={copiedId === ev.id ? "已复制" : "复制"}
                               onClick={() => { void handleCopyText(ev.id, bodyText); }}
                             >
-                              {copiedId === ev.id ? "已复制" : "复制"}
+                              <CopyActionIcon copied={copiedId === ev.id} />
                             </button>
                             {ev.taskId && subtaskById.has(ev.taskId) && (
                               <button
@@ -504,10 +540,13 @@ export function MatterXrayView({
                         <div className="pp-assistant-actions">
                           <button
                             type="button"
-                            className="pp-msg-action-btn"
+                            className="pp-msg-action-btn pp-msg-icon-btn"
+                            data-copied={copiedId === "final-report" || undefined}
+                            aria-label={copiedId === "final-report" ? "已复制" : "复制正文"}
+                            title={copiedId === "final-report" ? "已复制" : "复制正文"}
                             onClick={() => { void handleCopyText("final-report", matter.task.result?.text ?? ""); }}
                           >
-                            {copiedId === "final-report" ? "已复制" : "复制正文"}
+                            <CopyActionIcon copied={copiedId === "final-report"} />
                           </button>
                         </div>
                         <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>

@@ -14,6 +14,7 @@ import type {
   Run, RuntimeProviderRecord, Snapshot, TaskSchedule, WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import { extractMentionTokens, matchAgentMentionQuery } from "../../packages/agent/agent-mention.ts";
+import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
@@ -42,7 +43,7 @@ import {
   readAgentModelOverride,
   withAgentModelOverride,
 } from "./runtime-provider-picker";
-import { RunExecutionTrace } from "./RunExecutionTrace";
+import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { RuntimeModelSelect, type RuntimeModelAiContext } from "./RuntimeModelSelect";
 import {
   findCanonicalDirectChannel,
@@ -1782,6 +1783,7 @@ export function AgentWorkspaceWindow({
                         const runMatters = mattersBySourceRun.get(run.id) ?? [];
                         const runDocs = docsBySourceRun.get(run.id) ?? [];
                         const logs = logsByRun[run.id];
+                        const runDurationLabel = formatRunElapsedDuration(run);
                         const hasAssistantTurn = run.status === "running"
                           || visibleReplies.length > 0
                           || (run.thinking?.length ?? 0) > 0
@@ -1806,7 +1808,23 @@ export function AgentWorkspaceWindow({
                                     </div>
                                   )}
                                 </div>
-                                <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
+                                <div className="pp-user-foot">
+                                  {msg.text.trim() && (
+                                    <div className="pp-user-actions">
+                                      <button
+                                        type="button"
+                                        className="pp-msg-action-btn pp-msg-icon-btn"
+                                        data-copied={copiedMsgId === msg.id || undefined}
+                                        aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
+                                        title={copiedMsgId === msg.id ? "已复制" : "复制"}
+                                        onClick={() => { void handleCopyMessage(msg.id, msg.text); }}
+                                      >
+                                        <CopyActionIcon copied={copiedMsgId === msg.id} />
+                                      </button>
+                                    </div>
+                                  )}
+                                  <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
+                                </div>
                               </article>
                             ))}
 
@@ -1829,13 +1847,18 @@ export function AgentWorkspaceWindow({
                                     </>
                                   )}
                                   headerTrailing={visibleReplies.length === 0 && run.status !== "running" ? (
-                                    <time className="pp-msg-rel-time pp-assistant-head-time">
-                                      {formatRelativeDay(run.updatedAt || run.createdAt)}
-                                    </time>
+                                    <div className="pp-msg-meta pp-assistant-head-time">
+                                      <time className="pp-msg-rel-time">
+                                        {formatRelativeDay(run.updatedAt || run.createdAt)}
+                                      </time>
+                                      {runDurationLabel && (
+                                        <span className="pp-msg-duration">· 耗时 {runDurationLabel}</span>
+                                      )}
+                                    </div>
                                   ) : undefined}
                                 />
 
-                                {visibleReplies.map((msg) => (
+                                {visibleReplies.map((msg, replyIdx) => (
                                   <article key={msg.id} className="pp-assistant-msg"
                                     aria-label={runAgent?.name ?? "智能体"}>
                                     <div className="pp-assistant-body">
@@ -1847,14 +1870,21 @@ export function AgentWorkspaceWindow({
                                         <div className="pp-assistant-actions">
                                           <button
                                             type="button"
-                                            className="pp-msg-action-btn"
-                                            title="复制回复"
+                                            className="pp-msg-action-btn pp-msg-icon-btn"
+                                            data-copied={copiedMsgId === msg.id || undefined}
+                                            aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
+                                            title={copiedMsgId === msg.id ? "已复制" : "复制"}
                                             onClick={() => { void handleCopyMessage(msg.id, msg.text); }}
                                           >
-                                            {copiedMsgId === msg.id ? "已复制" : "复制"}
+                                            <CopyActionIcon copied={copiedMsgId === msg.id} />
                                           </button>
                                         </div>
-                                        <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
+                                        <div className="pp-msg-meta">
+                                          <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
+                                          {replyIdx === visibleReplies.length - 1 && runDurationLabel && (
+                                            <span className="pp-msg-duration">· 耗时 {runDurationLabel}</span>
+                                          )}
+                                        </div>
                                       </div>
                                     )}
                                   </article>

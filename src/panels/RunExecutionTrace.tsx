@@ -14,6 +14,22 @@ import {
 import { getAgentToolPresentation } from "./agent-tool-presentation";
 import type { CliLogEntry } from "./PaperclipViews";
 
+export function CopyActionIcon({ copied }: { copied: boolean }) {
+  if (copied) {
+    return (
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3.2 8.4 6.5 11.7 13 4.8" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="5.5" y="5.5" width="7.5" height="8" rx="1.6" />
+      <path d="M10.5 5.5V4.1A1.6 1.6 0 0 0 8.9 2.5H4.1A1.6 1.6 0 0 0 2.5 4.1v4.8a1.6 1.6 0 0 0 1.6 1.6h1.4" />
+    </svg>
+  );
+}
+
 export interface RunExecutionTraceProps {
   run: Run;
   provider?: RuntimeProviderRecord;
@@ -438,7 +454,11 @@ export function RunExecutionTrace({
   const effectiveRunForSummary = answeringWithText
     ? { ...run, phase: "answer" as const }
     : (showLiveWorking && run.phase === "answer" ? { ...run, phase: "thinking" as const } : run);
-  const summaryText = showTraceTrigger ? summarizeExecutionTrace(effectiveRunForSummary, trace, now) : "";
+  // In inline chat header, completed runs show elapsed duration in the footer/meta row instead of duplicating it here.
+  const includeHeaderDuration = !headerLeading || running;
+  const summaryText = showTraceTrigger
+    ? summarizeExecutionTrace(effectiveRunForSummary, trace, now, { includeDuration: includeHeaderDuration })
+    : "";
   const open = showTraceTrigger && canExpand
     ? (manualOpen !== null ? manualOpen : showLiveWorking && visibleSteps.length > 0)
     : false;

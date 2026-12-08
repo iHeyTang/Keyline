@@ -3995,15 +3995,46 @@ button.pp-list-row[aria-selected="true"],
   padding-top: 2px;
 }
 
+.pp-user-foot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-inline-end: 2px;
+}
+
 .pp-assistant-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  margin-inline-start: -6px;
+  margin-inline-start: -4px;
+}
+
+.pp-user-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pp-msg-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pp-msg-duration {
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .pp-msg-action-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 2px 6px;
   border: 0;
   border-radius: 6px;
@@ -4015,14 +4046,27 @@ button.pp-list-row[aria-selected="true"],
   transition: color 110ms ease, background-color 110ms ease;
 }
 
+.pp-msg-icon-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+}
+
 .pp-assistant-msg:hover .pp-msg-action-btn,
-.pp-assistant-actions:focus-within .pp-msg-action-btn {
+.pp-assistant-actions:focus-within .pp-msg-action-btn,
+.pp-user-msg-wrap:hover .pp-msg-action-btn,
+.pp-user-actions:focus-within .pp-msg-action-btn {
   color: var(--keyline-text-secondary);
 }
 
 .pp-msg-action-btn:hover {
   background: var(--pp-row-hover);
   color: var(--keyline-text-primary);
+}
+
+.pp-msg-action-btn[data-copied="true"],
+.pp-msg-action-btn[data-copied="true"]:hover {
+  color: #16a34a;
 }
 
 /* Inline Paperclip-style Plan Sidebar Pill & DOC Attachment Card */
@@ -6456,7 +6500,9 @@ button.pp-list-row[aria-selected="true"],
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-file-mark[data-tone="delete"] {
     color: #f87171;
   }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-file-mark[data-tone="add"] {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-file-mark[data-tone="add"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-msg-action-btn[data-copied="true"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-msg-action-btn[data-copied="true"]:hover {
     color: #4ade80;
   }
 }
@@ -6503,7 +6549,9 @@ button.pp-list-row[aria-selected="true"],
   color: #f87171;
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-file-mark[data-tone="add"] {
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-file-mark[data-tone="add"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-msg-action-btn[data-copied="true"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-msg-action-btn[data-copied="true"]:hover {
   color: #4ade80;
 }
 
