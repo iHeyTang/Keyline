@@ -463,7 +463,6 @@ export function MatterXrayView({
                           </div>
                         )}
                         <div className="pp-assistant-foot">
-                          <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
                           <div className="pp-assistant-actions">
                             <button
                               type="button"
@@ -482,6 +481,7 @@ export function MatterXrayView({
                               </button>
                             )}
                           </div>
+                          <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
                         </div>
                       </article>
                     );
@@ -501,7 +501,6 @@ export function MatterXrayView({
                         <AgentMarkdown text={matter.task.result.text} incomplete={false} onOpenLink={onOpenLink} />
                       </div>
                       <div className="pp-assistant-foot">
-                        <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
                         <div className="pp-assistant-actions">
                           <button
                             type="button"
@@ -511,6 +510,7 @@ export function MatterXrayView({
                             {copiedId === "final-report" ? "已复制" : "复制正文"}
                           </button>
                         </div>
+                        <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
                       </div>
                     </article>
                   )}

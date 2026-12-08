@@ -3990,34 +3990,34 @@ button.pp-list-row[aria-selected="true"],
 .pp-assistant-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  justify-content: flex-start;
+  gap: 6px;
   padding-top: 2px;
 }
 
 .pp-assistant-actions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  opacity: 0;
-  transition: opacity 130ms ease;
-}
-
-.pp-assistant-msg:hover .pp-assistant-actions,
-.pp-assistant-actions:focus-within {
-  opacity: 1;
+  gap: 2px;
+  margin-inline-start: -6px;
 }
 
 .pp-msg-action-btn {
   appearance: none;
-  padding: 2px 7px;
+  padding: 2px 6px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--keyline-text-secondary);
+  color: var(--pp-ink-faint);
   font-size: 11px;
+  line-height: 1.4;
   cursor: pointer;
   transition: color 110ms ease, background-color 110ms ease;
+}
+
+.pp-assistant-msg:hover .pp-msg-action-btn,
+.pp-assistant-actions:focus-within .pp-msg-action-btn {
+  color: var(--keyline-text-secondary);
 }
 
 .pp-msg-action-btn:hover {

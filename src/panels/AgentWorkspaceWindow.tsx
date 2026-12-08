@@ -1844,7 +1844,6 @@ export function AgentWorkspaceWindow({
                                     </div>
                                     {run.status !== "running" && (
                                       <div className="pp-assistant-foot">
-                                        <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
                                         <div className="pp-assistant-actions">
                                           <button
                                             type="button"
@@ -1855,6 +1854,7 @@ export function AgentWorkspaceWindow({
                                             {copiedMsgId === msg.id ? "已复制" : "复制"}
                                           </button>
                                         </div>
+                                        <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
                                       </div>
                                     )}
                                   </article>
