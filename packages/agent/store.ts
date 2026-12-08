@@ -19,6 +19,7 @@ import {
   type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
+import { extractReadableSummary } from "./text-sanitize.ts";
 
 interface ArtifactRecord extends Artifact {
   runId: string | null;
@@ -873,8 +874,8 @@ export class AgentStore {
       if (matterPhase === "needs_boss" || pendingDecisionCount > 0) return "负责人已整理决策方案，待你拍板确认";
       if (matterPhase === "recovering") return "负责人正在排查内部异常并重新调度";
       if (matterPhase === "completed") {
-        const excerpt = enriched.result?.text?.trim().split(/\r?\n/, 1)[0];
-        return excerpt ? boundText(excerpt, 140) : "已全部完成并整理最终交付";
+        const excerpt = extractReadableSummary(enriched.result?.text, 140);
+        return excerpt || "已全部完成并整理最终交付";
       }
       if (matterPhase === "cancelled") return "已按你的指令终止该事项";
       if (matterPhase === "finalizing") return "所有子步骤已完成，负责人正在汇总交付";
@@ -882,6 +883,8 @@ export class AgentStore {
       if (matterPhase === "triaged" || matterPhase === "planning") return "负责人已接单，正在制定执行计划";
       return "负责人正在推进执行";
     })();
+
+    const cleanBossSummary = extractReadableSummary(enriched.bossSummary, 140);
 
     const subtasksPreview = (this.db.prepare(`SELECT id, title, status, task_kind AS taskKind, assignee_agent_id AS assigneeAgentId
       FROM background_tasks
@@ -904,7 +907,7 @@ export class AgentStore {
         ? "needs_boss" : matterPhase,
       progressDone,
       progressTotal,
-      bossSummary: enriched.bossSummary?.trim() || fallbackSummary,
+      bossSummary: cleanBossSummary || fallbackSummary,
       pendingDecisionCount,
       subtaskCount,
       artifactCount: artifactIds.size,
@@ -1105,7 +1108,7 @@ export class AgentStore {
         id,
         kind: "decision",
         title: ap.title,
-        summary: ap.summary || "需要你确认后继续推进",
+        summary: extractReadableSummary(ap.summary, 160) || "需要你确认后继续推进",
         status: isPending ? "pending" : "resolved",
         channelId: ap.channelId,
         ...(ap.rootTaskId ? { rootTaskId: ap.rootTaskId } : {}),
@@ -1123,15 +1126,12 @@ export class AgentStore {
       const isPending = doc.status === "proposed";
       if (!includeResolved && (!isPending || dismissed.has(id))) continue;
       if (!isPending && doc.status !== "approved" && doc.status !== "changes_requested") continue;
-      const firstLine = doc.content
-        .split("\n")
-        .map((line) => line.replace(/^#+\s*/, "").trim())
-        .find(Boolean) ?? "点击在右侧栏审阅执行计划";
+      const firstLine = extractReadableSummary(doc.content, 160) || "点击在右侧栏审阅执行计划";
       items.push({
         id,
         kind: "plan_review",
-        title: `审阅计划：${doc.title}`,
-        summary: boundText(firstLine, 160),
+        title: doc.title,
+        summary: firstLine,
         status: isPending ? "pending" : "resolved",
         ...(doc.channelId ? { channelId: doc.channelId } : {}),
         ...(doc.rootTaskId ? { rootTaskId: doc.rootTaskId } : {}),
@@ -1154,8 +1154,10 @@ export class AgentStore {
       items.push({
         id,
         kind: "matter_completed",
-        title: `已交付：${matter.task.title}`,
-        summary: matter.bossSummary || "负责人已完成该事项，点击查看交付产物",
+        title: matter.task.title,
+        summary: extractReadableSummary(matter.bossSummary, 160)
+          || extractReadableSummary(matter.task.result?.text, 160)
+          || "负责人已完成该事项，点击查看交付成果",
         status: isDismissed ? "resolved" : "pending",
         ...(matter.task.channelId ? { channelId: matter.task.channelId } : {}),
         rootTaskId: matter.task.id,

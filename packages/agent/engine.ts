@@ -728,6 +728,17 @@ export class AgentEngine {
         return this.store.listInboxItems(args.includeResolved === true, orgId);
       }
       case "inbox_dismiss": {
+        if (Array.isArray(args.itemIds)) {
+          const ids = args.itemIds
+            .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+            .slice(0, 100)
+            .map((entry) => validation(entry, "收件箱条目标识", 160));
+          for (const id of ids) {
+            this.store.workspace.dismissInboxItem(id);
+          }
+          this.publish(this.snapshot());
+          return { dismissed: ids.length };
+        }
         const res = this.store.workspace.dismissInboxItem(validation(args.itemId, "收件箱条目标识", 160));
         this.publish(this.snapshot());
         return res;

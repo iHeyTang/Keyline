@@ -6,6 +6,7 @@ import { AgentVisual, type AgentVisualSpec } from "./AgentVisual";
 import { agentInternalLink, agentExternalUrl } from "./agent-links";
 import { AgentReferenceLink } from "./AgentReferenceLink";
 import { visualKind } from "./agent-visual-source";
+import { stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
 
 interface AgentMarkdownProps {
   text: string;
@@ -35,9 +36,10 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
 };
 
 export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
+  const displayText = useMemo(() => stripAgentDirectives(text), [text]);
   const footnotePrefix = `agent-footnote-${useId()}-`;
   const footnoteLabelId = `${footnotePrefix}label`;
-  const visuals = useMemo(() => ({ lines: incomplete ? text.split("\n") : undefined, onOpenVisual }), [incomplete, text, onOpenVisual]);
+  const visuals = useMemo(() => ({ lines: incomplete ? displayText.split("\n") : undefined, onOpenVisual }), [incomplete, displayText, onOpenVisual]);
   const components = useMemo<Components>(() => ({
     pre: MarkdownPre,
     a: ({ node: _, href, children, "aria-describedby": description, ...attributes }) => {
@@ -73,7 +75,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
       }}
       components={components}
     >
-      {incomplete ? remend(text, { katex: false, linkMode: "text-only", singleTilde: false }) : text}
+      {incomplete ? remend(displayText, { katex: false, linkMode: "text-only", singleTilde: false }) : displayText}
     </Markdown></VisualContext.Provider>
   </div>;
 });
