@@ -1529,7 +1529,7 @@ export function OrgEditModal({
         open={open}
         className="pp-org-modal"
         title="管理组织"
-        description="编辑组织名称与使命，查看本地数据目录，或永久删除该组织。"
+        description="编辑组织名称与使命，查看工作空间目录，或永久删除该组织。"
         onCancel={() => {
           if (!confirmDelete && !saving) onClose();
         }}
@@ -1610,7 +1610,10 @@ export function OrgEditModal({
 
           {organization.workspaceDir && (
             <div className="pp-onboard-field">
-              <span className="pp-onboard-label">数据目录</span>
+              <span className="pp-onboard-label">
+                工作空间目录
+                <span className="pp-onboard-optional">共享文档与智能体工位 · 内部状态独立存储</span>
+              </span>
               <div className="pp-org-dir-bar">
                 <svg className="pp-org-dir-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.4H12.8A1.2 1.2 0 0 1 14 5.6v6.2A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z" />
@@ -1656,7 +1659,7 @@ export function OrgEditModal({
         title={`永久删除「${organization.name}」？`}
         description={(
           <>
-            此操作不可撤销。该组织的全部智能体、对话、任务、产物以及下方本地数据目录
+            此操作不可撤销。该组织的全部智能体、对话、任务、内部存储记录以及下方托管工作空间目录
             <span className="pp-org-danger-em">将一并永久删除</span>
             。
           </>

@@ -171,8 +171,33 @@ function isGitRepository(dir: string): boolean {
   }
 }
 
+export function writeWorkspaceMcpConfig(
+  mcpConfigPath: string,
+  mcpEndpoint: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs">,
+) {
+  const config = {
+    mcpServers: {
+      keyline: {
+        command: mcpEndpoint.stdioBridgeCommand,
+        args: mcpEndpoint.stdioBridgeArgs,
+        env: {
+          KEYLINE_MCP_URL: mcpEndpoint.url,
+          KEYLINE_MCP_TOKEN: mcpEndpoint.token,
+        },
+      },
+    },
+  };
+  mkdirSync(dirname(mcpConfigPath), { recursive: true, mode: 0o700 });
+  writeFileSync(mcpConfigPath, JSON.stringify(config, null, 2), { encoding: "utf8", mode: 0o600 });
+}
+
 export function prepareExecutionWorkspace(options: {
-  dataDir: string;
+  /** Keyline internal runtime state root (holds runs/<runId>/brief.md, mcp.json, inputs, outputs, worktrees). */
+  stateDir?: string;
+  /** Clean agent-operable workspace root (holds matters/<id>/shared and isolated scratch dirs). */
+  workspaceDir?: string;
+  /** Legacy single-root fallback when stateDir / workspaceDir are not provided separately. */
+  dataDir?: string;
   runId: string;
   policy: WorkspacePolicy;
   baseCwd?: string;
@@ -181,11 +206,16 @@ export function prepareExecutionWorkspace(options: {
   attachments: { artifact: Artifact; readBytes: () => Buffer }[];
   mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs">;
 }): PreparedWorkspace {
-  const root = join(options.dataDir, "workspaces");
-  const taskDir = join(root, options.runId);
+  const effectiveStateDir = options.stateDir ?? options.dataDir;
+  const effectiveWorkspaceDir = options.workspaceDir ?? options.dataDir;
+  if (!effectiveStateDir || !effectiveWorkspaceDir) {
+    throw new Error("必须提供有效的状态目录或工作空间目录。");
+  }
+
+  const taskDir = join(effectiveStateDir, "runs", options.runId);
   const inputsDir = join(taskDir, "inputs");
   const outputsDir = join(taskDir, "outputs");
-  const sharedDir = options.rootTaskId ? ensureMatterSharedDir(options.dataDir, options.rootTaskId) : undefined;
+  const sharedDir = options.rootTaskId ? ensureMatterSharedDir(effectiveWorkspaceDir, options.rootTaskId) : undefined;
   const mcpConfigPath = join(taskDir, "mcp.json");
 
   mkdirSync(inputsDir, { recursive: true, mode: 0o700 });
@@ -199,23 +229,11 @@ export function prepareExecutionWorkspace(options: {
   writeFileSync(join(taskDir, "brief.md"), options.briefMarkdown, { encoding: "utf8", mode: 0o600 });
 
   if (options.mcpEndpoint) {
-    const config = {
-      mcpServers: {
-        keyline: {
-          command: options.mcpEndpoint.stdioBridgeCommand,
-          args: options.mcpEndpoint.stdioBridgeArgs,
-          env: {
-            KEYLINE_MCP_URL: options.mcpEndpoint.url,
-            KEYLINE_MCP_TOKEN: options.mcpEndpoint.token,
-          },
-        },
-      },
-    };
-    writeFileSync(mcpConfigPath, JSON.stringify(config, null, 2), { encoding: "utf8", mode: 0o600 });
+    writeWorkspaceMcpConfig(mcpConfigPath, options.mcpEndpoint);
   }
 
   const normalizedBase = options.baseCwd && existsSync(options.baseCwd) ? resolve(options.baseCwd) : undefined;
-  let cwd = join(taskDir, "work");
+  let cwd = join(effectiveWorkspaceDir, "scratch", options.runId);
   let usedWorktree = false;
   let cleanup = () => {};
 
@@ -226,7 +244,8 @@ export function prepareExecutionWorkspace(options: {
     && normalizedBase
     && isGitRepository(normalizedBase)
   ) {
-    const worktreePath = join(taskDir, "worktree");
+    const worktreePath = join(effectiveStateDir, "worktrees", options.runId);
+    mkdirSync(dirname(worktreePath), { recursive: true, mode: 0o700 });
     try {
       execFileSync("git", ["-C", normalizedBase, "worktree", "add", "--detach", worktreePath, "HEAD"], {
         timeout: 15_000,

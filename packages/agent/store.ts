@@ -417,16 +417,43 @@ export class AgentStore {
           PRAGMA user_version = 8;
         `);
       }
+      if (version < 9) {
+        this.workspace.backfillOrgWorkspaceDirs(Date.now());
+        this.db.exec("PRAGMA user_version = 9;");
+      }
     });
     this.recover();
   }
 
-  orgDataRoot(orgId?: string | null): string {
+  /**
+   * Keyline-managed internal software state root for an organization
+   * (`<dataDir>/runtime-state/orgs/<folder>`). Holds artifacts, run configs/tokens,
+   * and per-agent software state; never exposed as an agent cwd.
+   */
+  orgStateRoot(orgId?: string | null): string {
+    const clean = typeof orgId === "string" ? orgId.trim() : "";
+    if (!clean) return this.dataDir;
+    const org = this.workspace.findOrganization(clean);
+    if (!org || org.archived) return this.dataDir;
+    return this.workspace.ensureOrgStateDir(org) ?? this.dataDir;
+  }
+
+  /**
+   * Clean agent-operable workspace root for an organization
+   * (`<dataDir>/workspaces/<folder>` by default, or a user-bound external directory).
+   * Holds shared docs/files, persistent per-agent workstations, and Matter workspaces.
+   */
+  orgWorkspaceRoot(orgId?: string | null): string {
     const clean = typeof orgId === "string" ? orgId.trim() : "";
     if (!clean) return this.dataDir;
     const org = this.workspace.findOrganization(clean);
     if (!org || org.archived) return this.dataDir;
     return this.workspace.ensureOrgWorkspaceDir(org) ?? this.dataDir;
+  }
+
+  /** @deprecated Prefer explicit `orgStateRoot` or `orgWorkspaceRoot`. */
+  orgDataRoot(orgId?: string | null): string {
+    return this.orgWorkspaceRoot(orgId);
   }
 
   private resolveOrgIdForRun(runId: string | null): string | null {
@@ -444,9 +471,9 @@ export class AgentStore {
 
   private artifactBlobPath(artifactId: string, orgId?: string | null): string {
     if (orgId) {
-      const orgRoot = this.orgDataRoot(orgId);
-      if (orgRoot !== this.dataDir) {
-        return join(orgRoot, "artifacts", artifactId);
+      const orgState = this.orgStateRoot(orgId);
+      if (orgState !== this.dataDir) {
+        return join(orgState, "artifacts", artifactId);
       }
     }
     return join(this.blobs, artifactId);
@@ -502,7 +529,7 @@ export class AgentStore {
     };
     sweepBlobDir(this.blobs);
     for (const org of this.workspace.listOrganizations(false)) {
-      if (org.workspaceDir) sweepBlobDir(join(org.workspaceDir, "artifacts"));
+      if (org.stateDir) sweepBlobDir(join(org.stateDir, "artifacts"));
     }
   }
 
@@ -1571,8 +1598,12 @@ export class AgentStore {
       throw new Error("读取范围无效。");
     }
     const primaryPath = this.artifactBlobPath(artifact.id, row.orgId ?? null);
+    const orgForLegacy = row.orgId ? this.workspace.findOrganization(row.orgId) : undefined;
+    const legacyOrgPath = orgForLegacy ? this.workspace.legacyOrgArtifactPath(orgForLegacy, artifact.id) : undefined;
     const fallbackPath = join(this.blobs, artifact.id);
-    const resolvedPath = existsSync(primaryPath) ? primaryPath : fallbackPath;
+    const resolvedPath = existsSync(primaryPath)
+      ? primaryPath
+      : (legacyOrgPath && existsSync(legacyOrgPath) ? legacyOrgPath : fallbackPath);
     const buffer = Buffer.alloc(Math.min(artifact.size - offset, length));
     const descriptor = openSync(resolvedPath, "r");
     try {
@@ -1587,19 +1618,30 @@ export class AgentStore {
   /**
    * Permanently deletes an organization, all of its SQLite rows (agents, channels,
    * messages, runs, tasks, goals, docs, schedules, approvals, mailbox, artifacts,
-   * org/agent-private memories), and its unified directory on disk (`<dataDir>/orgs/<folder>`).
+   * org/agent-private memories), its Keyline internal state directory
+   * (`<dataDir>/runtime-state/orgs/<folder>`), and its managed workspace directory
+   * (`<dataDir>/workspaces/<folder>`, never touching user-bound external folders).
    */
   purgeOrganization(id: string, at = Date.now()): {
     deleted: boolean;
     nextActiveOrgId: string | null;
     removedWorkspaceDir: string | null;
+    removedStateDir: string | null;
   } {
     const existing = this.workspace.findOrganization(id);
     if (!existing) {
-      return { deleted: false, nextActiveOrgId: this.workspace.getActiveOrganizationId(), removedWorkspaceDir: null };
+      return {
+        deleted: false,
+        nextActiveOrgId: this.workspace.getActiveOrganizationId(),
+        removedWorkspaceDir: null,
+        removedStateDir: null,
+      };
     }
     const cleanId = existing.id;
     const orgWorkspaceDir = existing.workspaceDir ?? null;
+    const orgStateDir = existing.stateDir ?? null;
+    const legacyOrgArtifactHint = this.workspace.legacyOrgArtifactPath(existing, "x");
+    const legacyOrgDir = legacyOrgArtifactHint ? resolve(legacyOrgArtifactHint, "..", "..") : null;
 
     const toIdList = (rows: Record<string, unknown>[], key = "id"): string[] =>
       rows.map((r) => String(r[key] ?? "")).filter(Boolean);
@@ -1824,14 +1866,34 @@ export class AgentStore {
       }
     });
 
-    // 7. Delete unified organization directory safely (strictly inside <dataDir>/orgs/)
+    // 7a. Delete Keyline-managed internal runtime state directory (strictly inside <dataDir>/runtime-state/orgs/)
+    let removedStateDir: string | null = null;
+    if (orgStateDir) {
+      const stateOrgsRoot = resolve(this.dataDir, "runtime-state", "orgs");
+      const targetStateDir = resolve(orgStateDir);
+      if (targetStateDir.startsWith(stateOrgsRoot + sep) && existsSync(targetStateDir)) {
+        rmSync(targetStateDir, { recursive: true, force: true });
+        removedStateDir = targetStateDir;
+      }
+    }
+
+    // 7b. Delete managed organization workspace directory (strictly inside <dataDir>/workspaces/ or legacy <dataDir>/orgs/;
+    //     never touch an external user-bound folder!)
     let removedWorkspaceDir: string | null = null;
-    if (orgWorkspaceDir) {
-      const orgsRoot = resolve(this.dataDir, "orgs");
-      const targetDir = resolve(orgWorkspaceDir);
-      if (targetDir.startsWith(orgsRoot + sep) && existsSync(targetDir)) {
-        rmSync(targetDir, { recursive: true, force: true });
-        removedWorkspaceDir = targetDir;
+    if (orgWorkspaceDir && this.workspace.isManagedOrgWorkspaceDir(orgWorkspaceDir)) {
+      const targetWorkspaceDir = resolve(orgWorkspaceDir);
+      if (existsSync(targetWorkspaceDir)) {
+        rmSync(targetWorkspaceDir, { recursive: true, force: true });
+        removedWorkspaceDir = targetWorkspaceDir;
+      }
+    }
+
+    // 7c. Remove any leftover legacy mixed folder (<dataDir>/orgs/<folder>)
+    if (legacyOrgDir) {
+      const legacyOrgsRoot = resolve(this.dataDir, "orgs");
+      const resolvedLegacy = resolve(legacyOrgDir);
+      if (resolvedLegacy.startsWith(legacyOrgsRoot + sep) && existsSync(resolvedLegacy)) {
+        rmSync(resolvedLegacy, { recursive: true, force: true });
       }
     }
 
@@ -1851,6 +1913,7 @@ export class AgentStore {
       deleted: true,
       nextActiveOrgId: this.workspace.getActiveOrganizationId(),
       removedWorkspaceDir,
+      removedStateDir,
     };
   }
 

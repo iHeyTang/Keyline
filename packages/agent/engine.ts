@@ -39,7 +39,8 @@ import {
   probeLocalProvider,
 } from "./runtime-adapter.ts";
 import {
-  collectOutputArtifacts, ensureMatterSharedDir, materializeArtifactToDir, prepareExecutionWorkspace,
+  collectOutputArtifacts, ensureMatterSharedDir, materializeArtifactToDir,
+  prepareExecutionWorkspace, writeWorkspaceMcpConfig,
 } from "./workspace-isolation.ts";
 import { AgentStore, decodeUpload } from "./store.ts";
 import { capabilityEvidenceScope, extensionInventoryEvidence, extensionList, hasDeclaredDesktopActions, toolCatalog, type ExtensionEntry } from "./tool-catalog.ts";
@@ -1397,7 +1398,7 @@ export class AgentEngine {
     const role = channel.members?.find((m) => m.agentId === agent.id)?.role
       ?? (channel.primaryAgentId === agent.id ? "leader" : "worker");
     const policy = task?.workspaceMode ?? (channel.kind === "direct" && !backgroundTaskId ? "shared" : agent.workspacePolicy);
-    const baseCwd = task?.workspacePath ?? channel.defaultCwd ?? agent.defaultCwd;
+    const explicitBaseCwd = task?.workspacePath ?? channel.defaultCwd ?? agent.defaultCwd;
     const resumeSession = !backgroundTaskId
       ? this.store.workspace.getActiveSession(channel.id, agent.id)
       : undefined;
@@ -1419,14 +1420,23 @@ export class AgentEngine {
     };
 
     try {
-      const orgRoot = this.store.orgDataRoot(channel.orgId ?? agent.orgId);
+      const orgId = channel.orgId ?? agent.orgId;
+      const org = orgId ? this.store.workspace.findOrganization(orgId) : undefined;
+      const orgStateDir = this.store.orgStateRoot(orgId);
+      const orgWorkspaceDir = this.store.orgWorkspaceRoot(orgId);
+      const agentDirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
       const rootTaskId = task?.rootTaskId ?? (task?.taskKind === "matter" ? task.id : undefined);
-      const sharedDir = rootTaskId ? ensureMatterSharedDir(orgRoot, rootTaskId) : undefined;
+      const sharedDir = rootTaskId ? ensureMatterSharedDir(orgWorkspaceDir, rootTaskId) : undefined;
+      const orgSharedDir = org ? join(orgWorkspaceDir, "shared") : undefined;
+      const baseCwd = explicitBaseCwd
+        ?? (rootTaskId && policy === "shared" ? sharedDir : (agentDirs?.workspaceDir ?? orgWorkspaceDir));
       const v2Guidance = this.v2PromptLines(agent, Boolean(backgroundTaskId), backgroundTaskId, channel.id);
       const briefLines = [
         `# Keyline Task Brief`,
         `- Channel: ${channel.title} (${channel.id}, ${channel.kind})`,
         `- Agent: ${agent.name} (${agent.id}, role: ${role})`,
+        ...(agentDirs?.workspaceDir ? [`- Agent Personal Workspace: ${agentDirs.workspaceDir} (your persistent working directory across turns)`] : []),
+        ...(orgSharedDir ? [`- Organization Shared Directory: ${orgSharedDir} (shared files & docs across this organization)`] : []),
         ...(task ? [`- Task: ${task.title} (${task.id})`] : []),
         ...(rootTaskId ? [`- Root Matter ID: ${rootTaskId}`] : []),
         ...(sharedDir ? [`- Shared Matter Directory: ${sharedDir} (read/write files shared across all subtasks & sibling experts on this Matter; use artifact_materialize with scope="shared" or scope="cwd" to save any binary/ZIP attachments directly to disk)`] : []),
@@ -1435,9 +1445,12 @@ export class AgentEngine {
         `\n## Request\n${request.text}`,
       ];
 
-      // Issue per-run scoped MCP token before preparing workspace so mcp.json can embed it.
-      const provisionalWorkspace = prepareExecutionWorkspace({
-        dataDir: orgRoot,
+      // Prepare separated execution directories:
+      // - stateDir/runs/<runId> holds Keyline internal runtime files (brief.md, mcp.json, inputs, outputs)
+      // - workspaceDir holds clean agent-operable folders (agents/<slug>, shared/, matters/<id>/shared)
+      const executionWorkspace = prepareExecutionWorkspace({
+        stateDir: orgStateDir,
+        workspaceDir: orgWorkspaceDir,
         runId,
         policy,
         baseCwd,
@@ -1448,8 +1461,8 @@ export class AgentEngine {
           readBytes: () => this.store.readArtifactBytes(artifact.id),
         })),
       });
-      workspaceCleanup = provisionalWorkspace.cleanup;
-      this.store.setRunWorkspacePath(runId, provisionalWorkspace.cwd);
+      workspaceCleanup = executionWorkspace.cleanup;
+      this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
 
       const issued = await this.mcp.issueToken({
         runId,
@@ -1459,25 +1472,17 @@ export class AgentEngine {
         rootTaskId,
         role,
         agent,
-        taskDir: provisionalWorkspace.taskDir,
-        cwd: provisionalWorkspace.cwd,
-        sharedDir: provisionalWorkspace.sharedDir,
+        taskDir: executionWorkspace.taskDir,
+        cwd: executionWorkspace.cwd,
+        sharedDir: executionWorkspace.sharedDir,
       });
       mcpToken = issued.token;
 
-      // Write mcp.json with real endpoint & token
-      const mcpEndpoint = { ...issued, configFilePath: provisionalWorkspace.mcpConfigPath };
-      prepareExecutionWorkspace({
-        dataDir: orgRoot,
-        runId,
-        policy: "shared",
-        baseCwd: provisionalWorkspace.cwd,
-        briefMarkdown: briefLines.join("\n"),
-        attachments: [],
-        mcpEndpoint,
-      });
+      // Write mcp.json strictly inside Keyline's internal stateDir/runs/<runId>/ (never inside agent cwd)
+      const mcpEndpoint = { ...issued, configFilePath: executionWorkspace.mcpConfigPath };
+      writeWorkspaceMcpConfig(executionWorkspace.mcpConfigPath, mcpEndpoint);
 
-      this.store.event(runId, "started", { provider: provider.id, runtimeKind: provider.kind, cwd: provisionalWorkspace.cwd });
+      this.store.event(runId, "started", { provider: provider.id, runtimeKind: provider.kind, cwd: executionWorkspace.cwd });
       const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
 
       await adapter.run({
@@ -1486,13 +1491,14 @@ export class AgentEngine {
         taskId: backgroundTaskId,
         agent,
         provider,
-        cwd: provisionalWorkspace.cwd,
+        cwd: executionWorkspace.cwd,
+        ...(orgSharedDir ? { orgSharedDir } : {}),
         prompt: request.text,
         systemContext: [agent.systemPrompt, ...v2Guidance].filter(Boolean).join("\n\n"),
         attachments: submission.artifacts,
         resumeSessionId: resumeSession?.externalSessionId,
         mcpEndpoint,
-        taskDir: provisionalWorkspace.taskDir,
+        taskDir: executionWorkspace.taskDir,
         timeoutMs: channel.guardrails.taskTimeoutMs,
         signal: active.externalAbort!.signal,
         onPermissionRequest: (perm) => this.orchestrator.requestApproval({
@@ -1514,7 +1520,7 @@ export class AgentEngine {
               taskId: backgroundTaskId,
               runtimeProviderId: provider.id,
               externalSessionId: event.externalSessionId,
-              cwd: provisionalWorkspace.cwd,
+              cwd: executionWorkspace.cwd,
             });
             break;
           case "thinking":
@@ -1554,7 +1560,7 @@ export class AgentEngine {
       });
 
       // Auto-collect any deliverable files placed in taskDir/outputs/
-      collectOutputArtifacts(provisionalWorkspace.outputsDir, (name, mimeType, bytes) =>
+      collectOutputArtifacts(executionWorkspace.outputsDir, (name, mimeType, bytes) =>
         this.store.putArtifact(runId, name, mimeType, bytes));
     } catch (error) {
       status = active.stopRequested ? "stopped" : "failed";
@@ -3023,8 +3029,8 @@ export class AgentEngine {
             const artifactId = validation(args.artifactId, "附件标识", 64).trim();
             const artifact = this.store.artifact(artifactId);
             const bytes = this.store.readArtifactBytes(artifactId);
-            const orgRoot = this.store.orgDataRoot(agentProfile.orgId);
-            const sharedDir = ensureMatterSharedDir(orgRoot, defaultRootId);
+            const orgWorkspaceDir = this.store.orgWorkspaceRoot(agentProfile.orgId);
+            const sharedDir = ensureMatterSharedDir(orgWorkspaceDir, defaultRootId);
             const result = materializeArtifactToDir(
               sharedDir,
               artifact,

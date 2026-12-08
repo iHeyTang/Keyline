@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { deriveInternalAgentSlug, resolveMentionToken } from "./agent-mention.ts";
 import {
@@ -203,6 +203,7 @@ type ProviderRow = {
 type OrganizationRow = {
   id: string; slug: string; name: string; mission: string; icon: string; color: string;
   workspace_dir?: string | null;
+  state_dir?: string | null;
   archived: number; member_count?: number; active_matter_count?: number;
   created_at: number; updated_at: number;
 };
@@ -282,6 +283,7 @@ function organizationFromRow(row: OrganizationRow): Organization {
     ...(row.icon ? { icon: row.icon } : {}),
     ...(row.color ? { color: row.color } : {}),
     ...(row.workspace_dir ? { workspaceDir: row.workspace_dir } : {}),
+    ...(row.state_dir ? { stateDir: row.state_dir } : {}),
     ...(typeof row.member_count === "number" ? { memberCount: Number(row.member_count) } : {}),
     ...(typeof row.active_matter_count === "number" ? { activeMatterCount: Number(row.active_matter_count) } : {}),
     archived: Boolean(row.archived),
@@ -433,43 +435,210 @@ export class WorkspaceStore {
     this.dataDir = dataDir;
   }
 
-  private computeOrgWorkspaceDir(slug: string, orgId: string): string | undefined {
-    if (!this.dataDir) return undefined;
+  private computeOrgFolderName(slug: string, orgId: string): string {
     const safeSlug = slug.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "org";
     const suffix = orgId.replace(/^org:/, "").replace(/[^a-z0-9_-]/gi, "").slice(0, 10) || "default";
     const shortSuffix = suffix.slice(0, 8);
-    const folder = orgId === "org:default"
+    return orgId === "org:default"
       ? "default"
       : (safeSlug.includes(shortSuffix) ? safeSlug : `${safeSlug}-${shortSuffix}`);
-    return join(this.dataDir, "orgs", folder);
   }
 
-  ensureOrgWorkspaceDir(org: Pick<Organization, "id" | "slug" | "name" | "workspaceDir">): string | undefined {
-    const dir = org.workspaceDir || this.computeOrgWorkspaceDir(org.slug, org.id);
+  private computeLegacyOrgDir(slug: string, orgId: string): string | undefined {
+    if (!this.dataDir) return undefined;
+    return join(this.dataDir, "orgs", this.computeOrgFolderName(slug, orgId));
+  }
+
+  private computeOrgStateDir(slug: string, orgId: string): string | undefined {
+    if (!this.dataDir) return undefined;
+    return join(this.dataDir, "runtime-state", "orgs", this.computeOrgFolderName(slug, orgId));
+  }
+
+  private computeOrgWorkspaceDir(slug: string, orgId: string): string | undefined {
+    if (!this.dataDir) return undefined;
+    return join(this.dataDir, "workspaces", this.computeOrgFolderName(slug, orgId));
+  }
+
+  isManagedOrgWorkspaceDir(dir?: string | null): boolean {
+    if (!dir || !this.dataDir) return false;
+    const target = resolve(dir);
+    const managedWorkspaces = resolve(this.dataDir, "workspaces");
+    const legacyOrgs = resolve(this.dataDir, "orgs");
+    return target.startsWith(managedWorkspaces + sep) || target.startsWith(legacyOrgs + sep);
+  }
+
+  private isLegacyMixedOrgDir(dir?: string | null): boolean {
+    if (!dir || !this.dataDir) return false;
+    const target = resolve(dir);
+    const legacyOrgs = resolve(this.dataDir, "orgs");
+    return target.startsWith(legacyOrgs + sep);
+  }
+
+  private moveEntrySafe(srcPath: string, dstPath: string) {
+    if (!existsSync(srcPath) || existsSync(dstPath)) return;
+    mkdirSync(resolve(dstPath, ".."), { recursive: true, mode: 0o700 });
+    try {
+      renameSync(srcPath, dstPath);
+    } catch {
+      cpSync(srcPath, dstPath, { recursive: true });
+      rmSync(srcPath, { recursive: true, force: true });
+    }
+  }
+
+  private moveDirEntriesSafe(srcDir: string, dstDir: string) {
+    if (!existsSync(srcDir)) return;
+    mkdirSync(dstDir, { recursive: true, mode: 0o700 });
+    for (const entry of readdirSync(srcDir)) {
+      this.moveEntrySafe(join(srcDir, entry), join(dstDir, entry));
+    }
+    try {
+      if (readdirSync(srcDir).length === 0) {
+        rmSync(srcDir, { recursive: true, force: true });
+      }
+    } catch { /* non-fatal */ }
+  }
+
+  private migrateLegacyMixedOrgDir(legacyDir: string, stateDir: string, workspaceDir: string) {
+    if (!existsSync(legacyDir) || resolve(legacyDir) === resolve(workspaceDir) || resolve(legacyDir) === resolve(stateDir)) {
+      return;
+    }
+    // Software internal files -> stateDir
+    this.moveDirEntriesSafe(join(legacyDir, "artifacts"), join(stateDir, "artifacts"));
+    this.moveDirEntriesSafe(join(legacyDir, "workspaces"), join(stateDir, "runs"));
+    try { rmSync(join(legacyDir, "org.json"), { force: true }); } catch { /* non-fatal */ }
+
+    // Operable workspace files -> workspaceDir
+    this.moveDirEntriesSafe(join(legacyDir, "docs"), join(workspaceDir, "shared", "docs"));
+    this.moveDirEntriesSafe(join(legacyDir, "matters"), join(workspaceDir, "matters"));
+    this.moveDirEntriesSafe(join(legacyDir, "agents"), join(workspaceDir, "agents"));
+    this.moveDirEntriesSafe(join(legacyDir, "shared"), join(workspaceDir, "shared"));
+
+    // Preserve any user-created top-level files from legacy org folder inside workspaceDir/shared
+    try {
+      for (const entry of readdirSync(legacyDir)) {
+        this.moveEntrySafe(join(legacyDir, entry), join(workspaceDir, "shared", entry));
+      }
+      if (readdirSync(legacyDir).length === 0) {
+        rmSync(legacyDir, { recursive: true, force: true });
+      }
+    } catch { /* non-fatal */ }
+  }
+
+  /**
+   * Ensures Keyline's internal software state directory for an organization
+   * (`<dataDir>/runtime-state/orgs/<folder>`). Never used as an agent cwd.
+   */
+  ensureOrgStateDir(
+    org: Pick<Organization, "id" | "slug" | "name" | "workspaceDir" | "stateDir">,
+  ): string | undefined {
+    const dir = org.stateDir || this.computeOrgStateDir(org.slug, org.id);
     if (!dir) return undefined;
     mkdirSync(join(dir, "artifacts"), { recursive: true, mode: 0o700 });
-    mkdirSync(join(dir, "matters"), { recursive: true, mode: 0o700 });
-    mkdirSync(join(dir, "workspaces"), { recursive: true, mode: 0o700 });
-    mkdirSync(join(dir, "docs"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(dir, "agents"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(dir, "runs"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(dir, "worktrees"), { recursive: true, mode: 0o700 });
     try {
       writeFileSync(
         join(dir, "org.json"),
-        JSON.stringify({ id: org.id, slug: org.slug, name: org.name, updatedAt: Date.now() }, null, 2),
+        JSON.stringify({
+          id: org.id,
+          slug: org.slug,
+          name: org.name,
+          ...(org.workspaceDir ? { workspaceDir: org.workspaceDir } : {}),
+          updatedAt: Date.now(),
+        }, null, 2),
         { encoding: "utf8", mode: 0o600 },
       );
     } catch { /* non-fatal metadata write */ }
     return dir;
   }
 
+  /**
+   * Ensures the clean, agent-operable organization workspace directory
+   * (`<dataDir>/workspaces/<folder>` by default, or a user-bound external folder).
+   * Contains strictly human/agent-facing folders (`shared/`, `agents/`, `matters/`)
+   * with zero internal software metadata or secrets.
+   */
+  ensureOrgWorkspaceDir(
+    org: Pick<Organization, "id" | "slug" | "name" | "workspaceDir" | "stateDir">,
+  ): string | undefined {
+    const rawDir = org.workspaceDir && !this.isLegacyMixedOrgDir(org.workspaceDir)
+      ? org.workspaceDir
+      : this.computeOrgWorkspaceDir(org.slug, org.id);
+    if (!rawDir) return undefined;
+    mkdirSync(join(rawDir, "shared", "docs"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(rawDir, "agents"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(rawDir, "matters"), { recursive: true, mode: 0o700 });
+    return rawDir;
+  }
+
+  /**
+   * Ensures both the agent's persistent operable workstation inside the org workspace
+   * (`<workspaceDir>/agents/<slug>`) and its private software state folder inside
+   * Keyline's internal runtime state (`<stateDir>/agents/<safeId>`).
+   */
+  ensureAgentDirectories(
+    org: Pick<Organization, "id" | "slug" | "name" | "workspaceDir" | "stateDir">,
+    agent: Pick<AgentProfile, "id" | "slug" | "name" | "roleTitle">,
+  ): { stateDir?: string; workspaceDir?: string } {
+    const orgStateDir = this.ensureOrgStateDir(org);
+    const orgWorkspaceDir = this.ensureOrgWorkspaceDir(org);
+    const safeAgentId = agent.id.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 96) || "agent";
+    const safeAgentSlug = agent.slug.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || safeAgentId;
+
+    let agentStateDir: string | undefined;
+    if (orgStateDir) {
+      agentStateDir = join(orgStateDir, "agents", safeAgentId);
+      mkdirSync(agentStateDir, { recursive: true, mode: 0o700 });
+      try {
+        writeFileSync(
+          join(agentStateDir, "profile.json"),
+          JSON.stringify({
+            id: agent.id,
+            slug: agent.slug,
+            name: agent.name,
+            ...(agent.roleTitle ? { roleTitle: agent.roleTitle } : {}),
+            updatedAt: Date.now(),
+          }, null, 2),
+          { encoding: "utf8", mode: 0o600 },
+        );
+      } catch { /* non-fatal metadata write */ }
+    }
+
+    let agentWorkspaceDir: string | undefined;
+    if (orgWorkspaceDir) {
+      agentWorkspaceDir = join(orgWorkspaceDir, "agents", safeAgentSlug);
+      mkdirSync(agentWorkspaceDir, { recursive: true, mode: 0o700 });
+    }
+
+    return { stateDir: agentStateDir, workspaceDir: agentWorkspaceDir };
+  }
+
+  legacyOrgArtifactPath(org: Pick<Organization, "id" | "slug">, artifactId: string): string | undefined {
+    const legacyDir = this.computeLegacyOrgDir(org.slug, org.id);
+    return legacyDir ? join(legacyDir, "artifacts", artifactId) : undefined;
+  }
+
   backfillOrgWorkspaceDirs(at = Date.now()) {
     if (!this.dataDir) return;
     const rows = this.db.prepare("SELECT * FROM organizations WHERE archived = 0").all() as unknown as OrganizationRow[];
-    const update = this.db.prepare("UPDATE organizations SET workspace_dir = ?, updated_at = ? WHERE id = ?");
+    const update = this.db.prepare("UPDATE organizations SET workspace_dir = ?, state_dir = ?, updated_at = ? WHERE id = ?");
     for (const row of rows) {
       const org = organizationFromRow(row);
-      const dir = this.ensureOrgWorkspaceDir(org);
-      if (dir && row.workspace_dir !== dir) {
-        update.run(dir, at, row.id);
+      const legacyDir = this.isLegacyMixedOrgDir(row.workspace_dir)
+        ? row.workspace_dir!
+        : this.computeLegacyOrgDir(org.slug, org.id);
+      const workspaceDir = this.ensureOrgWorkspaceDir(org);
+      const stateDir = this.ensureOrgStateDir({ ...org, workspaceDir });
+      if (legacyDir && stateDir && workspaceDir && existsSync(legacyDir)) {
+        this.migrateLegacyMixedOrgDir(legacyDir, stateDir, workspaceDir);
+      }
+      if ((workspaceDir && row.workspace_dir !== workspaceDir) || (stateDir && row.state_dir !== stateDir)) {
+        update.run(workspaceDir ?? row.workspace_dir ?? null, stateDir ?? row.state_dir ?? null, at, row.id);
+      }
+      const agents = this.listAgents(false, org.id);
+      for (const agent of agents) {
+        this.ensureAgentDirectories({ ...org, workspaceDir, stateDir }, agent);
       }
     }
   }
@@ -484,6 +653,7 @@ export class WorkspaceStore {
         icon TEXT NOT NULL DEFAULT 'sparkles',
         color TEXT NOT NULL DEFAULT '#18181b',
         workspace_dir TEXT,
+        state_dir TEXT,
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
@@ -873,6 +1043,9 @@ export class WorkspaceStore {
     const orgCols = this.db.prepare("PRAGMA table_info(organizations)").all() as { name: string }[];
     if (!orgCols.some(({ name }) => name === "workspace_dir")) {
       this.db.exec("ALTER TABLE organizations ADD COLUMN workspace_dir TEXT");
+    }
+    if (!orgCols.some(({ name }) => name === "state_dir")) {
+      this.db.exec("ALTER TABLE organizations ADD COLUMN state_dir TEXT");
     }
 
     const ensureOrgCol = (table: string) => {
@@ -1351,17 +1524,26 @@ export class WorkspaceStore {
       slug,
       name,
       workspaceDir: existing?.workspaceDir,
+      stateDir: existing?.stateDir,
     }) ?? existing?.workspaceDir ?? null;
+    const stateDir = this.ensureOrgStateDir({
+      id,
+      slug,
+      name,
+      workspaceDir: workspaceDir ?? undefined,
+      stateDir: existing?.stateDir,
+    }) ?? existing?.stateDir ?? null;
 
     this.db.prepare(`INSERT INTO organizations
-      (id, slug, name, mission, icon, color, workspace_dir, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+      (id, slug, name, mission, icon, color, workspace_dir, state_dir, archived, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         slug = excluded.slug, name = excluded.name, mission = excluded.mission,
         icon = excluded.icon, color = excluded.color,
         workspace_dir = COALESCE(organizations.workspace_dir, excluded.workspace_dir),
+        state_dir = COALESCE(organizations.state_dir, excluded.state_dir),
         archived = 0, updated_at = excluded.updated_at`)
-      .run(id, slug, name, mission, icon, color, workspaceDir, existing?.createdAt ?? at, at);
+      .run(id, slug, name, mission, icon, color, workspaceDir, stateDir, existing?.createdAt ?? at, at);
 
     const shouldActivate = input.activate !== undefined ? input.activate : !existing;
     if (shouldActivate) {
@@ -1622,6 +1804,10 @@ export class WorkspaceStore {
         systemPrompt, defaultCwd, workspacePolicy, JSON.stringify(skillIds), JSON.stringify(extensionIds),
         JSON.stringify(mcpPolicy), finalContextRulesJson, memoryMode, maxConcurrency, finalIsSecretary, finalMonthlyBudget, at, at);
     const saved = this.getAgent(id);
+    if (saved.orgId) {
+      const org = this.findOrganization(saved.orgId);
+      if (org) this.ensureAgentDirectories(org, saved);
+    }
     if (finalIsSecretary === 1) {
       this.syncSecretaryChannels(id, at, saved.orgId);
     }
@@ -2737,15 +2923,15 @@ export class WorkspaceStore {
     if (!doc.orgId) return;
     const org = this.findOrganization(doc.orgId);
     if (!org) return;
-    const orgDir = this.ensureOrgWorkspaceDir(org);
-    if (!orgDir) return;
+    const orgWorkspaceDir = this.ensureOrgWorkspaceDir(org);
+    if (!orgWorkspaceDir) return;
     const ext = doc.format === "json" ? ".json" : doc.format === "text" ? ".txt" : ".md";
     const baseKey = doc.docKey.replace(/[^a-z0-9._-]/gi, "-").slice(0, 64) || "document";
     const hasExt = /\.[a-z0-9]{1,8}$/i.test(baseKey);
     const idShort = doc.id.replace(/^doc:/, "").slice(0, 8);
     const filename = hasExt ? `${idShort}-${baseKey}` : `${idShort}-${baseKey}${ext}`;
     try {
-      writeFileSync(join(orgDir, "docs", filename), doc.content, { encoding: "utf8", mode: 0o600 });
+      writeFileSync(join(orgWorkspaceDir, "shared", "docs", filename), doc.content, { encoding: "utf8", mode: 0o600 });
     } catch { /* non-fatal mirror write */ }
   }
 

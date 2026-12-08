@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import { runMicroToolSandbox } from "./micro-tool-runner.ts";
@@ -1032,20 +1032,20 @@ export class LocalMcpBridge {
         const artifact = this.store.artifact(id);
         const bytes = this.store.readArtifactBytes(id);
         const scope = args.scope === "inputs" || args.scope === "shared" ? args.scope : "cwd";
-        const orgRoot = this.store.orgDataRoot(grant.agent.orgId);
+        const orgWorkspaceDir = this.store.orgWorkspaceRoot(grant.agent.orgId);
         const targetRoot = scope === "inputs"
           ? join(grant.taskDir, "inputs")
           : scope === "shared"
-            ? (grant.sharedDir ?? (grant.rootTaskId ? ensureMatterSharedDir(orgRoot, grant.rootTaskId) : grant.cwd))
+            ? (grant.sharedDir ?? (grant.rootTaskId ? ensureMatterSharedDir(orgWorkspaceDir, grant.rootTaskId) : grant.cwd))
             : grant.cwd;
         const destPath = typeof args.destPath === "string" ? args.destPath : undefined;
         return materializeArtifactToDir(targetRoot, artifact, bytes, destPath);
       }
 
       case "shared_workspace_list": {
-        const orgRoot = this.store.orgDataRoot(grant.agent.orgId);
+        const orgWorkspaceDir = this.store.orgWorkspaceRoot(grant.agent.orgId);
         const sharedDir = grant.sharedDir
-          ?? (grant.rootTaskId ? ensureMatterSharedDir(orgRoot, grant.rootTaskId) : undefined);
+          ?? (grant.rootTaskId ? ensureMatterSharedDir(orgWorkspaceDir, grant.rootTaskId) : undefined);
         if (!sharedDir) {
           return { sharedDir: null, files: [] };
         }
@@ -1060,8 +1060,13 @@ export class LocalMcpBridge {
         if (!rawPath) throw new Error("请提供要发布的文件路径。");
         const candidate = isAbsolute(rawPath) ? rawPath : join(grant.cwd, rawPath);
         if (!existsSync(candidate)) throw new Error("待发布的文件不存在。");
+        if (basename(candidate) === "mcp.json") {
+          throw new Error("不允许发布内部运行时配置文件。");
+        }
         const inShared = Boolean(grant.sharedDir && isPathInside(grant.sharedDir, candidate));
-        if (!isPathInside(grant.taskDir, candidate) && !isPathInside(grant.cwd, candidate) && !inShared) {
+        const orgSharedDir = grant.agent.orgId ? join(this.store.orgWorkspaceRoot(grant.agent.orgId), "shared") : undefined;
+        const inOrgShared = Boolean(orgSharedDir && existsSync(orgSharedDir) && isPathInside(orgSharedDir, candidate));
+        if (!isPathInside(grant.taskDir, candidate) && !isPathInside(grant.cwd, candidate) && !inShared && !inOrgShared) {
           throw new Error("只能发布当前任务目录、工作目录或事项共享目录内的文件。");
         }
         const stat = statSync(candidate);
