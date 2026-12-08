@@ -4,13 +4,12 @@ import type {
   AgentContextResource,
   AgentMemoryMode,
   AgentProfile,
-  MatterSummary,
   RuntimeProviderRecord,
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { DeskHeader } from "./DeskHeader";
-import { agentCode, MATTER_PHASE_META } from "./PaperclipViews";
+import { agentCode } from "./PaperclipViews";
 import { readAgentModelOverride, withAgentModelOverride } from "./runtime-provider-picker";
 import { RuntimeEngineModelField, type RuntimeModelAiContext } from "./RuntimeModelSelect";
 
@@ -190,7 +189,6 @@ export interface PartnerSavePayload {
 export interface PartnerSettingsViewProps {
   agents: AgentProfile[];
   providers: RuntimeProviderRecord[];
-  matters: MatterSummary[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   aiSettings?: RuntimeModelAiContext | null;
   probingCli: boolean;
@@ -202,13 +200,11 @@ export interface PartnerSettingsViewProps {
   onDiscoverCli: () => Promise<void>;
   onOpenAgentChat: (agentId: string) => void;
   onOpenNewTask: (agentId: string) => void;
-  onOpenMatterXray: (rootTaskId: string, tab?: "overview" | "dag" | "handoff") => void;
 }
 
 export function PartnerSettingsView({
   agents,
   providers,
-  matters,
   activeRunCounts,
   aiSettings,
   probingCli,
@@ -220,7 +216,6 @@ export function PartnerSettingsView({
   onDiscoverCli,
   onOpenAgentChat,
   onOpenNewTask,
-  onOpenMatterXray,
 }: PartnerSettingsViewProps) {
   const providersById = useMemo(
     () => new Map(providers.map((p) => [p.id, p])),
@@ -338,13 +333,6 @@ export function PartnerSettingsView({
   }, [agents, searchQuery]);
 
   const selectedProvider = providersById.get(draft.providerId) ?? providers[0];
-
-  const selectedAgentMatters = useMemo(() => {
-    if (!selectedAgent) return [];
-    return matters.filter(
-      (m) => m.ownerAgentId === selectedAgent.id || m.collaboratorIds.includes(selectedAgent.id),
-    );
-  }, [matters, selectedAgent]);
 
   const handleStartCreate = useCallback(() => {
     setCreating(true);
@@ -971,46 +959,6 @@ export function PartnerSettingsView({
                   )}
                 </div>
               </div>
-
-              {/* Section 6: 参与的任务 (Edit Mode Only) */}
-              {!creating && selectedAgent && (
-                <div className="pp-set-section">
-                  <div className="pp-set-section-head">
-                    <h3>参与的任务{selectedAgentMatters.length > 0 ? ` (${selectedAgentMatters.length})` : ""}</h3>
-                  </div>
-                  <div className="pp-set-card">
-                    {selectedAgentMatters.length === 0 ? (
-                      <div className="pp-set-row">
-                        <span className="pp-set-desc">暂无负责或协作中的任务</span>
-                      </div>
-                    ) : (
-                      selectedAgentMatters.map((m) => {
-                        const pm = MATTER_PHASE_META[m.matterPhase] ?? MATTER_PHASE_META.running;
-                        return (
-                          <button
-                            key={m.task.id}
-                            type="button"
-                            className="pp-set-row pp-set-row-link"
-                            onClick={() => onOpenMatterXray(m.task.id, "overview")}
-                          >
-                            <span className="pp-set-task-lead">
-                              <span className="pp-dot" data-state={pm.tone === "muted" ? "offline" : pm.tone} />
-                              <span className="pp-set-task-title">{m.task.title}</span>
-                            </span>
-                            <span className="pp-set-task-trail">
-                              <span className="pp-set-hint">{pm.label}</span>
-                              {m.progressTotal > 1 && (
-                                <span className="pp-mono">{m.progressDone}/{m.progressTotal}</span>
-                              )}
-                              <span className="pp-set-chev" aria-hidden="true">›</span>
-                            </span>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              )}
             </form>
           </div>
 

@@ -1408,7 +1408,6 @@ export function AgentWorkspaceWindow({
           <PartnerSettingsView
             agents={activeAgents}
             providers={bundle?.providers ?? []}
-            matters={matters}
             activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
             aiSettings={agentFormAiSettings}
             probingCli={probing}
@@ -1425,7 +1424,6 @@ export function AgentWorkspaceWindow({
               }
             }}
             onOpenNewTask={(agentId) => openNewTaskModal(agentId)}
-            onOpenMatterXray={openMatterXray}
           />
         )}
 

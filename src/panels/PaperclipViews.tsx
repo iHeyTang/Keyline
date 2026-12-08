@@ -12,7 +12,7 @@ import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { DeskHeader } from "./DeskHeader";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 
-export type SettingsPageId = "shortcuts" | "context" | "ai" | "agent";
+export type SettingsPageId = "ai" | "agent" | "runtimes" | "skills" | "shortcuts" | "context";
 
 export interface CapabilityItem {
   id: string;
@@ -939,15 +939,84 @@ export function CapabilitiesView({
 }
 
 /* ============================================================================
-   4. Integrated Settings View — Clean Paper Sheet + Minimal Sub-Nav Tabs
+   4. Integrated Settings View — Master-Detail Sidebar + Clean Paper Sheet
    ============================================================================ */
 
-const SETTINGS_TABS: readonly [SettingsPageId, string][] = [
-  ["ai", "AI 服务"],
-  ["agent", "Agent"],
-  ["shortcuts", "快捷键"],
-  ["context", "随境面板"],
+interface SettingsNavItem {
+  id: SettingsPageId;
+  label: string;
+  summary: string;
+}
+
+const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem[] }[] = [
+  {
+    title: "智能与能力",
+    items: [
+      { id: "ai", label: "AI 服务", summary: "配置全局 AI 服务商、默认模型、API 密钥与界面主语言。" },
+      { id: "agent", label: "Agent 模型", summary: "设置内置 Agent 默认使用的模型及联网搜索能力。" },
+      { id: "runtimes", label: "执行器与轻脑", summary: "管理本机 CLI 执行引擎、自定义命令与轻脑路由策略。" },
+      { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
+    ],
+  },
+  {
+    title: "系统交互",
+    items: [
+      { id: "shortcuts", label: "快捷键", summary: "自定义快速唤起面板与随境面板的全局系统快捷键。" },
+      { id: "context", label: "随境面板", summary: "控制选中文本、文件或网页时随境菜单的触发与展示行为。" },
+    ],
+  },
 ];
+
+const ALL_SETTINGS_ITEMS: readonly SettingsNavItem[] = SETTINGS_GROUPS.flatMap((group) => group.items);
+
+function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
+  switch (kind) {
+    case "ai":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6 8 2.2Z" />
+        </svg>
+      );
+    case "agent":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 4.5h10M3 8h10M3 11.5h10" />
+          <circle cx="6" cy="4.5" r="1.35" fill="var(--pp-paper-bg)" />
+          <circle cx="10.5" cy="8" r="1.35" fill="var(--pp-paper-bg)" />
+          <circle cx="7" cy="11.5" r="1.35" fill="var(--pp-paper-bg)" />
+        </svg>
+      );
+    case "runtimes":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.2" />
+          <path d="m5.2 6.4 1.8 1.6-1.8 1.6M8.3 9.6h2.4" />
+        </svg>
+      );
+    case "skills":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.4 2.5 5.3 8 8.2l5.5-2.9L8 2.4Z" />
+          <path d="M2.5 8.1 8 11l5.5-2.9" />
+          <path d="M2.5 10.9 8 13.8l5.5-2.9" />
+        </svg>
+      );
+    case "shortcuts":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6.2 6.2V4.4a1.6 1.6 0 1 0-1.6 1.6h6.8a1.6 1.6 0 1 0-1.6-1.6v7.2a1.6 1.6 0 1 0 1.6-1.6H4.6a1.6 1.6 0 1 0 1.6 1.6V6.2Z" />
+        </svg>
+      );
+    case "context":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.2" />
+          <path d="M2.2 6h11.6" />
+          <path d="M5.2 9.4h5.6" />
+        </svg>
+      );
+  }
+}
 
 export function SettingsView({
   page,
@@ -960,6 +1029,8 @@ export function SettingsView({
   backLabel?: string;
   onBack?: () => void;
 }) {
+  const activeMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === page) ?? ALL_SETTINGS_ITEMS[0]!;
+
   return (
     <div className="pp-view-shell">
       <DeskHeader
@@ -970,32 +1041,46 @@ export function SettingsView({
           </Button>
         ) : undefined}
       />
-      <section className="pp-settings-stage" aria-label="系统设置">
-        <div className="pp-subnav-bar">
-          <div className="pp-filter-tabs" role="tablist" aria-label="系统设置分类">
-            {SETTINGS_TABS.map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                className="pp-filter-tab"
-                aria-selected={page === id}
-                onClick={() => onChangePage(id)}
-              >
-                {label}
-              </button>
+      <div className="pp-settings-layout">
+        <aside className="pp-settings-rail" aria-label="系统设置分类">
+          <nav className="pp-settings-rail-scroll">
+            {SETTINGS_GROUPS.map((group) => (
+              <div key={group.title} className="pp-settings-nav-group">
+                <div className="pp-settings-nav-title">{group.title}</div>
+                {group.items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="pp-settings-nav-item"
+                    aria-current={page === item.id ? "page" : undefined}
+                    onClick={() => onChangePage(item.id)}
+                  >
+                    <SettingsNavIcon kind={item.id} />
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
             ))}
+          </nav>
+        </aside>
+
+        <section className="pp-settings-stage" aria-label={activeMeta.label}>
+          <div className="pp-settings-scroll">
+            <div className="pp-settings-body">
+              <header className="pp-settings-page-head">
+                <h2>{activeMeta.label}</h2>
+                <p>{activeMeta.summary}</p>
+              </header>
+              {page === "ai" && <AiPreferences />}
+              {page === "agent" && <AgentPreferences fixedSection="model" onOpenAi={() => onChangePage("ai")} />}
+              {page === "runtimes" && <AgentPreferences fixedSection="runtimes" onOpenAi={() => onChangePage("ai")} />}
+              {page === "skills" && <AgentPreferences fixedSection="skills" onOpenAi={() => onChangePage("ai")} />}
+              {page === "shortcuts" && <ShortcutPreferences />}
+              {page === "context" && <ContextPreferences />}
+            </div>
           </div>
-        </div>
-        <div className="pp-scroll">
-          <div className="pp-settings-body">
-            {page === "shortcuts" && <ShortcutPreferences />}
-            {page === "context" && <ContextPreferences />}
-            {page === "ai" && <AiPreferences />}
-            {page === "agent" && <AgentPreferences onOpenAi={() => onChangePage("ai")} />}
-          </div>
-        </div>
-      </section>
+        </section>
+      </div>
     </div>
   );
 }
