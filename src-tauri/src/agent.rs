@@ -19,7 +19,11 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use crossbeam_channel::{bounded, select_biased, RecvTimeoutError, Sender, TryRecvError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{path::BaseDirectory, AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{
+    http::{header, Method, Request, Response, StatusCode},
+    path::BaseDirectory,
+    AppHandle, Emitter, Manager, State, WebviewWindow,
+};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
@@ -43,11 +47,23 @@ const WORKER_ERROR: &str = "Agent 运行时已断开，请重新打开 Agent。"
 const START_ERROR: &str = "无法启动 Agent 运行时，请重新安装 Keyline。";
 const PROTOCOL_ERROR: &str = "Agent 运行时返回了无效数据。";
 
+pub(crate) const ARTIFACT_SCHEME: &str = "keyline-artifact";
+const ARTIFACT_CACHE_MAX_ENTRIES: usize = 12;
+const ARTIFACT_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
+
+#[derive(Clone)]
+struct CachedArtifact {
+    id: String,
+    mime_type: String,
+    bytes: Arc<Vec<u8>>,
+}
+
 #[derive(Default)]
 pub(crate) struct AgentState {
     runtime: Mutex<Runtime>,
     scheduler: Mutex<Option<Sender<()>>>,
     contexts: Mutex<VecDeque<ContextGrant>>,
+    artifact_cache: Mutex<VecDeque<CachedArtifact>>,
     submitting: Mutex<()>,
     next_id: AtomicU64,
 }
@@ -1566,6 +1582,8 @@ pub(crate) async fn agent_artifact_read(
 struct Artifact {
     name: String,
     size: usize,
+    #[serde(rename = "mimeType", default)]
+    mime_type: String,
 }
 
 #[derive(Deserialize)]
@@ -1683,9 +1701,288 @@ pub(crate) async fn agent_artifact_open(window: WebviewWindow, id: String) -> Re
     .map_err(|_| WORKER_ERROR)?
 }
 
+fn is_safe_protocol_mime(mime: &str) -> bool {
+    mime == "application/pdf"
+        || mime.starts_with("video/")
+        || mime.starts_with("audio/")
+        || mime.starts_with("image/")
+}
+
+fn resolve_artifact_mime(name: &str, declared: &str) -> String {
+    let clean = declared
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if is_safe_protocol_mime(&clean) {
+        return clean;
+    }
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "ogv" => "video/ogg",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "flac" => "audio/flac",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "tif" | "tiff" => "image/tiff",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+    .to_owned()
+}
+
+fn valid_artifact_uri(uri: &tauri::http::Uri) -> bool {
+    if uri.port_u16().is_some() {
+        return false;
+    }
+    matches!(
+        (uri.scheme_str(), uri.host()),
+        (Some(ARTIFACT_SCHEME), Some("localhost"))
+            | (Some("http" | "https"), Some("keyline-artifact.localhost"))
+    )
+}
+
+/// Parses an RFC 9110 single byte-range header (e.g. `bytes=0-1`, `bytes=100-`, `bytes=-500`).
+/// Returns `Ok(Some((start, end_inclusive)))`, `Ok(None)` when absent, or `Err(())` for invalid/unsatisfiable ranges.
+fn parse_byte_range(raw: Option<&str>, total_len: usize) -> Result<Option<(usize, usize)>, ()> {
+    let Some(header_val) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    if total_len == 0 {
+        return Err(());
+    }
+    let Some(spec) = header_val.strip_prefix("bytes=") else {
+        return Err(());
+    };
+    // Take first range if multiple were sent
+    let first = spec.split(',').next().unwrap_or("").trim();
+    let Some((start_s, end_s)) = first.split_once('-') else {
+        return Err(());
+    };
+    if start_s.is_empty() {
+        let suffix: usize = end_s.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Ok(Some((start, total_len - 1)));
+    }
+    let start: usize = start_s.parse().map_err(|_| ())?;
+    if start >= total_len {
+        return Err(());
+    }
+    let end = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        let parsed: usize = end_s.parse().map_err(|_| ())?;
+        parsed.min(total_len - 1)
+    };
+    if end < start {
+        return Err(());
+    }
+    Ok(Some((start, end)))
+}
+
+fn load_cached_artifact(app: &AppHandle, id: &str) -> Result<CachedArtifact, StatusCode> {
+    let state = app.state::<AgentState>();
+    if let Ok(mut cache) = state.artifact_cache.lock() {
+        if let Some(pos) = cache.iter().position(|item| item.id == id) {
+            let entry = cache.remove(pos).unwrap();
+            cache.push_back(entry.clone());
+            return Ok(entry);
+        }
+    }
+
+    let meta_val = state
+        .call(app, "artifact_get", json!({ "id": id }))
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let meta: Artifact = serde_json::from_value(meta_val).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if meta.size > ARTIFACT_MAX_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let raw_bytes = read_artifact_bytes_blocking(app, id, meta.size)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let cached = CachedArtifact {
+        id: id.to_owned(),
+        mime_type: resolve_artifact_mime(&meta.name, &meta.mime_type),
+        bytes: Arc::new(raw_bytes),
+    };
+
+    if let Ok(mut cache) = state.artifact_cache.lock() {
+        cache.retain(|item| item.id != id);
+        cache.push_back(cached.clone());
+        let mut total: usize = cache.iter().map(|item| item.bytes.len()).sum();
+        while cache.len() > ARTIFACT_CACHE_MAX_ENTRIES || (total > ARTIFACT_CACHE_MAX_BYTES && cache.len() > 1) {
+            if let Some(evicted) = cache.pop_front() {
+                total = total.saturating_sub(evicted.bytes.len());
+            } else {
+                break;
+            }
+        }
+    }
+    Ok(cached)
+}
+
+fn empty_protocol_response(status: StatusCode) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_LENGTH, "0")
+        .body(Vec::new())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+pub(crate) fn serve_artifact_protocol(
+    app: &AppHandle,
+    webview_label: &str,
+    request: Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    if !matches!(
+        webview_label,
+        "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    ) {
+        return empty_protocol_response(StatusCode::FORBIDDEN);
+    }
+    let method = request.method().clone();
+    if method == Method::OPTIONS {
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, "0")
+            .body(Vec::new())
+            .unwrap_or_else(|_| empty_protocol_response(StatusCode::NO_CONTENT));
+    }
+    if method != Method::GET && method != Method::HEAD {
+        return empty_protocol_response(StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    if !valid_artifact_uri(request.uri()) {
+        return empty_protocol_response(StatusCode::FORBIDDEN);
+    }
+
+    let id = request
+        .uri()
+        .path()
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or("");
+    if !valid_id(id) {
+        return empty_protocol_response(StatusCode::BAD_REQUEST);
+    }
+
+    let cached = match load_cached_artifact(app, id) {
+        Ok(item) => item,
+        Err(code) => return empty_protocol_response(code),
+    };
+    let total_len = cached.bytes.len();
+    let range_header = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok());
+    let svg_csp = (cached.mime_type == "image/svg+xml")
+        .then_some("default-src 'none'; style-src 'unsafe-inline'");
+
+    match parse_byte_range(range_header, total_len) {
+        Ok(Some((start, end))) => {
+            let chunk_len = end - start + 1;
+            let body = if method == Method::HEAD {
+                Vec::new()
+            } else {
+                cached.bytes[start..=end].to_vec()
+            };
+            let mut builder = Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, &cached.mime_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}"))
+                .header(header::CONTENT_LENGTH, chunk_len.to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, "private, max-age=3600")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if let Some(csp) = svg_csp {
+                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+            }
+            builder
+                .body(body)
+                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        Ok(None) => {
+            let body = if method == Method::HEAD {
+                Vec::new()
+            } else {
+                cached.bytes.as_ref().clone()
+            };
+            let mut builder = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, &cached.mime_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, total_len.to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, "private, max-age=3600")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if let Some(csp) = svg_csp {
+                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+            }
+            builder
+                .body(body)
+                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        Err(()) => Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+            .header(header::CONTENT_LENGTH, "0")
+            .body(Vec::new())
+            .unwrap_or_else(|_| empty_protocol_response(StatusCode::RANGE_NOT_SATISFIABLE)),
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_range_parser_handles_avfoundation_probes_suffixes_and_bounds() {
+        assert_eq!(parse_byte_range(None, 1000), Ok(None));
+        assert_eq!(parse_byte_range(Some("bytes=0-1"), 1000), Ok(Some((0, 1))));
+        assert_eq!(parse_byte_range(Some("bytes=0-"), 1000), Ok(Some((0, 999))));
+        assert_eq!(parse_byte_range(Some("bytes=500-99999"), 1000), Ok(Some((500, 999))));
+        assert_eq!(parse_byte_range(Some("bytes=-200"), 1000), Ok(Some((800, 999))));
+        assert_eq!(parse_byte_range(Some("bytes=-5000"), 1000), Ok(Some((0, 999))));
+        assert_eq!(parse_byte_range(Some("bytes=1000-"), 1000), Err(()));
+        assert_eq!(parse_byte_range(Some("bytes=50-20"), 1000), Err(()));
+        assert_eq!(parse_byte_range(Some("bytes=0-1"), 0), Err(()));
+        assert_eq!(resolve_artifact_mime("片头.mp4", "application/octet-stream"), "video/mp4");
+        assert_eq!(resolve_artifact_mime("bgm.mp3", ""), "audio/mpeg");
+        assert_eq!(resolve_artifact_mime("doc.pdf", "application/pdf; charset=binary"), "application/pdf");
+        assert_eq!(resolve_artifact_mime("page.html", "text/html"), "application/octet-stream");
+        assert_eq!(resolve_artifact_mime("script.js", "application/javascript"), "application/octet-stream");
+        assert!(valid_artifact_uri(&"keyline-artifact://localhost/abc/file.mp4".parse().unwrap()));
+        assert!(valid_artifact_uri(&"http://keyline-artifact.localhost/abc/file.mp4".parse().unwrap()));
+        assert!(valid_artifact_uri(&"https://keyline-artifact.localhost/abc/file.mp4".parse().unwrap()));
+        assert!(!valid_artifact_uri(&"keyline-artifact://evil.com/abc/file.mp4".parse().unwrap()));
+        assert!(!valid_artifact_uri(&"keyline-artifact://localhost:9999/abc/file.mp4".parse().unwrap()));
+    }
 
     #[test]
     fn agent_links_open_only_web_addresses_without_credentials() {

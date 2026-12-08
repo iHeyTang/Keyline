@@ -1,5 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
-import { inferPreviewMimeType } from "./artifact-preview-model";
+import { fileExtension, inferPreviewMimeType } from "./artifact-preview-model";
+
+export function artifactStreamUrl(artifact: { id: string; name: string }): string {
+  const isWin = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");
+  const origin = isWin ? "http://keyline-artifact.localhost" : "keyline-artifact://localhost";
+  const ext = fileExtension(artifact.name);
+  const tail = ext ? `file.${ext}` : "file";
+  return `${origin}/${encodeURIComponent(artifact.id)}/${tail}`;
+}
 
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const CHUNK_BYTES = 512 * 1024;
