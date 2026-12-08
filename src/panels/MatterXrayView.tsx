@@ -466,12 +466,12 @@ export function MatterXrayView({
                       .filter((a): a is Artifact => Boolean(a));
                     const bodyText = ev.body || ev.title;
                     return (
-                      <article key={ev.id} className="pp-assistant-msg" aria-label={fromAgent?.name ?? "专家"}>
+                      <article key={ev.id} className="pp-assistant-msg" aria-label={fromAgent?.name ?? "伙伴"}>
                         <div className="pp-assistant-header">
                           <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(fromAgent)} aria-hidden="true">
                             <span>{fromAgent ? agentCode(fromAgent) : "AI"}</span>
                           </span>
-                          <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? "专家"}</strong>
+                          <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? "伙伴"}</strong>
                           {toAgent && (
                             <span className="pp-thread-to-chip">→ {toAgent.name}</span>
                           )}
@@ -650,7 +650,7 @@ export function MatterXrayView({
                 </div>
                 {artifacts.length === 0 ? (
                   <div className="pp-empty-note" style={{ textAlign: "left", padding: "4px 2px" }}>
-                    暂未生成文件型交付产物；专家发布后将自动汇总于此。
+                    暂未生成文件型交付产物；伙伴发布后将自动汇总于此。
                   </div>
                 ) : (
                   <div className="pp-xray-list">
@@ -817,7 +817,7 @@ export function MatterXrayView({
                                 <span className="pp-dag-mini-av" data-tone={agentTone(assignee)} aria-hidden="true">
                                   {assignee ? agentCode(assignee) : "AG"}
                                 </span>
-                                <span>{assignee?.name ?? "专家"}</span>
+                                <span>{assignee?.name ?? "伙伴"}</span>
                               </span>
                               <span className="pp-dag-node-status" data-tone={stMeta.tone}>{stMeta.label}</span>
                             </div>
@@ -875,7 +875,7 @@ export function MatterXrayView({
                               <div className="pp-row-copy">
                                 <span className="pp-row-title">{sub.title}</span>
                                 <span className="pp-row-sub">
-                                  {assignee?.name ?? "专家"}
+                                  {assignee?.name ?? "伙伴"}
                                   {node.upstreamIds.length > 0
                                     ? ` · 前置：${node.upstreamIds.map((id) => subtaskById.get(id)?.title).filter(Boolean).join("、")}`
                                     : " · 起点步骤"}
@@ -926,7 +926,7 @@ export function MatterXrayView({
 
                   <div className="pp-insp-group">
                     <div className="pp-kv-row">
-                      <span className="pp-kv-key">执行专家</span>
+                      <span className="pp-kv-key">执行伙伴</span>
                       <span className="pp-kv-val">{assignee?.name ?? sub.assigneeAgentId ?? "未指定"}</span>
                     </div>
                     {runInfo?.runtimeKind && (

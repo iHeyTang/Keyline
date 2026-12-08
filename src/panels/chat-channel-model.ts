@@ -6,14 +6,14 @@ export const LEGACY_GENERAL_CHANNEL_ID = "channel:general";
 /**
  * A standalone 1:1 conversation thread created explicitly by the user ("新对话").
  * Lives in the optional "独立对话" section and NEVER duplicates or highlights the
- * underlying agent's fixed 1:1 entry under "专家".
+ * underlying agent's fixed 1:1 entry under "伙伴".
  */
 export function isTopicChannel(ch: Pick<Channel, "id" | "kind">): boolean {
   return ch.kind === "direct" && (ch.id.startsWith("channel:sec:") || ch.id.startsWith("channel:topic:"));
 }
 
 /**
- * A canonical 1:1 direct chat belonging exclusively to the "专家" list.
+ * A canonical 1:1 direct chat belonging exclusively to the "伙伴" list.
  * Never appears in "独立对话" and never jumps between sections when clicked.
  */
 export function isPrimaryDirectChannel(ch: Pick<Channel, "id" | "kind">): boolean {

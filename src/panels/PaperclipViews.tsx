@@ -623,24 +623,24 @@ export function TeamOrgView({
   return (
     <div className="pp-view-shell">
       <DeskHeader
-        title="专家"
+        title="伙伴"
         actions={(
           <Button variant="glass" onClick={() => onCreateAgent()}>
-            + 新建专家
+            + 新建伙伴
           </Button>
         )}
       />
 
       <div className="pp-master-detail" data-inspector-open={selectedAgent ? "true" : "false"}>
-        <section className="pp-stage" aria-label="我的智能体列表">
+        <section className="pp-stage" aria-label="我的伙伴列表">
           <div className="pp-scroll">
             <div className="pp-scroll-centered">
               {agents.length === 0 ? (
                 <div className="pp-empty-note">
-                  还没有智能体。点击右上角「+ 新建专家」添加。
+                  还没有伙伴。点击右上角「+ 新建伙伴」添加。
                 </div>
               ) : (
-                <div className="pp-section-card" role="listbox" aria-label="我的智能体列表">
+                <div className="pp-section-card" role="listbox" aria-label="我的伙伴列表">
                   {agents.map((a) => {
                     const p = providersById.get(a.runtimeProviderId);
                     const busy = (activeRunCounts.byAgent[a.id] ?? 0) > 0;
@@ -686,7 +686,7 @@ export function TeamOrgView({
               )}
               {agents.length === 1 && (
                 <div className="pp-empty-note" style={{ paddingTop: 20 }}>
-                  点开上方智能体可自定义名字与人格，或点击右上角「+ 新建专家」组建你的专属协作团队。
+                  点开上方伙伴可自定义名字与人格，或点击右上角「+ 新建伙伴」组建你的专属协作团队。
                 </div>
               )}
             </div>
@@ -694,7 +694,7 @@ export function TeamOrgView({
         </section>
 
         {selectedAgent && (
-          <aside className="pp-inspector-pane" aria-label="专家详情">
+          <aside className="pp-inspector-pane" aria-label="伙伴详情">
             <div className="pp-insp-top">
               <div>
                 <h2 className="pp-insp-title">{selectedAgent.name}</h2>

@@ -13,7 +13,7 @@ const RISKY_EXTENSION_IDS = new Set(["keyline.hosts", "keyline.mole", "keyline.h
 
 const SOURCE_LABELS: Record<ToolSourceKind, { label: string; short: string; tone: "builtin" | "agent" | "community" | "mcp" }> = {
   builtin: { label: "内置工具", short: "内置", tone: "builtin" },
-  agent_authored: { label: "专家自产", short: "专家自产", tone: "agent" },
+  agent_authored: { label: "伙伴自产", short: "伙伴自产", tone: "agent" },
   community_package: { label: "社区微工具", short: "社区", tone: "community" },
   community_mcp: { label: "MCP 服务", short: "MCP", tone: "mcp" },
 };
@@ -573,7 +573,7 @@ export function ToolsCenterView({
                 <div className="pp-tools-run-body">
                   {!selectedTool.enabled ? (
                     <div className="pp-tools-disabled-box">
-                      <div className="pp-empty-note">小工具「{selectedTool.title}」当前已停用。启用后即可直接运行并供专家调用。</div>
+                      <div className="pp-empty-note">小工具「{selectedTool.title}」当前已停用。启用后即可直接运行并供伙伴调用。</div>
                       <button
                         type="button"
                         className="pp-btn-primary"
@@ -667,7 +667,7 @@ export function ToolsCenterView({
                       <div className="pp-empty-note">
                         {selectedTool.sourceKind === "community_mcp"
                           ? "该外部 MCP 工具的运行时客户端将在下一阶段（Phase 4）完整接入。"
-                          : "该扩展暂未提供可嵌入的桌面界面或声明式指令，可在右侧「专家授权」管理其调用权限。"}
+                          : "该扩展暂未提供可嵌入的桌面界面或声明式指令，可在右侧「伙伴授权」管理其调用权限。"}
                       </div>
                     </div>
                   )}
@@ -680,7 +680,7 @@ export function ToolsCenterView({
                       <strong className="pp-tool-metric-val">{selectedTool.humanRunCount}</strong>
                     </div>
                     <div className="pp-tool-metric">
-                      <span className="pp-tool-metric-label">专家调用</span>
+                      <span className="pp-tool-metric-label">伙伴调用</span>
                       <strong className="pp-tool-metric-val">{selectedTool.agentRunCount}</strong>
                     </div>
                     <div className="pp-tool-metric">
@@ -722,7 +722,7 @@ export function ToolsCenterView({
                     </div>
                     {selectedTool.authorAgentId && (
                       <div className="pp-kv-row">
-                        <span className="pp-kv-key">制作专家</span>
+                        <span className="pp-kv-key">制作伙伴</span>
                         <span className="pp-kv-val">
                           {agentsById.get(selectedTool.authorAgentId)?.name ?? selectedTool.authorAgentId}
                         </span>
@@ -742,7 +742,7 @@ export function ToolsCenterView({
                   </div>
 
                   <div className="pp-insp-group">
-                    <div className="pp-insp-heading">专家团调用授权</div>
+                    <div className="pp-insp-heading">伙伴调用授权</div>
                     {agents.map((agent) => {
                       const wildcard = agent.extensionIds.includes("*");
                       const granted = wildcard

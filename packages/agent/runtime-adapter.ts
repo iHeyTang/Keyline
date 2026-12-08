@@ -690,7 +690,7 @@ export function formatCliFailureMessage(raw: unknown, exitCode?: number | null):
   const clean = extractCliErrorMessage(raw);
   const detail = boundText(clean || `退出码 ${exitCode ?? "unknown"}`, 480);
   if (MODEL_ERROR_PATTERN.test(rawString) || MODEL_ERROR_PATTERN.test(detail)) {
-    return `本地 CLI 执行失败：${detail}\n提示：可在「专家 → 编辑专家」中指定兼容模型，或调整本机 CLI 默认配置。`;
+    return `本地 CLI 执行失败：${detail}\n提示：可在「伙伴 → 编辑设定」中指定兼容模型，或调整本机 CLI 默认配置。`;
   }
   return `本地 CLI 执行失败：${detail}`;
 }
