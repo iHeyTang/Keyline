@@ -413,19 +413,31 @@ export function RunExecutionTrace({
     [trace.steps, run.status, showDiagnostics],
   );
 
+  const hasReplyContent = Boolean(finalReplyText?.trim());
+  const answeringWithText = running && (run.phase === "answer" || hasReplyContent);
   const meaningful = hasMeaningfulExecutionSteps(trace, run.status);
+
+  // Once reply text is already visible and there were no real execution steps,
+  // don't render a redundant "正在回复" bar above the answer (prevents visual clutter & layout jump).
+  if (answeringWithText && visibleSteps.length === 0 && !(showDiagnostics && trace.hasRawLogs)) {
+    return null;
+  }
 
   // In normal chat: hide completely when finished with zero actual reasoning/tool/command steps!
   if (!running && !meaningful && !(showDiagnostics && trace.hasRawLogs)) {
     return null;
   }
 
-  const summaryText = summarizeExecutionTrace(run, trace, now);
+  const effectiveRunForSummary = answeringWithText ? { ...run, phase: "answer" as const } : run;
+  const summaryText = summarizeExecutionTrace(effectiveRunForSummary, trace, now);
   const canExpand = visibleSteps.length > 0 || (showDiagnostics && trace.hasRawLogs);
-  const open = canExpand ? (manualOpen !== null ? manualOpen : running && visibleSteps.length > 0) : false;
+  const showLiveDot = running && !answeringWithText;
+  const open = canExpand
+    ? (manualOpen !== null ? manualOpen : showLiveDot && visibleSteps.length > 0)
+    : false;
 
-  // Running with no steps yet: single whisper-quiet borderless status line
-  if (running && !canExpand) {
+  // Running with no real steps yet (and no reply text yet): plain non-expandable status line, no chevron
+  if (showLiveDot && !canExpand) {
     return (
       <div className="pp-trace pp-trace-live-only" role="status" aria-live="polite">
         <span className="pp-trace-dot" aria-hidden="true" />
@@ -437,7 +449,7 @@ export function RunExecutionTrace({
   const rawLogLines = cliLogs ?? [];
 
   return (
-    <div className="pp-trace" data-open={open || undefined} data-running={running || undefined}>
+    <div className="pp-trace" data-open={open || undefined} data-running={showLiveDot || undefined}>
       <button
         type="button"
         className="pp-trace-trigger"
@@ -451,7 +463,7 @@ export function RunExecutionTrace({
           }
         }}
       >
-        {running && <span className="pp-trace-dot" aria-hidden="true" />}
+        {showLiveDot && <span className="pp-trace-dot" aria-hidden="true" />}
         <span className="pp-trace-summary">{summaryText}</span>
         <span className="pp-trace-chev" data-open={open || undefined} aria-hidden="true">›</span>
       </button>

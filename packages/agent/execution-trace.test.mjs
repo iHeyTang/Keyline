@@ -260,6 +260,46 @@ test("Built-in API run builds structured timeline and filters internal capabilit
   assert.equal(trace.usage?.inputTokens, 2100);
 });
 
+test("Running turns never fabricate placeholder thinking text and settle cleanly once answer phase begins", () => {
+  // 1. Just started running: empty model_request thinking step with no detail yet -> zero expandable steps
+  const waitingRun = {
+    id: "run-live-wait",
+    status: "running",
+    phase: "thinking",
+    createdAt: 1_000,
+    updatedAt: 1_500,
+    runtimeKind: "cli_process",
+    thinking: [{ id: 1, startedAt: 1_000, order: 1 }],
+    tools: [],
+    artifacts: [],
+  };
+  const waitingTrace = buildRunExecutionTrace(waitingRun);
+  assert.equal(waitingTrace.steps.length, 0);
+  assert.equal(summarizeExecutionTrace(waitingRun, waitingTrace, 2_000), "思考中…");
+  assert.equal(summarizeExecutionTrace(waitingRun, waitingTrace, 5_000), "思考中 · 4 秒");
+
+  // 2. Real streaming thought arrives -> becomes an expandable thinking step
+  const streamingRun = { ...waitingRun, draftText: "先检查配置文件结构。" };
+  const streamingTrace = buildRunExecutionTrace(streamingRun);
+  assert.equal(streamingTrace.steps.length, 1);
+  assert.equal(streamingTrace.steps[0].detail, "先检查配置文件结构。");
+
+  // 3. Answer phase after running a command -> summarizes completed step cleanly without saying 正在回复
+  const answeringRun = {
+    id: "run-live-answer",
+    status: "running",
+    phase: "answer",
+    createdAt: 1_000,
+    updatedAt: 5_000,
+    runtimeKind: "cli_process",
+    tools: [{ id: "c1", name: "command_execution", label: "ls", status: "completed", order: 2 }],
+    artifacts: [],
+  };
+  const answeringTrace = buildRunExecutionTrace(answeringRun);
+  assert.equal(answeringTrace.steps.length, 1);
+  assert.equal(summarizeExecutionTrace(answeringRun, answeringTrace, 15_000), "运行 1 条命令 · 4 秒");
+});
+
 test("CliProcessAdapter emits structured thinking, failed tool status, and usage, and AgentStore persists them cleanly", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-exec-trace-"));
   const mockCli = join(dir, "mock-codex.mjs");

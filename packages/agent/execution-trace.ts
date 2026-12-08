@@ -1244,12 +1244,13 @@ export function buildRunExecutionTrace(
   for (const step of visibleThinking) {
     const isActive = step === activeThinking;
     const detail = step.detail?.trim() || (isActive ? run.draftText?.trim() : "") || "";
-    if (!detail && !isActive) continue;
+    // Never invent placeholder text when the engine has not emitted real reasoning content.
+    if (!detail) continue;
     runSteps.push({
       id: `thinking-${step.id}`,
       kind: "thinking",
       title: isActive ? "正在思考" : "思考过程",
-      detail: detail || "正在分析问题与上下文…",
+      detail,
       status: isActive ? "running" : "completed",
       order: step.order,
       startedAt: step.startedAt,
@@ -1271,15 +1272,16 @@ export function buildRunExecutionTrace(
   // historical runs recorded before structured persistence.
   let steps = runSteps.length > 0 ? runSteps : (fromLogs?.steps ?? []);
 
-  // If still running and no active step yet, include a clean live thinking indicator
-  if (running && !steps.some((s) => s.status === "running") && phase !== "answer") {
+  // Only surface a live thinking step when there is real streaming thought text.
+  const liveDraft = run.draftText?.trim();
+  if (running && liveDraft && !steps.some((s) => s.status === "running") && phase !== "answer") {
     steps = [
       ...steps,
       {
         id: "live-thinking",
         kind: "thinking",
         title: "正在思考",
-        detail: run.draftText?.trim() || undefined,
+        detail: liveDraft,
         status: "running",
         order: Number.MAX_SAFE_INTEGER,
         startedAt: run.createdAt,
@@ -1329,13 +1331,14 @@ export function summarizeExecutionTrace(
   nowMs?: number,
 ): string {
   const running = run.status === "running";
-  const endMs = running ? (nowMs ?? Date.now()) : (run.status === "interrupted" ? undefined : run.updatedAt);
+  const activeWorking = running && run.phase !== "answer";
+  const endMs = activeWorking ? (nowMs ?? Date.now()) : (run.status === "interrupted" ? undefined : run.updatedAt);
   const seconds = run.createdAt !== undefined && endMs !== undefined
     ? Math.max(0, Math.floor((endMs - run.createdAt) / 1000))
     : undefined;
   const durationPart = seconds !== undefined && seconds > 0 ? formatElapsedDuration(seconds) : undefined;
 
-  if (running) {
+  if (activeWorking) {
     const active = [...trace.steps].reverse().find((s) => s.status === "running");
     let head = "思考中";
     if (active) {
@@ -1345,8 +1348,6 @@ export function summarizeExecutionTrace(
       else if (active.kind === "web_search") head = active.title;
       else if (active.kind === "thinking") head = "思考中";
       else head = active.title;
-    } else if (run.phase === "answer") {
-      head = "正在回复";
     }
     return seconds !== undefined && seconds >= 2 ? `${head} · ${formatElapsedDuration(seconds)}` : `${head}…`;
   }
