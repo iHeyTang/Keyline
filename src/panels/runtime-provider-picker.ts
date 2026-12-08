@@ -115,6 +115,13 @@ export function cliModelPresetsForProvider(
       hint: "运行时自动附加 -m <模型名> 覆盖默认模型。",
     };
   }
+  if (preset === "agy" || id.includes("agy") || name.includes("antigravity") || cmd.endsWith("/agy") || cmd === "agy") {
+    return {
+      placeholder: "输入或选择 Antigravity 模型 ID（留空沿用 agy 默认）",
+      suggestions: [],
+      hint: "运行时自动附加 --model <模型名> 覆盖 Antigravity CLI 默认模型。",
+    };
+  }
   if (preset === "dsh" || id.includes("dsh") || name.includes("deepseek") || cmd.endsWith("/dsh") || cmd === "dsh") {
     return {
       placeholder: "例如：deepseek-flash、deepseek-v4-pro（留空沿用 ~/.dsh 默认）",

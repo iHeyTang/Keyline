@@ -191,7 +191,6 @@ export interface PartnerSettingsViewProps {
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   matterCountByAgent: Record<string, number>;
   probingCli: boolean;
-  cliFeedback: { tone: "success" | "error"; text: string } | null;
   startInCreateMode?: boolean;
   onCreateModeEntered?: () => void;
   onSaveAgent: (payload: PartnerSavePayload) => Promise<AgentProfile | undefined>;
@@ -208,7 +207,6 @@ export function PartnerSettingsView({
   activeRunCounts,
   matterCountByAgent,
   probingCli,
-  cliFeedback,
   startInCreateMode,
   onCreateModeEntered,
   onSaveAgent,
@@ -795,7 +793,6 @@ export function PartnerSettingsView({
                     providerId={draft.providerId}
                     modelId={draft.cliModel}
                     probingCli={probingCli}
-                    cliFeedback={cliFeedback}
                     onDiscoverCli={onDiscoverCli}
                     onChange={(nextProviderId, nextModelId) => {
                       setDraft((prev) => ({

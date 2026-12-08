@@ -10,6 +10,7 @@ import {
   discoverRuntimeModels,
   extractCliErrorMessage,
   formatCliFailureMessage,
+  probeAgyModels,
   probeCodexAppServerModels,
 } from "./runtime-adapter.ts";
 
@@ -353,4 +354,48 @@ test("dsh preset injects headless patch, extra writable dirs, session resume, an
   assert.match(customModelPatch, /id: agent-default-model/);
   assert.match(customModelPatch, /provider: "minimax-cn"/);
   assert.match(customModelPatch, /model: "MiniMax-M2"/);
+});
+
+test("probeAgyModels and discoverRuntimeModels parse tab-separated live models from agy CLI", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-agy-mock-"));
+  const mockAgy = join(dir, "agy");
+  writeFileSync(mockAgy, `#!/usr/bin/env node
+if (process.argv[2] === "models") {
+  process.stderr.write("Fetching available models...\\n");
+  process.stdout.write([
+    "gemini-4-neon-high\\tGemini 4 Neon (High)",
+    "claude-sonnet-5-5-medium\\tClaude Sonnet 5.5 (Medium)",
+    "gemini-pro-orchestrator   Orchestrator (Carbon)",
+  ].join("\\n") + "\\n");
+}
+`, { mode: 0o755 });
+
+  try {
+    const probed = await probeAgyModels(mockAgy, 5_000);
+    assert.deepEqual(probed, [
+      { id: "gemini-4-neon-high", displayName: "Gemini 4 Neon (High)" },
+      { id: "claude-sonnet-5-5-medium", displayName: "Claude Sonnet 5.5 (Medium)" },
+      { id: "gemini-pro-orchestrator", displayName: "Orchestrator (Carbon)" },
+    ]);
+
+    const catalog = await discoverRuntimeModels({
+      id: "rt:agy",
+      name: "Antigravity CLI",
+      kind: "cli_process",
+      preset: "agy",
+      command: mockAgy,
+      config: {},
+      available: true,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    assert.equal(catalog.source, "live_cli");
+    assert.deepEqual(catalog.models.map((m) => m.id), [
+      "gemini-4-neon-high",
+      "claude-sonnet-5-5-medium",
+      "gemini-pro-orchestrator",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -7570,10 +7570,6 @@ button.pp-list-row[aria-selected="true"],
   max-height: none;
 }
 
-.pp-em-feedback {
-  margin-top: 10px;
-}
-
 .pp-em-footer {
   width: 100%;
   display: flex;

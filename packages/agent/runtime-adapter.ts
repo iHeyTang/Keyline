@@ -544,6 +544,45 @@ function probeOpenCodeModels(executable: string, timeoutMs = 2_500): Promise<Run
   });
 }
 
+const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+const MODEL_ID_TOKEN_RE = /^[a-z0-9][a-z0-9._:/-]{1,127}$/i;
+
+export function probeAgyModels(executable: string, timeoutMs = 12_000): Promise<RuntimeModelOption[]> {
+  return new Promise((resolve) => {
+    execFile(executable, ["models"], { timeout: timeoutMs, env: extendedEnv() }, (error, stdout) => {
+      if (error || !stdout) {
+        resolve([]);
+        return;
+      }
+      const seen = new Set<string>();
+      const out: RuntimeModelOption[] = [];
+      for (const rawLine of stdout.split(/\r?\n/)) {
+        const cleaned = rawLine.replace(ANSI_ESCAPE_RE, "").split("\r").pop()?.trim() ?? "";
+        if (!cleaned) continue;
+        const tabIdx = cleaned.indexOf("\t");
+        let id = "";
+        let displayName = "";
+        if (tabIdx > 0) {
+          id = cleaned.slice(0, tabIdx).trim();
+          displayName = cleaned.slice(tabIdx + 1).trim();
+        } else {
+          const cols = cleaned.split(/\s{2,}/);
+          id = cols[0]?.trim() ?? "";
+          displayName = cols.slice(1).join(" ").trim();
+        }
+        if (!MODEL_ID_TOKEN_RE.test(id) || seen.has(id)) continue;
+        seen.add(id);
+        out.push({
+          id,
+          displayName: displayName || id,
+        });
+        if (out.length >= 80) break;
+      }
+      resolve(out);
+    });
+  });
+}
+
 const CLAUDE_OFFICIAL_MODELS: readonly RuntimeModelOption[] = [
   { id: "sonnet", displayName: "Claude Sonnet（推荐）", description: "均衡速度与推理质量，适合日常开发与协作", isDefault: true },
   { id: "opus", displayName: "Claude Opus", description: "最强深度推理与复杂架构分析" },
@@ -739,6 +778,49 @@ export async function discoverRuntimeModels(
       source: configuredDefault ? "local_config" : "builtin_catalog",
       ...(configuredDefault ? { configuredDefault } : {}),
       models,
+    };
+  }
+
+  if (preset === "agy" || idLower.includes("agy") || nameLower.includes("antigravity") || exeName === "agy") {
+    const configuredDefault = readJsonSettingsModel(join(homedir(), ".gemini", "antigravity-cli", "settings.json"));
+    if (executable) {
+      const liveModels = await probeAgyModels(executable);
+      if (liveModels.length > 0) {
+        const models = liveModels.map((item) => (
+          configuredDefault && item.id === configuredDefault
+            ? { ...item, isDefault: true }
+            : item
+        ));
+        if (configuredDefault && !models.some((m) => m.id === configuredDefault)) {
+          models.unshift({
+            id: configuredDefault,
+            displayName: configuredDefault,
+            description: "当前 ~/.gemini/antigravity-cli/settings.json 默认模型",
+            isDefault: true,
+          });
+        }
+        return {
+          providerId: provider.id,
+          source: "live_cli",
+          ...(configuredDefault ? { configuredDefault } : {}),
+          models,
+        };
+      }
+    }
+    const fallbackModels: RuntimeModelOption[] = configuredDefault
+      ? [{
+        id: configuredDefault,
+        displayName: configuredDefault,
+        description: "当前 ~/.gemini/antigravity-cli/settings.json 默认模型",
+        isDefault: true,
+      }]
+      : [];
+    return {
+      providerId: provider.id,
+      source: fallbackModels.length > 0 ? "local_config" : "none",
+      ...(configuredDefault ? { configuredDefault } : {}),
+      models: fallbackModels,
+      ...(fallbackModels.length === 0 ? { note: "暂未获取到 Antigravity 模型列表，请确认本机 agy 已登录或直接输入模型 ID。" } : {}),
     };
   }
 
