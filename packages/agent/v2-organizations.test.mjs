@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -212,10 +212,12 @@ test("upgrades populated v6 databases to v7 by migrating existing work into defa
   assert.equal(store2.workspace.getActiveOrganizationId(), "org:default");
   assert.equal(store2.workspace.getAgent(custom.id).orgId, "org:default");
   assert.equal(store2.background.findTask(task.id)?.orgId, "org:default");
-  assert.ok(orgs[0].workspaceDir && existsSync(orgs[0].workspaceDir), "v8 upgrade initializes unified org directory");
+  assert.ok(orgs[0].workspaceDir && existsSync(orgs[0].workspaceDir), "v9 upgrade initializes clean org workspace directory");
+  assert.ok(orgs[0].stateDir && existsSync(orgs[0].stateDir), "v9 upgrade initializes separate org runtime state directory");
+  assert.notEqual(orgs[0].workspaceDir, orgs[0].stateDir);
 });
 
-test("stores all org artifacts, docs, matters, and workspaces under one unified folder and purges all data + files on delete", (t) => {
+test("separates software runtime state from agent-operable workspaces, gives each agent persistent dirs, and purges cleanly", (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({}), () => {});
@@ -224,25 +226,49 @@ test("stores all org artifacts, docs, matters, and workspaces under one unified 
     store.close();
   });
 
-  // Create two organizations — each gets its own unified directory under <dataDir>/orgs/
+  // Create two organizations — each gets separate operable workspace (<dataDir>/workspaces/) and software state (<dataDir>/runtime-state/orgs/)
   const orgA = engine.handle("organization_upsert", { name: "个人工作室", mission: "日常研究", activate: true });
   const orgB = engine.handle("organization_upsert", { name: "产品研发组", mission: "版本交付", activate: false });
 
   assert.ok(orgA.workspaceDir && existsSync(orgA.workspaceDir));
-  assert.ok(existsSync(join(orgA.workspaceDir, "artifacts")));
-  assert.ok(existsSync(join(orgA.workspaceDir, "matters")));
-  assert.ok(existsSync(join(orgA.workspaceDir, "workspaces")));
-  assert.ok(existsSync(join(orgA.workspaceDir, "docs")));
-  assert.ok(existsSync(join(orgA.workspaceDir, "org.json")));
-  assert.ok(orgB.workspaceDir && existsSync(orgB.workspaceDir));
-  assert.notEqual(orgA.workspaceDir, orgB.workspaceDir);
+  assert.ok(orgA.stateDir && existsSync(orgA.stateDir));
+  assert.notEqual(orgA.workspaceDir, orgA.stateDir);
+  assert.ok(orgA.workspaceDir.startsWith(join(dir, "workspaces")));
+  assert.ok(orgA.stateDir.startsWith(join(dir, "runtime-state", "orgs")));
 
-  // Create agents, conversations with uploaded attachments, matters, shared files, workspaces, docs, and goals in BOTH orgs
+  // Operable workspace contains strictly human/agent-facing folders — ZERO internal software files
+  assert.ok(existsSync(join(orgA.workspaceDir, "shared", "docs")));
+  assert.ok(existsSync(join(orgA.workspaceDir, "agents")));
+  assert.ok(existsSync(join(orgA.workspaceDir, "matters")));
+  assert.equal(existsSync(join(orgA.workspaceDir, "org.json")), false, "org.json must not pollute operable workspace");
+  assert.equal(existsSync(join(orgA.workspaceDir, "artifacts")), false, "UUID artifact blobs must not pollute operable workspace");
+  assert.equal(existsSync(join(orgA.workspaceDir, "runs")), false, "run configs/tokens must not pollute operable workspace");
+
+  // Software internal state holds org.json, artifacts, agents, runs, worktrees
+  assert.ok(existsSync(join(orgA.stateDir, "org.json")));
+  assert.ok(existsSync(join(orgA.stateDir, "artifacts")));
+  assert.ok(existsSync(join(orgA.stateDir, "agents")));
+  assert.ok(existsSync(join(orgA.stateDir, "runs")));
+  assert.ok(existsSync(join(orgA.stateDir, "worktrees")));
+
+  assert.ok(orgB.workspaceDir && existsSync(orgB.workspaceDir));
+  assert.ok(orgB.stateDir && existsSync(orgB.stateDir));
+  assert.notEqual(orgA.workspaceDir, orgB.workspaceDir);
+  assert.notEqual(orgA.stateDir, orgB.stateDir);
+
+  // Create agents -> each gets both a persistent workstation in workspaceDir/agents/<slug> and private state in stateDir/agents/<id>
   const chiefA = engine.handle("agent_upsert", { orgId: orgA.id, name: "幕僚长", description: "统筹目标" });
   const devB = engine.handle("agent_upsert", { orgId: orgB.id, name: "研发工程师", description: "编写代码" });
   const chA = store.workspace.listChannels(false, orgA.id)[0];
   const chB = store.workspace.listChannels(false, orgB.id)[0];
 
+  const chiefWorkDir = join(orgA.workspaceDir, "agents", chiefA.slug);
+  const chiefStateDir = join(orgA.stateDir, "agents", chiefA.id.replace(/[^a-zA-Z0-9._-]/g, "_"));
+  assert.ok(existsSync(chiefWorkDir), "agent gets persistent operable workstation");
+  assert.equal(existsSync(join(chiefWorkDir, "profile.json")), false, "agent metadata must not pollute agent workstation");
+  assert.ok(existsSync(join(chiefStateDir, "profile.json")), "agent metadata stored inside Keyline stateDir");
+
+  // Attachments stored strictly inside org stateDir/artifacts
   const runA = store.begin({
     requestId: "req-chat-a",
     text: "帮我看这份资料",
@@ -251,7 +277,8 @@ test("stores all org artifacts, docs, matters, and workspaces under one unified 
     attachments: [{ name: "notes-a.txt", mimeType: "text/plain", base64: Buffer.from("secret-org-a").toString("base64") }],
   }, "帮我看这份资料");
   const artA = runA.artifacts[0];
-  assert.ok(existsSync(join(orgA.workspaceDir, "artifacts", artA.id)), "Org A attachment stored inside Org A folder");
+  assert.ok(existsSync(join(orgA.stateDir, "artifacts", artA.id)), "Org A attachment stored inside Org A stateDir");
+  assert.equal(existsSync(join(orgA.workspaceDir, "artifacts", artA.id)), false, "Org A attachment must not be in operable workspace");
   assert.equal(existsSync(join(dir, "artifacts", artA.id)), false, "Org A attachment not leaked to global artifacts folder");
   assert.equal(store.readArtifactBytes(artA.id).toString("utf8"), "secret-org-a");
 
@@ -263,23 +290,31 @@ test("stores all org artifacts, docs, matters, and workspaces under one unified 
     attachments: [{ name: "spec-b.txt", mimeType: "text/plain", base64: Buffer.from("keep-org-b").toString("base64") }],
   }, "研发文档");
   const artB = runB.artifacts[0];
-  assert.ok(existsSync(join(orgB.workspaceDir, "artifacts", artB.id)), "Org B attachment stored inside Org B folder");
+  assert.ok(existsSync(join(orgB.stateDir, "artifacts", artB.id)), "Org B attachment stored inside Org B stateDir");
 
+  // Matter shared dir lives in operable workspaceDir/matters/, while run plumbing (brief.md, mcp.json) lives in stateDir/runs/
   const matterA = engine.handle("matter_create", { orgId: orgA.id, requestId: "m-a", title: "工作室方案", text: "输出完整方案" });
-  const sharedA = ensureMatterSharedDir(store.orgDataRoot(orgA.id), matterA.task.id);
-  assert.ok(sharedA.startsWith(realpathSync(orgA.workspaceDir)), "Matter shared dir lives under Org A root");
+  const sharedA = ensureMatterSharedDir(store.orgWorkspaceRoot(orgA.id), matterA.task.id);
+  assert.ok(sharedA.startsWith(realpathSync(orgA.workspaceDir)), "Matter shared dir lives under Org A workspaceDir");
   writeFileSync(join(sharedA, "draft.md"), "# draft", "utf8");
 
   const wsA = prepareExecutionWorkspace({
-    dataDir: store.orgDataRoot(orgA.id),
+    stateDir: store.orgStateRoot(orgA.id),
+    workspaceDir: store.orgWorkspaceRoot(orgA.id),
     runId: runA.id,
-    policy: "isolated_dir",
+    policy: "shared",
+    baseCwd: chiefWorkDir,
     rootTaskId: matterA.task.id,
     briefMarkdown: "# Brief A",
     attachments: [],
+    mcpEndpoint: { url: "http://127.0.0.1:9999/mcp", token: "secret-tok", stdioBridgeCommand: "node", stdioBridgeArgs: [] },
   });
-  assert.ok(wsA.taskDir.startsWith(orgA.workspaceDir), "Execution workspace lives under Org A root");
+  assert.ok(wsA.taskDir.startsWith(orgA.stateDir), "Execution plumbing (brief.md, mcp.json) lives inside Org A stateDir");
+  assert.equal(wsA.cwd, chiefWorkDir, "Direct agent execution uses agent persistent workstation as cwd");
+  assert.equal(existsSync(join(wsA.cwd, "mcp.json")), false, "mcp.json never placed inside agent cwd");
+  assert.ok(existsSync(wsA.mcpConfigPath), "mcp.json written cleanly inside stateDir/runs/<runId>");
 
+  // Mirrored doc lives under workspaceDir/shared/docs/
   const docA = engine.handle("doc_upsert", {
     orgId: orgA.id,
     channelId: chA.id,
@@ -289,12 +324,15 @@ test("stores all org artifacts, docs, matters, and workspaces under one unified 
     content: "# Plan A",
   });
   assert.ok(docA.id);
+  const shortDocId = docA.id.replace(/^doc:/, "").slice(0, 8);
+  assert.ok(existsSync(join(orgA.workspaceDir, "shared", "docs", `${shortDocId}-plan.md`)), "Mirrored doc stored under workspaceDir/shared/docs");
 
-  // Permanently delete Org A -> entire folder & all SQLite rows must vanish, while Org B remains completely intact
+  // Permanently delete Org A -> both stateDir and managed workspaceDir + all SQLite rows must vanish, while Org B remains intact
   const delA = engine.handle("organization_delete", { id: orgA.id });
   assert.equal(delA.deleted, true);
   assert.equal(delA.nextActiveOrgId, orgB.id);
-  assert.equal(existsSync(orgA.workspaceDir), false, "Org A unified directory completely removed from disk");
+  assert.equal(existsSync(orgA.workspaceDir), false, "Org A managed workspaceDir completely removed");
+  assert.equal(existsSync(orgA.stateDir), false, "Org A stateDir completely removed");
   assert.equal(store.workspace.findOrganization(orgA.id), undefined, "Org A hard-deleted from organizations table");
   assert.deepEqual(store.workspace.listAgents(true, orgA.id), [], "Org A agents purged");
   assert.deepEqual(store.workspace.listChannels(true, orgA.id), [], "Org A channels purged");
@@ -303,7 +341,8 @@ test("stores all org artifacts, docs, matters, and workspaces under one unified 
   assert.throws(() => store.artifact(artA.id), /未找到附件/);
 
   // Org B data & files remain 100% untouched
-  assert.ok(existsSync(orgB.workspaceDir), "Org B directory untouched");
+  assert.ok(existsSync(orgB.workspaceDir), "Org B workspaceDir untouched");
+  assert.ok(existsSync(orgB.stateDir), "Org B stateDir untouched");
   assert.equal(store.readArtifactBytes(artB.id).toString("utf8"), "keep-org-b");
   assert.equal(store.workspace.listAgents(false, orgB.id).length, 1);
 
@@ -311,6 +350,144 @@ test("stores all org artifacts, docs, matters, and workspaces under one unified 
   const delB = engine.handle("organization_delete", { id: orgB.id });
   assert.equal(delB.deleted, true);
   assert.equal(delB.nextActiveOrgId, null);
-  assert.equal(existsSync(orgB.workspaceDir), false, "Org B unified directory completely removed from disk");
+  assert.equal(existsSync(orgB.workspaceDir), false, "Org B managed workspaceDir completely removed");
+  assert.equal(existsSync(orgB.stateDir), false, "Org B stateDir completely removed");
   assert.deepEqual(engine.handle("organizations_list", { includeArchived: true }), []);
+});
+
+test("v9 migration cleanly splits legacy v8 mixed orgs/<folder> into runtime-state and workspaces without losing files, and purge protects external workspaces", (t) => {
+  const dir = tempDir(t);
+  const externalUserProject = join(dir, "user-external-project");
+  mkdirSync(externalUserProject, { recursive: true });
+  writeFileSync(join(externalUserProject, "keep-me.txt"), "important user file", "utf8");
+
+  // Seed a store, create an org + artifact, then simulate a v8 legacy mixed layout on disk
+  const store1 = new AgentStore(dir);
+  const org = store1.workspace.upsertOrganization({ name: "旧版组织", mission: "测试迁移", activate: true });
+  const agent = store1.workspace.upsertAgent({ orgId: org.id, name: "研究员", description: "调研" });
+  const ch = store1.workspace.listChannels(false, org.id)[0];
+  const run = store1.begin({
+    requestId: "legacy-req",
+    text: "迁移测试",
+    channelId: ch.id,
+    agentId: agent.id,
+    attachments: [{ name: "old.txt", mimeType: "text/plain", base64: Buffer.from("legacy-blob-content").toString("base64") }],
+  }, "迁移测试");
+  const artId = run.artifacts[0].id;
+  store1.close();
+
+  // Rearrange disk and SQLite to simulate a v8 database with mixed <dataDir>/orgs/<folder>
+  const legacyOrgDir = join(dir, "orgs", "legacy-mixed");
+  mkdirSync(join(legacyOrgDir, "artifacts"), { recursive: true });
+  mkdirSync(join(legacyOrgDir, "docs"), { recursive: true });
+  mkdirSync(join(legacyOrgDir, "matters", "m-legacy", "shared"), { recursive: true });
+  mkdirSync(join(legacyOrgDir, "workspaces", "run-legacy"), { recursive: true });
+  writeFileSync(join(legacyOrgDir, "org.json"), '{"legacy":true}', "utf8");
+  writeFileSync(join(legacyOrgDir, "artifacts", artId), "legacy-blob-content", "utf8");
+  writeFileSync(join(legacyOrgDir, "docs", "old-plan.md"), "# Old Plan", "utf8");
+  writeFileSync(join(legacyOrgDir, "matters", "m-legacy", "shared", "deliverable.md"), "# Deliverable", "utf8");
+  writeFileSync(join(legacyOrgDir, "workspaces", "run-legacy", "brief.md"), "# Legacy Brief", "utf8");
+  rmSync(org.stateDir, { recursive: true, force: true });
+  rmSync(org.workspaceDir, { recursive: true, force: true });
+
+  const db = new DatabaseSync(join(dir, "agent.sqlite"));
+  db.prepare("UPDATE organizations SET workspace_dir = ?, state_dir = NULL WHERE id = ?").run(legacyOrgDir, org.id);
+  db.exec("PRAGMA user_version = 8;");
+  db.close();
+
+  // Reopen -> triggers v9 upgrade & automatic split migration
+  const store2 = new AgentStore(dir);
+  t.after(() => store2.close());
+
+  const migrated = store2.workspace.getOrganization(org.id);
+  assert.ok(migrated.workspaceDir && migrated.workspaceDir.startsWith(join(dir, "workspaces")));
+  assert.ok(migrated.stateDir && migrated.stateDir.startsWith(join(dir, "runtime-state", "orgs")));
+  assert.equal(existsSync(legacyOrgDir), false, "Legacy mixed folder retired once migrated");
+  assert.ok(existsSync(join(migrated.stateDir, "artifacts", artId)), "Legacy blob moved to stateDir/artifacts");
+  assert.ok(existsSync(join(migrated.stateDir, "runs", "run-legacy", "brief.md")), "Legacy run files moved to stateDir/runs");
+  assert.ok(existsSync(join(migrated.workspaceDir, "shared", "docs", "old-plan.md")), "Legacy docs moved to workspaceDir/shared/docs");
+  assert.ok(existsSync(join(migrated.workspaceDir, "matters", "m-legacy", "shared", "deliverable.md")), "Legacy matter files moved to workspaceDir/matters");
+  assert.ok(existsSync(join(migrated.workspaceDir, "agents", agent.slug)), "Existing agent got persistent workstation on upgrade");
+  assert.equal(store2.readArtifactBytes(artId).toString("utf8"), "legacy-blob-content");
+
+  // External workspace protection: if an org points to an external user folder, purging the org removes stateDir ONLY
+  const extDb = new DatabaseSync(join(dir, "agent.sqlite"));
+  extDb.prepare("UPDATE organizations SET workspace_dir = ? WHERE id = ?").run(externalUserProject, org.id);
+  extDb.close();
+
+  const purgeRes = store2.purgeOrganization(org.id);
+  assert.equal(purgeRes.deleted, true);
+  assert.equal(existsSync(migrated.stateDir), false, "Keyline internal stateDir removed on purge");
+  assert.equal(purgeRes.removedWorkspaceDir, null, "External workspace must not be reported as deleted");
+  assert.ok(existsSync(join(externalUserProject, "keep-me.txt")), "External user project directory strictly preserved!");
+});
+
+test("direct CLI agent turns persist files in agent's own workstation dir across runs without exposing runtime-state secrets", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const org = engine.handle("organization_upsert", { name: "个人空间", mission: "持久化验证", activate: true });
+  const scriptPath = join(dir, "mock-agent-cli.mjs");
+  writeFileSync(scriptPath, `#!/usr/bin/env node
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const cwd = process.cwd();
+const noteFile = join(cwd, "agent-memory.txt");
+const hadPrev = existsSync(noteFile);
+const prev = hadPrev ? readFileSync(noteFile, "utf8").trim() : "NONE";
+writeFileSync(noteFile, hadPrev ? prev + "+turn2" : "turn1", "utf8");
+const leakedMcp = existsSync(join(cwd, "mcp.json")) || existsSync(join(cwd, "..", "mcp.json"));
+console.log(JSON.stringify({ cwd, prev, leakedMcp }));
+`, { mode: 0o755 });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:mock-persist",
+    name: "Mock Persist CLI",
+    kind: "cli_process",
+    preset: "custom",
+    command: process.execPath,
+    config: { argsTemplate: [scriptPath], promptMode: "stdin", outputMode: "plain_text" },
+    available: true,
+  });
+
+  const agent = engine.handle("agent_upsert", {
+    orgId: org.id,
+    name: "幕僚长",
+    description: "统筹",
+    runtimeProviderId: provider.id,
+  });
+  const ch = store.workspace.listChannels(false, org.id)[0];
+
+  const waitRun = async (runId) => {
+    for (let i = 0; i < 60; i += 1) {
+      const snap = engine.handle("snapshot", { channelId: ch.id });
+      const run = snap.runs.find((r) => r.id === runId);
+      if (run && run.status !== "running") return { run, snap };
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`Run ${runId} timed out`);
+  };
+
+  const turn1 = engine.handle("send", { requestId: "t1", text: "第一轮", channelId: ch.id, agentId: agent.id });
+  const res1 = await waitRun(turn1.runId);
+  assert.equal(res1.run.status, "completed");
+  const out1 = JSON.parse(res1.snap.messages.filter((m) => m.runId === turn1.runId && m.role === "assistant")[0].text.trim());
+
+  const turn2 = engine.handle("send", { requestId: "t2", text: "第二轮", channelId: ch.id, agentId: agent.id });
+  const res2 = await waitRun(turn2.runId);
+  assert.equal(res2.run.status, "completed");
+  const out2 = JSON.parse(res2.snap.messages.filter((m) => m.runId === turn2.runId && m.role === "assistant")[0].text.trim());
+
+  const expectedWorkstation = realpathSync(join(org.workspaceDir, "agents", agent.slug));
+  assert.equal(realpathSync(out1.cwd), expectedWorkstation, "Turn 1 runs in agent's persistent workstation");
+  assert.equal(realpathSync(out2.cwd), expectedWorkstation, "Turn 2 reuses the exact same agent workstation");
+  assert.equal(out1.prev, "NONE");
+  assert.equal(out2.prev, "turn1", "Turn 2 sees file written by Turn 1 in agent workstation");
+  assert.equal(out1.leakedMcp, false, "mcp.json never appears in agent cwd or parent");
+  assert.equal(out2.leakedMcp, false);
 });

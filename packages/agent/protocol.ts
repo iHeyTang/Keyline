@@ -150,6 +150,7 @@ export interface Organization {
   icon?: string;
   color?: string;
   workspaceDir?: string;
+  stateDir?: string;
   memberCount?: number;
   activeMatterCount?: number;
   archived: boolean;

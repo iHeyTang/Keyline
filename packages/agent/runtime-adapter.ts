@@ -32,6 +32,7 @@ export interface RuntimeLaunchRequest {
   agent: AgentProfile;
   provider: RuntimeProviderRecord;
   cwd: string;
+  orgSharedDir?: string;
   prompt: string;
   systemContext: string;
   attachments: Artifact[];
@@ -388,7 +389,10 @@ export function buildCliProcessArgs(params: {
 function composeCliPrompt(request: RuntimeLaunchRequest): string {
   const parts: string[] = [];
   if (request.systemContext.trim()) parts.push(request.systemContext.trim());
-  parts.push(`Task workspace: ${request.cwd}`);
+  parts.push(`Agent workspace (current working directory): ${request.cwd}`);
+  if (request.orgSharedDir) {
+    parts.push(`Organization shared directory (cross-agent shared files & docs): ${request.orgSharedDir}`);
+  }
   parts.push(`Deliverable output directory (files written here are automatically published to Keyline): ${join(request.taskDir, "outputs")}`);
   parts.push(`User request:\n${request.prompt}`);
   return parts.join("\n\n");
