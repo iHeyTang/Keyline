@@ -710,7 +710,10 @@ function RuntimeEngineModelModal({
             </button>
           </div>
 
-          <div className="pp-em-model-caption">
+          <div
+            className="pp-em-model-caption"
+            title={catalogSourceSubtitle(pendingProvider, catalog)}
+          >
             {catalogSourceSubtitle(pendingProvider, catalog)}
           </div>
 
