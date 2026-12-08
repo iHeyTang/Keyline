@@ -27,8 +27,17 @@ function createEditor(settings: AgentSettings): Editor {
   return { settings, model: settings.model ?? "", deepseekWebSearch: settings.deepseekWebSearch, saved: false };
 }
 
-export function AgentPreferences({ onOpenAi }: { onOpenAi: () => void }) {
-  const [section, setSection] = useState<"model" | "runtimes" | "skills">("model");
+export type AgentSettingsSection = "model" | "runtimes" | "skills";
+
+export function AgentPreferences({
+  onOpenAi,
+  fixedSection,
+}: {
+  onOpenAi: () => void;
+  fixedSection?: AgentSettingsSection;
+}) {
+  const [section, setSection] = useState<AgentSettingsSection>(fixedSection ?? "model");
+  const activeSection = fixedSection ?? section;
   const [editor, setEditor] = useState<Editor | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -102,17 +111,19 @@ export function AgentPreferences({ onOpenAi }: { onOpenAi: () => void }) {
   }
 
   return (
-    <section className="settings-page" aria-labelledby="agent-settings-heading">
-      <SettingsHeading id="agent-settings-heading" title="Agent 设置" actions={
-        <SegmentedCapsule aria-label="Agent 设置分类">
-          <Button variant="capsule" aria-pressed={section === "model"} onClick={() => setSection("model")}>模型</Button>
-          <Button variant="capsule" aria-pressed={section === "runtimes"} onClick={() => setSection("runtimes")}>执行器与轻脑</Button>
-          <Button variant="capsule" aria-pressed={section === "skills"} onClick={() => setSection("skills")}>技能</Button>
-        </SegmentedCapsule>
-      } />
-      {section === "runtimes" ? (
+    <section className="settings-page" aria-labelledby={fixedSection ? undefined : "agent-settings-heading"}>
+      {!fixedSection && (
+        <SettingsHeading id="agent-settings-heading" title="Agent 设置" actions={
+          <SegmentedCapsule aria-label="Agent 设置分类">
+            <Button variant="capsule" aria-pressed={activeSection === "model"} onClick={() => setSection("model")}>模型</Button>
+            <Button variant="capsule" aria-pressed={activeSection === "runtimes"} onClick={() => setSection("runtimes")}>执行器与轻脑</Button>
+            <Button variant="capsule" aria-pressed={activeSection === "skills"} onClick={() => setSection("skills")}>技能</Button>
+          </SegmentedCapsule>
+        } />
+      )}
+      {activeSection === "runtimes" ? (
         <Suspense fallback={<p className="settings-note" role="status">正在读取执行器…</p>}><AgentRuntimeSettings /></Suspense>
-      ) : section === "skills" ? (
+      ) : activeSection === "skills" ? (
         <Suspense fallback={<p className="settings-note" role="status">正在读取技能…</p>}><AgentSkills /></Suspense>
       ) : editor ? (
         <form className="settings-form" onSubmit={(event) => { void save(event); }}>
@@ -154,7 +165,7 @@ export function AgentPreferences({ onOpenAi }: { onOpenAi: () => void }) {
       ) : error ? (
         <Button variant="text" onClick={load}>重新读取</Button>
       ) : <p className="settings-note" role="status">正在读取设置…</p>}
-      {section === "model" && error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
+      {activeSection === "model" && error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
     </section>
   );
 }
