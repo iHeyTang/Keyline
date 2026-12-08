@@ -6,11 +6,12 @@ import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { errorMessage } from "./Preferences";
 
-const RUNTIME_KIND_LABELS: Record<RuntimeKind, string> = {
-  builtin_api: "内置 API",
+const RUNTIME_KIND_LABELS: Record<Exclude<RuntimeKind, "builtin_api">, string> = {
   cli_process: "通用 CLI 进程",
   acp_local: "ACP 协议代理",
 };
+
+type ExternalRuntimeKind = Exclude<RuntimeKind, "builtin_api">;
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -25,7 +26,7 @@ export default function AgentRuntimeSettings() {
 
   // Custom CLI form
   const [customName, setCustomName] = useState("");
-  const [customKind, setCustomKind] = useState<RuntimeKind>("cli_process");
+  const [customKind, setCustomKind] = useState<ExternalRuntimeKind>("cli_process");
   const [customCommand, setCustomCommand] = useState("");
   const [customArgs, setCustomArgs] = useState("");
 
@@ -35,7 +36,7 @@ export default function AgentRuntimeSettings() {
         workspaceRpc<RuntimeProviderRecord[]>("runtime_providers_list"),
         workspaceRpc<LightBrainConfig>("workspace_light_brain_get"),
       ]);
-      setProviders(list);
+      setProviders(list.filter((p) => p.kind !== "builtin_api"));
       setLightBrain(lb);
       setError("");
     } catch (failure) {
@@ -52,9 +53,10 @@ export default function AgentRuntimeSettings() {
     setError("");
     setStatus("");
     try {
-      const list = await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover");
+      const list = (await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover"))
+        .filter((p) => p.kind !== "builtin_api");
       setProviders(list);
-      setStatus(`已扫描完成，当前可用执行器 ${list.filter((p) => p.available).length} 个。`);
+      setStatus(`已扫描完成，当前可用执行引擎 ${list.filter((p) => p.available).length} 个。`);
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -146,7 +148,14 @@ export default function AgentRuntimeSettings() {
             </Button>
           </div>
         </SettingsRow>
-        {providers.map((provider) => (
+        {providers.length === 0 ? (
+          <SettingsRow
+            label="尚未检测到本地 CLI 执行引擎"
+            description="点击上方「扫描本机 CLI」探测已安装工具，或在下方添加自定义 CLI / ACP 命令。"
+          >
+            <span style={{ color: "var(--settings-muted)" }}>空</span>
+          </SettingsRow>
+        ) : providers.map((provider) => (
           <SettingsRow
             key={provider.id}
             label={(
@@ -159,18 +168,19 @@ export default function AgentRuntimeSettings() {
                 >
                   <RuntimeEngineIcon provider={provider} size={15} monochrome={!provider.available} />
                 </span>
-                <span>{provider.name} · {RUNTIME_KIND_LABELS[provider.kind]}</span>
+                <span>
+                  {provider.name}
+                  {provider.kind !== "builtin_api" ? ` · ${RUNTIME_KIND_LABELS[provider.kind]}` : ""}
+                </span>
               </span>
             )}
-            description={provider.command ? `${provider.command}${provider.detectedVersion ? ` · ${provider.detectedVersion}` : ""}` : "使用 Keyline AI 服务凭据"}
+            description={provider.command ? `${provider.command}${provider.detectedVersion ? ` · ${provider.detectedVersion}` : ""}` : "本地 CLI 执行引擎"}
           >
             <div className="settings-inline-controls">
               <span style={{ color: provider.available ? "var(--settings-positive)" : "var(--settings-muted)" }}>
                 {provider.available ? "可用" : "未检测到"}
               </span>
-              {provider.id !== "builtin-api" && (
-                <Button variant="text" disabled={busy} onClick={() => { void removeProvider(provider.id); }}>删除</Button>
-              )}
+              <Button variant="text" disabled={busy} onClick={() => { void removeProvider(provider.id); }}>删除</Button>
             </div>
           </SettingsRow>
         ))}
@@ -186,7 +196,7 @@ export default function AgentRuntimeSettings() {
             <SettingsSelect id="custom-cli-kind"
               selectedLabel={RUNTIME_KIND_LABELS[customKind]}
               value={customKind}
-              onChange={(e) => setCustomKind(e.target.value as RuntimeKind)}>
+              onChange={(e) => setCustomKind(e.target.value as ExternalRuntimeKind)}>
               <option value="cli_process">{RUNTIME_KIND_LABELS.cli_process}</option>
               <option value="acp_local">{RUNTIME_KIND_LABELS.acp_local}</option>
             </SettingsSelect>

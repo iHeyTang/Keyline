@@ -7,7 +7,6 @@ import { summarizeContext } from "./context-summary.ts";
 import { applyRollup, rollupRecords, type ContextInput, type ContextRollup } from "./context-rollup.ts";
 import { streamWithContextRetry } from "./context-retry.ts";
 import { skillGuidance, skillPage } from "./skills.ts";
-import { deepseekWebTools } from "./deepseek-web.ts";
 import { classifyFollowUp, type FollowUp } from "./follow-up.ts";
 import { isStandalonePreference } from "./preference-request.ts";
 import { verifiedHistoryAnswer, type HistoryPage } from "./history-answer.ts";
@@ -379,7 +378,7 @@ export class AgentEngine {
       case "workspace_light_brain_set":
         return this.store.workspace.setLightBrainConfig(args as Partial<LightBrainConfig>);
       case "runtime_providers_list":
-        return this.store.workspace.listProviders();
+        return this.listExternalProviders();
       case "runtime_provider_upsert":
         return this.store.workspace.upsertProvider(args as unknown as RuntimeProviderInput);
       case "runtime_provider_delete":
@@ -510,8 +509,6 @@ export class AgentEngine {
       case "runtime_models":
         return this.listRuntimeModels(
           validation(args.providerId, "执行器标识", 64),
-          typeof args.aiProvider === "string" ? args.aiProvider.trim() : undefined,
-          typeof args.configuredModel === "string" ? args.configuredModel.trim() : undefined,
           Boolean(args.refresh),
         );
       case "run_logs":
@@ -540,7 +537,7 @@ export class AgentEngine {
           channels,
           agents: this.store.workspace.listAgents(includeArchived, orgScope),
           ...(secretary ? { secretaryAgentId: secretary.id } : {}),
-          providers: this.store.workspace.listProviders(),
+          providers: this.listExternalProviders(),
           lightBrain: this.store.workspace.getLightBrainConfig(),
           approvals: this.store.workspace.listApprovals({ ...(orgScope ? { orgId: orgScope } : {}), status: "pending", limit: 50 }),
           mailbox: hasActiveChannel ? this.store.workspace.listMail({ channelId: activeChannel, limit: 50 }) : [],
@@ -1069,10 +1066,14 @@ export class AgentEngine {
     }
   }
 
+  private listExternalProviders(): RuntimeProviderRecord[] {
+    return this.store.workspace.listProviders().filter((provider) => provider.kind !== "builtin_api");
+  }
+
   private async probeRuntimes(providerId?: string) {
     clearLoginShellPathCache();
     this.runtimeModelCache.clear();
-    const targets = providerId ? [this.store.workspace.getProvider(providerId)] : this.store.workspace.listProviders();
+    const targets = providerId ? [this.store.workspace.getProvider(providerId)] : this.listExternalProviders();
     const now = Date.now();
     const results = [];
     for (const provider of targets) {
@@ -1155,25 +1156,20 @@ export class AgentEngine {
       }
     }
 
-    return this.store.workspace.listProviders();
+    return this.listExternalProviders();
   }
 
   private async listRuntimeModels(
     providerId: string,
-    aiProvider?: string,
-    configuredModel?: string,
     refresh = false,
   ): Promise<RuntimeModelCatalog> {
     const provider = this.store.workspace.getProvider(providerId);
     if (provider.kind === "builtin_api") {
-      const targetProvider = aiProvider || this.lastConnection?.provider || "openai";
-      const targetDefault = configuredModel || this.lastConnection?.model || undefined;
-      const models = listBuiltinProviderModels(targetProvider, targetDefault);
       return {
         providerId: provider.id,
-        source: targetProvider === "compatible" ? "local_config" : "builtin_catalog",
-        ...(targetDefault ? { configuredDefault: targetDefault } : {}),
-        models,
+        source: "none",
+        models: [],
+        note: "请选择本地 CLI / ACP 执行引擎以查看模型列表。",
       };
     }
 
@@ -1367,7 +1363,7 @@ export class AgentEngine {
     if (provider.kind !== "builtin_api") {
       return this.startExternalRun({ ...request, text, channelId: channel.id, agentId: agent.id }, agent, provider);
     }
-    if (!request.connection) throw new Error("请先在「AI 服务」中配置连接，或为该智能体绑定本地 CLI 执行器。");
+    if (!request.connection) throw new Error("请先在「伙伴」设置中为该伙伴绑定本地 CLI 执行引擎。");
     const overrideModel = typeof agent.runtimeOverride?.model === "string" ? agent.runtimeOverride.model.trim() : "";
     const effectiveConnection = overrideModel ? { ...request.connection, model: overrideModel } : request.connection;
     return this.startRun(
@@ -1685,7 +1681,6 @@ export class AgentEngine {
     const requestText = request.text;
     const apiKey = api.apiKey;
     const { primaryLanguage } = request.connection;
-    const webSearch = request.connection.provider === "deepseek" && request.connection.deepseekWebSearch === true;
     const threadId = submission.topicId;
     const contextStart = threadId ? 0 : this.store.contextStart(runId);
     let status: Exclude<RunStatus, "running"> = "completed";
@@ -1838,7 +1833,6 @@ export class AgentEngine {
           ...(this.store.skills.get("data-charts")?.enabled ? ["present supplied data as a chart in the conversation"] : []),
           ...(this.store.skills.get("mermaid-diagrams")?.enabled ? ["illustrate a process or a sequence of interactions"] : []),
           ...(imagesSupported ? ["read and explain an image the user shares"] : []),
-          ...(webSearch ? ["find public information and check its sources"] : []),
         ];
         return { focus, workExamples, desktopHelp };
       };
@@ -1896,7 +1890,7 @@ export class AgentEngine {
           ...(!startedInBackground ? [historyTool] : []),
         ],
         memory: [...memoryReaders, ...(guardedMemoryManager ? [guardedMemoryManager] : [])],
-        web: webSearch ? deepseekWebTools(apiKey, requestText) : [],
+        web: [],
         background: startedInBackground ? [] : this.backgroundTools(active, () => visibleRefs, addRecalledRefs,
           (items) => {
             comparison = this.readTopicComparison(items, runId, budget.input);
@@ -2045,9 +2039,7 @@ export class AgentEngine {
             : `Keyline separately reviews the conversation for reusable information after the reply. When the user explicitly asks to save, update, end, correct, or forget a memory, load scope memory with ${TOOL_CATALOG} and use ${MEMORY_MANAGE} immediately. Resolve references from the preceding dialogue, check the applicable scope and quote the user's latest words. Preserve the user's own time frame. The source message supplies when they said it; keep their wording about when it happened. A prior assistant reply cannot decide the duration of a user's choice. Use scope task for constraints on the active task, and forget only at the user's request.`,
           `Answer quick or urgent parts here. For lengthy independent work, use ${TOOL_CATALOG} scope background without asking. Honor the user's timing.`,
         ]),
-        webSearch
-          ? `When the answer depends on current public facts, use ${WEB_SEARCH_TOOL_NAME} before answering, even if the user did not explicitly request a search. Use ${WEB_READ} to verify primary sources where possible. Identify the date or period of the evidence and cite sources as Markdown links. Send only public search terms or public page URLs, never private conversation, memory, attachment contents, or credentials. If verification fails, state the limitation.`
-          : "When the user needs current facts and you cannot verify them from the available sources, state the date of any known figures and what remains uncertain.",
+        "When the user needs current facts and you cannot verify them from the available sources, state the date of any known figures and what remains uncertain.",
       ];
       const defaultLanguage = primaryLanguage && /^[a-z]{2}(?:-[A-Z]{2})?$/.test(primaryLanguage)
         ? languageLabel(primaryLanguage) : "the language of the latest request";

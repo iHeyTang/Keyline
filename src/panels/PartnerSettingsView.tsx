@@ -10,8 +10,8 @@ import type {
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { DeskHeader } from "./DeskHeader";
 import { agentCode } from "./PaperclipViews";
-import { readAgentModelOverride, withAgentModelOverride } from "./runtime-provider-picker";
-import { RuntimeEngineModelField, type RuntimeModelAiContext } from "./RuntimeModelSelect";
+import { isExternalRuntimeProvider, readAgentModelOverride, withAgentModelOverride } from "./runtime-provider-picker";
+import { RuntimeEngineModelField } from "./RuntimeModelSelect";
 
 const WORKSPACE_POLICY_LABELS: Record<WorkspacePolicy, string> = {
   isolated_dir: "安全隔离（自动）",
@@ -77,8 +77,7 @@ const PARTNER_PRESETS: PartnerPreset[] = [
 ];
 
 function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
-  if (!provider) return "内置模型";
-  if (provider.kind === "builtin_api") return "内置模型";
+  if (!provider || !isExternalRuntimeProvider(provider)) return "未绑定引擎";
   const base = provider.name.replace(/\s*CLI$/i, "").trim();
   const ver = provider.detectedVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0];
   return ver ? `${base} ${ver}` : base;
@@ -191,7 +190,6 @@ export interface PartnerSettingsViewProps {
   providers: RuntimeProviderRecord[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   matterCountByAgent: Record<string, number>;
-  aiSettings?: RuntimeModelAiContext | null;
   probingCli: boolean;
   cliFeedback: { tone: "success" | "error"; text: string } | null;
   startInCreateMode?: boolean;
@@ -209,7 +207,6 @@ export function PartnerSettingsView({
   providers,
   activeRunCounts,
   matterCountByAgent,
-  aiSettings,
   probingCli,
   cliFeedback,
   startInCreateMode,
@@ -221,17 +218,20 @@ export function PartnerSettingsView({
   onOpenNewTask,
   onViewPartnerTasks,
 }: PartnerSettingsViewProps) {
-  const providersById = useMemo(
-    () => new Map(providers.map((p) => [p.id, p])),
+  const externalProviders = useMemo(
+    () => providers.filter(isExternalRuntimeProvider),
     [providers],
+  );
+  const providersById = useMemo(
+    () => new Map(externalProviders.map((p) => [p.id, p])),
+    [externalProviders],
   );
 
   const defaultProviderId = useMemo(
-    () => providers.find((p) => p.kind !== "builtin_api" && p.available)?.id
-      ?? providers.find((p) => p.available)?.id
-      ?? providers[0]?.id
-      ?? "builtin-api",
-    [providers],
+    () => externalProviders.find((p) => p.available)?.id
+      ?? externalProviders[0]?.id
+      ?? "",
+    [externalProviders],
   );
 
   const [selectedId, setSelectedId] = useState<string>(() => agents[0]?.id ?? "");
@@ -336,7 +336,14 @@ export function PartnerSettingsView({
     ));
   }, [agents, searchQuery]);
 
-  const selectedProvider = providersById.get(draft.providerId) ?? providers[0];
+  const selectedProvider = providersById.get(draft.providerId);
+  const hasValidProvider = Boolean(selectedProvider);
+
+  useEffect(() => {
+    if (creating && !draft.providerId && defaultProviderId) {
+      setDraft((prev) => (prev.providerId ? prev : { ...prev, providerId: defaultProviderId }));
+    }
+  }, [creating, defaultProviderId, draft.providerId]);
 
   const handleStartCreate = useCallback(() => {
     setCreating(true);
@@ -387,7 +394,7 @@ export function PartnerSettingsView({
   const handleSubmit = useCallback(async (event?: FormEvent) => {
     event?.preventDefault();
     const trimmedName = draft.name.trim();
-    if (!trimmedName || saving) return;
+    if (!trimmedName || !hasValidProvider || saving) return;
     if (!creating && !isDirty) return;
 
     const existing = creating ? undefined : selectedAgent;
@@ -429,7 +436,7 @@ export function PartnerSettingsView({
     } finally {
       setSaving(false);
     }
-  }, [creating, defaultProviderId, draft, isDirty, onSaveAgent, saving, selectedAgent]);
+  }, [creating, defaultProviderId, draft, hasValidProvider, isDirty, onSaveAgent, saving, selectedAgent]);
 
   // Support Cmd+S / Ctrl+S inside partner settings
   useEffect(() => {
@@ -438,13 +445,13 @@ export function PartnerSettingsView({
       const mod = mac ? event.metaKey : event.ctrlKey;
       if (!mod || event.altKey || event.shiftKey) return;
       if (event.key.toLowerCase() !== "s") return;
-      if (!draft.name.trim() || (!creating && !isDirty)) return;
+      if (!draft.name.trim() || !hasValidProvider || (!creating && !isDirty)) return;
       event.preventDefault();
       void handleSubmit();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [creating, draft.name, handleSubmit, isDirty]);
+  }, [creating, draft.name, handleSubmit, hasValidProvider, isDirty]);
 
   const handleConfirmRemove = async () => {
     if (!selectedAgent || removing) return;
@@ -784,10 +791,9 @@ export function PartnerSettingsView({
                 </div>
                 <div className="pp-set-card">
                   <RuntimeEngineModelField
-                    providers={providers}
+                    providers={externalProviders}
                     providerId={draft.providerId}
                     modelId={draft.cliModel}
-                    aiSettings={aiSettings}
                     probingCli={probingCli}
                     cliFeedback={cliFeedback}
                     onDiscoverCli={onDiscoverCli}
@@ -1012,7 +1018,13 @@ export function PartnerSettingsView({
                   <>
                     <span className="pp-partner-dirty-msg">
                       <span className="pp-partner-dirty-dot" aria-hidden="true" />
-                      <span>{creating ? "填写名称即可创建新伙伴" : "有未保存的更改"}</span>
+                      <span>
+                        {!hasValidProvider
+                          ? "请先选择一个本地 CLI 执行引擎"
+                          : creating
+                            ? "填写名称即可创建新伙伴"
+                            : "有未保存的更改"}
+                      </span>
                     </span>
                     <div className="pp-partner-savebar-actions">
                       {(!creating || agents.length > 0) && (
@@ -1023,7 +1035,7 @@ export function PartnerSettingsView({
                       <Button
                         variant="filled"
                         className="agent-modal-primary pp-partner-save-btn"
-                        disabled={saving || !draft.name.trim()}
+                        disabled={saving || !draft.name.trim() || !hasValidProvider}
                         onClick={() => { void handleSubmit(); }}
                       >
                         {saving ? "保存中…" : creating ? "创建伙伴" : "保存设定"}

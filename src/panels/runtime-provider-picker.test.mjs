@@ -11,7 +11,7 @@ import {
 function makeProvider(id, overrides = {}) {
   return {
     id,
-    kind: id === "builtin-api" ? "builtin_api" : "cli_process",
+    kind: overrides.kind ?? (id === "builtin-api" ? "builtin_api" : "cli_process"),
     name: overrides.name ?? id,
     available: overrides.available ?? true,
     preset: overrides.preset,
@@ -20,7 +20,7 @@ function makeProvider(id, overrides = {}) {
   };
 }
 
-test("shows all providers inline when count is 6 or fewer", () => {
+test("excludes builtin_api and shows all external CLI providers inline when count is 6 or fewer", () => {
   const providers = [
     makeProvider("builtin-api", { name: "Keyline 内置 API" }),
     makeProvider("rt:codex", { name: "Codex CLI" }),
@@ -31,13 +31,13 @@ test("shows all providers inline when count is 6 or fewer", () => {
   ];
 
   const result = selectVisibleRuntimeProviders(providers, "rt:opencode");
-  assert.equal(result.visible.length, 6);
+  assert.equal(result.visible.length, 5);
   assert.equal(result.overflowCount, 0);
+  assert.equal(result.visible.some((p) => p.kind === "builtin_api"), false);
 });
 
 test("caps inline grid at 5 engines + overflow when more than 6 and pins selected engine", () => {
   const providers = [
-    makeProvider("builtin-api", { name: "Keyline 内置 API" }),
     makeProvider("rt:codex", { name: "Codex CLI", available: true }),
     makeProvider("rt:claude", { name: "Claude Code CLI", available: true }),
     makeProvider("rt:gemini", { name: "Gemini CLI", available: true }),
@@ -47,38 +47,38 @@ test("caps inline grid at 5 engines + overflow when more than 6 and pins selecte
     makeProvider("rt:custom-goose", { name: "Goose", available: true }),
   ];
 
-  const defaultResult = selectVisibleRuntimeProviders(providers, "builtin-api");
+  const defaultResult = selectVisibleRuntimeProviders(providers, "rt:codex");
   assert.equal(defaultResult.visible.length, 5);
-  assert.equal(defaultResult.overflowCount, 3);
+  assert.equal(defaultResult.overflowCount, 2);
   assert.deepEqual(
     defaultResult.visible.map((p) => p.id),
-    ["builtin-api", "rt:codex", "rt:claude", "rt:gemini", "rt:agy"],
+    ["rt:codex", "rt:claude", "rt:gemini", "rt:agy", "rt:opencode"],
   );
 
   // Selecting an overflow provider promotes it into slot 5 so selection stays visible
   const promoted = selectVisibleRuntimeProviders(providers, "rt:custom-aider");
   assert.equal(promoted.visible.length, 5);
-  assert.equal(promoted.overflowCount, 3);
+  assert.equal(promoted.overflowCount, 2);
   assert.equal(promoted.visible[4].id, "rt:custom-aider");
 });
 
-test("filters providers by search query and ready status", () => {
+test("filters external CLI providers by search query and ready status", () => {
   const providers = [
     makeProvider("builtin-api", { name: "Keyline 内置 API", available: true }),
     makeProvider("rt:codex", { name: "Codex CLI", command: "/opt/homebrew/bin/codex", detectedVersion: "0.135.0", available: true }),
     makeProvider("rt:claude", { name: "Claude Code CLI", command: "claude", available: false }),
   ];
 
-  const readyWithoutKey = filterRuntimeProviders(providers, "", "ready", { hasApiKey: false });
-  assert.deepEqual(readyWithoutKey.map((p) => p.id), ["rt:codex"]);
+  const readyOnly = filterRuntimeProviders(providers, "", "ready");
+  assert.deepEqual(readyOnly.map((p) => p.id), ["rt:codex"]);
 
-  const readyWithKey = filterRuntimeProviders(providers, "", "ready", { hasApiKey: true });
-  assert.deepEqual(readyWithKey.map((p) => p.id), ["builtin-api", "rt:codex"]);
+  const allExternal = filterRuntimeProviders(providers, "", "all");
+  assert.deepEqual(allExternal.map((p) => p.id), ["rt:codex", "rt:claude"]);
 
-  const byCommand = filterRuntimeProviders(providers, "0.135", "all", { hasApiKey: false });
+  const byCommand = filterRuntimeProviders(providers, "0.135", "all");
   assert.deepEqual(byCommand.map((p) => p.id), ["rt:codex"]);
 
-  const byShortLabel = filterRuntimeProviders(providers, "claude code", "all", { hasApiKey: false });
+  const byShortLabel = filterRuntimeProviders(providers, "claude code", "all");
   assert.deepEqual(byShortLabel.map((p) => p.id), ["rt:claude"]);
 });
 

@@ -4,15 +4,14 @@ export const MAX_INLINE_RUNTIME_SLOTS = 6;
 
 export type RuntimePickerFilterMode = "all" | "ready";
 
-export interface RuntimeReadyContext {
-  hasApiKey?: boolean;
+export function isExternalRuntimeProvider(
+  provider: Pick<RuntimeProviderRecord, "kind">,
+): boolean {
+  return provider.kind !== "builtin_api";
 }
 
 export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind" | "name">): string {
   const trimmed = provider.name.trim();
-  if (provider.kind === "builtin_api" && /^Keyline\s*内置\s*API$/i.test(trimmed)) {
-    return "内置 API";
-  }
   if (/^Claude\s+Code\s+CLI$/i.test(trimmed)) return "Claude Code";
   if (/^Antigravity\s+CLI$/i.test(trimmed)) return "Antigravity";
   if (/^OpenCode\s*\(ACP\)$/i.test(trimmed)) return "OpenCode";
@@ -21,14 +20,8 @@ export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind
 
 export function isRuntimeProviderReady(
   provider: Pick<RuntimeProviderRecord, "kind" | "available">,
-  readyContext?: RuntimeReadyContext | null,
 ): boolean {
-  if (provider.kind === "builtin_api") {
-    return readyContext && typeof readyContext.hasApiKey === "boolean"
-      ? readyContext.hasApiKey
-      : provider.available;
-  }
-  return provider.available;
+  return isExternalRuntimeProvider(provider) && provider.available;
 }
 
 export function selectVisibleRuntimeProviders<
@@ -38,19 +31,17 @@ export function selectVisibleRuntimeProviders<
   selectedId: string | undefined,
   maxSlots: number = MAX_INLINE_RUNTIME_SLOTS,
 ): { visible: T[]; overflowCount: number } {
-  if (providers.length <= maxSlots) {
-    return { visible: [...providers], overflowCount: 0 };
+  const external = providers.filter(isExternalRuntimeProvider);
+  if (external.length <= maxSlots) {
+    return { visible: [...external], overflowCount: 0 };
   }
 
   const visibleSlots = Math.max(1, maxSlots - 1);
-  const ranked = [...providers].sort((a, b) => {
-    const rank = (item: T) => (item.kind === "builtin_api" ? 0 : item.available ? 1 : 2);
-    return rank(a) - rank(b);
-  });
+  const ranked = [...external].sort((a, b) => Number(b.available) - Number(a.available));
 
   const visible = ranked.slice(0, visibleSlots);
   if (selectedId && !visible.some((item) => item.id === selectedId)) {
-    const selected = providers.find((item) => item.id === selectedId);
+    const selected = external.find((item) => item.id === selectedId);
     if (selected) {
       visible[visible.length - 1] = selected;
     }
@@ -58,7 +49,7 @@ export function selectVisibleRuntimeProviders<
 
   return {
     visible,
-    overflowCount: providers.length - visible.length,
+    overflowCount: external.length - visible.length,
   };
 }
 
@@ -68,11 +59,11 @@ export function filterRuntimeProviders<
   providers: readonly T[],
   query: string,
   filterMode: RuntimePickerFilterMode,
-  readyContext?: RuntimeReadyContext | null,
 ): T[] {
   const normalizedQuery = query.trim().toLowerCase();
   return providers.filter((provider) => {
-    if (filterMode === "ready" && !isRuntimeProviderReady(provider, readyContext)) {
+    if (!isExternalRuntimeProvider(provider)) return false;
+    if (filterMode === "ready" && !isRuntimeProviderReady(provider)) {
       return false;
     }
     if (!normalizedQuery) return true;

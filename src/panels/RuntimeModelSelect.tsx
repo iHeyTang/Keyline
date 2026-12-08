@@ -6,40 +6,21 @@ import type {
   RuntimeModelOption,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
-import { providers as AI_API_PROVIDERS, type Provider as AiApiProvider } from "../settings/Preferences";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
-import { isRuntimeProviderReady, providerDisplayLabel } from "./runtime-provider-picker";
-
-export interface RuntimeModelAiContext {
-  provider: string;
-  model: string;
-  hasApiKey: boolean;
-}
+import { isExternalRuntimeProvider, isRuntimeProviderReady, providerDisplayLabel } from "./runtime-provider-picker";
 
 const catalogCache = new Map<string, RuntimeModelCatalog>();
 
-function cacheKeyFor(provider: RuntimeProviderRecord, aiSettings?: RuntimeModelAiContext | null): string {
-  if (provider.kind === "builtin_api") {
-    return `builtin:${aiSettings?.provider ?? ""}:${aiSettings?.model ?? ""}`;
-  }
+function cacheKeyFor(provider: RuntimeProviderRecord): string {
   return `${provider.id}:${provider.command ?? ""}:${provider.detectedVersion ?? ""}`;
 }
 
 function catalogSourceSubtitle(
   provider: RuntimeProviderRecord,
   catalog: RuntimeModelCatalog | null,
-  aiSettings?: RuntimeModelAiContext | null,
 ): string {
   if (!catalog) return "正在读取该引擎支持的模型列表…";
   const count = catalog.models.length;
-  if (provider.kind === "builtin_api") {
-    const label = aiSettings?.provider
-      ? (AI_API_PROVIDERS[aiSettings.provider as AiApiProvider]?.label ?? aiSettings.provider)
-      : "内置 API";
-    return count > 0
-      ? `来自 Keyline 内置 API（${label}）· 共 ${count} 个模型`
-      : `当前服务商（${label}）未提供预设列表，可直接输入模型 ID。`;
-  }
   if (catalog.source === "live_cli") {
     return `来自本机 ${providerDisplayLabel(provider)} 实时检测 · 共 ${count} 个可用模型`;
   }
@@ -52,13 +33,8 @@ function catalogSourceSubtitle(
 }
 
 function resolveDefaultHint(
-  provider: RuntimeProviderRecord,
   catalog: RuntimeModelCatalog | null,
-  aiSettings?: RuntimeModelAiContext | null,
 ): string {
-  if (provider.kind === "builtin_api") {
-    return aiSettings?.model?.trim() || catalog?.configuredDefault || "";
-  }
   if (catalog?.configuredDefault) return catalog.configuredDefault;
   const flagged = catalog?.models.find((m) => m.isDefault);
   return flagged ? (flagged.displayName || flagged.id) : "";
@@ -70,7 +46,6 @@ function RuntimeModelPickerModal({
   value,
   catalog,
   loading,
-  aiSettings,
   onRefresh,
   onSelect,
   onClose,
@@ -80,7 +55,6 @@ function RuntimeModelPickerModal({
   value: string;
   catalog: RuntimeModelCatalog | null;
   loading: boolean;
-  aiSettings?: RuntimeModelAiContext | null;
   onRefresh: () => void;
   onSelect: (modelId: string) => void;
   onClose: () => void;
@@ -110,7 +84,7 @@ function RuntimeModelPickerModal({
   const exactMatch = Boolean(
     trimmedQuery && models.some((m) => m.id.toLowerCase() === normalizedQuery),
   );
-  const defaultHint = resolveDefaultHint(provider, catalog, aiSettings);
+  const defaultHint = resolveDefaultHint(catalog);
   const selectedId = value.trim();
 
   if (!open) return null;
@@ -120,7 +94,7 @@ function RuntimeModelPickerModal({
       open
       className="pp-org-modal pp-model-picker-modal"
       title={`选择模型 · ${providerDisplayLabel(provider)}`}
-      description={catalogSourceSubtitle(provider, catalog, aiSettings)}
+      description={catalogSourceSubtitle(provider, catalog)}
       onCancel={onClose}
       actions={(
         <button
@@ -228,9 +202,7 @@ function RuntimeModelPickerModal({
                   )}
                 </span>
                 <span className="pp-model-option-desc">
-                  {provider.kind === "builtin_api"
-                    ? "跟随「AI 服务」中的全局默认模型设置"
-                    : "跟随该本地 CLI 自身的默认模型配置"}
+                  跟随该本地 CLI 自身的默认模型配置
                 </span>
               </span>
               {!selectedId && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
@@ -341,21 +313,20 @@ function compactEngineVersion(raw?: string): string {
 
 function useRuntimeModelCatalog(
   provider: RuntimeProviderRecord | undefined,
-  aiSettings?: RuntimeModelAiContext | null,
 ) {
   const [catalog, setCatalog] = useState<RuntimeModelCatalog | null>(() => (
-    provider ? (catalogCache.get(cacheKeyFor(provider, aiSettings)) ?? null) : null
+    provider && isExternalRuntimeProvider(provider) ? (catalogCache.get(cacheKeyFor(provider)) ?? null) : null
   ));
   const [loading, setLoading] = useState(false);
   const requestSeq = useRef(0);
 
   const fetchCatalog = useCallback((refresh = false) => {
-    if (!provider) {
+    if (!provider || !isExternalRuntimeProvider(provider)) {
       setCatalog(null);
       setLoading(false);
       return;
     }
-    const key = cacheKeyFor(provider, aiSettings);
+    const key = cacheKeyFor(provider);
     if (!refresh) {
       const cached = catalogCache.get(key);
       if (cached) {
@@ -371,8 +342,6 @@ function useRuntimeModelCatalog(
       method: "runtime_models",
       args: {
         providerId: provider.id,
-        ...(provider.kind === "builtin_api" && aiSettings?.provider ? { aiProvider: aiSettings.provider } : {}),
-        ...(provider.kind === "builtin_api" && aiSettings?.model ? { configuredModel: aiSettings.model } : {}),
         refresh,
       },
     }).then((result) => {
@@ -392,7 +361,7 @@ function useRuntimeModelCatalog(
         setLoading(false);
       }
     });
-  }, [provider?.id, provider?.kind, provider?.command, provider?.detectedVersion, aiSettings?.provider, aiSettings?.model]);
+  }, [provider?.id, provider?.kind, provider?.command, provider?.detectedVersion]);
 
   useEffect(() => {
     fetchCatalog(false);
@@ -405,7 +374,6 @@ export function RuntimeModelSelect({
   provider,
   value,
   onChange,
-  aiSettings,
   trailingAction,
   statusHint,
   statusTone,
@@ -413,19 +381,18 @@ export function RuntimeModelSelect({
   provider: RuntimeProviderRecord | undefined;
   value: string;
   onChange: (modelId: string) => void;
-  aiSettings?: RuntimeModelAiContext | null;
   trailingAction?: ReactNode;
   statusHint?: string;
   statusTone?: "ready" | "warn";
 }) {
   const [open, setOpen] = useState(false);
-  const { catalog, loading, fetchCatalog } = useRuntimeModelCatalog(provider, aiSettings);
+  const { catalog, loading, fetchCatalog } = useRuntimeModelCatalog(provider);
 
-  if (!provider) return null;
+  if (!provider || !isExternalRuntimeProvider(provider)) return null;
 
   const selectedId = value.trim();
   const matched = selectedId ? catalog?.models.find((m) => m.id === selectedId) : undefined;
-  const defaultHint = resolveDefaultHint(provider, catalog, aiSettings);
+  const defaultHint = resolveDefaultHint(catalog);
   const modelCount = catalog?.models.length ?? 0;
 
   const activeText = selectedId
@@ -473,7 +440,6 @@ export function RuntimeModelSelect({
           value={value}
           catalog={catalog}
           loading={loading}
-          aiSettings={aiSettings}
           onRefresh={() => fetchCatalog(true)}
           onSelect={onChange}
           onClose={() => setOpen(false)}
@@ -488,7 +454,6 @@ function RuntimeEngineModelModal({
   providers,
   providerId,
   modelId,
-  aiSettings,
   probingCli,
   cliFeedback,
   onDiscoverCli,
@@ -499,13 +464,16 @@ function RuntimeEngineModelModal({
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
-  aiSettings?: RuntimeModelAiContext | null;
   probingCli?: boolean;
   cliFeedback?: { tone: "success" | "error"; text: string } | null;
   onDiscoverCli?: () => Promise<void> | void;
   onApply: (nextProviderId: string, nextModelId: string) => void;
   onClose: () => void;
 }) {
+  const externalProviders = useMemo(
+    () => providers.filter(isExternalRuntimeProvider),
+    [providers],
+  );
   const [pendingProviderId, setPendingProviderId] = useState(providerId);
   const [modelByProvider, setModelByProvider] = useState<Record<string, string>>(() => ({
     [providerId]: modelId,
@@ -515,28 +483,26 @@ function RuntimeEngineModelModal({
 
   useEffect(() => {
     if (!open) return;
-    setPendingProviderId(providerId);
-    setModelByProvider({ [providerId]: modelId });
+    const initialId = externalProviders.some((p) => p.id === providerId)
+      ? providerId
+      : (externalProviders.find((p) => p.available)?.id ?? externalProviders[0]?.id ?? "");
+    setPendingProviderId(initialId);
+    setModelByProvider(initialId ? { [initialId]: initialId === providerId ? modelId : "" } : {});
     setQuery("");
     requestAnimationFrame(() => searchRef.current?.focus());
-  }, [open, providerId, modelId]);
+  }, [open, providerId, modelId, externalProviders]);
 
   const sortedProviders = useMemo(() => (
-    [...providers].sort((a, b) => {
-      const rank = (p: RuntimeProviderRecord) => (
-        isRuntimeProviderReady(p, aiSettings) ? (p.kind === "builtin_api" ? 1 : 0) : 2
-      );
-      return rank(a) - rank(b);
-    })
-  ), [providers, aiSettings]);
+    [...externalProviders].sort((a, b) => Number(isRuntimeProviderReady(b)) - Number(isRuntimeProviderReady(a)))
+  ), [externalProviders]);
 
   const pendingProvider = useMemo(
-    () => providers.find((p) => p.id === pendingProviderId) ?? sortedProviders[0],
-    [providers, pendingProviderId, sortedProviders],
+    () => externalProviders.find((p) => p.id === pendingProviderId) ?? sortedProviders[0],
+    [externalProviders, pendingProviderId, sortedProviders],
   );
 
   const pendingModel = pendingProvider ? (modelByProvider[pendingProvider.id] ?? "") : "";
-  const { catalog, loading, fetchCatalog } = useRuntimeModelCatalog(pendingProvider, aiSettings);
+  const { catalog, loading, fetchCatalog } = useRuntimeModelCatalog(pendingProvider);
 
   const models: RuntimeModelOption[] = catalog?.models ?? [];
   const trimmedQuery = query.trim();
@@ -555,7 +521,7 @@ function RuntimeEngineModelModal({
     trimmedQuery && models.some((m) => m.id.toLowerCase() === normalizedQuery),
   );
   const selectedId = pendingModel.trim();
-  const defaultHint = pendingProvider ? resolveDefaultHint(pendingProvider, catalog, aiSettings) : "";
+  const defaultHint = resolveDefaultHint(catalog);
   const matchedModel = selectedId ? models.find((m) => m.id === selectedId) : undefined;
   const previewModelText = selectedId
     ? (matchedModel?.displayName || selectedId)
@@ -637,13 +603,9 @@ function RuntimeEngineModelModal({
           <div className="pp-em-engine-list" role="listbox" aria-label="执行引擎列表">
             {sortedProviders.map((p) => {
               const selected = p.id === pendingProvider.id;
-              const ready = isRuntimeProviderReady(p, aiSettings);
+              const ready = isRuntimeProviderReady(p);
               const ver = compactEngineVersion(p.detectedVersion);
-              const subText = p.kind === "builtin_api"
-                ? (ready ? "内置服务" : "待配置密钥")
-                : ready
-                  ? (ver || "已就绪")
-                  : "未检测到";
+              const subText = ready ? (ver || "已就绪") : "未检测到";
               return (
                 <button
                   key={p.id}
@@ -749,7 +711,7 @@ function RuntimeEngineModelModal({
           </div>
 
           <div className="pp-em-model-caption">
-            {catalogSourceSubtitle(pendingProvider, catalog, aiSettings)}
+            {catalogSourceSubtitle(pendingProvider, catalog)}
           </div>
 
           <div className="pp-model-list pp-em-model-list" role="listbox" aria-label="支持的模型列表">
@@ -771,9 +733,7 @@ function RuntimeEngineModelModal({
                     )}
                   </span>
                   <span className="pp-model-option-desc">
-                    {pendingProvider.kind === "builtin_api"
-                      ? "跟随「AI 服务」中的全局默认模型设置"
-                      : "跟随该本地 CLI 自身的默认模型配置"}
+                    跟随该本地 CLI 自身的默认模型配置
                   </span>
                 </span>
                 {!selectedId && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
@@ -880,7 +840,6 @@ export function RuntimeEngineModelField({
   providers,
   providerId,
   modelId,
-  aiSettings,
   probingCli,
   cliFeedback,
   onDiscoverCli,
@@ -889,29 +848,62 @@ export function RuntimeEngineModelField({
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
-  aiSettings?: RuntimeModelAiContext | null;
   probingCli?: boolean;
   cliFeedback?: { tone: "success" | "error"; text: string } | null;
   onDiscoverCli?: () => Promise<void> | void;
   onChange: (nextProviderId: string, nextModelId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const selectedProvider = useMemo(
-    () => providers.find((p) => p.id === providerId) ?? providers[0],
-    [providers, providerId],
+  const externalProviders = useMemo(
+    () => providers.filter(isExternalRuntimeProvider),
+    [providers],
   );
-  const { catalog } = useRuntimeModelCatalog(selectedProvider, aiSettings);
+  const selectedProvider = useMemo(
+    () => externalProviders.find((p) => p.id === providerId),
+    [externalProviders, providerId],
+  );
+  const { catalog } = useRuntimeModelCatalog(selectedProvider);
 
-  if (!selectedProvider) return null;
+  if (externalProviders.length === 0) {
+    return (
+      <div className="pp-set-row pp-set-engine-summary">
+        <div className="pp-set-engine-lead">
+          <div className="pp-set-copy">
+            <div className="pp-set-engine-title-row">
+              <span className="pp-set-label">未检测到本地 CLI 引擎</span>
+              <span className="pp-set-engine-warn">需配置</span>
+            </div>
+            <span className="pp-set-desc">
+              请先安装 Codex、Claude Code、Gemini CLI 或在「设置 → 执行引擎」中添加自定义 CLI
+            </span>
+          </div>
+        </div>
+        {onDiscoverCli && (
+          <div className="pp-set-control">
+            <button
+              type="button"
+              className="pp-set-action-btn"
+              disabled={probingCli}
+              onClick={() => { void onDiscoverCli(); }}
+            >
+              {probingCli ? "扫描中…" : "扫描本机 CLI"}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const trimmedModel = modelId.trim();
   const matched = trimmedModel ? catalog?.models.find((m) => m.id === trimmedModel) : undefined;
-  const defaultHint = resolveDefaultHint(selectedProvider, catalog, aiSettings);
-  const ready = isRuntimeProviderReady(selectedProvider, aiSettings);
-  const ver = compactEngineVersion(selectedProvider.detectedVersion);
-  const modelText = trimmedModel
-    ? (matched?.displayName || trimmedModel)
-    : (defaultHint ? `沿用默认 · ${defaultHint}` : "沿用默认模型");
+  const defaultHint = resolveDefaultHint(catalog);
+  const ready = selectedProvider ? isRuntimeProviderReady(selectedProvider) : false;
+  const ver = selectedProvider ? compactEngineVersion(selectedProvider.detectedVersion) : "";
+  const modelText = !selectedProvider
+    ? "点击右侧选择一个本地 CLI 引擎与模型"
+    : trimmedModel
+      ? (matched?.displayName || trimmedModel)
+      : (defaultHint ? `沿用默认 · ${defaultHint}` : "沿用默认模型");
 
   return (
     <>
@@ -930,16 +922,20 @@ export function RuntimeEngineModelField({
         }}
       >
         <div className="pp-set-engine-lead">
-          <span className="pp-set-engine-icon" aria-hidden="true">
-            <RuntimeEngineIcon provider={selectedProvider} size={17} />
-          </span>
+          {selectedProvider && (
+            <span className="pp-set-engine-icon" aria-hidden="true">
+              <RuntimeEngineIcon provider={selectedProvider} size={17} />
+            </span>
+          )}
           <div className="pp-set-copy">
             <div className="pp-set-engine-title-row">
-              <span className="pp-set-label">{providerDisplayLabel(selectedProvider)}</span>
+              <span className="pp-set-label">
+                {selectedProvider ? providerDisplayLabel(selectedProvider) : "未绑定执行引擎"}
+              </span>
               {ver && <span className="pp-set-engine-ver pp-mono">{ver}</span>}
               {!ready && (
                 <span className="pp-set-engine-warn">
-                  {selectedProvider.kind === "builtin_api" ? "待配置密钥" : "未检测到"}
+                  {selectedProvider ? "未检测到" : "请选择引擎"}
                 </span>
               )}
             </div>
@@ -955,7 +951,7 @@ export function RuntimeEngineModelField({
               setOpen(true);
             }}
           >
-            更改…
+            {selectedProvider ? "更改…" : "选择…"}
           </button>
         </div>
       </div>
@@ -963,10 +959,9 @@ export function RuntimeEngineModelField({
       {open && (
         <RuntimeEngineModelModal
           open
-          providers={providers}
-          providerId={selectedProvider.id}
-          modelId={modelId}
-          aiSettings={aiSettings}
+          providers={externalProviders}
+          providerId={selectedProvider?.id ?? ""}
+          modelId={selectedProvider ? modelId : ""}
           probingCli={probingCli}
           cliFeedback={cliFeedback}
           onDiscoverCli={onDiscoverCli}

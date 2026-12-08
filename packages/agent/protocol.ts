@@ -943,7 +943,6 @@ export interface Connection {
   apiKey: string | null;
   baseUrl?: string;
   primaryLanguage?: string;
-  deepseekWebSearch?: boolean;
 }
 
 export interface Send {

@@ -6341,11 +6341,6 @@ button.pp-list-row[aria-selected="true"],
   animation: pp-spin 720ms linear infinite;
 }
 
-.pp-ai-config-modal.keyline-modal {
-  --keyline-modal-width: 476px;
-  inline-size: min(476px, calc(100% - 32px));
-}
-
 .pp-cli-model-modal.keyline-modal {
   --keyline-modal-width: 448px;
   inline-size: min(448px, calc(100% - 32px));
@@ -6752,37 +6747,6 @@ button.pp-list-row[aria-selected="true"],
   background: var(--pp-surface-subtle);
   color: var(--pp-ink-faint);
   font-size: 12.5px;
-}
-
-.pp-ai-key-edit-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.pp-ai-key-edit-row .pp-onboard-input {
-  flex: 1;
-  min-width: 0;
-}
-
-.pp-ai-key-edit-row .pp-org-ghost-btn {
-  flex: none;
-  height: 38px;
-}
-
-.pp-ai-key-saved-bar {
-  justify-content: space-between;
-}
-
-.pp-ai-key-status {
-  font-size: 12.5px;
-  color: var(--keyline-text-secondary);
-}
-
-.pp-ai-key-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .pp-runtime-caption {
