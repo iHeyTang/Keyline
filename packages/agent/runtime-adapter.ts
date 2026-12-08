@@ -204,8 +204,8 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
     kind: "cli_process",
     command: "codex",
     config: {
-      argsTemplate: ["exec", "--json", "-C", "{{cwd}}"],
-      resumeArgsTemplate: ["exec", "resume", "{{sessionId}}", "--json"],
+      argsTemplate: ["exec", "--json", "--skip-git-repo-check", "-C", "{{cwd}}"],
+      resumeArgsTemplate: ["exec", "resume", "--json", "--skip-git-repo-check", "{{sessionId}}"],
       promptMode: "stdin",
       outputMode: "jsonl",
       mcpInjectMode: "codex_config",
@@ -328,6 +328,63 @@ function interpolateArgs(template: string[], vars: Record<string, string>): stri
   return template.map((arg) => arg.replace(/\{\{(\w+)\}\}/g, (_, key: string) => vars[key] ?? ""));
 }
 
+export function buildCliProcessArgs(params: {
+  executable: string;
+  provider: Pick<RuntimeProviderRecord, "preset" | "command">;
+  cfg: CliProcessConfig;
+  vars: Record<string, string>;
+  useResume: boolean;
+  mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "configFilePath">;
+}): string[] {
+  const { executable, provider, cfg, vars, useResume, mcpEndpoint } = params;
+  const template = useResume ? (cfg.resumeArgsTemplate ?? []) : (cfg.argsTemplate ?? []);
+  const args = interpolateArgs(template, vars);
+
+  const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
+  const isCodexExec = (
+    provider.preset === "codex"
+    || cfg.mcpInjectMode === "codex_config"
+    || exeName === "codex"
+  ) && args[0] === "exec";
+
+  if (isCodexExec) {
+    // Keyline organization/task workspaces are frequently plain directories rather than
+    // trusted Git repositories; always ensure --skip-git-repo-check even for persisted
+    // provider configs created before this flag was added to BUILTIN_CLI_PRESETS.
+    const optionInsertIndex = args[1] === "resume" ? 2 : 1;
+    const codexOptions: string[] = [];
+    if (!args.includes("--skip-git-repo-check")) {
+      codexOptions.push("--skip-git-repo-check");
+    }
+    if (mcpEndpoint && cfg.mcpInjectMode === "codex_config") {
+      codexOptions.push(
+        "-c", `mcp_servers.keyline.url=${JSON.stringify(mcpEndpoint.url)}`,
+        "-c", `mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"`,
+      );
+    }
+    if (codexOptions.length > 0) {
+      args.splice(optionInsertIndex, 0, ...codexOptions);
+    }
+    if ((cfg.promptMode ?? "stdin") === "stdin" && args[args.length - 1] !== "-") {
+      args.push("-");
+    }
+    return args;
+  }
+
+  if (mcpEndpoint) {
+    if (cfg.mcpInjectMode === "claude_config" && existsSync(mcpEndpoint.configFilePath)) {
+      args.push("--mcp-config", mcpEndpoint.configFilePath);
+    } else if (cfg.mcpInjectMode === "codex_config") {
+      args.push(
+        "-c", `mcp_servers.keyline.url=${JSON.stringify(mcpEndpoint.url)}`,
+        "-c", `mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"`,
+      );
+    }
+  }
+
+  return args;
+}
+
 function composeCliPrompt(request: RuntimeLaunchRequest): string {
   const parts: string[] = [];
   if (request.systemContext.trim()) parts.push(request.systemContext.trim());
@@ -381,19 +438,14 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     };
 
     const useResume = Boolean(request.resumeSessionId && cfg.resumeArgsTemplate?.length);
-    const baseArgs = interpolateArgs(useResume ? cfg.resumeArgsTemplate! : (cfg.argsTemplate ?? []), vars);
-    const args = [...baseArgs];
-
-    if (request.mcpEndpoint) {
-      if (cfg.mcpInjectMode === "claude_config" && existsSync(request.mcpEndpoint.configFilePath)) {
-        args.push("--mcp-config", request.mcpEndpoint.configFilePath);
-      } else if (cfg.mcpInjectMode === "codex_config") {
-        args.push(
-          "-c", `mcp_servers.keyline.url=${JSON.stringify(request.mcpEndpoint.url)}`,
-          "-c", `mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"`,
-        );
-      }
-    }
+    const args = buildCliProcessArgs({
+      executable,
+      provider: request.provider,
+      cfg,
+      vars,
+      useResume,
+      mcpEndpoint: request.mcpEndpoint,
+    });
 
     const envExtra: Record<string, string> = {
       ...(cfg.env ?? {}),
@@ -421,6 +473,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     let sessionBound = false;
     let collectedText = "";
     let finalJsonResult = "";
+    let lastJsonError = "";
     let stderrTail = "";
     let timedOut = false;
 
@@ -455,12 +508,23 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         bindSession(obj.thread_id);
         return true;
       }
+      if (type === "turn.failed") {
+        const err = obj.error as { message?: unknown } | undefined;
+        if (typeof err?.message === "string" && err.message.trim()) {
+          lastJsonError = boundText(err.message.trim(), 600);
+        }
+        return true;
+      }
+      if (type === "error" && typeof obj.message === "string" && obj.message.trim()) {
+        lastJsonError = boundText(obj.message.trim(), 600);
+        return true;
+      }
       if (type === "item.started" || type === "item.completed") {
         const item = obj.item as Record<string, unknown> | undefined;
-        if (item?.type === "agent_message" && typeof item.text === "string" && item.text) {
+        if (type === "item.completed" && item?.type === "agent_message" && typeof item.text === "string" && item.text) {
           collectedText = boundText(collectedText + (collectedText ? "\n" : "") + item.text, MAX_OUTPUT_BYTES);
           emit({ type: "text_delta", text: item.text });
-        } else if (item?.type === "reasoning" && typeof item.text === "string" && item.text) {
+        } else if (type === "item.completed" && item?.type === "reasoning" && typeof item.text === "string" && item.text) {
           emit({ type: "thinking", detail: boundText(item.text, 800) });
         } else if (item?.type === "command_execution" || item?.type === "mcp_tool_call") {
           const callId = typeof item.id === "string" ? item.id : `cli-${Date.now()}`;
@@ -571,7 +635,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         return;
       }
       if (code !== 0) {
-        const detail = stderrTail.trim() || `退出码 ${code ?? "unknown"}`;
+        const detail = lastJsonError || stderrTail.trim() || `退出码 ${code ?? "unknown"}`;
         emit({ type: "failed", error: `本地 CLI 执行失败：${boundText(detail, 600)}`, recoverable: true });
         return;
       }
