@@ -512,7 +512,7 @@ export function Launcher() {
           aria-label="向 AI 团队下达指令"
           placeholder={selectedTarget.label
             ? `给 ${selectedTarget.label} 下达指令…`
-            : "交代任务、输入 @选择专家，或搜小工具名直达…"}
+            : "交代任务、输入 @选择伙伴，或搜小工具名直达…"}
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}
@@ -588,7 +588,7 @@ export function Launcher() {
                 </button>
               )}
               <span className="dispatch-mention-badge">
-                {tool.sourceKind === "builtin" ? "内置" : tool.sourceKind === "agent_authored" ? "专家自产" : "微工具"}
+                {tool.sourceKind === "builtin" ? "内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具"}
               </span>
             </div>
           ))}

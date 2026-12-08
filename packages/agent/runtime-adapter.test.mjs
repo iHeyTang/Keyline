@@ -183,7 +183,7 @@ test("extractCliErrorMessage and formatCliFailureMessage unwrap nested JSON erro
   const formatted = formatCliFailureMessage(nestedCodex, 1);
   assert.ok(formatted.includes("The 'gpt-6.2-sol' model is not supported"));
   assert.ok(!formatted.includes('"invalid_request_error"'), "Raw nested JSON braces should be stripped");
-  assert.ok(formatted.includes("提示：可在「专家 → 编辑专家」中指定兼容模型"));
+  assert.ok(formatted.includes("提示：可在「伙伴 → 编辑设定」中指定兼容模型"));
 
   const noisyStderr = [
     "Reading prompt from stdin...",

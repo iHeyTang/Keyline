@@ -1331,13 +1331,13 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`专家 (${macShortcut}4)`}
+            title={`伙伴 (${macShortcut}4)`}
             aria-current={!showFirstAgentOnboarding && section === "team" ? "page" : undefined}
             disabled={activeAgents.length === 0}
             onClick={() => setSection("team")}
           >
             <NavIcon kind="team" />
-            <span className="pp-nav-label">专家</span>
+            <span className="pp-nav-label">伙伴</span>
           </button>
         </nav>
 
@@ -1591,7 +1591,7 @@ export function AgentWorkspaceWindow({
             />
             <div className="pp-chat-layout" data-doc-open={docSidebarOpen || undefined}>
               {/* Minimalist 1:1 Chat Rail: Flat Expert List + Optional Branched Conversations */}
-              <aside className="pp-chat-sessions-pane" aria-label="专家与对话列表">
+              <aside className="pp-chat-sessions-pane" aria-label="伙伴与对话列表">
                 <div className="pp-chat-sessions-search">
                   <label className="pp-chat-search">
                     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
@@ -1602,7 +1602,7 @@ export function AgentWorkspaceWindow({
                       ref={convSearchRef}
                       type="text"
                       value={convQuery}
-                      aria-label="搜索专家或对话"
+                      aria-label="搜索伙伴或对话"
                       placeholder={`搜索 (${macShortcut}K)`}
                       onChange={(e) => setConvQuery(e.target.value)}
                     />
@@ -1618,13 +1618,13 @@ export function AgentWorkspaceWindow({
                 <div className="pp-chat-rail-scroll">
                   <div className="pp-conv-group">
                     <div className="pp-rail-group-head">
-                      <span>专家</span>
+                      <span>伙伴</span>
                       <Button variant="text" size="small" onClick={() => openCreateAgentModal()}>
                         + 新建
                       </Button>
                     </div>
                     {directChatAgents.length === 0 ? (
-                      <div className="pp-empty-note" style={{ padding: "12px 8px" }}>未找到匹配的专家</div>
+                      <div className="pp-empty-note" style={{ padding: "12px 8px" }}>未找到匹配的伙伴</div>
                     ) : (
                       directChatAgents.map((ag) => {
                         const isDirectSelected = isExpertDirectSelected(currentChannel, ag.id);
@@ -1796,7 +1796,7 @@ export function AgentWorkspaceWindow({
                             : (primaryAgent?.name ? `与 ${primaryAgent.name} 对话` : (currentChannel?.title ?? "你好，有什么可以帮你？"))}
                         </h2>
                         <p>
-                          {primaryAgent?.description || primaryAgent?.roleTitle || "直接提问或交代需求；需要多专家协作时随时转为任务。"}
+                          {primaryAgent?.description || primaryAgent?.roleTitle || "直接提问或交代需求；需要多位伙伴协作时随时新建任务。"}
                         </p>
                         <div className="pp-starter-chips">
                           {starterPrompts.map((prompt) => (
@@ -2109,8 +2109,8 @@ export function AgentWorkspaceWindow({
         <Modal
           open
           className="agent-form-modal"
-          title={editingAgentId ? `编辑专家 · ${agentName || "未命名"}` : "新建专家"}
-          description="自由定义智能体的名称、专长简介、使用引擎与提示词；系统自动指派任务时会依据这里的专长描述匹配。"
+          title={editingAgentId ? `编辑伙伴 · ${agentName || "未命名"}` : "新建伙伴"}
+          description="自由定义伙伴的名称、专长简介、使用引擎与提示词；系统自动指派任务时会依据这里的专长描述匹配。"
           onCancel={() => { setModal(null); setEditingAgentId(null); }}
           actions={(
             <>
@@ -2118,7 +2118,7 @@ export function AgentWorkspaceWindow({
               <Button variant="filled" className="agent-modal-primary"
                 disabled={!agentName.trim()}
                 onClick={() => { void submitAgentForm(); }}>
-                {editingAgentId ? "保存设定" : "创建专家"}
+                {editingAgentId ? "保存设定" : "创建伙伴"}
               </Button>
             </>
           )}
@@ -2139,7 +2139,7 @@ export function AgentWorkspaceWindow({
 
             <div className="agent-modal-field">
               <label htmlFor="agent-desc">专长与职责简介</label>
-              <TextField id="agent-desc" value={agentDesc} placeholder="说明这位专家擅长做什么，派单不指定对象时系统会据此自动匹配负责人"
+              <TextField id="agent-desc" value={agentDesc} placeholder="说明这位伙伴擅长做什么，派单不指定对象时系统会据此自动匹配负责人"
                 onChange={(e) => setAgentDesc(e.target.value)} />
             </div>
 
@@ -2190,7 +2190,7 @@ export function AgentWorkspaceWindow({
             <div className="agent-modal-field">
               <label htmlFor="agent-prompt">专属角色提示词</label>
               <textarea id="agent-prompt" className="keyline-input agent-modal-textarea" rows={3}
-                value={agentPrompt} placeholder="定义该专家的身份、专业边界与输出规范…"
+                value={agentPrompt} placeholder="定义该伙伴的身份、专长边界与输出规范…"
                 onChange={(e) => setAgentPrompt(e.target.value)} />
             </div>
 
@@ -2307,7 +2307,7 @@ export function AgentWorkspaceWindow({
             </div>
             <div className="agent-modal-grid">
               <div className="agent-modal-field">
-                <label htmlFor="goal-owner">负责专家</label>
+                <label htmlFor="goal-owner">负责伙伴</label>
                 <CapsuleSelect id="goal-owner" className="agent-modal-select" variant="compact"
                   selectedLabel={selectedGoalOwner ? selectedGoalOwner.name : "选择负责人"}
                   value={goalOwnerId}
@@ -2341,7 +2341,7 @@ export function AgentWorkspaceWindow({
       {modal === "task" && (
         <Modal open className="agent-form-modal"
           title="新建任务"
-          description="可指定一位专家负责，或留空由系统根据任务内容自动判断最合适的负责人；负责人会自行决定何时叫其他专家协作。"
+          description="可指定一位伙伴负责，或留空由系统根据任务内容自动判断最合适的负责人；负责人会自行决定何时叫其他伙伴协作。"
           onCancel={() => setModal(null)}
           actions={(
             <>
@@ -2417,7 +2417,7 @@ export function AgentWorkspaceWindow({
       {modal === "schedule" && (
         <Modal open className="agent-form-modal"
           title="新建定时任务"
-          description="按周期自动唤醒指定专家执行例行任务，结果自动汇总到任务与收件箱。"
+          description="按周期自动唤醒指定伙伴执行例行任务，结果自动汇总到任务与收件箱。"
           onCancel={() => setModal(null)}
           actions={(
             <>
@@ -2437,9 +2437,9 @@ export function AgentWorkspaceWindow({
             </div>
             <div className="agent-modal-grid">
               <div className="agent-modal-field">
-                <label htmlFor="sched-agent">执行专家</label>
+                <label htmlFor="sched-agent">执行伙伴</label>
                 <CapsuleSelect id="sched-agent" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedSchedAgent ? selectedSchedAgent.name : "选择专家"}
+                  selectedLabel={selectedSchedAgent ? selectedSchedAgent.name : "选择伙伴"}
                   value={schedAgentId}
                   onChange={(e) => setSchedAgentId(e.target.value)}>
                   {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}

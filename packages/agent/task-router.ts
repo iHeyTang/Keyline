@@ -11,7 +11,7 @@ export interface TaskRoutingDecision {
 }
 
 const GENERIC_ZH_BIGRAMS = new Set([
-  "智能", "能体", "专家", "负责", "处理", "任务", "内容", "输出", "工作", "助手",
+  "智能", "能体", "专家", "伙伴", "负责", "处理", "任务", "内容", "输出", "工作", "助手",
   "提供", "协助", "进行", "完成", "用户", "需求", "可以", "能够", "以及", "相关",
   "通过", "根据", "帮助", "支持", "问题", "结果", "建议", "个人", "日常", "独立",
   "最终", "交付", "直接", "清晰", "简洁", "结构", "通用", "全能", "专职", "团队",
@@ -128,7 +128,7 @@ export function selectBestOwnerLocally(
 ): TaskRoutingDecision {
   const active = agents.filter((a) => !a.archived);
   if (active.length === 0) {
-    throw new Error("当前没有可用的智能体，请先在「专家」页创建一个智能体。");
+    throw new Error("当前没有可用的伙伴，请先在「伙伴」页创建一个伙伴。");
   }
   if (active.length === 1) {
     const sole = active[0]!;

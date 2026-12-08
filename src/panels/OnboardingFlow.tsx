@@ -77,8 +77,8 @@ const AGENT_PRESETS = [
     label: "幕僚长",
     name: "幕僚长",
     roleTitle: "Chief of Staff",
-    description: "统筹组织目标、拆解复杂事项、起草行动方案，并在合适时机召集其他专家协同推进。",
-    systemPrompt: "你是「{{org}}」的幕僚长（Chief of Staff）。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并调度其他专家协作，只在真正需要拍板时向我呈报选项。",
+    description: "统筹组织目标、拆解复杂事项、起草行动方案，并在合适时机召集其他伙伴协同推进。",
+    systemPrompt: "你是「{{org}}」的幕僚长（Chief of Staff）。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并调度其他伙伴协作，只在真正需要拍板时向我呈报选项。",
     color: "#18191c",
   },
   {
@@ -86,7 +86,7 @@ const AGENT_PRESETS = [
     label: "大管家",
     name: "大管家",
     roleTitle: "组织大管家",
-    description: "全面打理组织日常、跟进任务进展、整理资料并协调各方专家按时交付。",
+    description: "全面打理组织日常、跟进任务进展、整理资料并协调各方伙伴按时交付。",
     systemPrompt: "你是「{{org}}」的大管家。周到利落、条理清晰，牢记我的偏好与长期目标；日常事务直接妥善办结，复杂事项主动统筹跟进并在需要专长时拉同事配合，让我省心把关最终结果。",
     color: "#0f766e",
   },
@@ -1041,7 +1041,7 @@ export function FirstAgentOnboardingStage({
               为「{organization.name}」任命第一位智能体
             </h1>
             <p className="pp-onboard-sub">
-              首位智能体通常是你的总管（如幕僚长、大管家或首席架构师），负责承接目标、统筹推进并在需要时召集其他专家协作；称呼与性格完全由你决定。
+              首位伙伴通常是你的总管（如幕僚长、大管家或首席架构师），负责承接目标、统筹推进并在需要时召集其他伙伴协作；称呼与性格完全由你决定。
             </p>
           </header>
 
@@ -1253,7 +1253,7 @@ export function FirstAgentOnboardingStage({
             )}
 
             <div className="pp-onboard-actions">
-              <span className="pp-onboard-footer-note">创建后可随时招募更多专家协作</span>
+              <span className="pp-onboard-footer-note">创建后可随时添加更多伙伴协作</span>
               <button
                 type="submit"
                 className="pp-onboard-primary-btn"

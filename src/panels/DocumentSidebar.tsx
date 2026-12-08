@@ -425,7 +425,7 @@ export function DocumentSidebar({
                     <div className="pp-doc-rev-head">
                       <span className="pp-mono" style={{ fontWeight: 600 }}>v{rev.revision}</span>
                       <span className="pp-doc-author-tag">
-                        {rev.authorType === "user" ? "你" : (revAuthor?.name ?? "专家")} · {formatRelativeDay(rev.createdAt)}
+                        {rev.authorType === "user" ? "你" : (revAuthor?.name ?? "伙伴")} · {formatRelativeDay(rev.createdAt)}
                       </span>
                       {isCurrent ? (
                         <span className="pp-doc-status-chip" data-tone="ok">当前版本</span>

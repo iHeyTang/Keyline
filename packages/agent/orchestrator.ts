@@ -13,7 +13,7 @@ export interface OrchestratorCallbacks {
 
 const DEFAULT_ESCALATION_OPTIONS: DecisionOption[] = [
   { id: "retry", label: "补充要求后重试", description: "保留当前负责人与分工，重新执行阻塞步骤", tone: "primary" },
-  { id: "reassign", label: "更换专家重做", description: "由牵头负责人或备用专家接手该步骤", tone: "default" },
+  { id: "reassign", label: "更换伙伴重做", description: "由牵头负责人或备用伙伴接手该步骤", tone: "default" },
   { id: "skip", label: "跳过此步骤继续", description: "跳过当前阻塞项并放行下游依赖任务", tone: "default" },
   { id: "cancel", label: "终止此事项", description: "停止推进并保留已完成阶段的成果", tone: "destructive" },
 ];
@@ -151,7 +151,7 @@ export class TeamOrchestrator {
       this.store.updateMatterMeta(rootId, {
         recoveryAttempts: 0,
         matterPhase: "running",
-        bossSummary: "已更换执行专家并重启该步骤",
+        bossSummary: "已更换执行伙伴并重启该步骤",
       });
       this.callbacks.scheduleTick();
       return;
@@ -335,10 +335,10 @@ export class TeamOrchestrator {
     const recoveryPrompt = [
       `你是事项「${matter.title}」（rootTaskId: ${matter.id}）的牵头负责人，请内部排查并恢复以下受阻子任务（切勿直接向老板报错，当前为第 ${attempts}/${maxAttempts} 次内部自救）：`,
       `- 受阻子任务：${failedTask.title}（taskId: ${failedTask.id}）`,
-      `- 原执行专家：${failedTask.assigneeAgentId ?? "未指定"}`,
+      `- 原执行伙伴：${failedTask.assigneeAgentId ?? "未指定"}`,
       `- 失败/阻塞原因：${reason}`,
       `可用处理手段：`,
-      `1. 调用 team_retry_subtask（可补充更清晰的要求，或通过 reassignToAgentId 换一位更合适的专家重做）；`,
+      `1. 调用 team_retry_subtask（可补充更清晰的要求，或通过 reassignToAgentId 换一位更合适的伙伴重做）；`,
       `2. 调用 team_plan_subtasks 调整拆解方案；`,
       `3. 仅当确实需要老板提供业务决策、外部凭据或权限时，调用 team_escalate_to_boss 整理成 1 张带选项的决策卡呈报。`,
     ].join("\n");
