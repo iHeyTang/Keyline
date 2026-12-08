@@ -23,7 +23,7 @@ import {
 } from "./protocol.ts";
 
 const RUNTIME_KINDS: RuntimeKind[] = ["builtin_api", "acp_local", "cli_process"];
-const RUNTIME_PRESETS: RuntimePreset[] = ["codex", "claude", "gemini", "agy", "acp", "custom"];
+const RUNTIME_PRESETS: RuntimePreset[] = ["codex", "claude", "gemini", "agy", "dsh", "acp", "custom"];
 const WORKSPACE_POLICIES: WorkspacePolicy[] = ["shared", "isolated_dir", "git_worktree"];
 const MEMORY_MODES: AgentMemoryMode[] = ["shared_global", "private_only", "read_global_write_private"];
 const CHANNEL_KINDS: ChannelKind[] = ["direct", "team"];

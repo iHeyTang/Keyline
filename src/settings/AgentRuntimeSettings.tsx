@@ -138,7 +138,7 @@ export default function AgentRuntimeSettings() {
   return (
     <div className="settings-form">
       <SettingsGroup title="本地 CLI 执行器">
-        <SettingsRow label="自动探测执行器" description="探测本机已登录的 Codex、Claude Code、Gemini、Antigravity (agy)、dsh 与 ACP 工具，免额外 API Key。">
+        <SettingsRow label="自动探测执行器" description="探测本机已登录的 Codex、Claude Code、Gemini、Antigravity (agy)、DeepSeek Harness (dsh) 与 ACP 工具，免额外 API Key。">
           <div className="settings-inline-controls">
             <Button variant="capsule" disabled={busy} onClick={() => { void discover(); }}>
               {busy ? "扫描中…" : "扫描本机 CLI"}

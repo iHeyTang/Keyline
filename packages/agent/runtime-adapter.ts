@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { accessSync, constants, existsSync, readdirSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -10,7 +10,7 @@ import {
   type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type RunUsage,
 } from "./protocol.ts";
-import { isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
+import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 
 export interface RuntimeProbeResult {
   available: boolean;
@@ -104,6 +104,8 @@ const USER_BIN_DIRS = [
   join(homedir(), "Library", "Application Support", "Antigravity", "bin"),
   join(homedir(), ".antigravity", "bin"),
   join(homedir(), ".local", "bin"),
+  join(homedir(), "Library", "pnpm"),
+  join(homedir(), ".pnpm-global", "bin"),
   join(homedir(), ".bun", "bin"),
   join(homedir(), ".volta", "bin"),
   join(homedir(), ".fnm", "current", "bin"),
@@ -168,7 +170,20 @@ function isExecutable(filePath: string): boolean {
   }
 }
 
-export function resolveExecutable(command: string): string | undefined {
+const DSH_APP_CLI_PATHS: readonly string[] = process.platform === "darwin"
+  ? [
+    "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+    join(homedir(), "Applications", "DeepSeek Harness.app", "Contents", "Resources", "runtime", "cli", "bin", "dsh"),
+  ]
+  : [];
+
+function extraPathsForCommand(command: string, preset?: RuntimePreset): readonly string[] {
+  const lower = basename(command.trim()).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
+  if (preset === "dsh" || lower === "dsh") return DSH_APP_CLI_PATHS;
+  return [];
+}
+
+export function resolveExecutable(command: string, extraPaths: readonly string[] = []): string | undefined {
   const trimmed = command.trim();
   if (!trimmed) return undefined;
   if (isAbsolute(trimmed) || trimmed.includes("/") || trimmed.includes("\\")) {
@@ -180,6 +195,9 @@ export function resolveExecutable(command: string): string | undefined {
       const candidate = join(dir, trimmed + ext);
       if (isExecutable(candidate)) return candidate;
     }
+  }
+  for (const candidate of extraPaths) {
+    if (isExecutable(candidate)) return candidate;
   }
   return undefined;
 }
@@ -260,6 +278,24 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
       mcpInjectMode: "env_only",
     },
   },
+  dsh: {
+    name: "DeepSeek Harness",
+    kind: "cli_process",
+    command: "dsh",
+    config: {
+      argsTemplate: [
+        "--profile", "headless", "--json",
+        "--permission-mode", "workspace-write", "--approval-policy", "never", "-",
+      ],
+      resumeArgsTemplate: [
+        "--profile", "headless", "--json", "--session-id", "{{sessionId}}",
+        "--permission-mode", "workspace-write", "--approval-policy", "never", "-",
+      ],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+      mcpInjectMode: "env_only",
+    },
+  },
   acp: {
     name: "ACP Agent",
     kind: "acp_local",
@@ -285,7 +321,7 @@ export async function probeLocalProvider(provider: RuntimeProviderRecord): Promi
   }
   const command = provider.command?.trim();
   if (!command) return { available: false, authState: "unknown", message: "未配置可执行命令" };
-  const resolvedPath = resolveExecutable(command);
+  const resolvedPath = resolveExecutable(command, extraPathsForCommand(command, provider.preset));
   if (!resolvedPath) {
     return { available: false, authState: "unknown", message: `在 PATH 中未找到 ${command}` };
   }
@@ -303,12 +339,13 @@ const KNOWN_LOCAL_PROVIDER_CANDIDATES: readonly {
   preset: RuntimePreset;
   command: string;
   name: string;
+  extraPaths?: readonly string[];
 }[] = [
   { id: "rt:codex", preset: "codex", command: "codex", name: "Codex CLI" },
   { id: "rt:claude", preset: "claude", command: "claude", name: "Claude Code CLI" },
   { id: "rt:gemini", preset: "gemini", command: "gemini", name: "Gemini CLI" },
   { id: "rt:agy", preset: "agy", command: "agy", name: "Antigravity CLI" },
-  { id: "rt:dsh", preset: "custom", command: "dsh", name: "dsh CLI" },
+  { id: "rt:dsh", preset: "dsh", command: "dsh", name: "DeepSeek Harness", extraPaths: DSH_APP_CLI_PATHS },
   { id: "rt:opencode", preset: "acp", command: "opencode", name: "OpenCode (ACP)" },
 ];
 
@@ -320,7 +357,7 @@ export async function discoverKnownLocalProviders(): Promise<RuntimeProviderInpu
   clearLoginShellPathCache();
   const now = Date.now();
   const results = await Promise.all(KNOWN_LOCAL_PROVIDER_CANDIDATES.map(async (item) => {
-    const resolvedPath = resolveExecutable(item.command);
+    const resolvedPath = resolveExecutable(item.command, item.extraPaths);
     if (!resolvedPath) return null;
     const version = await runVersionProbe(resolvedPath);
     const defaults = BUILTIN_CLI_PRESETS[item.preset];
@@ -515,6 +552,109 @@ const CLAUDE_OFFICIAL_MODELS: readonly RuntimeModelOption[] = [
   { id: "opus[1m]", displayName: "Claude Opus 1M", description: "最强推理 + 1M 超长上下文窗口" },
 ];
 
+const DSH_OFFICIAL_MODELS: readonly RuntimeModelOption[] = [
+  { id: "deepseek-flash", displayName: "DeepSeek-V4.1-Flash", description: "DeepSeek Harness 默认快速均衡模型（1M 上下文，支持图文）", isDefault: true },
+  { id: "deepseek-v4-pro", displayName: "DeepSeek-V4-Pro", description: "深度推理与复杂工程任务（1M 上下文）" },
+];
+
+interface DshDefaultModelSelection {
+  provider: string;
+  model: string;
+  source: "headless" | "desktop" | "default";
+}
+
+function parseDshCordisDefaultModel(filePath: string): { provider?: string; model?: string } | undefined {
+  try {
+    if (!existsSync(filePath)) return undefined;
+    const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+    let inDefaultModel = false;
+    let provider: string | undefined;
+    let model: string | undefined;
+    for (const raw of lines) {
+      if (/^-\s+id:\s*/.test(raw)) {
+        if (inDefaultModel && (provider || model)) break;
+        inDefaultModel = /^-\s+id:\s*['"]?agent-default-model['"]?\s*$/.test(raw.trim());
+        provider = undefined;
+        model = undefined;
+        continue;
+      }
+      if (!inDefaultModel) continue;
+      const pMatch = /^\s+provider:\s*['"]?([^'"#\s]+)['"]?/.exec(raw);
+      if (pMatch?.[1]) provider = pMatch[1].trim();
+      const mMatch = /^\s+model:\s*['"]?([^'"#\s]+)['"]?/.exec(raw);
+      if (mMatch?.[1]) model = mMatch[1].trim();
+    }
+    if (provider || model) return { provider, model };
+  } catch { /* ignore unreadable profile patch */ }
+  return undefined;
+}
+
+function readDshConfiguredSelection(): DshDefaultModelSelection {
+  const dshHome = process.env.DSH_HOME?.trim() || join(homedir(), ".dsh");
+  const headlessSel = parseDshCordisDefaultModel(join(dshHome, "profiles", "headless", "cordis.patch.yml"));
+  if (headlessSel?.model) {
+    return {
+      provider: headlessSel.provider || "deepseek-official",
+      model: headlessSel.model,
+      source: "headless",
+    };
+  }
+  const desktopSel = parseDshCordisDefaultModel(join(dshHome, "profiles", "desktop", "cordis.patch.yml"));
+  if (desktopSel?.model) {
+    return {
+      provider: desktopSel.provider || "deepseek-official",
+      model: desktopSel.model,
+      source: "desktop",
+    };
+  }
+  return {
+    provider: "deepseek-official",
+    model: "deepseek-flash",
+    source: "default",
+  };
+}
+
+export function buildDshRuntimePatchYaml(
+  modelOverride?: string,
+  platform = process.platform,
+  fallbackSelection?: Partial<DshDefaultModelSelection>,
+): string {
+  const lines: string[] = [
+    "- id: authorization",
+    "  disabled: false",
+    "- id: credentials",
+    "  disabled: false",
+    "- id: deepseek-account",
+    "  disabled: false",
+  ];
+  if (platform === "darwin" || platform === "win32") {
+    lines.push("  config:", `    desktopPlatform: ${platform}`);
+  }
+  const cleanModel = modelOverride?.trim();
+  const defaultProvider = fallbackSelection?.provider?.trim() || "deepseek-official";
+  if (cleanModel) {
+    const slash = cleanModel.indexOf("/");
+    const provider = slash > 0 ? cleanModel.slice(0, slash).trim() : defaultProvider;
+    const model = slash > 0 ? cleanModel.slice(slash + 1).trim() : cleanModel;
+    if (model) {
+      lines.push(
+        "- id: agent-default-model",
+        "  config:",
+        `    provider: ${JSON.stringify(provider || "deepseek-official")}`,
+        `    model: ${JSON.stringify(model)}`,
+      );
+    }
+  } else if (fallbackSelection?.source === "desktop" && fallbackSelection.model?.trim()) {
+    lines.push(
+      "- id: agent-default-model",
+      "  config:",
+      `    provider: ${JSON.stringify(defaultProvider)}`,
+      `    model: ${JSON.stringify(fallbackSelection.model.trim())}`,
+    );
+  }
+  return lines.join("\n") + "\n";
+}
+
 export async function discoverRuntimeModels(
   provider: RuntimeProviderRecord,
   fallbackGeminiModels: RuntimeModelOption[] = [],
@@ -522,7 +662,9 @@ export async function discoverRuntimeModels(
   const preset = provider.preset?.toLowerCase();
   const idLower = provider.id.toLowerCase();
   const nameLower = provider.name.toLowerCase();
-  const executable = provider.command?.trim() ? resolveExecutable(provider.command.trim()) : undefined;
+  const executable = provider.command?.trim()
+    ? resolveExecutable(provider.command.trim(), extraPathsForCommand(provider.command.trim(), provider.preset))
+    : undefined;
   const exeName = executable ? basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "") : "";
 
   if (preset === "codex" || idLower.includes("codex") || exeName === "codex") {
@@ -600,6 +742,28 @@ export async function discoverRuntimeModels(
     };
   }
 
+  if (preset === "dsh" || idLower.includes("dsh") || exeName === "dsh") {
+    const selection = readDshConfiguredSelection();
+    const configuredDefault = selection.provider !== "deepseek-official"
+      ? `${selection.provider}/${selection.model}`
+      : selection.model;
+    const models = [...DSH_OFFICIAL_MODELS];
+    if (configuredDefault && !models.some((m) => m.id === configuredDefault)) {
+      models.unshift({
+        id: configuredDefault,
+        displayName: configuredDefault,
+        description: "当前 ~/.dsh 默认模型",
+        isDefault: true,
+      });
+    }
+    return {
+      providerId: provider.id,
+      source: selection.source === "default" ? "builtin_catalog" : "local_config",
+      ...(configuredDefault ? { configuredDefault } : {}),
+      models,
+    };
+  }
+
   if (preset === "acp" || idLower.includes("opencode") || nameLower.includes("opencode") || exeName === "opencode") {
     if (executable && exeName === "opencode") {
       const liveModels = await probeOpenCodeModels(executable);
@@ -670,7 +834,7 @@ function unwrapCliErrorPayload(value: unknown, depth = 0): string {
   return trimmed;
 }
 
-const NOISE_STDERR_LINE = /^(?:Reading prompt from stdin\.{0,3}|WARNING:\s*proceeding, even though we could not update PATH:.*|WARNING:\s*This thread is configured to ask a human for approval\b.*|-\s*To (?:review requests yourself|change the thread's saved reviewer|disable approval prompts)\b.*|\d{4}-\d{2}-\d{2}T\S+\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+[a-z0-9_]+(?:::[a-z0-9_]+)+\b.*)$/i;
+const NOISE_STDERR_LINE = /^(?:Reading prompt from stdin\.{0,3}|WARNING:\s*proceeding, even though we could not update PATH:.*|WARNING:\s*This thread is configured to ask a human for approval\b.*|-\s*To (?:review requests yourself|change the thread's saved reviewer|disable approval prompts)\b.*|\d{4}-\d{2}-\d{2}T\S+\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+[a-z0-9_]+(?:::[a-z0-9_]+)+\b.*|\[llm-deepseek[^\]]*\].*|dsh:\s*warning:.*)$/i;
 
 export function extractCliErrorMessage(raw: unknown): string {
   const direct = unwrapCliErrorPayload(raw);
@@ -702,14 +866,50 @@ export function buildCliProcessArgs(params: {
   vars: Record<string, string>;
   useResume: boolean;
   mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "configFilePath">;
+  dshPatchPath?: string;
+  extraWritableDirs?: readonly string[];
 }): string[] {
-  const { executable, provider, cfg, vars, useResume, mcpEndpoint } = params;
+  const { executable, provider, cfg, vars, useResume, mcpEndpoint, dshPatchPath, extraWritableDirs } = params;
   const template = useResume ? (cfg.resumeArgsTemplate ?? []) : (cfg.argsTemplate ?? []);
   const templateUsesModel = template.some((arg) => arg.includes("{{model}}"));
   const args = interpolateArgs(template, vars);
 
   const modelOverride = typeof cfg.model === "string" ? cfg.model.trim() : "";
   const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
+  const isDshHeadless = provider.preset === "dsh" || exeName === "dsh";
+
+  if (isDshHeadless) {
+    // Normalize older persisted rt:dsh rows (which used empty custom argsTemplate) onto dsh headless --json.
+    if (args.length === 0) {
+      args.push(
+        "--profile", "headless", "--json",
+        ...(useResume && vars.sessionId ? ["--session-id", vars.sessionId] : []),
+        "--permission-mode", "workspace-write", "--approval-policy", "never", "-",
+      );
+    }
+    const profileIdx = args.indexOf("--profile");
+    const launcherInsertIdx = profileIdx >= 0 && profileIdx + 1 < args.length ? profileIdx + 2 : 0;
+    if (dshPatchPath && !args.includes("--patch")) {
+      args.splice(launcherInsertIdx, 0, "--patch", dshPatchPath);
+    }
+    const trailingStdin = (cfg.promptMode ?? "stdin") === "stdin" && args[args.length - 1] === "-";
+    const addDirInsertIdx = trailingStdin ? args.length - 1 : args.length;
+    const addDirFlags: string[] = [];
+    for (const dir of extraWritableDirs ?? []) {
+      const clean = dir.trim();
+      if (clean && !args.includes(clean)) {
+        addDirFlags.push("--add-dir", clean);
+      }
+    }
+    if (addDirFlags.length > 0) {
+      args.splice(addDirInsertIdx, 0, ...addDirFlags);
+    }
+    if ((cfg.promptMode ?? "stdin") === "stdin" && args[args.length - 1] !== "-") {
+      args.push("-");
+    }
+    return args;
+  }
+
   const isCodexExec = (
     provider.preset === "codex"
     || cfg.mcpInjectMode === "codex_config"
@@ -806,8 +1006,29 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     };
     const rawCommand = request.provider.command?.trim();
     if (!rawCommand) throw new Error("本地 CLI 执行器未配置命令。");
-    const executable = resolveExecutable(rawCommand);
+    const executable = resolveExecutable(rawCommand, extraPathsForCommand(rawCommand, request.provider.preset));
     if (!executable) throw new Error(`找不到本地命令：${rawCommand}`);
+
+    const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
+    const isDsh = request.provider.preset === "dsh" || exeName === "dsh";
+    const outputDir = join(request.taskDir, "outputs");
+    let dshPatchPath: string | undefined;
+    const extraWritableDirs: string[] = [];
+    if (isDsh) {
+      mkdirSync(request.taskDir, { recursive: true, mode: 0o700 });
+      mkdirSync(outputDir, { recursive: true, mode: 0o700 });
+      dshPatchPath = join(request.taskDir, "dsh-patch.yml");
+      const modelOverride = typeof cfg.model === "string" ? cfg.model.trim() : undefined;
+      writeFileSync(
+        dshPatchPath,
+        buildDshRuntimePatchYaml(modelOverride, process.platform, readDshConfiguredSelection()),
+        { mode: 0o600 },
+      );
+      if (isAbsolute(outputDir) && outputDir !== request.cwd) extraWritableDirs.push(outputDir);
+      if (request.orgSharedDir && isAbsolute(request.orgSharedDir) && request.orgSharedDir !== request.cwd) {
+        extraWritableDirs.push(request.orgSharedDir);
+      }
+    }
 
     const fullPrompt = composeCliPrompt(request);
     const briefFile = join(request.taskDir, "brief.md");
@@ -823,7 +1044,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       agentId: request.agent.id,
     };
 
-    const useResume = Boolean(request.resumeSessionId && cfg.resumeArgsTemplate?.length);
+    const useResume = Boolean(request.resumeSessionId && (cfg.resumeArgsTemplate?.length || isDsh));
     const args = buildCliProcessArgs({
       executable,
       provider: request.provider,
@@ -831,6 +1052,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       vars,
       useResume,
       mcpEndpoint: request.mcpEndpoint,
+      ...(dshPatchPath ? { dshPatchPath } : {}),
+      ...(extraWritableDirs.length > 0 ? { extraWritableDirs } : {}),
     });
 
     const envExtra: Record<string, string> = {
@@ -956,7 +1179,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             flushThought();
             if (!isTransientRetryMessage(action.message)) {
               if (action.raw || action.message) lastJsonError = action.raw || action.message;
-              if (action.raw?.includes('"type":"result"') && action.raw.includes('"is_error":true')) {
+              if (
+                (action.raw?.includes('"type":"result"') && action.raw.includes('"is_error":true'))
+                || (action.raw?.includes('"type":"final"') && action.raw.includes('"kind":"error"'))
+              ) {
                 hadFatalResultError = true;
               }
             }
@@ -979,7 +1205,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         if (m?.[1]) bindSession(m[1]);
       }
       if (outputMode === "jsonl") {
-        if (!parseJsonLine(rawLine) && rawLine.trim()) {
+        if (!parseJsonLine(rawLine) && rawLine.trim() && !isNoiseLogLine(rawLine)) {
           collectedText = boundText(collectedText + (collectedText ? "\n" : "") + rawLine, MAX_OUTPUT_BYTES);
           emit({ type: "text_delta", text: rawLine + "\n" });
         }

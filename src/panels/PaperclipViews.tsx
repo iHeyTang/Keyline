@@ -83,6 +83,7 @@ function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
   if (provider.preset === "codex") return ver ? `Codex ${ver}` : "Codex CLI";
   if (provider.preset === "claude") return ver ? `Claude ${ver}` : "Claude Code";
   if (provider.preset === "gemini") return ver ? `Gemini ${ver}` : "Gemini CLI";
+  if (provider.preset === "dsh") return ver ? `DeepSeek ${ver}` : "DeepSeek Harness";
   return provider.name;
 }
 

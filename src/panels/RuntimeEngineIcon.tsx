@@ -7,6 +7,7 @@ export type RuntimeEngineBrand =
   | "claude"
   | "gemini"
   | "agy"
+  | "dsh"
   | "opencode"
   | "custom";
 
@@ -30,6 +31,9 @@ export function resolveRuntimeEngineBrand(provider: RuntimeIconSource): RuntimeE
   }
   if (preset === "agy" || id.includes("agy") || name.includes("antigravity") || cmd.endsWith("/agy") || cmd === "agy") {
     return "agy";
+  }
+  if (preset === "dsh" || id.includes("dsh") || name.includes("deepseek") || name.includes("dsh") || cmd.endsWith("/dsh") || cmd === "dsh") {
+    return "dsh";
   }
   if (preset === "acp" || id.includes("opencode") || name.includes("opencode") || cmd.includes("opencode")) {
     return "opencode";
@@ -132,6 +136,28 @@ export function RuntimeEngineIcon({
           )}
           <path d="M5.2 19.2 12 4.6l6.8 14.6" />
           <path d="M7.6 15.2c2.5-1.5 6.3-1.5 8.8 0" />
+        </svg>
+      );
+
+    case "dsh":
+      return (
+        <svg
+          className={className}
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill={monochrome ? "currentColor" : `url(#${gradId})`}
+          aria-hidden="true"
+        >
+          {!monochrome && (
+            <defs>
+              <linearGradient id={gradId} gradientUnits="userSpaceOnUse" x1="3" y1="5" x2="21" y2="19">
+                <stop offset="0%" stopColor="#4d6bfe" />
+                <stop offset="100%" stopColor="#2563eb" />
+              </linearGradient>
+            </defs>
+          )}
+          <path d="M21.2 9.4c-.5-.4-1.3-.3-2 .2-.4.3-.8.8-1.1 1.4-.9-2.8-3.5-4.8-6.8-4.8-3.2 0-5.8 1.9-6.9 4.5-.8-.2-1.6-.8-2-1.6-.2-.4-.7-.5-1-.1-.6.9-.6 2.3.1 3.3.5.7 1.3 1.2 2.2 1.4.4 3.2 3.3 5.5 7.4 5.5 4.4 0 7.7-2.6 8.3-6.2.8-.5 1.7-1.5 2-2.5.1-.5 0-.9-.2-1.1ZM9.4 13.4a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Z" />
         </svg>
       );
 

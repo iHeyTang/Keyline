@@ -14,6 +14,7 @@ export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind
   const trimmed = provider.name.trim();
   if (/^Claude\s+Code\s+CLI$/i.test(trimmed)) return "Claude Code";
   if (/^Antigravity\s+CLI$/i.test(trimmed)) return "Antigravity";
+  if (/^dsh\s+CLI$/i.test(trimmed)) return "DeepSeek Harness";
   if (/^OpenCode\s*\(ACP\)$/i.test(trimmed)) return "OpenCode";
   return trimmed;
 }
@@ -112,6 +113,13 @@ export function cliModelPresetsForProvider(
       placeholder: "例如：gemini-2.5-pro、gemini-2.5-flash（留空沿用默认）",
       suggestions: ["gemini-2.5-pro", "gemini-2.5-flash"],
       hint: "运行时自动附加 -m <模型名> 覆盖默认模型。",
+    };
+  }
+  if (preset === "dsh" || id.includes("dsh") || name.includes("deepseek") || cmd.endsWith("/dsh") || cmd === "dsh") {
+    return {
+      placeholder: "例如：deepseek-flash、deepseek-v4-pro（留空沿用 ~/.dsh 默认）",
+      suggestions: ["deepseek-flash", "deepseek-v4-pro"],
+      hint: "运行时通过临时 --patch 覆盖 agent-default-model，并自动复用本机 DeepSeek Harness 凭据。",
     };
   }
   return {

@@ -448,3 +448,52 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 900,
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("DeepSeek Harness (dsh --profile headless --json) NDJSON frames parse session, thinking, tools, cacheReadTokens, and final answer", () => {
+  const logs = [
+    { seq: 1, stream: "stdout", line: JSON.stringify({ type: "session", sessionId: "session-dsh-42", cwd: "/tmp/ws" }), createdAt: 1000 },
+    { seq: 2, stream: "stdout", line: JSON.stringify({ type: "status", phase: "turn_start", turn: 1 }), createdAt: 1010 },
+    { seq: 3, stream: "stdout", line: "[llm-deepseek-api-key] model listing from https://api.deepseek.com/models loaded 2 model(s), skipped 0 row(s)", createdAt: 1020 },
+    { seq: 4, stream: "stdout", line: JSON.stringify({ type: "thinking", text: "Need to inspect package.json first." }), createdAt: 1050 },
+    { seq: 5, stream: "stdout", line: JSON.stringify({ type: "tool_call", callId: "call-1", tool: "bash", input: { command: "ls -la" } }), createdAt: 1100 },
+    { seq: 6, stream: "stdout", line: JSON.stringify({ type: "tool_result", callId: "call-1", status: "completed", result: "package.json" }), createdAt: 1200 },
+    { seq: 7, stream: "stdout", line: JSON.stringify({ type: "thinking", text: "" }), createdAt: 1250 },
+    { seq: 8, stream: "stdout", line: JSON.stringify({ type: "text", text: "All checked." }), createdAt: 1300 },
+    {
+      seq: 9,
+      stream: "stdout",
+      line: JSON.stringify({
+        type: "status",
+        phase: "step_end",
+        turn: 1,
+        step: 2,
+        usage: { inputTokens: 1200, outputTokens: 34, cacheReadTokens: 800, cacheWriteTokens: 100, totalTokens: 1234 },
+      }),
+      createdAt: 1350,
+    },
+    { seq: 10, stream: "stdout", line: JSON.stringify({ type: "final", sessionId: "session-dsh-42", reason: { kind: "completed" }, text: "All checked." }), createdAt: 1400 },
+  ];
+
+  const trace = parseCliLogsToTrace(logs, "All checked.");
+  assert.equal(trace.structuredFromLogs, true);
+  assert.equal(trace.sessionId, "session-dsh-42");
+  assert.equal(trace.usage?.inputTokens, 1200);
+  assert.equal(trace.usage?.outputTokens, 34);
+  assert.equal(trace.usage?.cachedInputTokens, 800);
+  assert.equal(trace.usage?.cacheWriteTokens, 100);
+  assert.equal(trace.steps.length, 2);
+  assert.equal(trace.steps[0].kind, "thinking");
+  assert.equal(trace.steps[0].detail, "Need to inspect package.json first.");
+  assert.equal(trace.steps[1].kind, "command");
+  assert.equal(trace.steps[1].command, "ls -la");
+  assert.equal(trace.steps[1].status, "completed");
+  assert.equal(trace.steps[1].output, "package.json");
+
+  const errorActions = parseStructuredCliLine(JSON.stringify({
+    type: "final",
+    sessionId: "session-dsh-err",
+    reason: { kind: "error", error: { message: "MISSING_CREDENTIAL", code: "MISSING_CREDENTIAL" } },
+    text: "",
+  }));
+  assert.ok(errorActions?.some((a) => a.type === "error" && a.message.includes("MISSING_CREDENTIAL")));
+});

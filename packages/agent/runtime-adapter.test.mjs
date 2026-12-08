@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   BUILTIN_CLI_PRESETS,
   buildCliProcessArgs,
+  buildDshRuntimePatchYaml,
   discoverRuntimeModels,
   extractCliErrorMessage,
   formatCliFailureMessage,
@@ -255,7 +256,101 @@ rl.on("line", (line) => {
     });
     assert.ok(claudeCatalog.models.some((m) => m.id === "sonnet"));
     assert.ok(claudeCatalog.models.some((m) => m.id === "opus"));
+
+    const dshCatalog = await discoverRuntimeModels({
+      id: "rt:dsh",
+      name: "DeepSeek Harness",
+      kind: "cli_process",
+      preset: "dsh",
+      command: "dsh",
+      config: {},
+      available: true,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    assert.ok(dshCatalog.models.some((m) => m.id === "deepseek-flash"));
+    assert.ok(dshCatalog.models.some((m) => m.id === "deepseek-v4-pro"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("dsh preset injects headless patch, extra writable dirs, session resume, and model override yaml cleanly", () => {
+  const freshArgs = buildCliProcessArgs({
+    executable: "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+    provider: { preset: "dsh", command: "dsh" },
+    cfg: BUILTIN_CLI_PRESETS.dsh.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    dshPatchPath: "/tmp/run-1/dsh-patch.yml",
+    extraWritableDirs: ["/tmp/run-1/outputs", "/tmp/org/shared"],
+  });
+  assert.deepEqual(freshArgs, [
+    "--profile", "headless",
+    "--patch", "/tmp/run-1/dsh-patch.yml",
+    "--json",
+    "--permission-mode", "workspace-write",
+    "--approval-policy", "never",
+    "--add-dir", "/tmp/run-1/outputs",
+    "--add-dir", "/tmp/org/shared",
+    "-",
+  ]);
+
+  const resumeArgs = buildCliProcessArgs({
+    executable: "dsh",
+    provider: { preset: "dsh", command: "dsh" },
+    cfg: BUILTIN_CLI_PRESETS.dsh.config,
+    vars: { ...SAMPLE_VARS, sessionId: "session-abc-123" },
+    useResume: true,
+    dshPatchPath: "/tmp/run-2/dsh-patch.yml",
+  });
+  assert.deepEqual(resumeArgs, [
+    "--profile", "headless",
+    "--patch", "/tmp/run-2/dsh-patch.yml",
+    "--json",
+    "--session-id", "session-abc-123",
+    "--permission-mode", "workspace-write",
+    "--approval-policy", "never",
+    "-",
+  ]);
+
+  // Legacy persisted rt:dsh rows with empty custom argsTemplate still upgrade seamlessly
+  const legacyUpgradedArgs = buildCliProcessArgs({
+    executable: "/opt/bin/dsh",
+    provider: { preset: "custom", command: "/opt/bin/dsh" },
+    cfg: { argsTemplate: [], promptMode: "stdin", outputMode: "jsonl" },
+    vars: { ...SAMPLE_VARS, sessionId: "session-legacy" },
+    useResume: true,
+    dshPatchPath: "/tmp/run-3/dsh-patch.yml",
+  });
+  assert.ok(legacyUpgradedArgs.includes("--profile"));
+  assert.ok(legacyUpgradedArgs.includes("headless"));
+  assert.ok(legacyUpgradedArgs.includes("--session-id"));
+  assert.ok(legacyUpgradedArgs.includes("session-legacy"));
+  assert.equal(legacyUpgradedArgs.at(-1), "-");
+
+  const defaultPatch = buildDshRuntimePatchYaml(undefined, "darwin");
+  assert.match(defaultPatch, /id: authorization/);
+  assert.match(defaultPatch, /id: credentials/);
+  assert.match(defaultPatch, /desktopPlatform: darwin/);
+  assert.doesNotMatch(defaultPatch, /agent-default-model/);
+
+  const bareModelPatch = buildDshRuntimePatchYaml("deepseek-v4-pro", "darwin");
+  assert.match(bareModelPatch, /id: agent-default-model/);
+  assert.match(bareModelPatch, /provider: "deepseek-official"/);
+  assert.match(bareModelPatch, /model: "deepseek-v4-pro"/);
+
+  const desktopInheritedPatch = buildDshRuntimePatchYaml(undefined, "darwin", {
+    source: "desktop",
+    provider: "deepseek-account",
+    model: "deepseek-flash",
+  });
+  assert.match(desktopInheritedPatch, /id: agent-default-model/);
+  assert.match(desktopInheritedPatch, /provider: "deepseek-account"/);
+  assert.match(desktopInheritedPatch, /model: "deepseek-flash"/);
+
+  const customModelPatch = buildDshRuntimePatchYaml("minimax-cn/MiniMax-M2", "darwin");
+  assert.match(customModelPatch, /id: agent-default-model/);
+  assert.match(customModelPatch, /provider: "minimax-cn"/);
+  assert.match(customModelPatch, /model: "MiniMax-M2"/);
 });

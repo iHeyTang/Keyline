@@ -87,7 +87,7 @@ export type ParsedStreamAction =
 
 const ANSI_ESCAPE_RE = /\u001B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001B]*(?:\u0007|\u001B\\))/g;
 
-const NOISE_LOG_LINE_RE = /^(?:Reading prompt from stdin\.{0,3}|WARNING:\s*proceeding, even though we could not update PATH:.*|WARNING:\s*This thread is configured to ask a human for approval\b.*|-\s*To (?:review requests yourself|change the thread's saved reviewer|disable approval prompts)\b.*|hook:\s+.*|\(node:\d+\)\s+(?:ExperimentalWarning|DeprecationWarning):.*|\(Use `node --trace-warnings.*|\d{4}-\d{2}-\d{2}T\S+\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+[a-z0-9_]+(?:::[a-z0-9_]+)+\b.*)$/i;
+const NOISE_LOG_LINE_RE = /^(?:Reading prompt from stdin\.{0,3}|WARNING:\s*proceeding, even though we could not update PATH:.*|WARNING:\s*This thread is configured to ask a human for approval\b.*|-\s*To (?:review requests yourself|change the thread's saved reviewer|disable approval prompts)\b.*|hook:\s+.*|\(node:\d+\)\s+(?:ExperimentalWarning|DeprecationWarning):.*|\(Use `node --trace-warnings.*|\[llm-deepseek[^\]]*\].*|dsh:\s*warning:.*|\d{4}-\d{2}-\d{2}T\S+\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+[a-z0-9_]+(?:::[a-z0-9_]+)+\b.*)$/i;
 
 const TRANSIENT_RETRY_RE = /^(?:Reconnecting\.{0,3}\s*\d+\/\d+|Retrying\b)/i;
 
@@ -316,7 +316,7 @@ function extractUsageObject(raw: unknown, model?: string, costUsd?: number): Run
   if (!obj && costUsd === undefined) return undefined;
   const inputTokens = asNumber(obj?.input_tokens ?? obj?.input ?? obj?.prompt_tokens ?? obj?.inputTokens);
   const cachedInputTokens = asNumber(
-    obj?.cached_input_tokens ?? obj?.cache_read_input_tokens ?? obj?.cacheRead ?? obj?.cached ?? obj?.cachedInputTokens,
+    obj?.cached_input_tokens ?? obj?.cache_read_input_tokens ?? obj?.cacheReadTokens ?? obj?.cacheRead ?? obj?.cached ?? obj?.cachedInputTokens,
   );
   const cacheWriteTokens = asNumber(
     obj?.cache_write_input_tokens ?? obj?.cache_creation_input_tokens ?? obj?.cacheWrite ?? obj?.cacheWriteTokens,
@@ -359,22 +359,23 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
 
   if (lower === "edit" || lower === "multiedit" || lower === "write" || lower === "notebookedit"
     || lower === "write_file" || lower === "replace" || lower === "edit_file" || lower === "create_file"
-    || lower === "apply_patch") {
+    || lower === "apply_patch" || lower === "str_replace_editor" || lower === "str_replace_based_edit_tool"
+    || lower === "fs_write") {
     const target = typeof rec?.file_path === "string" ? rec.file_path
       : typeof rec?.path === "string" ? rec.path
         : typeof rec?.notebook_path === "string" ? rec.notebook_path : "";
     if (target) return shortPath(target);
-    return lower === "write" || lower === "write_file" || lower === "create_file" ? "写入文件" : "编辑文件";
+    return lower === "write" || lower === "write_file" || lower === "create_file" || lower === "fs_write" ? "写入文件" : "编辑文件";
   }
 
-  if (lower === "read" || lower === "read_file" || lower === "view_file") {
+  if (lower === "read" || lower === "read_file" || lower === "view_file" || lower === "fs_read") {
     const target = typeof rec?.file_path === "string" ? rec.file_path
       : typeof rec?.path === "string" ? rec.path : "";
     return target ? shortPath(target) : "读取文件";
   }
 
   if (lower === "grep" || lower === "search_file_content" || lower === "glob" || lower === "find_files"
-    || lower === "ls" || lower === "list_directory") {
+    || lower === "ls" || lower === "list_directory" || lower === "fs_search") {
     const pattern = typeof rec?.pattern === "string" ? rec.pattern
       : typeof rec?.query === "string" ? rec.query
         : typeof rec?.path === "string" ? shortPath(rec.path) : "";
@@ -391,7 +392,7 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
     return url ? truncateText(url, 72) : "读取网页";
   }
 
-  if (lower === "todo_list" || lower === "todowrite" || lower === "plan" || lower === "update_plan") {
+  if (lower === "todo_list" || lower === "todowrite" || lower === "todo_write" || lower === "plan" || lower === "update_plan") {
     return "更新任务清单";
   }
 
@@ -696,9 +697,69 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
     return actions;
   }
 
-  if (type === "init") {
-    // Gemini CLI stream-json init
+  if (type === "init" || type === "session") {
+    // Gemini CLI stream-json init / DeepSeek Harness (dsh --json) session
     actions.push({ type: "session", sessionId: topSessionId, model: topModel });
+    return actions;
+  }
+
+  // DeepSeek Harness (dsh --profile headless --json) NDJSON stream events
+  if (type === "thinking") {
+    const text = typeof obj.text === "string" ? obj.text.trim()
+      : typeof obj.thinking === "string" ? obj.thinking.trim() : "";
+    if (text) actions.push({ type: "thinking", text, final: true });
+    return actions;
+  }
+
+  if (type === "text") {
+    if (typeof obj.text === "string" && obj.text) {
+      actions.push({ type: "text_delta", text: obj.text, isAgentMessage: true });
+    }
+    return actions;
+  }
+
+  if (type === "tool_call") {
+    const name = typeof obj.tool === "string" ? obj.tool
+      : typeof obj.name === "string" ? obj.name : "tool";
+    const id = typeof obj.callId === "string" && obj.callId.trim() ? obj.callId.trim()
+      : typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `tool-${name}`;
+    const params = obj.input ?? obj.arguments ?? obj.args;
+    actions.push({
+      type: "tool_start",
+      id,
+      name,
+      label: summarizeToolCallLabel(name, params),
+      input: stringifyMaybe(params),
+    });
+    return actions;
+  }
+
+  if (type === "status") {
+    const phase = typeof obj.phase === "string" ? obj.phase : "";
+    if (phase === "turn_start") {
+      actions.push({ type: "turn_start" });
+    } else if (phase === "step_end" && obj.usage) {
+      const usage = extractUsageObject(obj.usage, topModel);
+      if (usage) actions.push({ type: "usage", usage });
+    } else if (phase === "turn_end") {
+      const reason = asRecord(obj.reason);
+      if (reason?.kind === "error") {
+        const msg = unwrapStructuredError(reason.error ?? reason);
+        if (msg) actions.push({ type: "error", message: msg, raw: trimmed });
+      }
+    }
+    return actions;
+  }
+
+  if (type === "final") {
+    if (topSessionId) actions.push({ type: "session", sessionId: topSessionId, model: topModel });
+    const reason = asRecord(obj.reason);
+    if (reason?.kind === "error") {
+      const msg = unwrapStructuredError(reason.error ?? reason);
+      if (msg) actions.push({ type: "error", message: msg, raw: trimmed });
+    } else if (typeof obj.text === "string" && obj.text.trim()) {
+      actions.push({ type: "final_result", text: obj.text.trim() });
+    }
     return actions;
   }
 
@@ -790,9 +851,10 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
   }
 
   if (type === "tool_result") {
-    const id = typeof obj.tool_id === "string" ? obj.tool_id
-      : typeof obj.tool_use_id === "string" ? obj.tool_use_id
-        : typeof obj.id === "string" ? obj.id : "";
+    const id = typeof obj.callId === "string" ? obj.callId
+      : typeof obj.tool_id === "string" ? obj.tool_id
+        : typeof obj.tool_use_id === "string" ? obj.tool_use_id
+          : typeof obj.id === "string" ? obj.id : "";
     const isError = obj.status === "error" || obj.status === "failed" || obj.is_error === true;
     const output = extractToolResultContent(obj.output ?? obj.result ?? obj.content);
     if (id) {
@@ -888,7 +950,8 @@ export function classifyToolExecution(tool: ToolExecution, fallbackOrder: number
   // 2. File change / edit / write
   if (lower === "file_change" || lower === "edit" || lower === "multiedit" || lower === "write"
     || lower === "notebookedit" || lower === "write_file" || lower === "replace"
-    || lower === "edit_file" || lower === "create_file" || lower === "delete_file" || lower === "apply_patch") {
+    || lower === "edit_file" || lower === "create_file" || lower === "delete_file" || lower === "apply_patch"
+    || lower === "str_replace_editor" || lower === "str_replace_based_edit_tool" || lower === "fs_write") {
     let files = normalizeFileChanges(parsedInput?.changes ?? parsedOutput?.changes);
     if (files.length === 0) {
       const targetPath = typeof parsedInput?.file_path === "string" ? parsedInput.file_path
@@ -896,7 +959,7 @@ export function classifyToolExecution(tool: ToolExecution, fallbackOrder: number
           : typeof parsedInput?.notebook_path === "string" ? parsedInput.notebook_path : "";
       if (targetPath) {
         const kind: FileChangeItem["kind"] =
-          lower === "write" || lower === "write_file" || lower === "create_file" ? "add"
+          lower === "write" || lower === "write_file" || lower === "create_file" || lower === "fs_write" ? "add"
             : lower === "delete_file" ? "delete" : "update";
         files = [{ path: targetPath, kind }];
       }
@@ -924,10 +987,10 @@ export function classifyToolExecution(tool: ToolExecution, fallbackOrder: number
   }
 
   // 3. File read / workspace search
-  if (lower === "read" || lower === "read_file" || lower === "view_file"
+  if (lower === "read" || lower === "read_file" || lower === "view_file" || lower === "fs_read"
     || lower === "grep" || lower === "search_file_content" || lower === "glob"
-    || lower === "find_files" || lower === "ls" || lower === "list_directory") {
-    const isSearch = lower === "grep" || lower === "search_file_content" || lower === "glob" || lower === "find_files";
+    || lower === "find_files" || lower === "ls" || lower === "list_directory" || lower === "fs_search") {
+    const isSearch = lower === "grep" || lower === "search_file_content" || lower === "glob" || lower === "find_files" || lower === "fs_search";
     const isList = lower === "ls" || lower === "list_directory";
     const target = typeof parsedInput?.pattern === "string" ? parsedInput.pattern
       : typeof parsedInput?.query === "string" ? parsedInput.query
@@ -981,7 +1044,7 @@ export function classifyToolExecution(tool: ToolExecution, fallbackOrder: number
   }
 
   // 5. Plan / checklist
-  if (lower === "todo_list" || lower === "todowrite" || lower === "plan" || lower === "update_plan") {
+  if (lower === "todo_list" || lower === "todowrite" || lower === "todo_write" || lower === "plan" || lower === "update_plan") {
     const planItems = normalizePlanItems(
       parsedOutput?.items ?? parsedOutput?.todos ?? parsedInput?.todos ?? parsedInput?.items,
     );
