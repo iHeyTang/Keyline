@@ -39,7 +39,6 @@ import {
   type FirstAgentPayload,
 } from "./OnboardingFlow";
 import {
-  providerDisplayLabel,
   readAgentModelOverride,
   withAgentModelOverride,
 } from "./runtime-provider-picker";
@@ -1801,12 +1800,6 @@ export function AgentWorkspaceWindow({
                         const runProvider = (run.runtimeProviderId ? providersById.get(run.runtimeProviderId) : undefined)
                           ?? (run.runtimeKind === "builtin_api" ? providersById.get("builtin-api") : undefined)
                           ?? (agentProvider && (!run.runtimeKind || agentProvider.kind === run.runtimeKind) ? agentProvider : undefined);
-                        const fallbackEngineLabel = run.runtimeKind === "acp_local"
-                          ? "ACP 引擎"
-                          : run.runtimeKind === "cli_process"
-                            ? "本地 CLI"
-                            : "内置 API";
-                        const engineBadgeLabel = runProvider ? providerDisplayLabel(runProvider) : fallbackEngineLabel;
                         const runMatters = mattersBySourceRun.get(run.id) ?? [];
                         const runDocs = docsBySourceRun.get(run.id) ?? [];
                         const logs = logsByRun[run.id];
@@ -1840,29 +1833,27 @@ export function AgentWorkspaceWindow({
 
                             {hasAssistantTurn && (
                               <div className="agent-reply pp-assistant-turn" aria-label={runAgent?.name ?? "智能体"}>
-                                <div className="pp-assistant-header">
-                                  <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(runAgent)} aria-hidden="true">
-                                    <span>{runAgent ? agentCode(runAgent) : "AI"}</span>
-                                  </span>
-                                  <strong className="pp-assistant-name">{runAgent?.name ?? "智能体"}</strong>
-                                  <span className="pp-assistant-runtime">{engineBadgeLabel}</span>
-                                  {run.status === "running" && visibleReplies.length > 0 && (
-                                    <span className="pp-trace-dot" aria-label="回复生成中" title="回复生成中" />
-                                  )}
-                                  {visibleReplies.length === 0 && run.status !== "running" && (
-                                    <time className="pp-msg-rel-time pp-assistant-head-time">
-                                      {formatRelativeDay(run.updatedAt || run.createdAt)}
-                                    </time>
-                                  )}
-                                </div>
-
                                 <RunExecutionTrace
                                   run={run}
                                   provider={runProvider}
                                   cliLogs={logs}
                                   finalReplyText={combinedReplyText}
+                                  hasVisibleReply={visibleReplies.length > 0}
                                   onLoadLogs={loadRunLogs}
                                   onOpenLink={openExternalLink}
+                                  headerLeading={(
+                                    <>
+                                      <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(runAgent)} aria-hidden="true">
+                                        <span>{runAgent ? agentCode(runAgent) : "AI"}</span>
+                                      </span>
+                                      <strong className="pp-assistant-name">{runAgent?.name ?? "智能体"}</strong>
+                                    </>
+                                  )}
+                                  headerTrailing={visibleReplies.length === 0 && run.status !== "running" ? (
+                                    <time className="pp-msg-rel-time pp-assistant-head-time">
+                                      {formatRelativeDay(run.updatedAt || run.createdAt)}
+                                    </time>
+                                  ) : undefined}
                                 />
 
                                 {visibleReplies.map((msg) => (
@@ -1977,9 +1968,11 @@ export function AgentWorkspaceWindow({
                                 {run.status === "failed" && (
                                   <div className="agent-run-outcome"><AgentRunError error={run.error} /></div>
                                 )}
-                                {(run.status === "stopped" || run.status === "interrupted") && (
+                                {(run.status === "stopped" || run.status === "interrupted")
+                                  && visibleReplies.length === 0
+                                  && run.error?.trim() && (
                                   <div className="agent-run-outcome" role="status">
-                                    {run.error || (run.status === "stopped" ? "已停止" : "上次运行已中断")}
+                                    {run.error.trim()}
                                   </div>
                                 )}
                               </div>

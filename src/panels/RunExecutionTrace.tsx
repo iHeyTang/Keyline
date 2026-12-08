@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button } from "../../packages/ui/index.js";
 import type { Run, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
@@ -19,10 +19,19 @@ export interface RunExecutionTraceProps {
   provider?: RuntimeProviderRecord;
   cliLogs?: CliLogEntry[];
   finalReplyText?: string;
+  hasVisibleReply?: boolean;
   onLoadLogs?: (runId: string) => void;
   onOpenLink: (url: string) => void;
   /** Only enabled in Task X-Ray / Inspector drawers where raw diagnostic logs are useful */
   showDiagnostics?: boolean;
+  /**
+   * Optional inline header prefix (e.g. avatar + agent name).
+   * When provided, all run statuses and the trace toggle render inline after it
+   * on a single header row, with any expanded step rail directly beneath.
+   */
+  headerLeading?: ReactNode;
+  /** Optional trailing header slot (e.g. timestamp when no reply body exists) */
+  headerTrailing?: ReactNode;
 }
 
 function StepGlyph({ kind }: { kind: ExecutionStepKind }) {
@@ -353,21 +362,29 @@ export function RunExecutionTrace({
   run,
   cliLogs,
   finalReplyText,
+  hasVisibleReply,
   onLoadLogs,
   onOpenLink,
   showDiagnostics = false,
+  headerLeading,
+  headerTrailing,
 }: RunExecutionTraceProps) {
   const running = run.status === "running";
+  const hasReply = hasVisibleReply ?? Boolean(finalReplyText?.trim());
+  const answeringWithText = running && hasReply;
+  const showLiveWorking = running && !answeringWithText;
+  const showAnsweringPulse = running && answeringWithText;
   const [now, setNow] = useState(Date.now);
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const [showRawLogs, setShowRawLogs] = useState(false);
   const requestedLogsRef = useRef(false);
 
   useEffect(() => {
-    if (!running) return;
+    if (!showLiveWorking) return;
+    setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [running]);
+  }, [showLiveWorking]);
 
   const trace = useMemo(
     () => buildRunExecutionTrace(run, cliLogs, finalReplyText),
@@ -413,31 +430,138 @@ export function RunExecutionTrace({
     [trace.steps, run.status, showDiagnostics],
   );
 
-  const hasReplyContent = Boolean(finalReplyText?.trim());
-  const answeringWithText = running && (run.phase === "answer" || hasReplyContent);
   const meaningful = hasMeaningfulExecutionSteps(trace, run.status);
-
-  // Once reply text is already visible and there were no real execution steps,
-  // don't render a redundant "正在回复" bar above the answer (prevents visual clutter & layout jump).
-  if (answeringWithText && visibleSteps.length === 0 && !(showDiagnostics && trace.hasRawLogs)) {
-    return null;
-  }
-
-  // In normal chat: hide completely when finished with zero actual reasoning/tool/command steps!
-  if (!running && !meaningful && !(showDiagnostics && trace.hasRawLogs)) {
-    return null;
-  }
-
-  const effectiveRunForSummary = answeringWithText ? { ...run, phase: "answer" as const } : run;
-  const summaryText = summarizeExecutionTrace(effectiveRunForSummary, trace, now);
   const canExpand = visibleSteps.length > 0 || (showDiagnostics && trace.hasRawLogs);
-  const showLiveDot = running && !answeringWithText;
-  const open = canExpand
-    ? (manualOpen !== null ? manualOpen : showLiveDot && visibleSteps.length > 0)
+  const showTraceTrigger = showLiveWorking
+    || (canExpand && (answeringWithText || (!running && (meaningful || (showDiagnostics && trace.hasRawLogs)))));
+
+  const effectiveRunForSummary = answeringWithText
+    ? { ...run, phase: "answer" as const }
+    : (showLiveWorking && run.phase === "answer" ? { ...run, phase: "thinking" as const } : run);
+  const summaryText = showTraceTrigger ? summarizeExecutionTrace(effectiveRunForSummary, trace, now) : "";
+  const open = showTraceTrigger && canExpand
+    ? (manualOpen !== null ? manualOpen : showLiveWorking && visibleSteps.length > 0)
     : false;
+  const rawLogLines = cliLogs ?? [];
+
+  const handleToggleOpen = () => {
+    const next = !open;
+    setManualOpen(next);
+    if (next && showDiagnostics && onLoadLogs && cliLogs === undefined && trace.hasRawLogs) {
+      requestedLogsRef.current = true;
+      onLoadLogs(run.id);
+    }
+  };
+
+  const railNode = open && canExpand ? (
+    <div className="pp-trace-rail">
+      {visibleSteps.length > 0 && (
+        <ol className="pp-trace-list" role="list" aria-label="执行步骤">
+          {visibleSteps.map((step) => (
+            <TraceStepItem
+              key={step.id}
+              runId={run.id}
+              step={step}
+              onOpenLink={onOpenLink}
+            />
+          ))}
+        </ol>
+      )}
+
+      {showDiagnostics && trace.hasRawLogs && (
+        <div className="pp-trace-diag">
+          <button
+            type="button"
+            className="pp-trace-more-btn"
+            onClick={() => {
+              const next = !showRawLogs;
+              setShowRawLogs(next);
+              if (next && onLoadLogs && cliLogs === undefined) {
+                requestedLogsRef.current = true;
+                onLoadLogs(run.id);
+              }
+            }}
+          >
+            {showRawLogs ? "收起原始日志" : `查看原始日志 (${trace.rawLogCount})`}
+          </button>
+          {showRawLogs && (
+            cliLogs === undefined ? (
+              <div className="pp-trace-muted">正在读取…</div>
+            ) : rawLogLines.length > 0 ? (
+              <pre className="pp-trace-pre pp-trace-pre-muted">
+                {rawLogLines.map((l) => `[${l.stream}] ${stripAnsi(l.line)}`).join("\n")}
+              </pre>
+            ) : null
+          )}
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  if (headerLeading) {
+    const terminalStatusLabel = run.status === "failed"
+      ? "运行失败"
+      : run.status === "stopped"
+        ? "已停止"
+        : run.status === "interrupted"
+          ? "已中断"
+          : undefined;
+    const terminalTitle = run.status === "interrupted" && run.error?.trim() ? run.error.trim() : undefined;
+
+    return (
+      <div
+        className="pp-trace pp-trace-with-header"
+        data-open={open || undefined}
+        data-running={showLiveWorking || undefined}
+      >
+        <div className="pp-assistant-header">
+          {headerLeading}
+          {terminalStatusLabel && (
+            <span
+              className="pp-assistant-status"
+              data-tone={run.status === "failed" ? "failed" : "muted"}
+              role="status"
+              title={terminalTitle}
+            >
+              {terminalStatusLabel}
+            </span>
+          )}
+          {showTraceTrigger && (
+            canExpand ? (
+              <button
+                type="button"
+                className="pp-trace-trigger"
+                aria-expanded={open}
+                onClick={handleToggleOpen}
+              >
+                {showLiveWorking && <span className="pp-trace-dot" aria-hidden="true" />}
+                <span className="pp-trace-summary">{summaryText}</span>
+                <span className="pp-trace-chev" data-open={open || undefined} aria-hidden="true">›</span>
+              </button>
+            ) : (
+              <span className="pp-trace-live-inline" role="status" aria-live="polite">
+                <span className="pp-trace-dot" aria-hidden="true" />
+                <span className="pp-trace-live-text">{summaryText}</span>
+              </span>
+            )
+          )}
+          {showAnsweringPulse && (
+            <span className="pp-trace-dot" aria-label="回复生成中" title="回复生成中" />
+          )}
+          {headerTrailing}
+        </div>
+        {railNode}
+      </div>
+    );
+  }
+
+  // Standalone mode (Task X-Ray / Inspector): hide when nothing to display
+  if (!showTraceTrigger) {
+    return null;
+  }
 
   // Running with no real steps yet (and no reply text yet): plain non-expandable status line, no chevron
-  if (showLiveDot && !canExpand) {
+  if (showLiveWorking && !canExpand) {
     return (
       <div className="pp-trace pp-trace-live-only" role="status" aria-live="polite">
         <span className="pp-trace-dot" aria-hidden="true" />
@@ -446,72 +570,19 @@ export function RunExecutionTrace({
     );
   }
 
-  const rawLogLines = cliLogs ?? [];
-
   return (
-    <div className="pp-trace" data-open={open || undefined} data-running={showLiveDot || undefined}>
+    <div className="pp-trace" data-open={open || undefined} data-running={showLiveWorking || undefined}>
       <button
         type="button"
         className="pp-trace-trigger"
         aria-expanded={open}
-        onClick={() => {
-          const next = !open;
-          setManualOpen(next);
-          if (next && showDiagnostics && onLoadLogs && cliLogs === undefined && trace.hasRawLogs) {
-            requestedLogsRef.current = true;
-            onLoadLogs(run.id);
-          }
-        }}
+        onClick={handleToggleOpen}
       >
-        {showLiveDot && <span className="pp-trace-dot" aria-hidden="true" />}
+        {showLiveWorking && <span className="pp-trace-dot" aria-hidden="true" />}
         <span className="pp-trace-summary">{summaryText}</span>
         <span className="pp-trace-chev" data-open={open || undefined} aria-hidden="true">›</span>
       </button>
-
-      {open && (
-        <div className="pp-trace-rail">
-          {visibleSteps.length > 0 && (
-            <ol className="pp-trace-list" role="list" aria-label="执行步骤">
-              {visibleSteps.map((step) => (
-                <TraceStepItem
-                  key={step.id}
-                  runId={run.id}
-                  step={step}
-                  onOpenLink={onOpenLink}
-                />
-              ))}
-            </ol>
-          )}
-
-          {showDiagnostics && trace.hasRawLogs && (
-            <div className="pp-trace-diag">
-              <button
-                type="button"
-                className="pp-trace-more-btn"
-                onClick={() => {
-                  const next = !showRawLogs;
-                  setShowRawLogs(next);
-                  if (next && onLoadLogs && cliLogs === undefined) {
-                    requestedLogsRef.current = true;
-                    onLoadLogs(run.id);
-                  }
-                }}
-              >
-                {showRawLogs ? "收起原始日志" : `查看原始日志 (${trace.rawLogCount})`}
-              </button>
-              {showRawLogs && (
-                cliLogs === undefined ? (
-                  <div className="pp-trace-muted">正在读取…</div>
-                ) : rawLogLines.length > 0 ? (
-                  <pre className="pp-trace-pre pp-trace-pre-muted">
-                    {rawLogLines.map((l) => `[${l.stream}] ${stripAnsi(l.line)}`).join("\n")}
-                  </pre>
-                ) : null
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      {railNode}
     </div>
   );
 }
