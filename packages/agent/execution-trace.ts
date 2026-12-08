@@ -712,8 +712,12 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
   }
 
   if (type === "text") {
-    if (typeof obj.text === "string" && obj.text) {
-      actions.push({ type: "text_delta", text: obj.text, isAgentMessage: true });
+    const partText = asRecord(obj.part)?.text;
+    const text = typeof obj.text === "string" && obj.text
+      ? obj.text
+      : (typeof partText === "string" && partText ? partText : "");
+    if (text) {
+      actions.push({ type: "text_delta", text, isAgentMessage: true });
     }
     return actions;
   }
@@ -809,14 +813,6 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
     const cost = asNumber(part?.cost ?? obj.cost);
     const usage = extractUsageObject(part?.tokens ?? obj.tokens ?? obj.usage, topModel, cost);
     if (usage) actions.push({ type: "usage", usage });
-    return actions;
-  }
-
-  if (type === "text" && asRecord(obj.part)) {
-    const partText = asRecord(obj.part)?.text;
-    if (typeof partText === "string" && partText) {
-      actions.push({ type: "text_delta", text: partText, isAgentMessage: true });
-    }
     return actions;
   }
 
