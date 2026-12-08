@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Button, Switch } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Switch } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import type {
   AgentProfile, ApprovalRequest, DecisionOption, GoalRecord,
@@ -270,6 +270,8 @@ export function GoalsTasksView({
   agents,
   schedules,
   approvals,
+  agentFilter = "all",
+  onAgentFilterChange,
   onOpenMatterXray,
   onResolveApproval,
   onOpenNewGoal,
@@ -285,6 +287,8 @@ export function GoalsTasksView({
   agents: AgentProfile[];
   schedules: TaskSchedule[];
   approvals: ApprovalRequest[];
+  agentFilter?: string;
+  onAgentFilterChange?: (agentId: string) => void;
   onOpenMatterXray: (rootTaskId: string, tab?: "overview" | "dag" | "handoff") => void;
   onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
   onOpenNewGoal: () => void;
@@ -297,7 +301,11 @@ export function GoalsTasksView({
 }) {
   const [phaseFilter, setPhaseFilter] = useState<"all" | "active" | "completed" | "scheduled">("all");
   const [goalFilter, setGoalFilter] = useState<string>("all");
+  const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
   const [expandedMatters, setExpandedMatters] = useState<Set<string>>(() => new Set());
+
+  const currentAgentFilter = onAgentFilterChange ? agentFilter : localAgentFilter;
+  const setCurrentAgentFilter = onAgentFilterChange ?? setLocalAgentFilter;
 
   const toggleMatterExpanded = (matterId: string) => {
     setExpandedMatters((prev) => {
@@ -309,7 +317,13 @@ export function GoalsTasksView({
   };
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
   const goalsById = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals]);
+
+  const effectiveAgentFilter = currentAgentFilter !== "all" && activeAgents.some((a) => a.id === currentAgentFilter)
+    ? currentAgentFilter
+    : "all";
+  const activeFilterAgent = effectiveAgentFilter !== "all" ? agentsById.get(effectiveAgentFilter) : undefined;
 
   const isActiveMatter = (m: MatterSummary) => (
     m.matterPhase === "triaged"
@@ -321,17 +335,34 @@ export function GoalsTasksView({
     || m.pendingDecisionCount > 0
   );
 
+  const agentScopedMatters = useMemo(() => {
+    if (effectiveAgentFilter === "all") return matters;
+    return matters.filter(
+      (m) => m.ownerAgentId === effectiveAgentFilter || m.collaboratorIds.includes(effectiveAgentFilter),
+    );
+  }, [matters, effectiveAgentFilter]);
+
+  const filteredSchedules = useMemo(() => {
+    if (effectiveAgentFilter === "all") return schedules;
+    return schedules.filter((s) => s.targetAgentId === effectiveAgentFilter);
+  }, [schedules, effectiveAgentFilter]);
+
+  const filteredApprovals = useMemo(() => {
+    if (effectiveAgentFilter === "all") return approvals;
+    return approvals.filter((ap) => ap.agentId === effectiveAgentFilter);
+  }, [approvals, effectiveAgentFilter]);
+
   const activeCount = useMemo(
-    () => matters.filter((m) => isActiveMatter(m)).length,
-    [matters],
+    () => agentScopedMatters.filter((m) => isActiveMatter(m)).length,
+    [agentScopedMatters],
   );
 
-  const filteredMatters = useMemo(() => matters.filter((m) => {
+  const filteredMatters = useMemo(() => agentScopedMatters.filter((m) => {
     if (goalFilter !== "all" && m.task.goalId !== goalFilter) return false;
     if (phaseFilter === "active") return isActiveMatter(m);
     if (phaseFilter === "completed") return m.matterPhase === "completed" || m.matterPhase === "cancelled";
     return true;
-  }), [matters, phaseFilter, goalFilter]);
+  }), [agentScopedMatters, phaseFilter, goalFilter]);
 
   const activeGoal = goalFilter !== "all" ? goalsById.get(goalFilter) : undefined;
 
@@ -354,7 +385,7 @@ export function GoalsTasksView({
               ["all", "全部", 0],
               ["active", "进行中", activeCount],
               ["completed", "已完成", 0],
-              ["scheduled", "定时任务", schedules.length],
+              ["scheduled", "定时任务", filteredSchedules.length],
             ] as const).map(([key, label, count]) => (
               <button
                 key={key}
@@ -370,21 +401,38 @@ export function GoalsTasksView({
             ))}
           </div>
 
-          {activeGoal && (
-            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-              <button type="button" className="pp-text-link" onClick={() => onEditGoal(activeGoal)}>编辑目标</button>
-              <button type="button" className="pp-text-link" onClick={() => onToggleGoalStatus(activeGoal)}>
-                {activeGoal.status === "completed" ? "重启" : "标记完成"}
-              </button>
-              <button type="button" className="pp-text-link" data-destructive="true" onClick={() => {
-                onDeleteGoal(activeGoal.id);
-                setGoalFilter("all");
-              }}>
-                删除
-              </button>
-              <button type="button" className="pp-text-link" onClick={() => setGoalFilter("all")}>清除筛选</button>
-            </div>
-          )}
+          <div className="pp-subnav-tools">
+            {activeGoal && (
+              <>
+                <button type="button" className="pp-text-link" onClick={() => onEditGoal(activeGoal)}>编辑目标</button>
+                <button type="button" className="pp-text-link" onClick={() => onToggleGoalStatus(activeGoal)}>
+                  {activeGoal.status === "completed" ? "重启" : "标记完成"}
+                </button>
+                <button type="button" className="pp-text-link" data-destructive="true" onClick={() => {
+                  onDeleteGoal(activeGoal.id);
+                  setGoalFilter("all");
+                }}>
+                  删除
+                </button>
+                <button type="button" className="pp-text-link" onClick={() => setGoalFilter("all")}>清除目标</button>
+              </>
+            )}
+            {activeAgents.length > 0 && (
+              <CapsuleSelect
+                variant="compact"
+                className="pp-subnav-select"
+                aria-label="按伙伴筛选任务"
+                selectedLabel={activeFilterAgent ? activeFilterAgent.name : "全部伙伴"}
+                value={effectiveAgentFilter}
+                onChange={(e) => setCurrentAgentFilter(e.target.value)}
+              >
+                <option value="all">全部伙伴</option>
+                {activeAgents.map((ag) => (
+                  <option key={ag.id} value={ag.id}>{ag.name}</option>
+                ))}
+              </CapsuleSelect>
+            )}
+          </div>
         </div>
 
         {/* Optional Lightweight Goal Filter Chips (Only Rendered When User Created Goals) */}
@@ -413,13 +461,22 @@ export function GoalsTasksView({
         {phaseFilter === "scheduled" ? (
           <div className="pp-scroll">
             <div className="pp-scroll-centered">
-              {schedules.length === 0 ? (
+              {filteredSchedules.length === 0 ? (
                 <div className="pp-empty-note">
-                  暂无定时任务。点击右上角「+ 新建定时任务」配置例行自动执行。
+                  {activeFilterAgent ? (
+                    <>
+                      <span>「{activeFilterAgent.name}」暂无定时任务。</span>
+                      <button type="button" className="pp-text-link pp-empty-note-action" onClick={() => setCurrentAgentFilter("all")}>
+                        查看全部伙伴
+                      </button>
+                    </>
+                  ) : (
+                    "暂无定时任务。点击右上角「+ 新建定时任务」配置例行自动执行。"
+                  )}
                 </div>
               ) : (
                 <div className="pp-section-card">
-                  {schedules.map((s) => {
+                  {filteredSchedules.map((s) => {
                     const target = s.targetAgentId ? agentsById.get(s.targetAgentId) : undefined;
                     return (
                       <div key={s.id} className="pp-list-row">
@@ -449,10 +506,10 @@ export function GoalsTasksView({
         ) : (
           <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: "auto" }}>
             {/* Pending Decisions (Rendered at Top When Attention Is Needed) */}
-            {approvals.length > 0 && (phaseFilter === "all" || phaseFilter === "active") && (
+            {filteredApprovals.length > 0 && (phaseFilter === "all" || phaseFilter === "active") && (
               <div style={{ padding: "16px 32px 8px" }}>
                 <div className="pp-decision-stack">
-                  {approvals.map((ap) => (
+                  {filteredApprovals.map((ap) => (
                     <DecisionCard
                       key={ap.id}
                       approval={ap}
@@ -467,7 +524,16 @@ export function GoalsTasksView({
 
             {filteredMatters.length === 0 ? (
               <div className="pp-empty-note" style={{ marginTop: 32 }}>
-                暂无任务。点击左侧「新建任务」或在「对话」中交代需求。
+                {activeFilterAgent ? (
+                  <>
+                    <span>「{activeFilterAgent.name}」暂无参与的任务。</span>
+                    <button type="button" className="pp-text-link pp-empty-note-action" onClick={() => setCurrentAgentFilter("all")}>
+                      查看全部任务
+                    </button>
+                  </>
+                ) : (
+                  "暂无任务。点击左侧「新建任务」或在「对话」中交代需求。"
+                )}
               </div>
             ) : (
               <>

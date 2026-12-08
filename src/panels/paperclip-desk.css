@@ -489,6 +489,62 @@
   color: var(--pp-ink-faint);
 }
 
+.pp-header-menu-badge {
+  flex: none;
+  align-self: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pp-header-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--pp-hairline);
+}
+
+.pp-subnav-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.pp-subnav-select.keyline-select {
+  min-height: 26px;
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-empty-note-action {
+  margin-left: 6px;
+  color: var(--keyline-text-primary);
+}
+
+.pp-partner-hero-sub-link {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: inherit;
+  cursor: pointer;
+  transition: color 100ms ease;
+}
+
+.pp-partner-hero-sub-link:hover {
+  color: var(--keyline-text-primary);
+}
+
 /* Floating Inset Rounded Sidebar Card (macOS System Settings Grammar) */
 .pp-sidebar {
   position: relative;
