@@ -399,3 +399,63 @@ if (process.argv[2] === "models") {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("codex and dsh inject both keyline MCP and resolved partner external MCP servers", () => {
+  const extraServers = [
+    {
+      id: "playwright",
+      name: "Playwright",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@playwright/mcp@latest"],
+      env: { PLAYWRIGHT_HEADLESS: "1" },
+      enabled: true,
+    },
+    {
+      id: "remote-render",
+      name: "Render API",
+      transport: "http",
+      url: "https://render.example.com/mcp",
+      headers: { Authorization: "Bearer secret-tok" },
+      enabled: true,
+    },
+    {
+      id: "disabled-srv",
+      name: "Disabled",
+      transport: "stdio",
+      command: "noop",
+      enabled: false,
+    },
+  ];
+
+  const codexArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/codex",
+    provider: { preset: "codex", command: "/opt/homebrew/bin/codex" },
+    cfg: BUILTIN_CLI_PRESETS.codex.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    mcpEndpoint: SAMPLE_MCP,
+    extraMcpServers: extraServers,
+  });
+  assert.ok(codexArgs.includes('mcp_servers.keyline.url="http://127.0.0.1:43210/mcp"'));
+  assert.ok(codexArgs.includes('mcp_servers.playwright.command="npx"'));
+  assert.ok(codexArgs.includes('mcp_servers.playwright.args=["-y","@playwright/mcp@latest"]'));
+  assert.ok(codexArgs.includes('mcp_servers.playwright.env."PLAYWRIGHT_HEADLESS"="1"'));
+  assert.ok(codexArgs.includes('mcp_servers.remote-render.url="https://render.example.com/mcp"'));
+  assert.ok(codexArgs.includes('mcp_servers.remote-render.http_headers."Authorization"="Bearer secret-tok"'));
+  assert.equal(codexArgs.some((a) => a.includes("disabled-srv")), false);
+  assert.equal(codexArgs[codexArgs.length - 1], "-");
+
+  const dshYaml = buildDshRuntimePatchYaml(undefined, "darwin", undefined, {
+    keyline: { url: "http://127.0.0.1:43210/mcp", token: "tok-123" },
+    extraServers,
+  });
+  assert.match(dshYaml, /@deepseek-ai\/dsh-mcp-manager/);
+  assert.match(dshYaml, /keyline:/);
+  assert.match(dshYaml, /Authorization: "Bearer tok-123"/);
+  assert.match(dshYaml, /"playwright":/);
+  assert.match(dshYaml, /command: "npx"/);
+  assert.match(dshYaml, /"remote-render":/);
+  assert.match(dshYaml, /url: "https:\/\/render\.example\.com\/mcp"/);
+  assert.doesNotMatch(dshYaml, /disabled-srv/);
+});

@@ -1,0 +1,409 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
+import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
+import { AgentStore } from "./store.ts";
+import {
+  syncAgentSkillsToWorkspace,
+  writeWorkspaceMcpConfig,
+} from "./workspace-isolation.ts";
+import {
+  FIRST_AGENT_DEFAULT_EXTENSION_IDS,
+  FIRST_AGENT_DEFAULT_SKILL_IDS,
+  WorkspaceStore,
+} from "./workspace-store.ts";
+
+function tempDir(t, prefix = "keyline-cap-") {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function mcpPost(url, token, body) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, json: res.status === 200 ? await res.json() : null };
+}
+
+test("first agent in a new workspace gets default capability preset regardless of name; subsequent agents default to non-admin", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const org = store.workspace.upsertOrganization({ name: "影视工作室" });
+  const first = store.workspace.upsertAgent({
+    orgId: org.id,
+    name: "全能小助手",
+    description: "首位伙伴",
+    systemPrompt: "帮助推进工作",
+  });
+  assert.equal(first.isSecretary, true);
+  assert.equal(first.mcpPolicy.partnerAdmin, true);
+  assert.equal(first.mcpPolicy.team, true);
+  assert.equal(first.mcpPolicy.extensions, true);
+  assert.deepEqual(first.skillIds, [...FIRST_AGENT_DEFAULT_SKILL_IDS]);
+  assert.deepEqual(first.extensionIds, [...FIRST_AGENT_DEFAULT_EXTENSION_IDS]);
+
+  const second = store.workspace.upsertAgent({
+    orgId: org.id,
+    name: "动效导演",
+    description: "纯代码动效视频制作",
+    systemPrompt: "使用 Remotion 与 ffmpeg 制作片头",
+  });
+  assert.equal(Boolean(second.isSecretary), false);
+  assert.equal(second.mcpPolicy.partnerAdmin, false);
+  assert.deepEqual(second.skillIds, []);
+  assert.deepEqual(second.extensionIds, []);
+
+  // Any specialist can explicitly enable partnerAdmin later
+  const promoted = store.workspace.upsertAgent({
+    id: second.id,
+    name: second.name,
+    mcpPolicy: { ...second.mcpPolicy, partnerAdmin: true },
+  });
+  assert.equal(promoted.mcpPolicy.partnerAdmin, true);
+});
+
+test("shared external MCP catalog supports CRUD, per-agent binding via serverIds, and cleanup on delete", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const pw = store.workspace.upsertMcpServer({
+    id: "playwright",
+    name: "Playwright",
+    transport: "stdio",
+    command: "npx",
+    args: ["-y", "@playwright/mcp@latest"],
+    env: { PLAYWRIGHT_HEADLESS: "1" },
+  });
+  const render = store.workspace.upsertMcpServer({
+    id: "render-http",
+    name: "Render HTTP",
+    transport: "streamable_http",
+    url: "https://render.example.com/mcp",
+    headers: { Authorization: "Bearer tok-xyz" },
+  });
+  assert.equal(pw.id, "playwright");
+  assert.deepEqual(pw.envKeys, ["PLAYWRIGHT_HEADLESS"]);
+  assert.equal(render.transport, "streamable_http");
+  assert.equal(store.workspace.listMcpServers().length, 2);
+
+  const org = store.workspace.upsertOrganization({ name: "Shared MCP Org" });
+  const a1 = store.workspace.upsertAgent({
+    orgId: org.id,
+    name: "伙伴甲",
+    mcpPolicy: { serverIds: ["playwright", "render-http"] },
+  });
+  const a2 = store.workspace.upsertAgent({
+    orgId: org.id,
+    name: "伙伴乙",
+    mcpPolicy: { serverIds: ["playwright"] },
+  });
+
+  const resolved1 = store.workspace.resolveAgentMcpServers(a1);
+  assert.deepEqual(resolved1.map((s) => s.id), ["playwright", "render-http"]);
+  assert.equal(resolved1[1].transport, "http");
+  assert.equal(resolved1[1].headers?.Authorization, "Bearer tok-xyz");
+
+  const resolved2 = store.workspace.resolveAgentMcpServers(a2);
+  assert.deepEqual(resolved2.map((s) => s.id), ["playwright"]);
+
+  // Deleting a shared MCP server cleans dangling serverIds across all agents
+  assert.deepEqual(store.workspace.deleteMcpServer("playwright"), { deleted: true });
+  assert.deepEqual(store.workspace.getAgent(a1.id).mcpPolicy.serverIds ?? [], ["render-http"]);
+  assert.deepEqual(store.workspace.getAgent(a2.id).mcpPolicy.serverIds ?? [], []);
+});
+
+test("legacy mcp_servers table without env_json / headers_json migrates cleanly", (t) => {
+  const dir = tempDir(t);
+  const dbPath = join(dir, "legacy.sqlite");
+  const db = new DatabaseSync(dbPath);
+  t.after(() => db.close());
+
+  db.exec(`
+    CREATE TABLE mcp_servers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      transport TEXT NOT NULL CHECK(transport IN ('stdio', 'sse', 'streamable_http')),
+      command TEXT,
+      args_json TEXT NOT NULL DEFAULT '[]',
+      url TEXT,
+      env_keys_json TEXT NOT NULL DEFAULT '[]',
+      require_approval_on_write INTEGER NOT NULL DEFAULT 1 CHECK(require_approval_on_write IN (0, 1)),
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+      status TEXT NOT NULL DEFAULT 'disconnected',
+      last_synced_at INTEGER,
+      last_error TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    INSERT INTO mcp_servers (id, name, transport, command, created_at, updated_at)
+    VALUES ('legacy-srv', 'Legacy Server', 'stdio', 'npx', 1, 1);
+  `);
+
+  const ws = new WorkspaceStore(db, dir);
+  ws.initialize();
+  const list = ws.listMcpServers();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, "legacy-srv");
+  const updated = ws.upsertMcpServer({
+    id: "legacy-srv",
+    name: "Legacy Server",
+    transport: "stdio",
+    command: "npx",
+    env: { FOO: "bar" },
+  });
+  assert.equal(updated.env?.FOO, "bar");
+});
+
+test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed skills, and preserves user skills", (t) => {
+  const dir = tempDir(t);
+  const userSkillDir = join(dir, ".agents", "skills", "user-handwritten");
+  mkdirSync(userSkillDir, { recursive: true });
+  writeFileSync(join(userSkillDir, "SKILL.md"), "# User custom skill\n");
+
+  const skillA = {
+    id: "motion-director",
+    name: "动效导演",
+    description: "纯代码动效视频制作",
+    instructions: "## SOP\n1. Use Remotion + ffmpeg.",
+  };
+  const skillB = {
+    id: "audio-mastering",
+    name: "混音母带",
+    description: "配音与音量标准化",
+    instructions: "## Loudness\nTarget -14 LUFS.",
+  };
+
+  const firstSync = syncAgentSkillsToWorkspace(dir, [skillA, skillB]);
+  assert.equal(firstSync.length, 2);
+  assert.ok(existsSync(join(dir, ".agents", "skills", "motion-director", "SKILL.md")));
+  assert.ok(existsSync(join(dir, ".agents", "skills", "motion-director", ".keyline-managed")));
+  assert.match(readFileSync(join(dir, ".agents", "skills", "motion-director", "SKILL.md"), "utf8"), /Remotion/);
+
+  // Unbind skillB -> pruned automatically, while user-handwritten stays untouched
+  const secondSync = syncAgentSkillsToWorkspace(dir, [skillA]);
+  assert.equal(secondSync.length, 1);
+  assert.equal(existsSync(join(dir, ".agents", "skills", "audio-mastering")), false);
+  assert.equal(existsSync(join(userSkillDir, "SKILL.md")), true);
+
+  // Discover local filesystem skills from a custom root (alongside any default home skills)
+  const discovered = discoverLocalFilesystemSkills([join(dir, ".agents", "skills")]);
+  assert.ok(discovered.some((s) => s.id === "motion-director"));
+
+  // writeWorkspaceMcpConfig merges keyline + resolved external stdio & http MCP servers
+  const mcpPath = join(dir, "state", "mcp.json");
+  writeWorkspaceMcpConfig(
+    mcpPath,
+    { url: "http://127.0.0.1:9999/mcp", token: "tok", stdioBridgeCommand: "node", stdioBridgeArgs: ["bridge.mjs"] },
+    [
+      { id: "fs", transport: "stdio", command: "npx", args: ["-y", "fs-mcp"], env: { ROOT: "/tmp" }, enabled: true },
+      { id: "remote", transport: "http", url: "https://example.com/mcp", headers: { "X-Key": "1" }, enabled: true },
+    ],
+  );
+  const parsedMcp = JSON.parse(readFileSync(mcpPath, "utf8"));
+  assert.ok(parsedMcp.mcpServers.keyline);
+  assert.equal(parsedMcp.mcpServers.fs.command, "npx");
+  assert.equal(parsedMcp.mcpServers.remote.url, "https://example.com/mcp");
+});
+
+test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provisions skills, shared MCP, and seedFiles", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const org = store.workspace.upsertOrganization({ name: "测试团队" });
+  const adminAgent = store.workspace.upsertAgent({
+    orgId: org.id,
+    name: "一号伙伴",
+    description: "统筹与装配",
+  });
+  assert.equal(adminAgent.mcpPolicy.partnerAdmin, true);
+
+  const workerAgent = store.workspace.upsertAgent({
+    orgId: org.id,
+    name: "普通专员",
+    description: "执行专员",
+  });
+  assert.equal(workerAgent.mcpPolicy.partnerAdmin, false);
+
+  let matterChangedCount = 0;
+  const bridge = new LocalMcpBridge(store, {
+    hostCall: async () => ({}),
+    onTaskCreated: () => {},
+    onMailSent: () => {},
+    onSubmitReview: () => ({}),
+    requestApproval: async () => "approved",
+    onMatterChanged: () => { matterChangedCount += 1; },
+    listRunningAgentCounts: () => ({}),
+  });
+  t.after(() => bridge.close());
+
+  const taskDir = join(dir, "task");
+  const cwd = join(dir, "cwd");
+  mkdirSync(taskDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+
+  const workerRun = store.begin({
+    requestId: "cap-worker-run",
+    text: "list",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: workerAgent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "list");
+  const workerGrant = await bridge.issueToken({
+    runId: workerRun.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: workerAgent.id,
+    role: "worker",
+    agent: workerAgent,
+    taskDir,
+    cwd,
+  });
+
+  // Non-admin worker can read skill_list & mcp_server_list, but CANNOT call skill_upsert / mcp_server_upsert / team_upsert_agent
+  const workerTools = (await mcpPost(workerGrant.url, workerGrant.token, {
+    jsonrpc: "2.0", id: 1, method: "tools/list",
+  })).json.result.tools.map((x) => x.name);
+  assert.ok(workerTools.includes("skill_list"));
+  assert.ok(workerTools.includes("mcp_server_list"));
+  assert.equal(workerTools.includes("skill_upsert"), false);
+  assert.equal(workerTools.includes("mcp_server_upsert"), false);
+  assert.equal(workerTools.includes("team_upsert_agent"), false);
+
+  const deniedUpsert = await mcpPost(workerGrant.url, workerGrant.token, {
+    jsonrpc: "2.0", id: 2, method: "tools/call",
+    params: { name: "team_upsert_agent", arguments: { name: "非法", description: "d", systemPrompt: "p" } },
+  });
+  assert.match(deniedUpsert.json.error.message, /无权调用/);
+
+  // Admin agent provisions skill + shared MCP + new specialist partner + workspace seedFiles
+  const adminRun = store.begin({
+    requestId: "cap-admin-run",
+    text: "provision",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: adminAgent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "provision");
+  const adminGrant = await bridge.issueToken({
+    runId: adminRun.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: adminAgent.id,
+    role: "leader",
+    agent: adminAgent,
+    taskDir,
+    cwd,
+  });
+
+  const skillRes = await mcpPost(adminGrant.url, adminGrant.token, {
+    jsonrpc: "2.0", id: 10, method: "tools/call",
+    params: {
+      name: "skill_upsert",
+      arguments: {
+        id: "motion-video-director",
+        name: "代码动效与视频剪辑",
+        description: "使用 Remotion、Canvas 和 ffmpeg 制作可复现的代码动效视频。",
+        instructions: "## 工作流\n1. 先确定分辨率与帧率\n2. 编码生成并导出 MP4",
+      },
+    },
+  });
+  const savedSkill = JSON.parse(skillRes.json.result.content[0].text).skill;
+  assert.equal(savedSkill.id, "motion-video-director");
+
+  const mcpRes = await mcpPost(adminGrant.url, adminGrant.token, {
+    jsonrpc: "2.0", id: 11, method: "tools/call",
+    params: {
+      name: "mcp_server_upsert",
+      arguments: {
+        id: "ffmpeg-helper",
+        name: "FFmpeg Helper",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "ffmpeg-mcp"],
+        env: { SECRET_KEY: "super-secret" },
+      },
+    },
+  });
+  const savedMcp = JSON.parse(mcpRes.json.result.content[0].text).server;
+  assert.equal(savedMcp.id, "ffmpeg-helper");
+  assert.deepEqual(savedMcp.envKeys, ["SECRET_KEY"]);
+  assert.equal("env" in savedMcp, false);
+
+  // List MCP servers never leaks raw secrets
+  const mcpListRes = await mcpPost(workerGrant.url, workerGrant.token, {
+    jsonrpc: "2.0", id: 12, method: "tools/call",
+    params: { name: "mcp_server_list", arguments: {} },
+  });
+  const listedServers = JSON.parse(mcpListRes.json.result.content[0].text).servers;
+  assert.equal(listedServers[0].id, "ffmpeg-helper");
+  assert.equal("env" in listedServers[0], false);
+
+  // Create specialist partner with bound skill, extension whitelist, shared MCP, and scaffold seedFiles
+  const upsertRes = await mcpPost(adminGrant.url, adminGrant.token, {
+    jsonrpc: "2.0", id: 13, method: "tools/call",
+    params: {
+      name: "team_upsert_agent",
+      arguments: {
+        name: "动效导演",
+        roleTitle: "Motion Director",
+        description: "纯代码动效视频生成与剪辑专家",
+        systemPrompt: "遵循 motion-video-director 技能规范交付 MP4 与工程源码。",
+        skillIds: ["motion-video-director"],
+        extensionIds: ["keyline.calculator"],
+        mcpServerIds: ["ffmpeg-helper"],
+        seedFiles: [
+          { relativePath: "templates/intro.ts", content: "export const FPS = 30;\n" },
+        ],
+      },
+    },
+  });
+  const provisioned = JSON.parse(upsertRes.json.result.content[0].text);
+  assert.equal(provisioned.agent.name, "动效导演");
+  assert.deepEqual(provisioned.agent.skillIds, ["motion-video-director"]);
+  assert.deepEqual(provisioned.agent.extensionIds, ["keyline.calculator"]);
+  assert.deepEqual(provisioned.agent.mcpPolicy.serverIds, ["ffmpeg-helper"]);
+  assert.equal(provisioned.agent.mcpPolicy.partnerAdmin, false);
+  assert.equal(provisioned.syncedSkills.length, 1);
+  assert.ok(existsSync(provisioned.syncedSkills[0].path));
+  assert.equal(provisioned.seededFiles.length, 1);
+  assert.equal(readFileSync(provisioned.seededFiles[0].path, "utf8"), "export const FPS = 30;\n");
+  assert.ok(matterChangedCount >= 3);
+
+  // Path traversal in seedFiles is rejected
+  const badSeed = await mcpPost(adminGrant.url, adminGrant.token, {
+    jsonrpc: "2.0", id: 14, method: "tools/call",
+    params: {
+      name: "team_upsert_agent",
+      arguments: {
+        id: provisioned.agent.id,
+        name: "动效导演",
+        description: "d",
+        systemPrompt: "p",
+        seedFiles: [{ relativePath: "../escape.txt", content: "nope" }],
+      },
+    },
+  });
+  assert.match(badSeed.json.error.message, /上级目录|越出/);
+
+  // Helper sanity: buildSkillMarkdown produces valid frontmatter
+  const md = buildSkillMarkdown({
+    id: "test-skill",
+    name: "测试技能",
+    description: "一句话说明",
+    instructions: "# 正文",
+  });
+  assert.match(md, /^---\nname: "test-skill"\n/);
+  assert.match(md, /display-name: "测试技能"/);
+});

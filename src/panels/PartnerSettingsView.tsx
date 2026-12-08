@@ -1,10 +1,16 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, CapsuleSelect, Switch } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import type {
   AgentContextResource,
+  AgentMcpPolicy,
   AgentMemoryMode,
   AgentProfile,
+  LocalDiscoveredSkill,
+  McpServerRecord,
+  McpServerTransport,
   RuntimeProviderRecord,
+  ToolRegistryRecord,
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
@@ -12,6 +18,87 @@ import { DeskHeader } from "./DeskHeader";
 import { agentCode } from "./PaperclipViews";
 import { isExternalRuntimeProvider, readAgentModelOverride, withAgentModelOverride } from "./runtime-provider-picker";
 import { RuntimeEngineModelField } from "./RuntimeModelSelect";
+
+interface CatalogSkillSummary {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  source: "builtin" | "custom";
+}
+
+interface AgentWorkspaceInfo {
+  agentId: string;
+  workspaceDir: string;
+  personalWorkspaceDir?: string;
+}
+
+const FIRST_AGENT_DEFAULT_SKILLS = ["data-charts", "mermaid-diagrams"];
+
+function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
+  return invoke<T>("agent_workspace_rpc", { method, args });
+}
+
+function errorMessageText(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err && typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
+    return (err as { message: string }).message;
+  }
+  return "操作失败，请检查配置后重试。";
+}
+
+function parseKeyValueLines(raw: string, separator: "=" | ":"): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const idx = trimmed.indexOf(separator);
+    if (idx <= 0) continue;
+    const key = trimmed.slice(0, idx).trim();
+    const val = trimmed.slice(idx + 1).trim();
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+function formatKeyValueLines(record: Record<string, string> | undefined, separator: "=" | ":"): string {
+  if (!record) return "";
+  const glue = separator === ":" ? ": " : "=";
+  return Object.entries(record).map(([k, v]) => `${k}${glue}${v}`).join("\n");
+}
+
+function parseCliArgsText(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.includes("\n")) {
+    return trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  }
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "\"" | "'" | null = null;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+    } else if (ch === "\"" || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, idx) => item === b[idx]);
+}
 
 const WORKSPACE_POLICY_LABELS: Record<WorkspacePolicy, string> = {
   isolated_dir: "安全隔离（自动）",
@@ -93,6 +180,12 @@ interface PartnerDraft {
   workspacePolicy: WorkspacePolicy;
   memoryMode: AgentMemoryMode;
   defaultCwd: string;
+  skillIds: string[];
+  extensionIds: string[];
+  mcpTeam: boolean;
+  mcpExtensions: boolean;
+  mcpPartnerAdmin: boolean;
+  mcpServerIds: string[];
   ruleEnabled: boolean;
   ruleResources: AgentContextResource[];
   ruleExtensions: string;
@@ -112,6 +205,12 @@ function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): Partne
     workspacePolicy: agent.workspacePolicy === "shared" ? "shared" : "isolated_dir",
     memoryMode: agent.memoryMode ?? "read_global_write_private",
     defaultCwd: agent.defaultCwd ?? "",
+    skillIds: [...(agent.skillIds ?? [])],
+    extensionIds: [...(agent.extensionIds ?? ["*"])],
+    mcpTeam: agent.mcpPolicy?.team !== false,
+    mcpExtensions: agent.mcpPolicy?.extensions !== false,
+    mcpPartnerAdmin: Boolean(agent.mcpPolicy?.partnerAdmin ?? agent.isSecretary),
+    mcpServerIds: [...(agent.mcpPolicy?.serverIds ?? [])],
     ruleEnabled: agent.contextRules?.enabled !== false,
     ruleResources: [...(agent.contextRules?.resources ?? ["text"])],
     ruleExtensions: (agent.contextRules?.extensions ?? []).join(", "),
@@ -121,7 +220,7 @@ function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): Partne
   };
 }
 
-function emptyDraft(fallbackProviderId: string): PartnerDraft {
+function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDraft {
   return {
     name: "",
     roleTitle: "",
@@ -132,6 +231,12 @@ function emptyDraft(fallbackProviderId: string): PartnerDraft {
     workspacePolicy: "isolated_dir",
     memoryMode: "read_global_write_private",
     defaultCwd: "",
+    skillIds: isFirstAgent ? [...FIRST_AGENT_DEFAULT_SKILLS] : [],
+    extensionIds: ["*"],
+    mcpTeam: true,
+    mcpExtensions: true,
+    mcpPartnerAdmin: isFirstAgent,
+    mcpServerIds: [],
     ruleEnabled: true,
     ruleResources: ["text", "file"],
     ruleExtensions: "",
@@ -152,6 +257,12 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
     && a.workspacePolicy === b.workspacePolicy
     && a.memoryMode === b.memoryMode
     && a.defaultCwd === b.defaultCwd
+    && a.mcpTeam === b.mcpTeam
+    && a.mcpExtensions === b.mcpExtensions
+    && a.mcpPartnerAdmin === b.mcpPartnerAdmin
+    && sameStringList(a.skillIds, b.skillIds)
+    && sameStringList(a.extensionIds, b.extensionIds)
+    && sameStringList(a.mcpServerIds, b.mcpServerIds)
     && a.ruleEnabled === b.ruleEnabled
     && a.ruleExtensions === b.ruleExtensions
     && a.ruleKeywords === b.ruleKeywords
@@ -174,6 +285,9 @@ export interface PartnerSavePayload {
     workspacePolicy: WorkspacePolicy;
     memoryMode: AgentMemoryMode;
     systemPrompt: string;
+    skillIds: string[];
+    extensionIds: string[];
+    mcpPolicy: Partial<AgentMcpPolicy>;
     contextRules: {
       enabled: boolean;
       resources: AgentContextResource[];
@@ -237,7 +351,9 @@ export function PartnerSettingsView({
   const [activePresetId, setActivePresetId] = useState<string>("blank");
   const [searchQuery, setSearchQuery] = useState("");
   const [draft, setDraft] = useState<PartnerDraft>(() => (
-    !startInCreateMode && agents[0] ? draftFromAgent(agents[0], defaultProviderId) : emptyDraft(defaultProviderId)
+    !startInCreateMode && agents[0]
+      ? draftFromAgent(agents[0], defaultProviderId)
+      : emptyDraft(defaultProviderId, agents.length === 0)
   ));
   const [advancedRulesOpen, setAdvancedRulesOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -247,10 +363,82 @@ export function PartnerSettingsView({
   const [removing, setRemoving] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
+  // Shared catalogs (Skills, Keyline Tools, External MCP Servers) & Workspace info
+  const [catalogSkills, setCatalogSkills] = useState<CatalogSkillSummary[]>([]);
+  const [catalogTools, setCatalogTools] = useState<ToolRegistryRecord[]>([]);
+  const [catalogMcpServers, setCatalogMcpServers] = useState<McpServerRecord[]>([]);
+  const [workspaceInfo, setWorkspaceInfo] = useState<AgentWorkspaceInfo | null>(null);
+
+  // New Skill Modal
+  const [skillModalOpen, setSkillModalOpen] = useState(false);
+  const [skillIdInput, setSkillIdInput] = useState("");
+  const [skillNameInput, setSkillNameInput] = useState("");
+  const [skillDescInput, setSkillDescInput] = useState("");
+  const [skillBodyInput, setSkillBodyInput] = useState("");
+  const [skillSaving, setSkillSaving] = useState(false);
+  const [skillModalError, setSkillModalError] = useState<string | null>(null);
+
+  // Import Local Skills Modal
+  const [localSkillsOpen, setLocalSkillsOpen] = useState(false);
+  const [localSkillsLoading, setLocalSkillsLoading] = useState(false);
+  const [localSkills, setLocalSkills] = useState<LocalDiscoveredSkill[]>([]);
+  const [localSkillsQuery, setLocalSkillsQuery] = useState("");
+  const [importingSkillId, setImportingSkillId] = useState<string | null>(null);
+  const [localSkillsError, setLocalSkillsError] = useState<string | null>(null);
+
+  // Add / Edit Shared External MCP Server Modal
+  const [mcpModalOpen, setMcpModalOpen] = useState(false);
+  const [editingMcpId, setEditingMcpId] = useState<string | null>(null);
+  const [mcpIdInput, setMcpIdInput] = useState("");
+  const [mcpNameInput, setMcpNameInput] = useState("");
+  const [mcpTransportInput, setMcpTransportInput] = useState<McpServerTransport>("stdio");
+  const [mcpCommandInput, setMcpCommandInput] = useState("");
+  const [mcpArgsInput, setMcpArgsInput] = useState("");
+  const [mcpUrlInput, setMcpUrlInput] = useState("");
+  const [mcpEnvInput, setMcpEnvInput] = useState("");
+  const [mcpHeadersInput, setMcpHeadersInput] = useState("");
+  const [mcpSaving, setMcpSaving] = useState(false);
+  const [mcpModalError, setMcpModalError] = useState<string | null>(null);
+
   const selectedAgent = useMemo(
     () => (creating ? undefined : agents.find((a) => a.id === selectedId) ?? agents[0]),
     [agents, creating, selectedId],
   );
+
+  const refreshCatalogs = useCallback(async () => {
+    try {
+      const [skills, tools, mcpServers] = await Promise.all([
+        workspaceRpc<CatalogSkillSummary[]>("skills_list").catch(() => []),
+        workspaceRpc<ToolRegistryRecord[]>("tools_list", { enabledOnly: true }).catch(() => []),
+        workspaceRpc<McpServerRecord[]>("mcp_servers_list").catch(() => []),
+      ]);
+      setCatalogSkills(Array.isArray(skills) ? skills : []);
+      setCatalogTools(Array.isArray(tools) ? tools : []);
+      setCatalogMcpServers(Array.isArray(mcpServers) ? mcpServers : []);
+    } catch {
+      /* non-fatal catalog load */
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCatalogs();
+  }, [refreshCatalogs]);
+
+  useEffect(() => {
+    if (creating || !selectedAgent) {
+      setWorkspaceInfo(null);
+      return;
+    }
+    let cancelled = false;
+    void workspaceRpc<AgentWorkspaceInfo>("agent_workspace_info", { id: selectedAgent.id })
+      .then((info) => {
+        if (!cancelled) setWorkspaceInfo(info);
+      })
+      .catch(() => {
+        if (!cancelled) setWorkspaceInfo(null);
+      });
+    return () => { cancelled = true; };
+  }, [creating, selectedAgent?.id, selectedAgent?.updatedAt]);
 
   // Keep selectedId synchronized when agents list loads or changes
   useEffect(() => {
@@ -258,7 +446,7 @@ export function PartnerSettingsView({
     if (agents.length === 0) {
       setCreating(true);
       setActivePresetId("blank");
-      setDraft(emptyDraft(defaultProviderId));
+      setDraft(emptyDraft(defaultProviderId, true));
       setAdvancedRulesOpen(false);
       return;
     }
@@ -275,13 +463,13 @@ export function PartnerSettingsView({
     if (!startInCreateMode) return;
     setCreating(true);
     setActivePresetId("blank");
-    setDraft(emptyDraft(defaultProviderId));
+    setDraft(emptyDraft(defaultProviderId, agents.length === 0));
     setAdvancedRulesOpen(false);
     setMoreMenuOpen(false);
     setConfirmRemove(false);
     setSavedToast(false);
     onCreateModeEntered?.();
-  }, [startInCreateMode, defaultProviderId, onCreateModeEntered]);
+  }, [startInCreateMode, defaultProviderId, agents.length, onCreateModeEntered]);
 
   // Sync draft when switching selected partner or after backend save updates the agent
   const selectedAgentKey = selectedAgent
@@ -319,8 +507,8 @@ export function PartnerSettingsView({
   }, [moreMenuOpen]);
 
   const baselineDraft = useMemo(
-    () => (selectedAgent ? draftFromAgent(selectedAgent, defaultProviderId) : emptyDraft(defaultProviderId)),
-    [selectedAgent, defaultProviderId],
+    () => (selectedAgent ? draftFromAgent(selectedAgent, defaultProviderId) : emptyDraft(defaultProviderId, agents.length === 0)),
+    [selectedAgent, defaultProviderId, agents.length],
   );
   const isDirty = creating ? draft.name.trim().length > 0 : !sameDraft(draft, baselineDraft);
 
@@ -346,12 +534,12 @@ export function PartnerSettingsView({
   const handleStartCreate = useCallback(() => {
     setCreating(true);
     setActivePresetId("blank");
-    setDraft(emptyDraft(defaultProviderId));
+    setDraft(emptyDraft(defaultProviderId, agents.length === 0));
     setAdvancedRulesOpen(false);
     setMoreMenuOpen(false);
     setConfirmRemove(false);
     setSavedToast(false);
-  }, [defaultProviderId]);
+  }, [defaultProviderId, agents.length]);
 
   const handleSelectAgent = useCallback((agent: AgentProfile) => {
     setCreating(false);
@@ -380,7 +568,7 @@ export function PartnerSettingsView({
       if (agents[0]) {
         handleSelectAgent(agents[0]);
       } else {
-        setDraft(emptyDraft(defaultProviderId));
+        setDraft(emptyDraft(defaultProviderId, true));
       }
       return;
     }
@@ -414,6 +602,14 @@ export function PartnerSettingsView({
           workspacePolicy: draft.workspacePolicy,
           memoryMode: draft.memoryMode,
           systemPrompt: draft.systemPrompt.trim(),
+          skillIds: draft.skillIds,
+          extensionIds: draft.extensionIds,
+          mcpPolicy: {
+            team: draft.mcpTeam,
+            extensions: draft.mcpExtensions,
+            partnerAdmin: draft.mcpPartnerAdmin,
+            serverIds: draft.mcpServerIds,
+          },
           contextRules: {
             enabled: draft.ruleEnabled,
             resources: draft.ruleResources,
@@ -463,7 +659,7 @@ export function PartnerSettingsView({
         setSelectedId(remaining[0].id);
       } else {
         setCreating(true);
-        setDraft(emptyDraft(defaultProviderId));
+        setDraft(emptyDraft(defaultProviderId, true));
       }
     } finally {
       setRemoving(false);
@@ -486,6 +682,27 @@ export function PartnerSettingsView({
     draft.rulePromptTemplate.trim(),
   ].filter(Boolean).length;
 
+  const enabledSkills = useMemo(
+    () => catalogSkills.filter((skill) => skill.enabled),
+    [catalogSkills],
+  );
+  const enabledSkillIdSet = useMemo(
+    () => new Set(enabledSkills.map((s) => s.id)),
+    [enabledSkills],
+  );
+  const allowAllTools = draft.extensionIds.includes("*");
+
+  const filteredLocalSkills = useMemo(() => {
+    const q = localSkillsQuery.trim().toLowerCase();
+    if (!q) return localSkills;
+    return localSkills.filter((item) => (
+      item.id.toLowerCase().includes(q)
+      || item.name.toLowerCase().includes(q)
+      || item.description.toLowerCase().includes(q)
+      || item.sourceDir.toLowerCase().includes(q)
+    ));
+  }, [localSkills, localSkillsQuery]);
+
   const toggleResource = (res: AgentContextResource) => {
     setDraft((prev) => ({
       ...prev,
@@ -493,6 +710,200 @@ export function PartnerSettingsView({
         ? prev.ruleResources.filter((x) => x !== res)
         : [...prev.ruleResources, res],
     }));
+  };
+
+  const toggleSkill = (skillId: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      skillIds: prev.skillIds.includes(skillId)
+        ? prev.skillIds.filter((id) => id !== skillId)
+        : [...prev.skillIds, skillId],
+    }));
+  };
+
+  const toggleToolId = (toolId: string) => {
+    setDraft((prev) => {
+      const current = prev.extensionIds.filter((id) => id !== "*");
+      return {
+        ...prev,
+        extensionIds: current.includes(toolId)
+          ? current.filter((id) => id !== toolId)
+          : [...current, toolId],
+      };
+    });
+  };
+
+  const toggleMcpServer = (serverId: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      mcpServerIds: prev.mcpServerIds.includes(serverId)
+        ? prev.mcpServerIds.filter((id) => id !== serverId)
+        : [...prev.mcpServerIds, serverId],
+    }));
+  };
+
+  const openNewSkillModal = () => {
+    setSkillIdInput("");
+    setSkillNameInput("");
+    setSkillDescInput("");
+    setSkillBodyInput("");
+    setSkillModalError(null);
+    setSkillModalOpen(true);
+  };
+
+  const handleSaveNewSkill = async () => {
+    const id = skillIdInput.trim().toLowerCase();
+    const description = skillDescInput.trim();
+    const instructions = skillBodyInput.trim();
+    if (!id || !description || !instructions) {
+      setSkillModalError("请完整填写技能标识、简介和规范正文。");
+      return;
+    }
+    setSkillSaving(true);
+    setSkillModalError(null);
+    try {
+      const saved = await workspaceRpc<CatalogSkillSummary | { conflict: { id: string } }>("skill_upsert", {
+        id,
+        ...(skillNameInput.trim() ? { name: skillNameInput.trim() } : {}),
+        description,
+        instructions,
+        replace: true,
+      });
+      await refreshCatalogs();
+      const targetId = "conflict" in saved ? saved.conflict.id : saved.id;
+      setDraft((prev) => (
+        prev.skillIds.includes(targetId) ? prev : { ...prev, skillIds: [...prev.skillIds, targetId] }
+      ));
+      setSkillModalOpen(false);
+    } catch (err) {
+      setSkillModalError(errorMessageText(err));
+    } finally {
+      setSkillSaving(false);
+    }
+  };
+
+  const openLocalSkillsModal = async () => {
+    setLocalSkillsQuery("");
+    setLocalSkillsError(null);
+    setLocalSkillsOpen(true);
+    setLocalSkillsLoading(true);
+    try {
+      const found = await workspaceRpc<LocalDiscoveredSkill[]>("skills_discover_local");
+      setLocalSkills(Array.isArray(found) ? found : []);
+    } catch (err) {
+      setLocalSkills([]);
+      setLocalSkillsError(errorMessageText(err));
+    } finally {
+      setLocalSkillsLoading(false);
+    }
+  };
+
+  const handleImportLocalSkill = async (item: LocalDiscoveredSkill) => {
+    setImportingSkillId(item.id);
+    setLocalSkillsError(null);
+    try {
+      const imported = await workspaceRpc<CatalogSkillSummary | { conflict: { id: string } }>("skill_import", {
+        markdown: item.markdown,
+        replace: true,
+      });
+      await refreshCatalogs();
+      const targetId = "conflict" in imported ? imported.conflict.id : imported.id;
+      setDraft((prev) => (
+        prev.skillIds.includes(targetId) ? prev : { ...prev, skillIds: [...prev.skillIds, targetId] }
+      ));
+    } catch (err) {
+      setLocalSkillsError(errorMessageText(err));
+    } finally {
+      setImportingSkillId(null);
+    }
+  };
+
+  const openAddMcpModal = () => {
+    setEditingMcpId(null);
+    setMcpIdInput("");
+    setMcpNameInput("");
+    setMcpTransportInput("stdio");
+    setMcpCommandInput("");
+    setMcpArgsInput("");
+    setMcpUrlInput("");
+    setMcpEnvInput("");
+    setMcpHeadersInput("");
+    setMcpModalError(null);
+    setMcpModalOpen(true);
+  };
+
+  const openEditMcpModal = (srv: McpServerRecord) => {
+    setEditingMcpId(srv.id);
+    setMcpIdInput(srv.id);
+    setMcpNameInput(srv.name);
+    setMcpTransportInput(srv.transport);
+    setMcpCommandInput(srv.command ?? "");
+    setMcpArgsInput(srv.args.join(" "));
+    setMcpUrlInput(srv.url ?? "");
+    setMcpEnvInput(formatKeyValueLines(srv.env, "="));
+    setMcpHeadersInput(formatKeyValueLines(srv.headers, ":"));
+    setMcpModalError(null);
+    setMcpModalOpen(true);
+  };
+
+  const handleSaveMcpServer = async () => {
+    const name = mcpNameInput.trim();
+    if (!name) {
+      setMcpModalError("请填写外部 MCP 服务名称。");
+      return;
+    }
+    if (mcpTransportInput === "stdio" && !mcpCommandInput.trim()) {
+      setMcpModalError("stdio 协议需要填写启动命令（如 npx、uvx、node 等）。");
+      return;
+    }
+    if (mcpTransportInput !== "stdio" && !mcpUrlInput.trim()) {
+      setMcpModalError("HTTP / SSE 协议需要填写服务地址（http:// 或 https://）。");
+      return;
+    }
+    setMcpSaving(true);
+    setMcpModalError(null);
+    try {
+      const saved = await workspaceRpc<McpServerRecord>("mcp_server_upsert", {
+        ...(editingMcpId ? { id: editingMcpId } : (mcpIdInput.trim() ? { id: mcpIdInput.trim() } : {})),
+        name,
+        transport: mcpTransportInput,
+        ...(mcpTransportInput === "stdio"
+          ? {
+            command: mcpCommandInput.trim(),
+            args: parseCliArgsText(mcpArgsInput),
+            env: parseKeyValueLines(mcpEnvInput, "="),
+          }
+          : {
+            url: mcpUrlInput.trim(),
+            headers: parseKeyValueLines(mcpHeadersInput, ":"),
+          }),
+        enabled: true,
+      });
+      await refreshCatalogs();
+      if (!editingMcpId) {
+        setDraft((prev) => (
+          prev.mcpServerIds.includes(saved.id) ? prev : { ...prev, mcpServerIds: [...prev.mcpServerIds, saved.id] }
+        ));
+      }
+      setMcpModalOpen(false);
+    } catch (err) {
+      setMcpModalError(errorMessageText(err));
+    } finally {
+      setMcpSaving(false);
+    }
+  };
+
+  const handleDeleteMcpServer = async (serverId: string) => {
+    try {
+      await workspaceRpc("mcp_server_delete", { id: serverId });
+      await refreshCatalogs();
+      setDraft((prev) => ({
+        ...prev,
+        mcpServerIds: prev.mcpServerIds.filter((id) => id !== serverId),
+      }));
+    } catch {
+      /* ignore */
+    }
   };
 
   return (
@@ -823,7 +1234,235 @@ export function PartnerSettingsView({
                 </div>
               </div>
 
-              {/* Section 4: 工作区与记忆 */}
+              {/* Section 4: 能力、技能与工具 */}
+              <div className="pp-set-section">
+                <div className="pp-set-section-head">
+                  <h3>能力、技能与工具</h3>
+                  <span className="pp-set-hint">技能、工具与外部 MCP 均为共享目录，各伙伴按需勾选</span>
+                </div>
+                <div className="pp-set-card">
+                  {/* Shared Skills */}
+                  <div className="pp-set-row pp-set-row-stack">
+                    <div className="pp-set-row-stack-head">
+                      <div className="pp-set-copy">
+                        <span className="pp-set-label">
+                          专属技能（Skills）
+                          {draft.skillIds.length > 0 && (
+                            <span className="pp-set-count-tag">已选 {draft.skillIds.length}</span>
+                          )}
+                        </span>
+                        <span className="pp-set-desc">
+                          运行时自动同步到工作区 .agents/skills/，所有 CLI 引擎均可直接读取
+                        </span>
+                      </div>
+                      <div className="pp-set-inline-actions">
+                        <button type="button" className="pp-set-inline-btn" onClick={() => { void openLocalSkillsModal(); }}>
+                          从本机导入
+                        </button>
+                        <button type="button" className="pp-set-inline-btn" onClick={openNewSkillModal}>
+                          + 新建技能
+                        </button>
+                      </div>
+                    </div>
+                    {enabledSkills.length > 0 ? (
+                      <div className="pp-set-pills pp-set-pills-start" role="group" aria-label="专属技能选择">
+                        {enabledSkills.map((skill) => {
+                          const active = draft.skillIds.includes(skill.id);
+                          return (
+                            <button
+                              key={skill.id}
+                              type="button"
+                              className="pp-set-pill"
+                              aria-pressed={active}
+                              title={`${skill.name} (${skill.id}) — ${skill.description}`}
+                              onClick={() => toggleSkill(skill.id)}
+                            >
+                              {skill.name || skill.id}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <span className="pp-set-hint">技能库暂无可用技能，点击「+ 新建技能」或「从本机导入」添加。</span>
+                    )}
+                  </div>
+
+                  {/* Keyline Shared Tools & Extensions */}
+                  <div className="pp-set-row">
+                    <div className="pp-set-copy">
+                      <label className="pp-set-label" htmlFor="partner-mcp-extensions">允许调用 Keyline 工具与扩展</label>
+                      <span className="pp-set-desc">通过 Keyline 本地 MCP 调用已注册的小工具与桌面扩展</span>
+                    </div>
+                    <div className="pp-set-control">
+                      <Switch
+                        id="partner-mcp-extensions"
+                        checked={draft.mcpExtensions}
+                        onChange={(e) => setDraft((prev) => ({ ...prev, mcpExtensions: e.target.checked }))}
+                      />
+                    </div>
+                  </div>
+
+                  {draft.mcpExtensions && (
+                    <div className="pp-set-row pp-set-row-stack">
+                      <div className="pp-set-row-stack-head">
+                        <span className="pp-set-label">工具范围</span>
+                        <div className="pp-set-pills" role="group" aria-label="工具授权范围">
+                          <button
+                            type="button"
+                            className="pp-set-pill"
+                            aria-pressed={allowAllTools}
+                            onClick={() => setDraft((prev) => ({ ...prev, extensionIds: ["*"] }))}
+                          >
+                            全部可用工具
+                          </button>
+                          <button
+                            type="button"
+                            className="pp-set-pill"
+                            aria-pressed={!allowAllTools}
+                            onClick={() => setDraft((prev) => ({
+                              ...prev,
+                              extensionIds: prev.extensionIds.filter((id) => id !== "*"),
+                            }))}
+                          >
+                            仅勾选指定工具
+                          </button>
+                        </div>
+                      </div>
+                      {!allowAllTools && (
+                        catalogTools.length > 0 ? (
+                          <div className="pp-set-pills pp-set-pills-start" role="group" aria-label="指定 Keyline 工具">
+                            {catalogTools.map((tool) => {
+                              const active = draft.extensionIds.includes(tool.id) || draft.extensionIds.includes(tool.slug);
+                              return (
+                                <button
+                                  key={tool.id}
+                                  type="button"
+                                  className="pp-set-pill"
+                                  aria-pressed={active}
+                                  title={tool.description || tool.title}
+                                  onClick={() => toggleToolId(tool.id)}
+                                >
+                                  {tool.title}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="pp-set-hint">当前暂未注册可用的 Keyline 小工具或扩展。</span>
+                        )
+                      )}
+                    </div>
+                  )}
+
+                  {/* Shared External MCP Server Catalog */}
+                  <div className="pp-set-row pp-set-row-stack">
+                    <div className="pp-set-row-stack-head">
+                      <div className="pp-set-copy">
+                        <span className="pp-set-label">
+                          外部 MCP 服务
+                          {draft.mcpServerIds.length > 0 && (
+                            <span className="pp-set-count-tag">已挂载 {draft.mcpServerIds.length}</span>
+                          )}
+                        </span>
+                        <span className="pp-set-desc">
+                          注册一次供所有伙伴共用；勾选后自动注入 Claude / Codex / DeepSeek Harness / ACP
+                        </span>
+                      </div>
+                      <div className="pp-set-inline-actions">
+                        <button type="button" className="pp-set-inline-btn" onClick={openAddMcpModal}>
+                          + 添加 MCP
+                        </button>
+                      </div>
+                    </div>
+
+                    {catalogMcpServers.length > 0 ? (
+                      <div className="pp-mcp-list">
+                        {catalogMcpServers.map((srv) => {
+                          const bound = draft.mcpServerIds.includes(srv.id);
+                          const endpoint = srv.transport === "stdio"
+                            ? [srv.command, ...srv.args].filter(Boolean).join(" ")
+                            : (srv.url ?? "");
+                          return (
+                            <div key={srv.id} className="pp-mcp-item" data-bound={bound || undefined}>
+                              <button
+                                type="button"
+                                className="pp-set-pill pp-mcp-toggle"
+                                aria-pressed={bound}
+                                onClick={() => toggleMcpServer(srv.id)}
+                              >
+                                {bound ? "已挂载" : "挂载"}
+                              </button>
+                              <div className="pp-mcp-meta">
+                                <div className="pp-mcp-title-row">
+                                  <span className="pp-mcp-name">{srv.name}</span>
+                                  <span className="pp-mcp-transport">
+                                    {srv.transport === "stdio" ? "stdio" : srv.transport === "sse" ? "SSE" : "HTTP"}
+                                  </span>
+                                </div>
+                                {endpoint && (
+                                  <span className="pp-mcp-endpoint" title={endpoint}>{endpoint}</span>
+                                )}
+                              </div>
+                              <div className="pp-mcp-actions">
+                                <button
+                                  type="button"
+                                  className="pp-set-inline-btn"
+                                  onClick={() => openEditMcpModal(srv)}
+                                >
+                                  编辑
+                                </button>
+                                <button
+                                  type="button"
+                                  className="pp-set-inline-btn pp-set-inline-btn-danger"
+                                  onClick={() => { void handleDeleteMcpServer(srv.id); }}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <span className="pp-set-hint">
+                        暂未注册外部 MCP 服务，点击「+ 添加 MCP」即可添加供任意伙伴按需勾选。
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Collaboration & Admin Capability Switches */}
+                  <div className="pp-set-row">
+                    <div className="pp-set-copy">
+                      <label className="pp-set-label" htmlFor="partner-mcp-team">允许参与团队协作</label>
+                      <span className="pp-set-desc">支持拆解子任务、向其他伙伴移交与协作沟通</span>
+                    </div>
+                    <div className="pp-set-control">
+                      <Switch
+                        id="partner-mcp-team"
+                        checked={draft.mcpTeam}
+                        onChange={(e) => setDraft((prev) => ({ ...prev, mcpTeam: e.target.checked }))}
+                      />
+                    </div>
+                  </div>
+                  <div className="pp-set-row">
+                    <div className="pp-set-copy">
+                      <label className="pp-set-label" htmlFor="partner-mcp-admin">允许创建与装配伙伴</label>
+                      <span className="pp-set-desc">
+                        可读写共享技能库与外部 MCP 目录，并招募或配置新伙伴（空间首个伙伴默认开启）
+                      </span>
+                    </div>
+                    <div className="pp-set-control">
+                      <Switch
+                        id="partner-mcp-admin"
+                        checked={draft.mcpPartnerAdmin}
+                        onChange={(e) => setDraft((prev) => ({ ...prev, mcpPartnerAdmin: e.target.checked }))}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 5: 工作区与记忆 */}
               <div className="pp-set-section">
                 <div className="pp-set-section-head">
                   <h3>工作区与记忆</h3>
@@ -871,7 +1510,11 @@ export function PartnerSettingsView({
                   <div className="pp-set-row">
                     <div className="pp-set-copy">
                       <label className="pp-set-label" htmlFor="partner-cwd">默认工作目录</label>
-                      <span className="pp-set-desc">留空则使用伙伴专属隔离目录</span>
+                      <span className="pp-set-desc">
+                        {workspaceInfo?.workspaceDir && !draft.defaultCwd.trim()
+                          ? `当前专属目录：${workspaceInfo.workspaceDir}`
+                          : "留空则使用伙伴专属隔离目录"}
+                      </span>
                     </div>
                     <input
                       id="partner-cwd"
@@ -1045,6 +1688,262 @@ export function PartnerSettingsView({
           )}
         </section>
       </div>
+
+      {/* Modal: Create Shared Skill */}
+      <Modal
+        open={skillModalOpen}
+        title="新建共享技能"
+        description="保存到 Keyline 共享技能库，创建后自动绑定到当前伙伴，也可被其他伙伴复用。"
+        onCancel={() => !skillSaving && setSkillModalOpen(false)}
+        actions={(
+          <>
+            <Button variant="text" disabled={skillSaving} onClick={() => setSkillModalOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="filled"
+              className="agent-modal-primary"
+              disabled={skillSaving || !skillIdInput.trim() || !skillDescInput.trim() || !skillBodyInput.trim()}
+              onClick={() => { void handleSaveNewSkill(); }}
+            >
+              {skillSaving ? "保存中…" : "保存并绑定"}
+            </Button>
+          </>
+        )}
+      >
+        <div className="pp-cap-modal-form">
+          <div className="pp-cap-field-grid">
+            <label className="pp-cap-field">
+              <span>技能标识（小写英文与短横线）</span>
+              <input
+                type="text"
+                className="pp-set-input pp-set-input-mono pp-cap-input-full"
+                value={skillIdInput}
+                placeholder="例如：motion-video-director"
+                onChange={(e) => setSkillIdInput(e.target.value)}
+              />
+            </label>
+            <label className="pp-cap-field">
+              <span>显示名称（可选）</span>
+              <input
+                type="text"
+                className="pp-set-input pp-cap-input-full"
+                value={skillNameInput}
+                placeholder="例如：代码动效与视频剪辑"
+                onChange={(e) => setSkillNameInput(e.target.value)}
+              />
+            </label>
+          </div>
+          <label className="pp-cap-field">
+            <span>技能简介</span>
+            <input
+              type="text"
+              className="pp-set-input pp-cap-input-full"
+              value={skillDescInput}
+              placeholder="一句话说明适用场景与产出标准…"
+              onChange={(e) => setSkillDescInput(e.target.value)}
+            />
+          </label>
+          <label className="pp-cap-field">
+            <span>技能规范（Markdown 正文）</span>
+            <textarea
+              className="pp-set-textarea pp-cap-textarea-mono"
+              rows={8}
+              value={skillBodyInput}
+              placeholder={"## 标准工作流\n1. ...\n\n## 命令与验收标准\n- ..."}
+              onChange={(e) => setSkillBodyInput(e.target.value)}
+            />
+          </label>
+          {skillModalError && <p className="pp-modal-error" role="alert">{skillModalError}</p>}
+        </div>
+      </Modal>
+
+      {/* Modal: Import Local Filesystem Skills */}
+      <Modal
+        open={localSkillsOpen}
+        title="从本机导入技能"
+        description="扫描 ~/.agents/skills、~/.claude/skills、~/.codex/skills 与 ~/.dsh/skills 中的 SKILL.md。"
+        onCancel={() => setLocalSkillsOpen(false)}
+        actions={(
+          <Button variant="text" onClick={() => setLocalSkillsOpen(false)}>
+            完成
+          </Button>
+        )}
+      >
+        <div className="pp-cap-modal-form">
+          <input
+            type="text"
+            className="pp-set-input pp-cap-input-full"
+            value={localSkillsQuery}
+            placeholder="筛选本机发现的技能…"
+            onChange={(e) => setLocalSkillsQuery(e.target.value)}
+          />
+          {localSkillsError && <p className="pp-modal-error" role="alert">{localSkillsError}</p>}
+          <div className="pp-local-skill-list">
+            {localSkillsLoading ? (
+              <p className="pp-set-hint">正在扫描本机技能目录…</p>
+            ) : filteredLocalSkills.length === 0 ? (
+              <p className="pp-set-hint">未在本机常见技能目录中发现可导入的 SKILL.md 文件。</p>
+            ) : (
+              filteredLocalSkills.map((item) => {
+                const alreadyInCatalog = enabledSkillIdSet.has(item.id);
+                const alreadyBound = draft.skillIds.includes(item.id);
+                const busy = importingSkillId === item.id;
+                return (
+                  <div key={item.id} className="pp-local-skill-row">
+                    <div className="pp-local-skill-copy">
+                      <div className="pp-mcp-title-row">
+                        <span className="pp-mcp-name">{item.name}</span>
+                        <span className="pp-mcp-transport">{item.id}</span>
+                      </div>
+                      <span className="pp-set-desc">{item.description}</span>
+                      <span className="pp-mcp-endpoint" title={item.sourcePath}>{item.sourcePath}</span>
+                    </div>
+                    <Button
+                      variant={alreadyBound ? "text" : "glass"}
+                      size="small"
+                      disabled={busy || alreadyBound}
+                      onClick={() => {
+                        if (alreadyInCatalog) {
+                          toggleSkill(item.id);
+                        } else {
+                          void handleImportLocalSkill(item);
+                        }
+                      }}
+                    >
+                      {busy ? "导入中…" : alreadyBound ? "已绑定" : alreadyInCatalog ? "直接绑定" : "导入并绑定"}
+                    </Button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal: Add / Edit Shared External MCP Server */}
+      <Modal
+        open={mcpModalOpen}
+        title={editingMcpId ? "编辑外部 MCP 服务" : "添加外部 MCP 服务"}
+        description="注册到 Keyline 共享 MCP 目录，所有伙伴均可按需勾选挂载。"
+        onCancel={() => !mcpSaving && setMcpModalOpen(false)}
+        actions={(
+          <>
+            <Button variant="text" disabled={mcpSaving} onClick={() => setMcpModalOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="filled"
+              className="agent-modal-primary"
+              disabled={mcpSaving || !mcpNameInput.trim()}
+              onClick={() => { void handleSaveMcpServer(); }}
+            >
+              {mcpSaving ? "保存中…" : editingMcpId ? "保存修改" : "添加并挂载"}
+            </Button>
+          </>
+        )}
+      >
+        <div className="pp-cap-modal-form">
+          <div className="pp-cap-field-grid">
+            <label className="pp-cap-field">
+              <span>服务名称</span>
+              <input
+                type="text"
+                className="pp-set-input pp-cap-input-full"
+                value={mcpNameInput}
+                placeholder="例如：Playwright 浏览器 / FFmpeg"
+                onChange={(e) => setMcpNameInput(e.target.value)}
+              />
+            </label>
+            <label className="pp-cap-field">
+              <span>服务标识（可选）</span>
+              <input
+                type="text"
+                className="pp-set-input pp-set-input-mono pp-cap-input-full"
+                disabled={Boolean(editingMcpId)}
+                value={mcpIdInput}
+                placeholder="留空自动生成，如 playwright"
+                onChange={(e) => setMcpIdInput(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="pp-cap-field">
+            <span>传输协议</span>
+            <div className="pp-set-pills pp-set-pills-start" role="group" aria-label="MCP 传输协议">
+              {(["stdio", "streamable_http", "sse"] as McpServerTransport[]).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  className="pp-set-pill"
+                  aria-pressed={mcpTransportInput === t}
+                  onClick={() => setMcpTransportInput(t)}
+                >
+                  {t === "stdio" ? "本地命令（stdio）" : t === "streamable_http" ? "远程 HTTP" : "远程 SSE"}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {mcpTransportInput === "stdio" ? (
+            <>
+              <label className="pp-cap-field">
+                <span>启动命令</span>
+                <input
+                  type="text"
+                  className="pp-set-input pp-set-input-mono pp-cap-input-full"
+                  value={mcpCommandInput}
+                  placeholder="例如：npx 或 uvx 或 node"
+                  onChange={(e) => setMcpCommandInput(e.target.value)}
+                />
+              </label>
+              <label className="pp-cap-field">
+                <span>命令参数（空格分隔或每行一个）</span>
+                <input
+                  type="text"
+                  className="pp-set-input pp-set-input-mono pp-cap-input-full"
+                  value={mcpArgsInput}
+                  placeholder="例如：-y @playwright/mcp@latest"
+                  onChange={(e) => setMcpArgsInput(e.target.value)}
+                />
+              </label>
+              <label className="pp-cap-field">
+                <span>环境变量（可选，每行 KEY=VALUE）</span>
+                <textarea
+                  className="pp-set-textarea pp-cap-textarea-mono"
+                  rows={3}
+                  value={mcpEnvInput}
+                  placeholder={"API_KEY=xxx\nLOG_LEVEL=info"}
+                  onChange={(e) => setMcpEnvInput(e.target.value)}
+                />
+              </label>
+            </>
+          ) : (
+            <>
+              <label className="pp-cap-field">
+                <span>服务地址（URL）</span>
+                <input
+                  type="text"
+                  className="pp-set-input pp-set-input-mono pp-cap-input-full"
+                  value={mcpUrlInput}
+                  placeholder="https://example.com/mcp"
+                  onChange={(e) => setMcpUrlInput(e.target.value)}
+                />
+              </label>
+              <label className="pp-cap-field">
+                <span>请求头（可选，每行 Key: Value）</span>
+                <textarea
+                  className="pp-set-textarea pp-cap-textarea-mono"
+                  rows={3}
+                  value={mcpHeadersInput}
+                  placeholder={"Authorization: Bearer your-token"}
+                  onChange={(e) => setMcpHeadersInput(e.target.value)}
+                />
+              </label>
+            </>
+          )}
+          {mcpModalError && <p className="pp-modal-error" role="alert">{mcpModalError}</p>}
+        </div>
+      </Modal>
     </div>
   );
 }
