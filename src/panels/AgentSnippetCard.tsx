@@ -6,20 +6,23 @@ import "./agent-snippet.css";
 export interface KeylineMarkdownWorkspaceState {
   agents: AgentProfile[];
   matters: MatterSummary[];
+  busyByAgent?: Record<string, number>;
 }
 
 const KeylineMarkdownWorkspaceContext = createContext<KeylineMarkdownWorkspaceState>({
   agents: [],
   matters: [],
+  busyByAgent: {},
 });
 
 export function KeylineMarkdownWorkspaceProvider({
   agents,
   matters,
+  busyByAgent,
   children,
 }: KeylineMarkdownWorkspaceState & { children: ReactNode }) {
   return (
-    <KeylineMarkdownWorkspaceContext.Provider value={{ agents, matters }}>
+    <KeylineMarkdownWorkspaceContext.Provider value={{ agents, matters, busyByAgent }}>
       {children}
     </KeylineMarkdownWorkspaceContext.Provider>
   );
@@ -76,16 +79,17 @@ function PartnerCardView({
   card: PartnerSnippetCard;
   onOpenLink(href: string): void;
 }) {
-  const { agents } = useKeylineMarkdownWorkspace();
+  const { agents, busyByAgent } = useKeylineMarkdownWorkspace();
   const resolved = resolveAgentRef(agents, card);
   const displayName = resolved?.name || card.name || card.slug || card.agentId || "伙伴";
   const displayRole = card.role || resolved?.roleTitle || (resolved ? `@${resolved.slug}` : undefined);
   const displaySummary = card.summary || resolved?.description;
   const targetRef = resolved?.id || card.agentId || card.slug || card.name;
+  const isBusy = resolved ? (busyByAgent?.[resolved.id] ?? 0) > 0 : false;
   const statusPill = resolved
     ? resolved.archived
       ? { label: "已归档", tone: "muted" as const }
-      : resolved.status === "busy"
+      : isBusy
         ? { label: "忙碌", tone: "busy" as const }
         : { label: "就绪", tone: "ready" as const }
     : null;

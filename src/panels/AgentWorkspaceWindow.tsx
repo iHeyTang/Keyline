@@ -1210,7 +1210,11 @@ export function AgentWorkspaceWindow({
     || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
   return (
-    <KeylineMarkdownWorkspaceProvider agents={bundle?.agents ?? []} matters={matters}>
+    <KeylineMarkdownWorkspaceProvider
+      agents={bundle?.agents ?? []}
+      matters={matters}
+      busyByAgent={bundle?.activeRunCounts.byAgent}
+    >
     <div
       className="pp-desk"
       data-full-bleed={hideSidebar ? "true" : undefined}
