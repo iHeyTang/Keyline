@@ -299,7 +299,7 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 900,
         name: "幕僚长",
         runtimeProviderId: "rt:codex",
       });
-      const directChannel = store.workspace.ensureDirectChannel(codexAgent.id, org.id);
+      const directChannel = store.workspace.ensureAgentDirectChannel(codexAgent);
 
       const sub = store.begin({
         requestId: "req-1",
