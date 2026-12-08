@@ -10,6 +10,7 @@ import { AgentPreferences } from "../settings/AgentPreferences";
 import { AiPreferences, ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { DeskHeader } from "./DeskHeader";
+import { readAgentModelOverride } from "./runtime-provider-picker";
 
 export type SettingsPageId = "shortcuts" | "context" | "ai" | "agent";
 
@@ -769,6 +770,12 @@ export function TeamOrgView({
                 <span className="pp-kv-key">引擎</span>
                 <span className="pp-kv-val pp-mono">{runtimeShortLabel(selectedProvider)}</span>
               </div>
+              {readAgentModelOverride(selectedAgent) && (
+                <div className="pp-kv-row">
+                  <span className="pp-kv-key">模型</span>
+                  <span className="pp-kv-val pp-mono">{readAgentModelOverride(selectedAgent)}</span>
+                </div>
+              )}
               <div className="pp-kv-row">
                 <span className="pp-kv-key">记忆</span>
                 <span className="pp-kv-val">

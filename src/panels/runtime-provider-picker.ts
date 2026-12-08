@@ -87,3 +87,67 @@ export function filterRuntimeProviders<
     return haystack.includes(normalizedQuery);
   });
 }
+
+export interface CliModelPresetSpec {
+  placeholder: string;
+  suggestions: readonly string[];
+  hint: string;
+}
+
+export function cliModelPresetsForProvider(
+  provider?: Pick<RuntimeProviderRecord, "kind" | "preset" | "id" | "name" | "command"> | null,
+): CliModelPresetSpec {
+  const preset = provider?.preset?.toLowerCase();
+  const id = provider?.id.toLowerCase() ?? "";
+  const name = provider?.name.toLowerCase() ?? "";
+  const cmd = (provider?.command ?? "").toLowerCase();
+
+  if (preset === "codex" || id.includes("codex") || name.includes("codex") || cmd.endsWith("/codex") || cmd === "codex") {
+    return {
+      placeholder: "例如：gpt-5.4、gpt-5.3-codex（留空沿用 ~/.codex 默认）",
+      suggestions: ["gpt-5.4", "gpt-5.3-codex", "o3"],
+      hint: "运行时自动附加 -m <模型名>，可用于覆盖本机 ~/.codex/config.toml 默认模型。",
+    };
+  }
+  if (preset === "claude" || id.includes("claude") || name.includes("claude") || cmd.endsWith("/claude") || cmd === "claude") {
+    return {
+      placeholder: "例如：sonnet、opus、claude-sonnet-4-6（留空沿用默认）",
+      suggestions: ["sonnet", "opus", "haiku"],
+      hint: "运行时自动附加 --model <模型名>，支持别名或完整模型 ID。",
+    };
+  }
+  if (preset === "gemini" || id.includes("gemini") || name.includes("gemini") || cmd.endsWith("/gemini") || cmd === "gemini") {
+    return {
+      placeholder: "例如：gemini-2.5-pro、gemini-2.5-flash（留空沿用默认）",
+      suggestions: ["gemini-2.5-pro", "gemini-2.5-flash"],
+      hint: "运行时自动附加 -m <模型名> 覆盖默认模型。",
+    };
+  }
+  return {
+    placeholder: "输入模型名覆盖默认配置（留空沿用本机 CLI 默认）",
+    suggestions: [],
+    hint: "留空则沿用本机 CLI 自身的默认模型设置。",
+  };
+}
+
+export function readAgentModelOverride(
+  agent?: { runtimeOverride?: Record<string, unknown> } | null,
+): string {
+  const raw = agent?.runtimeOverride?.model;
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+export function withAgentModelOverride(
+  existingOverride: Record<string, unknown> | undefined,
+  model: string,
+): Record<string, unknown> | undefined {
+  const clean = model.trim();
+  const next: Record<string, unknown> = { ...(existingOverride ?? {}) };
+  if (clean) {
+    next.model = clean;
+  } else {
+    delete next.model;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
