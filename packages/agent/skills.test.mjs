@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { SkillStore, skillGuidance, skillPage } from "./skills.ts";
+import { SkillStore, discoverLocalFilesystemSkills, skillFilePage, skillGuidance, skillPage } from "./skills.ts";
 
-function registry(t) {
+function tempDir(t, prefix = "keyline-skills-") {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function registry(t, skillsDir) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  const skills = new SkillStore(db);
+  const skills = new SkillStore(db, skillsDir);
   skills.initialize();
   return skills;
 }
@@ -44,8 +53,8 @@ test("rejects invalid or oversized skills and keeps replacement possible at capa
     "---\nname: test\nname: other\ndescription: test\n---\ntest", "---\nname: test\ndescription: &d desc\nmetadata: *d\n---\ntest"]) {
     assert.throws(() => skills.import(content));
   }
-  for (let i = 0; i < 32; i++) skills.import(document("skill-" + i));
-  assert.throws(() => skills.import(document("too-many")), /32/);
+  for (let i = 0; i < 128; i++) skills.import(document("skill-" + i));
+  assert.throws(() => skills.import(document("too-many")), /128/);
   assert.equal(skills.import(document("skill-0", "replacement"), true).instructions, "replacement");
 });
 
@@ -59,4 +68,132 @@ test("loads only the relevant enabled visual instructions and advertises other s
   assert.doesNotMatch(quiet, /private instruction|Active built-in/);
   skills.setEnabled("data-charts", false);
   assert.doesNotMatch(skillGuidance(skills.list(), "画一张走势图", true), /data-charts|vega-lite/);
+});
+
+test("imports full directory skill packages, preserves scripts/references/assets, enforces security, and supports reload/remove", (t) => {
+  const root = tempDir(t);
+  const managedDir = join(root, "managed-skills");
+  const sourcePkg = join(root, "source-vibe-reel");
+  mkdirSync(join(sourcePkg, "scripts"), { recursive: true });
+  mkdirSync(join(sourcePkg, "references"), { recursive: true });
+  mkdirSync(join(sourcePkg, "assets"), { recursive: true });
+  mkdirSync(join(sourcePkg, ".git"), { recursive: true });
+  mkdirSync(join(sourcePkg, "node_modules", "ignored-pkg"), { recursive: true });
+
+  writeFileSync(join(sourcePkg, "SKILL.md"), document("vibe-reel", "Render promo videos cleanly."));
+  const scriptPath = join(sourcePkg, "scripts", "render.sh");
+  writeFileSync(scriptPath, "#!/usr/bin/env bash\necho ok\n");
+  chmodSync(scriptPath, 0o755);
+  writeFileSync(join(sourcePkg, "references", "guide.md"), "# Guide\nUse 60fps.");
+  writeFileSync(join(sourcePkg, "assets", "thumb.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+  writeFileSync(join(sourcePkg, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(sourcePkg, "node_modules", "ignored-pkg", "index.js"), "module.exports = 1;");
+
+  const skills = registry(t, managedDir);
+  const imported = skills.importDirectory(sourcePkg, false);
+  assert.equal(imported.id, "vibe-reel");
+  assert.equal(imported.fileCount, 4);
+  assert.deepEqual(imported.resourceSummary, { scripts: 1, references: 1, assets: 1, other: 0 });
+  assert.ok(imported.files.some((f) => f.relativePath === "scripts/render.sh" && f.executable));
+  assert.ok(!imported.files.some((f) => f.relativePath.includes(".git") || f.relativePath.includes("node_modules")));
+
+  // Executable permission preserved in managed folder
+  const managedScript = join(managedDir, "vibe-reel", "scripts", "render.sh");
+  assert.ok((statSync(managedScript).mode & 0o100) !== 0);
+
+  // Conflict check + replace preserving enabled state
+  skills.setEnabled("vibe-reel", false);
+  assert.deepEqual(skills.importDirectory(sourcePkg, false), { conflict: { id: "vibe-reel", name: "财务核对" } });
+  const replaced = skills.importDirectory(sourcePkg, true);
+  assert.equal(replaced.enabled, false);
+  skills.setEnabled("vibe-reel", true);
+
+  // Reading package files via readPackageFile & skillFilePage
+  const refPage = skillFilePage(skills, "vibe-reel", "references/guide.md");
+  assert.match(refPage.content, /60fps/);
+  const binPage = skillFilePage(skills, "vibe-reel", "assets/thumb.png");
+  assert.equal(binPage.isBinary, true);
+  assert.throws(() => skills.readPackageFile("vibe-reel", "../secret.txt"), /不允许|安全校验/);
+
+  // Disabled skill cannot be read via skillFilePage
+  skills.setEnabled("vibe-reel", false);
+  assert.throws(() => skillFilePage(skills, "vibe-reel", "references/guide.md"), /关闭/);
+  skills.setEnabled("vibe-reel", true);
+
+  // Write / delete ancillary file & protect SKILL.md
+  const afterWrite = skills.writePackageFile("vibe-reel", "references/extra.md", "# Extra", false);
+  assert.equal(afterWrite.fileCount, 5);
+  assert.throws(() => skills.deletePackageFile("vibe-reel", "SKILL.md"), /不能单独删除/);
+  const afterDel = skills.deletePackageFile("vibe-reel", "references/extra.md");
+  assert.equal(afterDel.fileCount, 4);
+
+  // Reject symlink escaping outside skill folder
+  const outsideFile = join(root, "outside.txt");
+  writeFileSync(outsideFile, "secret");
+  const badPkg = join(root, "bad-symlink-pkg");
+  mkdirSync(join(badPkg, "references"), { recursive: true });
+  writeFileSync(join(badPkg, "SKILL.md"), document("bad-link", "Body"));
+  symlinkSync(outsideFile, join(badPkg, "references", "leak.txt"));
+  assert.throws(() => skills.importDirectory(badPkg, true), /外部/);
+
+  // Resolve reveal dir
+  assert.equal(skills.resolveRevealDir("vibe-reel"), imported.packageDir);
+  assert.throws(() => skills.resolveRevealDir("data-charts"), /内置/);
+
+  // External drop + reloadFromDisk
+  const dropped = join(managedDir, "dropped-skill");
+  mkdirSync(join(dropped, "scripts"), { recursive: true });
+  writeFileSync(join(dropped, "SKILL.md"), document("dropped-skill", "Freshly dropped instructions."));
+  writeFileSync(join(dropped, "scripts", "check.py"), "print('hi')\n");
+  const reloaded = skills.reloadFromDisk();
+  assert.deepEqual(reloaded.discoveredIds, ["dropped-skill"]);
+  const loadedDropped = skills.get("dropped-skill");
+  assert.equal(loadedDropped.fileCount, 2);
+  assert.equal(loadedDropped.resourceSummary.scripts, 1);
+
+  // Local discovery includes packageDir + resource summary
+  const discovered = discoverLocalFilesystemSkills([managedDir]);
+  const foundVibe = discovered.find((d) => d.id === "vibe-reel");
+  assert.ok(foundVibe);
+  assert.equal(foundVibe.fileCount, 4);
+  assert.equal(foundVibe.resourceSummary.scripts, 1);
+
+  // Remove deletes directory on disk too
+  skills.remove("vibe-reel");
+  assert.equal(existsSync(join(managedDir, "vibe-reel")), false);
+});
+
+test("auto-migrates legacy DB-only custom skills to disk directories and scaffolds starter folders", (t) => {
+  const root = tempDir(t);
+  const managedDir = join(root, "skills");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+
+  // Seed a legacy DB-only custom skill without files on disk
+  db.exec(`CREATE TABLE agent_skills (
+    id TEXT PRIMARY KEY, name TEXT, description TEXT, instructions TEXT, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
+  ) STRICT`);
+  db.prepare("INSERT INTO agent_skills (id, name, description, instructions, enabled) VALUES (?, ?, ?, ?, 1)")
+    .run("legacy-flow", "旧版技能", "Legacy DB skill", "Step 1: Do work.");
+
+  const store = new SkillStore(db, managedDir);
+  store.initialize();
+  assert.ok(existsSync(join(managedDir, "legacy-flow", "SKILL.md")));
+  const migrated = store.get("legacy-flow");
+  assert.equal(migrated.fileCount, 1);
+  assert.match(readFileSync(join(managedDir, "legacy-flow", "SKILL.md"), "utf8"), /Step 1: Do work\./);
+
+  // Scaffold a new skill with starter subdirectories
+  const scaffolded = store.scaffold({
+    id: "code-reviewer",
+    name: "代码审查",
+    description: "审查 MR 质量与安全风险",
+    instructions: "## Checklist\n- Security",
+    includeDirs: ["scripts", "references", "assets"],
+  });
+  assert.equal(scaffolded.id, "code-reviewer");
+  assert.ok(existsSync(join(managedDir, "code-reviewer", "SKILL.md")));
+  assert.ok(existsSync(join(managedDir, "code-reviewer", "scripts")));
+  assert.ok(existsSync(join(managedDir, "code-reviewer", "references")));
+  assert.ok(existsSync(join(managedDir, "code-reviewer", "assets")));
 });

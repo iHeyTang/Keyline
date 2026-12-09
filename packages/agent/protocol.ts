@@ -412,13 +412,40 @@ export interface AgentMcpPolicy {
   servers?: AgentMcpServerConfig[];
 }
 
+export interface SkillPackageFile {
+  relativePath: string;
+  size: number;
+  kind: "skill_doc" | "script" | "reference" | "asset" | "other";
+  executable?: boolean;
+}
+
+export interface SkillResourceSummary {
+  scripts: number;
+  references: number;
+  assets: number;
+  other: number;
+}
+
+export interface SkillPackageFileContent {
+  id: string;
+  relativePath: string;
+  size: number;
+  isBinary: boolean;
+  content: string;
+  offset: number;
+  nextOffset: number | null;
+}
+
 export interface LocalDiscoveredSkill {
   id: string;
   name: string;
   description: string;
   sourceDir: string;
+  packageDir: string;
   sourcePath: string;
   markdown: string;
+  fileCount: number;
+  resourceSummary: SkillResourceSummary;
 }
 
 export type AgentContextResource = "text" | "code" | "image" | "file" | "url";
