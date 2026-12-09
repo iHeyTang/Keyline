@@ -455,6 +455,35 @@ export class AgentStore {
         this.workspace.backfillOrgWorkspaceDirs(Date.now());
         this.db.exec("PRAGMA user_version = 9;");
       }
+      if (version < 10) {
+        this.db.exec(`
+          UPDATE background_tasks
+          SET task_kind = 'followup'
+          WHERE substr(request_id, 1, 14) = 'boss-instruct:' AND task_kind != 'followup';
+          UPDATE background_tasks
+          SET matter_phase = 'completed'
+          WHERE task_kind = 'matter'
+            AND matter_phase = 'running'
+            AND status = 'completed'
+            AND EXISTS (
+              SELECT 1 FROM background_tasks f
+              WHERE f.root_task_id = background_tasks.id AND f.id != background_tasks.id
+                AND f.task_kind = 'followup' AND f.status = 'completed'
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM background_tasks c
+              WHERE c.root_task_id = background_tasks.id AND c.id != background_tasks.id
+                AND c.task_kind IN ('subtask', 'review', 'recovery', 'followup')
+                AND c.status IN ('queued', 'running', 'failed', 'interrupted', 'stopped')
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM approval_requests a
+              WHERE (a.root_task_id = background_tasks.id OR a.task_id = background_tasks.id)
+                AND a.status = 'pending'
+            );
+          PRAGMA user_version = 10;
+        `);
+      }
     });
     this.recover();
   }
@@ -873,6 +902,14 @@ export class AgentStore {
     return this.background.listSubtasksForMatter(rootTaskId, includeInternal).map((t) => this.withTaskResults(t, true));
   }
 
+  listFollowupsForMatter(rootTaskId: string, preview = false) {
+    return this.background.listFollowupsForMatter(rootTaskId).map((t) => this.withTaskResults(t, preview));
+  }
+
+  hasRunningFollowup(rootTaskId: string) {
+    return this.background.hasRunningFollowup(rootTaskId);
+  }
+
   private buildMatterSummary(task: BackgroundTask, preview = true): MatterSummary {
     const enriched = this.withTaskResults(task, preview);
     const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId
@@ -901,12 +938,10 @@ export class AgentStore {
     const progressDone = enriched.progressDone ?? (enriched.status === "completed" ? progressTotal : 0);
 
     const artifactIds = new Set<string>((enriched.result?.artifacts ?? []).map((a) => a.id));
-    if (subtaskCount > 0) {
-      const subRuns = this.db.prepare(`SELECT run_id AS runId FROM background_tasks
-        WHERE root_task_id = ? AND id != ? AND run_id IS NOT NULL`).all(task.id, task.id) as { runId: string }[];
-      for (const { runId } of subRuns) {
-        for (const art of this.taskResult(runId)?.artifacts ?? []) artifactIds.add(art.id);
-      }
+    const childRuns = this.db.prepare(`SELECT run_id AS runId FROM background_tasks
+      WHERE root_task_id = ? AND id != ? AND run_id IS NOT NULL`).all(task.id, task.id) as { runId: string }[];
+    for (const { runId } of childRuns) {
+      for (const art of this.taskResult(runId)?.artifacts ?? []) artifactIds.add(art.id);
     }
 
     const fallbackSummary = (() => {
@@ -965,11 +1000,73 @@ export class AgentStore {
     const rootTask = this.background.task(rootId);
     const matter = this.buildMatterSummary(rootTask, false);
     const subtasks = this.background.listSubtasksForMatter(rootTask.id, false).map((s) => this.withTaskResults(s, false));
+    const followups = this.background.listFollowupsForMatter(rootTask.id).map((f) => this.withTaskResults(f, false));
     const allIds = [rootTask.id, ...subtasks.map((s) => s.id)];
     const edges = this.workspace.listDependenciesForTasks(allIds);
     const decisions = this.workspace.listApprovals({ rootTaskId: rootTask.id, limit: 50 });
     const mails = this.workspace.listMail({ rootTaskId: rootTask.id, limit: 200 });
     const reviews = this.workspace.listReviewsForTasks(allIds);
+
+    // Aggregate per-task execution metrics, tool calls, and CLI log counts in batched queries
+    // before building timeline items so follow-up turns can anchor against their run timings.
+    const allTasks = [matter.task, ...subtasks, ...followups];
+    const runIds = [...new Set(allTasks.map((t) => t.runId).filter((id): id is string => Boolean(id)))];
+    const runsByTask: Record<string, MatterRunSummary> = {};
+    if (runIds.length > 0) {
+      const runRows = this.db.prepare(`SELECT id, background_task_id AS taskId, agent_id AS agentId,
+        status, runtime_kind AS runtimeKind, created_at AS createdAt, updated_at AS updatedAt, error
+        FROM runs WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(runIds)) as {
+        id: string; taskId: string | null; agentId: string | null; status: RunStatus;
+        runtimeKind: RuntimeKind | null; createdAt: number; updatedAt: number; error: string | null;
+      }[];
+      const toolRows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error, input, output
+        FROM tool_executions WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC`)
+        .all(JSON.stringify(runIds)) as {
+          runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
+          error: string | null; input: string | null; output: string | null;
+        }[];
+      const cliCounts = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count
+        FROM events WHERE kind = 'cli_log' AND run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
+        .all(JSON.stringify(runIds)) as { runId: string; count: number }[];
+
+      const toolsByRun = new Map<string, ToolExecution[]>();
+      for (const tr of toolRows) {
+        const list = toolsByRun.get(tr.runId) ?? [];
+        list.push({
+          id: tr.id,
+          name: tr.name,
+          ...(tr.label ? { label: tr.label } : {}),
+          status: tr.status,
+          ...(tr.error ? { error: tr.error } : {}),
+          ...(tr.input ? { input: boundText(tr.input, 1_600) } : {}),
+          ...(tr.output ? { output: boundText(tr.output, 2_000) } : {}),
+        });
+        toolsByRun.set(tr.runId, list);
+      }
+      const cliCountByRun = new Map(cliCounts.map((c) => [c.runId, Number(c.count ?? 0)]));
+      const runById = new Map(runRows.map((r) => [r.id, r]));
+      const now = Date.now();
+      for (const t of allTasks) {
+        if (!t.runId) continue;
+        const r = runById.get(t.runId);
+        if (!r) continue;
+        const finishedAt = r.status === "running" ? undefined : (t.finishedAt ?? r.updatedAt);
+        runsByTask[t.id] = {
+          runId: r.id,
+          taskId: t.id,
+          ...(r.agentId ? { agentId: r.agentId } : {}),
+          status: r.status,
+          ...(r.runtimeKind ? { runtimeKind: r.runtimeKind } : {}),
+          startedAt: r.createdAt,
+          updatedAt: r.updatedAt,
+          ...(finishedAt !== undefined ? { finishedAt } : {}),
+          durationMs: Math.max(0, (finishedAt ?? now) - r.createdAt),
+          ...(r.error ? { error: r.error } : {}),
+          tools: toolsByRun.get(r.id) ?? [],
+          cliLogCount: cliCountByRun.get(r.id) ?? 0,
+        };
+      }
+    }
 
     const timeline: MatterTimelineItem[] = [];
     for (const m of mails) {
@@ -1036,73 +1133,98 @@ export class AgentStore {
         },
       });
     }
-    timeline.sort((a, b) => a.at - b.at);
-
-    // Aggregate per-task execution metrics, tool calls, and CLI log counts in batched queries.
-    const allTasks = [matter.task, ...subtasks];
-    const runIds = [...new Set(allTasks.map((t) => t.runId).filter((id): id is string => Boolean(id)))];
-    const runsByTask: Record<string, MatterRunSummary> = {};
-    if (runIds.length > 0) {
-      const runRows = this.db.prepare(`SELECT id, background_task_id AS taskId, agent_id AS agentId,
-        status, runtime_kind AS runtimeKind, created_at AS createdAt, updated_at AS updatedAt, error
-        FROM runs WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(runIds)) as {
-        id: string; taskId: string | null; agentId: string | null; status: RunStatus;
-        runtimeKind: RuntimeKind | null; createdAt: number; updatedAt: number; error: string | null;
-      }[];
-      const toolRows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error, input, output
-        FROM tool_executions WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC`)
-        .all(JSON.stringify(runIds)) as {
-          runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
-          error: string | null; input: string | null; output: string | null;
-        }[];
-      const cliCounts = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count
-        FROM events WHERE kind = 'cli_log' AND run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
-        .all(JSON.stringify(runIds)) as { runId: string; count: number }[];
-
-      const toolsByRun = new Map<string, ToolExecution[]>();
-      for (const tr of toolRows) {
-        const list = toolsByRun.get(tr.runId) ?? [];
-        list.push({
-          id: tr.id,
-          name: tr.name,
-          ...(tr.label ? { label: tr.label } : {}),
-          status: tr.status,
-          ...(tr.error ? { error: tr.error } : {}),
-          ...(tr.input ? { input: boundText(tr.input, 1_600) } : {}),
-          ...(tr.output ? { output: boundText(tr.output, 2_000) } : {}),
-        });
-        toolsByRun.set(tr.runId, list);
-      }
-      const cliCountByRun = new Map(cliCounts.map((c) => [c.runId, Number(c.count ?? 0)]));
-      const runById = new Map(runRows.map((r) => [r.id, r]));
-      const now = Date.now();
-      for (const t of allTasks) {
-        if (!t.runId) continue;
-        const r = runById.get(t.runId);
-        if (!r) continue;
-        const finishedAt = r.status === "running" ? undefined : (t.finishedAt ?? r.updatedAt);
-        runsByTask[t.id] = {
-          runId: r.id,
-          taskId: t.id,
-          ...(r.agentId ? { agentId: r.agentId } : {}),
-          status: r.status,
-          ...(r.runtimeKind ? { runtimeKind: r.runtimeKind } : {}),
-          startedAt: r.createdAt,
-          updatedAt: r.updatedAt,
-          ...(finishedAt !== undefined ? { finishedAt } : {}),
-          durationMs: Math.max(0, (finishedAt ?? now) - r.createdAt),
-          ...(r.error ? { error: r.error } : {}),
-          tools: toolsByRun.get(r.id) ?? [],
-          cliLogCount: cliCountByRun.get(r.id) ?? 0,
-        };
-      }
-    }
 
     const artifactMap = new Map<string, Artifact>();
     for (const art of matter.task.result?.artifacts ?? []) artifactMap.set(art.id, art);
     for (const sub of subtasks) {
       for (const art of sub.result?.artifacts ?? []) artifactMap.set(art.id, art);
     }
+
+    // Link each follow-up task to its triggering boss_instruction mail so turns stay paired and never jump below later messages.
+    const instructionMails = mails
+      .filter((m) => m.kind === "boss_instruction" && !m.metadata?.approvalId)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    const instructionMailAtByFollowup = new Map<string, number>();
+    const claimedMailIds = new Set<string>();
+    for (const m of instructionMails) {
+      const linkedId = typeof m.metadata?.followupTaskId === "string" ? m.metadata.followupTaskId : undefined;
+      if (linkedId) {
+        instructionMailAtByFollowup.set(linkedId, m.createdAt);
+        claimedMailIds.add(m.id);
+      }
+    }
+    for (const f of followups) {
+      if (instructionMailAtByFollowup.has(f.id)) continue;
+      // Legacy records without metadata.followupTaskId: match nearest unclaimed boss_instruction created at or just before f.
+      let bestMail: (typeof instructionMails)[number] | undefined;
+      for (const m of instructionMails) {
+        if (claimedMailIds.has(m.id)) continue;
+        if (m.createdAt <= f.createdAt + 2_000) {
+          if (!bestMail || Math.abs(f.createdAt - m.createdAt) <= Math.abs(f.createdAt - bestMail.createdAt)) {
+            bestMail = m;
+          }
+        }
+      }
+      if (bestMail) {
+        instructionMailAtByFollowup.set(f.id, bestMail.createdAt);
+        claimedMailIds.add(bestMail.id);
+      }
+    }
+
+    for (let i = 0; i < followups.length; i += 1) {
+      const f = followups[i]!;
+      const nextF = followups[i + 1];
+      const fRun = runsByTask[f.id];
+      const liveResult = f.result ?? (f.status === "running" && f.runId ? this.taskResult(f.runId) : undefined);
+      for (const art of liveResult?.artifacts ?? []) artifactMap.set(art.id, art);
+      const fArts = (liveResult?.artifacts ?? []).map((a) => a.id);
+      const linkedMailAt = instructionMailAtByFollowup.get(f.id);
+      const anchorAt = Math.max(f.createdAt, linkedMailAt ?? f.createdAt);
+      const displayAt = f.finishedAt ?? fRun?.updatedAt ?? fRun?.startedAt ?? anchorAt;
+      const nextInstructionAt = nextF
+        ? Math.min(instructionMailAtByFollowup.get(nextF.id) ?? nextF.createdAt, nextF.createdAt)
+        : undefined;
+      const sortAt = nextInstructionAt !== undefined && nextInstructionAt > anchorAt
+        ? Math.max(anchorAt, Math.min(displayAt, nextInstructionAt - 1))
+        : Math.max(anchorAt, displayAt);
+      const subKind = f.status === "completed"
+        ? "followup_completed"
+        : f.status === "running"
+          ? "followup_running"
+          : f.status === "queued"
+            ? "followup_queued"
+            : f.status === "failed"
+              ? "followup_failed"
+              : f.status === "stopped"
+                ? "followup_stopped"
+                : "followup_interrupted";
+      timeline.push({
+        id: `followup:${f.id}`,
+        kind: "followup",
+        at: sortAt,
+        taskId: f.id,
+        fromAgentId: f.assigneeAgentId ?? matter.ownerAgentId,
+        subKind,
+        title: f.title,
+        body: liveResult?.text ?? "",
+        ...(fArts.length ? { artifactIds: fArts } : {}),
+        metadata: {
+          status: f.status,
+          createdAt: f.createdAt,
+          displayAt,
+          ...(f.finishedAt !== undefined ? { finishedAt: f.finishedAt } : {}),
+          ...(f.error ? { error: f.error } : {}),
+        },
+      });
+    }
+
+    const timelineTieGroup = (item: MatterTimelineItem): number => {
+      if (item.kind === "followup") return 2;
+      if (item.kind === "mail" && item.subKind === "boss_instruction") return 1;
+      return 0;
+    };
+    timeline.sort((a, b) => (a.at - b.at) || (timelineTieGroup(a) - timelineTieGroup(b)));
+
     for (const m of mails) {
       for (const artId of m.artifactIds) {
         if (artifactMap.has(artId)) continue;
@@ -1141,7 +1263,7 @@ export class AgentStore {
     const target = this.background.task(taskOrRootId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const rootTask = this.background.task(rootId);
-    const subtasks = this.background.listSubtasksForMatter(rootTask.id, false);
+    const subtasks = this.background.listSubtasksForMatter(rootTask.id, true);
     const titleByTask = new Map<string, string>([
       [rootTask.id, rootTask.title],
       ...subtasks.map((sub): [string, string] => [sub.id, sub.title]),

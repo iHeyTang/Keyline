@@ -183,16 +183,52 @@ export class TeamOrchestrator {
   }
 
   /**
-   * Boss sends an ad-hoc instruction to a Matter's Lead Owner from the Task detail pane.
+   * Boss sends an ad-hoc instruction / follow-up message to a Matter's Lead Owner from the Task detail pane.
    */
   instructMatter(rootTaskId: string, instruction: string) {
     const clean = instruction.trim();
     if (!clean) throw new Error("补充指示不能为空。");
     const target = this.store.background.task(rootTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
-    const matter = this.store.background.task(rootId);
+    const matter = this.store.backgroundDetail(rootId, false).task;
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
     const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
+
+    const existingFollowups = this.store.listFollowupsForMatter(rootId, false);
+    const latestCompletedFollowup = [...existingFollowups]
+      .reverse()
+      .find((f) => f.status === "completed" && f.result?.text?.trim());
+    const previousConclusion = latestCompletedFollowup?.result?.text?.trim() || matter.result?.text?.trim() || "";
+    const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
+
+    const promptSections = [
+      `用户针对任务「${matter.title}」（rootTaskId: ${rootId}）发来新的跟进消息或补充要求：`,
+      clean,
+      `---`,
+      `原始任务要求：\n${boundText(matter.text, 2_400)}`,
+      ...(previousConclusion
+        ? [`上一轮交付结论摘要：\n${boundText(previousConclusion, 3_200)}`]
+        : []),
+      ...(docs.length > 0
+        ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
+        : []),
+      `请你作为任务负责人直接响应用户的最新消息：若可独立完成，直接执行并输出更新后的完整回复；若需拆分步骤或请其他伙伴协助，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask；如需更新计划或报告文档请调用 matter_doc_write。`,
+    ];
+
+    const followup = this.store.createBackgroundTask({
+      ...(matter.orgId ? { orgId: matter.orgId } : {}),
+      requestId: `boss-instruct:${rootId}:${randomUUID().slice(0, 8)}`,
+      title: `跟进响应：${matter.title}`,
+      text: promptSections.join("\n\n"),
+      channelId,
+      assigneeAgentId: ownerAgentId,
+      parentTaskId: rootId,
+      rootTaskId: rootId,
+      taskKind: "followup",
+      workspaceMode: matter.workspaceMode ?? "isolated_dir",
+      ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
+      priority: (matter.priority ?? 0) + 4,
+    });
 
     this.store.workspace.sendMail({
       channelId,
@@ -200,30 +236,14 @@ export class TeamOrchestrator {
       rootTaskId: rootId,
       toAgentId: ownerAgentId,
       kind: "boss_instruction",
-      subject: `老板补充指示：${matter.title}`,
+      subject: `补充指示：${matter.title}`,
       body: clean,
-    });
+      metadata: { followupTaskId: followup.id },
+    }, followup.createdAt);
 
     this.store.updateMatterMeta(rootId, {
       matterPhase: "running",
       bossSummary: `已收到你的指示：${boundText(clean, 100)}`,
-    });
-
-    this.store.createBackgroundTask({
-      requestId: `boss-instruct:${rootId}:${randomUUID().slice(0, 8)}`,
-      title: `响应老板指示：${matter.title}`,
-      text: [
-        `老板针对事项「${matter.title}」（rootTaskId: ${rootId}）发来新的补充指示：`,
-        clean,
-        `请你作为牵头负责人评估是否需要调整子任务（可调用 team_plan_subtasks / team_retry_subtask / team_handoff）或直接更新交付结论。`,
-      ].join("\n\n"),
-      channelId,
-      assigneeAgentId: ownerAgentId,
-      parentTaskId: rootId,
-      rootTaskId: rootId,
-      taskKind: "recovery",
-      workspaceMode: "isolated_dir",
-      priority: (matter.priority ?? 0) + 4,
     });
 
     this.callbacks.onStateChange(channelId);
@@ -371,7 +391,10 @@ export class TeamOrchestrator {
     const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId, status: "pending", limit: 1 });
     if (pendingDecisions.length > 0) return;
 
-    if (subtasks.length > 0 && subtasks.every((s) => s.status === "completed")) {
+    const hasActiveFollowups = this.store.listFollowupsForMatter(rootTaskId, true)
+      .some((f) => f.status === "queued" || f.status === "running");
+
+    if (subtasks.length > 0 && subtasks.every((s) => s.status === "completed") && !hasActiveFollowups) {
       this.store.updateMatterMeta(rootTaskId, {
         matterPhase: "completed",
         status: "completed",
@@ -405,9 +428,16 @@ export class TeamOrchestrator {
     const chosen: { task: BackgroundTask; attachments: string[] }[] = [];
     const agentLoads: Record<string, number> = { ...activeCounts.byAgent };
 
+    const chosenFollowupRoots = new Set<string>();
+
     for (const candidate of candidates) {
       if (chosen.length >= slots) break;
       if (!this.store.workspace.areDependenciesMet(candidate.task.id)) continue;
+      // Serialize follow-up turns within the same Matter so back-to-back messages execute in order without racing.
+      if (candidate.task.taskKind === "followup" && candidate.task.rootTaskId) {
+        const rootKey = candidate.task.rootTaskId;
+        if (chosenFollowupRoots.has(rootKey) || this.store.hasRunningFollowup(rootKey)) continue;
+      }
       const agentId = candidate.task.assigneeAgentId ?? "agent:general";
       let maxAgent = 2;
       try {
@@ -417,6 +447,9 @@ export class TeamOrchestrator {
       }
       if ((agentLoads[agentId] ?? 0) >= maxAgent) continue;
       agentLoads[agentId] = (agentLoads[agentId] ?? 0) + 1;
+      if (candidate.task.taskKind === "followup" && candidate.task.rootTaskId) {
+        chosenFollowupRoots.add(candidate.task.rootTaskId);
+      }
       chosen.push(candidate);
     }
     return chosen;
@@ -433,6 +466,7 @@ export class TeamOrchestrator {
     const channelId = task.channelId ?? "channel:general";
     const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);
     const isSubtask = task.taskKind === "subtask" && rootId !== task.id;
+    const isFollowup = task.taskKind === "followup" && rootId !== task.id;
     const isRecovery = task.taskKind === "recovery";
     const isMatter = task.taskKind === "matter" || rootId === task.id;
 
@@ -456,6 +490,41 @@ export class TeamOrchestrator {
       }
       if (isSubtask && (status === "failed" || status === "interrupted")) {
         this.triggerOwnerRecovery(rootId, task, task.error || `任务状态异常（${status}）`);
+        return;
+      }
+      if (isFollowup) {
+        const matter = this.store.background.findTask(rootId);
+        if (matter) {
+          const otherActive = this.store.listFollowupsForMatter(rootId, true)
+            .some((f) => f.id !== task.id && (f.status === "queued" || f.status === "running"))
+            || this.store.listSubtasksForMatter(rootId, false)
+              .some((s) => s.taskKind === "subtask" && (s.status === "queued" || s.status === "running"));
+          if (status === "stopped") {
+            if (!otherActive) {
+              this.store.updateMatterMeta(rootId, {
+                matterPhase: "cancelled",
+                bossSummary: "已停止当前跟进",
+              });
+            }
+          } else if (status === "interrupted") {
+            this.store.updateMatterMeta(rootId, {
+              matterPhase: "interrupted",
+              bossSummary: task.error || "跟进运行已中断，已有进展已保留，可重启继续",
+            });
+          } else {
+            this.escalateMatterToBoss({
+              rootTaskId: rootId,
+              taskId: task.id,
+              ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
+              title: `「${matter.title}」跟进执行受阻，待你拍板`,
+              summary: task.error || `跟进响应未能顺利完成（${status}）`,
+            });
+            this.callbacks.scheduleTick();
+            return;
+          }
+        }
+        this.callbacks.onStateChange(channelId);
+        this.callbacks.scheduleTick();
         return;
       }
       if (isRecovery && rootId !== task.id) {
@@ -496,8 +565,14 @@ export class TeamOrchestrator {
       return;
     }
 
-    // Check if this completed task itself needs review (skip review/recovery tasks).
-    if (task.taskKind !== "review" && task.taskKind !== "recovery" && task.reviewerAgentId && task.reviewerAgentId !== task.assigneeAgentId) {
+    // Check if this completed task itself needs review (skip review/recovery/followup tasks).
+    if (
+      task.taskKind !== "review"
+      && task.taskKind !== "recovery"
+      && task.taskKind !== "followup"
+      && task.reviewerAgentId
+      && task.reviewerAgentId !== task.assigneeAgentId
+    ) {
       const reviews = this.store.workspace.listReviews(task.id);
       const latest = reviews.at(-1);
       if (!latest || latest.verdict !== "approved") {
@@ -546,12 +621,16 @@ export class TeamOrchestrator {
       this.syncMatterAfterSubtaskProgress(rootId, `已完成「${task.title}」`);
     } else if (isMatter) {
       const subtasks = this.store.listSubtasksForMatter(task.id, false).filter((s) => s.taskKind === "subtask");
+      const activeFollowups = this.store.listFollowupsForMatter(task.id, true)
+        .filter((f) => f.status === "queued" || f.status === "running");
       this.store.recomputeMatterProgress(task.id);
-      if (subtasks.length > 0 && !subtasks.every((s) => s.status === "completed")) {
+      if ((subtasks.length > 0 && !subtasks.every((s) => s.status === "completed")) || activeFollowups.length > 0) {
         const done = subtasks.filter((s) => s.status === "completed").length;
         this.store.updateMatterMeta(task.id, {
           matterPhase: "running",
-          bossSummary: `已拆分为 ${subtasks.length} 项协作步骤（已完成 ${done}/${subtasks.length}）`,
+          bossSummary: subtasks.length > 0
+            ? `已拆分为 ${subtasks.length} 项协作步骤（已完成 ${done}/${subtasks.length}）`
+            : "正在继续处理你的补充指示",
         });
       } else {
         const firstLine = extractReadableSummary(resultText, 140) || "已完成并整理交付";
@@ -559,6 +638,28 @@ export class TeamOrchestrator {
           matterPhase: "completed",
           bossSummary: firstLine,
         });
+      }
+    } else if (isFollowup) {
+      const matter = this.store.background.findTask(rootId);
+      const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
+      if (matter && matter.matterPhase !== "cancelled" && pendingDecisions.length === 0) {
+        const subtasks = this.store.listSubtasksForMatter(rootId, false).filter((s) => s.taskKind === "subtask");
+        const hasIncompleteSubtasks = subtasks.some((s) => s.status !== "completed");
+        const otherActiveFollowups = this.store.listFollowupsForMatter(rootId, true)
+          .some((f) => f.id !== task.id && (f.status === "queued" || f.status === "running"));
+        const rootStillActive = matter.status === "queued" || matter.status === "running";
+        const summaryLine = extractReadableSummary(resultText, 140) || "已完成跟进并更新交付";
+        if (!hasIncompleteSubtasks && !otherActiveFollowups && !rootStillActive) {
+          this.store.updateMatterMeta(rootId, {
+            matterPhase: "completed",
+            bossSummary: summaryLine,
+          });
+        } else {
+          this.store.updateMatterMeta(rootId, {
+            matterPhase: "running",
+            bossSummary: summaryLine,
+          });
+        }
       }
     } else if (isRecovery && rootId !== task.id) {
       const matter = this.store.background.findTask(rootId);

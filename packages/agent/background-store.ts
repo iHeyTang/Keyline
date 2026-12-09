@@ -455,12 +455,28 @@ export class BackgroundStore {
 
   listSubtasksForMatter(rootTaskId: string, includeInternal = false): BackgroundTask[] {
     const kindFilter = includeInternal
-      ? "task_kind IN ('subtask', 'review', 'recovery')"
+      ? "task_kind IN ('subtask', 'review', 'recovery', 'followup')"
       : "task_kind IN ('subtask', 'review')";
     const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
       WHERE root_task_id = ? AND id != ? AND ${kindFilter}
       ORDER BY created_at ASC, rowid ASC`).all(rootTaskId, rootTaskId) as unknown as TaskRow[];
     return rows.map(taskFromRow);
+  }
+
+  listFollowupsForMatter(rootTaskId: string): BackgroundTask[] {
+    const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE root_task_id = ? AND id != ?
+        AND (task_kind = 'followup' OR substr(request_id, 1, 14) = 'boss-instruct:')
+      ORDER BY created_at ASC, rowid ASC`).all(rootTaskId, rootTaskId) as unknown as TaskRow[];
+    return rows.map(taskFromRow);
+  }
+
+  hasRunningFollowup(rootTaskId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE root_task_id = ? AND id != ?
+        AND (task_kind = 'followup' OR substr(request_id, 1, 14) = 'boss-instruct:')
+        AND status = 'running'
+      LIMIT 1`).get(rootTaskId, rootTaskId));
   }
 
   updateMatterMeta(
@@ -720,6 +736,22 @@ export class BackgroundStore {
           updated_at = ?
       WHERE id = ? AND status = 'queued'`).run(runId, at, id);
     if (started.changes !== 1) throw new Error("这项后台任务已不在队列中。");
+    const task = this.findTask(id);
+    if (task?.taskKind === "followup" && task.rootTaskId && task.rootTaskId !== task.id) {
+      this.db.prepare(`UPDATE background_tasks
+        SET matter_phase = CASE
+              WHEN matter_phase IN ('cancelled', 'interrupted', 'needs_boss', 'completed')
+                THEN 'running'
+              ELSE matter_phase
+            END,
+            boss_summary = CASE
+              WHEN boss_summary IN ('已停止当前跟进', '已重启跟进任务，等待执行', '已重启任务，等待执行')
+                THEN '负责人正在跟进执行'
+              ELSE boss_summary
+            END,
+            updated_at = ?
+        WHERE id = ? AND task_kind = 'matter'`).run(at, task.rootTaskId);
+    }
   }
 
   finishRun(runId: string, status: Exclude<RunStatus, "running">, at: number, error?: string) {
@@ -735,6 +767,19 @@ export class BackgroundStore {
 
   retry(id: string, at: number) {
     this.ensureQueueCapacity();
+    let targetId = id;
+    const direct = this.findTask(id);
+    if (direct && direct.taskKind === "matter" && direct.status === "completed") {
+      // If the root matter already finished round 1 and a follow-up (or child task) failed/stopped/interrupted, retry that child.
+      const retryableChild = this.db.prepare(`SELECT id FROM background_tasks
+        WHERE root_task_id = ? AND id != ? AND mode IS NULL
+          AND status IN ('stopped', 'failed', 'interrupted')
+        ORDER BY CASE WHEN task_kind = 'followup' THEN 0 ELSE 1 END, created_at DESC, rowid DESC
+        LIMIT 1`).get(direct.id, direct.id) as { id: string } | undefined;
+      if (retryableChild) {
+        targetId = retryableChild.id;
+      }
+    }
     const queued = this.db.prepare(`UPDATE background_tasks
       SET status = 'queued',
           run_id = NULL,
@@ -743,8 +788,16 @@ export class BackgroundStore {
           matter_phase = CASE WHEN task_kind = 'matter' THEN 'running' ELSE matter_phase END,
           boss_summary = CASE WHEN task_kind = 'matter' THEN '已重启任务，等待执行' ELSE boss_summary END,
           updated_at = ?
-      WHERE id = ? AND mode IS NULL AND status IN ('stopped', 'failed', 'interrupted')`).run(at, id);
+      WHERE id = ? AND mode IS NULL AND status IN ('stopped', 'failed', 'interrupted')`).run(at, targetId);
     if (queued.changes !== 1) throw new Error("只能重试已停止、失败或中断的后台任务。");
+    const retried = this.findTask(targetId);
+    if (retried && retried.rootTaskId && retried.rootTaskId !== retried.id && retried.taskKind === "followup") {
+      this.db.prepare(`UPDATE background_tasks
+        SET matter_phase = 'running',
+            boss_summary = '已重启跟进任务，等待执行',
+            updated_at = ?
+        WHERE id = ? AND task_kind = 'matter'`).run(at, retried.rootTaskId);
+    }
   }
 
   recentStatuses() {

@@ -73,7 +73,7 @@ test("migrates a v4 database to v5 idempotently, creates secretary desk, classif
   }
 
   const check = new DatabaseSync(dbPath);
-  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 9);
+  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 10);
   const tables = new Set(check.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
   assert.ok(tables.has("tool_registry"));
   assert.ok(tables.has("tool_drafts"));
@@ -556,5 +556,238 @@ setTimeout(() => {}, 30000);
   assert.equal(afterRetry.matter.matterPhase, "running");
   assert.doesNotMatch(afterRetry.matter.bossSummary, /已停止该事项/);
 });
+
+test("follow-up instructions on a completed matter run sequentially, populate xray timeline/runs/artifacts, and transition phase back to completed", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+
+  // 1. Create and complete Round 1 of a Matter.
+  const matter = engine.handle("matter_create", {
+    title: "MR !591 代码审查",
+    text: "请审查 MR !591 并整理结论",
+    ownerAgentId: "agent:coder",
+  });
+  const round1Run = store.begin({
+    requestId: "round1-run",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.toolStart(round1Run.id, "t1", "shell", "运行 git diff", '{"cmd":"git diff"}');
+  store.toolEnd(round1Run.id, "t1", "shell", undefined, "ok");
+  store.saveAssistant(round1Run.id, round1Run.assistantId, "MR !591 只读审查完成，发现 4 项 P2、1 项 P3。");
+  store.finish(round1Run.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "MR !591 只读审查完成，发现 4 项 P2、1 项 P3。");
+
+  const doneXray = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(doneXray.matter.matterPhase, "completed");
+  assert.equal(doneXray.matter.task.status, "completed");
+  const round1FinishedAt = doneXray.matter.task.finishedAt;
+  assert.ok(typeof round1FinishedAt === "number");
+
+  // 2. Boss sends follow-up #1 ("再review") after completion.
+  const xray1 = engine.handle("matter_instruct", {
+    taskId: matter.task.id,
+    instruction: "再review",
+  });
+  assert.equal(xray1.matter.matterPhase, "running");
+  // Round 1's finishedAt and result must stay preserved so Round 1 remains anchored before follow-ups.
+  assert.equal(xray1.matter.task.finishedAt, round1FinishedAt);
+  assert.match(xray1.matter.task.result?.text ?? "", /MR !591/);
+  // Follow-up must NOT clutter xray.subtasks.
+  assert.equal(xray1.subtasks.length, 0);
+  const followups1 = store.listFollowupsForMatter(matter.task.id, false);
+  assert.equal(followups1.length, 1);
+  assert.equal(followups1[0].taskKind, "followup");
+  assert.match(followups1[0].text, /上一轮交付结论摘要/);
+  assert.match(followups1[0].text, /再review/);
+
+  // 3. Start follow-up #1, then send follow-up #2 ("再review一下") back-to-back while #1 is running.
+  const f1 = followups1[0];
+  const f1Run = store.begin({
+    requestId: "followup-run-1",
+    text: f1.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, f1.text, f1.id);
+  store.toolStart(f1Run.id, "tf1", "shell", "复核鸿蒙清单", '{"cmd":"cat EntryAbility.json"}');
+
+  const xray2 = engine.handle("matter_instruct", {
+    taskId: matter.task.id,
+    instruction: "再review一下",
+  });
+  const followups2 = store.listFollowupsForMatter(matter.task.id, false);
+  assert.equal(followups2.length, 2);
+  const f2 = followups2[1];
+
+  // Serialization check: while f1 is running, selectRunnableTasks must NOT start f2 concurrently.
+  const runnableWhileF1Active = engine.orchestrator.selectRunnableTasks({ total: 1, byAgent: { "agent:coder": 1 } }, 4);
+  assert.equal(runnableWhileF1Active.some((c) => c.task.id === f2.id), false);
+
+  // Timeline ordering check: boss_1 -> f1 -> boss_2 -> f2 (f1 never jumps below boss_2).
+  const idsWhileRunning = xray2.timeline
+    .filter((e) => e.subKind === "boss_instruction" || e.kind === "followup")
+    .map((e) => (e.kind === "followup" ? `followup:${e.taskId}` : `boss:${e.body}`));
+  assert.deepEqual(idsWhileRunning, [
+    "boss:再review",
+    `followup:${f1.id}`,
+    "boss:再review一下",
+    `followup:${f2.id}`,
+  ]);
+  assert.ok(xray2.runsByTask?.[f1.id], "running follow-up run must be exposed in runsByTask");
+
+  // 4. Complete f1 with reply + artifact -> matter stays running because f2 is still queued.
+  store.toolEnd(f1Run.id, "tf1", "shell", undefined, "checked");
+  const f1Art = store.putArtifact(f1Run.id, "re-review.md", "text/markdown", Buffer.from("# Re-review\n"));
+  store.saveAssistant(f1Run.id, f1Run.assistantId, "已复核 MR !591，确认鸿蒙回跳问题仍存在。");
+  store.finish(f1Run.id, "completed");
+  engine.orchestrator.onTaskRunFinished(f1.id, "completed", "已复核 MR !591，确认鸿蒙回跳问题仍存在。");
+
+  const afterF1 = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(afterF1.matter.matterPhase, "running");
+  assert.ok(afterF1.artifacts.some((a) => a.id === f1Art.id), "follow-up artifact must be aggregated in xray.artifacts");
+  const f1Item = afterF1.timeline.find((e) => e.id === `followup:${f1.id}`);
+  assert.equal(f1Item?.subKind, "followup_completed");
+  assert.match(f1Item?.body ?? "", /已复核 MR !591/);
+
+  // Now f2 becomes runnable!
+  const runnableAfterF1 = engine.orchestrator.selectRunnableTasks({ total: 0, byAgent: {} }, 4);
+  assert.equal(runnableAfterF1.some((c) => c.task.id === f2.id), true);
+
+  // 5. Complete f2 -> matter transitions cleanly back to 'completed' with updated bossSummary.
+  const f2Run = store.begin({
+    requestId: "followup-run-2",
+    text: f2.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, f2.text, f2.id);
+  store.saveAssistant(f2Run.id, f2Run.assistantId, "二次复核完毕，已补充冷启动验证建议。");
+  store.finish(f2Run.id, "completed");
+  engine.orchestrator.onTaskRunFinished(f2.id, "completed", "二次复核完毕，已补充冷启动验证建议。");
+
+  const afterF2 = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(afterF2.matter.matterPhase, "completed");
+  assert.match(afterF2.matter.bossSummary, /二次复核完毕/);
+  const f2Item = afterF2.timeline.find((e) => e.id === `followup:${f2.id}`);
+  assert.equal(f2Item?.subKind, "followup_completed");
+  assert.match(f2Item?.body ?? "", /二次复核完毕/);
+});
+
+test("stopping and retrying a follow-up on an already-completed matter stops queued follow-ups and retries the follow-up child", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+  const matter = engine.handle("matter_create", {
+    title: "已完成的任务继续跟进后停止",
+    text: "初始任务",
+    ownerAgentId: "agent:coder",
+  });
+  const r1 = store.begin({
+    requestId: "r1-stop-test",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.saveAssistant(r1.id, r1.assistantId, "第一轮完成。");
+  store.finish(r1.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "第一轮完成。");
+
+  // Send follow-up (queued because builtin_api has no connection in this unit test).
+  engine.handle("matter_instruct", { taskId: matter.task.id, instruction: "再检查一遍" });
+  const followups = store.listFollowupsForMatter(matter.task.id, false);
+  assert.equal(followups.length, 1);
+  assert.equal(followups[0].status, "queued");
+
+  // Stop the matter -> must stop the queued follow-up child and move matterPhase to cancelled.
+  engine.handle("background_stop", { taskId: matter.task.id });
+  const afterStop = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(afterStop.matter.matterPhase, "cancelled");
+  assert.equal(store.listFollowupsForMatter(matter.task.id, false)[0].status, "stopped");
+
+  // Retry the matter -> must retry the stopped follow-up child (not fail because root is completed!).
+  engine.handle("background_retry", { taskId: matter.task.id });
+  const afterRetry = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(afterRetry.matter.matterPhase, "running");
+  assert.equal(store.listFollowupsForMatter(matter.task.id, false)[0].status, "queued");
+});
+
+test("v10 migration reclassifies legacy boss-instruct recovery tasks to followup and heals completed matters stuck in running", (t) => {
+  const dir = tempDir(t);
+  const store1 = new AgentStore(dir);
+  seedTestTeam(store1.workspace);
+  const engine1 = new AgentEngine(store1, async () => ({}), () => {});
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+
+  const matter = engine1.handle("matter_create", {
+    title: "历史卡住的跟进任务",
+    text: "首轮需求",
+    ownerAgentId: "agent:coder",
+  });
+  const r1 = store1.begin({
+    requestId: "legacy-r1",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store1.saveAssistant(r1.id, r1.assistantId, "首轮完成。");
+  store1.finish(r1.id, "completed");
+  engine1.orchestrator.onTaskRunFinished(matter.task.id, "completed", "首轮完成。");
+
+  // Simulate legacy pre-v10 state: boss-instruct child stored with task_kind='recovery', completed, and parent stuck in matter_phase='running'.
+  const legacyChild = store1.createBackgroundTask({
+    requestId: `boss-instruct:${matter.task.id}:legacy1`,
+    title: "响应老板指示：历史卡住的跟进任务",
+    text: "再review",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "recovery",
+  });
+  const r2 = store1.begin({
+    requestId: "legacy-r2",
+    text: legacyChild.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, legacyChild.text, legacyChild.id);
+  store1.saveAssistant(r2.id, r2.assistantId, "历史跟进已完成。");
+  store1.finish(r2.id, "completed");
+  store1.updateMatterMeta(matter.task.id, { matterPhase: "running" });
+  store1.db.exec("PRAGMA user_version = 9;");
+  engine1.close();
+  store1.close();
+
+  // Reopen store -> v10 migration runs automatically.
+  const store2 = new AgentStore(dir);
+  t.after(() => store2.close());
+  const healedXray = store2.getMatterXray(matter.task.id);
+  assert.equal(healedXray.matter.matterPhase, "completed");
+  const healedFollowups = store2.listFollowupsForMatter(matter.task.id, false);
+  assert.equal(healedFollowups.length, 1);
+  assert.equal(healedFollowups[0].taskKind, "followup");
+  assert.ok(healedXray.timeline.some((e) => e.kind === "followup" && e.body.includes("历史跟进已完成")));
+});
+
 
 
