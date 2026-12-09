@@ -273,6 +273,15 @@ function CloseGlyph() {
   );
 }
 
+function ExitFullscreenGlyph() {
+  return (
+    <svg aria-hidden="true" width="14.5" height="14.5" viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6.4 2.8v3.6H2.8M9.6 13.2V9.6h3.6M2.8 2.8l3.6 3.6M13.2 13.2l-3.6-3.6" />
+    </svg>
+  );
+}
+
 function workspaceCommandPayload(target: WorkspaceFileTarget) {
   return {
     scope: target.scope,
@@ -1021,8 +1030,8 @@ function InlineMediaArtifactCard({
             </span>
           </button>
           <div className="agent-media-bar-actions">
-            <Tooltip content="放大预览" placement="up" renderAnchor={(props) => (
-              <Button {...props} iconOnly variant="text" aria-label={`放大预览 ${artifact.name}`}
+            <Tooltip content="全屏预览" placement="up" renderAnchor={(props) => (
+              <Button {...props} iconOnly variant="text" aria-label={`全屏预览 ${artifact.name}`}
                 onClick={() => onOpenPreview(artifact)}>
                 <ExpandGlyph />
               </Button>
@@ -1046,8 +1055,8 @@ function InlineMediaArtifactCard({
             </span>
           </button>
           <div className="agent-media-bar-actions">
-            <Tooltip content="放大预览" placement="up" renderAnchor={(props) => (
-              <Button {...props} iconOnly variant="text" aria-label={`预览 ${artifact.name}`}
+            <Tooltip content="全屏预览" placement="up" renderAnchor={(props) => (
+              <Button {...props} iconOnly variant="text" aria-label={`全屏预览 ${artifact.name}`}
                 onClick={() => onOpenPreview(artifact)}>
                 <ExpandGlyph />
               </Button>
@@ -1116,6 +1125,12 @@ function InlineMediaArtifactCard({
           </span>
         </button>
         <div className="agent-media-bar-actions">
+          <Tooltip content="全屏预览" placement="up" renderAnchor={(props) => (
+            <Button {...props} iconOnly variant="text" aria-label={`全屏预览 ${artifact.name}`}
+              onClick={() => onOpenPreview(artifact)}>
+              <ExpandGlyph />
+            </Button>
+          )} />
           <SaveArtifact file={artifact} compact />
         </div>
       </div>
@@ -1299,6 +1314,7 @@ function ZipArchivePreview({
 interface PreviewProps {
   artifact: AgentArtifactFile;
   compact?: boolean;
+  fullscreen?: boolean;
   leadingAction?: ReactNode;
   onClose?: () => void;
   onOpenLink(href: string): void;
@@ -1307,6 +1323,7 @@ interface PreviewProps {
 export function AgentArtifactPreview({
   artifact,
   compact = false,
+  fullscreen = false,
   leadingAction,
   onClose,
   onOpenLink,
@@ -1317,6 +1334,7 @@ export function AgentArtifactPreview({
       cacheKey={`artifact:${artifact.id}`}
       file={artifact}
       compact={compact}
+      fullscreen={fullscreen}
       leadingAction={leadingAction}
       onClose={onClose}
       streamUrl={artifactStreamUrl(artifact)}
@@ -1379,6 +1397,7 @@ function FilePreviewCore({
   cacheKey,
   file,
   compact = false,
+  fullscreen = false,
   leadingAction,
   onClose,
   subtitlePrefix,
@@ -1392,6 +1411,7 @@ function FilePreviewCore({
   cacheKey: string;
   file: AgentArtifactFile;
   compact?: boolean;
+  fullscreen?: boolean;
   leadingAction?: ReactNode;
   onClose?: () => void;
   subtitlePrefix?: string;
@@ -1502,9 +1522,10 @@ function FilePreviewCore({
     <section
       className="agent-file-preview"
       data-compact={compact || undefined}
+      data-fullscreen={fullscreen || undefined}
       aria-label={`预览 ${name}`}
     >
-      <header className="agent-file-header">
+      <header className="agent-file-header" data-tauri-drag-region={fullscreen ? "" : undefined}>
         {leadingAction}
         {!compact && <FileMark file={file} />}
         <div className="agent-file-meta">
@@ -1562,16 +1583,16 @@ function FilePreviewCore({
           )}
           {headerActions}
           {onClose && (
-            <Tooltip content="关闭 (Esc)" placement="down" renderAnchor={(props) => (
+            <Tooltip content={fullscreen ? "退出全屏 (Esc)" : "关闭 (Esc)"} placement="down" renderAnchor={(props) => (
               <Button
                 {...props}
                 iconOnly
                 variant="text"
                 className="agent-file-close-btn"
-                aria-label="关闭预览"
+                aria-label={fullscreen ? "退出全屏" : "关闭预览"}
                 onClick={onClose}
               >
-                <CloseGlyph />
+                {fullscreen ? <ExitFullscreenGlyph /> : <CloseGlyph />}
               </Button>
             )} />
           )}

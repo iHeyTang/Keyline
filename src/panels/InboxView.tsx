@@ -512,6 +512,7 @@ export function InboxView({
           onCancel={() => setPreviewArtifact(null)}
         >
           <AgentArtifactPreview
+            fullscreen
             artifact={previewArtifact}
             onClose={() => setPreviewArtifact(null)}
             onOpenLink={onOpenLink}
