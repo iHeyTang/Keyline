@@ -187,11 +187,15 @@ export function DesktopPetWindow() {
       if (Array.isArray(next.liveRuns)) {
         const authoritative = next.liveRuns;
         setLiveRunsMap((prev) => {
+          if (authoritative.length === 0 && Object.keys(prev).length === 0) {
+            return prev;
+          }
           const nextMap: Record<string, TrackedLiveRun> = {};
+          let changed = Object.keys(prev).length !== authoritative.length;
           for (const run of authoritative) {
             seenRunningIdsRef.current.add(run.id);
             const existing = prev[run.id];
-            nextMap[run.id] = {
+            const entry: TrackedLiveRun = {
               id: run.id,
               channelId: run.channelId,
               agentId: run.agentId,
@@ -201,8 +205,19 @@ export function DesktopPetWindow() {
               activeToolLabel: run.phase === "tool" ? existing?.activeToolLabel : undefined,
               startedAt: run.startedAt || existing?.startedAt || Date.now(),
             };
+            if (
+              !existing
+              || existing.phase !== entry.phase
+              || existing.agentId !== entry.agentId
+              || existing.channelId !== entry.channelId
+              || existing.kind !== entry.kind
+              || existing.activeToolLabel !== entry.activeToolLabel
+            ) {
+              changed = true;
+            }
+            nextMap[run.id] = entry;
           }
-          return nextMap;
+          return changed ? nextMap : prev;
         });
       }
       return next;

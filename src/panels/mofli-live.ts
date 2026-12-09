@@ -6,7 +6,7 @@ import {
   type PetConfig,
   type PetRegistry,
 } from "@mofli/core";
-import { createSvgRenderer } from "@mofli/core/browser";
+import { createMofliRenderer } from "./mofli-renderer";
 
 export interface MountMofliPetOptions {
   container: HTMLElement;
@@ -14,11 +14,11 @@ export interface MountMofliPetOptions {
   config: PetConfig;
   interactive: boolean;
   /**
-   * macOS WKWebView has a compositor bug where <canvas> inside SVG <foreignObject>
-   * ignores the SVG viewBox scale and overflows at raw pixel dimensions.
-   * Using native SVG <image> ("image") renders WebGL2 tactile materials at exact bounds.
+   * "canvas" renders WebGL2 tactile materials synchronously onto hoisted HTML <canvas>
+   * layers (immune to macOS WKWebView's <foreignObject><canvas> bug and free of
+   * SVG <image> async PNG decode flickering).
    */
-  surfaceMode?: "image" | "none";
+  surfaceMode?: "canvas" | "none";
   ariaLabel?: string;
   /** Optional wider container (or window) to track cursor gaze from outside the SVG bounds. */
   gazeTarget?: HTMLElement | Window | null;
@@ -55,7 +55,7 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
     registry,
     config,
     interactive,
-    surfaceMode = "image",
+    surfaceMode = "canvas",
     ariaLabel,
     gazeTarget,
     gazeRadius = 280,
@@ -67,11 +67,11 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   const resolved = registry.resolve(config);
   const engine = resolved.engine;
   const instances = resolved.instances;
-  const renderer = createSvgRenderer(container, { surfaceMode });
+  const renderer = createMofliRenderer(container, { surfaceMode });
   const svg = renderer.svg;
   const tactile = surfaceMode !== "none" && hasTactileMaterial(config);
-  // Tactile materials encode PNG snapshots via WebGL2; 30fps stays fluid while keeping CPU cool.
-  const minFrameMs = tactile ? 33 : 0;
+  // Cap tactile WebGL2->Canvas2D frames at ~60fps (keeps 120Hz ProMotion Macs cool with zero stutter).
+  const minFrameMs = tactile ? 16 : 0;
 
   if (interactive) {
     svg.setAttribute("role", "button");

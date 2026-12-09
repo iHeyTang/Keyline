@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import type { PetConfig } from "@mofli/core";
-import { createSvgRenderer } from "@mofli/core/browser";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
 import { mountMofliPet, type MountedMofliPet } from "./mofli-live";
+import { createMofliRenderer } from "./mofli-renderer";
 import {
   getMofliRegistry,
   mofliConfigKey,
@@ -100,8 +100,8 @@ export function PartnerAvatar({
     const host = hostRef.current;
     if (!host) return;
     host.textContent = "";
-    const surfaceMode = size === "xs" ? "none" : "image";
-    const renderer = createSvgRenderer(host, { surfaceMode });
+    const surfaceMode = size === "xs" ? "none" : "canvas";
+    const renderer = createMofliRenderer(host, { surfaceMode });
     renderer.svg.setAttribute("aria-hidden", "true");
     renderer.svg.style.width = "100%";
     renderer.svg.style.height = "100%";
@@ -137,7 +137,7 @@ export function PartnerAvatar({
     const gazeTarget = windowGaze
       ? window
       : (gazeContainerRef?.current ?? null);
-    const surfaceMode = size === "xs" ? "none" : "image";
+    const surfaceMode = size === "xs" ? "none" : "canvas";
     const labelName = agentNameRef.current?.trim() || cfg.skin.name || "伙伴";
 
     let pet: MountedMofliPet;
