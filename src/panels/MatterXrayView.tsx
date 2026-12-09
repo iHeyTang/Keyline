@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useCallback, useEffect, useMemo, useRef, useState,
+  type CSSProperties, type PointerEvent as ReactPointerEvent,
+} from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask,
@@ -126,6 +129,59 @@ export function MatterXrayView({
   const [expandedSubtaskId, setExpandedSubtaskId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
+  const [workspaceFullscreen, setWorkspaceFullscreen] = useState(false);
+  const [taskRailWidth, setTaskRailWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("keyline.paperclip.taskRailWidth"));
+      if (Number.isFinite(saved) && saved >= 260 && saved <= 760) return Math.round(saved);
+    } catch { /* ignore */ }
+    return 300;
+  });
+  const [draggingRail, setDraggingRail] = useState(false);
+  const railRef = useRef<HTMLElement>(null);
+  const railDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  const updateTaskRailWidth = useCallback((nextWidth: number) => {
+    const clamped = Math.round(Math.max(260, Math.min(760, nextWidth)));
+    setTaskRailWidth(clamped);
+    try { localStorage.setItem("keyline.paperclip.taskRailWidth", String(clamped)); } catch { /* ignore */ }
+  }, []);
+
+  const handleRailResizeDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const current = railRef.current?.getBoundingClientRect().width ?? taskRailWidth;
+    railDragRef.current = { startX: e.clientX, startWidth: current };
+    setDraggingRail(true);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+  }, [taskRailWidth]);
+
+  const handleRailResizeMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = railDragRef.current;
+    if (!drag) return;
+    const maxW = Math.max(360, Math.min(760, Math.round(window.innerWidth * 0.62)));
+    const next = Math.round(Math.max(260, Math.min(maxW, drag.startWidth + (drag.startX - e.clientX))));
+    updateTaskRailWidth(next);
+  }, [updateTaskRailWidth]);
+
+  const finishRailResize = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!railDragRef.current) return;
+    railDragRef.current = null;
+    setDraggingRail(false);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  }, []);
+
+  useEffect(() => () => {
+    if (railDragRef.current) {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    }
+  }, []);
 
   const matter = xray?.matter ?? fallbackMatter;
   const matterId = matter?.task.id;
@@ -134,11 +190,12 @@ export function MatterXrayView({
     setExpandedSubtaskId(null);
     setDocSidebarOpen(false);
     setActiveDocId(null);
+    setWorkspaceFullscreen(false);
   }, [matterId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || previewArtifact) return;
+      if (e.key !== "Escape" || previewArtifact || workspaceFullscreen) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       e.preventDefault();
@@ -146,7 +203,7 @@ export function MatterXrayView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onBack, previewArtifact]);
+  }, [onBack, previewArtifact, workspaceFullscreen]);
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const subtasks = useMemo(() => xray?.subtasks ?? [], [xray?.subtasks]);
@@ -284,7 +341,10 @@ export function MatterXrayView({
 
       <div className="pp-xray-split-wrap" data-doc-open={docSidebarOpen || undefined}>
         <section className="pp-xray-shell" aria-label={`任务详情：${matter.task.title}`}>
-          <div className="pp-xray-thread-layout">
+          <div
+            className="pp-xray-thread-layout"
+            style={{ "--pp-task-rail-width": `${taskRailWidth}px` } as CSSProperties}
+          >
             {/* Main Column: Unified Conversational Task Thread + Composer */}
             <div className="pp-task-thread-col">
               <div className="pp-task-thread-stream" role="region" aria-label="任务对话与进展记录">
@@ -634,8 +694,21 @@ export function MatterXrayView({
               )}
             </div>
 
-            {/* Right Properties Rail: Task Info, Optional Subtasks List, Deliverables */}
-            <aside className="pp-task-props-rail" aria-label="任务信息与交付文件">
+            {/* Right Properties Rail: Task Info, Optional Subtasks List, Workspace & Deliverables */}
+            <aside ref={railRef} className="pp-task-props-rail" aria-label="任务信息与工作区">
+              <div
+                className="pp-ws-resize-handle"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="拖拽调节右侧栏宽度"
+                title="拖拽调节宽度，双击恢复默认"
+                data-dragging={draggingRail || undefined}
+                onPointerDown={handleRailResizeDown}
+                onPointerMove={handleRailResizeMove}
+                onPointerUp={finishRailResize}
+                onPointerCancel={finishRailResize}
+                onDoubleClick={() => updateTaskRailWidth(300)}
+              />
               <div className="pp-xray-card">
                 <div className="pp-section-label">
                   <span>任务信息</span>
@@ -757,33 +830,64 @@ export function MatterXrayView({
                 </div>
               )}
 
-              <div className="pp-xray-card pp-xray-workspace-card">
-                <WorkspaceSidebar
-                  embedded
-                  showDocsTab={false}
-                  scope="matter"
-                  taskId={matter.task.id}
-                  contextLabel="任务目录"
-                  artifacts={artifacts}
-                  documents={matterDocs}
-                  activeDocId={activeDocId}
-                  agentsById={agentsById}
-                  defaultChannelId={matter.task.channelId}
-                  defaultRootTaskId={matter.task.id}
-                  refreshToken={`${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${workspaceRefreshSeq}`}
-                  onSelectDoc={(docId) => {
-                    setActiveDocId(docId);
-                    setDocSidebarOpen(true);
-                  }}
-                  onDocumentChanged={(saved) => {
-                    setActiveDocId(saved.id);
-                    onRefresh(matter.task.id);
-                  }}
-                  onPreviewArtifact={(art) => setPreviewArtifact(art)}
-                  onOpenLink={onOpenLink}
-                />
-              </div>
+              {!workspaceFullscreen && (
+                <div className="pp-xray-card pp-xray-workspace-card">
+                  <WorkspaceSidebar
+                    embedded
+                    showDocsTab={false}
+                    scope="matter"
+                    taskId={matter.task.id}
+                    contextLabel="任务工作区"
+                    artifacts={artifacts}
+                    documents={matterDocs}
+                    activeDocId={activeDocId}
+                    agentsById={agentsById}
+                    defaultChannelId={matter.task.channelId}
+                    defaultRootTaskId={matter.task.id}
+                    refreshToken={`${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${workspaceRefreshSeq}`}
+                    fullscreen={false}
+                    onToggleFullscreen={() => setWorkspaceFullscreen(true)}
+                    onSelectDoc={(docId) => {
+                      setActiveDocId(docId);
+                      setDocSidebarOpen(true);
+                    }}
+                    onDocumentChanged={(saved) => {
+                      setActiveDocId(saved.id);
+                      onRefresh(matter.task.id);
+                    }}
+                    onPreviewArtifact={(art) => setPreviewArtifact(art)}
+                    onOpenLink={onOpenLink}
+                  />
+                </div>
+              )}
             </aside>
+
+            {workspaceFullscreen && (
+              <WorkspaceSidebar
+                showDocsTab={matterDocs.length > 0}
+                scope="matter"
+                taskId={matter.task.id}
+                contextLabel={matter.task.title}
+                artifacts={artifacts}
+                documents={matterDocs}
+                activeDocId={activeDocId}
+                agentsById={agentsById}
+                defaultChannelId={matter.task.channelId}
+                defaultRootTaskId={matter.task.id}
+                refreshToken={`${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${workspaceRefreshSeq}`}
+                fullscreen
+                onToggleFullscreen={() => setWorkspaceFullscreen(false)}
+                onSelectDoc={(docId) => {
+                  setActiveDocId(docId);
+                }}
+                onDocumentChanged={(saved) => {
+                  setActiveDocId(saved.id);
+                  onRefresh(matter.task.id);
+                }}
+                onPreviewArtifact={(art) => setPreviewArtifact(art)}
+                onOpenLink={onOpenLink}
+              />
+            )}
           </div>
         </section>
 

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
-  type FormEvent,
+  type CSSProperties, type FormEvent,
 } from "react";
 import {
   Button, CapsuleSelect, Modal, TextField,
@@ -316,6 +316,14 @@ export function AgentWorkspaceWindow({
   const [docSidebarOpen, setDocSidebarOpen] = useState<boolean>(() => {
     try { return localStorage.getItem("keyline.paperclip.docSidebar") === "1"; } catch { return false; }
   });
+  const [workspaceSidebarWidth, setWorkspaceSidebarWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("keyline.paperclip.wsSidebarWidth"));
+      if (Number.isFinite(saved) && saved >= 260 && saved <= 960) return Math.round(saved);
+    } catch { /* ignore */ }
+    return 340;
+  });
+  const [workspaceSidebarFullscreen, setWorkspaceSidebarFullscreen] = useState(false);
   const [workspaceSidebarTab, setWorkspaceSidebarTab] = useState<WorkspaceSidebarTab>("files");
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -326,10 +334,23 @@ export function AgentWorkspaceWindow({
   const [onboardingError, setOnboardingError] = useState("");
   const [onboardingDiscovering, setOnboardingDiscovering] = useState(false);
 
+  const updateWorkspaceSidebarWidth = useCallback((nextWidth: number) => {
+    const clamped = Math.round(Math.max(260, Math.min(960, nextWidth)));
+    setWorkspaceSidebarWidth(clamped);
+    try { localStorage.setItem("keyline.paperclip.wsSidebarWidth", String(clamped)); } catch { /* ignore */ }
+  }, []);
+
   const setDocSidebarVisible = useCallback((open: boolean) => {
     setDocSidebarOpen(open);
+    if (!open) setWorkspaceSidebarFullscreen(false);
     try { localStorage.setItem("keyline.paperclip.docSidebar", open ? "1" : "0"); } catch { /* ignore */ }
   }, []);
+
+  useEffect(() => {
+    if (section !== "chat" || partnerConfigMode) {
+      setWorkspaceSidebarFullscreen(false);
+    }
+  }, [section, partnerConfigMode]);
 
   const openDocumentInSidebar = useCallback((doc: MatterDocument) => {
     setActiveDocId(doc.id);
@@ -1125,7 +1146,6 @@ export function AgentWorkspaceWindow({
     const lastRun = runs[runs.length - 1];
     return `${channelId}:${runs.length}:${lastRun?.status ?? ""}:${lastRun?.updatedAt ?? 0}:${channelDocs.length}`;
   }, [channelId, bundle?.snapshot.runs, channelDocs.length]);
-  const sidebarDeliverableCount = channelArtifacts.length + channelDocs.length;
   const docsBySourceRun = useMemo(() => {
     const map = new Map<string, MatterDocument[]>();
     for (const doc of channelDocs) {
@@ -1587,14 +1607,9 @@ export function AgentWorkspaceWindow({
                     type="button"
                     className="pp-topbar-icon-btn"
                     data-active={docSidebarOpen || undefined}
-                    data-has-count={sidebarDeliverableCount > 0 || undefined}
                     aria-pressed={docSidebarOpen}
                     aria-label={docSidebarOpen ? "收起工作区侧栏" : "打开工作区侧栏"}
-                    title={docSidebarOpen
-                      ? "收起工作区侧栏"
-                      : sidebarDeliverableCount > 0
-                        ? `工作区与产物 (${sidebarDeliverableCount})`
-                        : "打开工作区（文件与产物）"}
+                    title={docSidebarOpen ? "收起工作区侧栏" : "打开工作区"}
                     onClick={() => setDocSidebarVisible(!docSidebarOpen)}
                   >
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1604,15 +1619,17 @@ export function AgentWorkspaceWindow({
                       <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
                       <path d="M10.25 2.75v10.5" />
                     </svg>
-                    {sidebarDeliverableCount > 0 && (
-                      <span className="pp-topbar-icon-count">{sidebarDeliverableCount}</span>
-                    )}
                   </button>
                 </>
               )}
             />
             )}
-            <div className="pp-chat-layout" data-doc-open={(docSidebarOpen && !isConfigOpen) || undefined}>
+            <div
+              className="pp-chat-layout"
+              data-doc-open={(docSidebarOpen && !isConfigOpen) || undefined}
+              data-ws-fullscreen={(docSidebarOpen && !isConfigOpen && workspaceSidebarFullscreen) || undefined}
+              style={{ "--pp-ws-sidebar-width": `${workspaceSidebarWidth}px` } as CSSProperties}
+            >
               {/* Minimalist 1:1 Chat Rail: Flat Expert List + Optional Branched Conversations */}
               <aside className="pp-chat-sessions-pane" aria-label="伙伴与对话列表">
                 <div className="pp-chat-sessions-search">
@@ -2178,6 +2195,11 @@ export function AgentWorkspaceWindow({
                   refreshToken={workspaceRefreshToken}
                   activeTab={workspaceSidebarTab}
                   onTabChange={setWorkspaceSidebarTab}
+                  width={workspaceSidebarWidth}
+                  onWidthChange={updateWorkspaceSidebarWidth}
+                  onResetWidth={() => updateWorkspaceSidebarWidth(340)}
+                  fullscreen={workspaceSidebarFullscreen}
+                  onToggleFullscreen={() => setWorkspaceSidebarFullscreen((v) => !v)}
                   onSelectDoc={setActiveDocId}
                   onClose={() => setDocSidebarVisible(false)}
                   onDocumentChanged={async (saved) => {
