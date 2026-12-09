@@ -35,14 +35,23 @@ export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
 
-type MentionCategoryTab = "all" | "agent" | "file" | "doc" | "skill";
+type ResourceCategoryTab = "all" | "file" | "agent" | "skill" | "doc" | "command";
 
 type PaletteItem =
+  | { kind: "upload"; key: string; group: string; disabled: boolean }
   | { kind: "command"; key: string; group: string; command: ComposerSlashCommand }
   | { kind: "skill"; key: string; group: string; skill: ComposerSkillItem }
   | { kind: "agent"; key: string; group: string; agent: MentionableAgent }
   | { kind: "file"; key: string; group: string; entry: WorkspaceFileEntry }
   | { kind: "doc"; key: string; group: string; doc: ComposerDocumentItem };
+
+const UPLOAD_KEYWORDS = ["附件", "上传", "本地", "文件", "图片", "照片", "upload", "attach", "file", "image"];
+
+function matchesUploadQuery(rawQuery: string): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  return UPLOAD_KEYWORDS.some((kw) => kw.includes(q) || q.includes(kw));
+}
 
 function SlashCommandIcon({ id }: { id: ComposerSlashCommand["id"] }) {
   switch (id) {
@@ -104,6 +113,14 @@ function SlashCommandIcon({ id }: { id: ComposerSlashCommand["id"] }) {
         </svg>
       );
   }
+}
+
+function UploadGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12.4 7.8 7.5 12.7a3.1 3.1 0 0 1-4.4-4.4l5.4-5.4a2 2 0 0 1 2.9 2.9l-5.3 5.3a1 1 0 0 1-1.4-1.4l4.6-4.6" />
+    </svg>
+  );
 }
 
 function FileGlyph({ isDir }: { isDir: boolean }) {
@@ -206,13 +223,18 @@ export function AgentComposer({
   const [caret, setCaret] = useState<number | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
-  const [mentionTab, setMentionTab] = useState<MentionCategoryTab>("all");
+  const [activeTab, setActiveTab] = useState<ResourceCategoryTab>("all");
+  const [plusPickerOpen, setPlusPickerOpen] = useState(false);
+  const [plusQuery, setPlusQuery] = useState("");
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileEntry[]>([]);
   const [searchingFiles, setSearchingFiles] = useState(false);
-  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+
   const composing = useRef(false);
+  const plusComposing = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
-  const plusMenuRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const plusTriggerRef = useRef<HTMLDivElement>(null);
+  const plusSearchRef = useRef<HTMLInputElement>(null);
   const fileSearchSeqRef = useRef(0);
 
   const hasCommandsEnabled = slashCommands.length > 0 || availableSkills.length > 0;
@@ -221,7 +243,7 @@ export function AgentComposer({
     || Boolean(onSearchWorkspaceFiles)
     || mentionDocuments.length > 0
     || availableSkills.length > 0;
-  const hasPlusMenu = showCommandButtons && (hasCommandsEnabled || hasMentionsEnabled);
+  const hasPlusResourcePicker = showCommandButtons && (hasCommandsEnabled || hasMentionsEnabled);
 
   const canSend =
     available
@@ -250,22 +272,66 @@ export function AgentComposer({
     ? `${activeTrigger.trigger}:${activeTrigger.start}:${activeTrigger.query}`
     : null;
   const triggerDismissed = Boolean(triggerKey && dismissedKey === triggerKey);
+  const inlineTriggerActive = Boolean(activeTrigger && !triggerDismissed);
 
-  // Reset @ category tab when entering a brand new trigger position
-  const triggerAnchorKey = activeTrigger ? `${activeTrigger.trigger}:${activeTrigger.start}` : null;
+  // Palette mode: inline trigger (`/`, `@`, `$`) takes precedence when active, otherwise `+` direct picker
+  const paletteMode: "/" | "@" | "$" | "plus" | null = inlineTriggerActive
+    ? activeTrigger!.trigger
+    : (plusPickerOpen && !pending ? "plus" : null);
+
+  const activeQuery = paletteMode === "plus" ? plusQuery : (activeTrigger?.query ?? "");
+
+  // Reset category tab when switching trigger anchor or reopening `+`
+  const triggerAnchorKey = inlineTriggerActive
+    ? `${activeTrigger!.trigger}:${activeTrigger!.start}`
+    : (plusPickerOpen ? "plus" : null);
   useEffect(() => {
-    setMentionTab("all");
+    setActiveTab("all");
   }, [triggerAnchorKey]);
 
-  // Debounced workspace file search whenever `@` palette is active and file tab is visible
+  // Close `+` picker automatically when user starts typing an inline trigger or request starts
+  useEffect(() => {
+    if (inlineTriggerActive || pending) setPlusPickerOpen(false);
+  }, [inlineTriggerActive, pending]);
+
+  // Focus search box cleanly when `+` direct picker opens
+  useEffect(() => {
+    if (!plusPickerOpen) return;
+    requestAnimationFrame(() => {
+      plusSearchRef.current?.focus({ preventScroll: true });
+    });
+  }, [plusPickerOpen]);
+
+  // Close `+` picker on outside click
+  useEffect(() => {
+    if (!plusPickerOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target) || plusTriggerRef.current?.contains(target)) return;
+      setPlusPickerOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPlusPickerOpen(false);
+        composer.current?.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [plusPickerOpen, composer]);
+
+  // Debounced workspace file search whenever `@` or `+` picker needs workspace files
   const shouldSearchFiles = Boolean(
-    activeTrigger
-    && activeTrigger.trigger === "@"
-    && !triggerDismissed
-    && onSearchWorkspaceFiles
-    && (mentionTab === "all" || mentionTab === "file"),
+    onSearchWorkspaceFiles
+    && (paletteMode === "@" || paletteMode === "plus")
+    && (activeTab === "all" || activeTab === "file"),
   );
-  const fileSearchQuery = activeTrigger?.trigger === "@" ? activeTrigger.query : "";
 
   useEffect(() => {
     if (!shouldSearchFiles || !onSearchWorkspaceFiles) {
@@ -274,9 +340,9 @@ export function AgentComposer({
     }
     const seq = ++fileSearchSeqRef.current;
     setSearchingFiles(true);
-    const delay = fileSearchQuery.length === 0 ? 0 : 85;
+    const delay = activeQuery.length === 0 ? 0 : 85;
     const timer = window.setTimeout(() => {
-      void onSearchWorkspaceFiles(fileSearchQuery)
+      void onSearchWorkspaceFiles(activeQuery)
         .then((entries) => {
           if (fileSearchSeqRef.current !== seq) return;
           setWorkspaceFiles(Array.isArray(entries) ? entries : []);
@@ -290,14 +356,14 @@ export function AgentComposer({
         });
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [shouldSearchFiles, fileSearchQuery, onSearchWorkspaceFiles]);
+  }, [shouldSearchFiles, activeQuery, onSearchWorkspaceFiles]);
 
-  // Rank & build flat grouped palette items for `/`, `@`, or `$`
+  // Build flat grouped list of real concrete resources & commands
   const paletteItems = useMemo<PaletteItem[]>(() => {
-    if (!activeTrigger || triggerDismissed) return [];
-    const q = activeTrigger.query;
+    if (!paletteMode) return [];
+    const q = activeQuery;
 
-    if (activeTrigger.trigger === "/") {
+    if (paletteMode === "/") {
       const cmdMatches = slashCommands
         .map((command) => ({ command, rank: matchSlashCommand(command, q) }))
         .filter((item) => item.rank < Infinity)
@@ -325,7 +391,7 @@ export function AgentComposer({
       return [...cmdMatches, ...skillMatches];
     }
 
-    if (activeTrigger.trigger === "$") {
+    if (paletteMode === "$") {
       return availableSkills
         .map((skill) => ({ skill, rank: matchSkillQuery(skill, q) }))
         .filter((item) => item.rank < Infinity)
@@ -339,11 +405,33 @@ export function AgentComposer({
         }));
     }
 
-    // `@` unified mentions: partners, workspace files, documents, skills
+    // Both `@` and `+` list concrete resources directly (with `+` also exposing local upload & commands)
     const out: PaletteItem[] = [];
-    const isAll = mentionTab === "all";
+    const isPlus = paletteMode === "plus";
+    const isAll = activeTab === "all";
 
-    if (isAll || mentionTab === "agent") {
+    if (isPlus && (isAll || activeTab === "file") && matchesUploadQuery(q)) {
+      out.push({
+        kind: "upload",
+        key: "upload:local",
+        group: "本地文件",
+        disabled: pending || picking || draft.attachments.length >= MAX_ATTACHMENTS,
+      });
+    }
+
+    if ((isAll || activeTab === "file") && onSearchWorkspaceFiles) {
+      const files = workspaceFiles.slice(0, isAll ? (isPlus ? 5 : 6) : 12);
+      for (const entry of files) {
+        out.push({
+          kind: "file",
+          key: `file:${entry.relativePath}`,
+          group: "工作区文件",
+          entry,
+        });
+      }
+    }
+
+    if (isAll || activeTab === "agent") {
       const agents = mentionAgents
         .filter((agent) => !agent.archived)
         .map((agent) => ({ agent, rank: matchAgentMentionQuery(agent, q) }))
@@ -360,24 +448,12 @@ export function AgentComposer({
       }
     }
 
-    if ((isAll || mentionTab === "file") && onSearchWorkspaceFiles) {
-      const files = workspaceFiles.slice(0, isAll ? 6 : 12);
-      for (const entry of files) {
-        out.push({
-          kind: "file",
-          key: `file:${entry.relativePath}`,
-          group: "工作区文件",
-          entry,
-        });
-      }
-    }
-
-    if ((isAll || mentionTab === "doc") && mentionDocuments.length > 0) {
+    if ((isAll || activeTab === "doc") && mentionDocuments.length > 0) {
       const docs = mentionDocuments
         .map((doc) => ({ doc, rank: matchDocumentQuery(doc, q) }))
         .filter((item) => item.rank < Infinity)
         .sort((a, b) => a.rank - b.rank)
-        .slice(0, isAll ? 4 : 10);
+        .slice(0, isAll ? 3 : 10);
       for (const item of docs) {
         out.push({
           kind: "doc",
@@ -388,12 +464,12 @@ export function AgentComposer({
       }
     }
 
-    if ((isAll || mentionTab === "skill") && availableSkills.length > 0) {
+    if ((isAll || activeTab === "skill") && availableSkills.length > 0) {
       const skills = availableSkills
         .map((skill) => ({ skill, rank: matchSkillQuery(skill, q) }))
         .filter((item) => item.rank < Infinity)
         .sort((a, b) => a.rank - b.rank || (b.skill.bound ? 1 : 0) - (a.skill.bound ? 1 : 0))
-        .slice(0, isAll ? 3 : 10);
+        .slice(0, isAll ? (isPlus ? 4 : 3) : 10);
       for (const item of skills) {
         out.push({
           kind: "skill",
@@ -404,62 +480,53 @@ export function AgentComposer({
       }
     }
 
+    if (isPlus && (isAll || activeTab === "command") && slashCommands.length > 0) {
+      const cmds = slashCommands
+        .map((command) => ({ command, rank: matchSlashCommand(command, q) }))
+        .filter((item) => item.rank < Infinity)
+        .sort((a, b) => a.rank - b.rank)
+        .slice(0, isAll ? 6 : 12);
+      for (const item of cmds) {
+        out.push({
+          kind: "command",
+          key: `cmd:${item.command.id}`,
+          group: "快捷指令",
+          command: item.command,
+        });
+      }
+    }
+
     return out;
   }, [
-    activeTrigger,
-    triggerDismissed,
+    paletteMode,
+    activeQuery,
+    activeTab,
     slashCommands,
     availableSkills,
-    mentionTab,
     mentionAgents,
     onSearchWorkspaceFiles,
     workspaceFiles,
     mentionDocuments,
+    pending,
+    picking,
+    draft.attachments.length,
   ]);
 
-  // Show the popover when triggered and either has matches, is loading files, or user is browsing tabs
   const paletteOpen = Boolean(
-    activeTrigger
-    && !triggerDismissed
+    paletteMode
     && (
-      paletteItems.length > 0
+      paletteMode === "plus"
+      || paletteItems.length > 0
       || searchingFiles
-      || activeTrigger.trigger === "/"
-      || activeTrigger.trigger === "$"
-      || (activeTrigger.trigger === "@" && (mentionTab !== "all" || activeTrigger.query.length === 0))
+      || paletteMode === "/"
+      || paletteMode === "$"
+      || (paletteMode === "@" && (activeTab !== "all" || activeQuery.length === 0))
     ),
   );
 
   useEffect(() => {
     setActiveIdx(0);
-  }, [triggerKey, mentionTab]);
-
-  // Close `+` menu automatically when slash/mention palette opens, on outside click, or Escape
-  useEffect(() => {
-    if (paletteOpen || pending) setPlusMenuOpen(false);
-  }, [paletteOpen, pending]);
-
-  useEffect(() => {
-    if (!plusMenuOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (target && plusMenuRef.current?.contains(target)) return;
-      setPlusMenuOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setPlusMenuOpen(false);
-        composer.current?.focus({ preventScroll: true });
-      }
-    };
-    window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [plusMenuOpen, composer]);
+  }, [triggerKey, activeTab, plusQuery, plusPickerOpen]);
 
   // Keep active keyboard item scrolled into view smoothly
   useEffect(() => {
@@ -478,22 +545,45 @@ export function AgentComposer({
     });
   };
 
-  const replaceTriggerRange = (replacement: string): { nextText: string; nextCaret: number } => {
-    if (!activeTrigger) return { nextText: draft.text, nextCaret: draft.text.length };
-    const before = draft.text.slice(0, activeTrigger.start);
-    const after = draft.text.slice(activeTrigger.end);
-    const trimmedAfter = replacement === "" ? after.replace(/^[ \t]+/, "") : after;
-    const nextText = `${before}${replacement}${trimmedAfter}`;
-    const nextCaret = before.length + replacement.length;
+  /**
+   * Either replaces the active inline trigger range (`/q`, `@q`, `$q`) OR inserts cleanly
+   * at the current caret position when picking directly from the `+` resource picker.
+   */
+  const applyTextInsertion = (replacement: string): { nextText: string; nextCaret: number } => {
+    if (inlineTriggerActive && activeTrigger) {
+      const before = draft.text.slice(0, activeTrigger.start);
+      const after = draft.text.slice(activeTrigger.end);
+      const trimmedAfter = replacement === "" ? after.replace(/^[ \t]+/, "") : after;
+      const nextText = `${before}${replacement}${trimmedAfter}`;
+      const nextCaret = before.length + replacement.length;
+      return { nextText, nextCaret };
+    }
+    const pos = caret === null ? draft.text.length : Math.max(0, Math.min(caret, draft.text.length));
+    if (!replacement) {
+      return { nextText: draft.text, nextCaret: pos };
+    }
+    const before = draft.text.slice(0, pos);
+    const after = draft.text.slice(pos);
+    const needsLeadingSpace =
+      before.length > 0 && !/[\s(（[【,，。！？!?:：;；]$/u.test(before);
+    const chunk = needsLeadingSpace ? ` ${replacement}` : replacement;
+    const nextText = `${before}${chunk}${after}`;
+    const nextCaret = before.length + chunk.length;
     return { nextText, nextCaret };
   };
 
   const pickPaletteItem = (item: PaletteItem) => {
-    if (!activeTrigger) return;
     setDismissedKey(null);
+    setPlusPickerOpen(false);
+    setPlusQuery("");
+
+    if (item.kind === "upload") {
+      if (!item.disabled) void pickFiles();
+      return;
+    }
 
     if (item.kind === "command") {
-      const { nextText, nextCaret } = replaceTriggerRange("");
+      const { nextText, nextCaret } = applyTextInsertion("");
       if (item.command.kind === "action") {
         const remaining = nextText.trim();
         const shouldConsumeText =
@@ -512,7 +602,6 @@ export function AgentComposer({
         return;
       }
 
-      // Mode command (`/plan`, `/review`, `/summarize`) attaches a removable directive chip
       setCaret(nextCaret);
       onDraftChange((current) => ({
         ...current,
@@ -531,7 +620,7 @@ export function AgentComposer({
     }
 
     if (item.kind === "skill") {
-      const { nextText, nextCaret } = replaceTriggerRange("");
+      const { nextText, nextCaret } = applyTextInsertion("");
       setCaret(nextCaret);
       onDraftChange((current) => {
         const existing = current.skills ?? [];
@@ -551,7 +640,7 @@ export function AgentComposer({
 
     if (item.kind === "agent") {
       const inserted = `@${item.agent.name} `;
-      const { nextText, nextCaret } = replaceTriggerRange(inserted);
+      const { nextText, nextCaret } = applyTextInsertion(inserted);
       setCaret(nextCaret);
       onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
       focusCaret(nextCaret);
@@ -560,7 +649,7 @@ export function AgentComposer({
 
     if (item.kind === "file") {
       const inserted = `@${item.entry.relativePath} `;
-      const { nextText, nextCaret } = replaceTriggerRange(inserted);
+      const { nextText, nextCaret } = applyTextInsertion(inserted);
       setCaret(nextCaret);
       const refId = `file:${item.entry.relativePath}`;
       onDraftChange((current) => {
@@ -588,7 +677,7 @@ export function AgentComposer({
     }
 
     if (item.kind === "doc") {
-      const { nextText, nextCaret } = replaceTriggerRange("");
+      const { nextText, nextCaret } = applyTextInsertion("");
       setCaret(nextCaret);
       const refId = `doc:${item.doc.id}`;
       onDraftChange((current) => {
@@ -614,36 +703,6 @@ export function AgentComposer({
       });
       focusCaret(nextCaret);
     }
-  };
-
-  const triggerToolbarChar = (char: "/" | "@") => {
-    if (pending) return;
-    if (paletteOpen && activeTrigger?.trigger === char && activeTrigger.query === "") {
-      setDismissedKey(triggerKey);
-      composer.current?.focus({ preventScroll: true });
-      return;
-    }
-    const el = composer.current;
-    const rawPos = el?.selectionStart ?? draft.text.length;
-    const pos = Math.max(0, Math.min(rawPos, draft.text.length));
-    let before = draft.text.slice(0, pos);
-    const after = draft.text.slice(pos);
-
-    if (char === "/") {
-      // Slash commands trigger at start of input or start of a new line
-      if (before.length > 0 && !before.endsWith("\n")) {
-        before = `${before}\n`;
-      }
-    } else if (before.length > 0 && !/[\s(（[【,，。！？!?:：;；]$/u.test(before)) {
-      before = `${before} `;
-    }
-
-    const nextText = `${before}${char}${after}`;
-    const nextCaret = before.length + 1;
-    setDismissedKey(null);
-    setCaret(nextCaret);
-    onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
-    focusCaret(nextCaret);
   };
 
   useLayoutEffect(() => {
@@ -728,13 +787,25 @@ export function AgentComposer({
     || (draft.contextRefs?.length ?? 0) > 0,
   );
 
-  const mentionTabs: { id: MentionCategoryTab; label: string }[] = [
-    { id: "all", label: "全部" },
-    ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: "伙伴" }] : []),
-    ...(onSearchWorkspaceFiles ? [{ id: "file" as const, label: "文件" }] : []),
-    ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: "文档" }] : []),
-    ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: "技能" }] : []),
-  ];
+  const visibleTabs: { id: ResourceCategoryTab; label: string }[] =
+    paletteMode === "plus"
+      ? [
+          { id: "all", label: "全部" },
+          { id: "file", label: "文件" },
+          ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: "伙伴" }] : []),
+          ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: "技能" }] : []),
+          ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: "文档" }] : []),
+          ...(slashCommands.length > 0 ? [{ id: "command" as const, label: "指令" }] : []),
+        ]
+      : paletteMode === "@"
+        ? [
+            { id: "all", label: "全部" },
+            ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: "伙伴" }] : []),
+            ...(onSearchWorkspaceFiles ? [{ id: "file" as const, label: "文件" }] : []),
+            ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: "文档" }] : []),
+            ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: "技能" }] : []),
+          ]
+        : [];
 
   const effectivePlaceholder = draft.command?.placeholderHint || placeholder;
   const clampedActiveIdx = paletteItems.length > 0 ? activeIdx % paletteItems.length : 0;
@@ -761,32 +832,94 @@ export function AgentComposer({
         </p>
       )}
       <div className="agent-composer-box keyline-editor-surface">
-        {paletteOpen && activeTrigger && (
+        {paletteOpen && paletteMode && (
           <div
+            ref={popoverRef}
             className="agent-cmd-popover"
             role="listbox"
             aria-label={
-              activeTrigger.trigger === "/"
-                ? "选择快捷指令或技能"
-                : activeTrigger.trigger === "$"
-                  ? "选择要调用的技能"
-                  : "引用伙伴、工作区文件或文档"
+              paletteMode === "plus"
+                ? "添加文件、引用资源或快捷指令"
+                : paletteMode === "/"
+                  ? "选择快捷指令或技能"
+                  : paletteMode === "$"
+                    ? "选择要调用的技能"
+                    : "引用伙伴、工作区文件或文档"
             }
           >
+            {paletteMode === "plus" && (
+              <div className="agent-cmd-search-bar">
+                <svg className="agent-cmd-search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="7.2" cy="7.2" r="4.6" />
+                  <path d="m10.7 10.7 2.8 2.8" />
+                </svg>
+                <input
+                  ref={plusSearchRef}
+                  type="text"
+                  className="agent-cmd-search-input"
+                  value={plusQuery}
+                  placeholder="搜索工作区文件、伙伴、技能或指令…"
+                  onChange={(event) => setPlusQuery(event.target.value)}
+                  onCompositionStart={() => {
+                    plusComposing.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    plusComposing.current = false;
+                  }}
+                  onKeyDown={(event) => {
+                    const isIme = plusComposing.current || event.nativeEvent.isComposing || event.keyCode === 229;
+                    if (isIme) return;
+                    if (event.key === "ArrowDown" && paletteItems.length > 0) {
+                      event.preventDefault();
+                      setActiveIdx((prev) => (prev + 1) % paletteItems.length);
+                      return;
+                    }
+                    if (event.key === "ArrowUp" && paletteItems.length > 0) {
+                      event.preventDefault();
+                      setActiveIdx((prev) => (prev - 1 + paletteItems.length) % paletteItems.length);
+                      return;
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      setPlusPickerOpen(false);
+                      composer.current?.focus({ preventScroll: true });
+                      return;
+                    }
+                    if ((event.key === "Enter" || event.key === "Tab") && paletteItems.length > 0) {
+                      event.preventDefault();
+                      const chosen = paletteItems[clampedActiveIdx];
+                      if (chosen) pickPaletteItem(chosen);
+                    }
+                  }}
+                />
+                {plusQuery && (
+                  <button
+                    type="button"
+                    className="agent-cmd-search-clear"
+                    aria-label="清空搜索"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setPlusQuery("")}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="agent-cmd-head">
-              {activeTrigger.trigger === "@" && mentionTabs.length > 2 ? (
-                <div className="agent-cmd-tabs" role="tablist" aria-label="引用分类">
-                  {mentionTabs.map((tab) => (
+              {visibleTabs.length > 2 ? (
+                <div className="agent-cmd-tabs" role="tablist" aria-label="资源分类">
+                  {visibleTabs.map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
                       role="tab"
-                      aria-selected={mentionTab === tab.id}
+                      aria-selected={activeTab === tab.id}
                       className="agent-cmd-tab"
-                      data-active={mentionTab === tab.id || undefined}
+                      data-active={activeTab === tab.id || undefined}
                       onMouseDown={(event) => {
                         event.preventDefault();
-                        setMentionTab(tab.id);
+                        setActiveTab(tab.id);
                       }}
                     >
                       {tab.label}
@@ -795,9 +928,9 @@ export function AgentComposer({
                 </div>
               ) : (
                 <span className="agent-cmd-head-title">
-                  {activeTrigger.trigger === "/"
+                  {paletteMode === "/"
                     ? "指令与技能"
-                    : activeTrigger.trigger === "$"
+                    : paletteMode === "$"
                       ? "调用技能"
                       : "提及与引用"}
                 </span>
@@ -805,13 +938,15 @@ export function AgentComposer({
               <span className="agent-cmd-head-meta">
                 {searchingFiles
                   ? "索引工作区…"
-                  : activeTrigger.query
-                    ? `${activeTrigger.trigger}${activeTrigger.query}`
-                    : activeTrigger.trigger === "/"
-                      ? "输入关键词筛选"
-                      : activeTrigger.trigger === "$"
-                        ? "Skills"
-                        : "输入名称或路径"}
+                  : paletteMode === "plus"
+                    ? ""
+                    : activeQuery
+                      ? `${paletteMode}${activeQuery}`
+                      : paletteMode === "/"
+                        ? "输入关键词筛选"
+                        : paletteMode === "$"
+                          ? "Skills"
+                          : "输入名称或路径"}
               </span>
             </div>
 
@@ -820,19 +955,20 @@ export function AgentComposer({
                 <div className="agent-cmd-empty">
                   {searchingFiles
                     ? "正在检索工作区文件…"
-                    : activeTrigger.query
-                      ? `没有找到与「${activeTrigger.query}」匹配的项`
-                      : activeTrigger.trigger === "@" && mentionTab === "file"
+                    : activeQuery
+                      ? `没有找到与「${activeQuery}」匹配的项`
+                      : activeTab === "file"
                         ? "当前工作区暂无可引用的文件"
                         : "暂无可选项"}
                 </div>
               ) : (
                 paletteItems.map((item, index) => {
                   const prevGroup = index > 0 ? paletteItems[index - 1]!.group : null;
-                  const showGroupHeader =
-                    item.group !== prevGroup
-                    && !(activeTrigger.trigger === "@" && mentionTab !== "all")
-                    && activeTrigger.trigger !== "$";
+                  const hasMultipleGroups =
+                    paletteMode === "/"
+                    || activeTab === "all"
+                    || (paletteMode === "plus" && activeTab === "file");
+                  const showGroupHeader = item.group !== prevGroup && hasMultipleGroups && paletteMode !== "$";
                   const isActive = index === clampedActiveIdx;
 
                   return (
@@ -847,6 +983,7 @@ export function AgentComposer({
                         role="option"
                         aria-selected={isActive}
                         data-cmd-active={isActive || undefined}
+                        disabled={item.kind === "upload" ? item.disabled : false}
                         className="agent-cmd-item"
                         onMouseEnter={() => setActiveIdx(index)}
                         onMouseDown={(event) => {
@@ -854,6 +991,21 @@ export function AgentComposer({
                           pickPaletteItem(item);
                         }}
                       >
+                        {item.kind === "upload" && (
+                          <>
+                            <span className="agent-cmd-glyph" data-kind="command" aria-hidden="true">
+                              <UploadGlyph />
+                            </span>
+                            <span className="agent-cmd-copy">
+                              <span className="agent-cmd-title-row">
+                                <span className="agent-cmd-name">添加本地文件或图片</span>
+                              </span>
+                              <span className="agent-cmd-sub">从电脑选取附件上传，最多 6 个</span>
+                            </span>
+                            <span className="agent-cmd-tag">附件</span>
+                          </>
+                        )}
+
                         {item.kind === "command" && (
                           <>
                             <span className="agent-cmd-glyph" data-kind="command" aria-hidden="true">
@@ -880,7 +1032,7 @@ export function AgentComposer({
                             <span className="agent-cmd-copy">
                               <span className="agent-cmd-title-row">
                                 <span className="agent-cmd-token">
-                                  {activeTrigger.trigger === "$" ? `$${item.skill.id}` : `/${item.skill.id}`}
+                                  {paletteMode === "$" ? `$${item.skill.id}` : `/${item.skill.id}`}
                                 </span>
                                 <span className="agent-cmd-name">{item.skill.name}</span>
                               </span>
@@ -1156,6 +1308,7 @@ export function AgentComposer({
             const text = event.target.value;
             setCaret(event.target.selectionStart ?? text.length);
             setDismissedKey(null);
+            setPlusPickerOpen(false);
             onDraftChange((current) => ({ ...current, text, requestId: crypto.randomUUID() }));
           }}
           onSelect={(event) => {
@@ -1178,7 +1331,7 @@ export function AgentComposer({
             const isIme = composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
             if (isIme) return;
 
-            if (paletteOpen) {
+            if (paletteOpen && inlineTriggerActive) {
               if (event.key === "ArrowDown" && paletteItems.length > 0) {
                 event.preventDefault();
                 setActiveIdx((prev) => (prev + 1) % paletteItems.length);
@@ -1205,7 +1358,6 @@ export function AgentComposer({
               }
             }
 
-            // Backspace on empty input pops the last attached context/skill/command chip cleanly
             if (
               event.key === "Backspace"
               && draft.text === ""
@@ -1249,95 +1401,37 @@ export function AgentComposer({
         />
 
         <div className="agent-composer-footer">
-          {hasPlusMenu ? (
-            <div className="agent-plus-wrap" ref={plusMenuRef}>
+          {hasPlusResourcePicker ? (
+            <div className="agent-plus-wrap" ref={plusTriggerRef}>
               <Button
                 variant="text"
                 iconOnly
                 className="agent-composer-attach"
-                data-active={plusMenuOpen || undefined}
-                aria-label="添加附件、指令或引用"
-                title="添加附件、指令 (/) 或引用 (@)"
-                aria-haspopup="menu"
-                aria-expanded={plusMenuOpen}
+                data-active={plusPickerOpen || undefined}
+                aria-label="添加文件、引用资源或快捷指令"
+                title="添加文件、引用资源或快捷指令"
+                aria-haspopup="listbox"
+                aria-expanded={plusPickerOpen}
                 disabled={pending || picking}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setPlusMenuOpen((open) => !open)}
+                onClick={() => {
+                  if (inlineTriggerActive && triggerKey) {
+                    setDismissedKey(triggerKey);
+                  }
+                  setPlusPickerOpen((open) => {
+                    const next = !open;
+                    if (next) {
+                      setPlusQuery("");
+                      setActiveTab("all");
+                    }
+                    return next;
+                  });
+                }}
               >
                 <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
                   <path d="M8 3.25v9.5M3.25 8h9.5" />
                 </svg>
               </Button>
-              {plusMenuOpen && (
-                <div className="agent-plus-menu" role="menu" aria-label="添加内容或指令">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="agent-plus-item"
-                    disabled={pending || picking || draft.attachments.length >= MAX_ATTACHMENTS}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => {
-                      setPlusMenuOpen(false);
-                      void pickFiles();
-                    }}
-                  >
-                    <span className="agent-plus-icon" aria-hidden="true">
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M12.4 7.8 7.5 12.7a3.1 3.1 0 0 1-4.4-4.4l5.4-5.4a2 2 0 0 1 2.9 2.9l-5.3 5.3a1 1 0 0 1-1.4-1.4l4.6-4.6" />
-                      </svg>
-                    </span>
-                    <span className="agent-plus-copy">
-                      <span className="agent-plus-title">添加附件</span>
-                      <span className="agent-plus-sub">上传本地文件或图片</span>
-                    </span>
-                  </button>
-                  <div className="agent-plus-sep" role="separator" />
-                  {hasCommandsEnabled && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="agent-plus-item"
-                      disabled={pending}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => {
-                        setPlusMenuOpen(false);
-                        triggerToolbarChar("/");
-                      }}
-                    >
-                      <span className="agent-plus-icon" aria-hidden="true">
-                        <span className="agent-plus-char">/</span>
-                      </span>
-                      <span className="agent-plus-copy">
-                        <span className="agent-plus-title">指令与技能</span>
-                        <span className="agent-plus-sub">快捷指令与 Skills 调用</span>
-                      </span>
-                      <span className="agent-plus-kbd">/</span>
-                    </button>
-                  )}
-                  {hasMentionsEnabled && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="agent-plus-item"
-                      disabled={pending}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => {
-                        setPlusMenuOpen(false);
-                        triggerToolbarChar("@");
-                      }}
-                    >
-                      <span className="agent-plus-icon" aria-hidden="true">
-                        <span className="agent-plus-char">@</span>
-                      </span>
-                      <span className="agent-plus-copy">
-                        <span className="agent-plus-title">引用上下文</span>
-                        <span className="agent-plus-sub">提及伙伴、文件或文档</span>
-                      </span>
-                      <span className="agent-plus-kbd">@</span>
-                    </button>
-                  )}
-                </div>
-              )}
             </div>
           ) : (
             <Button
