@@ -2072,8 +2072,8 @@ export function AgentWorkspaceWindow({
                 {hasRuns && headerPartner && (
                   <div className="pp-dot-companion-stage" data-scene={liveChatScene}>
                     <div className="pp-dot-companion-core">
-                      <div className="pp-dot-companion-blur-outer" aria-hidden="true" />
-                      <div className="pp-dot-companion-blur-core" aria-hidden="true" />
+                      <div className="pp-dot-companion-blur" aria-hidden="true" />
+                      <div className="pp-dot-companion-veil" aria-hidden="true" />
                       {dotWhisper && (
                         <div className="pp-dot-companion-bubble" role="status" data-scene={liveChatScene}>
                           {dotWhisper}
