@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
-import { selectBestOwnerLocally, selectTaskOwnerWithModel } from "./task-router.ts";
+import { requiresPartnerAdmin, selectBestOwnerLocally, selectTaskOwnerWithModel } from "./task-router.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 
 function makeTempDir(prefix) {
@@ -262,6 +262,102 @@ test("agents can be created without explicit slug and mentioned via Chinese name
       text: "让 @dgj 帮我汇总一下本周进展",
     });
     assert.equal(byPinyin.ownerAgentId, steward.id);
+  } finally {
+    engine.close();
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("partner creation routes to partnerAdmin and incidental single-word overlaps fall back to secretary", async () => {
+  const dataDir = makeTempDir("keyline-partner-admin-routing-");
+  const store = new AgentStore(dataDir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    const org = store.workspace.upsertOrganization({ name: "个人空间", activate: true });
+    const chief = store.workspace.upsertAgent({
+      orgId: org.id,
+      name: "幕僚长",
+      roleTitle: "Chief of Staff",
+      description: "统筹组织目标、拆解复杂事项与团队协调。",
+      systemPrompt: "你是个人空间的幕僚长，负责统筹目标、招募与装配伙伴、推进复杂任务。",
+      mcpPolicy: { team: true, partnerAdmin: true },
+    });
+    store.workspace.setSecretaryAgent(chief.id);
+
+    const motionDirector = store.workspace.upsertAgent({
+      orgId: org.id,
+      name: "动效导演",
+      roleTitle: "视频动效与剪辑",
+      description: "用纯代码编写动效、镜头与时间轴，制作竖屏片头与产品宣传动画。",
+      systemPrompt: "你是动效导演，擅长用纯代码编写视频动效、镜头节奏与剪辑交付。",
+      mcpPolicy: { team: true, partnerAdmin: false },
+    });
+
+    assert.equal(
+      requiresPartnerAdmin(
+        "创建一个新的伙伴",
+        "创建一个新的伙伴，它是专门用来review我的代码的，这个专注于对 uxarts/CodeRepo/superun下的代码的review",
+      ),
+      true,
+    );
+    assert.equal(requiresPartnerAdmin("修复登录报错", "排查 TypeScript 构建异常"), false);
+
+    // 1. Partner creation task mentioning "代码" must route to partnerAdmin (幕僚长), never 动效导演
+    const recruitMatter = engine.handle("matter_create", {
+      orgId: org.id,
+      requestId: "req:recruit-code-reviewer",
+      title: "创建一个新的伙伴，它是专门用来review我的代码的",
+      text: "创建一个新的伙伴，它是专门用来review我的代码的，这个专注于对 uxarts/CodeRepo/superun下的代码的review",
+    });
+    assert.equal(recruitMatter.ownerAgentId, chief.id);
+    assert.match(recruitMatter.bossSummary, /权限/);
+
+    // 2. Pure code-review task with NO coding specialist must not misroute to 动效导演 on incidental "代码"
+    const codeReviewMatter = engine.handle("matter_create", {
+      orgId: org.id,
+      requestId: "req:generic-code-review",
+      title: "review 我的代码",
+      text: "帮我对 uxarts/CodeRepo/superun 下的代码做一次全面 review",
+    });
+    assert.equal(codeReviewMatter.ownerAgentId, chief.id);
+
+    // 3. Genuine motion-graphics task DOES route to 动效导演
+    const motionMatter = engine.handle("matter_create", {
+      orgId: org.id,
+      requestId: "req:real-motion-video",
+      title: "制作 5 秒竖屏片头动效视频",
+      text: "设计一段产品宣传动画，规划镜头转场与时间轴动效",
+    });
+    assert.equal(motionMatter.ownerAgentId, motionDirector.id);
+
+    // 4. LLM router hard guard overrides unprivileged pick on partner-creation tasks
+    const agents = store.workspace.listAgents(false, org.id);
+    const misroutedLlm = {
+      model: { contextWindow: 128_000, maxTokens: 4096 },
+      apiKey: "test-key",
+      transport: fetch,
+      models: {
+        completeSimple: async () => ({
+          stopReason: "stop",
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              ownerAgentId: motionDirector.id,
+              collaboratorIds: [],
+              reason: "提到了代码",
+            }),
+          }],
+        }),
+      },
+    };
+    const guarded = await selectTaskOwnerWithModel(
+      misroutedLlm,
+      agents,
+      "创建一个新的伙伴",
+      "创建一个新的伙伴，专门用来 review 我的代码",
+    );
+    assert.equal(guarded.owner.id, chief.id);
   } finally {
     engine.close();
     store.close();
