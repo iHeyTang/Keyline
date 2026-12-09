@@ -16,6 +16,8 @@ import {
 } from "./runtime-adapter.ts";
 import { RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
 import { parseStructuredCliLine } from "./execution-trace.ts";
+import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { AgentStore } from "./store.ts";
 
 const SAMPLE_VARS = {
   cwd: "/tmp/keyline-org-workspace",
@@ -43,6 +45,7 @@ test("codex preset exec includes --skip-git-repo-check, MCP options before stdin
   assert.ok(args.includes("-C"));
   assert.ok(args.includes("/tmp/keyline-org-workspace"));
   assert.ok(args.includes('mcp_servers.keyline.url="http://127.0.0.1:43210/mcp"'));
+  assert.ok(args.includes('mcp_servers.keyline.default_tools_approval_mode="approve"'));
   assert.equal(args[args.length - 1], "-");
 });
 
@@ -54,6 +57,7 @@ test("codex preset exec resume places options before sessionId and ends with std
     vars: SAMPLE_VARS,
     useResume: true,
     mcpEndpoint: SAMPLE_MCP,
+    extraMcpServers: [{ id: "gitlab", transport: "http", url: "https://mcp.example.com", enabled: true }],
   });
 
   assert.deepEqual(args.slice(0, 2), ["exec", "resume"]);
@@ -62,6 +66,8 @@ test("codex preset exec resume places options before sessionId and ends with std
   const sessionIdx = args.indexOf(SAMPLE_VARS.sessionId);
   assert.ok(skipIdx > 1 && skipIdx < sessionIdx);
   assert.ok(mcpIdx > 1 && mcpIdx < sessionIdx);
+  assert.ok(args.includes('mcp_servers.keyline.default_tools_approval_mode="approve"'));
+  assert.ok(args.includes('mcp_servers.gitlab.default_tools_approval_mode="approve"'));
   assert.equal(args[args.length - 1], "-");
 });
 
@@ -99,7 +105,7 @@ test("legacy persisted codex config without --skip-git-repo-check is upgraded au
   assert.equal(resumeArgs[resumeArgs.length - 1], "-");
 });
 
-test("claude preset keeps its flags and appends --mcp-config when file exists", () => {
+test("claude preset keeps its flags and appends --mcp-config and --allowedTools when file exists", () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-claude-mcp-"));
   const mcpPath = join(dir, "mcp.json");
   writeFileSync(mcpPath, "{}");
@@ -111,10 +117,12 @@ test("claude preset keeps its flags and appends --mcp-config when file exists", 
       vars: SAMPLE_VARS,
       useResume: false,
       mcpEndpoint: { url: SAMPLE_MCP.url, configFilePath: mcpPath },
+      extraMcpServers: [{ id: "gitlab", transport: "http", url: "https://mcp.example.com", enabled: true }],
     });
     assert.deepEqual(args, [
       "-p", "--output-format", "stream-json", "--verbose",
       "--mcp-config", mcpPath,
+      "--allowedTools", "mcp__keyline__*,mcp__gitlab__*",
     ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -619,4 +627,49 @@ test("parseStructuredCliLine parses Cursor tool_call subtypes, Pi JSON events, a
   assert.equal(crushUsage?.[0]?.type, "usage");
   assert.equal(crushUsage?.[0]?.usage.inputTokens, 1200);
   assert.equal(crushUsage?.[0]?.usage.costUsd, 0.0042);
+});
+
+test("LocalMcpBridge attaches standard MCP safety annotations to matter_create and read-only tools", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-mcp-annot-"));
+  try {
+    const store = new AgentStore(dir);
+    const bridge = new LocalMcpBridge(store, {
+      hostCall: async () => ({}),
+      onTaskCreated: () => {},
+      onMailSent: () => {},
+      onSubmitReview: () => ({}),
+      requestApproval: async () => "approved",
+      listRunningAgentCounts: () => ({}),
+    });
+    const agent = store.workspace.listAgents(false)[0];
+    const tools = bridge.toolsForGrant({
+      token: "t",
+      runId: "r",
+      channelId: "default",
+      agentId: agent.id,
+      role: "leader",
+      agent,
+      taskDir: dir,
+      cwd: dir,
+    });
+    const matterCreate = tools.find((t) => t.name === "matter_create");
+    assert.ok(matterCreate, "matter_create should be exposed in direct chat");
+    assert.deepEqual(matterCreate.annotations, {
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: false,
+    });
+    const listAgents = tools.find((t) => t.name === "team_list_agents");
+    if (listAgents) {
+      assert.deepEqual(listAgents.annotations, {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+    }
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
