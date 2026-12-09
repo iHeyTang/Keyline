@@ -1098,7 +1098,6 @@ export function SettingsView({
             <div className="pp-settings-body">
               <header className="pp-settings-page-head">
                 <h2>{activeMeta.label}</h2>
-                <p>{activeMeta.summary}</p>
               </header>
               {activePage === "ai" && <AiPreferences />}
               {activePage === "runtimes" && (
