@@ -213,9 +213,9 @@
   overflow: visible;
 }
 
-/* Two-stage concentric radial progressive blur + paper mist strictly centered on the Mofli body */
-.pp-dot-companion-blur-outer,
-.pp-dot-companion-blur-core {
+/* Compact, feather-light radial occlusion & soft core blur hugging only the Mofli body */
+.pp-dot-companion-blur,
+.pp-dot-companion-veil {
   position: absolute;
   top: 50%;
   left: 50%;
@@ -225,63 +225,26 @@
   z-index: 0;
 }
 
-.pp-dot-companion-blur-outer {
-  width: 158px;
-  height: 158px;
-  backdrop-filter: blur(8px) saturate(110%);
-  -webkit-backdrop-filter: blur(8px) saturate(110%);
-  background: radial-gradient(
-    circle at 50% 50%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 48%, transparent) 0%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 26%, transparent) 44%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 6%, transparent) 74%,
-    transparent 100%
-  );
-  -webkit-mask-image: radial-gradient(
-    circle at 50% 50%,
-    rgba(0, 0, 0, 1) 0%,
-    rgba(0, 0, 0, 0.88) 28%,
-    rgba(0, 0, 0, 0.42) 56%,
-    rgba(0, 0, 0, 0.1) 80%,
-    rgba(0, 0, 0, 0) 100%
-  );
-  mask-image: radial-gradient(
-    circle at 50% 50%,
-    rgba(0, 0, 0, 1) 0%,
-    rgba(0, 0, 0, 0.88) 28%,
-    rgba(0, 0, 0, 0.42) 56%,
-    rgba(0, 0, 0, 0.1) 80%,
-    rgba(0, 0, 0, 0) 100%
-  );
+/* Subtle core blur tucked strictly behind the pet silhouette (no mask-image seam on WKWebView) */
+.pp-dot-companion-blur {
+  width: 58px;
+  height: 58px;
+  backdrop-filter: blur(2.5px);
+  -webkit-backdrop-filter: blur(2.5px);
 }
 
-.pp-dot-companion-blur-core {
-  width: 112px;
-  height: 112px;
-  backdrop-filter: blur(18px) saturate(118%);
-  -webkit-backdrop-filter: blur(18px) saturate(118%);
+/* Smooth Gaussian radial paper mist fading gently outward from body center */
+.pp-dot-companion-veil {
+  width: 96px;
+  height: 96px;
   background: radial-gradient(
     circle at 50% 50%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 74%, transparent) 0%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 48%, transparent) 42%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 12%, transparent) 74%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 66%, transparent) 0%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 50%, transparent) 26%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 26%, transparent) 50%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 9%, transparent) 72%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 2%, transparent) 88%,
     transparent 100%
-  );
-  -webkit-mask-image: radial-gradient(
-    circle at 50% 50%,
-    rgba(0, 0, 0, 1) 0%,
-    rgba(0, 0, 0, 0.94) 36%,
-    rgba(0, 0, 0, 0.5) 64%,
-    rgba(0, 0, 0, 0.1) 86%,
-    rgba(0, 0, 0, 0) 100%
-  );
-  mask-image: radial-gradient(
-    circle at 50% 50%,
-    rgba(0, 0, 0, 1) 0%,
-    rgba(0, 0, 0, 0.94) 36%,
-    rgba(0, 0, 0, 0.5) 64%,
-    rgba(0, 0, 0, 0.1) 86%,
-    rgba(0, 0, 0, 0) 100%
   );
 }
 
