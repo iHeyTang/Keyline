@@ -879,6 +879,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "agent_get",
     "agent_workspace_info",
     "workspace_files_list",
+    "workspace_files_search",
     "workspace_file_read",
     "agent_upsert",
     "agent_archive",

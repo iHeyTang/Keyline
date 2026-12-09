@@ -12,8 +12,17 @@ import type {
   BackgroundTask, Channel, ExtensionHandoff, InboxItem, LightBrainConfig,
   MailboxMessage, MatterDocument, MatterSummary, MatterXray, Organization,
   Run, RuntimeProviderRecord, Snapshot, TaskSchedule,
+  WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
-import { extractMentionTokens, matchAgentMentionQuery } from "../../packages/agent/agent-mention.ts";
+import { extractMentionTokens, matchAgentMentionQuery, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
+import {
+  BUILTIN_SLASH_COMMANDS,
+  composeComposerPrompt,
+  parseLeadingSlashInput,
+  type ComposerDocumentItem,
+  type ComposerSkillItem,
+  type ComposerSlashCommand,
+} from "../../packages/agent/composer-commands.ts";
 import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
@@ -712,7 +721,11 @@ export function AgentWorkspaceWindow({
     if (!text && payload.attachments.length === 0) return false;
     setSending(true);
     setError("");
-    const mentions = extractMentionTokens(text);
+    const rawMentions = extractMentionTokens(text);
+    const knownAgents = bundle?.agents ?? [];
+    const mentions = knownAgents.length > 0
+      ? rawMentions.filter((token) => Boolean(resolveMentionToken(knownAgents, token)))
+      : rawMentions;
     try {
       const attachments = await encodeDraftAttachments(payload.attachments);
       await invoke("agent_send", {
@@ -733,7 +746,7 @@ export function AgentWorkspaceWindow({
     } finally {
       setSending(false);
     }
-  }, [loadBundle]);
+  }, [bundle?.agents, loadBundle]);
 
   // Process incoming handoff target from ContextPanel / Quick Dispatch Bar
   useEffect(() => {
@@ -832,17 +845,166 @@ export function AgentWorkspaceWindow({
     if (pinnedToBottom.current) area.scrollTop = area.scrollHeight;
   }, [bundle?.snapshot.runs, bundle?.snapshot.messages, channelId, section]);
 
+  const [catalogSkills, setCatalogSkills] = useState<
+    { id: string; name: string; description: string; enabled: boolean }[]
+  >([]);
+  const workspaceFileSearchCacheRef = useRef<Map<string, { at: number; entries: WorkspaceFileEntry[] }>>(
+    new Map(),
+  );
+
+  useEffect(() => {
+    if (section !== "chat" || partnerConfigMode !== null) return;
+    let alive = true;
+    void workspaceRpc<{ id: string; name: string; description: string; enabled: boolean }[]>("skills_list")
+      .then((list) => {
+        if (alive && Array.isArray(list)) setCatalogSkills(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [section, partnerConfigMode, activeOrgId]);
+
+  const availableComposerSkills = useMemo<ComposerSkillItem[]>(() => {
+    const boundSet = new Set(primaryAgent?.skillIds ?? []);
+    return catalogSkills
+      .filter((s) => s.enabled || boundSet.has(s.id))
+      .map((s) => ({
+        id: s.id,
+        name: s.name || s.id,
+        description: s.description || "",
+        enabled: s.enabled,
+        bound: boundSet.has(s.id),
+      }))
+      .sort((a, b) => Number(Boolean(b.bound)) - Number(Boolean(a.bound)) || a.name.localeCompare(b.name, "zh-CN"));
+  }, [catalogSkills, primaryAgent?.skillIds]);
+
+  const handleSearchWorkspaceFiles = useCallback(
+    async (query: string): Promise<WorkspaceFileEntry[]> => {
+      const agentId = primaryAgent?.id;
+      if (!agentId) return [];
+      const key = `${agentId}::${query.trim().toLowerCase()}`;
+      const cached = workspaceFileSearchCacheRef.current.get(key);
+      const now = Date.now();
+      if (cached && now - cached.at < 4_000) {
+        return cached.entries;
+      }
+      const res = await workspaceRpc<WorkspaceFileSearchResult>("workspace_files_search", {
+        scope: "agent",
+        agentId,
+        query,
+        limit: 20,
+      });
+      const entries = Array.isArray(res?.entries) ? res.entries : [];
+      if (workspaceFileSearchCacheRef.current.size > 60) {
+        workspaceFileSearchCacheRef.current.clear();
+      }
+      workspaceFileSearchCacheRef.current.set(key, { at: now, entries });
+      return entries;
+    },
+    [primaryAgent?.id],
+  );
+
+  const executeSlashAction = async (command: ComposerSlashCommand, remainingText = "") => {
+    const body = remainingText.trim();
+    switch (command.id) {
+      case "new":
+        if (canRestart) {
+          await handleRestartChannel();
+        } else {
+          showDotWhisper("当前对话已经是全新上下文啦");
+        }
+        return;
+      case "task":
+        openNewTaskModal(primaryAgent?.id, body);
+        return;
+      case "schedule":
+        openNewScheduleModal(primaryAgent?.id, body);
+        return;
+      case "files":
+        setWorkspaceSidebarTab("files");
+        setDocSidebarVisible(true);
+        return;
+      case "config":
+        if (primaryAgent) {
+          setPartnerConfigMode({ mode: "edit", agentId: primaryAgent.id });
+        }
+        return;
+      default:
+        return;
+    }
+  };
+
   const handleComposerSubmit = async (submission: AgentDraft) => {
     if (sending || !currentChannel) return;
-    const trimmed = submission.text.trim().toLowerCase();
-    if (submission.attachments.length === 0 && (trimmed === "/new" || trimmed === "/clear")) {
-      updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
-      if (canRestart) {
-        await handleRestartChannel();
+
+    let activeCommand = submission.command ?? null;
+    let activeSkills = [...(submission.skills ?? [])];
+    let bodyText = submission.text;
+
+    // Support direct keyboard typing of `/command [body]` or `/<skill-id> [body]` even when menu was dismissed
+    if (!activeCommand && bodyText.trim().startsWith("/")) {
+      const parsed = parseLeadingSlashInput(bodyText, availableComposerSkills, BUILTIN_SLASH_COMMANDS);
+      if (parsed?.kind === "builtin") {
+        if (parsed.command.kind === "action") {
+          updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
+          await executeSlashAction(parsed.command, parsed.body);
+          return;
+        }
+        if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0) {
+          updateDraft((current) => ({
+            ...current,
+            text: "",
+            command: {
+              id: parsed.command.id,
+              label: parsed.command.label,
+              title: parsed.command.title,
+              placeholderHint: parsed.command.placeholderHint,
+              allowEmptyBody: parsed.command.allowEmptyBody,
+            },
+            requestId: crypto.randomUUID(),
+          }));
+          return;
+        }
+        activeCommand = {
+          id: parsed.command.id,
+          label: parsed.command.label,
+          title: parsed.command.title,
+          placeholderHint: parsed.command.placeholderHint,
+          allowEmptyBody: parsed.command.allowEmptyBody,
+        };
+        bodyText = parsed.body;
+      } else if (parsed?.kind === "skill") {
+        const already = activeSkills.some((s) => s.id === parsed.skill.id);
+        if (!already) {
+          activeSkills.push({
+            id: parsed.skill.id,
+            name: parsed.skill.name,
+            description: parsed.skill.description,
+          });
+        }
+        if (!parsed.body && submission.attachments.length === 0) {
+          updateDraft((current) => ({
+            ...current,
+            text: "",
+            skills: activeSkills,
+            requestId: crypto.randomUUID(),
+          }));
+          return;
+        }
+        bodyText = parsed.body;
       }
-      return;
     }
-    const ok = await sendPayload(submission, currentChannel.id);
+
+    const composedText = composeComposerPrompt({
+      text: bodyText,
+      command: activeCommand,
+      skills: activeSkills,
+      contextRefs: submission.contextRefs,
+    });
+    if (!composedText && submission.attachments.length === 0) return;
+
+    const ok = await sendPayload({ ...submission, text: composedText }, currentChannel.id);
     if (ok) updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
   };
 
@@ -1072,18 +1234,18 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode({ mode: "create" });
   };
 
-  const openNewTaskModal = (assigneeId?: string) => {
-    setTaskText("");
+  const openNewTaskModal = (assigneeId?: string, initialText = "") => {
+    setTaskText(initialText);
     setTaskAssigneeId(assigneeId ?? "");
     setSubmittingTask(false);
     setModal("task");
   };
 
-  const openNewScheduleModal = () => {
+  const openNewScheduleModal = (agentId?: string, initialText = "") => {
     setSchedTitle("");
-    setSchedText("");
+    setSchedText(initialText);
     setSchedCadence("daily");
-    setSchedAgentId(bundle?.agents?.[0]?.id ?? "agent:general");
+    setSchedAgentId(agentId ?? bundle?.agents?.[0]?.id ?? "agent:general");
     setModal("schedule");
   };
 
@@ -1276,6 +1438,26 @@ export function AgentWorkspaceWindow({
     () => channelDocs.filter((d) => !d.sourceRunId || !visibleRunIdSet.has(d.sourceRunId)),
     [channelDocs, visibleRunIdSet],
   );
+  const composerMentionDocs = useMemo<ComposerDocumentItem[]>(
+    () => channelDocs.map((d) => {
+      const firstLine = d.content
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^[#>*\-+\s]+/, "").trim())
+        .find(Boolean);
+      return {
+        id: d.id,
+        title: d.title,
+        kind: d.kind,
+        summary: firstLine ? firstLine.slice(0, 64) : undefined,
+      };
+    }),
+    [channelDocs],
+  );
+
+  // Invalidate short file-search cache when the conversation finishes a run or updates files
+  useEffect(() => {
+    workspaceFileSearchCacheRef.current.clear();
+  }, [workspaceRefreshToken]);
 
   const handleCopyMessage = useCallback(async (msgId: string, text: string) => {
     try {
@@ -2413,8 +2595,15 @@ export function AgentWorkspaceWindow({
                 draft={activeDraft}
                 onDraftChange={updateDraft}
                 mentionAgents={activeAgents}
+                mentionPartnerMap={agentsById}
+                slashCommands={BUILTIN_SLASH_COMMANDS}
+                availableSkills={availableComposerSkills}
+                mentionDocuments={composerMentionDocs}
+                onSearchWorkspaceFiles={primaryAgent ? handleSearchWorkspaceFiles : undefined}
+                onExecuteSlashAction={executeSlashAction}
+                showCommandButtons
                 label="消息"
-                placeholder={`给 ${primaryAgent?.name ?? "智能体"} 发消息、交代任务，或拖入文件 / 粘贴图片…`}
+                placeholder={`给 ${primaryAgent?.name ?? "智能体"} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…`}
                 pending={sending}
                 available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
                 notice={error || undefined}

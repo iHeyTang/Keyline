@@ -1,4 +1,5 @@
 import type { MessageReference } from "../../packages/agent/protocol.ts";
+import type { SlashCommandId } from "../../packages/agent/composer-commands.ts";
 
 export interface AgentDraftAttachment {
   id: string;
@@ -8,12 +9,38 @@ export interface AgentDraftAttachment {
   contextId?: string;
 }
 
+export interface AgentDraftCommand {
+  id: SlashCommandId;
+  label: string;
+  title: string;
+  placeholderHint?: string;
+  allowEmptyBody?: boolean;
+}
+
+export interface AgentDraftSkillRef {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface AgentDraftContextRef {
+  id: string;
+  kind: "file" | "dir" | "doc";
+  label: string;
+  path?: string;
+  docId?: string;
+  docKind?: string;
+}
+
 export interface AgentDraft {
   requestId: string;
   text: string;
   attachments: AgentDraftAttachment[];
   replyTo?: MessageReference;
   task?: { id: string; title: string };
+  command?: AgentDraftCommand;
+  skills?: AgentDraftSkillRef[];
+  contextRefs?: AgentDraftContextRef[];
 }
 
 export function emptyAgentDraft(): AgentDraft {
