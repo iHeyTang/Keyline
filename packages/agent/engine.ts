@@ -1,6 +1,7 @@
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Message, TextContent, UserMessage } from "@earendil-works/pi-ai";
 import { createHash } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, tokenLimit, type TopicComparisonItem } from "./context.ts";
 import { summarizeContext } from "./context-summary.ts";
@@ -25,6 +26,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type RuntimeModelCatalog, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
+  type WorkspaceFileScope, type WorkspaceRootInfo,
 } from "./protocol.ts";
 import { accumulateUsage, mergeUsage } from "./execution-trace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
@@ -43,6 +45,10 @@ import {
   collectOutputArtifacts, ensureMatterSharedDir, materializeArtifactToDir,
   prepareExecutionWorkspace, syncAgentSkillsToWorkspace, writeWorkspaceMcpConfig,
 } from "./workspace-isolation.ts";
+import {
+  countVisibleWorkspaceEntries, listWorkspaceDirectory, readWorkspaceFileSlice,
+  resolveWorkspaceTargetInfo,
+} from "./workspace-files.ts";
 import { AgentStore, decodeUpload } from "./store.ts";
 import { capabilityEvidenceScope, extensionInventoryEvidence, extensionList, hasDeclaredDesktopActions, toolCatalog, type ExtensionEntry } from "./tool-catalog.ts";
 import { BACKGROUND_TASK_LOOKUP, BACKGROUND_TASK_SCHEDULE, BACKGROUND_TASK_START, BUILTIN_NAMES, CAPABILITY_OVERVIEW, EXTENSION_LIST, EXTENSION_USE, HISTORY_SEARCH, MEMORY_MANAGE, MEMORY_READ, MEMORY_SEARCH, REFERENCE_READ, TOOL_CATALOG, WEB_READ, WEB_SEARCH_TOOL_NAME } from "./tool-names.ts";
@@ -529,6 +535,29 @@ export class AgentEngine {
             description: s.description,
           })),
         };
+      }
+      case "workspace_files_list": {
+        const { scope, root, roots } = this.resolveWorkspaceRoots(args);
+        const subpath = typeof args.subpath === "string" ? args.subpath : "";
+        return listWorkspaceDirectory({
+          scope,
+          root,
+          roots,
+          subpath,
+          showHidden: Boolean(args.showHidden),
+        });
+      }
+      case "workspace_file_read": {
+        const { root } = this.resolveWorkspaceRoots(args);
+        const relativePath = validation(args.relativePath, "文件路径", 2_048);
+        const offset = typeof args.offset === "number" ? args.offset : 0;
+        const length = typeof args.length === "number" ? args.length : 256 * 1024;
+        return readWorkspaceFileSlice(root.path, relativePath, offset, length);
+      }
+      case "workspace_file_resolve": {
+        const { root } = this.resolveWorkspaceRoots(args);
+        const relativePath = typeof args.relativePath === "string" ? args.relativePath : "";
+        return resolveWorkspaceTargetInfo(root, relativePath);
       }
       case "agent_upsert": {
         const input = args as unknown as AgentProfileInput;
@@ -1279,6 +1308,145 @@ export class AgentEngine {
     }
 
     return this.listExternalProviders();
+  }
+
+  private resolveWorkspaceRoots(args: Record<string, unknown>): {
+    scope: WorkspaceFileScope;
+    root: WorkspaceRootInfo;
+    roots: WorkspaceRootInfo[];
+  } {
+    const rawScope = typeof args.scope === "string" ? args.scope.trim() : "";
+    if (rawScope !== "agent" && rawScope !== "matter" && rawScope !== "org") {
+      throw new Error("无效的工作区范围。");
+    }
+    const scope: WorkspaceFileScope = rawScope;
+    const requestedRootKey = typeof args.rootKey === "string" && args.rootKey.trim()
+      ? args.rootKey.trim()
+      : undefined;
+
+    const roots: WorkspaceRootInfo[] = [];
+    const seenPaths = new Set<string>();
+    const pushRoot = (
+      rootKey: string,
+      label: string,
+      kind: WorkspaceRootInfo["kind"],
+      rawPath: string | undefined | null,
+      onlyIfNonEmpty = false,
+    ) => {
+      const trimmed = rawPath?.trim();
+      if (!trimmed) return;
+      const exists = existsSync(trimmed);
+      let canonical = trimmed;
+      if (exists) {
+        try {
+          canonical = realpathSync(trimmed);
+        } catch {
+          return;
+        }
+      }
+      if (seenPaths.has(canonical)) return;
+      const entryCount = exists ? countVisibleWorkspaceEntries(canonical) : 0;
+      if (onlyIfNonEmpty && (!exists || entryCount === 0)) return;
+      seenPaths.add(canonical);
+      roots.push({
+        rootKey,
+        label,
+        path: canonical,
+        kind,
+        exists,
+        entryCount,
+      });
+    };
+
+    if (scope === "agent") {
+      const agent = this.store.workspace.getAgent(validation(args.agentId, "智能体标识", 64));
+      const org = agent.orgId ? this.store.workspace.findOrganization(agent.orgId) : undefined;
+      const dirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
+      const orgWorkspaceDir = this.store.orgWorkspaceRoot(agent.orgId);
+      const primaryDir = agent.defaultCwd?.trim() || dirs?.workspaceDir || orgWorkspaceDir;
+      pushRoot("agent", `${agent.name} 工作区`, "agent", primaryDir);
+      if (agent.defaultCwd?.trim() && dirs?.workspaceDir) {
+        pushRoot("agent_personal", "默认个人目录", "agent_personal", dirs.workspaceDir);
+      }
+      const orgSharedDir = join(orgWorkspaceDir, "shared");
+      if (existsSync(orgSharedDir)) {
+        pushRoot("org_shared", "组织共享目录", "org_shared", orgSharedDir);
+      }
+    } else if (scope === "matter") {
+      const target = this.store.background.task(validation(args.taskId, "任务标识", 64));
+      const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+      const rootTask = this.store.background.task(rootId);
+      const orgId = rootTask.orgId ?? this.store.workspace.getActiveOrganizationId() ?? undefined;
+      const orgWorkspaceDir = this.store.orgWorkspaceRoot(orgId);
+      const sharedDir = ensureMatterSharedDir(orgWorkspaceDir, rootTask.id);
+
+      if (rootTask.workspacePath?.trim()) {
+        pushRoot("task_cwd", "任务指定目录", "task_cwd", rootTask.workspacePath);
+      }
+      pushRoot("matter_shared", "任务共享目录", "matter_shared", sharedDir);
+
+      const runWorkspaces = this.store.listMatterRunWorkspaces(rootTask.id);
+      let runRootIndex = 0;
+      for (const rw of runWorkspaces) {
+        let agentName: string | undefined;
+        if (rw.agentId) {
+          try {
+            agentName = this.store.workspace.getAgent(rw.agentId).name;
+          } catch { /* ignore archived/missing agent */ }
+        }
+        const label = agentName
+          ? (runRootIndex === 0 ? `执行目录 · ${agentName}` : `执行目录 #${runRootIndex + 1} · ${agentName}`)
+          : (runRootIndex === 0 ? "执行目录" : `执行目录 #${runRootIndex + 1}`);
+        const prevLen = roots.length;
+        pushRoot(`run:${rw.runId}`, label, "run", rw.workspacePath, true);
+        if (roots.length > prevLen) runRootIndex += 1;
+        if (runRootIndex >= 4) break;
+      }
+
+      const ownerId = rootTask.ownerAgentId ?? rootTask.assigneeAgentId;
+      if (ownerId) {
+        try {
+          const owner = this.store.workspace.getAgent(ownerId);
+          const ownerOrg = owner.orgId ? this.store.workspace.findOrganization(owner.orgId) : undefined;
+          const ownerDirs = ownerOrg ? this.store.workspace.ensureAgentDirectories(ownerOrg, owner) : undefined;
+          const ownerDir = owner.defaultCwd?.trim() || ownerDirs?.workspaceDir;
+          if (ownerDir && existsSync(ownerDir)) {
+            pushRoot("owner_agent", `${owner.name} 工作区`, "owner_agent", ownerDir);
+          }
+        } catch { /* ignore missing owner */ }
+      }
+    } else {
+      const orgId = typeof args.orgId === "string" && args.orgId.trim()
+        ? args.orgId.trim()
+        : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+      const orgWorkspaceDir = this.store.orgWorkspaceRoot(orgId);
+      pushRoot("org_shared", "组织工作区", "org_shared", orgWorkspaceDir);
+    }
+
+    if (roots.length === 0) {
+      throw new Error("未找到可用的工作区目录。");
+    }
+
+    let selected: WorkspaceRootInfo | undefined;
+    if (requestedRootKey) {
+      selected = roots.find((r) => r.rootKey === requestedRootKey);
+      if (!selected) {
+        throw new Error("未找到指定的工作区根目录。");
+      }
+    } else if (scope === "matter") {
+      const taskCwd = roots.find((r) => r.kind === "task_cwd" && r.exists);
+      const matterShared = roots.find((r) => r.kind === "matter_shared");
+      const firstNonEmptyRun = roots.find((r) => r.kind === "run" && r.entryCount > 0);
+      selected = taskCwd
+        ?? (matterShared && matterShared.entryCount > 0 ? matterShared : undefined)
+        ?? firstNonEmptyRun
+        ?? matterShared
+        ?? roots[0];
+    } else {
+      selected = roots[0];
+    }
+
+    return { scope, root: selected!, roots };
   }
 
   private async listRuntimeModels(

@@ -1090,6 +1090,42 @@ export class AgentStore {
     return xray.artifacts;
   }
 
+  listMatterRunWorkspaces(taskOrRootId: string): {
+    runId: string;
+    taskId: string;
+    taskTitle: string;
+    agentId: string | null;
+    workspacePath: string;
+    updatedAt: number;
+  }[] {
+    const target = this.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = this.background.task(rootId);
+    const subtasks = this.background.listSubtasksForMatter(rootTask.id, false);
+    const titleByTask = new Map<string, string>([
+      [rootTask.id, rootTask.title],
+      ...subtasks.map((sub): [string, string] => [sub.id, sub.title]),
+    ]);
+    const allIds = [...titleByTask.keys()];
+    if (allIds.length === 0) return [];
+    const rows = this.db.prepare(`SELECT id AS runId, background_task_id AS taskId,
+      agent_id AS agentId, workspace_path AS workspacePath, updated_at AS updatedAt
+      FROM runs
+      WHERE background_task_id IN (SELECT value FROM json_each(?))
+        AND workspace_path IS NOT NULL AND trim(workspace_path) != ''
+      ORDER BY updated_at DESC LIMIT 24`).all(JSON.stringify(allIds)) as {
+      runId: string;
+      taskId: string;
+      agentId: string | null;
+      workspacePath: string;
+      updatedAt: number;
+    }[];
+    return rows.map((row) => ({
+      ...row,
+      taskTitle: titleByTask.get(row.taskId) ?? row.taskId,
+    }));
+  }
+
   listInboxItems(includeResolved = false, orgId?: string): InboxItem[] {
     const dismissed = this.workspace.listDismissedInboxIds();
     const items: InboxItem[] = [];

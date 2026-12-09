@@ -31,8 +31,9 @@ import {
 import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
 import { MatterXrayView } from "./MatterXrayView";
 import {
-  DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
+  formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
 } from "./DocumentSidebar";
+import { WorkspaceSidebar, type WorkspaceSidebarTab } from "./WorkspaceSidebar";
 import { InboxView } from "./InboxView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import {
@@ -315,6 +316,7 @@ export function AgentWorkspaceWindow({
   const [docSidebarOpen, setDocSidebarOpen] = useState<boolean>(() => {
     try { return localStorage.getItem("keyline.paperclip.docSidebar") === "1"; } catch { return false; }
   });
+  const [workspaceSidebarTab, setWorkspaceSidebarTab] = useState<WorkspaceSidebarTab>("files");
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [creatingOrg, setCreatingOrg] = useState(false);
@@ -331,6 +333,7 @@ export function AgentWorkspaceWindow({
 
   const openDocumentInSidebar = useCallback((doc: MatterDocument) => {
     setActiveDocId(doc.id);
+    setWorkspaceSidebarTab("docs");
     setDocSidebarVisible(true);
   }, [setDocSidebarVisible]);
 
@@ -1098,6 +1101,31 @@ export function AgentWorkspaceWindow({
     [inboxItems],
   );
   const channelDocs = bundle?.documents ?? [];
+  const channelArtifacts = useMemo(() => {
+    const seen = new Map<string, Artifact>();
+    const runs = bundle?.snapshot.runs ?? [];
+    for (let i = runs.length - 1; i >= 0; i -= 1) {
+      const run = runs[i]!;
+      for (const art of run.artifacts ?? []) {
+        if (!seen.has(art.id)) seen.set(art.id, art);
+      }
+    }
+    const messages = bundle?.snapshot.messages ?? [];
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i]!;
+      if (msg.role !== "assistant") continue;
+      for (const art of msg.attachments ?? []) {
+        if (!seen.has(art.id)) seen.set(art.id, art);
+      }
+    }
+    return [...seen.values()];
+  }, [bundle?.snapshot.runs, bundle?.snapshot.messages]);
+  const workspaceRefreshToken = useMemo(() => {
+    const runs = bundle?.snapshot.runs ?? [];
+    const lastRun = runs[runs.length - 1];
+    return `${channelId}:${runs.length}:${lastRun?.status ?? ""}:${lastRun?.updatedAt ?? 0}:${channelDocs.length}`;
+  }, [channelId, bundle?.snapshot.runs, channelDocs.length]);
+  const sidebarDeliverableCount = channelArtifacts.length + channelDocs.length;
   const docsBySourceRun = useMemo(() => {
     const map = new Map<string, MatterDocument[]>();
     for (const doc of channelDocs) {
@@ -1559,14 +1587,14 @@ export function AgentWorkspaceWindow({
                     type="button"
                     className="pp-topbar-icon-btn"
                     data-active={docSidebarOpen || undefined}
-                    data-has-count={channelDocs.length > 0 || undefined}
+                    data-has-count={sidebarDeliverableCount > 0 || undefined}
                     aria-pressed={docSidebarOpen}
-                    aria-label={docSidebarOpen ? "收起文档侧栏" : "打开文档侧栏"}
+                    aria-label={docSidebarOpen ? "收起工作区侧栏" : "打开工作区侧栏"}
                     title={docSidebarOpen
-                      ? "收起文档侧栏"
-                      : channelDocs.length > 0
-                        ? `文档侧栏 (${channelDocs.length})`
-                        : "文档侧栏"}
+                      ? "收起工作区侧栏"
+                      : sidebarDeliverableCount > 0
+                        ? `工作区与产物 (${sidebarDeliverableCount})`
+                        : "打开工作区（文件与产物）"}
                     onClick={() => setDocSidebarVisible(!docSidebarOpen)}
                   >
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1576,8 +1604,8 @@ export function AgentWorkspaceWindow({
                       <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
                       <path d="M10.25 2.75v10.5" />
                     </svg>
-                    {channelDocs.length > 0 && (
-                      <span className="pp-topbar-icon-count">{channelDocs.length}</span>
+                    {sidebarDeliverableCount > 0 && (
+                      <span className="pp-topbar-icon-count">{sidebarDeliverableCount}</span>
                     )}
                   </button>
                 </>
@@ -2138,17 +2166,25 @@ export function AgentWorkspaceWindow({
               </div>
 
               {docSidebarOpen && (
-                <DocumentSidebar
+                <WorkspaceSidebar
+                  scope="agent"
+                  agentId={primaryAgent?.id}
+                  contextLabel={primaryAgent?.name ?? currentChannel?.title ?? "工作区"}
+                  artifacts={channelArtifacts}
                   documents={channelDocs}
                   activeDocId={activeDocId}
                   agentsById={agentsById}
                   defaultChannelId={currentChannel?.id ?? DEFAULT_SECRETARY_CHANNEL_ID}
+                  refreshToken={workspaceRefreshToken}
+                  activeTab={workspaceSidebarTab}
+                  onTabChange={setWorkspaceSidebarTab}
                   onSelectDoc={setActiveDocId}
                   onClose={() => setDocSidebarVisible(false)}
                   onDocumentChanged={async (saved) => {
                     setActiveDocId(saved.id);
                     await loadBundle();
                   }}
+                  onPreviewArtifact={(art) => setChatPreviewArtifact(art)}
                   onOpenLink={openExternalLink}
                 />
               )}

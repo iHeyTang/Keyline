@@ -972,6 +972,70 @@ export interface MatterXray {
   reviewsByTask?: Record<string, TaskReview[]>;
 }
 
+export type WorkspaceFileScope = "agent" | "matter" | "org";
+
+export type WorkspaceRootKind =
+  | "agent"
+  | "agent_personal"
+  | "matter_shared"
+  | "task_cwd"
+  | "run"
+  | "owner_agent"
+  | "org_shared";
+
+export interface WorkspaceRootInfo {
+  rootKey: string;
+  label: string;
+  path: string;
+  kind: WorkspaceRootKind;
+  exists: boolean;
+  entryCount: number;
+}
+
+export interface WorkspaceFileEntry {
+  name: string;
+  relativePath: string;
+  kind: "dir" | "file";
+  size: number;
+  updatedAt: number;
+  mimeType: string;
+  childCount?: number;
+}
+
+export interface WorkspaceFilesListing {
+  scope: WorkspaceFileScope;
+  rootKey: string;
+  rootLabel: string;
+  rootPath: string;
+  subpath: string;
+  exists: boolean;
+  hiddenCount: number;
+  truncated: boolean;
+  roots: WorkspaceRootInfo[];
+  entries: WorkspaceFileEntry[];
+}
+
+export interface WorkspaceFileChunk {
+  name: string;
+  relativePath: string;
+  size: number;
+  mimeType: string;
+  offset: number;
+  nextOffset: number | null;
+  base64: string;
+}
+
+export interface WorkspaceResolvedTarget {
+  path: string;
+  rootPath: string;
+  rootKey: string;
+  relativePath: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+  mimeType: string;
+}
+
 export type TaskScheduleCadence = "once" | "daily" | "weekly";
 
 export interface TaskScheduleInput {
