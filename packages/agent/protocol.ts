@@ -449,7 +449,7 @@ export interface LocalDiscoveredSkill {
 }
 
 export interface SkillUpstreamSource {
-  kind: "github" | "git";
+  kind: "github" | "git" | "skillhub";
   repoUrl: string;
   repoSlug?: string;
   ref: string;
@@ -468,6 +468,12 @@ export interface SkillUpstreamSource {
   lastCheckError?: string;
   license?: string;
   bundledPreset?: boolean;
+  /** Populated when `kind === "skillhub"`. */
+  skillhubSlug?: string;
+  /** Installed semver string when `kind === "skillhub"`. */
+  installedVersion?: string;
+  /** Latest upstream semver string when `kind === "skillhub"`. */
+  upstreamVersion?: string;
   updateAvailable: boolean;
   localModified: boolean;
 }
@@ -487,6 +493,12 @@ export interface RemoteSkillCatalogEntry {
   id: string;
   name: string;
   description: string;
+  sourceKind?: "github" | "git" | "skillhub";
+  slug?: string;
+  version?: string;
+  downloads?: number;
+  publisher?: string;
+  securityStatus?: string;
   repoSlug?: string;
   repoUrl: string;
   ref: string;
@@ -499,6 +511,9 @@ export interface RemoteSkillCatalogEntry {
 }
 
 export interface RemoteSkillBrowseResult {
+  sourceKind?: "github" | "git" | "skillhub";
+  query?: string;
+  total?: number;
   repoSlug?: string;
   repoUrl: string;
   ref: string;

@@ -321,15 +321,39 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
     cwd,
   });
 
-  // Non-admin worker can read skill_list & mcp_server_list, but CANNOT call skill_upsert / mcp_server_upsert / team_upsert_agent
+  // Non-admin worker can read skill_list, mcp_server_list, and self-service skill tools, but CANNOT call skill_upsert / mcp_server_upsert / team_upsert_agent
   const workerTools = (await mcpPost(workerGrant.url, workerGrant.token, {
     jsonrpc: "2.0", id: 1, method: "tools/list",
   })).json.result.tools.map((x) => x.name);
   assert.ok(workerTools.includes("skill_list"));
+  assert.ok(workerTools.includes("skill_search_remote"));
+  assert.ok(workerTools.includes("skill_install"));
+  assert.ok(workerTools.includes("skill_bind"));
+  assert.ok(workerTools.includes("skill_check_updates"));
+  assert.ok(workerTools.includes("skill_sync"));
   assert.ok(workerTools.includes("mcp_server_list"));
   assert.equal(workerTools.includes("skill_upsert"), false);
   assert.equal(workerTools.includes("mcp_server_upsert"), false);
   assert.equal(workerTools.includes("team_upsert_agent"), false);
+
+  // Worker can install a local skill package via skill_install and automatically bind & sync to its own workspace
+  const dropSkill = join(dir, "drop-skill");
+  mkdirSync(dropSkill, { recursive: true });
+  writeFileSync(join(dropSkill, "SKILL.md"), buildSkillMarkdown({
+    id: "chat-installed-skill",
+    name: "对话安装技能",
+    description: "由伙伴通过对话工具安装",
+    instructions: "Follow steps.",
+  }));
+  const workerInstallRes = await mcpPost(workerGrant.url, workerGrant.token, {
+    jsonrpc: "2.0", id: 101, method: "tools/call",
+    params: { name: "skill_install", arguments: { target: dropSkill } },
+  });
+  const installPayload = JSON.parse(workerInstallRes.json.result.content[0].text);
+  assert.equal(installPayload.installed, true);
+  assert.equal(installPayload.boundAgentId, workerAgent.id);
+  assert.ok(store.workspace.getAgent(workerAgent.id).skillIds.includes("chat-installed-skill"));
+  assert.ok(existsSync(join(cwd, ".agents", "skills", "chat-installed-skill", "SKILL.md")));
 
   const deniedUpsert = await mcpPost(workerGrant.url, workerGrant.token, {
     jsonrpc: "2.0", id: 2, method: "tools/call",

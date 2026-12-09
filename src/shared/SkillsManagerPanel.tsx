@@ -325,7 +325,8 @@ export function SkillsManagerPanel({
     if (mode === "partner") onBindSkill?.(res.id);
     setConfirmDialog(null);
     setAddOpen(false);
-    const gitHint = res.upstream ? "（已自动识别 GitHub 来源，后续可追踪更新）" : "";
+    const sourceLabel = res.upstream?.kind === "skillhub" ? "SkillHub" : "GitHub";
+    const gitHint = res.upstream ? `（已自动识别 ${sourceLabel} 来源，后续可追踪更新）` : "";
     setNotice(`已导入「${res.name}」${gitHint}。`);
   };
 
@@ -369,7 +370,11 @@ export function SkillsManagerPanel({
       });
       setGitResult(res);
       if (res.items.length === 0) {
-        setAddError("该仓库路径下未找到包含 SKILL.md 的技能目录。");
+        setAddError(
+          res.sourceKind === "skillhub"
+            ? "在 SkillHub 中未搜索到匹配技能，可换个关键词重试。"
+            : "该仓库路径下未找到包含 SKILL.md 的技能目录。",
+        );
       }
     } catch (err) {
       setGitResult(null);
@@ -426,7 +431,8 @@ export function SkillsManagerPanel({
       if (!("conflict" in saved)) {
         upsertSkillInList(saved);
         if (mode === "partner") onBindSkill?.(saved.id);
-        const gitHint = saved.upstream ? "（已自动识别 GitHub 来源）" : "";
+        const sourceLabel = saved.upstream?.kind === "skillhub" ? "SkillHub" : "GitHub";
+        const gitHint = saved.upstream ? `（已自动识别 ${sourceLabel} 来源）` : "";
         setAddNotice(`已导入「${saved.name}」${gitHint}。`);
       }
     } catch (err) {
@@ -831,8 +837,8 @@ export function SkillsManagerPanel({
 
                 <div className="skm-add-box">
                   <div className="skm-add-box-copy">
-                    <span className="skm-add-box-title">从 GitHub / Git 链接导入</span>
-                    <span className="skm-add-box-desc">粘贴仓库或技能目录地址，后续自动跟进更新</span>
+                    <span className="skm-add-box-title">从链接导入或搜索 SkillHub</span>
+                    <span className="skm-add-box-desc">粘贴 GitHub / SkillHub 链接，或输入关键词搜索，导入后自动追踪更新</span>
                   </div>
                   <form
                     className="skm-url-row"
@@ -845,7 +851,7 @@ export function SkillsManagerPanel({
                       type="text"
                       className="skm-input skm-input-mono"
                       value={gitUrlInput}
-                      placeholder="https://github.com/owner/repo/tree/main/skills/..."
+                      placeholder="粘贴 GitHub / SkillHub 链接，或输入关键词搜 SkillHub…"
                       onChange={(e) => setGitUrlInput(e.target.value)}
                     />
                     <Button
@@ -854,7 +860,7 @@ export function SkillsManagerPanel({
                       size="small"
                       disabled={gitBrowsing || !gitUrlInput.trim()}
                     >
-                      {gitBrowsing ? "读取中…" : "获取"}
+                      {gitBrowsing ? "查找中…" : "查找"}
                     </Button>
                   </form>
 
@@ -866,7 +872,15 @@ export function SkillsManagerPanel({
                         return (
                           <div key={key} className="skm-sublist-row">
                             <div className="skm-sublist-copy">
-                              <span className="skm-sublist-title">{item.name}</span>
+                              <div className="skm-sublist-head">
+                                <span className="skm-sublist-title">{item.name}</span>
+                                {item.version && (
+                                  <span className="skm-row-meta">v{item.version}</span>
+                                )}
+                                {item.sourceKind === "skillhub" && item.publisher && (
+                                  <span className="skm-row-meta">{item.publisher}</span>
+                                )}
+                              </div>
                               <span className="skm-sublist-desc" title={item.description}>{item.description}</span>
                             </div>
                             <Button

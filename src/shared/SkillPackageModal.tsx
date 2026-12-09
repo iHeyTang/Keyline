@@ -192,7 +192,13 @@ export function SkillPackageModal({
   const resourceText = summarizeResourceText(skill.resourceSummary, skill.fileCount ?? files.length);
   const metaParts: string[] = [skill.id];
   if (resourceText) metaParts.push(resourceText);
-  if (upstream) metaParts.push(`来源 ${upstream.repoSlug ?? upstream.repoUrl}`);
+  if (upstream) {
+    if (upstream.kind === "skillhub") {
+      metaParts.push(`来源 SkillHub${upstream.installedVersion ? ` · v${upstream.installedVersion}` : ""}`);
+    } else {
+      metaParts.push(`来源 ${upstream.repoSlug ?? upstream.repoUrl}`);
+    }
+  }
 
   return (
     <Modal
@@ -242,7 +248,10 @@ export function SkillPackageModal({
             {upstream.updateAvailable ? (
               <>
                 <span className="skill-pkg-banner-title">
-                  上游有新版本{upstream.upstreamUpdatedAt ? ` · ${formatSkillRelativeTime(upstream.upstreamUpdatedAt)}` : ""}
+                  {upstream.kind === "skillhub" && upstream.upstreamVersion
+                    ? `上游有新版本 v${upstream.upstreamVersion}`
+                    : "上游有新版本"}
+                  {upstream.upstreamUpdatedAt ? ` · ${formatSkillRelativeTime(upstream.upstreamUpdatedAt)}` : ""}
                 </span>
                 {upstream.upstreamCommitMessage && (
                   <span className="skill-pkg-banner-sub" title={upstream.upstreamCommitMessage}>
