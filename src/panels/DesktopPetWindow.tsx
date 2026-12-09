@@ -50,19 +50,10 @@ interface RecentCompletion {
   at: number;
 }
 
-interface PetAlertToast {
-  id: string;
-  kind: "completed" | "poke" | "error";
-  title: string;
-  detail?: string;
-  target?: Record<string, unknown>;
-}
-
 const IDLE_SIZE = { width: 108, height: 126 };
-const BUBBLE_SIZE = { width: 136, height: 158 };
 const EXPANDED_SIZE = { width: 356, height: 438 };
 
-type PetWindowMode = "idle" | "bubble" | "expanded";
+type PetWindowMode = "idle" | "expanded";
 
 interface PetResizeLayout {
   alignX: "left" | "center" | "right";
@@ -131,12 +122,11 @@ export function DesktopPetWindow() {
   const [petLayout, setPetLayout] = useState<PetResizeLayout>({ alignX: "center", alignY: "bottom" });
   const [taskInput, setTaskInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [toast, setToast] = useState<PetAlertToast | null>(null);
+  const [dispatchError, setDispatchError] = useState("");
   const [celebrating, setCelebrating] = useState(false);
   const [failedAlert, setFailedAlert] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const toastTimerRef = useRef<number | null>(null);
   const celebrateTimerRef = useRef<number | null>(null);
   const failedTimerRef = useRef<number | null>(null);
   const bundleThrottleRef = useRef<number | null>(null);
@@ -147,19 +137,7 @@ export function DesktopPetWindow() {
   const notifiedRunIdsRef = useRef<Set<string>>(new Set());
   const agentsByIdRef = useRef<Map<string, AgentProfile>>(new Map());
   const mattersByIdRef = useRef<Map<string, MatterSummary>>(new Map());
-  const pokeCountRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
-
-  const showToast = useCallback((next: PetAlertToast, durationMs = 6000) => {
-    setToast(next);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast((curr) => (curr?.id === next.id ? null : curr));
-      toastTimerRef.current = null;
-    }, durationMs);
-  }, []);
 
   const triggerCelebration = useCallback((durationMs = 6500) => {
     setFailedAlert(false);
@@ -193,7 +171,6 @@ export function DesktopPetWindow() {
   }, []);
 
   useEffect(() => () => {
-    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     if (celebrateTimerRef.current !== null) window.clearTimeout(celebrateTimerRef.current);
     if (failedTimerRef.current !== null) window.clearTimeout(failedTimerRef.current);
     if (bundleThrottleRef.current !== null) window.clearTimeout(bundleThrottleRef.current);
@@ -358,7 +335,6 @@ export function DesktopPetWindow() {
 
       if (run.status === "completed") {
         triggerCelebration(6500);
-        // Root matters show their dedicated "任务已完成" toast when matterPhase -> completed
         if (!isRootMatter) {
           const excerpt = cleanPlainExcerpt(replyText, 46);
           const target: Record<string, unknown> = taskId
@@ -378,36 +354,14 @@ export function DesktopPetWindow() {
             target,
             at: Date.now(),
           });
-          showToast({
-            id: `run:${run.id}`,
-            kind: "completed",
-            title: taskId ? "子任务完成" : "已回复",
-            detail: `${partnerName}${excerpt ? `：${excerpt}` : ""}`,
-            target,
-          }, 8000);
         }
       } else if (run.status === "failed") {
         triggerFailureAlert(5600);
-        const errDetail = cleanPlainExcerpt(run.error, 46) || "点击前往查看详情 →";
-        const target: Record<string, unknown> = taskId
-          ? { taskId }
-          : {
-              section: "chat",
-              channelId: targetChannelId,
-              ...(run.agentId ? { agentId: run.agentId } : {}),
-            };
-        showToast({
-          id: `fail:${run.id}`,
-          kind: "error",
-          title: "执行异常",
-          detail: `${partnerName}：${errDetail}`,
-          target,
-        }, 8000);
       }
     }
 
     scheduleBundleSync(shouldRefreshImmediate);
-  }, [pushRecentCompletion, scheduleBundleSync, showToast, triggerCelebration, triggerFailureAlert]);
+  }, [pushRecentCompletion, scheduleBundleSync, triggerCelebration, triggerFailureAlert]);
 
   // Load independent app-level desktop pet settings + listen for live updates & global agent events
   useEffect(() => {
@@ -516,7 +470,7 @@ export function DesktopPetWindow() {
     return () => window.clearInterval(id);
   }, [activeMatters.length, expanded, liveRuns.length]);
 
-  // Celebrate & notify whenever any background Matter completes
+  // Celebrate whenever any background Matter completes
   useEffect(() => {
     const currentMatters = bundle?.matters ?? [];
     const prevMap = prevActiveMattersRef.current;
@@ -533,13 +487,6 @@ export function DesktopPetWindow() {
             target: { taskId },
             at: Date.now(),
           });
-          showToast({
-            id: `matter:${taskId}`,
-            kind: "completed",
-            title: "任务已完成",
-            detail: title,
-            target: { taskId },
-          }, 9500);
           break;
         }
       }
@@ -549,9 +496,9 @@ export function DesktopPetWindow() {
       if (isActiveMatter(m)) nextMap.set(m.task.id, m.task.title);
     }
     prevActiveMattersRef.current = nextMap;
-  }, [bundle?.matters, pushRecentCompletion, showToast, triggerCelebration]);
+  }, [bundle?.matters, pushRecentCompletion, triggerCelebration]);
 
-  // Derive raw live scene and gently debounce rapid busy sub-phase flickers for fluid Mofli motion
+  // Map every live status directly onto Mofli's native expressive states & rim cues (no external status pill)
   const rawLiveScene = useMemo<PartnerCompanionScene>(() => {
     if (pendingApprovals.length > 0 || urgentInboxItems.length > 0) return "waiting";
     if (submitting) return "loading";
@@ -561,8 +508,8 @@ export function DesktopPetWindow() {
       return "thinking";
     }
     if (activeMatters.length > 0) return "tooling";
-    if (celebrating) return "completed";
     if (failedAlert) return "failed";
+    if (celebrating || pendingInboxItems.length > 0) return "completed";
     if (expanded && taskInput.trim().length > 0) return "typing";
     return "idle";
   }, [
@@ -572,6 +519,7 @@ export function DesktopPetWindow() {
     failedAlert,
     liveRuns,
     pendingApprovals.length,
+    pendingInboxItems.length,
     submitting,
     taskInput,
     urgentInboxItems.length,
@@ -599,7 +547,7 @@ export function DesktopPetWindow() {
   }, []);
 
   const handlePetTap = useCallback(() => {
-    if (pendingApprovals.length > 0 || urgentInboxItems.length > 0) {
+    if (pendingApprovals.length > 0 || urgentInboxItems.length > 0 || pendingInboxItems.length > 0) {
       openWorkspace({ section: "inbox" });
       return;
     }
@@ -613,31 +561,17 @@ export function DesktopPetWindow() {
       });
       return;
     }
-    const lines = [
-      activeMatters.length > 0
-        ? "推进中，双击查看"
-        : "随时待命～",
-      pendingInboxItems.length > 0
-        ? "收件箱有更新"
-        : "双击可交代任务",
-      "按住可拖到边角",
-    ];
-    const text = lines[pokeCountRef.current % lines.length]!;
-    pokeCountRef.current += 1;
-    showToast({
-      id: `poke:${Date.now()}`,
-      kind: "poke",
-      title: text,
-    }, 2800);
+    if (activeMatters.length > 0) {
+      openWorkspace({ taskId: activeMatters[0]!.task.id });
+    }
+    // When idle, Mofli plays its own native tap squash & expression reaction with zero floating bubble.
   }, [
-    activeMatters.length,
+    activeMatters,
     expanded,
     liveChatRuns,
     openWorkspace,
     pendingApprovals.length,
     pendingInboxItems.length,
-    petName,
-    showToast,
     urgentInboxItems.length,
   ]);
 
@@ -646,30 +580,21 @@ export function DesktopPetWindow() {
     const text = taskInput.trim();
     if (!text || submitting) return;
     setSubmitting(true);
+    setDispatchError("");
     setTaskInput("");
     try {
-      const created = await workspaceRpc<MatterSummary>("matter_create", {
+      await workspaceRpc<MatterSummary>("matter_create", {
         ...(bundle?.activeOrgId ? { orgId: bundle.activeOrgId } : {}),
         requestId: crypto.randomUUID(),
         title: deriveQuickTaskTitle(text),
         text,
       });
       await loadBundle();
-      showToast({
-        id: `dispatched:${created.task.id}`,
-        kind: "completed",
-        title: "已派发任务",
-        detail: created.task.title,
-        target: { taskId: created.task.id },
-      }, 4500);
+      triggerCelebration(3200);
     } catch (failure) {
       setTaskInput(text);
-      showToast({
-        id: `err:${Date.now()}`,
-        kind: "error",
-        title: "派发失败",
-        detail: typeof failure === "string" ? failure : "请确认 Keyline 中至少有一位就绪伙伴",
-      }, 4200);
+      setDispatchError(typeof failure === "string" ? failure : "请确认 Keyline 中至少有一位就绪伙伴");
+      triggerFailureAlert(4000);
     } finally {
       setSubmitting(false);
     }
@@ -686,99 +611,12 @@ export function DesktopPetWindow() {
           ? "刚刚完成"
           : "待命中";
 
-  // Compact floating capsule: ultra-minimal single-line status centered directly above the pet
-  const compactBubble = useMemo(() => {
-    if (expanded) return null;
-    if (pendingApprovals.length > 0 || urgentInboxItems.length > 0) {
-      const count = Math.max(pendingApprovals.length, urgentInboxItems.length);
-      return {
-        tone: "warn" as const,
-        label: count > 1 ? `${count} 项待确认` : "待确认",
-        tooltip: pendingApprovals[0]?.title || urgentInboxItems[0]?.title || "前往收件箱确认",
-        onClick: () => openWorkspace({ section: "inbox" }),
-      };
-    }
-    if (toast) {
-      return {
-        tone: toast.kind === "completed" ? ("ready" as const) : toast.kind === "error" ? ("error" as const) : ("neutral" as const),
-        label: toast.title,
-        tooltip: toast.detail || toast.title,
-        onClick: () => {
-          if (toast.target) openWorkspace(toast.target);
-          else if (toast.kind === "completed") setExpanded(true);
-          setToast(null);
-        },
-      };
-    }
-    if (totalLiveProgress > 1) {
-      return {
-        tone: "busy" as const,
-        label: `${totalLiveProgress} 项进行中`,
-        tooltip: "双击或点击查看全部进展",
-        onClick: () => setExpanded(true),
-      };
-    }
-    if (liveChatRuns.length > 0) {
-      const lead = liveChatRuns[0]!;
-      const partner = lead.agentId ? agentsById.get(lead.agentId) : undefined;
-      return {
-        tone: "busy" as const,
-        label: phaseLabel(lead.phase),
-        tooltip: `${partner?.name ?? "伙伴"} · ${phaseLabel(lead.phase)}${lead.activeToolLabel ? ` (${lead.activeToolLabel})` : ""}`,
-        onClick: () => openWorkspace({
-          section: "chat",
-          channelId: lead.channelId,
-          ...(lead.agentId ? { agentId: lead.agentId } : {}),
-        }),
-      };
-    }
-    if (activeMatters.length > 0) {
-      const first = activeMatters[0]!;
-      const linkedLive = liveRuns.find((r) => r.backgroundTaskId === first.task.id);
-      return {
-        tone: "busy" as const,
-        label: linkedLive ? phaseLabel(linkedLive.phase) : (MATTER_PHASE_META[first.matterPhase]?.label ?? "推进中"),
-        tooltip: first.task.title,
-        onClick: () => openWorkspace({ taskId: first.task.id }),
-      };
-    }
-    if (pendingInboxItems.length > 0) {
-      return {
-        tone: "ready" as const,
-        label: pendingInboxItems.length > 1 ? `${pendingInboxItems.length} 项待验收` : "待验收",
-        tooltip: "打开收件箱验收",
-        onClick: () => openWorkspace({ section: "inbox" }),
-      };
-    }
-    return null;
-  }, [
-    activeMatters,
-    agentsById,
-    expanded,
-    liveChatRuns,
-    liveRuns,
-    openWorkspace,
-    pendingApprovals,
-    pendingInboxItems.length,
-    toast,
-    totalLiveProgress,
-    urgentInboxItems,
-  ]);
+  const petWindowMode: PetWindowMode = expanded ? "expanded" : "idle";
 
-  const petWindowMode: PetWindowMode = expanded
-    ? "expanded"
-    : compactBubble
-      ? "bubble"
-      : "idle";
-
-  // Dynamically shrink window tight to the pet body when idle so it docks flush to any screen edge
+  // Keep the compact desktop pet permanently docked tight at IDLE_SIZE; expand only when user opens Mini Hub
   useEffect(() => {
     let active = true;
-    const dims = petWindowMode === "expanded"
-      ? EXPANDED_SIZE
-      : petWindowMode === "bubble"
-        ? BUBBLE_SIZE
-        : IDLE_SIZE;
+    const dims = petWindowMode === "expanded" ? EXPANDED_SIZE : IDLE_SIZE;
     void invoke<PetResizeLayout>("desktop_pet_resize", {
       ...dims,
       mode: petWindowMode,
@@ -1029,6 +867,9 @@ export function DesktopPetWindow() {
             )}
           </div>
 
+          {dispatchError && (
+            <div className="dp-mini-error" role="alert">{dispatchError}</div>
+          )}
           <form className="dp-mini-composer" onSubmit={(e) => { void handleDispatchTask(e); }}>
             <input
               ref={inputRef}
@@ -1037,7 +878,10 @@ export function DesktopPetWindow() {
               value={taskInput}
               disabled={submitting}
               placeholder="快速交代一件新任务，回车派发…"
-              onChange={(e) => setTaskInput(e.target.value)}
+              onChange={(e) => {
+                setTaskInput(e.target.value);
+                if (dispatchError) setDispatchError("");
+              }}
             />
             <button
               type="submit"
@@ -1054,35 +898,13 @@ export function DesktopPetWindow() {
         </section>
       )}
 
-      {/* Compact Centered Status Pill */}
-      {!expanded && compactBubble && (
-        <div className="dp-bubble-slot">
-          <button
-            type="button"
-            className="dp-bubble"
-            data-tone={compactBubble.tone}
-            title={compactBubble.tooltip}
-            onClick={compactBubble.onClick}
-          >
-            {compactBubble.tone === "ready" ? (
-              <svg className="dp-bubble-check" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M2.4 6.2 4.9 8.7 9.6 3.5" />
-              </svg>
-            ) : compactBubble.tone !== "neutral" ? (
-              <span
-                className={`dp-status-dot${compactBubble.tone === "busy" || compactBubble.tone === "warn" ? " dp-status-dot-pulse" : ""}`}
-                data-tone={compactBubble.tone}
-                aria-hidden="true"
-              />
-            ) : null}
-            <span className="dp-bubble-title">{compactBubble.label}</span>
-          </button>
-        </div>
-      )}
-
-      {/* Independent Keyline Mofli Pet + Subtle State Aura + Hover Dock */}
+      {/* Independent Keyline Mofli Pet (Pure Native States & Cues) + Hover Dock */}
       <div className="dp-pet-anchor">
-        <div className="dp-pet-stage" data-scene={liveScene}>
+        <div
+          className="dp-pet-stage"
+          data-scene={liveScene}
+          data-celebrating={celebrating || undefined}
+        >
           <PartnerAvatar
             agent={petIdentity}
             mofliConfig={petMofli}
@@ -1093,7 +915,7 @@ export function DesktopPetWindow() {
             onPetTap={handlePetTap}
             onPetDoubleClick={() => setExpanded((v) => !v)}
             onWindowDragStart={handleStartDragging}
-            title={`${petName} · 拖拽移动 · 单击查看/互动 · 双击展开全局动态与快捷派发`}
+            title={`${petName} · ${hubStatusText} · 拖拽移动 · 双击展开`}
           />
         </div>
 
