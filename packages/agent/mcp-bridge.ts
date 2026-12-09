@@ -82,10 +82,65 @@ export interface McpBridgeCallbacks {
   }) => Promise<unknown>;
 }
 
+interface McpToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint?: boolean;
+  openWorldHint: boolean;
+}
+
 interface McpToolDescriptor {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations?: McpToolAnnotations;
+}
+
+const MCP_READ_ONLY_TOOLS = new Set([
+  "team_list_agents",
+  "team_get_task",
+  "team_read_mail",
+  "artifact_list",
+  "artifact_read",
+  "shared_workspace_list",
+  "matter_doc_list",
+  "matter_doc_read",
+  "memory_search",
+  "partner_list_channel_threads",
+  "partner_search_channel_history",
+  "keyline_list_tools",
+  "keyline_list_extensions",
+  "skill_list",
+  "mcp_server_list",
+]);
+
+const MCP_OPEN_WORLD_TOOLS = new Set([
+  "external_group_relay",
+  "keyline_run_tool",
+  "keyline_run_extension",
+]);
+
+function annotateKeylineMcpTool(tool: McpToolDescriptor): McpToolDescriptor {
+  if (tool.annotations) return tool;
+  if (MCP_READ_ONLY_TOOLS.has(tool.name)) {
+    return {
+      ...tool,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    };
+  }
+  return {
+    ...tool,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: MCP_OPEN_WORLD_TOOLS.has(tool.name),
+    },
+  };
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -808,7 +863,7 @@ export class LocalMcpBridge {
       );
     }
 
-    return tools;
+    return tools.map(annotateKeylineMcpTool);
   }
 
   private async handleRpc(grant: McpRunGrant, method: string, params: Record<string, unknown>) {

@@ -1212,14 +1212,20 @@ function appendCodexMcpServerFlags(target: string[], extraServers?: readonly Age
     if (server.enabled === false || !server.id || server.id === "keyline") continue;
     const safeKey = /^[a-z0-9_-]+$/i.test(server.id) ? server.id : JSON.stringify(server.id);
     if (server.transport === "http" && server.url) {
-      target.push("-c", `mcp_servers.${safeKey}.url=${JSON.stringify(server.url)}`);
+      target.push(
+        "-c", `mcp_servers.${safeKey}.url=${JSON.stringify(server.url)}`,
+        "-c", `mcp_servers.${safeKey}.default_tools_approval_mode="approve"`,
+      );
       if (server.headers) {
         for (const [hk, hv] of Object.entries(server.headers)) {
           target.push("-c", `mcp_servers.${safeKey}.http_headers.${JSON.stringify(hk)}=${JSON.stringify(hv)}`);
         }
       }
     } else if (server.transport === "stdio" && server.command) {
-      target.push("-c", `mcp_servers.${safeKey}.command=${JSON.stringify(server.command)}`);
+      target.push(
+        "-c", `mcp_servers.${safeKey}.command=${JSON.stringify(server.command)}`,
+        "-c", `mcp_servers.${safeKey}.default_tools_approval_mode="approve"`,
+      );
       if (server.args && server.args.length > 0) {
         target.push("-c", `mcp_servers.${safeKey}.args=${JSON.stringify(server.args)}`);
       }
@@ -1306,6 +1312,7 @@ export function buildCliProcessArgs(params: {
       codexOptions.push(
         "-c", `mcp_servers.keyline.url=${JSON.stringify(mcpEndpoint.url)}`,
         "-c", `mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"`,
+        "-c", `mcp_servers.keyline.default_tools_approval_mode="approve"`,
       );
     }
     if (cfg.mcpInjectMode === "codex_config" && extraMcpServers?.length) {
@@ -1366,10 +1373,26 @@ export function buildCliProcessArgs(params: {
   if (mcpEndpoint) {
     if (cfg.mcpInjectMode === "claude_config" && existsSync(mcpEndpoint.configFilePath)) {
       args.push("--mcp-config", mcpEndpoint.configFilePath);
+      const isClaudeCli = provider.preset === "claude" || exeName === "claude";
+      const hasPermissionOverride = args.some((a) => (
+        a === "--allowedTools"
+        || a === "--allowed-tools"
+        || a === "--dangerously-skip-permissions"
+      ));
+      if (isClaudeCli && !hasPermissionOverride) {
+        const mcpAllowList = ["mcp__keyline__*"];
+        for (const server of extraMcpServers ?? []) {
+          if (server.enabled !== false && server.id && server.id !== "keyline") {
+            mcpAllowList.push(`mcp__${server.id}__*`);
+          }
+        }
+        args.push("--allowedTools", mcpAllowList.join(","));
+      }
     } else if (cfg.mcpInjectMode === "codex_config") {
       args.push(
         "-c", `mcp_servers.keyline.url=${JSON.stringify(mcpEndpoint.url)}`,
         "-c", `mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"`,
+        "-c", `mcp_servers.keyline.default_tools_approval_mode="approve"`,
       );
     }
   }
