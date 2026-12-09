@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
-import { Button, Modal } from "../../packages/ui/index.js";
+import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, Artifact, InboxItem, InboxItemKind, MatterDocument, MatterXray,
 } from "../../packages/agent/protocol.ts";
@@ -10,8 +10,10 @@ import { AgentArtifactCard, AgentArtifactPreview, type AgentArtifactFile } from 
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
 import { DeskHeader } from "./DeskHeader";
+import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
 import { DecisionCard } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { CopyActionIcon } from "./RunExecutionTrace";
 
 type InboxFilter = "pending" | "history";
 
@@ -21,26 +23,22 @@ const KIND_META: Record<
     pendingLabel: string;
     resolvedLabel: string;
     tone: "warn" | "busy" | "ready";
-    pendingHint: string;
   }
 > = {
   decision: {
     pendingLabel: "待拍板",
     resolvedLabel: "已拍板",
     tone: "warn",
-    pendingHint: "伙伴在推进过程中遇到需要你确认的事项，拍板后将继续执行。",
   },
   plan_review: {
     pendingLabel: "待审方案",
     resolvedLabel: "已审阅",
     tone: "busy",
-    pendingHint: "伙伴已提交执行计划，审阅通过后将按方案推进。",
   },
   matter_completed: {
     pendingLabel: "待验收",
     resolvedLabel: "已验收",
     tone: "ready",
-    pendingHint: "伙伴已交付成果，你可以直接在这里查看汇报与产物，确认后标记已阅。",
   },
 };
 
@@ -90,11 +88,17 @@ export function InboxView({
   onOpenLink: (url: string) => void;
 }) {
   const [filter, setFilter] = useState<InboxFilter>("pending");
+  const [searchQuery, setSearchQuery] = useState("");
   const [allItems, setAllItems] = useState<InboxItem[]>(pendingItems);
   const [selectedId, setSelectedId] = useState<string>("");
   const [dismissing, setDismissing] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [previewArtifact, setPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [extraArtifactsByMatter, setExtraArtifactsByMatter] = useState<Record<string, Artifact[]>>({});
+
+  const listRail = useDeskListSidebar({
+    openStorageKey: "keyline.paperclip.inboxRailOpen",
+  });
 
   const agentsById = useMemo(
     () => new Map(agents.map((a) => [a.id, a])),
@@ -120,10 +124,23 @@ export function InboxView({
     return () => { active = false; };
   }, [filter, pendingItems]);
 
-  const filteredItems = useMemo(() => {
+  const tabItems = useMemo(() => {
     if (filter === "history") return allItems.filter((i) => i.status === "resolved");
     return allItems.filter((i) => i.status === "pending");
   }, [allItems, filter]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return tabItems;
+    return tabItems.filter((item) => {
+      const agentName = item.agentId ? (agentsById.get(item.agentId)?.name ?? "") : "";
+      return (
+        item.title.toLowerCase().includes(q)
+        || item.summary.toLowerCase().includes(q)
+        || agentName.toLowerCase().includes(q)
+      );
+    });
+  }, [tabItems, searchQuery, agentsById]);
 
   const selected = useMemo(
     () => filteredItems.find((i) => i.id === selectedId) ?? filteredItems[0] ?? null,
@@ -168,6 +185,16 @@ export function InboxView({
     return Array.from(merged.values());
   }, [selectedMatterId, selectedDirectArtifacts, extraArtifactsByMatter]);
 
+  const handleCopyReport = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => {
+        setCopiedId((curr) => (curr === id ? null : curr));
+      }, 1500);
+    } catch { /* ignore clipboard errors */ }
+  };
+
   const handleDismiss = async (itemId: string) => {
     if (dismissing) return;
     setDismissing(true);
@@ -211,8 +238,14 @@ export function InboxView({
   return (
     <div className="pp-view-shell">
       <DeskHeader
+        leading={(
+          <DeskListSidebarToggle
+            open={listRail.open}
+            onToggle={listRail.toggle}
+            label="收件箱列表"
+          />
+        )}
         title="收件箱"
-        subtitle="需要你拍板、审阅方案或验收的交付会汇总在这里"
         actions={(
           <>
             {unreadDeliveries.length > 0 && (
@@ -221,96 +254,169 @@ export function InboxView({
                 disabled={dismissing}
                 onClick={() => { void handleMarkAllDeliveriesRead(); }}
               >
-                全部验收已读
+                全部标为已读
               </Button>
             )}
-            <Button variant="glass" onClick={() => { void onRefresh(); }}>刷新</Button>
+            <Tooltip
+              content="刷新"
+              placement="down"
+              renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-topbar-icon-btn"
+                  aria-label="刷新收件箱"
+                  onClick={() => { void onRefresh(); }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M13.2 8a5.2 5.2 0 1 1-1.35-3.5L13.2 5.8" />
+                    <path d="M13.2 2.8v3h-3" />
+                  </svg>
+                </button>
+              )}
+            />
           </>
         )}
       />
 
-      <div className="pp-subnav-bar pp-inbox-subnav">
-        <div className="pp-filter-tabs" role="tablist" aria-label="筛选收件箱分类">
-          {([
-            ["pending", "待处理", pendingItems.length],
-            ["history", "已处理", 0],
-          ] as const).map(([key, label, count]) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              className="pp-filter-tab"
-              aria-selected={filter === key}
-              onClick={() => setFilter(key)}
-            >
-              <span>{label}</span>
-              {count > 0 && <span className="pp-filter-count">{count}</span>}
-            </button>
-          ))}
-        </div>
-        {filter === "pending" && pendingBreakdown && (
-          <span className="pp-inbox-breakdown">{pendingBreakdown}</span>
-        )}
-      </div>
+      <div className="pp-inbox-layout">
+        <DeskListSidebar
+          open={listRail.open}
+          width={listRail.width}
+          resizing={listRail.resizing}
+          onResizeWidth={listRail.setWidth}
+          onResetWidth={listRail.resetWidth}
+          onResizingChange={listRail.setResizing}
+          ariaLabel="收件箱列表"
+          header={(
+            <div className="pp-inbox-rail-controls">
+              <div className="pp-inbox-segment" role="tablist" aria-label="筛选收件箱分类">
+                {([
+                  ["pending", "待处理", pendingItems.length],
+                  ["history", "已处理", 0],
+                ] as const).map(([key, label, count]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    className="pp-inbox-segment-btn"
+                    aria-selected={filter === key}
+                    onClick={() => setFilter(key)}
+                  >
+                    <span>{label}</span>
+                    {count > 0 && <span className="pp-inbox-segment-count">{count}</span>}
+                  </button>
+                ))}
+              </div>
 
-      {filteredItems.length === 0 ? (
-        <div className="pp-tools-empty-stage">
-          <div className="pp-inbox-empty-card">
-            <div className="pp-inbox-empty-title">
-              {filter === "history" ? "暂无已处理记录" : "收件箱已清空"}
+              <label className="pp-chat-search">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                  <circle cx="7.2" cy="7.2" r="4.6" />
+                  <path d="m10.7 10.7 2.8 2.8" />
+                </svg>
+                <input
+                  type="text"
+                  value={searchQuery}
+                  aria-label="搜索收件箱"
+                  placeholder="搜索事项或伙伴…"
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="pp-chat-search-clear"
+                    aria-label="清空搜索"
+                    onClick={() => setSearchQuery("")}
+                  >
+                    ×
+                  </button>
+                )}
+              </label>
             </div>
-            <p className="pp-inbox-empty-desc">
-              {filter === "history"
-                ? "你已拍板、已审阅或已验收的事项会归档在这里，方便随时回看。"
-                : "目前没有阻塞待拍板的决策或未验收交付。伙伴需要你确认或完成任务时会自动出现在这里。"}
-            </p>
-          </div>
-        </div>
-      ) : (
-        <div className="pp-tools-split">
-          <section className="pp-stage pp-tools-catalog" aria-label="收件箱列表">
-            <div className="pp-scroll" data-tight="true">
-              <div className="pp-section-card">
-                {filteredItems.map((item) => {
-                  const isSelected = selected?.id === item.id;
-                  const meta = KIND_META[item.kind];
-                  const agent = item.agentId ? agentsById.get(item.agentId) : undefined;
-                  const isResolved = item.status === "resolved";
-                  const badgeLabel = isResolved ? meta.resolvedLabel : meta.pendingLabel;
-                  const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)：\s*/, "");
-                  const cleanSummary = extractReadableSummary(item.summary, 120)
-                    || (item.kind === "matter_completed" ? "伙伴已完成交付，点击查看完整汇报" : "");
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className="pp-inbox-list-item"
-                      data-selected={isSelected || undefined}
-                      onClick={() => setSelectedId(item.id)}
-                    >
-                      <div className="pp-inbox-item-top">
-                        <span
-                          className="pp-inbox-kind-pill"
-                          data-tone={isResolved ? "muted" : meta.tone}
-                        >
-                          {badgeLabel}
-                        </span>
-                        {agent && <span className="pp-inbox-item-agent">{agent.name}</span>}
-                        <span className="pp-inbox-item-time">{formatRelativeDay(item.updatedAt)}</span>
+          )}
+          footer={filter === "pending" && pendingBreakdown ? (
+            <div className="pp-inbox-rail-summary">{pendingBreakdown}</div>
+          ) : undefined}
+        >
+          {filteredItems.length === 0 ? (
+            <div className="pp-inbox-rail-empty">
+              {searchQuery.trim()
+                ? "未找到匹配的事项"
+                : filter === "history"
+                  ? "暂无已处理记录"
+                  : "暂无待处理事项"}
+            </div>
+          ) : (
+            <div className="pp-inbox-rail-list">
+              {filteredItems.map((item) => {
+                const isSelected = selected?.id === item.id;
+                const meta = KIND_META[item.kind];
+                const agent = item.agentId ? agentsById.get(item.agentId) : undefined;
+                const isResolved = item.status === "resolved";
+                const badgeLabel = isResolved ? meta.resolvedLabel : meta.pendingLabel;
+                const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)：\s*/, "");
+                const cleanSummary = extractReadableSummary(item.summary, 96);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="pp-inbox-row"
+                    aria-current={isSelected ? "true" : undefined}
+                    data-resolved={isResolved || undefined}
+                    onClick={() => setSelectedId(item.id)}
+                  >
+                    <div className="pp-inbox-row-head">
+                      <span className="pp-inbox-row-status" data-tone={isResolved ? "muted" : meta.tone}>
+                        <span className="pp-dot" data-state={isResolved ? "offline" : meta.tone} />
+                        <span>{badgeLabel}</span>
+                      </span>
+                      <span className="pp-inbox-row-time">{formatRelativeDay(item.updatedAt)}</span>
+                    </div>
+                    <div className="pp-inbox-row-title">{cleanTitle}</div>
+                    {cleanSummary && (
+                      <div className="pp-inbox-row-excerpt">{cleanSummary}</div>
+                    )}
+                    {agent && (
+                      <div className="pp-inbox-row-agent">
+                        <PartnerAvatar agent={agent} size="xs" fallbackLabel={agent.name.slice(0, 1)} />
+                        <span>{agent.name}</span>
                       </div>
-                      <div className="pp-inbox-item-title">{cleanTitle}</div>
-                      {cleanSummary && (
-                        <div className="pp-inbox-item-excerpt">{cleanSummary}</div>
-                      )}
-                    </button>
-                  );
-                })}
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </DeskListSidebar>
+
+        <section className="pp-inbox-stage" aria-label="收件箱详情">
+          {!selected ? (
+            <div className="pp-inbox-empty-stage">
+              <div className="pp-inbox-empty-card">
+                <div className="pp-inbox-empty-icon" aria-hidden="true">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M4.5 12.5 6.8 5.8A2 2 0 0 1 8.7 4.5h6.6a2 2 0 0 1 1.9 1.3l2.3 6.7" />
+                    <path d="M4.5 12.5h4.2l1.2 2.2h4.2l1.2-2.2h4.2v5a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-5Z" />
+                  </svg>
+                </div>
+                <div className="pp-inbox-empty-title">
+                  {searchQuery.trim()
+                    ? "没有匹配的记录"
+                    : filter === "history"
+                      ? "暂无已处理记录"
+                      : "收件箱已清空"}
+                </div>
+                <p className="pp-inbox-empty-desc">
+                  {searchQuery.trim()
+                    ? "换个关键词试试，或清空搜索条件。"
+                    : filter === "history"
+                      ? "已拍板、已审阅或已验收的事项会归档在这里。"
+                      : "伙伴完成交付或需要你确认时，会自动出现在这里。"}
+                </p>
               </div>
             </div>
-          </section>
-
-          <section className="pp-tools-workspace" aria-label="收件箱处理面板">
-            {!selected ? null : selected.kind === "plan_review" && selected.document ? (
+          ) : selected.kind === "plan_review" && selected.document ? (
+            <div className="pp-inbox-doc-embed">
               <DocumentSidebar
                 documents={[selected.document]}
                 activeDocId={selected.document.id}
@@ -324,180 +430,252 @@ export function InboxView({
                 }}
                 onOpenLink={onOpenLink}
               />
-            ) : selected.kind === "decision" && selected.approval ? (
-              <div className="pp-tools-config-scroll pp-inbox-detail-scroll">
-                <div className="pp-inbox-status-bar">
-                  <span
-                    className="pp-inbox-kind-pill"
-                    data-tone={selected.approval.status === "pending" ? "warn" : "muted"}
-                  >
-                    {selected.approval.status === "pending" ? "待拍板" : selected.approval.status === "approved" ? "已批准" : "已驳回"}
-                  </span>
-                  <span className="pp-inbox-status-hint">
-                    {selected.approval.status === "pending"
-                      ? KIND_META.decision.pendingHint
-                      : `已于 ${formatClockStamp(selected.approval.resolvedAt ?? selected.updatedAt)} 完成决策`}
-                  </span>
-                </div>
-                {selected.approval.status === "pending" ? (
-                  <DecisionCard
-                    approval={selected.approval}
-                    agent={agentsById.get(selected.approval.agentId)}
-                    onResolve={(id, status, chosenOptionId, note) => {
-                      void onResolveApproval(id, status, chosenOptionId, note);
-                    }}
-                    onOpenMatter={onOpenMatter}
-                  />
-                ) : (
-                  <div className="pp-inbox-report-card">
-                    <h2 className="pp-inbox-detail-title">{selected.approval.title}</h2>
-                    {selected.approval.summary && (
-                      <p className="pp-decision-summary">{stripAgentDirectives(selected.approval.summary)}</p>
-                    )}
-                    {selected.approval.chosenOptionId && (() => {
-                      const chosen = selected.approval.options?.find((opt) => opt.id === selected.approval!.chosenOptionId);
-                      return chosen ? (
-                        <div className="pp-inbox-resolution-note">
-                          <span className="pp-inbox-section-kicker">已选方案</span>
-                          <p>{chosen.label}</p>
-                        </div>
-                      ) : null;
-                    })()}
-                    {selected.approval.decisionNote && (
-                      <div className="pp-inbox-resolution-note">
-                        <span className="pp-inbox-section-kicker">你的补充说明</span>
-                        <p>{selected.approval.decisionNote}</p>
+            </div>
+          ) : selected.kind === "decision" && selected.approval ? (() => {
+            const approval = selected.approval;
+            const agent = agentsById.get(approval.agentId);
+            const isPending = approval.status === "pending";
+            return (
+              <>
+                <div className="pp-inbox-scroll">
+                  <div className="pp-inbox-article">
+                    <header className="pp-inbox-doc-header">
+                      <div className="pp-inbox-doc-eyebrow">
+                        <span
+                          className="pp-inbox-kind-pill"
+                          data-tone={isPending ? "warn" : "muted"}
+                        >
+                          {isPending ? "待拍板" : approval.status === "approved" ? "已批准" : "已驳回"}
+                        </span>
+                        {!isPending && (
+                          <span className="pp-inbox-doc-stamp">
+                            {formatClockStamp(approval.resolvedAt ?? selected.updatedAt)}
+                          </span>
+                        )}
+                      </div>
+                      {!isPending && (
+                        <>
+                          <h2 className="pp-inbox-doc-title">{approval.title}</h2>
+                          {agent && (
+                            <div className="pp-inbox-doc-meta">
+                              <span className="pp-inbox-meta-actor">
+                                <PartnerAvatar agent={agent} size="xs" fallbackLabel={agent.name.slice(0, 1)} />
+                                <span>{agent.name}</span>
+                              </span>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </header>
+
+                    {isPending ? (
+                      <DecisionCard
+                        approval={approval}
+                        agent={agent}
+                        onResolve={(id, status, chosenOptionId, note) => {
+                          void onResolveApproval(id, status, chosenOptionId, note);
+                        }}
+                        onOpenMatter={onOpenMatter}
+                      />
+                    ) : (
+                      <div className="pp-inbox-resolved-body">
+                        {approval.summary && (
+                          <p className="pp-decision-summary">{stripAgentDirectives(approval.summary)}</p>
+                        )}
+                        {approval.chosenOptionId && (() => {
+                          const chosen = approval.options?.find((opt) => opt.id === approval.chosenOptionId);
+                          return chosen ? (
+                            <div className="pp-inbox-resolution-note">
+                              <span className="pp-inbox-section-kicker">已选方案</span>
+                              <p>{chosen.label}</p>
+                            </div>
+                          ) : null;
+                        })()}
+                        {approval.decisionNote && (
+                          <div className="pp-inbox-resolution-note">
+                            <span className="pp-inbox-section-kicker">补充说明</span>
+                            <p>{approval.decisionNote}</p>
+                          </div>
+                        )}
                       </div>
                     )}
-                    {selected.approval.rootTaskId && (
-                      <div className="pp-inbox-actions-bar">
+                  </div>
+                </div>
+
+                {!isPending && approval.rootTaskId && (
+                  <footer className="pp-inbox-action-bar">
+                    <div className="pp-inbox-action-inner">
+                      <span className="pp-inbox-action-meta">已完成决策</span>
+                      <div className="pp-inbox-action-btns">
                         <button
                           type="button"
                           className="pp-btn-primary"
-                          onClick={() => onOpenMatter(selected.approval!.rootTaskId!)}
+                          onClick={() => onOpenMatter(approval.rootTaskId!)}
                         >
                           查看所属任务 →
                         </button>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  </footer>
                 )}
-              </div>
-            ) : selected.kind === "matter_completed" && selected.matter ? (() => {
-              const matter = selected.matter;
-              const owner = agentsById.get(matter.ownerAgentId);
-              const ownerName = owner?.name ?? "伙伴";
-              const startedAt = matter.task.createdAt;
-              const finishedAt = matter.task.finishedAt ?? matter.task.updatedAt;
-              const durationMs = finishedAt > startedAt ? finishedAt - startedAt : 0;
-              const rawReport = matter.task.result?.text?.trim()
-                ? stripAgentDirectives(matter.task.result.text)
-                : "";
-              const reportMarkdown = rawReport || extractReadableSummary(matter.bossSummary, 400) || "伙伴已完成该任务。";
-              const isPending = selected.status === "pending";
+              </>
+            );
+          })() : selected.kind === "matter_completed" && selected.matter ? (() => {
+            const matter = selected.matter;
+            const owner = agentsById.get(matter.ownerAgentId);
+            const ownerName = owner?.name ?? "伙伴";
+            const startedAt = matter.task.createdAt;
+            const finishedAt = matter.task.finishedAt ?? matter.task.updatedAt;
+            const durationMs = finishedAt > startedAt ? finishedAt - startedAt : 0;
+            const rawReport = matter.task.result?.text?.trim()
+              ? stripAgentDirectives(matter.task.result.text)
+              : "";
+            const reportMarkdown = rawReport || extractReadableSummary(matter.bossSummary, 400) || "伙伴已完成该任务。";
+            const isPending = selected.status === "pending";
 
-              return (
-                <div className="pp-tools-config-scroll pp-inbox-detail-scroll">
-                  <div className="pp-inbox-status-bar">
-                    <span
-                      className="pp-inbox-kind-pill"
-                      data-tone={isPending ? "ready" : "muted"}
-                    >
-                      {isPending ? "待验收" : "已验收"}
-                    </span>
-                    <span className="pp-inbox-status-hint">
-                      {isPending ? KIND_META.matter_completed.pendingHint : "该交付已标记为已阅归档"}
-                    </span>
-                  </div>
+            return (
+              <>
+                <div className="pp-inbox-scroll">
+                  <article className="pp-inbox-article" aria-label={matter.task.title}>
+                    <header className="pp-inbox-doc-header">
+                      <div className="pp-inbox-doc-eyebrow">
+                        <span
+                          className="pp-inbox-kind-pill"
+                          data-tone={isPending ? "ready" : "muted"}
+                        >
+                          {isPending ? "待验收" : "已验收"}
+                        </span>
+                        <Tooltip
+                          content={copiedId === selected.id ? "已复制" : "复制汇报正文"}
+                          placement="down"
+                          renderAnchor={(props) => (
+                            <button
+                              {...props}
+                              type="button"
+                              className="pp-msg-action-btn pp-msg-icon-btn pp-inbox-copy-btn"
+                              data-copied={copiedId === selected.id || undefined}
+                              aria-label={copiedId === selected.id ? "已复制" : "复制汇报正文"}
+                              onClick={() => { void handleCopyReport(selected.id, reportMarkdown); }}
+                            >
+                              <CopyActionIcon copied={copiedId === selected.id} />
+                            </button>
+                          )}
+                        />
+                      </div>
 
-                  <h2 className="pp-inbox-detail-title">{matter.task.title}</h2>
+                      <h2 className="pp-inbox-doc-title">{matter.task.title}</h2>
 
-                  <div className="pp-inbox-meta-strip">
-                    <span className="pp-inbox-meta-chip">
-                      <PartnerAvatar agent={owner} size="xs" fallbackLabel={ownerName.slice(0, 1)} />
-                      <span>负责人：{ownerName}</span>
-                    </span>
-                    <span className="pp-inbox-meta-chip">
-                      完成于 {formatClockStamp(finishedAt)}
-                    </span>
-                    {durationMs > 0 && (
-                      <span className="pp-inbox-meta-chip pp-mono">
-                        耗时 {formatDurationMs(durationMs)}
-                      </span>
-                    )}
-                    {matter.progressTotal > 1 && (
-                      <span className="pp-inbox-meta-chip pp-mono">
-                        协作 {matter.progressDone}/{matter.progressTotal} 步
-                      </span>
-                    )}
-                    {selectedArtifacts.length > 0 && (
-                      <span className="pp-inbox-meta-chip">
-                        {selectedArtifacts.length} 个交付文件
-                      </span>
-                    )}
-                  </div>
+                      <div className="pp-inbox-doc-meta">
+                        <span className="pp-inbox-meta-actor">
+                          <PartnerAvatar agent={owner} size="xs" fallbackLabel={ownerName.slice(0, 1)} />
+                          <span>{ownerName}</span>
+                        </span>
+                        <span className="pp-inbox-meta-sep" aria-hidden="true">·</span>
+                        <span>完成于 {formatClockStamp(finishedAt)}</span>
+                        {durationMs > 0 && (
+                          <>
+                            <span className="pp-inbox-meta-sep" aria-hidden="true">·</span>
+                            <span className="pp-mono">耗时 {formatDurationMs(durationMs)}</span>
+                          </>
+                        )}
+                        {matter.progressTotal > 1 && (
+                          <>
+                            <span className="pp-inbox-meta-sep" aria-hidden="true">·</span>
+                            <span className="pp-mono">协作 {matter.progressDone}/{matter.progressTotal} 步</span>
+                          </>
+                        )}
+                        {selectedArtifacts.length > 0 && (
+                          <>
+                            <span className="pp-inbox-meta-sep" aria-hidden="true">·</span>
+                            <span>{selectedArtifacts.length} 个交付文件</span>
+                          </>
+                        )}
+                      </div>
+                    </header>
 
-                  <div className="pp-inbox-report-card">
-                    <div className="pp-inbox-section-kicker">交付汇报</div>
-                    <div className="pp-inbox-report-body">
+                    <div className="pp-inbox-doc-body">
                       <AgentMarkdown text={reportMarkdown} incomplete={false} onOpenLink={onOpenLink} />
                     </div>
-                  </div>
 
-                  {selectedArtifacts.length > 0 && (
-                    <div className="pp-inbox-artifacts-section">
-                      <div className="pp-inbox-section-kicker">
-                        交付文件（{selectedArtifacts.length}）
-                      </div>
-                      <div className="agent-artifacts">
-                        {selectedArtifacts.map((art) => (
-                          <AgentArtifactCard
-                            key={art.id}
-                            artifact={art}
-                            inlineMedia
-                            onOpenPreview={setPreviewArtifact}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="pp-inbox-actions-bar">
-                    <button
-                      type="button"
-                      className="pp-btn-primary"
-                      onClick={() => handleOpenCompletedMatter(selected, matter.task.id)}
-                    >
-                      {isPending ? "进入任务继续沟通 →" : "查看任务详情 →"}
-                    </button>
-                    {isPending && (
-                      <Button
-                        variant="glass"
-                        disabled={dismissing}
-                        onClick={() => { void handleDismiss(selected.id); }}
-                      >
-                        确认已阅
-                      </Button>
+                    {selectedArtifacts.length > 0 && (
+                      <section className="pp-inbox-artifacts-section" aria-label="交付文件">
+                        <div className="pp-inbox-section-kicker">
+                          交付文件（{selectedArtifacts.length}）
+                        </div>
+                        <div className="agent-artifacts">
+                          {selectedArtifacts.map((art) => (
+                            <AgentArtifactCard
+                              key={art.id}
+                              artifact={art}
+                              inlineMedia
+                              onOpenPreview={setPreviewArtifact}
+                            />
+                          ))}
+                        </div>
+                      </section>
                     )}
-                  </div>
+                  </article>
                 </div>
-              );
-            })() : (
-              <div className="pp-tools-config-scroll pp-inbox-detail-scroll">
-                <h2 className="pp-inbox-detail-title">{selected.title}</h2>
-                <p className="pp-decision-summary">{stripAgentDirectives(selected.summary)}</p>
-                {selected.rootTaskId && (
-                  <div className="pp-inbox-actions-bar">
-                    <button type="button" className="pp-btn-primary" onClick={() => onOpenMatter(selected.rootTaskId!)}>
-                      打开任务 →
-                    </button>
+
+                <footer className="pp-inbox-action-bar">
+                  <div className="pp-inbox-action-inner">
+                    <span className="pp-inbox-action-meta">
+                      {isPending
+                        ? (selectedArtifacts.length > 0 ? `含 ${selectedArtifacts.length} 个交付文件` : `由 ${ownerName} 交付`)
+                        : "已标记已阅归档"}
+                    </span>
+                    <div className="pp-inbox-action-btns">
+                      {isPending && (
+                        <Button
+                          variant="glass"
+                          disabled={dismissing}
+                          onClick={() => { void handleDismiss(selected.id); }}
+                        >
+                          确认已阅
+                        </Button>
+                      )}
+                      <button
+                        type="button"
+                        className="pp-btn-primary"
+                        onClick={() => handleOpenCompletedMatter(selected, matter.task.id)}
+                      >
+                        {isPending ? "进入任务继续沟通 →" : "查看任务详情 →"}
+                      </button>
+                    </div>
                   </div>
-                )}
+                </footer>
+              </>
+            );
+          })() : (
+            <>
+              <div className="pp-inbox-scroll">
+                <div className="pp-inbox-article">
+                  <header className="pp-inbox-doc-header">
+                    <h2 className="pp-inbox-doc-title">{selected.title}</h2>
+                  </header>
+                  <p className="pp-decision-summary">{stripAgentDirectives(selected.summary)}</p>
+                </div>
               </div>
-            )}
-          </section>
-        </div>
-      )}
+              {selected.rootTaskId && (
+                <footer className="pp-inbox-action-bar">
+                  <div className="pp-inbox-action-inner">
+                    <span className="pp-inbox-action-meta" />
+                    <div className="pp-inbox-action-btns">
+                      <button
+                        type="button"
+                        className="pp-btn-primary"
+                        onClick={() => onOpenMatter(selected.rootTaskId!)}
+                      >
+                        查看所属任务 →
+                      </button>
+                    </div>
+                  </div>
+                </footer>
+              )}
+            </>
+          )}
+        </section>
+      </div>
 
       {previewArtifact && (
         <Modal
