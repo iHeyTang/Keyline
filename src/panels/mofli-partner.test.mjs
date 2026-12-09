@@ -116,4 +116,9 @@ test("derivePartnerCompanionScene maps live AI states to Mofli choreography scen
     const step = resolveSceneChoreography(scene);
     assert.ok(step.stateIndex >= 0);
   }
+  assert.equal(resolveSceneChoreography("waiting").activity, "waiting");
+  assert.equal(resolveSceneChoreography("completed").activity, "success");
+  assert.notEqual(resolveSceneChoreography("thinking").stateIndex, resolveSceneChoreography("idle").stateIndex);
+  assert.notEqual(resolveSceneChoreography("waiting").stateIndex, resolveSceneChoreography("idle").stateIndex);
+  assert.notEqual(resolveSceneChoreography("failed").stateIndex, resolveSceneChoreography("idle").stateIndex);
 });

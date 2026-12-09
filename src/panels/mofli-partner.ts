@@ -574,7 +574,7 @@ export const MOFLI_SCENE_CHOREOGRAPHY: Record<PartnerCompanionScene, CompanionSc
     label: "思考中",
     activity: "working",
     mood: "curious",
-    stateIndices: pickStateIndices(["ponder-tilt", "weigh-options", "focus-pulse", "idea-rise"]),
+    stateIndices: pickStateIndices(["focus-pulse", "idea-rise", "ponder-tilt", "weigh-options"]),
   },
   tooling: {
     scene: "tooling",
@@ -588,14 +588,14 @@ export const MOFLI_SCENE_CHOREOGRAPHY: Record<PartnerCompanionScene, CompanionSc
     label: "回复中",
     activity: "working",
     mood: "happy",
-    stateIndices: pickStateIndices(["talk-nod", "explain-sway", "confident-bob"]),
+    stateIndices: pickStateIndices(["idea-rise", "talk-nod", "explain-sway", "confident-bob"]),
   },
   waiting: {
     scene: "waiting",
     label: "等你确认",
     activity: "waiting",
     mood: "curious",
-    stateIndices: pickStateIndices(["attention-bob", "question-peek", "patient-tilt"]),
+    stateIndices: pickStateIndices(["question-peek", "attention-bob", "patient-tilt"]),
   },
   completed: {
     scene: "completed",
@@ -609,14 +609,14 @@ export const MOFLI_SCENE_CHOREOGRAPHY: Record<PartnerCompanionScene, CompanionSc
     label: "出错了",
     activity: "idle",
     mood: "calm",
-    stateIndices: pickStateIndices(["sorry-bow", "puzzled-shake"]),
+    stateIndices: pickStateIndices(["startled-recoil", "sorry-bow", "puzzled-shake"]),
   },
   interrupted: {
     scene: "interrupted",
     label: "已暂停",
     activity: "idle",
     mood: "calm",
-    stateIndices: pickStateIndices(["brake-rock", "settle-down"]),
+    stateIndices: pickStateIndices(["sorry-bow", "brake-rock", "settle-down"]),
   },
 };
 
