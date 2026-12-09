@@ -648,6 +648,60 @@ impl Client {
     }
 
     fn handle_host_call(self: &Arc<Self>, id: Value, method: String, args: Value) {
+        if matches!(
+            method.as_str(),
+            "connector.secret_get"
+                | "connector.secret_set"
+                | "connector.secret_delete"
+                | "connector.ai_connection"
+                | "connector.notify"
+        ) {
+            let client = self.clone();
+            let backup_id = id.clone();
+            if thread::Builder::new()
+                .name("keyline-connector-host".into())
+                .spawn(move || {
+                    let result: Reply = match method.as_str() {
+                        "connector.secret_get" => {
+                            let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
+                            ai::connector_secret_get(&client.app, key)
+                                .map(|value| json!({ "value": value }))
+                        }
+                        "connector.secret_set" => {
+                            let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
+                            let value = args.get("value").and_then(Value::as_str).unwrap_or_default();
+                            ai::connector_secret_set(&client.app, key, value)
+                                .map(|()| json!({ "ok": true }))
+                        }
+                        "connector.secret_delete" => {
+                            let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
+                            ai::connector_secret_delete(&client.app, key)
+                                .map(|()| json!({ "ok": true }))
+                        }
+                        "connector.ai_connection" => Ok(ai::agent_connection(&client.app)
+                            .map(|conn| json!(conn))
+                            .unwrap_or(Value::Null)),
+                        "connector.notify" => {
+                            let _ = client
+                                .app
+                                .emit_to("launcher", "agent-connector-event", args.clone());
+                            let _ = client.app.emit_to(
+                                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                                "agent-connector-event",
+                                args,
+                            );
+                            Ok(json!({ "ok": true }))
+                        }
+                        _ => Err("未知连接器宿主操作。".into()),
+                    };
+                    client.finish_host_call(id, result);
+                })
+                .is_err()
+            {
+                self.finish_host_call(backup_id, Err("无法执行连接器宿主操作。".into()));
+            }
+            return;
+        }
         let extension_request = matches!(
             method.as_str(),
             "extension.list" | "extension.catalog" | "extension.use"
@@ -825,6 +879,17 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "mcp_servers_list",
     "mcp_server_upsert",
     "mcp_server_delete",
+    "connectors_list",
+    "connector_upsert",
+    "connector_toggle",
+    "connector_delete",
+    "connector_test",
+    "connector_sync_now",
+    "connector_system_wake",
+    "connector_channels_list",
+    "connector_events_list",
+    "connector_digest_now",
+    "connector_channel_history_search",
     "channels_list",
     "channel_get",
     "channel_create",

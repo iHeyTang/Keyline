@@ -1,0 +1,1045 @@
+import { createHash, randomUUID } from "node:crypto";
+import { ConnectorStore } from "./connector-store.ts";
+import { platformDisplayName } from "./outbound-renderer.ts";
+import { dingtalkPlugin } from "./plugins/dingtalk-plugin.ts";
+import { feishuPlugin } from "./plugins/feishu-plugin.ts";
+import { redditPlugin } from "./plugins/reddit-plugin.ts";
+import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts";
+import {
+  MAX_HARD_GROUP_RELAY_HOPS,
+  type ConnectorEndpointStatus,
+  type ConnectorPlatform,
+  type ConnectorPlugin,
+  type ConnectorPluginContext,
+  type ConnectorSecretPayload,
+  type ConnectorSourceKind,
+  type ConnectorTrustScope,
+  type ConnectorVerifyResult,
+  type ExternalChannelLink,
+  type ExternalEventRecord,
+  type NormalizedInboundEvent,
+  type OutboundMessage,
+  type OutboundTarget,
+  type PartnerBinding,
+  type PartnerConnectorRecord,
+  type PartnerConnectorUpsertInput,
+  type PlatformEndpoint,
+  type RelayRuntimeContext,
+} from "./types.ts";
+
+export interface SameGroupPeerInfo {
+  agentId: string;
+  agentName: string;
+  endpointId: string;
+  peerOpenIdInViewerApp?: string;
+  canRelayInGroup: boolean;
+}
+
+export interface ConnectorTriggerPayload {
+  channelId: string;
+  agentId: string;
+  binding: PartnerBinding;
+  endpoint: PlatformEndpoint;
+  channelLink: ExternalChannelLink;
+  event: NormalizedInboundEvent;
+  eventRecord: ExternalEventRecord;
+  relayContext?: RelayRuntimeContext;
+  sameGroupPeers: SameGroupPeerInfo[];
+}
+
+export interface ConnectorManagerDeps {
+  store: ConnectorStore;
+  getAgentName: (agentId: string) => string;
+  getAgentOrgId: (agentId: string) => string | undefined;
+  ensureChannelRecord: (input: {
+    id: string;
+    orgId?: string;
+    title: string;
+    description: string;
+    primaryAgentId: string;
+  }) => void;
+  hostSecretGet?: (key: string) => Promise<string | null>;
+  hostSecretSet?: (key: string, value: string) => Promise<void>;
+  hostSecretDelete?: (key: string) => Promise<void>;
+  onTriggerPartnerTurn: (payload: ConnectorTriggerPayload) => Promise<{ replyText?: string; alreadySentExternally?: boolean } | void>;
+  onRequestExternalSendApproval: (input: {
+    channelId: string;
+    agentId: string;
+    title: string;
+    summary: string;
+    detail: Record<string, unknown>;
+  }) => Promise<void> | void;
+  onNotifyUser?: (notice: {
+    kind: "connector_status" | "connector_alert" | "connector_digest";
+    agentId?: string;
+    endpointId?: string;
+    platform?: ConnectorPlatform;
+    channelId?: string;
+    title: string;
+    body: string;
+    urgency?: string;
+  }) => void;
+  plugins?: ConnectorPlugin[];
+}
+
+interface RunningEndpoint {
+  endpointId: string;
+  abort: AbortController;
+  timer?: NodeJS.Timeout;
+}
+
+function stableChannelId(platform: ConnectorPlatform, endpointId: string, externalChatId: string, externalThreadId?: string): string {
+  const digest = createHash("sha256")
+    .update(`${platform}:${endpointId}:${externalChatId}:${externalThreadId ?? ""}`)
+    .digest("hex")
+    .slice(0, 14);
+  return `ext:${platform}:${digest}`;
+}
+
+export class ConnectorManager {
+  readonly store: ConnectorStore;
+  private readonly deps: ConnectorManagerDeps;
+  private readonly plugins = new Map<ConnectorPlatform, ConnectorPlugin>();
+  private readonly running = new Map<string, RunningEndpoint>();
+  private readonly memorySecrets = new Map<string, ConnectorSecretPayload>();
+  private readonly lastRelayAtByChat = new Map<string, number>();
+  private closed = false;
+
+  constructor(deps: ConnectorManagerDeps) {
+    this.store = deps.store;
+    this.deps = deps;
+    const defaults: ConnectorPlugin[] = deps.plugins ?? [feishuPlugin, dingtalkPlugin, redditPlugin];
+    for (const plugin of defaults) {
+      this.plugins.set(plugin.platform, plugin);
+    }
+  }
+
+  getPlugin(platform: ConnectorPlatform): ConnectorPlugin {
+    const plugin = this.plugins.get(platform);
+    if (!plugin) throw new Error(`不支持的连接平台：${platform}`);
+    return plugin;
+  }
+
+  private async loadSecrets(credentialKey: string): Promise<ConnectorSecretPayload> {
+    if (this.deps.hostSecretGet) {
+      try {
+        const raw = await this.deps.hostSecretGet(credentialKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as ConnectorSecretPayload;
+          if (parsed && typeof parsed === "object") return parsed;
+        }
+      } catch {
+        // Fall through to memory cache when host keychain is unavailable (e.g. headless test)
+      }
+    }
+    return { ...(this.memorySecrets.get(credentialKey) ?? {}) };
+  }
+
+  private async saveSecrets(credentialKey: string, patch: ConnectorSecretPayload): Promise<void> {
+    const existing = await this.loadSecrets(credentialKey);
+    const merged: ConnectorSecretPayload = { ...existing };
+    for (const [k, v] of Object.entries(patch)) {
+      if (typeof v === "string" && v.trim().length > 0) {
+        (merged as Record<string, string>)[k] = v.trim();
+      }
+    }
+    this.memorySecrets.set(credentialKey, merged);
+    if (this.deps.hostSecretSet) {
+      try {
+        await this.deps.hostSecretSet(credentialKey, JSON.stringify(merged));
+      } catch {
+        // Keep memorySecrets fallback active
+      }
+    }
+  }
+
+  private async deleteSecrets(credentialKey: string): Promise<void> {
+    this.memorySecrets.delete(credentialKey);
+    if (this.deps.hostSecretDelete) {
+      try {
+        await this.deps.hostSecretDelete(credentialKey);
+      } catch {
+        // Ignore keychain cleanup error
+      }
+    }
+  }
+
+  private async hasStoredSecrets(endpoint: PlatformEndpoint): Promise<boolean> {
+    const secrets = await this.loadSecrets(endpoint.credentialKey);
+    return Object.values(secrets).some((v) => typeof v === "string" && v.trim().length > 0);
+  }
+
+  private async buildPluginContext(endpoint: PlatformEndpoint, overrideSecrets?: ConnectorSecretPayload): Promise<ConnectorPluginContext> {
+    const stored = await this.loadSecrets(endpoint.credentialKey);
+    const merged: ConnectorSecretPayload = { ...stored };
+    if (overrideSecrets) {
+      for (const [k, v] of Object.entries(overrideSecrets)) {
+        if (typeof v === "string" && v.trim().length > 0) {
+          (merged as Record<string, string>)[k] = v.trim();
+        }
+      }
+    }
+    return {
+      endpoint,
+      secrets: merged,
+      getCursor: (cursorKey) => this.store.getCursor(endpoint.id, cursorKey),
+      setCursor: (cursorKey, value) => this.store.setCursor(endpoint.id, cursorKey, value),
+      onStatus: (status, detail) => this.setEndpointStatus(endpoint.id, status, detail),
+    };
+  }
+
+  private setEndpointStatus(endpointId: string, status: ConnectorEndpointStatus, error?: string) {
+    this.store.updateEndpointStatus(endpointId, status, error);
+    const ep = this.store.getEndpoint(endpointId);
+    if (!ep) return;
+    this.deps.onNotifyUser?.({
+      kind: "connector_status",
+      endpointId,
+      platform: ep.platform,
+      title: `${ep.label} 状态更新`,
+      body: error ? `${status}: ${error}` : status,
+    });
+  }
+
+  async listPartnerConnectors(agentId?: string): Promise<PartnerConnectorRecord[]> {
+    const records = this.store.listPartnerConnectors(agentId);
+    return Promise.all(records.map(async (record) => ({
+      ...record,
+      endpoint: {
+        ...record.endpoint,
+        hasSecret: await this.hasStoredSecrets(record.endpoint),
+      },
+    })));
+  }
+
+  async upsertPartnerConnector(input: PartnerConnectorUpsertInput): Promise<PartnerConnectorRecord> {
+    const saved = this.store.upsertPartnerConnector(input);
+    if (input.secrets && Object.values(input.secrets).some((v) => typeof v === "string" && v.trim())) {
+      await this.saveSecrets(saved.endpoint.credentialKey, input.secrets);
+    }
+    const refreshed = this.store.getEndpoint(saved.endpoint.id) ?? saved.endpoint;
+    const hasSecret = await this.hasStoredSecrets(refreshed);
+    if (saved.binding.enabled) {
+      void this.restartEndpoint(refreshed.id);
+    } else {
+      this.stopEndpoint(refreshed.id);
+    }
+    return {
+      ...saved,
+      endpoint: { ...refreshed, hasSecret },
+    };
+  }
+
+  async toggleBinding(bindingId: string, enabled: boolean): Promise<PartnerConnectorRecord> {
+    const record = this.store.setBindingEnabled(bindingId, enabled);
+    if (enabled) {
+      void this.restartEndpoint(record.endpoint.id);
+    } else {
+      const stillActive = this.store.listBindingsForEndpoint(record.endpoint.id).some((b) => b.enabled);
+      if (!stillActive) this.stopEndpoint(record.endpoint.id);
+    }
+    return {
+      ...record,
+      endpoint: {
+        ...record.endpoint,
+        hasSecret: await this.hasStoredSecrets(record.endpoint),
+      },
+    };
+  }
+
+  async deleteBinding(bindingId: string): Promise<{ ok: boolean }> {
+    const binding = this.store.getBinding(bindingId);
+    if (!binding) return { ok: true };
+    const { deletedEndpointId, credentialKey } = this.store.deleteBinding(bindingId);
+    if (deletedEndpointId) {
+      this.stopEndpoint(deletedEndpointId);
+      if (credentialKey) await this.deleteSecrets(credentialKey);
+    }
+    return { ok: true };
+  }
+
+  async testConnector(params: {
+    bindingId?: string;
+    endpointId?: string;
+    platform?: ConnectorPlatform;
+    config?: PlatformEndpoint["config"];
+    secrets?: ConnectorSecretPayload;
+    externalAppId?: string;
+  }): Promise<ConnectorVerifyResult> {
+    let endpoint: PlatformEndpoint | undefined;
+    if (params.bindingId) {
+      const b = this.store.getBinding(params.bindingId);
+      if (b) endpoint = this.store.getEndpoint(b.endpointId);
+    } else if (params.endpointId) {
+      endpoint = this.store.getEndpoint(params.endpointId);
+    }
+    const platform = endpoint?.platform ?? params.platform;
+    if (!platform) throw new Error("请指定要测试的平台类型。");
+    const ephemeralEndpoint: PlatformEndpoint = endpoint
+      ? {
+        ...endpoint,
+        ...(params.externalAppId ? { externalAppId: params.externalAppId } : {}),
+        config: { ...endpoint.config, ...(params.config ?? {}) },
+      }
+      : {
+        id: "ep:test",
+        platform,
+        identityKind: platform === "reddit" && params.config?.useRssFallback ? "feed_public" : "bot",
+        label: "测试连接",
+        credentialKey: "connector:ep:test",
+        ...(params.externalAppId ? { externalAppId: params.externalAppId } : {}),
+        config: params.config ?? {},
+        status: "idle",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+    const plugin = this.getPlugin(platform);
+    const ctx = await this.buildPluginContext(ephemeralEndpoint, params.secrets);
+    const result = await plugin.verify(ctx);
+    if (result.ok && endpoint) {
+      this.store.updateEndpointIdentity(endpoint.id, {
+        ...(result.externalAppId ? { externalAppId: result.externalAppId } : {}),
+        ...(result.externalActorId ? { externalActorId: result.externalActorId } : {}),
+        ...(result.externalActorName ? { externalActorName: result.externalActorName } : {}),
+      });
+    }
+    return result;
+  }
+
+  startAllEnabled() {
+    if (this.closed) return;
+    const endpoints = this.store.listEndpoints();
+    for (const ep of endpoints) {
+      const hasEnabledBinding = this.store.listBindingsForEndpoint(ep.id).some((b) => b.enabled);
+      if (hasEnabledBinding) {
+        void this.startEndpoint(ep.id);
+      }
+    }
+  }
+
+  async onSystemWake() {
+    if (this.closed) return;
+    const endpoints = this.store.listEndpoints();
+    for (const ep of endpoints) {
+      const hasEnabledBinding = this.store.listBindingsForEndpoint(ep.id).some((b) => b.enabled);
+      if (!hasEnabledBinding) continue;
+      await this.restartEndpoint(ep.id);
+    }
+  }
+
+  async syncNow(bindingId: string): Promise<{ ok: boolean; eventsIngested: number; message: string }> {
+    const binding = this.store.getBinding(bindingId);
+    if (!binding) throw new Error(`未找到连接绑定：${bindingId}`);
+    const endpoint = this.store.getEndpoint(binding.endpointId);
+    if (!endpoint) throw new Error("未找到对应的平台端点。");
+    const plugin = this.getPlugin(endpoint.platform);
+    if (plugin.poll) {
+      const count = await this.pollEndpointOnce(endpoint.id);
+      return { ok: true, eventsIngested: count, message: `已同步拉取 ${count} 条新动态` };
+    }
+    await this.restartEndpoint(endpoint.id);
+    return { ok: true, eventsIngested: 0, message: "已触发长连接重连" };
+  }
+
+  async restartEndpoint(endpointId: string) {
+    this.stopEndpoint(endpointId);
+    await this.startEndpoint(endpointId);
+  }
+
+  stopEndpoint(endpointId: string) {
+    const running = this.running.get(endpointId);
+    if (!running) return;
+    this.running.delete(endpointId);
+    if (running.timer) clearTimeout(running.timer);
+    running.abort.abort();
+  }
+
+  close() {
+    this.closed = true;
+    for (const id of [...this.running.keys()]) {
+      this.stopEndpoint(id);
+    }
+  }
+
+  async startEndpoint(endpointId: string) {
+    if (this.closed || this.running.has(endpointId)) return;
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (!endpoint) return;
+    const bindings = this.store.listBindingsForEndpoint(endpointId).filter((b) => b.enabled);
+    if (!bindings.length) {
+      this.setEndpointStatus(endpointId, "disabled");
+      return;
+    }
+
+    const plugin = this.getPlugin(endpoint.platform);
+    const abort = new AbortController();
+    const state: RunningEndpoint = { endpointId, abort };
+    this.running.set(endpointId, state);
+
+    // Ensure bot identity is resolved once (crucial for self-echo & peer-bot LoopGuard!)
+    if (!endpoint.externalActorId) {
+      try {
+        const ctx = await this.buildPluginContext(endpoint);
+        const verified = await plugin.verify(ctx);
+        if (verified.ok) {
+          this.store.updateEndpointIdentity(endpoint.id, {
+            ...(verified.externalAppId ? { externalAppId: verified.externalAppId } : {}),
+            ...(verified.externalActorId ? { externalActorId: verified.externalActorId } : {}),
+            ...(verified.externalActorName ? { externalActorName: verified.externalActorName } : {}),
+          });
+        }
+      } catch {
+        // Non-fatal: startStream/poll loop will report detailed connection error
+      }
+    }
+
+    if (plugin.startStream) {
+      void this.runStreamLoop(endpointId, plugin, state);
+    }
+    if (plugin.poll) {
+      void this.runPollLoop(endpointId, state);
+    }
+  }
+
+  private async runStreamLoop(endpointId: string, plugin: ConnectorPlugin, state: RunningEndpoint) {
+    let attempt = 0;
+    while (!this.closed && !state.abort.signal.aborted && this.running.get(endpointId) === state) {
+      const endpoint = this.store.getEndpoint(endpointId);
+      if (!endpoint) break;
+      try {
+        const ctx = await this.buildPluginContext(endpoint);
+        await plugin.startStream!(ctx, async (event) => {
+          await this.handleInboundEvent(event);
+        }, state.abort.signal);
+        attempt = 0;
+      } catch (err) {
+        if (state.abort.signal.aborted || this.closed) break;
+        const msg = err instanceof Error ? err.message : String(err);
+        attempt += 1;
+        this.setEndpointStatus(endpointId, attempt > 3 ? "error" : "reconnecting", msg);
+      }
+      if (state.abort.signal.aborted || this.closed) break;
+      const delayMs = Math.min(60_000, 1_500 * Math.pow(2, Math.min(attempt, 5)));
+      await new Promise<void>((resolve) => {
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          state.abort.signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, delayMs);
+        state.timer = timer;
+        state.abort.signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+  }
+
+  private async runPollLoop(endpointId: string, state: RunningEndpoint) {
+    while (!this.closed && !state.abort.signal.aborted && this.running.get(endpointId) === state) {
+      try {
+        await this.pollEndpointOnce(endpointId, state.abort.signal);
+        this.setEndpointStatus(endpointId, "connected");
+      } catch (err) {
+        if (state.abort.signal.aborted || this.closed) break;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.setEndpointStatus(endpointId, "error", msg);
+      }
+      if (state.abort.signal.aborted || this.closed) break;
+      const bindings = this.store.listBindingsForEndpoint(endpointId).filter((b) => b.enabled);
+      const minSec = bindings.reduce(
+        (acc, b) => Math.min(acc, b.scope.pollIntervalSec ?? 120),
+        120,
+      );
+      const delayMs = Math.max(15_000, minSec * 1000);
+      await new Promise<void>((resolve) => {
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          state.abort.signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, delayMs);
+        state.timer = timer;
+        state.abort.signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+  }
+
+  async pollEndpointOnce(endpointId: string, signal?: AbortSignal): Promise<number> {
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (!endpoint) return 0;
+    const plugin = this.getPlugin(endpoint.platform);
+    if (!plugin.poll) return 0;
+    const ctx = await this.buildPluginContext(endpoint);
+    const events = await plugin.poll(ctx, signal ?? new AbortController().signal);
+    let ingested = 0;
+    for (const event of events) {
+      const processed = await this.handleInboundEvent(event);
+      if (processed) ingested += 1;
+    }
+    return ingested;
+  }
+
+  private resolveIsOwner(endpoint: PlatformEndpoint, binding: PartnerBinding, event: NormalizedInboundEvent): boolean {
+    const ownerCanonical = new Set([
+      ...(endpoint.config.ownerCanonicalIds ?? []),
+      ...(binding.scope.ownerCanonicalIds ?? []),
+    ]);
+    const ownerOpens = new Set(endpoint.config.ownerOpenIds ?? []);
+    if (event.senderCanonicalId && ownerCanonical.has(event.senderCanonicalId)) return true;
+    if (event.senderUserId && ownerCanonical.has(event.senderUserId)) return true;
+    if (event.senderOpenId && ownerOpens.has(event.senderOpenId)) return true;
+    if (this.store.isKnownOwnerByCanonical(event.platform, event.senderCanonicalId, event.senderUserId)) return true;
+    return false;
+  }
+
+  private resolveTrustScope(
+    sourceKind: ConnectorSourceKind,
+    isOwner: boolean,
+    binding: PartnerBinding,
+    event: NormalizedInboundEvent,
+  ): ConnectorTrustScope {
+    if (sourceKind === "owner_dm" || isOwner) return "owner";
+    if (sourceKind === "forum_thread" || sourceKind === "feed") return "untrusted_external";
+    if (sourceKind === "peer_dm") {
+      const allowed = new Set(binding.scope.allowSenderIds ?? []);
+      const isAllowed = Boolean(
+        (event.senderCanonicalId && allowed.has(event.senderCanonicalId))
+        || (event.senderOpenId && allowed.has(event.senderOpenId))
+        || (event.senderUserId && allowed.has(event.senderUserId)),
+      );
+      return isAllowed ? "trusted_external" : "untrusted_external";
+    }
+    return "trusted_external";
+  }
+
+  private ensureExternalChannel(
+    binding: PartnerBinding,
+    endpoint: PlatformEndpoint,
+    event: NormalizedInboundEvent,
+    effectiveSourceKind: ConnectorSourceKind,
+    trustScope: ConnectorTrustScope,
+  ): ExternalChannelLink {
+    const threadKey = effectiveSourceKind === "forum_thread" ? (event.externalThreadId ?? "") : "";
+    const channelId = stableChannelId(event.platform, endpoint.id, event.externalChatId, threadKey);
+    const platLabel = platformDisplayName(event.platform);
+    const title = event.externalTitle?.trim()
+      || (effectiveSourceKind === "owner_dm"
+        ? `[${platLabel}] 我的单聊`
+        : effectiveSourceKind === "peer_dm"
+          ? `[${platLabel}] ${event.senderName || event.senderOpenId || "私聊"}`
+          : effectiveSourceKind === "group"
+            ? `[${platLabel}] 群聊 ${event.externalChatId.slice(0, 12)}`
+            : `[${platLabel}] ${event.externalChatId}`);
+    const orgId = this.deps.getAgentOrgId(binding.agentId);
+    this.deps.ensureChannelRecord({
+      id: channelId,
+      orgId,
+      title,
+      description: `${platLabel} 外部独立对话 (${endpoint.label})`,
+      primaryAgentId: binding.agentId,
+    });
+    return this.store.upsertChannelLink({
+      channelId,
+      agentId: binding.agentId,
+      endpointId: endpoint.id,
+      platform: event.platform,
+      externalChatId: event.externalChatId,
+      ...(threadKey ? { externalThreadId: threadKey } : {}),
+      sourceKind: effectiveSourceKind,
+      trustScope,
+      externalTitle: title,
+      metadata: {
+        ...(event.replyContext ?? {}),
+        ...(event.sourceUrl ? { sourceUrl: event.sourceUrl } : {}),
+      },
+      lastMessageAt: event.timestamp,
+    });
+  }
+
+  /**
+   * Core inbound pipeline: LoopGuard -> Actor Alias Alignment -> Scope & Triage ->
+   * Independent Channel Provisioning -> Trigger Partner Turn -> Outbound/Approval.
+   */
+  async handleInboundEvent(event: NormalizedInboundEvent): Promise<boolean> {
+    const endpoint = this.store.getEndpoint(event.endpointId);
+    if (!endpoint) return false;
+
+    // 1. Self-echo guard (exact match with this endpoint's own bot ID)
+    if (event.senderOpenId && endpoint.externalActorId && event.senderOpenId === endpoint.externalActorId) {
+      return false;
+    }
+
+    const bindings = this.store.listBindingsForEndpoint(endpoint.id).filter((b) => b.enabled);
+    if (!bindings.length) return false;
+
+    let anyInserted = false;
+
+    for (const binding of bindings) {
+      // 2. Peer-bot detection across all locally managed endpoints on this platform
+      const peerMatch = this.store.findManagedAgentByActor({
+        platform: event.platform,
+        endpointId: endpoint.id,
+        senderOpenId: event.senderOpenId,
+        senderCanonicalId: event.senderCanonicalId,
+        senderName: event.senderName,
+      });
+      const isSelfManaged = peerMatch?.agentId === binding.agentId;
+      if (isSelfManaged) continue;
+      const isLocalPeerBot = Boolean(peerMatch && peerMatch.agentId !== binding.agentId);
+
+      // Record actor alias (maps per-app open_id <-> cross-app union_id / user_id)
+      const isOwner = !isLocalPeerBot && this.resolveIsOwner(endpoint, binding, event);
+      const actorAlias = event.senderOpenId
+        ? this.store.upsertActorAlias({
+          platform: event.platform,
+          endpointId: endpoint.id,
+          externalOpenId: event.senderOpenId,
+          ...(event.senderCanonicalId ? { canonicalActorId: event.senderCanonicalId } : {}),
+          ...(event.senderUserId ? { userId: event.senderUserId } : {}),
+          ...(isOwner ? { isOwner: true } : {}),
+          ...(isLocalPeerBot && peerMatch ? { managedAgentId: peerMatch.agentId } : {}),
+          ...(event.senderName ? { displayName: event.senderName } : {}),
+        })
+        : undefined;
+
+      // Also learn mentioned peer bots' open_ids in THIS endpoint's app scope
+      for (const m of event.mentions) {
+        if (!m.openId || m.isAll) continue;
+        const knownPeer = this.store.findManagedAgentByActor({
+          platform: event.platform,
+          endpointId: endpoint.id,
+          senderOpenId: m.openId,
+          senderCanonicalId: m.unionId,
+        });
+        this.store.upsertActorAlias({
+          platform: event.platform,
+          endpointId: endpoint.id,
+          externalOpenId: m.openId,
+          ...(m.unionId ? { canonicalActorId: m.unionId } : {}),
+          ...(m.userId ? { userId: m.userId } : {}),
+          ...(knownPeer ? { managedAgentId: knownPeer.agentId } : {}),
+          ...(m.name ? { displayName: m.name } : {}),
+        });
+      }
+
+      // 3. Human interrupt: any human message in a group cancels pending bot relay tokens for that group
+      if (!isLocalPeerBot && event.sourceKind === "group") {
+        this.store.cancelActiveRelayChainsForChat(event.platform, event.externalChatId);
+      }
+
+      // 4. LoopGuard + Bounded Relay Token check for local peer bots
+      let relayContext: RelayRuntimeContext | undefined;
+      if (isLocalPeerBot && peerMatch) {
+        if (event.sourceKind === "group" && binding.relayPolicy.allowInGroupRelay) {
+          const consumed = this.store.consumeActiveRelayToken({
+            platform: event.platform,
+            externalChatId: event.externalChatId,
+            fromAgentId: peerMatch.agentId,
+            toAgentId: binding.agentId,
+            externalMessageId: event.externalMessageId,
+          });
+          if (consumed && consumed.hopCount <= consumed.maxHops) {
+            relayContext = {
+              chainId: consumed.id,
+              rootHumanMessageId: consumed.rootHumanMessageId,
+              fromAgentId: consumed.fromAgentId,
+              fromAgentName: this.deps.getAgentName(consumed.fromAgentId),
+              hopCount: consumed.hopCount,
+              maxHops: consumed.maxHops,
+              remainingHops: Math.max(0, consumed.maxHops - consumed.hopCount),
+              visitedAgentIds: consumed.visitedAgentIds,
+              handoffSummary: consumed.handoffSummary,
+            };
+          }
+        }
+        // Without a valid gateway-issued relay_token, NEVER wake this partner on another bot's message!
+        if (!relayContext) {
+          continue;
+        }
+      }
+
+      // 5. Effective sourceKind & trustScope
+      const effectiveSourceKind: ConnectorSourceKind = event.sourceKind === "peer_dm" && isOwner
+        ? "owner_dm"
+        : event.sourceKind;
+      const trustScope = this.resolveTrustScope(effectiveSourceKind, isOwner, binding, event);
+
+      // 6. Scope Policy Gate
+      if ((effectiveSourceKind === "owner_dm" || effectiveSourceKind === "peer_dm")) {
+        if (!binding.scope.allowDm) continue;
+        if (binding.scope.dmPolicy === "owner_only" && !isOwner) continue;
+        if (binding.scope.dmPolicy === "allowlist" && trustScope === "untrusted_external") continue;
+      }
+      if (effectiveSourceKind === "group" && !relayContext) {
+        if (binding.scope.groupPolicy === "disabled") continue;
+        if (binding.scope.groupPolicy === "allowlist"
+          && !(binding.scope.allowChatIds ?? []).includes(event.externalChatId)) {
+          continue;
+        }
+      }
+
+      // 7. Triage & Idempotent Event Recording
+      const triage = triageInboundEvent({
+        event: { ...event, sourceKind: effectiveSourceKind },
+        scope: binding.scope,
+        triage: binding.triagePolicy,
+        isOwner,
+        isLocalPeerBot,
+      });
+      if (triage.drop && !relayContext) continue;
+
+      const channelLink = this.ensureExternalChannel(binding, endpoint, event, effectiveSourceKind, trustScope);
+      const { inserted, record } = this.store.recordEventIdempotent({
+        endpointId: endpoint.id,
+        externalEventId: event.externalEventId,
+        channelLinkId: channelLink.id,
+        sourceKind: effectiveSourceKind,
+        actorAliasId: actorAlias?.id,
+        senderName: event.senderName ?? actorAlias?.displayName ?? event.senderOpenId,
+        text: event.text,
+        sourceUrl: event.sourceUrl,
+        payload: {
+          externalMessageId: event.externalMessageId,
+          externalChatId: event.externalChatId,
+          mentionsBotSelf: event.mentionsBotSelf,
+          trustScope,
+          ...(relayContext ? { relayContext } : {}),
+        },
+        triageLevel: relayContext ? "P1" : triage.level,
+        triageReason: relayContext ? `来自伙伴「${relayContext.fromAgentName}」的同群接力 (第 ${relayContext.hopCount}/${relayContext.maxHops} 跳)` : triage.reason,
+        createdAt: event.timestamp,
+      });
+      if (!inserted) continue;
+      anyInserted = true;
+
+      if (triage.shouldNotify && !relayContext) {
+        this.deps.onNotifyUser?.({
+          kind: "connector_alert",
+          agentId: binding.agentId,
+          endpointId: endpoint.id,
+          platform: event.platform,
+          channelId: channelLink.channelId,
+          title: `${this.deps.getAgentName(binding.agentId)} · ${platformDisplayName(event.platform)}提醒`,
+          body: `${event.senderName || "外部消息"}: ${event.text.slice(0, 140)}`,
+          urgency: triage.level,
+        });
+      }
+
+      // 8. Determine whether to wake partner for interactive handling or only keep in digest buffer
+      const wantsInteractive = binding.modes.includes("interactive") || binding.modes.includes("draft_and_approve");
+      const shouldWake = Boolean(relayContext) || (
+        wantsInteractive && (
+          effectiveSourceKind === "owner_dm"
+          || effectiveSourceKind === "peer_dm"
+          || effectiveSourceKind === "forum_thread"
+          || (effectiveSourceKind === "group" && (
+            event.mentionsBotSelf
+            || (binding.scope.groupPolicy === "all_messages" && !binding.modes.includes("observe_and_digest"))
+          ))
+        )
+      );
+
+      if (!shouldWake) continue;
+
+      const sameGroupPeers = effectiveSourceKind === "group"
+        ? this.listSameGroupPeers(binding.agentId, channelLink.channelId)
+        : [];
+
+      const outcome = await this.deps.onTriggerPartnerTurn({
+        channelId: channelLink.channelId,
+        agentId: binding.agentId,
+        binding,
+        endpoint,
+        channelLink,
+        event: { ...event, sourceKind: effectiveSourceKind },
+        eventRecord: record,
+        relayContext,
+        sameGroupPeers,
+      });
+
+      this.store.markEventHandled(record.id);
+
+      const replyText = outcome?.replyText?.trim();
+      if (!replyText || outcome?.alreadySentExternally) continue;
+
+      // 9. Outbound Policy Gate (read_only / require_approval / auto_in_allowlist)
+      if (binding.outboundPolicy === "read_only") continue;
+
+      const needsApproval = binding.outboundPolicy === "require_approval"
+        || binding.modes.includes("draft_and_approve");
+
+      if (needsApproval) {
+        await this.deps.onRequestExternalSendApproval({
+          channelId: channelLink.channelId,
+          agentId: binding.agentId,
+          title: `确认发送${platformDisplayName(event.platform)}回复：${channelLink.externalTitle}`,
+          summary: replyText.slice(0, 500),
+          detail: {
+            endpointId: endpoint.id,
+            bindingId: binding.id,
+            channelLinkId: channelLink.id,
+            platform: event.platform,
+            externalChatId: event.externalChatId,
+            externalThreadId: event.externalThreadId,
+            replyToMessageId: event.externalMessageId,
+            sourceKind: effectiveSourceKind,
+            replyContext: event.replyContext ?? {},
+            text: replyText,
+            eventRecordId: record.id,
+          },
+        });
+      } else {
+        await this.sendViaEndpoint(
+          endpoint.id,
+          {
+            externalChatId: event.externalChatId,
+            externalThreadId: event.externalThreadId,
+            replyToMessageId: event.externalMessageId,
+            sourceKind: effectiveSourceKind,
+            replyContext: event.replyContext,
+          },
+          { text: replyText, format: "markdown" },
+        );
+      }
+    }
+
+    return anyInserted;
+  }
+
+  /** Returns other Keyline partners currently sharing the same external group chat. */
+  listSameGroupPeers(viewerAgentId: string, viewerChannelId: string): SameGroupPeerInfo[] {
+    const link = this.store.findChannelLinkByChannelId(viewerChannelId);
+    if (!link || link.sourceKind !== "group") return [];
+    const peerLinks = this.store.listChannelLinksInExternalChat(link.platform, link.externalChatId);
+    const seen = new Set<string>([viewerAgentId]);
+    const peers: SameGroupPeerInfo[] = [];
+
+    for (const peerLink of peerLinks) {
+      if (seen.has(peerLink.agentId)) continue;
+      const peerBinding = this.store.listBindingsForAgent(peerLink.agentId)
+        .find((b) => b.endpointId === peerLink.endpointId && b.enabled);
+      if (!peerBinding) continue;
+      seen.add(peerLink.agentId);
+      const alias = this.store.findAliasForManagedAgentInEndpoint(link.endpointId, peerLink.agentId);
+      const peerEndpoint = this.store.getEndpoint(peerLink.endpointId);
+      peers.push({
+        agentId: peerLink.agentId,
+        agentName: this.deps.getAgentName(peerLink.agentId),
+        endpointId: peerLink.endpointId,
+        peerOpenIdInViewerApp: alias?.externalOpenId ?? peerEndpoint?.externalActorId,
+        canRelayInGroup: peerBinding.relayPolicy.allowInGroupRelay,
+      });
+    }
+    return peers;
+  }
+
+  /**
+   * Executes a Gateway-enforced bounded in-group relay from Partner A to Partner B.
+   * Issues a single-use relay_token BEFORE sending so Partner B's LoopGuard authorizes the hop.
+   */
+  async executeGroupRelay(params: {
+    fromAgentId: string;
+    fromChannelId: string;
+    toAgentId: string;
+    message: string;
+    handoffSummary?: string;
+    activeRelay?: RelayRuntimeContext;
+    rootHumanMessageId?: string;
+  }): Promise<{
+    ok: boolean;
+    chainId: string;
+    hopCount: number;
+    maxHops: number;
+    remainingHops: number;
+    externalMessageId: string;
+  }> {
+    if (params.fromAgentId === params.toAgentId) {
+      throw new Error("不能在群里接力给自己。");
+    }
+    const link = this.store.findChannelLinkByChannelId(params.fromChannelId);
+    if (!link || link.sourceKind !== "group") {
+      throw new Error("当前对话不是外部群聊，无法发起群内接力。");
+    }
+    const fromBinding = this.store.listBindingsForAgent(params.fromAgentId)
+      .find((b) => b.endpointId === link.endpointId && b.enabled);
+    if (!fromBinding || !fromBinding.relayPolicy.allowInGroupRelay) {
+      throw new Error("当前伙伴连接未开启「允许群内有限跳数接力」。");
+    }
+
+    const peer = this.listSameGroupPeers(params.fromAgentId, params.fromChannelId)
+      .find((p) => p.agentId === params.toAgentId);
+    if (!peer || !peer.canRelayInGroup) {
+      throw new Error(`目标伙伴「${this.deps.getAgentName(params.toAgentId)}」未加入同一外部群聊或未开启群内接力。请改用 Keyline 内部协作（team_create_task / team_handoff）。`);
+    }
+
+    const maxHops = Math.min(
+      MAX_HARD_GROUP_RELAY_HOPS,
+      params.activeRelay?.maxHops ?? fromBinding.relayPolicy.maxGroupRelayHops,
+    );
+    const currentHop = params.activeRelay?.hopCount ?? 0;
+    const nextHop = currentHop + 1;
+    if (nextHop > maxHops) {
+      throw new Error(`已达到群内接力最大跳数上限 (${maxHops})，请直接总结回复，不可继续接力。`);
+    }
+
+    const visited = [...new Set([...(params.activeRelay?.visitedAgentIds ?? [params.fromAgentId])])];
+    if (visited.includes(params.toAgentId)) {
+      throw new Error(`伙伴「${peer.agentName}」已在本轮接力链中发言，为防死循环已拦截回跳。`);
+    }
+
+    const cooldownMs = fromBinding.relayPolicy.cooldownMs ?? 3_000;
+    const chatCooldownKey = `${link.platform}:${link.externalChatId}`;
+    const lastAt = this.lastRelayAtByChat.get(chatCooldownKey) ?? 0;
+    if (cooldownMs > 0 && Date.now() - lastAt < cooldownMs) {
+      throw new Error("该群接力过于频繁，已触发防风暴冷却保护。");
+    }
+
+    // Attempt to resolve peer open_id in viewer's app scope if missing
+    let peerOpenId = peer.peerOpenIdInViewerApp;
+    const fromEndpoint = this.store.getEndpoint(link.endpointId);
+    if (!peerOpenId && fromEndpoint) {
+      const plugin = this.getPlugin(link.platform);
+      if (plugin.syncChatMembers) {
+        try {
+          const ctx = await this.buildPluginContext(fromEndpoint);
+          const members = await plugin.syncChatMembers(ctx, link.externalChatId);
+          const matched = members.find((m) => m.name === peer.agentName);
+          if (matched?.openId) {
+            peerOpenId = matched.openId;
+            this.store.upsertActorAlias({
+              platform: link.platform,
+              endpointId: link.endpointId,
+              externalOpenId: matched.openId,
+              managedAgentId: peer.agentId,
+              displayName: matched.name,
+            });
+          }
+        } catch { /* non-fatal */ }
+      }
+    }
+
+    const rootHumanMessageId = params.activeRelay?.rootHumanMessageId
+      ?? params.rootHumanMessageId
+      ?? `human-${randomUUID().slice(0, 8)}`;
+
+    // Create active relay token BEFORE outbound network call so fast WS echo finds it immediately
+    const chain = this.store.createRelayChain({
+      platform: link.platform,
+      externalChatId: link.externalChatId,
+      rootHumanMessageId,
+      fromAgentId: params.fromAgentId,
+      toAgentId: params.toAgentId,
+      hopCount: nextHop,
+      maxHops,
+      visitedAgentIds: [...visited, params.toAgentId],
+      handoffSummary: params.handoffSummary,
+    });
+    this.lastRelayAtByChat.set(chatCooldownKey, Date.now());
+
+    try {
+      const sent = await this.sendViaEndpoint(
+        link.endpointId,
+        {
+          externalChatId: link.externalChatId,
+          externalThreadId: link.externalThreadId,
+          sourceKind: "group",
+          replyContext: link.metadata,
+        },
+        {
+          text: params.message,
+          format: "text",
+          mentions: peerOpenId ? [{ openId: peerOpenId, name: peer.agentName }] : undefined,
+        },
+      );
+      this.store.updateRelaySentMessageId(chain.id, sent.externalMessageId);
+      return {
+        ok: true,
+        chainId: chain.id,
+        hopCount: nextHop,
+        maxHops,
+        remainingHops: Math.max(0, maxHops - nextHop),
+        externalMessageId: sent.externalMessageId,
+      };
+    } catch (error) {
+      this.store.cancelActiveRelayChainsForChat(link.platform, link.externalChatId);
+      throw error;
+    }
+  }
+
+  async sendViaEndpoint(
+    endpointId: string,
+    target: OutboundTarget,
+    message: OutboundMessage,
+  ): Promise<{ externalMessageId: string; chunksSent: number }> {
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (!endpoint) throw new Error(`未找到平台端点：${endpointId}`);
+    const plugin = this.getPlugin(endpoint.platform);
+    if (!plugin.send) throw new Error(`${plugin.label} 当前不支持发送消息。`);
+    const ctx = await this.buildPluginContext(endpoint);
+    return plugin.send(ctx, target, message);
+  }
+
+  async handleApprovedExternalSend(detail: Record<string, unknown>, overrideText?: string): Promise<{ externalMessageId: string; chunksSent: number }> {
+    const endpointId = String(detail.endpointId ?? "");
+    const externalChatId = String(detail.externalChatId ?? "");
+    const text = (overrideText?.trim() || String(detail.text ?? "")).trim();
+    if (!endpointId || !externalChatId || !text) {
+      throw new Error("审批单缺少目标连接或发送内容。");
+    }
+    const result = await this.sendViaEndpoint(
+      endpointId,
+      {
+        externalChatId,
+        ...(typeof detail.externalThreadId === "string" ? { externalThreadId: detail.externalThreadId } : {}),
+        ...(typeof detail.replyToMessageId === "string" ? { replyToMessageId: detail.replyToMessageId } : {}),
+        ...(typeof detail.sourceKind === "string" ? { sourceKind: detail.sourceKind as ConnectorSourceKind } : {}),
+        ...(detail.replyContext && typeof detail.replyContext === "object"
+          ? { replyContext: detail.replyContext as Record<string, unknown> }
+          : {}),
+      },
+      { text, format: "markdown" },
+    );
+    if (typeof detail.eventRecordId === "string") {
+      this.store.markEventHandled(detail.eventRecordId);
+    }
+    return result;
+  }
+
+  generateDigestForAgent(agentId: string, markDigested = true): {
+    title: string;
+    markdown: string;
+    eventCount: number;
+    eventIds: string[];
+  } {
+    const rawEvents = this.store.listEvents({ agentId, undigestedOnly: true, limit: 100 });
+    const linksById = new Map(this.store.listChannelLinksForAgent(agentId).map((l) => [l.id, l]));
+    const endpointsById = new Map(this.store.listEndpoints().map((e) => [e.id, e]));
+
+    const enriched = rawEvents.map((ev) => {
+      const ep = endpointsById.get(ev.endpointId);
+      const link = ev.channelLinkId ? linksById.get(ev.channelLinkId) : undefined;
+      return {
+        ...ev,
+        platform: (ep?.platform ?? link?.platform ?? "feishu") as ConnectorPlatform,
+        channelTitle: link?.externalTitle,
+      };
+    });
+
+    const digest = buildCrossPlatformDigest({
+      agentName: this.deps.getAgentName(agentId),
+      events: enriched,
+    });
+    if (markDigested && digest.eventIds.length) {
+      this.store.markEventsDigested(digest.eventIds);
+    }
+    return {
+      title: digest.title,
+      markdown: digest.markdown,
+      eventCount: digest.eventIds.length,
+      eventIds: digest.eventIds,
+    };
+  }
+}

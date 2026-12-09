@@ -8,9 +8,11 @@ import { runMicroToolSandbox } from "./micro-tool-runner.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ChannelRole,
-  type DecisionOption, type HostToolResult, type MatterDocumentFormat, type MatterDocumentKind,
-  type MatterDocumentStatus, type McpServerTransport, type ReviewVerdict, type ToolDefinition,
+  type ConnectorTrustScope, type DecisionOption, type ExternalChannelLink, type HostToolResult,
+  type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type McpServerTransport, type RelayRuntimeContext, type ReviewVerdict, type ToolDefinition,
 } from "./protocol.ts";
+import type { SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
 import type { AgentStore } from "./store.ts";
 import { selectBestOwnerLocally } from "./task-router.ts";
@@ -31,6 +33,11 @@ export interface McpRunGrant {
   taskDir: string;
   cwd: string;
   sharedDir?: string;
+  externalTrustScope?: ConnectorTrustScope;
+  externalLink?: ExternalChannelLink;
+  relayContext?: RelayRuntimeContext;
+  sameGroupPeers?: SameGroupPeerInfo[];
+  rootHumanMessageId?: string;
 }
 
 export interface McpBridgeCallbacks {
@@ -64,6 +71,15 @@ export interface McpBridgeCallbacks {
   }) => unknown;
   onMatterChanged?: (channelId: string) => void;
   listRunningAgentCounts: () => Record<string, number>;
+  onExecuteGroupRelay?: (params: {
+    fromAgentId: string;
+    fromChannelId: string;
+    toAgentId: string;
+    message: string;
+    handoffSummary?: string;
+    activeRelay?: RelayRuntimeContext;
+    rootHumanMessageId?: string;
+  }) => Promise<unknown>;
 }
 
 interface McpToolDescriptor {
@@ -558,7 +574,8 @@ export class LocalMcpBridge {
       });
     }
 
-    if (policy.memoryWrite) {
+    const trustScope = grant.externalTrustScope ?? "owner";
+    if (policy.memoryWrite && trustScope === "owner") {
       tools.push({
         name: "memory_propose",
         description: "Save or update a reusable preference or fact in this agent's private scope or channel scope.",
@@ -570,6 +587,59 @@ export class LocalMcpBridge {
             value: { type: "string" },
           },
           required: ["key", "value"],
+          additionalProperties: false,
+        },
+      });
+    }
+
+    const hasExternalScope = Boolean(grant.externalLink)
+      || this.store.connectors.listBindingsForAgent(grant.agentId).length > 0
+      || this.store.connectors.listChannelLinksForAgent(grant.agentId).length > 0;
+    if (hasExternalScope) {
+      tools.push(
+        {
+          name: "partner_list_channel_threads",
+          description: "List this partner's independent conversations across Keyline desktop and connected external platforms (Feishu, DingTalk, Reddit).",
+          inputSchema: {
+            type: "object",
+            properties: {
+              platform: { type: "string", enum: ["desktop", "feishu", "dingtalk", "reddit"] },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "partner_search_channel_history",
+          description: "Search this partner's chat history across its independent platform conversations when needed. Cross-channel lookups from external group chats require owner approval.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              query: { type: "string", description: "Keyword or phrase to search for; leave empty for most recent turns." },
+              platform: { type: "string", enum: ["desktop", "feishu", "dingtalk", "reddit"] },
+              channelId: { type: "string", description: "Optional specific channelId from partner_list_channel_threads." },
+              includeOtherChannels: { type: "boolean", description: "Set true to search channels other than the current conversation." },
+              limit: { type: "integer" },
+            },
+            additionalProperties: false,
+          },
+        },
+      );
+    }
+
+    const relayPeers = (grant.sameGroupPeers ?? []).filter((p) => p.canRelayInGroup);
+    const hasRelayBudget = grant.relayContext ? grant.relayContext.remainingHops > 0 : true;
+    if (grant.externalLink?.sourceKind === "group" && relayPeers.length > 0 && hasRelayBudget && this.callbacks.onExecuteGroupRelay) {
+      tools.push({
+        name: "external_group_relay",
+        description: "Explicitly hand off to another Keyline partner who is in the SAME external group chat by posting an @mention relay message. Bounded by gateway hop limit to prevent loops; prefer team_create_task / team_handoff for silent internal collaboration.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            toAgentId: { type: "string", description: "Target peer partner agentId from the same-group peer list." },
+            message: { type: "string", description: "Visible message to post in the external group chat when @mentioning the peer partner." },
+            handoffSummary: { type: "string", description: "Optional concise context summary passed internally to the peer partner." },
+          },
+          required: ["toAgentId", "message"],
           additionalProperties: false,
         },
       });
@@ -1283,6 +1353,9 @@ export class LocalMcpBridge {
       }
 
       case "memory_propose": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("外部非本人会话禁止自动写入长期记忆。");
+        }
         const key = String(args.key ?? "").trim();
         const value = String(args.value ?? "").trim();
         if (!key || !value) throw new Error("记忆名称和内容不能为空。");
@@ -1292,6 +1365,108 @@ export class LocalMcpBridge {
           : `agent:${grant.agentId}`;
         const saved = this.store.memoryUpdate(scopeChoice, key, boundText(value, 900), `agent:${grant.agentId}`);
         return saved.record;
+      }
+
+      case "partner_list_channel_threads": {
+        const trustScope = grant.externalTrustScope ?? "owner";
+        const platform = typeof args.platform === "string"
+          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit")
+          ? args.platform
+          : undefined;
+        const allThreads = this.store.listPartnerChannelThreads(grant.agentId, platform);
+        if (trustScope === "owner") {
+          return { trustScope, threads: allThreads };
+        }
+        return {
+          trustScope,
+          threads: allThreads.filter((t) => t.channelId === grant.channelId),
+          note: trustScope === "trusted_external"
+            ? "当前为外部群聊，默认仅显示当前会话；如需跨渠道查阅其他对话历史，请调用 partner_search_channel_history 发起老板审批。"
+            : "当前为外部非受信任渠道，仅允许访问当前会话。",
+        };
+      }
+
+      case "partner_search_channel_history": {
+        const trustScope = grant.externalTrustScope ?? "owner";
+        const query = typeof args.query === "string" ? args.query.trim() : "";
+        const platform = typeof args.platform === "string"
+          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit")
+          ? args.platform
+          : undefined;
+        const requestedChannelId = typeof args.channelId === "string" && args.channelId.trim()
+          ? args.channelId.trim()
+          : undefined;
+        const includeOther = args.includeOtherChannels === true
+          || Boolean(platform)
+          || Boolean(requestedChannelId && requestedChannelId !== grant.channelId);
+        const limit = typeof args.limit === "number" ? args.limit : 10;
+
+        let allowedChannelIds: string[];
+        if (trustScope === "owner") {
+          const threads = this.store.listPartnerChannelThreads(grant.agentId, platform);
+          allowedChannelIds = requestedChannelId
+            ? threads.filter((t) => t.channelId === requestedChannelId).map((t) => t.channelId)
+            : threads.map((t) => t.channelId);
+        } else if (!includeOther) {
+          allowedChannelIds = [grant.channelId];
+        } else if (trustScope === "untrusted_external") {
+          throw new Error("隐私保护策略：外部公开或未认证渠道禁止跨渠道查询其他对话记录。");
+        } else {
+          // trusted_external (e.g. multi-user Feishu group): require explicit Boss approval!
+          const decision = await this.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "cross_channel_history",
+            title: `允许「${grant.agent.name}」在外部群聊中跨渠道查阅历史记录？`,
+            detail: {
+              requestedPlatform: platform ?? "all",
+              requestedChannelId: requestedChannelId ?? null,
+              query: query || "(最近记录)",
+              sourceChannelId: grant.channelId,
+              sourceExternalTitle: grant.externalLink?.externalTitle ?? grant.channelId,
+            },
+          });
+          if (decision !== "approved") {
+            return { approved: false, turns: [], message: "老板未批准在当前外部群聊中跨渠道检索历史记录。" };
+          }
+          const threads = this.store.listPartnerChannelThreads(grant.agentId, platform);
+          allowedChannelIds = requestedChannelId
+            ? threads.filter((t) => t.channelId === requestedChannelId).map((t) => t.channelId)
+            : threads.map((t) => t.channelId);
+        }
+
+        const turns = this.store.searchPartnerChannelHistory({
+          agentId: grant.agentId,
+          allowedChannelIds,
+          query,
+          limit,
+        });
+        return { approved: true, trustScope, total: turns.length, turns };
+      }
+
+      case "external_group_relay": {
+        if (!this.callbacks.onExecuteGroupRelay) {
+          throw new Error("当前运行时未启用群内接力能力。");
+        }
+        const toAgentId = String(args.toAgentId ?? "").trim();
+        const message = String(args.message ?? "").trim();
+        const handoffSummary = typeof args.handoffSummary === "string" && args.handoffSummary.trim()
+          ? args.handoffSummary.trim()
+          : undefined;
+        if (!toAgentId || !message) {
+          throw new Error("external_group_relay 需要目标伙伴 ID (toAgentId) 和群内消息内容 (message)。");
+        }
+        return this.callbacks.onExecuteGroupRelay({
+          fromAgentId: grant.agentId,
+          fromChannelId: grant.channelId,
+          toAgentId,
+          message,
+          handoffSummary,
+          activeRelay: grant.relayContext,
+          rootHumanMessageId: grant.rootHumanMessageId,
+        });
       }
 
       case "keyline_list_tools": {

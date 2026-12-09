@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, openSync, closeSync, readSync, readdirSync, rmSy
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
+import { ConnectorStore } from "./connectors/connector-store.ts";
 import { SkillStore } from "./skills.ts";
 import { WorkspaceStore } from "./workspace-store.ts";
 import { makeCheckpoint } from "./context.ts";
@@ -242,6 +243,7 @@ export class AgentStore {
   readonly dataDir: string;
   private readonly blobs: string;
   readonly background: BackgroundStore;
+  readonly connectors: ConnectorStore;
   readonly memory: MemoryStore;
   readonly skills: SkillStore;
   readonly workspace: WorkspaceStore;
@@ -257,12 +259,14 @@ export class AgentStore {
     this.skills = new SkillStore(this.db);
     this.background = new BackgroundStore(this.db);
     this.workspace = new WorkspaceStore(this.db, directory);
+    this.connectors = new ConnectorStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
       PRAGMA busy_timeout = 3000;
     `);
     this.workspace.ensurePerOrgAgentSlugSchema();
+    this.workspace.ensureApprovalActionKindsSchema();
     this.db.exec(`
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS runs (
@@ -335,6 +339,7 @@ export class AgentStore {
       `);
       this.background.initialize();
       this.workspace.initialize();
+      this.connectors.initialize();
       const runsV2Columns: [string, string][] = [
         ["channel_id", "TEXT REFERENCES channels(id)"],
         ["agent_id", "TEXT REFERENCES agents(id)"],
@@ -2472,6 +2477,134 @@ export class AgentStore {
         ...(extensions.length ? { extensions } : {}) };
     });
     return { messages, runs };
+  }
+
+  listPartnerChannelThreads(agentId: string, platform?: "desktop" | "feishu" | "dingtalk" | "reddit") {
+    const externalLinks = this.connectors.listChannelLinksForAgent(
+      agentId,
+      platform && platform !== "desktop" ? platform : undefined,
+    );
+    const linkByChannelId = new Map(externalLinks.map((l) => [l.channelId, l]));
+    const rows = this.db.prepare(`
+      SELECT c.id, c.title, c.kind, c.last_activity_at AS lastActivityAt,
+             (SELECT COUNT(*) FROM runs r WHERE r.channel_id = c.id AND r.background_only = 0) AS turnCount
+      FROM channels c
+      WHERE c.archived = 0 AND (
+        c.primary_agent_id = ?
+        OR EXISTS (SELECT 1 FROM external_channel_links l WHERE l.channel_id = c.id AND l.agent_id = ?)
+      )
+      ORDER BY c.last_activity_at DESC
+      LIMIT 60
+    `).all(agentId, agentId) as Array<{
+      id: string;
+      title: string;
+      kind: string;
+      lastActivityAt: number;
+      turnCount: number;
+    }>;
+
+    const results: Array<{
+      channelId: string;
+      title: string;
+      platform: "desktop" | "feishu" | "dingtalk" | "reddit";
+      sourceKind: string;
+      trustScope: string;
+      externalChatId?: string;
+      turnCount: number;
+      lastActivityAt: number;
+    }> = [];
+
+    for (const row of rows) {
+      const link = linkByChannelId.get(row.id);
+      const itemPlatform = link ? link.platform : "desktop";
+      if (platform && itemPlatform !== platform) continue;
+      results.push({
+        channelId: row.id,
+        title: link?.externalTitle ?? row.title,
+        platform: itemPlatform,
+        sourceKind: link?.sourceKind ?? "desktop",
+        trustScope: link?.trustScope ?? "owner",
+        ...(link ? { externalChatId: link.externalChatId } : {}),
+        turnCount: Number(row.turnCount ?? 0),
+        lastActivityAt: Number(link?.lastMessageAt ?? row.lastActivityAt ?? 0),
+      });
+    }
+    return results;
+  }
+
+  searchPartnerChannelHistory(params: {
+    agentId: string;
+    allowedChannelIds: string[];
+    query?: string;
+    since?: number;
+    until?: number;
+    limit?: number;
+  }) {
+    const channelIds = [...new Set(params.allowedChannelIds.filter(Boolean))];
+    if (!channelIds.length) return [];
+    const limit = Math.max(1, Math.min(30, params.limit ?? 12));
+    const term = (params.query ?? "").trim().toLowerCase();
+    const since = params.since ?? 0;
+    const until = params.until ?? Number.MAX_SAFE_INTEGER;
+    const placeholders = channelIds.map(() => "?").join(", ");
+
+    const rows = this.db.prepare(`
+      SELECT r.id AS runId, r.channel_id AS channelId, r.created_at AS createdAt,
+             c.title AS channelTitle,
+             u.id AS userMessageId, u.text AS request,
+             a.id AS replyMessageId, a.text AS reply,
+             l.platform AS extPlatform, l.source_kind AS extSourceKind, l.external_title AS extTitle
+      FROM runs r
+      JOIN channels c ON c.id = r.channel_id
+      JOIN messages u ON u.id = r.user_id
+      LEFT JOIN messages a ON a.id = r.assistant_id
+      LEFT JOIN external_channel_links l ON l.channel_id = r.channel_id
+      WHERE r.channel_id IN (${placeholders})
+        AND r.agent_id = ?
+        AND r.background_only = 0
+        AND r.created_at >= ?
+        AND r.created_at < ?
+        AND history_safe(u.text)
+        AND (a.text IS NULL OR history_safe(a.text))
+        AND (? = '' OR instr(lower(u.text), ?) > 0 OR (a.text IS NOT NULL AND instr(lower(a.text), ?) > 0))
+      ORDER BY r.created_at DESC
+      LIMIT ?
+    `).all(
+      ...channelIds,
+      params.agentId,
+      since,
+      until,
+      term,
+      term,
+      term,
+      limit,
+    ) as Array<{
+      runId: string;
+      channelId: string;
+      createdAt: number;
+      channelTitle: string;
+      userMessageId: string;
+      request: string;
+      replyMessageId: string | null;
+      reply: string | null;
+      extPlatform: string | null;
+      extSourceKind: string | null;
+      extTitle: string | null;
+    }>;
+
+    return rows.map((row) => ({
+      runId: row.runId,
+      channelId: row.channelId,
+      channelTitle: row.extTitle || row.channelTitle,
+      platform: (row.extPlatform || "desktop") as "desktop" | "feishu" | "dingtalk" | "reddit",
+      sourceKind: row.extSourceKind || "desktop",
+      createdAt: Number(row.createdAt),
+      userMessageId: row.userMessageId,
+      request: boundText(row.request, 420),
+      ...(row.replyMessageId ? { replyMessageId: row.replyMessageId } : {}),
+      ...(row.reply ? { reply: boundText(row.reply, 520) } : {}),
+      citationLink: `keyline://message/${row.userMessageId}`,
+    }));
   }
 
   close() {
