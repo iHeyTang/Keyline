@@ -4,7 +4,8 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { Button, Modal } from "../../packages/ui/index.js";
+import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import "../../packages/ui/tooltip.css";
 import type {
   AgentProfile, Artifact, MatterDocument, WorkspaceFileEntry, WorkspaceFilesListing,
 } from "../../packages/agent/protocol.ts";
@@ -33,10 +34,13 @@ export interface WorkspaceSidebarProps {
   onTabChange?: (tab: WorkspaceSidebarTab) => void;
   /** Optional portal slot inside DeskHeader so tabs and Group 3 icons live in the unified window topbar. */
   headerSlot?: HTMLElement | null;
+  /** Whether the sidebar drawer is currently open (kept mounted while false for smooth collapse animation). */
+  open?: boolean;
   embedded?: boolean;
   showDocsTab?: boolean;
   width?: number;
   onWidthChange?: (nextWidth: number) => void;
+  onResizingChange?: (resizing: boolean) => void;
   onResetWidth?: () => void;
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
@@ -148,10 +152,12 @@ export function WorkspaceSidebar({
   activeTab: controlledTab,
   onTabChange,
   headerSlot,
+  open = true,
   embedded = false,
   showDocsTab = true,
   width,
   onWidthChange,
+  onResizingChange,
   onResetWidth,
   fullscreen = false,
   onToggleFullscreen,
@@ -291,8 +297,12 @@ export function WorkspaceSidebar({
   }, [scope, agentId, taskId, rootKey, subpath, showHidden]);
 
   useEffect(() => {
+    if (!open) {
+      setRootMenuOpen(false);
+      return;
+    }
     void loadFiles();
-  }, [loadFiles, refreshToken]);
+  }, [open, loadFiles, refreshToken]);
 
   const effectiveRootKey = listing?.rootKey ?? rootKey;
 
@@ -397,9 +407,10 @@ export function WorkspaceSidebar({
     const currentWidth = asideRef.current?.getBoundingClientRect().width ?? width ?? 340;
     dragStateRef.current = { startX: e.clientX, startWidth: currentWidth };
     setDraggingResize(true);
+    onResizingChange?.(true);
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
-  }, [onWidthChange, fullscreen, width]);
+  }, [onWidthChange, onResizingChange, fullscreen, width]);
 
   const handleResizePointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragStateRef.current;
@@ -414,19 +425,21 @@ export function WorkspaceSidebar({
     if (!dragStateRef.current) return;
     dragStateRef.current = null;
     setDraggingResize(false);
+    onResizingChange?.(false);
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-  }, []);
+  }, [onResizingChange]);
 
   useEffect(() => () => {
     if (dragStateRef.current) {
+      onResizingChange?.(false);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
     }
-  }, []);
+  }, [onResizingChange]);
 
   const breadcrumbSegments = useMemo(() => {
     if (!subpath) return [];
@@ -503,37 +516,43 @@ export function WorkspaceSidebar({
       )}
 
       <div className="pp-ws-bar-actions">
-        <button
-          type="button"
-          className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-          aria-label="刷新工作区"
-          title="刷新"
-          onClick={() => { void loadFiles(); }}
-        >
-          <RefreshGlyph spinning={loading} />
-        </button>
-        <button
-          type="button"
-          className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-          aria-label="在访达中打开"
-          title="在访达中打开"
-          disabled={!listing?.exists}
-          onClick={() => { void revealInFinder(subpath || undefined); }}
-        >
-          <FinderGlyph />
-        </button>
-        {onToggleFullscreen && (
+        <Tooltip content="刷新" placement="down" renderAnchor={(props) => (
           <button
+            {...props}
             type="button"
             className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            data-active={fullscreen || undefined}
-            aria-pressed={fullscreen}
-            aria-label={fullscreen ? "退出全屏" : "全屏展开"}
-            title={fullscreen ? "退出全屏 (Esc)" : "全屏展开"}
-            onClick={onToggleFullscreen}
+            aria-label="刷新工作区"
+            onClick={() => { void loadFiles(); }}
           >
-            <ExpandFullscreenGlyph expanded={fullscreen} />
+            <RefreshGlyph spinning={loading} />
           </button>
+        )} />
+        <Tooltip content="在访达中打开" placement="down" renderAnchor={(props) => (
+          <button
+            {...props}
+            type="button"
+            className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+            aria-label="在访达中打开"
+            disabled={!listing?.exists}
+            onClick={() => { void revealInFinder(subpath || undefined); }}
+          >
+            <FinderGlyph />
+          </button>
+        )} />
+        {onToggleFullscreen && (
+          <Tooltip content={fullscreen ? "退出全屏 (Esc)" : "全屏展开"} placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+              data-active={fullscreen || undefined}
+              aria-pressed={fullscreen}
+              aria-label={fullscreen ? "退出全屏" : "全屏展开"}
+              onClick={onToggleFullscreen}
+            >
+              <ExpandFullscreenGlyph expanded={fullscreen} />
+            </button>
+          )} />
         )}
       </div>
     </>
@@ -541,18 +560,31 @@ export function WorkspaceSidebar({
 
   const renderFilesListContent = () => (
     <>
-      {subpath && (
-        <div className="pp-ws-crumb-bar" aria-label="当前路径">
+      <div className="pp-ws-crumb-bar" aria-label="当前路径">
+        {subpath ? (
+          <Tooltip content="返回上级目录" placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="pp-ws-crumb-up"
+              aria-label="返回上级目录"
+              onClick={() => setSubpath(parentSubpath)}
+            >
+              ←
+            </button>
+          )} />
+        ) : (
           <button
             type="button"
             className="pp-ws-crumb-up"
-            aria-label="返回上级目录"
-            title="返回上级目录"
-            onClick={() => setSubpath(parentSubpath)}
+            aria-label="已在根目录"
+            disabled
           >
             ←
           </button>
-          <div className="pp-ws-breadcrumbs">
+        )}
+        <div className="pp-ws-breadcrumbs">
+          {subpath ? (
             <button
               type="button"
               className="pp-ws-crumb"
@@ -560,25 +592,27 @@ export function WorkspaceSidebar({
             >
               根目录
             </button>
-            {breadcrumbSegments.map((seg, idx) => (
-              <span key={seg.path} className="pp-ws-crumb-seg">
-                <span className="pp-ws-crumb-sep" aria-hidden="true">/</span>
-                {idx === breadcrumbSegments.length - 1 ? (
-                  <span className="pp-ws-crumb-current" title={seg.path}>{seg.name}</span>
-                ) : (
-                  <button
-                    type="button"
-                    className="pp-ws-crumb"
-                    onClick={() => setSubpath(seg.path)}
-                  >
-                    {seg.name}
-                  </button>
-                )}
-              </span>
-            ))}
-          </div>
+          ) : (
+            <span className="pp-ws-crumb-current">根目录</span>
+          )}
+          {breadcrumbSegments.map((seg, idx) => (
+            <span key={seg.path} className="pp-ws-crumb-seg">
+              <span className="pp-ws-crumb-sep" aria-hidden="true">/</span>
+              {idx === breadcrumbSegments.length - 1 ? (
+                <span className="pp-ws-crumb-current" title={seg.path}>{seg.name}</span>
+              ) : (
+                <button
+                  type="button"
+                  className="pp-ws-crumb"
+                  onClick={() => setSubpath(seg.path)}
+                >
+                  {seg.name}
+                </button>
+              )}
+            </span>
+          ))}
         </div>
-      )}
+      </div>
 
       <div className="pp-ws-list-scroll">
         {!listing && loading ? (
@@ -645,20 +679,34 @@ export function WorkspaceSidebar({
                           : `${formatArtifactSize(entry.size)} · ${formatRelativeDay(entry.updatedAt)}`}
                       </span>
                     </span>
-                    {isDir && <span className="pp-ws-file-chevron" aria-hidden="true">›</span>}
                   </button>
-                  <button
-                    type="button"
-                    className="pp-ws-row-action"
-                    aria-label={`在访达中显示 ${entry.name}`}
-                    title="在访达中显示"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void revealInFinder(entry.relativePath);
-                    }}
-                  >
-                    <FinderGlyph />
-                  </button>
+                  <div className="pp-ws-row-trail">
+                    <Tooltip content="在访达中显示" placement="down" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="pp-ws-row-action"
+                        aria-label={`在访达中显示 ${entry.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void revealInFinder(entry.relativePath);
+                        }}
+                      >
+                        <FinderGlyph />
+                      </button>
+                    )} />
+                    {isDir && (
+                      <button
+                        type="button"
+                        className="pp-ws-file-chevron-btn"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        onClick={() => openWorkspaceEntry(entry)}
+                      >
+                        ›
+                      </button>
+                    )}
+                  </div>
                 </li>
               );
             })}
@@ -781,19 +829,23 @@ export function WorkspaceSidebar({
                     </span>
                   </span>
                 </button>
-                <button
-                  type="button"
-                  className="pp-ws-row-action"
-                  aria-label={`保存 ${art.name}`}
-                  title="保存文件"
-                  disabled={savingArtifactId === art.id}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void saveArtifactQuick(art);
-                  }}
-                >
-                  <SaveMiniGlyph />
-                </button>
+                <div className="pp-ws-row-trail">
+                  <Tooltip content="保存文件" placement="down" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="pp-ws-row-action"
+                      aria-label={`保存 ${art.name}`}
+                      disabled={savingArtifactId === art.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void saveArtifactQuick(art);
+                      }}
+                    >
+                      <SaveMiniGlyph />
+                    </button>
+                  )} />
+                </div>
               </li>
             );
           })}

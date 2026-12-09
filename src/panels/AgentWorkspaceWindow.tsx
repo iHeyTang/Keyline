@@ -5,7 +5,7 @@ import {
   type CSSProperties, type FormEvent,
 } from "react";
 import {
-  Button, CapsuleSelect, Modal, TextField,
+  Button, CapsuleSelect, Modal, TextField, Tooltip,
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
@@ -324,6 +324,7 @@ export function AgentWorkspaceWindow({
     return 340;
   });
   const [workspaceSidebarFullscreen, setWorkspaceSidebarFullscreen] = useState(false);
+  const [workspaceSidebarResizing, setWorkspaceSidebarResizing] = useState(false);
   const [wsHeaderSlotEl, setWsHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const [workspaceSidebarTab, setWorkspaceSidebarTab] = useState<WorkspaceSidebarTab>("files");
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
@@ -1610,26 +1611,29 @@ export function AgentWorkspaceWindow({
                 open: docSidebarOpen,
                 width: workspaceSidebarWidth,
                 fullscreen: workspaceSidebarFullscreen,
+                resizing: workspaceSidebarResizing,
                 onSlotChange: setWsHeaderSlotEl,
               }}
               pinnedActions={(
-                <button
-                  type="button"
-                  className="pp-topbar-icon-btn"
-                  data-active={docSidebarOpen || undefined}
-                  aria-pressed={docSidebarOpen}
-                  aria-label={docSidebarOpen ? "收起工作区侧栏" : "打开工作区侧栏"}
-                  title={docSidebarOpen ? "收起侧栏" : "展开侧栏"}
-                  onClick={() => setDocSidebarVisible(!docSidebarOpen)}
-                >
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    {docSidebarOpen && (
-                      <path d="M10.25 3.4h1.3c1.05 0 1.55.45 1.55 1.55v6.1c0 1.1-.5 1.55-1.55 1.55h-1.3V3.4Z" fill="currentColor" fillOpacity="0.16" stroke="none" />
-                    )}
-                    <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
-                    <path d="M10.25 2.75v10.5" />
-                  </svg>
-                </button>
+                <Tooltip content={docSidebarOpen ? "收起侧栏" : "展开侧栏"} placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-topbar-icon-btn"
+                    data-active={docSidebarOpen || undefined}
+                    aria-pressed={docSidebarOpen}
+                    aria-label={docSidebarOpen ? "收起工作区侧栏" : "打开工作区侧栏"}
+                    onClick={() => setDocSidebarVisible(!docSidebarOpen)}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      {docSidebarOpen && (
+                        <path d="M10.25 3.4h1.3c1.05 0 1.55.45 1.55 1.55v6.1c0 1.1-.5 1.55-1.55 1.55h-1.3V3.4Z" fill="currentColor" fillOpacity="0.16" stroke="none" />
+                      )}
+                      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
+                      <path d="M10.25 2.75v10.5" />
+                    </svg>
+                  </button>
+                )} />
               )}
             />
             )}
@@ -2191,8 +2195,15 @@ export function AgentWorkspaceWindow({
               />
               </div>
 
-              {docSidebarOpen && (
+              <div
+                className="pp-ws-drawer"
+                data-open={docSidebarOpen || undefined}
+                data-fullscreen={(docSidebarOpen && workspaceSidebarFullscreen) || undefined}
+                data-resizing={workspaceSidebarResizing || undefined}
+                aria-hidden={!docSidebarOpen || undefined}
+              >
                 <WorkspaceSidebar
+                  open={docSidebarOpen}
                   scope="agent"
                   agentId={primaryAgent?.id}
                   contextLabel={primaryAgent?.name ?? currentChannel?.title ?? "工作区"}
@@ -2207,6 +2218,7 @@ export function AgentWorkspaceWindow({
                   headerSlot={wsHeaderSlotEl}
                   width={workspaceSidebarWidth}
                   onWidthChange={updateWorkspaceSidebarWidth}
+                  onResizingChange={setWorkspaceSidebarResizing}
                   onResetWidth={() => updateWorkspaceSidebarWidth(340)}
                   fullscreen={workspaceSidebarFullscreen}
                   onToggleFullscreen={() => setWorkspaceSidebarFullscreen((v) => !v)}
@@ -2218,7 +2230,7 @@ export function AgentWorkspaceWindow({
                   onPreviewArtifact={(art) => setChatPreviewArtifact(art)}
                   onOpenLink={openExternalLink}
                 />
-              )}
+              </div>
               </>
               )}
             </div>

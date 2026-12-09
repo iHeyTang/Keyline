@@ -2,7 +2,7 @@ import {
   useCallback, useEffect, useMemo, useRef, useState,
   type CSSProperties, type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Button, Modal } from "../../packages/ui/index.js";
+import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask,
   MatterDocument, MatterPhase, MatterRunSummary, MatterSummary, MatterTimelineItem, MatterXray, Run,
@@ -351,33 +351,36 @@ export function MatterXrayView({
           open: workspaceFullscreen || (taskRailOpen && !docSidebarOpen),
           width: taskRailWidth,
           fullscreen: workspaceFullscreen,
+          resizing: draggingRail,
           onSlotChange: setTaskWsHeaderSlotEl,
         }}
         pinnedActions={(
-          <button
-            type="button"
-            className="pp-topbar-icon-btn"
-            data-active={(taskRailOpen || workspaceFullscreen) || undefined}
-            aria-pressed={taskRailOpen || workspaceFullscreen}
-            aria-label={taskRailOpen || workspaceFullscreen ? "收起右侧栏" : "展开右侧栏"}
-            title={taskRailOpen || workspaceFullscreen ? "收起侧栏" : "展开侧栏"}
-            onClick={() => {
-              if (workspaceFullscreen) {
-                setWorkspaceFullscreen(false);
-                setTaskRailVisible(false);
-              } else {
-                setTaskRailVisible(!taskRailOpen);
-              }
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              {(taskRailOpen || workspaceFullscreen) && (
-                <path d="M10.25 3.4h1.3c1.05 0 1.55.45 1.55 1.55v6.1c0 1.1-.5 1.55-1.55 1.55h-1.3V3.4Z" fill="currentColor" fillOpacity="0.16" stroke="none" />
-              )}
-              <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
-              <path d="M10.25 2.75v10.5" />
-            </svg>
-          </button>
+          <Tooltip content={taskRailOpen || workspaceFullscreen ? "收起侧栏" : "展开侧栏"} placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="pp-topbar-icon-btn"
+              data-active={(taskRailOpen || workspaceFullscreen) || undefined}
+              aria-pressed={taskRailOpen || workspaceFullscreen}
+              aria-label={taskRailOpen || workspaceFullscreen ? "收起右侧栏" : "展开右侧栏"}
+              onClick={() => {
+                if (workspaceFullscreen) {
+                  setWorkspaceFullscreen(false);
+                  setTaskRailVisible(false);
+                } else {
+                  setTaskRailVisible(!taskRailOpen);
+                }
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                {(taskRailOpen || workspaceFullscreen) && (
+                  <path d="M10.25 3.4h1.3c1.05 0 1.55.45 1.55 1.55v6.1c0 1.1-.5 1.55-1.55 1.55h-1.3V3.4Z" fill="currentColor" fillOpacity="0.16" stroke="none" />
+                )}
+                <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
+                <path d="M10.25 2.75v10.5" />
+              </svg>
+            </button>
+          )} />
         )}
       />
 
@@ -738,7 +741,12 @@ export function MatterXrayView({
             </div>
 
             {/* Right Properties Rail: Task Info, Optional Subtasks List, Workspace & Deliverables */}
-            {taskRailOpen && (
+            <div
+              className="pp-task-rail-drawer"
+              data-open={taskRailOpen || undefined}
+              data-resizing={draggingRail || undefined}
+              aria-hidden={!taskRailOpen || undefined}
+            >
             <aside ref={railRef} className="pp-task-props-rail" aria-label="任务信息与工作区">
               <div
                 className="pp-ws-resize-handle"
@@ -877,6 +885,7 @@ export function MatterXrayView({
               {!workspaceFullscreen && (
                 <div className="pp-xray-card pp-xray-workspace-card">
                   <WorkspaceSidebar
+                    open={taskRailOpen}
                     embedded
                     showDocsTab={false}
                     scope="matter"
@@ -905,7 +914,7 @@ export function MatterXrayView({
                 </div>
               )}
             </aside>
-            )}
+            </div>
 
             {workspaceFullscreen && (
               <WorkspaceSidebar
