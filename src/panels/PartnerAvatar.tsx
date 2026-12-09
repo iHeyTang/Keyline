@@ -129,8 +129,8 @@ export function PartnerAvatar({
   const hasWindowDrag = Boolean(onWindowDragStart);
   const hasDoubleClick = Boolean(onPetDoubleClick);
 
-  // Live mode (animated or interactive): WebKit-safe mountMofliPet using SVG <image> surfaceMode
-  useEffect(() => {
+  // Live mode (animated or interactive): mount synchronously before paint so transitions never flash blank
+  useLayoutEffect(() => {
     if (!live || !resolvedConfig) return;
     const host = hostRef.current;
     if (!host) return;
@@ -175,6 +175,13 @@ export function PartnerAvatar({
       pet.destroy();
     };
   }, [live, interactive, size, configSig, resolvedConfig, agent?.name, windowGaze, gazeContainerRef, hasWindowDrag, hasDoubleClick]);
+
+  // Attach gaze target once ancestor refs have committed (handles first mount when parent ref attaches after child layout effect)
+  useEffect(() => {
+    if (!live) return;
+    const target = windowGaze ? window : (gazeContainerRef?.current ?? null);
+    petRef.current?.setGazeTarget(target);
+  }, [live, windowGaze, gazeContainerRef, configSig, resolvedConfig]);
 
   // Smoothly update choreography pose/activity/mood when scene or variant step changes
   useEffect(() => {
