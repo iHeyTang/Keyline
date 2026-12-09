@@ -18,6 +18,9 @@ import { PINNED_EXTENSION_PREFIX } from "../extensions/pinned-extension";
 const AgentWorkspaceWindow = lazy(() =>
   import("../panels/AgentWorkspaceWindow").then(({ AgentWorkspaceWindow }) => ({ default: AgentWorkspaceWindow })),
 );
+const DesktopPetWindow = lazy(() =>
+  import("../panels/DesktopPetWindow").then(({ DesktopPetWindow }) => ({ default: DesktopPetWindow })),
+);
 
 type PanelPhase = "opening" | "closing";
 
@@ -122,5 +125,6 @@ createRoot(root).render(
   pinned ? <PinnedExtensionView /> : label === "context" ? <ContextPanel /> : label === "settings" ? <Settings /> :
     label === "extensions" ? <ExtensionManager /> :
     label === "agent-workspace" ? <Suspense fallback={null}><AgentWorkspaceWindow /></Suspense> :
+    label === "desktop-pet" ? <Suspense fallback={null}><DesktopPetWindow /></Suspense> :
     isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />,
 );

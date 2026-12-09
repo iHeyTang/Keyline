@@ -55,13 +55,20 @@
   border-radius: 16px;
 }
 
-/* Open floating stages (Empty chat hero & Partner settings studio stage) */
+/* Open floating stages (Dot chat header, empty chat hero, settings studio stage, desktop pet) */
+.pp-mofli-avatar[data-size="dot"],
 .pp-mofli-avatar[data-size="hero"],
-.pp-mofli-avatar[data-size="stage"] {
+.pp-mofli-avatar[data-size="stage"],
+.pp-mofli-avatar[data-size="pet"] {
   background: transparent;
   border: 0;
   border-radius: 999px;
   overflow: visible;
+}
+
+.pp-mofli-avatar[data-size="dot"] {
+  width: 74px;
+  height: 74px;
 }
 
 .pp-mofli-avatar[data-size="hero"] {
@@ -75,22 +82,36 @@
   height: 168px;
 }
 
+.pp-mofli-avatar[data-size="pet"] {
+  width: 114px;
+  height: 114px;
+}
+
+.pp-mofli-avatar[data-size="dot"]::after,
 .pp-mofli-avatar[data-size="hero"]::after,
-.pp-mofli-avatar[data-size="stage"]::after {
+.pp-mofli-avatar[data-size="stage"]::after,
+.pp-mofli-avatar[data-size="pet"]::after {
   content: "";
   position: absolute;
   left: 20%;
   right: 20%;
-  bottom: 4px;
-  height: 12px;
+  bottom: 3px;
+  height: 11px;
   border-radius: 999px;
-  background: radial-gradient(ellipse at center, rgba(16, 17, 20, 0.11) 0%, rgba(16, 17, 20, 0) 72%);
+  background: radial-gradient(ellipse at center, rgba(16, 17, 20, 0.12) 0%, rgba(16, 17, 20, 0) 72%);
   pointer-events: none;
   z-index: 0;
 }
 
+.pp-mofli-avatar[data-size="dot"]::after {
+  bottom: 1px;
+  height: 8px;
+}
+
+.pp-mofli-avatar[data-size="dot"] .pp-mofli-canvas,
 .pp-mofli-avatar[data-size="hero"] .pp-mofli-canvas,
-.pp-mofli-avatar[data-size="stage"] .pp-mofli-canvas {
+.pp-mofli-avatar[data-size="stage"] .pp-mofli-canvas,
+.pp-mofli-avatar[data-size="pet"] .pp-mofli-canvas {
   position: relative;
   z-index: 1;
 }
@@ -146,6 +167,7 @@
     --pp-mofli-badge-bg: #ebebe7;
     --pp-mofli-badge-border: rgba(255, 255, 255, 0.16);
   }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="dot"],
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="hero"],
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="stage"] {
     background: radial-gradient(circle at 50% 48%, rgba(244, 244, 240, 0.94) 0%, rgba(235, 235, 230, 0.86) 62%, rgba(235, 235, 230, 0) 76%);
@@ -157,9 +179,147 @@
   --pp-mofli-badge-border: rgba(255, 255, 255, 0.16);
 }
 
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mofli-avatar[data-size="dot"],
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mofli-avatar[data-size="hero"],
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mofli-avatar[data-size="stage"] {
   background: radial-gradient(circle at 50% 48%, rgba(244, 244, 240, 0.94) 0%, rgba(235, 235, 230, 0.86) 62%, rgba(235, 235, 230, 0) 76%);
+}
+
+/* --------------------------------------------------------------------------
+   Dot-Style Persistent Interactive Companion Stage Above Conversation Stream
+   -------------------------------------------------------------------------- */
+
+.pp-dot-companion-stage {
+  position: relative;
+  z-index: 4;
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: 6px 20px 8px;
+  background: linear-gradient(
+    to bottom,
+    var(--pp-paper-bg, #ffffff) 74%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 0%, transparent) 100%
+  );
+  pointer-events: none;
+}
+
+.pp-dot-companion-core {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  pointer-events: auto;
+}
+
+.pp-dot-companion-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+}
+
+.pp-dot-companion-name {
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--keyline-text-secondary);
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.pp-dot-companion-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  animation: pp-dot-bubble-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pp-dot-companion-status[data-scene="thinking"],
+.pp-dot-companion-status[data-scene="tooling"],
+.pp-dot-companion-status[data-scene="responding"] {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 11%, transparent);
+  color: var(--keyline-accent, #2563eb);
+}
+
+.pp-dot-companion-status[data-scene="waiting"] {
+  background: color-mix(in srgb, var(--keyline-status-warning, #d97706) 13%, transparent);
+  color: var(--keyline-status-warning, #b45309);
+}
+
+.pp-dot-companion-status[data-scene="completed"] {
+  background: color-mix(in srgb, var(--keyline-status-success, #16a34a) 12%, transparent);
+  color: var(--keyline-status-success, #15803d);
+}
+
+.pp-dot-companion-status[data-scene="failed"] {
+  background: color-mix(in srgb, var(--keyline-status-error, #dc2626) 12%, transparent);
+  color: var(--keyline-status-error, #dc2626);
+}
+
+.pp-dot-companion-bubble {
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 22px;
+  max-width: 220px;
+  padding: 6px 11px;
+  border-radius: 12px 12px 12px 4px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-paper-bg, #ffffff);
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+  pointer-events: none;
+  animation: pp-dot-bubble-in 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pp-empty-companion-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.pp-empty-companion-wrap .pp-dot-companion-bubble {
+  left: 50%;
+  top: auto;
+  bottom: calc(100% + 2px);
+  transform: translateX(-50%);
+  border-radius: 12px;
+}
+
+@keyframes pp-dot-bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pp-empty-companion-wrap .pp-dot-companion-bubble {
+  animation: pp-dot-bubble-center-in 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pp-dot-bubble-center-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
 }
 
 /* --------------------------------------------------------------------------

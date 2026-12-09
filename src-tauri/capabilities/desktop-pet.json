@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-pet",
+  "description": "Drag the floating Mofli desktop companion window freely across the desktop.",
+  "windows": ["desktop-pet"],
+  "permissions": ["core:window:allow-start-dragging"]
+}

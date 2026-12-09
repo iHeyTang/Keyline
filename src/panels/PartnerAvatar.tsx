@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { PetConfig } from "@mofli/core";
-import { createPet, createSvgRenderer } from "@mofli/core/browser";
+import { createSvgRenderer } from "@mofli/core/browser";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
+import { mountMofliPet, type MountedMofliPet } from "./mofli-live";
 import {
   getMofliRegistry,
   mofliConfigKey,
@@ -14,7 +15,7 @@ import {
 } from "./mofli-partner";
 import "./partner-avatar.css";
 
-export type PartnerAvatarSize = "xs" | "sm" | "md" | "lg" | "hero" | "stage";
+export type PartnerAvatarSize = "xs" | "sm" | "md" | "lg" | "dot" | "hero" | "stage" | "pet";
 
 export interface PartnerAvatarProps {
   agent?: Partial<PartnerIdentityLike> | null;
@@ -32,6 +33,16 @@ export interface PartnerAvatarProps {
   fallbackLabel?: string;
   /** Optional live status badge beneath hero/stage pets. */
   showSceneBadge?: boolean;
+  /** Optional container ref for wide-area eye tracking (e.g. chat pane). */
+  gazeContainerRef?: RefObject<HTMLElement | null>;
+  /** Track pointer gaze across the whole window (useful for standalone desktop pet). */
+  windowGaze?: boolean;
+  /** Invoked when user clicks/pokes the interactive pet. */
+  onPetTap?: () => void;
+  /** Invoked on double-clicking the interactive pet. */
+  onPetDoubleClick?: () => void;
+  /** Optional drag handoff for native window dragging on desktop pet. */
+  onWindowDragStart?: () => void;
   className?: string;
   title?: string;
 }
@@ -48,13 +59,25 @@ export function PartnerAvatar({
   dotState,
   fallbackLabel,
   showSceneBadge = false,
+  gazeContainerRef,
+  windowGaze = false,
+  onPetTap,
+  onPetDoubleClick,
+  onWindowDragStart,
   className,
   title,
 }: PartnerAvatarProps) {
   const hostRef = useRef<HTMLSpanElement>(null);
-  const petRef = useRef<ReturnType<typeof createPet> | null>(null);
+  const petRef = useRef<MountedMofliPet | null>(null);
   const sceneRef = useRef<PartnerCompanionScene>(scene);
+  const onTapRef = useRef(onPetTap);
+  const onDblClickRef = useRef(onPetDoubleClick);
+  const onDragStartRef = useRef(onWindowDragStart);
   const [sceneStep, setSceneStep] = useState(0);
+
+  onTapRef.current = onPetTap;
+  onDblClickRef.current = onPetDoubleClick;
+  onDragStartRef.current = onWindowDragStart;
 
   const hasPartnerIdentity = Boolean(agent || mofliConfig);
   const resolvedConfig = useMemo<PetConfig | null>(
@@ -79,13 +102,14 @@ export function PartnerAvatar({
     return () => window.clearInterval(timer);
   }, [live, scene]);
 
-  // Static mode: single synchronous cached SVG frame render (zero rAF, zero WebGL)
+  // Static mode: single synchronous cached SVG frame render (uses SVG <image> for tactile materials on non-xs sizes)
   useLayoutEffect(() => {
     if (live || !resolvedConfig) return;
     const host = hostRef.current;
     if (!host) return;
     host.textContent = "";
-    const renderer = createSvgRenderer(host, { surfaceMode: "none" });
+    const surfaceMode = size === "xs" ? "none" : "image";
+    const renderer = createSvgRenderer(host, { surfaceMode });
     renderer.svg.setAttribute("aria-hidden", "true");
     renderer.svg.style.width = "100%";
     renderer.svg.style.height = "100%";
@@ -100,9 +124,12 @@ export function PartnerAvatar({
     return () => {
       renderer.destroy();
     };
-  }, [live, configSig, resolvedConfig]);
+  }, [live, size, configSig, resolvedConfig]);
 
-  // Live mode (animated or interactive): mount full Mofli pet instance
+  const hasWindowDrag = Boolean(onWindowDragStart);
+  const hasDoubleClick = Boolean(onPetDoubleClick);
+
+  // Live mode (animated or interactive): WebKit-safe mountMofliPet using SVG <image> surfaceMode
   useEffect(() => {
     if (!live || !resolvedConfig) return;
     const host = hostRef.current;
@@ -114,12 +141,26 @@ export function PartnerAvatar({
     const bootConfig = normalizeStaticMofliConfig(resolvedConfig);
     bootConfig.pose = { state: initialChoreo.stateIndex, expression: -1 };
 
-    let pet: ReturnType<typeof createPet>;
+    const gazeTarget = windowGaze
+      ? window
+      : (gazeContainerRef?.current ?? null);
+    const surfaceMode = size === "xs" ? "none" : "image";
+    const labelName = agent?.name?.trim() || resolvedConfig.skin.name || "伙伴";
+
+    let pet: MountedMofliPet;
     try {
-      pet = createPet({
+      pet = mountMofliPet({
         container: host,
         registry,
         config: bootConfig,
+        interactive,
+        surfaceMode,
+        ariaLabel: `${labelName}，可点击互动`,
+        gazeTarget,
+        gazeRadius: size === "pet" ? 180 : 300,
+        onTap: () => onTapRef.current?.(),
+        onDoubleClick: hasDoubleClick ? () => onDblClickRef.current?.() : undefined,
+        onWindowDragStart: hasWindowDrag ? () => onDragStartRef.current?.() : undefined,
       });
     } catch {
       return;
@@ -128,26 +169,12 @@ export function PartnerAvatar({
     pet.setActivity(initialChoreo.activity);
     pet.setMood(initialChoreo.mood);
 
-    const svgEl = host.querySelector("svg");
-    if (svgEl) {
-      if (!interactive) {
-        svgEl.removeAttribute("tabindex");
-        svgEl.removeAttribute("role");
-        svgEl.setAttribute("aria-hidden", "true");
-        svgEl.style.cursor = "inherit";
-        svgEl.style.pointerEvents = "none";
-      } else {
-        const labelName = agent?.name?.trim() || resolvedConfig.skin.name || "伙伴";
-        svgEl.setAttribute("aria-label", `${labelName}，可点击或拖拽互动`);
-      }
-    }
-
     petRef.current = pet;
     return () => {
       petRef.current = null;
       pet.destroy();
     };
-  }, [live, interactive, configSig, resolvedConfig, agent?.name]);
+  }, [live, interactive, size, configSig, resolvedConfig, agent?.name, windowGaze, gazeContainerRef, hasWindowDrag, hasDoubleClick]);
 
   // Smoothly update choreography pose/activity/mood when scene or variant step changes
   useEffect(() => {

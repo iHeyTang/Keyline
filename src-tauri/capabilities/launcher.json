@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "launcher",
   "description": "Listen for desktop events and call the launcher's own Rust commands.",
-  "windows": ["launcher", "context", "settings", "extensions", "agent-workspace", "pinned-extension-*"],
+  "windows": ["launcher", "context", "settings", "extensions", "agent-workspace", "desktop-pet", "pinned-extension-*"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

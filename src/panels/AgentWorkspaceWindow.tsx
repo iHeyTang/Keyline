@@ -450,6 +450,57 @@ export function AgentWorkspaceWindow({
   const [recentTerminalRunId, setRecentTerminalRunId] = useState<string | null>(null);
   const trackedRunningIdRef = useRef<string | null>(null);
   const trackedChannelIdRef = useRef<string>(channelId);
+  const chatMainRef = useRef<HTMLDivElement>(null);
+  const [dotWhisper, setDotWhisper] = useState<string | null>(null);
+  const dotWhisperTimerRef = useRef<number | null>(null);
+  const dotPokeCountRef = useRef(0);
+  const [desktopPetVisible, setDesktopPetVisible] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    void invoke<boolean>("desktop_pet_is_visible").then((visible) => {
+      if (mounted) setDesktopPetVisible(Boolean(visible));
+    }).catch(() => {});
+    let unlisten: (() => void) | undefined;
+    void listen<{ visible: boolean }>("desktop-pet-state", (event) => {
+      if (mounted) setDesktopPetVisible(Boolean(event.payload?.visible));
+    }).then((fn) => {
+      if (mounted) unlisten = fn;
+      else fn();
+    }).catch(() => {});
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => () => {
+    if (dotWhisperTimerRef.current !== null) {
+      window.clearTimeout(dotWhisperTimerRef.current);
+    }
+  }, []);
+
+  const showDotWhisper = useCallback((text: string, durationMs = 2800) => {
+    setDotWhisper(text);
+    if (dotWhisperTimerRef.current !== null) {
+      window.clearTimeout(dotWhisperTimerRef.current);
+    }
+    dotWhisperTimerRef.current = window.setTimeout(() => {
+      setDotWhisper(null);
+      dotWhisperTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const handleToggleDesktopPet = useCallback(async (agentId?: string) => {
+    try {
+      const nextVisible = await invoke<boolean>("desktop_pet_toggle", {
+        agentId: agentId ?? null,
+      });
+      setDesktopPetVisible(Boolean(nextVisible));
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, []);
 
   useEffect(() => {
     if (trackedChannelIdRef.current !== channelId) {
@@ -1563,6 +1614,44 @@ export function AgentWorkspaceWindow({
             justCompleted: Boolean(celebratingRunId && activeChannelRun?.id === celebratingRunId),
           });
           const headerPartner = primaryAgent ?? secretaryAgent;
+          const liveSceneStatusText =
+            liveChatScene === "typing" ? "正在听…"
+            : liveChatScene === "loading" ? "准备中…"
+            : liveChatScene === "thinking" ? "思考中…"
+            : liveChatScene === "tooling" ? "执行工具中…"
+            : liveChatScene === "responding" ? "回复中…"
+            : liveChatScene === "waiting" ? "等你确认"
+            : liveChatScene === "completed" ? "已完成"
+            : liveChatScene === "failed" ? "遇到一点问题"
+            : liveChatScene === "interrupted" ? "已暂停"
+            : null;
+          const handleDotPartnerPoke = () => {
+            if (liveChatScene === "thinking" || liveChatScene === "tooling" || liveChatScene === "responding") {
+              showDotWhisper("正在加紧处理中，稍等一下就好～");
+              return;
+            }
+            if (liveChatScene === "waiting") {
+              showDotWhisper("下方有待你确认的事项哦");
+              return;
+            }
+            if (liveChatScene === "completed") {
+              showDotWhisper("刚刚做完啦，快看看结果～");
+              return;
+            }
+            if (liveChatScene === "failed") {
+              showDotWhisper("刚才卡了一下，可以再让我试试");
+              return;
+            }
+            const lines = [
+              "我在听，随时交代～",
+              "今天想一起推进哪件事？",
+              "点右上角可以把我放到桌面上常驻～",
+              "双击我可以给我换身新装扮",
+            ];
+            const idx = dotPokeCountRef.current % lines.length;
+            dotPokeCountRef.current += 1;
+            showDotWhisper(lines[idx]!);
+          };
 
           return (
           <div className="pp-view-shell">
@@ -1579,14 +1668,6 @@ export function AgentWorkspaceWindow({
               />
             ) : (
             <DeskHeader
-              leading={headerPartner ? (
-                <PartnerAvatar
-                  agent={headerPartner}
-                  size="sm"
-                  animated
-                  scene={liveChatScene}
-                />
-              ) : undefined}
               title={currentChannel && isTopicChannel(currentChannel)
                 ? currentChannel.title
                 : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
@@ -1595,6 +1676,25 @@ export function AgentWorkspaceWindow({
               ) : undefined}
               actions={(
                 <>
+                  <Tooltip content={desktopPetVisible ? "收起桌面伙伴" : "放到桌面常驻（桌宠）"} placement="down" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="pp-topbar-icon-btn"
+                      data-active={desktopPetVisible || undefined}
+                      aria-pressed={desktopPetVisible}
+                      aria-label={desktopPetVisible ? "收起桌面伙伴" : "唤出桌面伙伴"}
+                      onClick={() => { void handleToggleDesktopPet(headerPartner?.id); }}
+                    >
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="2.1" y="2.5" width="11.8" height="8.5" rx="2" />
+                        <path d="M5.4 13.4h5.2" />
+                        <circle cx="8" cy="6.8" r="2.2" fill="currentColor" fillOpacity="0.16" />
+                        <circle cx="7.3" cy="6.5" r="0.45" fill="currentColor" stroke="none" />
+                        <circle cx="8.7" cy="6.5" r="0.45" fill="currentColor" stroke="none" />
+                      </svg>
+                    </button>
+                  )} />
                   <div className="pp-header-more" ref={chatMenuRef}>
                     <button
                       type="button"
@@ -1953,7 +2053,39 @@ export function AgentWorkspaceWindow({
                 )}
               </aside>
 
-              <div className="pp-chat-main agent-view">
+              <div className="pp-chat-main agent-view" ref={chatMainRef}>
+
+              {hasRuns && headerPartner && (
+                <div className="pp-dot-companion-stage" data-scene={liveChatScene}>
+                  <div className="pp-dot-companion-core">
+                    {dotWhisper && (
+                      <div className="pp-dot-companion-bubble" role="status" data-scene={liveChatScene}>
+                        {dotWhisper}
+                      </div>
+                    )}
+                    <PartnerAvatar
+                      agent={headerPartner}
+                      size="dot"
+                      interactive
+                      scene={liveChatScene}
+                      gazeContainerRef={chatMainRef}
+                      onPetTap={handleDotPartnerPoke}
+                      onPetDoubleClick={() => {
+                        setPartnerConfigMode({ mode: "edit", agentId: headerPartner.id });
+                      }}
+                      title={`点击与 ${headerPartner.name} 互动 · 双击自定义形象`}
+                    />
+                    <div className="pp-dot-companion-meta">
+                      <span className="pp-dot-companion-name">{headerPartner.name}</span>
+                      {liveSceneStatusText && (
+                        <span className="pp-dot-companion-status" data-scene={liveChatScene}>
+                          {liveSceneStatusText}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {pendingApprovals.length > 0 && (() => {
                 const topApproval = pendingApprovals[0]!;
@@ -2015,12 +2147,25 @@ export function AgentWorkspaceWindow({
                       <AgentLoading label="正在连接工作区…" />
                     ) : !hasRuns ? (
                       <div className="agent-empty">
-                        <PartnerAvatar
-                          agent={primaryAgent ?? secretaryAgent}
-                          size="hero"
-                          interactive
-                          scene={liveChatScene}
-                        />
+                        <div className="pp-empty-companion-wrap">
+                          {dotWhisper && (
+                            <div className="pp-dot-companion-bubble" role="status" data-scene={liveChatScene}>
+                              {dotWhisper}
+                            </div>
+                          )}
+                          <PartnerAvatar
+                            agent={headerPartner}
+                            size="hero"
+                            interactive
+                            scene={liveChatScene}
+                            gazeContainerRef={chatMainRef}
+                            onPetTap={handleDotPartnerPoke}
+                            onPetDoubleClick={headerPartner ? () => {
+                              setPartnerConfigMode({ mode: "edit", agentId: headerPartner.id });
+                            } : undefined}
+                            title={headerPartner ? `点击与 ${headerPartner.name} 互动 · 双击自定义形象` : undefined}
+                          />
+                        </div>
                         <h2>
                           {currentChannel && isTopicChannel(currentChannel)
                             ? currentChannel.title
