@@ -49,6 +49,7 @@ import { WorkspaceSidebar, type WorkspaceSidebarTab } from "./WorkspaceSidebar";
 import { InboxView } from "./InboxView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
+import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import {
   FirstAgentOnboardingStage,
   OrgEditModal,
@@ -349,21 +350,108 @@ export function AgentWorkspaceWindow({
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(false);
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
+  const [chatLayoutRef, chatLayoutWidth] = useContainerWidth<HTMLDivElement>();
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [onboardingError, setOnboardingError] = useState("");
   const [onboardingDiscovering, setOnboardingDiscovering] = useState(false);
 
+  const chatPaneLayout = useMemo(
+    () => solveSplitPaneWidths({
+      containerWidth: chatLayoutWidth,
+      centerMin: 360,
+      left: {
+        open: partnerListRail.open && !partnerConfigMode && !workspaceSidebarFullscreen,
+        desired: partnerListRail.width,
+        min: 200,
+        max: 420,
+      },
+      right: {
+        open: docSidebarOpen && !partnerConfigMode && !workspaceSidebarFullscreen,
+        desired: workspaceSidebarWidth,
+        min: 280,
+        max: 960,
+      },
+    }),
+    [
+      chatLayoutWidth,
+      partnerListRail.open,
+      partnerListRail.width,
+      docSidebarOpen,
+      workspaceSidebarWidth,
+      partnerConfigMode,
+      workspaceSidebarFullscreen,
+    ],
+  );
+
   const updateWorkspaceSidebarWidth = useCallback((nextWidth: number) => {
-    const clamped = Math.round(Math.max(280, Math.min(960, nextWidth)));
+    const clamped = Math.round(Math.max(280, Math.min(chatPaneLayout.maxRight, nextWidth)));
     setWorkspaceSidebarWidth(clamped);
     try { localStorage.setItem("keyline.paperclip.wsSidebarWidth", String(clamped)); } catch { /* ignore */ }
-  }, []);
+  }, [chatPaneLayout.maxRight]);
 
   const setDocSidebarVisible = useCallback((open: boolean) => {
+    if (open && !chatPaneLayout.canFitBoth && partnerListRail.open) {
+      partnerListRail.setOpen(false);
+    }
     setDocSidebarOpen(open);
     if (!open) setWorkspaceSidebarFullscreen(false);
     try { localStorage.setItem("keyline.paperclip.docSidebar", open ? "1" : "0"); } catch { /* ignore */ }
-  }, []);
+  }, [chatPaneLayout.canFitBoth, partnerListRail]);
+
+  const openPartnerListRail = useCallback(() => {
+    if (!chatPaneLayout.canFitBoth && docSidebarOpen) {
+      setDocSidebarOpen(false);
+      setWorkspaceSidebarFullscreen(false);
+      try { localStorage.setItem("keyline.paperclip.docSidebar", "0"); } catch { /* ignore */ }
+    }
+    partnerListRail.setOpen(true);
+  }, [chatPaneLayout.canFitBoth, docSidebarOpen, partnerListRail]);
+
+  const togglePartnerListRail = useCallback(() => {
+    if (partnerListRail.open) {
+      partnerListRail.setOpen(false);
+    } else {
+      openPartnerListRail();
+    }
+  }, [openPartnerListRail, partnerListRail]);
+
+  const handlePartnerRailResizingChange = useCallback((resizing: boolean) => {
+    if (resizing && docSidebarOpen && chatPaneLayout.rightWidth < workspaceSidebarWidth) {
+      setWorkspaceSidebarWidth(chatPaneLayout.rightWidth);
+      try { localStorage.setItem("keyline.paperclip.wsSidebarWidth", String(chatPaneLayout.rightWidth)); } catch { /* ignore */ }
+    }
+    partnerListRail.setResizing(resizing);
+  }, [docSidebarOpen, chatPaneLayout.rightWidth, workspaceSidebarWidth, partnerListRail]);
+
+  const handleWorkspaceSidebarResizingChange = useCallback((resizing: boolean) => {
+    if (resizing && partnerListRail.open && chatPaneLayout.leftWidth < partnerListRail.width) {
+      partnerListRail.setWidth(chatPaneLayout.leftWidth);
+    }
+    setWorkspaceSidebarResizing(resizing);
+  }, [partnerListRail, chatPaneLayout.leftWidth]);
+
+  useEffect(() => {
+    if (
+      section === "chat"
+      && !partnerConfigMode
+      && !workspaceSidebarFullscreen
+      && chatLayoutWidth > 0
+      && !chatPaneLayout.canFitBoth
+      && partnerListRail.open
+      && docSidebarOpen
+    ) {
+      setDocSidebarOpen(false);
+      try { localStorage.setItem("keyline.paperclip.docSidebar", "0"); } catch { /* ignore */ }
+    }
+  }, [
+    section,
+    partnerConfigMode,
+    workspaceSidebarFullscreen,
+    chatLayoutWidth,
+    chatPaneLayout.canFitBoth,
+    partnerListRail.open,
+    docSidebarOpen,
+  ]);
 
   useEffect(() => {
     if (section !== "chat" || partnerConfigMode) {
@@ -1645,7 +1733,7 @@ export function AgentWorkspaceWindow({
       } else if (key === "k") {
         event.preventDefault();
         setSection("chat");
-        partnerListRail.setOpen(true);
+        openPartnerListRail();
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
             convSearchRef.current?.focus();
@@ -1656,7 +1744,7 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, showFirstAgentOnboarding, showOrgOnboarding, setSection, partnerListRail.setOpen]);
+  }, [modal, showFirstAgentOnboarding, showOrgOnboarding, setSection, openPartnerListRail]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   const isOnboardingCard = showOrgOnboarding || showFirstAgentOnboarding;
@@ -1995,7 +2083,7 @@ export function AgentWorkspaceWindow({
               leading={(
                 <DeskListSidebarToggle
                   open={partnerListRail.open}
-                  onToggle={partnerListRail.toggle}
+                  onToggle={togglePartnerListRail}
                   label="伙伴列表"
                 />
               )}
@@ -2084,7 +2172,7 @@ export function AgentWorkspaceWindow({
               )}
               sidePane={{
                 open: docSidebarOpen,
-                width: workspaceSidebarWidth,
+                width: chatPaneLayout.rightWidth,
                 fullscreen: workspaceSidebarFullscreen,
                 resizing: workspaceSidebarResizing,
                 onSlotChange: setWsHeaderSlotEl,
@@ -2113,11 +2201,12 @@ export function AgentWorkspaceWindow({
             />
             )}
             <div
+              ref={chatLayoutRef}
               className="pp-chat-layout"
               data-config-open={isConfigOpen || undefined}
               data-doc-open={(docSidebarOpen && !isConfigOpen) || undefined}
               data-ws-fullscreen={(docSidebarOpen && !isConfigOpen && workspaceSidebarFullscreen) || undefined}
-              style={{ "--pp-ws-sidebar-width": `${workspaceSidebarWidth}px` } as CSSProperties}
+              style={{ "--pp-ws-sidebar-width": `${chatPaneLayout.rightWidth}px` } as CSSProperties}
             >
               {isConfigOpen ? (
                 <PartnerSettingsView
@@ -2160,11 +2249,13 @@ export function AgentWorkspaceWindow({
               {/* Unified Resizable Collapsible Partner Rail */}
               <DeskListSidebar
                 open={partnerListRail.open}
-                width={partnerListRail.width}
+                width={chatPaneLayout.leftWidth}
+                minWidth={200}
+                maxWidth={chatPaneLayout.maxLeft}
                 resizing={partnerListRail.resizing}
                 onResizeWidth={partnerListRail.setWidth}
                 onResetWidth={partnerListRail.resetWidth}
-                onResizingChange={partnerListRail.setResizing}
+                onResizingChange={handlePartnerRailResizingChange}
                 ariaLabel="伙伴与对话列表"
                 header={(
                   <label className="pp-chat-search">
@@ -2767,9 +2858,11 @@ export function AgentWorkspaceWindow({
                   activeTab={workspaceSidebarTab}
                   onTabChange={setWorkspaceSidebarTab}
                   headerSlot={wsHeaderSlotEl}
-                  width={workspaceSidebarWidth}
+                  width={chatPaneLayout.rightWidth}
+                  minWidth={280}
+                  maxWidth={chatPaneLayout.maxRight}
                   onWidthChange={updateWorkspaceSidebarWidth}
-                  onResizingChange={setWorkspaceSidebarResizing}
+                  onResizingChange={handleWorkspaceSidebarResizingChange}
                   onResetWidth={() => updateWorkspaceSidebarWidth(340)}
                   fullscreen={workspaceSidebarFullscreen}
                   onToggleFullscreen={() => setWorkspaceSidebarFullscreen((v) => !v)}

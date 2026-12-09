@@ -39,6 +39,8 @@ export interface WorkspaceSidebarProps {
   embedded?: boolean;
   showDocsTab?: boolean;
   width?: number;
+  minWidth?: number;
+  maxWidth?: number;
   onWidthChange?: (nextWidth: number) => void;
   onResizingChange?: (resizing: boolean) => void;
   onResetWidth?: () => void;
@@ -174,6 +176,8 @@ export function WorkspaceSidebar({
   embedded = false,
   showDocsTab = true,
   width,
+  minWidth = 280,
+  maxWidth,
   onWidthChange,
   onResizingChange,
   onResetWidth,
@@ -442,10 +446,13 @@ export function WorkspaceSidebar({
     const drag = dragStateRef.current;
     if (!drag || !onWidthChange) return;
     const delta = drag.startX - e.clientX;
-    const maxW = Math.max(420, Math.min(960, Math.round(window.innerWidth * 0.72)));
-    const next = Math.round(Math.max(280, Math.min(maxW, drag.startWidth + delta)));
+    const fallbackMax = Math.max(minWidth, Math.min(960, Math.round(window.innerWidth * 0.6)));
+    const ceiling = typeof maxWidth === "number" && Number.isFinite(maxWidth)
+      ? Math.max(minWidth, Math.min(960, Math.round(maxWidth)))
+      : fallbackMax;
+    const next = Math.round(Math.max(minWidth, Math.min(ceiling, drag.startWidth + delta)));
     onWidthChange(next);
-  }, [onWidthChange]);
+  }, [maxWidth, minWidth, onWidthChange]);
 
   const finishResizeDrag = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragStateRef.current) return;

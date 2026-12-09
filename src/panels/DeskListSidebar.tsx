@@ -7,14 +7,11 @@ import { Tooltip } from "../../packages/ui/index.js";
 const DEFAULT_WIDTH_STORAGE_KEY = "keyline.paperclip.listRailWidth";
 const WIDTH_SYNC_EVENT = "keyline:list-rail-width";
 const DEFAULT_RAIL_WIDTH = 256;
-const MIN_RAIL_WIDTH = 204;
+const MIN_RAIL_WIDTH = 200;
 const MAX_RAIL_WIDTH = 420;
 
 function clampRailWidth(width: number, minWidth: number, maxWidth: number): number {
-  const viewportCap = typeof window !== "undefined"
-    ? Math.max(minWidth + 40, Math.round(window.innerWidth * 0.42))
-    : maxWidth;
-  return Math.round(Math.max(minWidth, Math.min(maxWidth, viewportCap, width)));
+  return Math.round(Math.max(minWidth, Math.min(maxWidth, width)));
 }
 
 export interface DeskListSidebarState {
@@ -171,6 +168,8 @@ export function DeskListSidebarToggle({
 export function DeskListSidebar({
   open,
   width,
+  minWidth = MIN_RAIL_WIDTH,
+  maxWidth = MAX_RAIL_WIDTH,
   resizing,
   onResizeWidth,
   onResetWidth,
@@ -183,6 +182,8 @@ export function DeskListSidebar({
 }: {
   open: boolean;
   width: number;
+  minWidth?: number;
+  maxWidth?: number;
   resizing: boolean;
   onResizeWidth: (width: number) => void;
   onResetWidth: () => void;
@@ -209,8 +210,10 @@ export function DeskListSidebar({
   const handlePointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag) return;
-    onResizeWidth(drag.startWidth + (e.clientX - drag.startX));
-  }, [onResizeWidth]);
+    const ceiling = Math.max(minWidth, maxWidth);
+    const next = Math.round(Math.max(minWidth, Math.min(ceiling, drag.startWidth + (e.clientX - drag.startX))));
+    onResizeWidth(next);
+  }, [maxWidth, minWidth, onResizeWidth]);
 
   const finishResize = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;

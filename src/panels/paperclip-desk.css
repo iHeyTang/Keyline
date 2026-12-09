@@ -397,15 +397,6 @@
   gap: 4px;
 }
 
-@media (max-width: 1160px) {
-  .pp-shell-side-shell[data-open="true"]:not([data-fullscreen="true"]) {
-    width: min(var(--pp-header-side-width, 330px), 78vw);
-  }
-  .pp-shell-side-shell:not([data-fullscreen="true"]) .pp-shell-side-slot {
-    min-width: calc(min(var(--pp-header-side-width, 330px), 78vw) - 62px);
-  }
-}
-
 .pp-shell-header-leading {
   flex: none;
   display: flex;
@@ -5134,21 +5125,6 @@ button.pp-list-row[aria-selected="true"],
   }
 }
 
-@media (max-width: 1160px) {
-  .pp-list-rail-drawer[data-open="true"] {
-    width: min(var(--pp-list-rail-width, 256px), 44vw);
-  }
-  .pp-list-rail-drawer > .pp-list-rail-pane {
-    min-width: min(var(--pp-list-rail-width, 256px), 44vw);
-  }
-  .pp-ws-drawer[data-open="true"]:not([data-fullscreen="true"]) {
-    width: min(var(--pp-ws-sidebar-width, 330px), 78vw);
-  }
-  .pp-ws-drawer:not([data-fullscreen="true"]) > .pp-ws-sidebar {
-    min-width: min(var(--pp-ws-sidebar-width, 330px), 78vw);
-  }
-}
-
 /* ============================================================================
    Paperclip Architecture Alignment:
    Quiet Sidebar CTA, Airy Expandable Task Tree & Open Paper Live Thread
@@ -5511,15 +5487,6 @@ button.pp-list-row[aria-selected="true"],
   display: flex;
   flex-direction: column;
   gap: 18px;
-}
-
-@media (max-width: 1040px) {
-  .pp-xray-thread-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .pp-task-rail-drawer {
-    display: none;
-  }
 }
 
 /* Clean Experts Roster & Inspector Additions */
