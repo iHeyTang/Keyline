@@ -31,8 +31,80 @@ pub(crate) const DESKTOP_PET_WINDOW_LABEL: &str = "desktop-pet";
 #[derive(Default)]
 struct AgentWorkspaceTarget(Mutex<Option<Value>>);
 
-#[derive(Default)]
-struct DesktopPetAgent(Mutex<Option<String>>);
+fn default_desktop_pet_name() -> String {
+    "Keyline".to_owned()
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopPetSettings {
+    #[serde(default = "default_desktop_pet_name")]
+    name: String,
+    #[serde(default)]
+    show_on_startup: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mofli: Option<Value>,
+}
+
+impl Default for DesktopPetSettings {
+    fn default() -> Self {
+        Self {
+            name: default_desktop_pet_name(),
+            show_on_startup: false,
+            mofli: None,
+        }
+    }
+}
+
+fn desktop_pet_settings_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    Ok(dir.join("desktop-pet.json"))
+}
+
+fn load_desktop_pet_settings(app: &AppHandle) -> DesktopPetSettings {
+    let Ok(path) = desktop_pet_settings_path(app) else {
+        return DesktopPetSettings::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return DesktopPetSettings::default();
+    };
+    let mut parsed = serde_json::from_str::<DesktopPetSettings>(&raw).unwrap_or_default();
+    if parsed.name.trim().is_empty() {
+        parsed.name = default_desktop_pet_name();
+    }
+    parsed
+}
+
+fn store_desktop_pet_settings(
+    app: &AppHandle,
+    mut settings: DesktopPetSettings,
+) -> Result<DesktopPetSettings, String> {
+    let trimmed = settings.name.trim();
+    settings.name = if trimmed.is_empty() {
+        default_desktop_pet_name()
+    } else {
+        trimmed.chars().take(40).collect()
+    };
+    if let Some(mofli) = &settings.mofli {
+        if !mofli.is_object() {
+            return Err("桌宠形象配置必须是有效对象。".into());
+        }
+        let encoded = serde_json::to_string(mofli).map_err(|e| e.to_string())?;
+        if encoded.len() > 64_000 {
+            return Err("桌宠形象配置体积超过 64 KB 上限。".into());
+        }
+    }
+    let path = desktop_pet_settings_path(app)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let serialized = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    std::fs::write(&path, serialized).map_err(|e| e.to_string())?;
+    let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "desktop-pet-config", &settings);
+    let _ = app.emit_to("settings", "desktop-pet-config", &settings);
+    let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-config", &settings);
+    Ok(settings)
+}
 
 #[cfg(target_os = "macos")]
 const PANEL_OPEN_DURATION: Duration = Duration::from_millis(170);
@@ -1154,12 +1226,13 @@ const DESKTOP_PET_COMPACT_H: f64 = 256.0;
 fn emit_desktop_pet_state(app: &AppHandle, visible: bool) {
     let payload = serde_json::json!({ "visible": visible });
     let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "desktop-pet-state", payload.clone());
+    let _ = app.emit_to("settings", "desktop-pet-state", payload.clone());
     let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-state", payload);
 }
 
 fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let window = WebviewWindowBuilder::new(app, DESKTOP_PET_WINDOW_LABEL, WebviewUrl::default())
-        .title("Keyline 桌面伙伴")
+        .title("Keyline 桌面宠物")
         .inner_size(DESKTOP_PET_COMPACT_W, DESKTOP_PET_COMPACT_H)
         .decorations(false)
         .resizable(false)
@@ -1192,15 +1265,11 @@ fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
-fn show_desktop_pet_window(app: &AppHandle, agent_id: Option<String>) -> tauri::Result<()> {
+fn show_desktop_pet_window(app: &AppHandle) -> tauri::Result<()> {
     let window = match app.get_webview_window(DESKTOP_PET_WINDOW_LABEL) {
         Some(window) => window,
         None => build_desktop_pet_window(app)?,
     };
-    if let Some(id) = agent_id.filter(|s| !s.trim().is_empty()) {
-        *app.state::<DesktopPetAgent>().0.lock().unwrap() = Some(id.clone());
-        let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-agent", id);
-    }
     window.show()?;
     emit_desktop_pet_state(app, true);
     Ok(())
@@ -1214,39 +1283,50 @@ fn hide_desktop_pet_window(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn toggle_desktop_pet_window(app: &AppHandle, agent_id: Option<String>) -> tauri::Result<bool> {
+fn toggle_desktop_pet_window(app: &AppHandle) -> tauri::Result<bool> {
     if let Some(window) = app.get_webview_window(DESKTOP_PET_WINDOW_LABEL) {
         if window.is_visible().unwrap_or(false) {
-            // If caller requested switching to a specific agent that differs, update & keep visible?
-            // Toggling from the topbar hides cleanly so the toggle button always behaves predictably.
             hide_desktop_pet_window(app)?;
             return Ok(false);
         }
     }
-    show_desktop_pet_window(app, agent_id)?;
+    show_desktop_pet_window(app)?;
     Ok(true)
 }
 
 #[tauri::command]
-async fn desktop_pet_toggle(app: AppHandle, agent_id: Option<String>) -> Result<bool, String> {
+fn desktop_pet_settings(app: AppHandle) -> DesktopPetSettings {
+    load_desktop_pet_settings(&app)
+}
+
+#[tauri::command]
+fn desktop_pet_save_settings(
+    app: AppHandle,
+    settings: DesktopPetSettings,
+) -> Result<DesktopPetSettings, String> {
+    store_desktop_pet_settings(&app, settings)
+}
+
+#[tauri::command]
+async fn desktop_pet_toggle(app: AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
         let (send, mut result) = tauri::async_runtime::channel(1);
         let handle = app.clone();
         app.run_on_main_thread(move || {
-            let _ = send.try_send(toggle_desktop_pet_window(&handle, agent_id));
+            let _ = send.try_send(toggle_desktop_pet_window(&handle));
         })
         .map_err(|error| error.to_string())?;
         result
             .recv()
             .await
-            .ok_or("桌面伙伴窗口切换失败。")?
+            .ok_or("桌面宠物窗口切换失败。")?
             .map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {
         tauri::async_runtime::spawn_blocking(move || {
-            toggle_desktop_pet_window(&app, agent_id).map_err(|error| error.to_string())
+            toggle_desktop_pet_window(&app).map_err(|error| error.to_string())
         })
         .await
         .map_err(|error| error.to_string())?
@@ -1254,25 +1334,25 @@ async fn desktop_pet_toggle(app: AppHandle, agent_id: Option<String>) -> Result<
 }
 
 #[tauri::command]
-async fn desktop_pet_show(app: AppHandle, agent_id: Option<String>) -> Result<(), String> {
+async fn desktop_pet_show(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let (send, mut result) = tauri::async_runtime::channel(1);
         let handle = app.clone();
         app.run_on_main_thread(move || {
-            let _ = send.try_send(show_desktop_pet_window(&handle, agent_id));
+            let _ = send.try_send(show_desktop_pet_window(&handle));
         })
         .map_err(|error| error.to_string())?;
         result
             .recv()
             .await
-            .ok_or("桌面伙伴窗口未能打开。")?
+            .ok_or("桌面宠物窗口未能打开。")?
             .map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {
         tauri::async_runtime::spawn_blocking(move || {
-            show_desktop_pet_window(&app, agent_id).map_err(|error| error.to_string())
+            show_desktop_pet_window(&app).map_err(|error| error.to_string())
         })
         .await
         .map_err(|error| error.to_string())?
@@ -1289,14 +1369,6 @@ fn desktop_pet_is_visible(app: AppHandle) -> bool {
     app.get_webview_window(DESKTOP_PET_WINDOW_LABEL)
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false)
-}
-
-#[tauri::command]
-fn desktop_pet_take_agent(window: WebviewWindow) -> Option<String> {
-    if window.label() != DESKTOP_PET_WINDOW_LABEL {
-        return None;
-    }
-    window.state::<DesktopPetAgent>().0.lock().unwrap().take()
 }
 
 #[tauri::command]
@@ -1451,7 +1523,6 @@ pub fn run() {
         .manage(CommandPreferenceStore::default())
         .manage(LauncherContext::default())
         .manage(AgentWorkspaceTarget::default())
-        .manage(DesktopPetAgent::default())
         .manage(extension_agent::PendingDraft::default())
         .manage(ClosingPanels::default())
         .manage(pinned::PinnedExtensions::default())
@@ -1526,11 +1597,12 @@ pub fn run() {
             agent_workspace_open,
             agent_workspace_take_target,
             agent_workspace_set_always_on_top,
+            desktop_pet_settings,
+            desktop_pet_save_settings,
             desktop_pet_toggle,
             desktop_pet_show,
             desktop_pet_hide,
             desktop_pet_is_visible,
-            desktop_pet_take_agent,
             desktop_pet_resize,
             dismiss_settings,
             context::context_permission_status,
@@ -1663,7 +1735,7 @@ pub fn run() {
             let desktop_pet_item = MenuItem::with_id(
                 app,
                 DESKTOP_PET_WINDOW_LABEL,
-                "桌面伙伴（桌宠）",
+                "桌面宠物",
                 true,
                 None::<&str>,
             )?;
@@ -1695,7 +1767,7 @@ pub fn run() {
                     DESKTOP_PET_WINDOW_LABEL => {
                         let handle = app.clone();
                         tauri::async_runtime::spawn(async move {
-                            if let Err(error) = desktop_pet_toggle(handle, None).await {
+                            if let Err(error) = desktop_pet_toggle(handle).await {
                                 eprintln!("Could not toggle desktop pet: {error}");
                             }
                         });
@@ -1743,6 +1815,11 @@ pub fn run() {
             platform::observe_system_colors(app.handle());
             #[cfg(target_os = "macos")]
             platform::install_pinned_window_shortcut(app.handle());
+            if load_desktop_pet_settings(app.handle()).show_on_startup {
+                if let Err(error) = show_desktop_pet_window(app.handle()) {
+                    eprintln!("Could not auto-show desktop pet on launch: {error}");
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| match (window.label(), event) {

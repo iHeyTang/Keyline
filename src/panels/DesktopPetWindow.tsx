@@ -5,35 +5,30 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import type {
   AgentProfile,
   ApprovalRequest,
-  Channel,
   InboxItem,
   MatterSummary,
-  Run,
   Snapshot,
 } from "../../packages/agent/protocol.ts";
-import { buildRunExecutionTrace, summarizeExecutionTrace } from "../../packages/agent/execution-trace.ts";
-import { AgentMarkdown } from "./AgentMarkdown";
-import { findCanonicalDirectChannel } from "./chat-channel-model";
-import { derivePartnerCompanionScene } from "./mofli-partner";
+import {
+  resolveDesktopPetMofli,
+  type DesktopPetSettingsRecord,
+} from "../settings/DesktopPetSettings";
+import type { PartnerCompanionScene } from "./mofli-partner";
+import { MATTER_PHASE_META } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import "./desktop-pet.css";
 
-interface PetWorkspaceBundle {
-  channelId: string;
+interface GlobalPetBundle {
   activeOrgId: string | null;
-  secretaryAgentId: string;
   agents: AgentProfile[];
-  channels: Channel[];
   matters: MatterSummary[];
   inbox: InboxItem[];
   pendingApprovals: ApprovalRequest[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
-  snapshot: Snapshot;
 }
 
 const COMPACT_SIZE = { width: 264, height: 256 };
-const EXPANDED_SIZE = { width: 356, height: 458 };
-const STORAGE_AGENT_KEY = "keyline.desktopPet.agentId";
+const EXPANDED_SIZE = { width: 356, height: 438 };
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -49,6 +44,13 @@ function isActiveMatter(matter: MatterSummary): boolean {
   );
 }
 
+function deriveQuickTaskTitle(text: string): string {
+  const firstLine = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? text.trim();
+  const cleaned = firstLine.replace(/^[#>*\-\d.\s]+/, "").trim();
+  if (!cleaned) return "桌面快速任务";
+  return cleaned.length > 36 ? `${cleaned.slice(0, 36)}…` : cleaned;
+}
+
 interface PetAlertToast {
   id: string;
   kind: "completed" | "poke" | "error";
@@ -58,30 +60,24 @@ interface PetAlertToast {
 }
 
 export function DesktopPetWindow() {
-  const [bundle, setBundle] = useState<PetWorkspaceBundle | null>(null);
-  const [preferredAgentId, setPreferredAgentId] = useState<string>(() => {
-    try {
-      return localStorage.getItem(STORAGE_AGENT_KEY) ?? "";
-    } catch {
-      return "";
-    }
+  const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>({
+    name: "Keyline",
+    showOnStartup: false,
+    mofli: undefined,
   });
-  const [channelId, setChannelId] = useState<string>("default");
+  const [bundle, setBundle] = useState<GlobalPetBundle | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [inputText, setInputText] = useState("");
-  const [sending, setSending] = useState(false);
-  const [stopping, setStopping] = useState(false);
+  const [taskInput, setTaskInput] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<PetAlertToast | null>(null);
   const [celebrating, setCelebrating] = useState(false);
-  const [partnerMenuOpen, setPartnerMenuOpen] = useState(false);
 
   const toastTimerRef = useRef<number | null>(null);
   const celebrateTimerRef = useRef<number | null>(null);
-  const prevRunningRunIdRef = useRef<string | null>(null);
-  const prevActiveMatterIdsRef = useRef<Map<string, string>>(new Map());
+  const prevActiveMattersRef = useRef<Map<string, string>>(new Map());
+  const prevBusyTotalRef = useRef<number>(0);
   const pokeCountRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const feedRef = useRef<HTMLDivElement>(null);
 
   const showToast = useCallback((next: PetAlertToast, durationMs = 5500) => {
     setToast(next);
@@ -94,7 +90,7 @@ export function DesktopPetWindow() {
     }, durationMs);
   }, []);
 
-  const triggerCelebration = useCallback((durationMs = 5200) => {
+  const triggerCelebration = useCallback((durationMs = 5600) => {
     setCelebrating(true);
     if (celebrateTimerRef.current !== null) {
       window.clearTimeout(celebrateTimerRef.current);
@@ -110,49 +106,44 @@ export function DesktopPetWindow() {
     if (celebrateTimerRef.current !== null) window.clearTimeout(celebrateTimerRef.current);
   }, []);
 
-  const persistAgentId = useCallback((agentId: string) => {
-    setPreferredAgentId(agentId);
+  const loadBundle = useCallback(async () => {
     try {
-      localStorage.setItem(STORAGE_AGENT_KEY, agentId);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const loadBundle = useCallback(async (targetChannelId?: string) => {
-    const cid = targetChannelId ?? channelId;
-    try {
-      const next = await workspaceRpc<PetWorkspaceBundle>("channel_workspace_bundle", {
-        channelId: cid,
+      const next = await workspaceRpc<GlobalPetBundle>("channel_workspace_bundle", {
+        channelId: "default",
       });
       setBundle(next);
       return next;
     } catch {
       return null;
     }
-  }, [channelId]);
+  }, []);
 
-  // Receive initial agent hint from Rust when opened from Workspace
+  const loadPetSettings = useCallback(async () => {
+    try {
+      const loaded = await invoke<DesktopPetSettingsRecord>("desktop_pet_settings");
+      if (loaded) setPetSettings(loaded);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Load independent app-level desktop pet settings + listen for live updates & global agent events
   useEffect(() => {
     let mounted = true;
-    void invoke<string | null>("desktop_pet_take_agent")
-      .then((agentId) => {
-        if (mounted && agentId) persistAgentId(agentId);
-      })
-      .catch(() => {});
+    void loadPetSettings();
+    void loadBundle();
 
     const unlisteners: (() => void)[] = [];
     void Promise.all([
-      listen<string>("desktop-pet-agent", (event) => {
-        if (mounted && typeof event.payload === "string" && event.payload.trim()) {
-          persistAgentId(event.payload.trim());
-        }
+      listen<DesktopPetSettingsRecord>("desktop-pet-config", (event) => {
+        if (mounted && event.payload) setPetSettings(event.payload);
       }),
       listen<Snapshot>("agent-event", () => {
         if (mounted) void loadBundle();
       }),
       listen<{ visible: boolean }>("desktop-pet-state", (event) => {
         if (mounted && event.payload?.visible) {
+          void loadPetSettings();
           void loadBundle();
         }
       }),
@@ -161,22 +152,18 @@ export function DesktopPetWindow() {
       else list.forEach((fn) => fn());
     });
 
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadBundle();
+    }, 6000);
+
     return () => {
       mounted = false;
+      window.clearInterval(timer);
       unlisteners.forEach((fn) => fn());
     };
-  }, [loadBundle, persistAgentId]);
+  }, [loadBundle, loadPetSettings]);
 
-  // Initial load + gentle 6s background refresh so matter/inbox updates appear promptly
-  useEffect(() => {
-    void loadBundle(channelId);
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void loadBundle(channelId);
-    }, 6000);
-    return () => window.clearInterval(timer);
-  }, [channelId, loadBundle]);
-
-  // Sync window size smoothly whenever expanded toggles (bottom-center anchored in Rust)
+  // Resize smoothly (bottom-center anchored in Rust so pet never shifts position)
   useEffect(() => {
     const dims = expanded ? EXPANDED_SIZE : COMPACT_SIZE;
     void invoke("desktop_pet_resize", dims).catch(() => {});
@@ -184,12 +171,9 @@ export function DesktopPetWindow() {
       window.setTimeout(() => {
         inputRef.current?.focus({ preventScroll: true });
       }, 60);
-    } else {
-      setPartnerMenuOpen(false);
     }
   }, [expanded]);
 
-  // Collapse on Escape in expanded mode
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && expanded) {
@@ -201,48 +185,15 @@ export function DesktopPetWindow() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [expanded]);
 
-  const activeAgents = useMemo(
-    () => (bundle?.agents ?? []).filter((a) => !a.archived),
-    [bundle?.agents],
+  const petMofli = useMemo(
+    () => resolveDesktopPetMofli(petSettings.mofli),
+    [petSettings.mofli],
   );
+  const petName = petSettings.name?.trim() || "Keyline";
 
-  const activePartner = useMemo(() => {
-    if (activeAgents.length === 0) return undefined;
-    if (preferredAgentId) {
-      const found = activeAgents.find((a) => a.id === preferredAgentId);
-      if (found) return found;
-    }
-    if (bundle?.secretaryAgentId) {
-      const sec = activeAgents.find((a) => a.id === bundle.secretaryAgentId);
-      if (sec) return sec;
-    }
-    return activeAgents.find((a) => a.isSecretary) ?? activeAgents[0];
-  }, [activeAgents, bundle?.secretaryAgentId, preferredAgentId]);
-
-  // Ensure direct channel is synced to the currently active desktop partner
-  useEffect(() => {
-    if (!bundle || !activePartner) return;
-    const canonical = findCanonicalDirectChannel(bundle.channels, activePartner.id);
-    if (canonical) {
-      if (canonical.id !== channelId) setChannelId(canonical.id);
-      return;
-    }
-    // Create canonical direct channel on demand if missing
-    void workspaceRpc<Channel>("channel_upsert", {
-      kind: "direct",
-      title: activePartner.name,
-      primaryAgentId: activePartner.id,
-      ...(bundle.activeOrgId ? { orgId: bundle.activeOrgId } : {}),
-    })
-      .then((created) => {
-        if (created?.id) setChannelId(created.id);
-      })
-      .catch(() => {});
-  }, [activePartner, bundle, channelId]);
-
-  const runningRun = useMemo<Run | undefined>(
-    () => bundle?.snapshot.runs.find((r) => r.status === "running"),
-    [bundle?.snapshot.runs],
+  const agentsById = useMemo(
+    () => new Map((bundle?.agents ?? []).map((a) => [a.id, a])),
+    [bundle?.agents],
   );
 
   const activeMatters = useMemo(
@@ -250,41 +201,28 @@ export function DesktopPetWindow() {
     [bundle?.matters],
   );
 
+  const recentCompletedMatters = useMemo(
+    () => (bundle?.matters ?? [])
+      .filter((m) => m.matterPhase === "completed")
+      .slice(0, 3),
+    [bundle?.matters],
+  );
+
   const pendingApprovals = bundle?.pendingApprovals ?? [];
-  const pendingInboxCount = useMemo(
-    () => (bundle?.inbox ?? []).filter((item) => item.status === "pending").length,
+  const pendingInboxItems = useMemo(
+    () => (bundle?.inbox ?? []).filter((item) => item.status === "pending"),
     [bundle?.inbox],
   );
-  const urgentInboxCount = useMemo(
-    () => (bundle?.inbox ?? []).filter((item) => item.status === "pending" && (item.kind === "decision" || item.kind === "plan_review")).length,
-    [bundle?.inbox],
+  const urgentInboxItems = useMemo(
+    () => pendingInboxItems.filter((item) => item.kind === "decision" || item.kind === "plan_review"),
+    [pendingInboxItems],
   );
+  const activeRunTotal = bundle?.activeRunCounts.total ?? 0;
 
-  // Detect newly completed direct run or background matter and celebrate on desktop!
-  useEffect(() => {
-    const prevRunId = prevRunningRunIdRef.current;
-    if (runningRun) {
-      prevRunningRunIdRef.current = runningRun.id;
-    } else if (prevRunId) {
-      prevRunningRunIdRef.current = null;
-      const finished = bundle?.snapshot.runs.find((r) => r.id === prevRunId);
-      if (finished?.status === "completed") {
-        triggerCelebration(5200);
-        if (!expanded) {
-          showToast({
-            id: `run:${finished.id}`,
-            kind: "completed",
-            title: `${activePartner?.name ?? "伙伴"} 已回复`,
-            detail: "点击展开查看",
-          }, 7000);
-        }
-      }
-    }
-  }, [activePartner?.name, bundle?.snapshot.runs, expanded, runningRun, showToast, triggerCelebration]);
-
+  // Celebrate whenever any background task finishes or global busy runs complete
   useEffect(() => {
     const currentMatters = bundle?.matters ?? [];
-    const prevMap = prevActiveMatterIdsRef.current;
+    const prevMap = prevActiveMattersRef.current;
     if (prevMap.size > 0) {
       for (const [taskId, title] of prevMap.entries()) {
         const nowMatter = currentMatters.find((m) => m.task.id === taskId);
@@ -293,9 +231,9 @@ export function DesktopPetWindow() {
           showToast({
             id: `matter:${taskId}`,
             kind: "completed",
-            title: `任务已完成`,
+            title: "任务已完成",
             detail: title,
-            target: { section: "tasks", matterId: taskId },
+            target: { taskId },
           }, 9000);
           break;
         }
@@ -305,94 +243,56 @@ export function DesktopPetWindow() {
     for (const m of currentMatters) {
       if (isActiveMatter(m)) nextMap.set(m.task.id, m.task.title);
     }
-    prevActiveMatterIdsRef.current = nextMap;
+    prevActiveMattersRef.current = nextMap;
   }, [bundle?.matters, showToast, triggerCelebration]);
 
-  // Recent messages for GPT-Mini quick feed
-  const recentMessages = useMemo(() => {
-    const msgs = (bundle?.snapshot.messages ?? []).filter((m) => m.text.trim().length > 0);
-    return msgs.slice(-4);
-  }, [bundle?.snapshot.messages]);
-
   useEffect(() => {
-    if (expanded && feedRef.current) {
-      feedRef.current.scrollTop = feedRef.current.scrollHeight;
+    if (prevBusyTotalRef.current > 0 && activeRunTotal === 0 && activeMatters.length === 0) {
+      triggerCelebration(4200);
     }
-  }, [expanded, recentMessages, runningRun?.id, runningRun?.updatedAt]);
+    prevBusyTotalRef.current = activeRunTotal;
+  }, [activeMatters.length, activeRunTotal, triggerCelebration]);
 
-  const activeRunReplies = useMemo(() => {
-    if (!runningRun || !bundle) return [];
-    return bundle.snapshot.messages.filter(
-      (m) => m.runId === runningRun.id && m.role === "assistant" && m.text.trim().length > 0,
-    );
-  }, [bundle, runningRun]);
-
-  const liveScene = useMemo(() => {
-    if (pendingApprovals.length > 0 || urgentInboxCount > 0) return "waiting" as const;
-    if (runningRun) {
-      return derivePartnerCompanionScene({
-        run: runningRun,
-        finalReplyText: activeRunReplies.map((m) => m.text).join("\n\n"),
-        hasVisibleReply: activeRunReplies.length > 0,
-        sending,
-      });
-    }
-    if (activeMatters.length > 0) return "tooling" as const;
-    if (celebrating) return "completed" as const;
-    if (sending) return "loading" as const;
-    if (expanded && inputText.trim().length > 0) return "typing" as const;
-    return "idle" as const;
+  const liveScene = useMemo<PartnerCompanionScene>(() => {
+    if (pendingApprovals.length > 0 || urgentInboxItems.length > 0) return "waiting";
+    if (submitting) return "loading";
+    if (activeMatters.length > 0) return "tooling";
+    if (activeRunTotal > 0) return "thinking";
+    if (celebrating) return "completed";
+    if (expanded && taskInput.trim().length > 0) return "typing";
+    return "idle";
   }, [
     activeMatters.length,
-    activeRunReplies,
+    activeRunTotal,
     celebrating,
     expanded,
-    inputText,
     pendingApprovals.length,
-    runningRun,
-    sending,
-    urgentInboxCount,
+    submitting,
+    taskInput,
+    urgentInboxItems.length,
   ]);
-
-  const liveRunningLabel = useMemo(() => {
-    if (!runningRun) return null;
-    const trace = buildRunExecutionTrace(runningRun, undefined, activeRunReplies.map((m) => m.text).join("\n\n"));
-    return summarizeExecutionTrace(runningRun, trace, Date.now(), { includeDuration: false }) || "正在处理…";
-  }, [activeRunReplies, runningRun]);
 
   const openWorkspace = useCallback((target?: Record<string, unknown>) => {
     void invoke("agent_workspace_open", { target: target ?? null }).catch(() => {});
   }, []);
 
-  const handleOpenLink = useCallback((href: string) => {
-    void invoke("agent_open_link", { url: href }).catch(() => {});
+  const handleStartDragging = useCallback(() => {
+    void getCurrentWindow().startDragging().catch(() => {});
   }, []);
 
-  const handleCyclePartner = useCallback(() => {
-    if (activeAgents.length <= 1 || !activePartner) return;
-    const idx = activeAgents.findIndex((a) => a.id === activePartner.id);
-    const next = activeAgents[(idx + 1) % activeAgents.length]!;
-    persistAgentId(next.id);
-    showToast({
-      id: `switch:${next.id}:${Date.now()}`,
-      kind: "poke",
-      title: `已切换到 ${next.name}`,
-      detail: next.roleTitle || next.description || undefined,
-    }, 2400);
-  }, [activeAgents, activePartner, persistAgentId, showToast]);
-
   const handlePetTap = useCallback(() => {
-    if (pendingApprovals.length > 0 || urgentInboxCount > 0) {
+    if (pendingApprovals.length > 0 || urgentInboxItems.length > 0) {
       openWorkspace({ section: "inbox" });
       return;
     }
     if (expanded) return;
-    const partnerName = activePartner?.name ?? "伙伴";
     const lines = [
-      `${partnerName} 在岗，双击我可以快速聊聊～`,
       activeMatters.length > 0
-        ? `当前有 ${activeMatters.length} 件任务推进中`
-        : "有什么灵感或待办，随时交代我",
+        ? `当前有 ${activeMatters.length} 件任务推进中，双击查看进度`
+        : `${petName} 随时待命，双击我可以直接交代任务～`,
+      pendingInboxItems.length > 0
+        ? `收件箱有 ${pendingInboxItems.length} 项更新等你查看`
+        : "目前没有待处理提醒，专心做事吧",
       "按住我可以拖到桌面任意角落哦",
     ];
     const text = lines[pokeCountRef.current % lines.length]!;
@@ -402,58 +302,67 @@ export function DesktopPetWindow() {
       kind: "poke",
       title: text,
     }, 2800);
-  }, [activeMatters.length, activePartner?.name, expanded, openWorkspace, pendingApprovals.length, showToast, urgentInboxCount]);
+  }, [
+    activeMatters.length,
+    expanded,
+    openWorkspace,
+    pendingApprovals.length,
+    pendingInboxItems.length,
+    petName,
+    showToast,
+    urgentInboxItems.length,
+  ]);
 
-  const handleStartDragging = useCallback(() => {
-    void getCurrentWindow().startDragging().catch(() => {});
-  }, []);
-
-  const handleSendQuickMessage = async (event: FormEvent) => {
+  const handleDispatchTask = async (event: FormEvent) => {
     event.preventDefault();
-    const text = inputText.trim();
-    if (!text || sending || runningRun) return;
-    setSending(true);
-    setInputText("");
+    const text = taskInput.trim();
+    if (!text || submitting) return;
+    setSubmitting(true);
+    setTaskInput("");
     try {
-      await invoke("agent_send", {
-        request: {
-          requestId: crypto.randomUUID(),
-          text,
-          attachments: [],
-          channelId,
-          mentions: activePartner ? [activePartner.id] : [],
-        },
+      const created = await workspaceRpc<MatterSummary>("matter_create", {
+        ...(bundle?.activeOrgId ? { orgId: bundle.activeOrgId } : {}),
+        requestId: crypto.randomUUID(),
+        title: deriveQuickTaskTitle(text),
+        text,
       });
-      await loadBundle(channelId);
+      await loadBundle();
+      showToast({
+        id: `dispatched:${created.task.id}`,
+        kind: "completed",
+        title: "已派发后台任务",
+        detail: created.task.title,
+        target: { taskId: created.task.id },
+      }, 4500);
     } catch (failure) {
-      setInputText(text);
+      setTaskInput(text);
       showToast({
         id: `err:${Date.now()}`,
         kind: "error",
-        title: "发送失败",
-        detail: typeof failure === "string" ? failure : "请确认该伙伴的执行引擎已就绪",
-      }, 4000);
+        title: "派发失败",
+        detail: typeof failure === "string" ? failure : "请确认 Keyline 中至少有一位就绪伙伴",
+      }, 4200);
     } finally {
-      setSending(false);
+      setSubmitting(false);
     }
   };
 
-  const handleStopRun = async () => {
-    if (!runningRun || stopping) return;
-    setStopping(true);
-    try {
-      await invoke("agent_stop", { runId: runningRun.id });
-      await loadBundle(channelId);
-    } finally {
-      setStopping(false);
-    }
-  };
+  // Global status pill in expanded header
+  const hubStatusText = pendingApprovals.length > 0 || urgentInboxItems.length > 0
+    ? `${Math.max(pendingApprovals.length, urgentInboxItems.length)} 项待拍板`
+    : activeMatters.length > 0
+      ? `${activeMatters.length} 件任务进行中`
+      : activeRunTotal > 0
+        ? `${activeRunTotal} 项运行中`
+        : pendingInboxItems.length > 0
+          ? `${pendingInboxItems.length} 项待验收`
+          : "待命中";
 
-  // Compact floating bubble priority: urgent approval -> toast -> live run/task status
+  // Compact floating bubble priority: urgent approval -> toast -> active tasks -> active runs -> pending deliverables
   const compactBubble = useMemo(() => {
     if (expanded) return null;
-    if (pendingApprovals.length > 0 || urgentInboxCount > 0) {
-      const count = Math.max(pendingApprovals.length, urgentInboxCount);
+    if (pendingApprovals.length > 0 || urgentInboxItems.length > 0) {
+      const count = Math.max(pendingApprovals.length, urgentInboxItems.length);
       return {
         tone: "warn" as const,
         title: `有 ${count} 项待你拍板`,
@@ -473,27 +382,29 @@ export function DesktopPetWindow() {
         },
       };
     }
-    if (runningRun) {
-      return {
-        tone: "busy" as const,
-        title: `${activePartner?.name ?? "伙伴"} · ${liveRunningLabel}`,
-        detail: "点击查看进度",
-        onClick: () => setExpanded(true),
-      };
-    }
     if (activeMatters.length > 0) {
       const first = activeMatters[0]!;
       return {
         tone: "busy" as const,
         title: activeMatters.length === 1 ? first.task.title : `${activeMatters.length} 件任务推进中`,
-        detail: "查看任务详情 →",
-        onClick: () => openWorkspace({ section: "tasks", matterId: first.task.id }),
+        detail: activeMatters.length === 1
+          ? (MATTER_PHASE_META[first.matterPhase]?.label ?? "推进中") + " · 点击查看 →"
+          : "双击查看全部任务进度",
+        onClick: () => openWorkspace({ taskId: first.task.id }),
       };
     }
-    if (pendingInboxCount > 0) {
+    if (activeRunTotal > 0) {
+      return {
+        tone: "busy" as const,
+        title: `Keyline 正在处理 ${activeRunTotal} 项请求`,
+        detail: "打开指挥台查看 →",
+        onClick: () => openWorkspace({ section: "chat" }),
+      };
+    }
+    if (pendingInboxItems.length > 0) {
       return {
         tone: "ready" as const,
-        title: `${pendingInboxCount} 项成果待验收`,
+        title: `${pendingInboxItems.length} 项成果待验收`,
         detail: "打开收件箱 →",
         onClick: () => openWorkspace({ section: "inbox" }),
       };
@@ -501,71 +412,63 @@ export function DesktopPetWindow() {
     return null;
   }, [
     activeMatters,
-    activePartner?.name,
+    activeRunTotal,
     expanded,
-    liveRunningLabel,
     openWorkspace,
     pendingApprovals.length,
-    pendingInboxCount,
-    runningRun,
+    pendingInboxItems.length,
     toast,
-    urgentInboxCount,
+    urgentInboxItems.length,
   ]);
+
+  const hasHubItems =
+    pendingApprovals.length > 0
+    || urgentInboxItems.length > 0
+    || activeMatters.length > 0
+    || pendingInboxItems.length > 0
+    || recentCompletedMatters.length > 0;
 
   return (
     <div className="dp-root" data-expanded={expanded || undefined}>
-      {/* Expanded GPT-Mini Quick Chat Card (grows upward cleanly above pet) */}
+      {/* Expanded App-Level Keyline Mini Hub (Global Task Radar + Quick Dispatch) */}
       {expanded && (
-        <section className="dp-mini-card" aria-label="桌面快捷对话">
+        <section className="dp-mini-card" aria-label="Keyline 桌面动态与快捷任务">
           <header className="dp-mini-head" data-tauri-drag-region="">
-            <div className="dp-mini-partner-wrap">
-              <button
-                type="button"
-                className="dp-mini-partner-btn"
-                onClick={() => setPartnerMenuOpen((v) => !v)}
-                disabled={activeAgents.length <= 1}
-                title={activeAgents.length > 1 ? "切换桌面伙伴" : undefined}
+            <div className="dp-mini-brand">
+              <span className="dp-mini-partner-name">{petName}</span>
+              <span
+                className="dp-mini-status-pill"
+                data-tone={
+                  pendingApprovals.length > 0 || urgentInboxItems.length > 0
+                    ? "warn"
+                    : activeMatters.length > 0 || activeRunTotal > 0
+                      ? "busy"
+                      : "neutral"
+                }
               >
-                <span className="dp-mini-partner-name">{activePartner?.name ?? "伙伴"}</span>
-                {activeAgents.length > 1 && (
-                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
-                  </svg>
-                )}
-              </button>
-              {partnerMenuOpen && activeAgents.length > 1 && (
-                <div className="dp-mini-partner-menu" role="menu">
-                  {activeAgents.map((ag) => (
-                    <button
-                      key={ag.id}
-                      type="button"
-                      role="menuitem"
-                      className="dp-mini-partner-item"
-                      data-active={ag.id === activePartner?.id || undefined}
-                      onClick={() => {
-                        persistAgentId(ag.id);
-                        setPartnerMenuOpen(false);
-                      }}
-                    >
-                      <PartnerAvatar agent={ag} size="xs" />
-                      <span>{ag.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
+                {hubStatusText}
+              </span>
             </div>
 
             <div className="dp-mini-head-actions">
               <button
                 type="button"
                 className="dp-mini-icon-btn"
-                title="在指挥台打开完整对话"
-                aria-label="在指挥台打开"
-                onClick={() => openWorkspace({
-                  section: "chat",
-                  channelId,
-                  ...(activePartner ? { agentId: activePartner.id } : {}),
-                })}
+                title="桌宠形象与设置"
+                aria-label="桌宠设置"
+                onClick={() => openWorkspace({ section: "settings", settingsPage: "desktop-pet" })}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="2.1" />
+                  <path d="M8 2.3v1.4m0 8.6v1.4M2.3 8h1.4m8.6 0h1.4M4 4l1 1m6 6 1 1M12 4l-1 1m-6 6-1 1" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="dp-mini-icon-btn"
+                title="打开 Keyline 指挥台"
+                aria-label="打开 Keyline 指挥台"
+                onClick={() => openWorkspace()}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M6.8 3.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.6a1.2 1.2 0 0 0 1.2-1.2V9.2" />
@@ -575,8 +478,8 @@ export function DesktopPetWindow() {
               <button
                 type="button"
                 className="dp-mini-icon-btn"
-                title="收起对话窗 (Esc)"
-                aria-label="收起对话窗"
+                title="收起面板 (Esc)"
+                aria-label="收起面板"
                 onClick={() => setExpanded(false)}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -586,95 +489,131 @@ export function DesktopPetWindow() {
             </div>
           </header>
 
-          {(pendingApprovals.length > 0 || activeMatters.length > 0) && (
-            <button
-              type="button"
-              className="dp-mini-status-strip"
-              data-tone={pendingApprovals.length > 0 ? "warn" : "busy"}
-              onClick={() => openWorkspace(
-                pendingApprovals.length > 0
-                  ? { section: "inbox" }
-                  : { section: "tasks", matterId: activeMatters[0]!.task.id },
-              )}
-            >
-              <span className="dp-status-dot" data-tone={pendingApprovals.length > 0 ? "warn" : "busy"} />
-              <span className="dp-mini-status-text">
-                {pendingApprovals.length > 0
-                  ? `有 ${pendingApprovals.length} 项审批待确认`
-                  : `${activeMatters.length} 件后台任务推进中`}
-              </span>
-              <span className="dp-mini-status-arrow">→</span>
-            </button>
-          )}
-
-          <div className="dp-mini-feed" ref={feedRef}>
-            {recentMessages.length === 0 && !runningRun ? (
+          <div className="dp-mini-feed">
+            {!hasHubItems ? (
               <div className="dp-mini-empty">
-                直接发句话给 {activePartner?.name ?? "伙伴"}，或者随时交代后台任务。
+                当前没有待处理提醒或后台任务。直接在下方输入想推进的事情，Keyline 会自动分派处理。
               </div>
             ) : (
               <>
-                {recentMessages.map((msg) => (
-                  <div key={msg.id} className="dp-mini-msg" data-role={msg.role}>
-                    {msg.role === "assistant" ? (
-                      <AgentMarkdown text={msg.text} incomplete={runningRun?.id === msg.runId} onOpenLink={handleOpenLink} />
-                    ) : (
-                      <span>{msg.text}</span>
-                    )}
+                {(pendingApprovals.length > 0 || urgentInboxItems.length > 0) && (
+                  <div className="dp-hub-group">
+                    <div className="dp-hub-group-label">待你拍板</div>
+                    <button
+                      type="button"
+                      className="dp-hub-item"
+                      data-tone="warn"
+                      onClick={() => openWorkspace({ section: "inbox" })}
+                    >
+                      <span className="dp-status-dot" data-tone="warn" />
+                      <div className="dp-hub-item-copy">
+                        <strong>
+                          {pendingApprovals[0]?.title
+                            || urgentInboxItems[0]?.title
+                            || `有 ${Math.max(pendingApprovals.length, urgentInboxItems.length)} 项审批待确认`}
+                        </strong>
+                        <span>点击前往收件箱确认 →</span>
+                      </div>
+                    </button>
                   </div>
-                ))}
-                {runningRun && activeRunReplies.length === 0 && (
-                  <div className="dp-mini-live-line" role="status">
-                    <span className="dp-status-dot" data-tone="busy" />
-                    <span>{liveRunningLabel}</span>
+                )}
+
+                {activeMatters.length > 0 && (
+                  <div className="dp-hub-group">
+                    <div className="dp-hub-group-label">推进中 ({activeMatters.length})</div>
+                    {activeMatters.slice(0, 4).map((matter) => {
+                      const owner = agentsById.get(matter.ownerAgentId);
+                      const phase = MATTER_PHASE_META[matter.matterPhase]?.label ?? "推进中";
+                      return (
+                        <button
+                          key={matter.task.id}
+                          type="button"
+                          className="dp-hub-item"
+                          data-tone="busy"
+                          onClick={() => openWorkspace({ taskId: matter.task.id })}
+                        >
+                          <span className="dp-status-dot" data-tone="busy" />
+                          <div className="dp-hub-item-copy">
+                            <strong>{matter.task.title}</strong>
+                            <span>
+                              {phase}
+                              {owner ? ` · ${owner.name}` : ""}
+                              {matter.progressTotal > 0 ? ` · ${matter.progressDone}/${matter.progressTotal}` : ""}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {pendingInboxItems.length > urgentInboxItems.length && (
+                  <div className="dp-hub-group">
+                    <div className="dp-hub-group-label">待验收交付</div>
+                    <button
+                      type="button"
+                      className="dp-hub-item"
+                      data-tone="ready"
+                      onClick={() => openWorkspace({ section: "inbox" })}
+                    >
+                      <span className="dp-status-dot" data-tone="ready" />
+                      <div className="dp-hub-item-copy">
+                        <strong>{pendingInboxItems.length - urgentInboxItems.length} 项任务成果待查阅</strong>
+                        <span>打开收件箱验收 →</span>
+                      </div>
+                    </button>
+                  </div>
+                )}
+
+                {activeMatters.length === 0 && recentCompletedMatters.length > 0 && (
+                  <div className="dp-hub-group">
+                    <div className="dp-hub-group-label">最近完成</div>
+                    {recentCompletedMatters.map((matter) => (
+                      <button
+                        key={matter.task.id}
+                        type="button"
+                        className="dp-hub-item"
+                        onClick={() => openWorkspace({ taskId: matter.task.id })}
+                      >
+                        <span className="dp-status-dot" data-tone="ready" />
+                        <div className="dp-hub-item-copy">
+                          <strong>{matter.task.title}</strong>
+                          <span>已完成 · 点击查看交付 →</span>
+                        </div>
+                      </button>
+                    ))}
                   </div>
                 )}
               </>
             )}
           </div>
 
-          <form className="dp-mini-composer" onSubmit={(e) => { void handleSendQuickMessage(e); }}>
+          <form className="dp-mini-composer" onSubmit={(e) => { void handleDispatchTask(e); }}>
             <input
               ref={inputRef}
               type="text"
               className="dp-mini-input"
-              value={inputText}
-              disabled={sending}
-              placeholder={`给 ${activePartner?.name ?? "伙伴"} 发消息…`}
-              onChange={(e) => setInputText(e.target.value)}
+              value={taskInput}
+              disabled={submitting}
+              placeholder="快速交代一件新任务，回车派发…"
+              onChange={(e) => setTaskInput(e.target.value)}
             />
-            {runningRun ? (
-              <button
-                type="button"
-                className="dp-mini-send-btn"
-                data-stop="true"
-                disabled={stopping}
-                aria-label="停止"
-                title="停止"
-                onClick={() => { void handleStopRun(); }}
-              >
-                <svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
-                  <rect x="2" y="2" width="8" height="8" rx="1.6" />
-                </svg>
-              </button>
-            ) : (
-              <button
-                type="submit"
-                className="dp-mini-send-btn"
-                disabled={sending || !inputText.trim()}
-                aria-label="发送"
-                title="发送 (Enter)"
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M8 12.5V3.5M4.2 7.3 8 3.5l3.8 3.8" />
-                </svg>
-              </button>
-            )}
+            <button
+              type="submit"
+              className="dp-mini-send-btn"
+              disabled={submitting || !taskInput.trim()}
+              aria-label="派发任务"
+              title="派发后台任务 (Enter)"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M8 12.5V3.5M4.2 7.3 8 3.5l3.8 3.8" />
+              </svg>
+            </button>
           </form>
         </section>
       )}
 
-      {/* Compact Floating Task / Greeting Speech Bubble (when not expanded) */}
+      {/* Compact Floating Global Task / Greeting Speech Bubble */}
       {!expanded && (
         <div className="dp-bubble-slot">
           {compactBubble && (
@@ -691,10 +630,11 @@ export function DesktopPetWindow() {
         </div>
       )}
 
-      {/* Anchored Interactive Floating Mofli Pet + Hover Pill Dock */}
+      {/* Independent Keyline Mofli Pet + Software-Level Hover Dock */}
       <div className="dp-pet-anchor">
         <PartnerAvatar
-          agent={activePartner}
+          agent={{ name: petName }}
+          mofliConfig={petMofli}
           size="pet"
           interactive
           windowGaze
@@ -702,56 +642,51 @@ export function DesktopPetWindow() {
           onPetTap={handlePetTap}
           onPetDoubleClick={() => setExpanded((v) => !v)}
           onWindowDragStart={handleStartDragging}
-          title={`${activePartner?.name ?? "伙伴"} · 拖拽移动 · 点击互动 · 双击快捷对话`}
+          title={`${petName} · 拖拽移动 · 单击互动 · 双击展开任务动态与快捷派发`}
         />
 
-        <div className="dp-hover-dock" role="toolbar" aria-label="桌面伙伴操作">
+        <div className="dp-hover-dock" role="toolbar" aria-label="Keyline 桌宠操作">
           <button
             type="button"
             className="dp-dock-btn"
             data-active={expanded || undefined}
-            title={expanded ? "收起快捷对话" : "快捷对话"}
-            aria-label={expanded ? "收起快捷对话" : "快捷对话"}
+            title={expanded ? "收起任务动态" : "任务动态与快捷交代"}
+            aria-label={expanded ? "收起任务动态" : "任务动态与快捷交代"}
             onClick={() => setExpanded((v) => !v)}
           >
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 4.2A1.7 1.7 0 0 1 4.7 2.5h6.6A1.7 1.7 0 0 1 13 4.2v4.6a1.7 1.7 0 0 1-1.7 1.7H6.8L3.8 13v-2.5H4.7A1.7 1.7 0 0 1 3 8.8V4.2Z" />
+              <path d="M8.7 2.2 4.2 8.7h3.6l-.5 5.1 4.5-6.5H8.2l.5-5.1Z" />
             </svg>
           </button>
           <button
             type="button"
             className="dp-dock-btn"
             title="打开 Keyline 指挥台"
-            aria-label="打开指挥台"
-            onClick={() => openWorkspace({
-              section: "chat",
-              channelId,
-              ...(activePartner ? { agentId: activePartner.id } : {}),
-            })}
+            aria-label="打开 Keyline 指挥台"
+            onClick={() => openWorkspace()}
           >
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M6.8 3.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.6a1.2 1.2 0 0 0 1.2-1.2V9.2" />
               <path d="M9.5 2.8h3.7v3.7M13.2 2.8 7.6 8.4" />
             </svg>
           </button>
-          {activeAgents.length > 1 && (
-            <button
-              type="button"
-              className="dp-dock-btn"
-              title="切换桌面伙伴"
-              aria-label="切换伙伴"
-              onClick={handleCyclePartner}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M3 5.8h9.2L9.8 3.4M13 10.2H3.8l2.4 2.4" />
-              </svg>
-            </button>
-          )}
           <button
             type="button"
             className="dp-dock-btn"
-            title="隐藏桌面伙伴"
-            aria-label="隐藏桌面伙伴"
+            title="定制桌宠形象与设置"
+            aria-label="桌宠设置"
+            onClick={() => openWorkspace({ section: "settings", settingsPage: "desktop-pet" })}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.1" />
+              <path d="M8 2.3v1.4m0 8.6v1.4M2.3 8h1.4m8.6 0h1.4M4 4l1 1m6 6 1 1M12 4l-1 1m-6 6-1 1" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="dp-dock-btn"
+            title="隐藏桌宠"
+            aria-label="隐藏桌宠"
             onClick={() => { void invoke("desktop_pet_hide").catch(() => {}); }}
           >
             <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" aria-hidden="true">

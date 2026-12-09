@@ -15,8 +15,11 @@ import { readAgentModelOverride } from "./runtime-provider-picker";
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
+const DesktopPetSettings = lazy(() =>
+  import("../settings/DesktopPetSettings").then(({ DesktopPetSettings }) => ({ default: DesktopPetSettings })),
+);
 
-export type SettingsPageId = "ai" | "runtimes" | "skills" | "shortcuts" | "context";
+export type SettingsPageId = "ai" | "runtimes" | "skills" | "shortcuts" | "context" | "desktop-pet";
 
 export interface CapabilityItem {
   id: string;
@@ -987,6 +990,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     items: [
       { id: "shortcuts", label: "快捷键", summary: "自定义快速唤起面板与随境面板的全局系统快捷键。" },
       { id: "context", label: "随境面板", summary: "控制选中文本、文件或网页时随境菜单的触发与展示行为。" },
+      { id: "desktop-pet", label: "桌面宠物", summary: "管理 Keyline 独立悬浮桌宠的常驻开关、专属形象以及全局任务提醒。" },
     ],
   },
 ];
@@ -1028,6 +1032,15 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.2" />
           <path d="M2.2 6h11.6" />
           <path d="M5.2 9.4h5.6" />
+        </svg>
+      );
+    case "desktop-pet":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.4c3.4 0 5.6 2.1 5.6 5.6S11.4 13.6 8 13.6 2.4 11.5 2.4 8 4.6 2.4 8 2.4Z" />
+          <circle cx="6.2" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
+          <circle cx="9.8" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
+          <path d="M6.3 10.1c.5.5 1.1.8 1.7.8s1.2-.3 1.7-.8" />
         </svg>
       );
   }
@@ -1104,6 +1117,13 @@ export function SettingsView({
               )}
               {activePage === "shortcuts" && <ShortcutPreferences />}
               {activePage === "context" && <ContextPreferences />}
+              {activePage === "desktop-pet" && (
+                <section className="settings-page">
+                  <Suspense fallback={<p className="settings-note" role="status">正在加载桌面宠物设定…</p>}>
+                    <DesktopPetSettings />
+                  </Suspense>
+                </section>
+              )}
             </div>
           </div>
         </section>

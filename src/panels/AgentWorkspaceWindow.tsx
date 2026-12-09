@@ -491,11 +491,9 @@ export function AgentWorkspaceWindow({
     }, durationMs);
   }, []);
 
-  const handleToggleDesktopPet = useCallback(async (agentId?: string) => {
+  const handleToggleDesktopPet = useCallback(async () => {
     try {
-      const nextVisible = await invoke<boolean>("desktop_pet_toggle", {
-        agentId: agentId ?? null,
-      });
+      const nextVisible = await invoke<boolean>("desktop_pet_toggle");
       setDesktopPetVisible(Boolean(nextVisible));
     } catch (failure) {
       setError(errorText(failure));
@@ -1455,8 +1453,24 @@ export function AgentWorkspaceWindow({
           </button>
         </nav>
 
-        {/* Bottom Settings Entry */}
+        {/* Bottom App Controls: Desktop Pet & System Settings */}
         <div className="pp-sidebar-foot">
+          <button
+            type="button"
+            className="pp-nav-item"
+            title={desktopPetVisible ? "收起 Keyline 桌面宠物" : "显示 Keyline 桌面宠物"}
+            aria-pressed={desktopPetVisible}
+            onClick={() => { void handleToggleDesktopPet(); }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M8 2.5c3.3 0 5.5 2 5.5 5.5S11.3 13.5 8 13.5 2.5 11.5 2.5 8 4.7 2.5 8 2.5Z" />
+              <circle cx="6.2" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
+              <circle cx="9.8" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
+              <path d="M6.3 10.1c.5.5 1.1.8 1.7.8s1.2-.3 1.7-.8" />
+            </svg>
+            <span className="pp-nav-label">桌宠</span>
+            {desktopPetVisible && <span className="pp-dot" data-state="ready" aria-label="桌宠运行中" />}
+          </button>
           <button
             type="button"
             className="pp-nav-item"
@@ -1645,8 +1659,8 @@ export function AgentWorkspaceWindow({
             const lines = [
               "我在听，随时交代～",
               "今天想一起推进哪件事？",
-              "点右上角可以把我放到桌面上常驻～",
               "双击我可以给我换身新装扮",
+              "复杂事项也可以直接派发后台任务",
             ];
             const idx = dotPokeCountRef.current % lines.length;
             dotPokeCountRef.current += 1;
@@ -1676,25 +1690,6 @@ export function AgentWorkspaceWindow({
               ) : undefined}
               actions={(
                 <>
-                  <Tooltip content={desktopPetVisible ? "收起桌面伙伴" : "放到桌面常驻（桌宠）"} placement="down" renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="pp-topbar-icon-btn"
-                      data-active={desktopPetVisible || undefined}
-                      aria-pressed={desktopPetVisible}
-                      aria-label={desktopPetVisible ? "收起桌面伙伴" : "唤出桌面伙伴"}
-                      onClick={() => { void handleToggleDesktopPet(headerPartner?.id); }}
-                    >
-                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <rect x="2.1" y="2.5" width="11.8" height="8.5" rx="2" />
-                        <path d="M5.4 13.4h5.2" />
-                        <circle cx="8" cy="6.8" r="2.2" fill="currentColor" fillOpacity="0.16" />
-                        <circle cx="7.3" cy="6.5" r="0.45" fill="currentColor" stroke="none" />
-                        <circle cx="8.7" cy="6.5" r="0.45" fill="currentColor" stroke="none" />
-                      </svg>
-                    </button>
-                  )} />
                   <div className="pp-header-more" ref={chatMenuRef}>
                     <button
                       type="button"
