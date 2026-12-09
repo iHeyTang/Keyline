@@ -516,6 +516,8 @@ export interface SkillUpstreamSourceInput {
 
 interface CuratedPresetManifestEntry {
   id: string;
+  displayName?: string;
+  displayDescription?: string;
   repoSlug: string;
   repoUrl: string;
   ref: string;
@@ -529,6 +531,7 @@ interface CuratedPresetManifestEntry {
 
 export class SkillStore {
   private readonly curatedSkillsDir?: string;
+  private readonly presetDisplay = new Map<string, { name?: string; description?: string }>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -607,6 +610,12 @@ export class SkillStore {
     const now = Date.now();
     for (const entry of entries) {
       if (!entry?.id || !validId.test(entry.id) || builtins.has(entry.id)) continue;
+      if (entry.displayName || entry.displayDescription) {
+        this.presetDisplay.set(entry.id, {
+          name: entry.displayName,
+          description: entry.displayDescription,
+        });
+      }
       const alreadySeeded = this.db
         .prepare("SELECT 1 FROM agent_skill_seeded WHERE skill_id = ?")
         .get(entry.id);
@@ -888,10 +897,13 @@ export class SkillStore {
       try {
         const scanned = scanSkillPackageDirectory(dir);
         const upstream = this.getUpstreamSource(row.id);
+        const displayOverride = upstream?.bundledPreset && !upstream.localModified
+          ? this.presetDisplay.get(row.id)
+          : undefined;
         return {
           id: row.id,
-          name,
-          description,
+          name: displayOverride?.name || name,
+          description: displayOverride?.description || description,
           instructions,
           source: "custom",
           enabled,
@@ -907,10 +919,13 @@ export class SkillStore {
     }
 
     const upstream = this.getUpstreamSource(row.id);
+    const displayOverride = upstream?.bundledPreset && !upstream.localModified
+      ? this.presetDisplay.get(row.id)
+      : undefined;
     return {
       id: row.id,
-      name,
-      description,
+      name: displayOverride?.name || name,
+      description: displayOverride?.description || description,
       instructions,
       source: "custom",
       enabled,

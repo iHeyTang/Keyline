@@ -1,6 +1,8 @@
 [
   {
     "id": "systematic-debugging",
+    "displayName": "系统化排错",
+    "displayDescription": "按根因排查流程定位 Bug 与测试失败，避免盲目试错。",
     "repoSlug": "obra/superpowers",
     "repoUrl": "https://github.com/obra/superpowers",
     "ref": "main",
@@ -13,6 +15,8 @@
   },
   {
     "id": "requesting-code-review",
+    "displayName": "代码审查",
+    "displayDescription": "完成改动或提交合并请求前，进行结构化代码审查与风险核验。",
     "repoSlug": "obra/superpowers",
     "repoUrl": "https://github.com/obra/superpowers",
     "ref": "main",
@@ -25,6 +29,8 @@
   },
   {
     "id": "verification-before-completion",
+    "displayName": "交付前验证",
+    "displayDescription": "声称任务完成或修复前，强制执行验证命令并核对实际输出。",
     "repoSlug": "obra/superpowers",
     "repoUrl": "https://github.com/obra/superpowers",
     "ref": "main",
@@ -37,6 +43,8 @@
   },
   {
     "id": "security-best-practices",
+    "displayName": "安全最佳实践",
+    "displayDescription": "面向 Python、JS/TS、Go 等主流技术栈的安全审计与加固规范。",
     "repoSlug": "openai/skills",
     "repoUrl": "https://github.com/openai/skills",
     "ref": "main",
@@ -49,6 +57,8 @@
   },
   {
     "id": "frontend-design",
+    "displayName": "前端界面设计",
+    "displayDescription": "打造高完成度、避免模板化的现代 Web 界面与视觉排版。",
     "repoSlug": "anthropics/skills",
     "repoUrl": "https://github.com/anthropics/skills",
     "ref": "main",
@@ -61,6 +71,8 @@
   },
   {
     "id": "doc-coauthoring",
+    "displayName": "文档协作撰写",
+    "displayDescription": "分阶段协同起草方案、PRD、设计文档与技术规范。",
     "repoSlug": "anthropics/skills",
     "repoUrl": "https://github.com/anthropics/skills",
     "ref": "main",
@@ -73,6 +85,8 @@
   },
   {
     "id": "skill-creator",
+    "displayName": "技能创建器",
+    "displayDescription": "创建、优化与评测标准目录结构的 Agent Skill 技能包。",
     "repoSlug": "anthropics/skills",
     "repoUrl": "https://github.com/anthropics/skills",
     "ref": "main",
@@ -85,6 +99,8 @@
   },
   {
     "id": "writing-guidelines",
+    "displayName": "写作清晰度规范",
+    "displayDescription": "用克制、准确、简洁的表达撰写技术文档与产品文案。",
     "repoSlug": "vercel-labs/agent-skills",
     "repoUrl": "https://github.com/vercel-labs/agent-skills",
     "ref": "main",
