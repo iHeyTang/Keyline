@@ -23,6 +23,8 @@
     "@ai-sdk/openai-compatible": "3.0.93",
     "@earendil-works/pi-agent-core": "1.6.0",
     "@earendil-works/pi-ai": "1.6.0",
+    "@mofli/core": "0.3.0",
+    "@mofli/grove": "0.3.0",
     "@tauri-apps/api": "2.12.5",
     "ai": "7.0.176",
     "graphology": "0.26.0",

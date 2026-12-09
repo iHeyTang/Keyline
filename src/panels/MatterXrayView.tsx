@@ -16,8 +16,10 @@ import { WorkspaceSidebar } from "./WorkspaceSidebar";
 import { DeskHeader } from "./DeskHeader";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
-  agentCode, agentTone, DecisionCard, MATTER_PHASE_META, type CliLogEntry,
+  DecisionCard, MATTER_PHASE_META, type CliLogEntry,
 } from "./PaperclipViews";
+import type { PartnerCompanionScene } from "./mofli-partner";
+import { PartnerAvatar } from "./PartnerAvatar";
 
 function matterRunSummaryToRun(summary: MatterRunSummary): Run {
   return {
@@ -295,11 +297,30 @@ export function MatterXrayView({
     } catch { /* ignore clipboard failures */ }
   };
 
+  const isActiveMatter = isActiveMatterPhase(matter.matterPhase);
+  const ownerScene: PartnerCompanionScene = matter.matterPhase === "needs_boss"
+    ? "waiting"
+    : matter.matterPhase === "planning" || matter.matterPhase === "triaged"
+      ? "thinking"
+      : matter.matterPhase === "finalizing"
+        ? "responding"
+        : matter.matterPhase === "running" || matter.matterPhase === "recovering"
+          ? "tooling"
+          : matter.task.status === "failed"
+            ? "failed"
+            : matter.matterPhase === "cancelled" || matter.task.status === "stopped" || matter.task.status === "interrupted"
+              ? "interrupted"
+              : "idle";
+
   const ownerHeaderLeading = (
     <>
-      <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(owner)} aria-hidden="true">
-        <span>{owner ? agentCode(owner) : "PM"}</span>
-      </span>
+      <PartnerAvatar
+        agent={owner}
+        size={isActiveMatter ? "sm" : "xs"}
+        animated={isActiveMatter}
+        scene={ownerScene}
+        fallbackLabel="PM"
+      />
       <strong className="pp-assistant-name">{owner?.name ?? matter.ownerAgentId}</strong>
     </>
   );
@@ -499,9 +520,7 @@ export function MatterXrayView({
                     const bodyText = ev.body || ev.title;
                     const actorHeader = (
                       <>
-                        <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(fromAgent)} aria-hidden="true">
-                          <span>{fromAgent ? agentCode(fromAgent) : "AI"}</span>
-                        </span>
+                        <PartnerAvatar agent={fromAgent} size="xs" fallbackLabel="AI" />
                         <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? "伙伴"}</strong>
                         {toAgent && (
                           <span className="pp-thread-to-chip">→ {toAgent.name}</span>

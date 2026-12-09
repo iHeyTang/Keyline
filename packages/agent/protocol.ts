@@ -349,9 +349,40 @@ export interface RuntimeProviderInput {
   lastCheckedAt?: number;
 }
 
+export interface AgentMofliConfig {
+  version: 1;
+  skin: {
+    version: 1;
+    id: string;
+    name: string;
+    rig: string;
+    colors: Record<string, string>;
+    variants?: Record<string, string>;
+    rigConfig?: Record<string, number>;
+    markings?: Array<{
+      id: string;
+      slot: string;
+      color: string;
+      opacity: number;
+      points: Array<{ x: number; y: number }>;
+    }>;
+    design?: unknown;
+  };
+  rigConfig: Record<string, number>;
+  pose: Record<string, number>;
+  attachments: Array<{
+    id: string;
+    type: string;
+    version: 1;
+    parameters?: Record<string, number>;
+  }>;
+}
+
 export interface AgentAvatar {
   icon: string;
   color?: string;
+  /** Optional Mofli v1 interactive SVG pet configuration for this partner. */
+  mofli?: AgentMofliConfig | null;
 }
 
 export interface AgentMcpServerConfig {

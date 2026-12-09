@@ -9,7 +9,7 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_RUNTIME_PROVIDER_ID,
   DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, boundText,
   type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
-  type AgentMcpPolicy, type AgentMcpServerConfig, type AgentMemoryMode, type AgentProfile, type AgentProfileInput,
+  type AgentMcpPolicy, type AgentMcpServerConfig, type AgentMemoryMode, type AgentMofliConfig, type AgentProfile, type AgentProfileInput,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type BuiltinToolSyncItem,
   type Channel, type ChannelGuardrails, type ChannelInput, type ChannelKind, type ChannelMember,
@@ -50,6 +50,98 @@ const QUICK_ACTION_TRANSFORMS: QuickActionTransform[] = [
 ];
 const QUICK_ACTION_ACCEPTS: QuickActionAcceptsInput[] = ["any", "text", "image", "none"];
 const CONTEXT_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "url"];
+
+function normalizeMofliConfig(raw: unknown): AgentMofliConfig {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Mofli 形象配置格式无效。");
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.version !== 1) {
+    throw new Error("不支持的 Mofli 形象配置版本。");
+  }
+  const skinRaw = obj.skin;
+  if (!skinRaw || typeof skinRaw !== "object" || Array.isArray(skinRaw)) {
+    throw new Error("Mofli 形象缺少皮肤配置。");
+  }
+  const skin = skinRaw as Record<string, unknown>;
+  if (
+    skin.version !== 1
+    || typeof skin.id !== "string"
+    || !skin.id.trim()
+    || typeof skin.name !== "string"
+    || !skin.name.trim()
+    || typeof skin.rig !== "string"
+    || !skin.rig.trim()
+    || !skin.colors
+    || typeof skin.colors !== "object"
+    || Array.isArray(skin.colors)
+  ) {
+    throw new Error("Mofli 皮肤配置无效。");
+  }
+  const rigConfigRaw = obj.rigConfig;
+  const poseRaw = obj.pose;
+  if (
+    !rigConfigRaw || typeof rigConfigRaw !== "object" || Array.isArray(rigConfigRaw)
+    || !poseRaw || typeof poseRaw !== "object" || Array.isArray(poseRaw)
+  ) {
+    throw new Error("Mofli 形象参数无效。");
+  }
+  for (const field of [rigConfigRaw, poseRaw]) {
+    for (const val of Object.values(field as Record<string, unknown>)) {
+      if (typeof val !== "number" || !Number.isFinite(val)) {
+        throw new Error("Mofli 形象参数包含非数字字段。");
+      }
+    }
+  }
+  if (!Array.isArray(obj.attachments) || obj.attachments.length > 16) {
+    throw new Error("Mofli 饰品列表无效或超过 16 个上限。");
+  }
+  const attachments: AgentMofliConfig["attachments"] = obj.attachments.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error("Mofli 饰品条目无效。");
+    }
+    const item = entry as Record<string, unknown>;
+    if (
+      item.version !== 1
+      || typeof item.id !== "string"
+      || !item.id.trim()
+      || typeof item.type !== "string"
+      || !item.type.trim()
+    ) {
+      throw new Error("Mofli 饰品条目缺少必需字段。");
+    }
+    let parameters: Record<string, number> | undefined;
+    if (item.parameters !== undefined) {
+      if (!item.parameters || typeof item.parameters !== "object" || Array.isArray(item.parameters)) {
+        throw new Error("Mofli 饰品参数无效。");
+      }
+      parameters = {};
+      for (const [k, v] of Object.entries(item.parameters as Record<string, unknown>)) {
+        if (typeof v !== "number" || !Number.isFinite(v)) {
+          throw new Error("Mofli 饰品参数包含非数字字段。");
+        }
+        parameters[k] = v;
+      }
+    }
+    return {
+      id: item.id.trim().slice(0, 64),
+      type: item.type.trim().slice(0, 64),
+      version: 1,
+      ...(parameters ? { parameters } : {}),
+    };
+  });
+  const cleaned: AgentMofliConfig = {
+    version: 1,
+    skin: structuredClone(skin) as AgentMofliConfig["skin"],
+    rigConfig: { ...(rigConfigRaw as Record<string, number>) },
+    pose: { ...(poseRaw as Record<string, number>) },
+    attachments,
+  };
+  if (JSON.stringify(cleaned).length > 64_000) {
+    throw new Error("Mofli 形象配置体积过大（上限 64 KB）。");
+  }
+  return cleaned;
+}
 
 function normalizeContextRules(value: unknown): AgentContextRules | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -1848,10 +1940,6 @@ export class WorkspaceStore {
     if (!Number.isSafeInteger(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 8) {
       throw new Error("并发上限需在 1 到 8 之间。");
     }
-    const avatar: AgentAvatar = {
-      icon: typeof input.avatar?.icon === "string" && input.avatar.icon.trim() ? input.avatar.icon.trim().slice(0, 32) : "sparkles",
-      ...(typeof input.avatar?.color === "string" && /^#[0-9a-f]{6}$/i.test(input.avatar.color) ? { color: input.avatar.color } : {}),
-    };
     const systemPrompt = assertText(input.systemPrompt ?? "", "角色指令", 32_768, true);
     const roleTitle = assertText(input.roleTitle ?? "", "职位头衔", 80, true);
     const reportsToAgentId = input.reportsToAgentId && input.reportsToAgentId !== id
@@ -1860,13 +1948,33 @@ export class WorkspaceStore {
     const defaultCwd = assertOptionalPath(input.defaultCwd, "默认工作目录");
     const runtimeOverride = input.runtimeOverride ? JSON.stringify(normalizeJsonObject(input.runtimeOverride, "执行器覆盖参数")) : null;
     const existingRow = this.db.prepare(
-      "SELECT org_id, slug, role_title, reports_to_agent_id, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, is_secretary, monthly_budget_usd FROM agents WHERE id = ?",
+      "SELECT org_id, slug, role_title, reports_to_agent_id, avatar_json, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, is_secretary, monthly_budget_usd FROM agents WHERE id = ?",
     )
       .get(id) as {
         org_id?: string | null; slug?: string; role_title?: string | null; reports_to_agent_id?: string | null;
-        skill_ids_json?: string; extension_ids_json?: string; mcp_policy_json?: string;
+        avatar_json?: string; skill_ids_json?: string; extension_ids_json?: string; mcp_policy_json?: string;
         context_rules_json?: string | null; is_secretary?: number; monthly_budget_usd?: number | null;
       } | undefined;
+    const existingAvatar = existingRow?.avatar_json
+      ? parseJson<AgentAvatar>(existingRow.avatar_json, { icon: "sparkles" })
+      : undefined;
+    const nextAvatarMofli = input.avatar?.mofli === null
+      ? undefined
+      : input.avatar?.mofli !== undefined
+        ? normalizeMofliConfig(input.avatar.mofli)
+        : existingAvatar?.mofli ?? undefined;
+    const avatarColor = typeof input.avatar?.color === "string" && /^#[0-9a-f]{6}$/i.test(input.avatar.color)
+      ? input.avatar.color
+      : input.avatar === undefined
+        ? existingAvatar?.color
+        : existingAvatar?.color;
+    const avatar: AgentAvatar = {
+      icon: typeof input.avatar?.icon === "string" && input.avatar.icon.trim()
+        ? input.avatar.icon.trim().slice(0, 32)
+        : (existingAvatar?.icon || "sparkles"),
+      ...(avatarColor ? { color: avatarColor } : {}),
+      ...(nextAvatarMofli ? { mofli: nextAvatarMofli } : {}),
+    };
     const contextRules = normalizeContextRules(input.contextRules);
     const finalOrgId = input.orgId !== undefined
       ? (input.orgId ? assertId(input.orgId, "组织标识") : null)

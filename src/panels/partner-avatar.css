@@ -1,0 +1,515 @@
+/* --------------------------------------------------------------------------
+   Mofli Partner Avatar & Live Companion Stage
+   -------------------------------------------------------------------------- */
+
+.pp-mofli-avatar {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--pp-mofli-badge-bg, #f4f4f1);
+  border: 1px solid var(--pp-mofli-badge-border, rgba(20, 20, 19, 0.06));
+  box-sizing: border-box;
+  vertical-align: middle;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
+}
+
+.pp-mofli-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.pp-mofli-avatar[data-interactive="true"] .pp-mofli-canvas {
+  pointer-events: auto;
+}
+
+/* Compact inline badge sizes */
+.pp-mofli-avatar[data-size="xs"] {
+  width: 22px;
+  height: 22px;
+  padding: 1px;
+  border-radius: 6px;
+}
+
+.pp-mofli-avatar[data-size="sm"] {
+  width: 28px;
+  height: 28px;
+  padding: 1px;
+  border-radius: 8px;
+}
+
+.pp-mofli-avatar[data-size="md"] {
+  width: 36px;
+  height: 36px;
+  padding: 1px;
+  border-radius: 10px;
+}
+
+.pp-mofli-avatar[data-size="lg"] {
+  width: 64px;
+  height: 64px;
+  padding: 3px;
+  border-radius: 16px;
+}
+
+/* Open floating stages (Empty chat hero & Partner settings studio stage) */
+.pp-mofli-avatar[data-size="hero"],
+.pp-mofli-avatar[data-size="stage"] {
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  overflow: visible;
+}
+
+.pp-mofli-avatar[data-size="hero"] {
+  width: 118px;
+  height: 118px;
+  margin: 0 auto 10px;
+}
+
+.pp-mofli-avatar[data-size="stage"] {
+  width: 168px;
+  height: 168px;
+}
+
+.pp-mofli-avatar[data-size="hero"]::after,
+.pp-mofli-avatar[data-size="stage"]::after {
+  content: "";
+  position: absolute;
+  left: 20%;
+  right: 20%;
+  bottom: 4px;
+  height: 12px;
+  border-radius: 999px;
+  background: radial-gradient(ellipse at center, rgba(16, 17, 20, 0.11) 0%, rgba(16, 17, 20, 0) 72%);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.pp-mofli-avatar[data-size="hero"] .pp-mofli-canvas,
+.pp-mofli-avatar[data-size="stage"] .pp-mofli-canvas {
+  position: relative;
+  z-index: 1;
+}
+
+/* Subtle live activity glow ring on compact active companion badges */
+.pp-mofli-avatar[data-live="true"][data-size="sm"][data-scene="thinking"],
+.pp-mofli-avatar[data-live="true"][data-size="sm"][data-scene="tooling"],
+.pp-mofli-avatar[data-live="true"][data-size="sm"][data-scene="responding"],
+.pp-mofli-avatar[data-live="true"][data-size="md"][data-scene="thinking"],
+.pp-mofli-avatar[data-live="true"][data-size="md"][data-scene="tooling"],
+.pp-mofli-avatar[data-live="true"][data-size="md"][data-scene="responding"] {
+  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 34%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #2563eb) 10%, transparent);
+}
+
+.pp-mofli-avatar[data-live="true"][data-size="sm"][data-scene="waiting"],
+.pp-mofli-avatar[data-live="true"][data-size="md"][data-scene="waiting"] {
+  border-color: color-mix(in srgb, var(--keyline-status-warning, #d97706) 44%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-warning, #d97706) 14%, transparent);
+}
+
+.pp-mofli-avatar[data-live="true"][data-size="sm"][data-scene="completed"],
+.pp-mofli-avatar[data-live="true"][data-size="md"][data-scene="completed"] {
+  border-color: color-mix(in srgb, var(--keyline-status-success, #16a34a) 40%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-success, #16a34a) 12%, transparent);
+}
+
+.pp-mofli-avatar .pp-conv-dot {
+  z-index: 2;
+}
+
+.pp-mofli-scene-badge {
+  position: absolute;
+  bottom: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-hairline, rgba(0, 0, 0, 0.08));
+  background: var(--pp-paper-bg, #ffffff);
+  color: var(--keyline-text-secondary, #555);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+}
+
+/* Dark mode: give monochrome ink pets a clean light studio medallion so silhouettes always stay crisp */
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar {
+    --pp-mofli-badge-bg: #ebebe7;
+    --pp-mofli-badge-border: rgba(255, 255, 255, 0.16);
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="hero"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="stage"] {
+    background: radial-gradient(circle at 50% 48%, rgba(244, 244, 240, 0.94) 0%, rgba(235, 235, 230, 0.86) 62%, rgba(235, 235, 230, 0) 76%);
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mofli-avatar {
+  --pp-mofli-badge-bg: #ebebe7;
+  --pp-mofli-badge-border: rgba(255, 255, 255, 0.16);
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mofli-avatar[data-size="hero"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mofli-avatar[data-size="stage"] {
+  background: radial-gradient(circle at 50% 48%, rgba(244, 244, 240, 0.94) 0%, rgba(235, 235, 230, 0.86) 62%, rgba(235, 235, 230, 0) 76%);
+}
+
+/* --------------------------------------------------------------------------
+   Mofli Partner Customizer (PartnerSettingsView -> "伙伴形象")
+   -------------------------------------------------------------------------- */
+
+.pp-mofli-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.pp-mofli-stage-card {
+  display: grid;
+  grid-template-columns: minmax(190px, 230px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: center;
+  padding: 20px 22px;
+}
+
+.pp-mofli-stage-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.pp-mofli-stage-hint {
+  font-size: 11.5px;
+  color: var(--keyline-text-tertiary, var(--pp-ink-faint));
+}
+
+.pp-mofli-stage-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.pp-mofli-stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-mofli-preview-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pp-mofli-sublabel {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-mofli-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-mofli-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-hairline);
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pp-mofli-chip:hover {
+  background: var(--pp-row-hover);
+  border-color: var(--pp-hairline-strong);
+  color: var(--keyline-text-primary);
+}
+
+.pp-mofli-chip[data-active="true"] {
+  background: var(--keyline-text-primary);
+  border-color: var(--keyline-text-primary);
+  color: var(--pp-paper-bg);
+}
+
+.pp-mofli-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 8px;
+  padding: 14px;
+}
+
+.pp-mofli-preset-tile {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--pp-hairline);
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.pp-mofli-preset-tile:hover {
+  background: var(--pp-row-hover);
+  border-color: var(--pp-hairline-strong);
+  color: var(--keyline-text-primary);
+}
+
+.pp-mofli-preset-tile[data-active="true"] {
+  border-color: var(--keyline-accent, #2563eb);
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 8%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.pp-mofli-preset-tile span:last-child {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Color swatch row */
+.pp-mofli-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.pp-mofli-swatch {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 120ms ease;
+}
+
+.pp-mofli-swatch:hover {
+  transform: scale(1.08);
+}
+
+.pp-mofli-swatch[data-active="true"] {
+  border-color: var(--keyline-accent, #2563eb);
+}
+
+.pp-mofli-swatch-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+}
+
+/* Accessory slot tabs + grid */
+.pp-mofli-acc-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--pp-hairline);
+}
+
+.pp-mofli-acc-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pp-mofli-acc-tab:hover {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-primary);
+}
+
+.pp-mofli-acc-tab[data-active="true"] {
+  background: var(--pp-surface-subtle);
+  border-color: var(--pp-hairline);
+  color: var(--keyline-text-primary);
+}
+
+.pp-mofli-acc-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--keyline-accent, #2563eb);
+}
+
+.pp-mofli-acc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+}
+
+.pp-mofli-acc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-mofli-acc-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.pp-mofli-worn-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--pp-hairline);
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-mofli-worn-tag {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-sans);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.pp-mofli-worn-tag:hover {
+  border-color: var(--pp-hairline-strong);
+}
+
+/* Studio JSON import/export panel */
+.pp-mofli-json-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+
+.pp-mofli-json-textarea {
+  width: 100%;
+  min-height: 118px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.pp-mofli-json-textarea:focus {
+  outline: none;
+  border-color: var(--keyline-accent, #2563eb);
+}
+
+.pp-mofli-json-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Quick compact preview bar inside PartnerSettings -> "基本与引擎" */
+.pp-mofli-quick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+}
+
+.pp-mofli-quick-lead {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.pp-mofli-quick-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pp-mofli-quick-copy strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--keyline-text-primary);
+}
+
+.pp-mofli-quick-copy span {
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-mofli-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+@media (max-width: 680px) {
+  .pp-mofli-stage-card {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+}

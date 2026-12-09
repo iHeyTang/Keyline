@@ -25,11 +25,13 @@ import { KeylineMarkdownWorkspaceProvider } from "./AgentSnippetCard";
 import { agentInternalLink } from "./agent-links";
 import { resolveAgentRef } from "./agent-snippets";
 import {
-  agentCode, agentTone, DecisionCard, MATTER_PHASE_META, SettingsView, TasksView,
+  DecisionCard, MATTER_PHASE_META, SettingsView, TasksView,
   type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
 import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
 import { MatterXrayView } from "./MatterXrayView";
+import { derivePartnerCompanionScene } from "./mofli-partner";
+import { PartnerAvatar } from "./PartnerAvatar";
 import {
   formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
 } from "./DocumentSidebar";
@@ -442,6 +444,47 @@ export function AgentWorkspaceWindow({
   const runningRun = bundle?.snapshot.runs.find((r) => r.status === "running");
   const hasRuns = Boolean(bundle?.snapshot.runs.length);
   const canRestart = Boolean(currentChannel && hasRuns && !sending && !restarting && !runningRun);
+
+  // Track transient celebration / terminal reaction right after an active run finishes
+  const [celebratingRunId, setCelebratingRunId] = useState<string | null>(null);
+  const [recentTerminalRunId, setRecentTerminalRunId] = useState<string | null>(null);
+  const trackedRunningIdRef = useRef<string | null>(null);
+  const trackedChannelIdRef = useRef<string>(channelId);
+
+  useEffect(() => {
+    if (trackedChannelIdRef.current !== channelId) {
+      trackedChannelIdRef.current = channelId;
+      trackedRunningIdRef.current = runningRun?.id ?? null;
+      setCelebratingRunId(null);
+      setRecentTerminalRunId(null);
+      return;
+    }
+    const prevRunningId = trackedRunningIdRef.current;
+    if (runningRun) {
+      trackedRunningIdRef.current = runningRun.id;
+      setCelebratingRunId(null);
+      setRecentTerminalRunId(null);
+      return;
+    }
+    if (prevRunningId) {
+      trackedRunningIdRef.current = null;
+      const finished = bundle?.snapshot.runs.find((r) => r.id === prevRunningId);
+      if (finished?.status === "completed") {
+        setCelebratingRunId(finished.id);
+        const timer = window.setTimeout(() => {
+          setCelebratingRunId((curr) => (curr === finished.id ? null : curr));
+        }, 5200);
+        return () => window.clearTimeout(timer);
+      }
+      if (finished && (finished.status === "failed" || finished.status === "stopped" || finished.status === "interrupted")) {
+        setRecentTerminalRunId(finished.id);
+        const timer = window.setTimeout(() => {
+          setRecentTerminalRunId((curr) => (curr === finished.id ? null : curr));
+        }, 9000);
+        return () => window.clearTimeout(timer);
+      }
+    }
+  }, [bundle?.snapshot.runs, channelId, runningRun]);
 
   const matters = useMemo(() => bundle?.matters ?? [], [bundle?.matters]);
   const mattersBySourceRun = useMemo(() => {
@@ -1037,8 +1080,12 @@ export function AgentWorkspaceWindow({
           }),
           ...draft.mcpPolicy,
         },
+        avatar: {
+          icon: existing?.avatar?.icon ?? "sparkles",
+          ...(existing?.avatar?.color ? { color: existing.avatar.color } : {}),
+          ...(draft.avatarMofli !== undefined ? { mofli: draft.avatarMofli } : {}),
+        },
         ...(existing ? {
-          avatar: existing.avatar,
           maxConcurrency: existing.maxConcurrency,
         } : {}),
       });
@@ -1497,6 +1544,26 @@ export function AgentWorkspaceWindow({
             ? (agentsById.get(partnerConfigMode.agentId) ?? primaryAgent)
             : undefined;
           const isConfigOpen = partnerConfigMode !== null;
+          const activeChannelRun = runningRun
+            ?? (celebratingRunId ? bundle?.snapshot.runs.find((r) => r.id === celebratingRunId) : undefined)
+            ?? (recentTerminalRunId ? bundle?.snapshot.runs.find((r) => r.id === recentTerminalRunId) : undefined);
+          const activeChannelReplies = activeChannelRun && bundle
+            ? bundle.snapshot.messages.filter(
+              (m) => m.runId === activeChannelRun.id && m.role === "assistant" && m.text.trim().length > 0,
+            )
+            : [];
+          const liveChatScene = derivePartnerCompanionScene({
+            run: activeChannelRun,
+            cliLogs: activeChannelRun ? logsByRun[activeChannelRun.id] : undefined,
+            finalReplyText: activeChannelReplies.map((m) => m.text).join("\n\n"),
+            hasVisibleReply: activeChannelReplies.length > 0,
+            pendingApprovalCount: pendingApprovals.length,
+            sending,
+            composerHasText: Boolean(activeDraft.text.trim()),
+            justCompleted: Boolean(celebratingRunId && activeChannelRun?.id === celebratingRunId),
+          });
+          const headerPartner = primaryAgent ?? secretaryAgent;
+
           return (
           <div className="pp-view-shell">
             {isConfigOpen ? (
@@ -1512,6 +1579,14 @@ export function AgentWorkspaceWindow({
               />
             ) : (
             <DeskHeader
+              leading={headerPartner ? (
+                <PartnerAvatar
+                  agent={headerPartner}
+                  size="sm"
+                  animated
+                  scene={liveChatScene}
+                />
+              ) : undefined}
               title={currentChannel && isTopicChannel(currentChannel)
                 ? currentChannel.title
                 : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
@@ -1741,10 +1816,13 @@ export function AgentWorkspaceWindow({
                               void ensureDirectChannel(ag);
                             }}
                           >
-                            <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                              <span>{agentCode(ag)}</span>
-                              <span className="pp-conv-dot" data-state={dotState} />
-                            </span>
+                            <PartnerAvatar
+                              agent={ag}
+                              size="sm"
+                              animated={busyCount > 0}
+                              scene={busyCount > 0 ? "tooling" : "idle"}
+                              dotState={dotState}
+                            />
                             <span className="pp-conv-copy">
                               <span className="pp-conv-top">
                                 <span className="pp-conv-name">{ag.name}</span>
@@ -1822,9 +1900,7 @@ export function AgentWorkspaceWindow({
                                 setChannelId(ch.id);
                               }}
                             >
-                              <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                                <span>{chAgent ? agentCode(chAgent) : "AI"}</span>
-                              </span>
+                              <PartnerAvatar agent={chAgent} size="sm" fallbackLabel="AI" />
                               <span className="pp-conv-copy">
                                 <span className="pp-conv-top">
                                   <span className="pp-conv-name">{ch.title}</span>
@@ -1939,9 +2015,12 @@ export function AgentWorkspaceWindow({
                       <AgentLoading label="正在连接工作区…" />
                     ) : !hasRuns ? (
                       <div className="agent-empty">
-                        <span className="pp-conv-avatar" data-tone={agentTone(primaryAgent ?? secretaryAgent)} aria-hidden="true">
-                          <span>{(primaryAgent ?? secretaryAgent) ? agentCode((primaryAgent ?? secretaryAgent)!) : "AI"}</span>
-                        </span>
+                        <PartnerAvatar
+                          agent={primaryAgent ?? secretaryAgent}
+                          size="hero"
+                          interactive
+                          scene={liveChatScene}
+                        />
                         <h2>
                           {currentChannel && isTopicChannel(currentChannel)
                             ? currentChannel.title
@@ -2026,7 +2105,20 @@ export function AgentWorkspaceWindow({
                               </article>
                             ))}
 
-                            {hasAssistantTurn && (
+                            {hasAssistantTurn && (() => {
+                              const isLiveTurn = run.status === "running"
+                                || run.id === celebratingRunId
+                                || run.id === recentTerminalRunId;
+                              const turnScene = isLiveTurn
+                                ? derivePartnerCompanionScene({
+                                  run,
+                                  cliLogs: logs,
+                                  finalReplyText: combinedReplyText,
+                                  hasVisibleReply: visibleReplies.length > 0,
+                                  justCompleted: run.id === celebratingRunId,
+                                })
+                                : "idle";
+                              return (
                               <div className="agent-reply pp-assistant-turn" aria-label={runAgent?.name ?? "智能体"}>
                                 <RunExecutionTrace
                                   run={run}
@@ -2038,9 +2130,13 @@ export function AgentWorkspaceWindow({
                                   onOpenLink={openExternalLink}
                                   headerLeading={(
                                     <>
-                                      <span className="pp-conv-avatar" data-size="xs" data-tone={agentTone(runAgent)} aria-hidden="true">
-                                        <span>{runAgent ? agentCode(runAgent) : "AI"}</span>
-                                      </span>
+                                      <PartnerAvatar
+                                        agent={runAgent}
+                                        size={isLiveTurn ? "md" : "xs"}
+                                        animated={isLiveTurn}
+                                        scene={turnScene}
+                                        fallbackLabel="AI"
+                                      />
                                       <strong className="pp-assistant-name">{runAgent?.name ?? "智能体"}</strong>
                                     </>
                                   )}
@@ -2122,9 +2218,29 @@ export function AgentWorkspaceWindow({
                                       onClick={() => openMatterXray(matter.task.id)}
                                     >
                                       <div className="pp-inline-matter-head">
-                                        <span className="pp-conv-avatar" data-size="sm" data-tone={agentTone(owner)} aria-hidden="true">
-                                          <span>{owner ? agentCode(owner) : "AI"}</span>
-                                        </span>
+                                        <PartnerAvatar
+                                          agent={owner}
+                                          size="sm"
+                                          animated={
+                                            matter.matterPhase === "running"
+                                            || matter.matterPhase === "planning"
+                                            || matter.matterPhase === "recovering"
+                                            || matter.matterPhase === "finalizing"
+                                            || matter.matterPhase === "needs_boss"
+                                          }
+                                          scene={
+                                            matter.matterPhase === "needs_boss"
+                                              ? "waiting"
+                                              : matter.matterPhase === "planning" || matter.matterPhase === "triaged"
+                                                ? "thinking"
+                                                : matter.matterPhase === "finalizing"
+                                                  ? "responding"
+                                                  : matter.matterPhase === "running" || matter.matterPhase === "recovering"
+                                                    ? "tooling"
+                                                    : "idle"
+                                          }
+                                          fallbackLabel="AI"
+                                        />
                                         <div className="pp-inline-matter-copy">
                                           <span className="pp-row-title">{matter.task.title}</span>
                                           <span className="pp-row-sub">
@@ -2180,7 +2296,8 @@ export function AgentWorkspaceWindow({
                                   </div>
                                 )}
                               </div>
-                            )}
+                              );
+                            })()}
 
                             {run.restartAfter !== undefined && (
                               <div className="agent-restart-divider" role="separator">
