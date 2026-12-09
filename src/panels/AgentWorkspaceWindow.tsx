@@ -1628,17 +1628,6 @@ export function AgentWorkspaceWindow({
             justCompleted: Boolean(celebratingRunId && activeChannelRun?.id === celebratingRunId),
           });
           const headerPartner = primaryAgent ?? secretaryAgent;
-          const liveSceneStatusText =
-            liveChatScene === "typing" ? "正在听…"
-            : liveChatScene === "loading" ? "准备中…"
-            : liveChatScene === "thinking" ? "思考中…"
-            : liveChatScene === "tooling" ? "执行工具中…"
-            : liveChatScene === "responding" ? "回复中…"
-            : liveChatScene === "waiting" ? "等你确认"
-            : liveChatScene === "completed" ? "已完成"
-            : liveChatScene === "failed" ? "遇到一点问题"
-            : liveChatScene === "interrupted" ? "已暂停"
-            : null;
           const handleDotPartnerPoke = () => {
             if (liveChatScene === "thinking" || liveChatScene === "tooling" || liveChatScene === "responding") {
               showDotWhisper("正在加紧处理中，稍等一下就好～");
@@ -2050,38 +2039,6 @@ export function AgentWorkspaceWindow({
 
               <div className="pp-chat-main agent-view" ref={chatMainRef}>
 
-              {hasRuns && headerPartner && (
-                <div className="pp-dot-companion-stage" data-scene={liveChatScene}>
-                  <div className="pp-dot-companion-core">
-                    {dotWhisper && (
-                      <div className="pp-dot-companion-bubble" role="status" data-scene={liveChatScene}>
-                        {dotWhisper}
-                      </div>
-                    )}
-                    <PartnerAvatar
-                      agent={headerPartner}
-                      size="dot"
-                      interactive
-                      scene={liveChatScene}
-                      gazeContainerRef={chatMainRef}
-                      onPetTap={handleDotPartnerPoke}
-                      onPetDoubleClick={() => {
-                        setPartnerConfigMode({ mode: "edit", agentId: headerPartner.id });
-                      }}
-                      title={`点击与 ${headerPartner.name} 互动 · 双击自定义形象`}
-                    />
-                    <div className="pp-dot-companion-meta">
-                      <span className="pp-dot-companion-name">{headerPartner.name}</span>
-                      {liveSceneStatusText && (
-                        <span className="pp-dot-companion-status" data-scene={liveChatScene}>
-                          {liveSceneStatusText}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
               {pendingApprovals.length > 0 && (() => {
                 const topApproval = pendingApprovals[0]!;
                 return (
@@ -2108,7 +2065,38 @@ export function AgentWorkspaceWindow({
                 );
               })()}
 
-              <div className="agent-conversation">
+              <div
+                className="agent-conversation"
+                data-floating-companion={(hasRuns && Boolean(headerPartner)) || undefined}
+              >
+                {hasRuns && headerPartner && (
+                  <div className="pp-dot-companion-stage" data-scene={liveChatScene}>
+                    <div className="pp-dot-companion-core">
+                      <div className="pp-dot-companion-blur-outer" aria-hidden="true" />
+                      <div className="pp-dot-companion-blur-core" aria-hidden="true" />
+                      {dotWhisper && (
+                        <div className="pp-dot-companion-bubble" role="status" data-scene={liveChatScene}>
+                          {dotWhisper}
+                        </div>
+                      )}
+                      <div className="pp-dot-companion-hit">
+                        <PartnerAvatar
+                          agent={headerPartner}
+                          size="dot"
+                          interactive
+                          scene={liveChatScene}
+                          gazeContainerRef={chatMainRef}
+                          onPetTap={handleDotPartnerPoke}
+                          onPetDoubleClick={() => {
+                            setPartnerConfigMode({ mode: "edit", agentId: headerPartner.id });
+                          }}
+                          title={`点击与 ${headerPartner.name} 互动 · 双击自定义形象`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div className="agent-history" ref={historyRef} role="region" aria-label="对话记录" tabIndex={0}
                   onScroll={(event) => {
                     const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
@@ -2245,20 +2233,7 @@ export function AgentWorkspaceWindow({
                               </article>
                             ))}
 
-                            {hasAssistantTurn && (() => {
-                              const isLiveTurn = run.status === "running"
-                                || run.id === celebratingRunId
-                                || run.id === recentTerminalRunId;
-                              const turnScene = isLiveTurn
-                                ? derivePartnerCompanionScene({
-                                  run,
-                                  cliLogs: logs,
-                                  finalReplyText: combinedReplyText,
-                                  hasVisibleReply: visibleReplies.length > 0,
-                                  justCompleted: run.id === celebratingRunId,
-                                })
-                                : "idle";
-                              return (
+                            {hasAssistantTurn && (
                               <div className="agent-reply pp-assistant-turn" aria-label={runAgent?.name ?? "智能体"}>
                                 <RunExecutionTrace
                                   run={run}
@@ -2269,16 +2244,7 @@ export function AgentWorkspaceWindow({
                                   onLoadLogs={loadRunLogs}
                                   onOpenLink={openExternalLink}
                                   headerLeading={(
-                                    <>
-                                      <PartnerAvatar
-                                        agent={runAgent}
-                                        size={isLiveTurn ? "md" : "xs"}
-                                        animated={isLiveTurn}
-                                        scene={turnScene}
-                                        fallbackLabel="AI"
-                                      />
-                                      <strong className="pp-assistant-name">{runAgent?.name ?? "智能体"}</strong>
-                                    </>
+                                    <strong className="pp-assistant-name">{runAgent?.name ?? "智能体"}</strong>
                                   )}
                                 />
 
@@ -2436,8 +2402,7 @@ export function AgentWorkspaceWindow({
                                   </div>
                                 )}
                               </div>
-                              );
-                            })()}
+                            )}
 
                             {run.restartAfter !== undefined && (
                               <div className="agent-restart-divider" role="separator">

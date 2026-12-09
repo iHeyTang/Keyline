@@ -779,6 +779,16 @@ export interface RunUsage {
   model?: string;
 }
 
+export interface LiveRunSummary {
+  id: string;
+  channelId: string;
+  agentId: string;
+  phase: RunPhase;
+  kind: "chat" | "task";
+  backgroundTaskId?: string;
+  startedAt: number;
+}
+
 export interface Run {
   id: string;
   filteredReplyId?: string;

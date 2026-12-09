@@ -1220,8 +1220,8 @@ async fn agent_workspace_open(app: AppHandle, target: Option<Value>) -> Result<(
     }
 }
 
-const DESKTOP_PET_COMPACT_W: f64 = 264.0;
-const DESKTOP_PET_COMPACT_H: f64 = 256.0;
+const DESKTOP_PET_COMPACT_W: f64 = 272.0;
+const DESKTOP_PET_COMPACT_H: f64 = 262.0;
 
 fn emit_desktop_pet_state(app: &AppHandle, visible: bool) {
     let payload = serde_json::json!({ "visible": visible });
