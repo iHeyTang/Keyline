@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -481,4 +481,36 @@ console.log(JSON.stringify({ cwd, prev, leakedMcp }));
   assert.equal(out2.prev, "turn1", "Turn 2 sees file written by Turn 1 in agent workstation");
   assert.equal(out1.leakedMcp, false, "mcp.json never appears in agent cwd or parent");
   assert.equal(out2.leakedMcp, false);
+});
+
+test("agent defaultCwd expands leading tilde paths and clears whitespace-only values", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const org = store.workspace.upsertOrganization({ name: "目录测试空间" });
+  const created = store.workspace.upsertAgent({
+    orgId: org.id,
+    name: "目录测试伙伴",
+    defaultCwd: "~/projects/demo",
+  });
+  assert.equal(created.defaultCwd, join(homedir(), "projects/demo"));
+
+  const homeOnly = store.workspace.upsertAgent({
+    id: created.id,
+    slug: created.slug,
+    orgId: org.id,
+    name: "目录测试伙伴",
+    defaultCwd: "~",
+  });
+  assert.equal(homeOnly.defaultCwd, homedir());
+
+  const cleared = store.workspace.upsertAgent({
+    id: created.id,
+    slug: created.slug,
+    orgId: org.id,
+    name: "目录测试伙伴",
+    defaultCwd: "   ",
+  });
+  assert.equal(cleared.defaultCwd, undefined);
 });

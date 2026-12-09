@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { deriveInternalAgentSlug, resolveMentionToken } from "./agent-mention.ts";
@@ -156,7 +157,13 @@ function assertOptionalPath(value: unknown, label: string): string | null {
   if (typeof value !== "string" || Buffer.byteLength(value) > 2_048 || /[\u0000-\u001F\u007F]/.test(value)) {
     throw new Error(`${label}无效。`);
   }
-  return value.trim();
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return join(homedir(), trimmed.slice(2));
+  }
+  return trimmed;
 }
 
 const SAFE_MCP_SERVER_ID = /^[a-z0-9][a-z0-9_-]{0,47}$/;
