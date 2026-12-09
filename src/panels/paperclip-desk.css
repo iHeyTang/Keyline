@@ -8590,27 +8590,20 @@ button.pp-list-row[aria-selected="true"],
   flex: none;
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: 9px;
-  background: var(--pp-paper-bg);
-  color: var(--keyline-text-primary);
-  box-shadow: 0 0.5px 1.5px rgb(0 0 0 / 5%), 0 0 0 0.5px rgb(0 0 0 / 4.5%);
+  background: #ffffff;
+  box-shadow: 0 1px 2.5px rgb(0 0 0 / 7%), 0 0 0 0.5px rgb(0 0 0 / 6%);
 }
 
-.pp-conn-brand-icon[data-platform="feishu"] {
-  background: color-mix(in srgb, #3370ff 10%, var(--pp-paper-bg));
-  color: #245bdb;
-}
-
-.pp-conn-brand-icon[data-platform="dingtalk"] {
-  background: color-mix(in srgb, #007fff 10%, var(--pp-paper-bg));
-  color: #0066dc;
-}
-
-.pp-conn-brand-icon[data-platform="reddit"] {
-  background: color-mix(in srgb, #ff4500 10%, var(--pp-paper-bg));
-  color: #d93a00;
+.pp-conn-brand-img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+  user-select: none;
 }
 
 .pp-conn-tile-titles {
@@ -8765,6 +8758,187 @@ button.pp-list-row[aria-selected="true"],
   flex: none;
 }
 
+/* Connector Onboarding Modal (QR-first + Progressive Disclosure) */
+.pp-conn-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 440px;
+  max-width: 520px;
+}
+
+.pp-conn-modal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pp-conn-modal-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pp-conn-qr-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 20px 16px 14px;
+  border-radius: 12px;
+  background: var(--pp-surface-subtle);
+}
+
+.pp-conn-qr-frame {
+  width: 204px;
+  height: 204px;
+  padding: 10px;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 2px 12px rgb(0 0 0 / 7%), 0 0 0 0.5px rgb(0 0 0 / 6%);
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+}
+
+.pp-conn-qr-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 4px;
+}
+
+.pp-conn-qr-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  padding: 12px;
+  font-size: 12.5px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-conn-qr-ok {
+  color: #15803d;
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-conn-qr-check {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: color-mix(in srgb, #16a34a 14%, transparent);
+  color: #16a34a;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.pp-conn-qr-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.pp-conn-qr-lead {
+  margin: 0;
+  font-size: 13px;
+  color: var(--keyline-text-primary);
+  line-height: 1.45;
+}
+
+.pp-conn-qr-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-conn-qr-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--keyline-accent);
+  animation: pp-qr-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pp-qr-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+.pp-conn-qr-code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--pp-paper-bg);
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-conn-qr-foot {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-conn-qr-foot .pp-set-inline-btn[data-active="true"] {
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pp-conn-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pp-conn-full-input {
+  width: 100%;
+}
+
+.pp-conn-feedback {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  background: rgb(239 68 68 / 10%);
+  color: #dc2626;
+}
+
+.pp-conn-feedback[data-ok="true"] {
+  background: rgb(16 185 129 / 10%);
+  color: #059669;
+}
+
+.pp-conn-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.pp-conn-modal-actions-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 @media (prefers-color-scheme: dark) {
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mcp-item,
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-cwd-card,
@@ -8779,20 +8953,9 @@ button.pp-list-row[aria-selected="true"],
     background: rgb(255 255 255 / 8%);
     box-shadow: 0 4px 14px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 12%);
   }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-conn-brand-icon[data-platform="feishu"] {
-    background: rgb(51 112 255 / 20%);
-    color: #7ca8ff;
-    box-shadow: none;
-  }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-conn-brand-icon[data-platform="dingtalk"] {
-    background: rgb(0 127 255 / 20%);
-    color: #6ab7ff;
-    box-shadow: none;
-  }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-conn-brand-icon[data-platform="reddit"] {
-    background: rgb(255 69 0 / 20%);
-    color: #ff8054;
-    box-shadow: none;
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-conn-brand-icon {
+    background: rgb(255 255 255 / 95%);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
   }
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-conn-tile-cta {
     background: rgb(255 255 255 / 9%);
@@ -8806,6 +8969,12 @@ button.pp-list-row[aria-selected="true"],
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-conn-tile-tag {
     background: rgb(255 255 255 / 6%);
     box-shadow: none;
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-conn-feedback[data-ok="true"] {
+    color: #4ade80;
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-conn-feedback[data-ok="false"] {
+    color: #f87171;
   }
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-cwd-icon,
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-cwd-badge:not([data-pending="true"]),
@@ -8846,22 +9015,9 @@ button.pp-list-row[aria-selected="true"],
   box-shadow: 0 4px 14px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 12%);
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-conn-brand-icon[data-platform="feishu"] {
-  background: rgb(51 112 255 / 20%);
-  color: #7ca8ff;
-  box-shadow: none;
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-conn-brand-icon[data-platform="dingtalk"] {
-  background: rgb(0 127 255 / 20%);
-  color: #6ab7ff;
-  box-shadow: none;
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-conn-brand-icon[data-platform="reddit"] {
-  background: rgb(255 69 0 / 20%);
-  color: #ff8054;
-  box-shadow: none;
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-conn-brand-icon {
+  background: rgb(255 255 255 / 95%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-conn-tile-cta {
@@ -8878,6 +9034,14 @@ button.pp-list-row[aria-selected="true"],
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-conn-tile-tag {
   background: rgb(255 255 255 / 6%);
   box-shadow: none;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-conn-feedback[data-ok="true"] {
+  color: #4ade80;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-conn-feedback[data-ok="false"] {
+  color: #f87171;
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-cwd-icon,

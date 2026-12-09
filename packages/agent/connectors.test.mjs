@@ -14,6 +14,7 @@ import {
 import { parseFeishuReceiveEvent } from "./connectors/plugins/feishu-plugin.ts";
 import { parseDingTalkBotCallback } from "./connectors/plugins/dingtalk-plugin.ts";
 import { parseRedditAtomFeed } from "./connectors/plugins/reddit-plugin.ts";
+import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
 import { AgentEngine } from "./engine.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
@@ -782,5 +783,109 @@ describe("Partner Multi-Platform Connectors", () => {
       store.close();
       await mockServer.close();
     }
+  });
+
+  it("handles Feishu and DingTalk QR device-authorization onboarding end to end", async () => {
+    const feishuCalls = [];
+    const mockFeishuFetch = async (url, init) => {
+      const body = String(init?.body ?? "");
+      feishuCalls.push({ url: String(url), body });
+      if (body.includes("action=init")) {
+        return new Response(JSON.stringify({ supported_auth_methods: ["client_secret"] }), { status: 200 });
+      }
+      if (body.includes("action=begin")) {
+        return new Response(JSON.stringify({
+          device_code: "dev_fs_123",
+          verification_uri_complete: "https://accounts.feishu.cn/oauth/v1/device?user_code=FS123",
+          interval: 4,
+          expire_in: 600,
+        }), { status: 200 });
+      }
+      if (body.includes("action=poll")) {
+        const pollCount = feishuCalls.filter((c) => c.body.includes("action=poll")).length;
+        if (pollCount === 1) {
+          return new Response(JSON.stringify({ error: "authorization_pending" }), { status: 400 });
+        }
+        if (pollCount === 2) {
+          return new Response(JSON.stringify({ error: "slow_down" }), { status: 400 });
+        }
+        return new Response(JSON.stringify({
+          client_id: "cli_qr_created_1",
+          client_secret: "sec_qr_created_1",
+          user_info: { open_id: "ou_owner_qr_1", tenant_brand: "feishu" },
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const feishuQr = new QrOnboardingService(mockFeishuFetch);
+    const fsStart = await feishuQr.begin({ platform: "feishu", feishuRegion: "feishu" });
+    assert.equal(fsStart.platform, "feishu");
+    assert.match(fsStart.verificationUri, /from=onboard/);
+    assert.equal(fsStart.intervalSeconds, 4);
+
+    let savedFeishuPayload = null;
+    const upsertMock = async (payload) => {
+      savedFeishuPayload = payload;
+      return { endpoint: { id: "ep-1" }, binding: { id: "bd-1" }, channelCount: 0, undigestedCount: 0 };
+    };
+    const p1 = await feishuQr.poll({ sessionId: fsStart.sessionId, agentId: "ag-1", agentName: "幕僚长" }, upsertMock);
+    assert.equal(p1.status, "pending");
+    const p2 = await feishuQr.poll({ sessionId: fsStart.sessionId, agentId: "ag-1", agentName: "幕僚长" }, upsertMock);
+    assert.equal(p2.status, "pending");
+    assert.equal(p2.intervalSeconds, 9);
+    const p3 = await feishuQr.poll({ sessionId: fsStart.sessionId, agentId: "ag-1", agentName: "幕僚长" }, upsertMock);
+    assert.equal(p3.status, "success");
+    assert.equal(savedFeishuPayload.externalAppId, "cli_qr_created_1");
+    assert.equal(savedFeishuPayload.secrets.appSecret, "sec_qr_created_1");
+    assert.deepEqual(savedFeishuPayload.scope.ownerCanonicalIds, ["ou_owner_qr_1"]);
+    assert.equal(savedFeishuPayload.scope.dmPolicy, "owner_only");
+
+    // DingTalk QR Device Flow
+    let dtPolls = 0;
+    const mockDingtalkFetch = async (url) => {
+      const target = String(url);
+      if (target.endsWith("/app/registration/init")) {
+        return new Response(JSON.stringify({ errcode: 0, errmsg: "ok", nonce: "nr_123" }), { status: 200 });
+      }
+      if (target.endsWith("/app/registration/begin")) {
+        return new Response(JSON.stringify({
+          errcode: 0,
+          device_code: "dev_dt_123",
+          verification_uri_complete: "https://oapi.dingtalk.com/app/reg?code=DT123",
+          interval: 3,
+          expires_in: 300,
+        }), { status: 200 });
+      }
+      if (target.endsWith("/app/registration/poll")) {
+        dtPolls += 1;
+        if (dtPolls === 1) {
+          return new Response(JSON.stringify({ errcode: 0, status: "WAITING" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          errcode: 0,
+          status: "SUCCESS",
+          client_id: "ding_qr_app_1",
+          client_secret: "ding_qr_sec_1",
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const dtQr = new QrOnboardingService(mockDingtalkFetch);
+    const dtStart = await dtQr.begin({ platform: "dingtalk" });
+    assert.equal(dtStart.verificationUri, "https://oapi.dingtalk.com/app/reg?code=DT123");
+
+    let savedDtPayload = null;
+    const dtUpsert = async (payload) => {
+      savedDtPayload = payload;
+      return { endpoint: { id: "ep-dt" }, binding: { id: "bd-dt" }, channelCount: 0, undigestedCount: 0 };
+    };
+    const dtP1 = await dtQr.poll({ sessionId: dtStart.sessionId, agentId: "ag-1", agentName: "幕僚长" }, dtUpsert);
+    assert.equal(dtP1.status, "pending");
+    const dtP2 = await dtQr.poll({ sessionId: dtStart.sessionId, agentId: "ag-1", agentName: "幕僚长" }, dtUpsert);
+    assert.equal(dtP2.status, "success");
+    assert.equal(savedDtPayload.externalAppId, "ding_qr_app_1");
+    assert.equal(savedDtPayload.secrets.clientSecret, "ding_qr_sec_1");
   });
 });
