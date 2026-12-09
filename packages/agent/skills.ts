@@ -12,10 +12,11 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { parseDocument } from "yaml";
 import {
   boundText,
@@ -23,6 +24,7 @@ import {
   type SkillPackageFile,
   type SkillPackageFileContent,
   type SkillResourceSummary,
+  type SkillUpstreamSource,
 } from "./protocol.ts";
 
 export interface AgentSkill {
@@ -40,6 +42,8 @@ export interface AgentSkill {
   resourceSummary: SkillResourceSummary;
   /** Sorted relative file list inside the skill package. */
   files: SkillPackageFile[];
+  /** Upstream GitHub/Git provenance & update tracking metadata, when installed from Git or curated presets. */
+  upstream?: SkillUpstreamSource;
 }
 
 const MAX_SKILL_BYTES = 64 * 1024;
@@ -63,6 +67,7 @@ const IGNORED_PACKAGE_ENTRIES = new Set([
   "__pycache__",
   ".venv",
   ".keyline-managed",
+  ".keyline-source.json",
 ]);
 
 const BINARY_EXTENSIONS = new Set([
@@ -237,6 +242,40 @@ export function scanSkillPackageDirectory(
   return { canonicalRoot, files, totalBytes };
 }
 
+/**
+ * Computes a deterministic SHA-256 digest over all tracked files (relative path, executable flag,
+ * and raw bytes) inside a skill package directory so local modifications can be detected accurately.
+ */
+export function computeSkillPackageContentHash(dirPath: string): string {
+  const scanned = scanSkillPackageDirectory(dirPath);
+  const hash = createHash("sha256");
+  for (const file of scanned.files) {
+    const abs = join(scanned.canonicalRoot, file.relativePath);
+    const bytes = readFileSync(abs);
+    hash.update(file.relativePath);
+    hash.update("\0");
+    hash.update(file.executable ? "x" : "f");
+    hash.update("\0");
+    hash.update(String(bytes.length));
+    hash.update("\0");
+    hash.update(bytes);
+    hash.update("\n");
+  }
+  return hash.digest("hex");
+}
+
+/**
+ * Resolves the bundled curated-skills directory relative to the current module
+ * (works both in source/test mode and in bundled `raycast-runtime/agent-runner.mjs`).
+ */
+export function resolveDefaultCuratedSkillsDir(): string | undefined {
+  try {
+    const candidate = join(dirname(fileURLToPath(import.meta.url)), "curated-skills");
+    if (existsSync(join(candidate, "manifest.json"))) return candidate;
+  } catch { /* ignore */ }
+  return undefined;
+}
+
 function resolveSafeSkillSubpath(packageDir: string, rawRelativePath: string): { canonicalRoot: string; targetPath: string; relativePath: string } {
   const canonicalRoot = realpathSync(packageDir);
   const trimmed = rawRelativePath.trim().replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
@@ -397,6 +436,34 @@ function parseSkill(markdown: unknown, source: AgentSkill["source"]): AgentSkill
   };
 }
 
+/**
+ * Safely extracts basic metadata from a remote SKILL.md without throwing on malformed entries.
+ */
+export function parseSkillFrontmatterPreview(
+  markdown: string,
+): { id: string; name: string; description: string; license?: string } | null {
+  try {
+    const parsed = parseSkill(markdown, "custom");
+    let license: string | undefined;
+    const match = markdown.replace(/^\uFEFF/u, "").replaceAll("\r\n", "\n").match(/^---\n([\s\S]*?)\n---(?:\n|$)/u);
+    if (match) {
+      const doc = parseDocument(match[1]!);
+      const raw = doc.toJS();
+      if (raw && typeof raw === "object" && typeof (raw as Record<string, unknown>).license === "string") {
+        license = String((raw as Record<string, unknown>).license).trim() || undefined;
+      }
+    }
+    return {
+      id: parsed.id,
+      name: parsed.name,
+      description: parsed.description,
+      ...(license ? { license } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 // The desktop bundler embeds the documents. Source-level Node tests read the same files.
 declare const KEYLINE_BUILTIN_SKILLS: string[];
 const documents = typeof KEYLINE_BUILTIN_SKILLS !== "undefined" ? KEYLINE_BUILTIN_SKILLS :
@@ -408,16 +475,101 @@ const builtins = new Map(documents.map((text) => {
 
 type SkillRow = { id: string; name: string | null; description: string | null; instructions: string | null; enabled: number };
 
+type SkillSourceRow = {
+  skill_id: string;
+  kind: "github" | "git";
+  repo_url: string;
+  repo_slug: string | null;
+  ref: string;
+  subpath: string;
+  installed_tree_sha: string;
+  installed_commit_sha: string;
+  installed_commit_message: string | null;
+  installed_updated_at: string | null;
+  installed_content_hash: string;
+  installed_at: number;
+  upstream_tree_sha: string | null;
+  upstream_commit_sha: string | null;
+  upstream_commit_message: string | null;
+  upstream_updated_at: string | null;
+  last_checked_at: number | null;
+  last_check_error: string | null;
+  license: string | null;
+  bundled_preset: number;
+};
+
+export interface SkillUpstreamSourceInput {
+  kind: "github" | "git";
+  repoUrl: string;
+  repoSlug?: string;
+  ref: string;
+  subpath: string;
+  installedTreeSha: string;
+  installedCommitSha: string;
+  installedCommitMessage?: string;
+  installedUpdatedAt?: string;
+  installedContentHash: string;
+  installedAt?: number;
+  license?: string;
+  bundledPreset?: boolean;
+}
+
+interface CuratedPresetManifestEntry {
+  id: string;
+  repoSlug: string;
+  repoUrl: string;
+  ref: string;
+  subpath: string;
+  treeSha: string;
+  commitSha: string;
+  commitMessage?: string;
+  updatedAt?: string;
+  license?: string;
+}
+
 export class SkillStore {
+  private readonly curatedSkillsDir?: string;
+
   constructor(
     private readonly db: DatabaseSync,
     readonly skillsDir?: string,
-  ) {}
+    options?: { curatedSkillsDir?: string },
+  ) {
+    this.curatedSkillsDir = options?.curatedSkillsDir;
+  }
 
   initialize() {
     // NULL document fields store only a preference for a bundled skill, whose text ships with Keyline.
     this.db.exec(`CREATE TABLE IF NOT EXISTS agent_skills (
       id TEXT PRIMARY KEY, name TEXT, description TEXT, instructions TEXT, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
+    ) STRICT`);
+
+    this.db.exec(`CREATE TABLE IF NOT EXISTS agent_skill_sources (
+      skill_id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK(kind IN ('github', 'git')),
+      repo_url TEXT NOT NULL,
+      repo_slug TEXT,
+      ref TEXT NOT NULL,
+      subpath TEXT NOT NULL,
+      installed_tree_sha TEXT NOT NULL,
+      installed_commit_sha TEXT NOT NULL,
+      installed_commit_message TEXT,
+      installed_updated_at TEXT,
+      installed_content_hash TEXT NOT NULL,
+      installed_at INTEGER NOT NULL,
+      upstream_tree_sha TEXT,
+      upstream_commit_sha TEXT,
+      upstream_commit_message TEXT,
+      upstream_updated_at TEXT,
+      last_checked_at INTEGER,
+      last_check_error TEXT,
+      license TEXT,
+      bundled_preset INTEGER NOT NULL DEFAULT 0 CHECK(bundled_preset IN (0, 1))
+    ) STRICT`);
+
+    this.db.exec(`CREATE TABLE IF NOT EXISTS agent_skill_seeded (
+      skill_id TEXT PRIMARY KEY,
+      seeded_at INTEGER NOT NULL
     ) STRICT`);
 
     if (this.skillsDir) {
@@ -434,6 +586,240 @@ export class SkillStore {
           description: row.description || "",
           instructions: row.instructions,
         });
+      }
+
+      this.seedCuratedPresets();
+    }
+  }
+
+  private seedCuratedPresets() {
+    if (!this.skillsDir || !this.curatedSkillsDir) return;
+    const manifestPath = join(this.curatedSkillsDir, "manifest.json");
+    if (!existsSync(manifestPath)) return;
+    let entries: CuratedPresetManifestEntry[] = [];
+    try {
+      const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+      if (Array.isArray(parsed)) entries = parsed as CuratedPresetManifestEntry[];
+    } catch {
+      return;
+    }
+
+    const now = Date.now();
+    for (const entry of entries) {
+      if (!entry?.id || !validId.test(entry.id) || builtins.has(entry.id)) continue;
+      const alreadySeeded = this.db
+        .prepare("SELECT 1 FROM agent_skill_seeded WHERE skill_id = ?")
+        .get(entry.id);
+      if (alreadySeeded) continue;
+
+      const existing = this.db
+        .prepare("SELECT id FROM agent_skills WHERE id = ?")
+        .get(entry.id);
+      if (existing) {
+        this.db.prepare("INSERT OR IGNORE INTO agent_skill_seeded (skill_id, seeded_at) VALUES (?, ?)")
+          .run(entry.id, now);
+        continue;
+      }
+
+      const sourceDir = join(this.curatedSkillsDir, entry.id);
+      if (!existsSync(sourceDir)) continue;
+      try {
+        const imported = this.importDirectory(sourceDir, false);
+        if (!("conflict" in imported) && imported.packageDir) {
+          const contentHash = computeSkillPackageContentHash(imported.packageDir);
+          this.setUpstreamSource(imported.id, {
+            kind: "github",
+            repoUrl: entry.repoUrl,
+            repoSlug: entry.repoSlug,
+            ref: entry.ref,
+            subpath: entry.subpath,
+            installedTreeSha: entry.treeSha,
+            installedCommitSha: entry.commitSha,
+            installedCommitMessage: entry.commitMessage,
+            installedUpdatedAt: entry.updatedAt,
+            installedContentHash: contentHash,
+            installedAt: now,
+            license: entry.license,
+            bundledPreset: true,
+          });
+        }
+        this.db.prepare("INSERT OR IGNORE INTO agent_skill_seeded (skill_id, seeded_at) VALUES (?, ?)")
+          .run(entry.id, now);
+      } catch {
+        // Non-fatal: skip broken preset entry without blocking startup
+      }
+    }
+  }
+
+  private rowToUpstream(row: SkillSourceRow, packageDir?: string): SkillUpstreamSource {
+    let localModified = false;
+    if (packageDir && existsSync(packageDir)) {
+      try {
+        const currentHash = computeSkillPackageContentHash(packageDir);
+        localModified = currentHash !== row.installed_content_hash;
+      } catch {
+        localModified = false;
+      }
+    }
+    const updateAvailable = Boolean(
+      row.upstream_tree_sha && row.upstream_tree_sha !== row.installed_tree_sha,
+    );
+    return {
+      kind: row.kind,
+      repoUrl: row.repo_url,
+      ...(row.repo_slug ? { repoSlug: row.repo_slug } : {}),
+      ref: row.ref,
+      subpath: row.subpath,
+      installedTreeSha: row.installed_tree_sha,
+      installedCommitSha: row.installed_commit_sha,
+      ...(row.installed_commit_message ? { installedCommitMessage: row.installed_commit_message } : {}),
+      ...(row.installed_updated_at ? { installedUpdatedAt: row.installed_updated_at } : {}),
+      installedContentHash: row.installed_content_hash,
+      installedAt: row.installed_at,
+      ...(row.upstream_tree_sha ? { upstreamTreeSha: row.upstream_tree_sha } : {}),
+      ...(row.upstream_commit_sha ? { upstreamCommitSha: row.upstream_commit_sha } : {}),
+      ...(row.upstream_commit_message ? { upstreamCommitMessage: row.upstream_commit_message } : {}),
+      ...(row.upstream_updated_at ? { upstreamUpdatedAt: row.upstream_updated_at } : {}),
+      ...(row.last_checked_at !== null ? { lastCheckedAt: row.last_checked_at } : {}),
+      ...(row.last_check_error ? { lastCheckError: row.last_check_error } : {}),
+      ...(row.license ? { license: row.license } : {}),
+      ...(row.bundled_preset ? { bundledPreset: true } : {}),
+      updateAvailable,
+      localModified,
+    };
+  }
+
+  getUpstreamSource(id: string): SkillUpstreamSource | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM agent_skill_sources WHERE skill_id = ?")
+      .get(id) as SkillSourceRow | undefined;
+    if (!row) return undefined;
+    return this.rowToUpstream(row, this.skillDirPath(id));
+  }
+
+  listUpstreamSources(): Map<string, SkillUpstreamSource> {
+    const rows = this.db
+      .prepare("SELECT * FROM agent_skill_sources")
+      .all() as unknown as SkillSourceRow[];
+    const map = new Map<string, SkillUpstreamSource>();
+    for (const row of rows) {
+      map.set(row.skill_id, this.rowToUpstream(row, this.skillDirPath(row.skill_id)));
+    }
+    return map;
+  }
+
+  setUpstreamSource(id: string, input: SkillUpstreamSourceInput): void {
+    const now = input.installedAt ?? Date.now();
+    this.db.prepare(`
+      INSERT INTO agent_skill_sources (
+        skill_id, kind, repo_url, repo_slug, ref, subpath,
+        installed_tree_sha, installed_commit_sha, installed_commit_message, installed_updated_at,
+        installed_content_hash, installed_at,
+        upstream_tree_sha, upstream_commit_sha, upstream_commit_message, upstream_updated_at,
+        last_checked_at, last_check_error, license, bundled_preset
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+      ON CONFLICT(skill_id) DO UPDATE SET
+        kind=excluded.kind,
+        repo_url=excluded.repo_url,
+        repo_slug=excluded.repo_slug,
+        ref=excluded.ref,
+        subpath=excluded.subpath,
+        installed_tree_sha=excluded.installed_tree_sha,
+        installed_commit_sha=excluded.installed_commit_sha,
+        installed_commit_message=excluded.installed_commit_message,
+        installed_updated_at=excluded.installed_updated_at,
+        installed_content_hash=excluded.installed_content_hash,
+        installed_at=excluded.installed_at,
+        upstream_tree_sha=excluded.upstream_tree_sha,
+        upstream_commit_sha=excluded.upstream_commit_sha,
+        upstream_commit_message=excluded.upstream_commit_message,
+        upstream_updated_at=excluded.upstream_updated_at,
+        last_checked_at=excluded.last_checked_at,
+        last_check_error=NULL,
+        license=COALESCE(excluded.license, agent_skill_sources.license),
+        bundled_preset=excluded.bundled_preset
+    `).run(
+      id,
+      input.kind,
+      input.repoUrl,
+      input.repoSlug ?? null,
+      input.ref,
+      input.subpath,
+      input.installedTreeSha,
+      input.installedCommitSha,
+      input.installedCommitMessage ?? null,
+      input.installedUpdatedAt ?? null,
+      input.installedContentHash,
+      now,
+      input.installedTreeSha,
+      input.installedCommitSha,
+      input.installedCommitMessage ?? null,
+      input.installedUpdatedAt ?? null,
+      now,
+      input.license ?? null,
+      input.bundledPreset ? 1 : 0,
+    );
+
+    const dir = this.skillDirPath(id);
+    if (dir && existsSync(dir)) {
+      try {
+        writeFileSync(
+          join(dir, ".keyline-source.json"),
+          JSON.stringify({
+            kind: input.kind,
+            repoUrl: input.repoUrl,
+            repoSlug: input.repoSlug,
+            ref: input.ref,
+            subpath: input.subpath,
+            installedTreeSha: input.installedTreeSha,
+            installedCommitSha: input.installedCommitSha,
+            installedAt: now,
+            license: input.license,
+          }, null, 2) + "\n",
+          { encoding: "utf8", mode: 0o600 },
+        );
+      } catch { /* non-fatal informational mirror */ }
+    }
+  }
+
+  updateUpstreamCheck(
+    id: string,
+    patch: {
+      upstreamTreeSha?: string;
+      upstreamCommitSha?: string;
+      upstreamCommitMessage?: string;
+      upstreamUpdatedAt?: string;
+      lastCheckedAt: number;
+      lastCheckError?: string | null;
+    },
+  ): void {
+    this.db.prepare(`
+      UPDATE agent_skill_sources
+      SET upstream_tree_sha = COALESCE(?, upstream_tree_sha),
+          upstream_commit_sha = COALESCE(?, upstream_commit_sha),
+          upstream_commit_message = COALESCE(?, upstream_commit_message),
+          upstream_updated_at = COALESCE(?, upstream_updated_at),
+          last_checked_at = ?,
+          last_check_error = ?
+      WHERE skill_id = ?
+    `).run(
+      patch.upstreamTreeSha ?? null,
+      patch.upstreamCommitSha ?? null,
+      patch.upstreamCommitMessage ?? null,
+      patch.upstreamUpdatedAt ?? null,
+      patch.lastCheckedAt,
+      patch.lastCheckError ?? null,
+      id,
+    );
+  }
+
+  clearUpstreamSource(id: string): void {
+    this.db.prepare("DELETE FROM agent_skill_sources WHERE skill_id = ?").run(id);
+    const dir = this.skillDirPath(id);
+    if (dir) {
+      const marker = join(dir, ".keyline-source.json");
+      if (existsSync(marker)) {
+        try { rmSync(marker, { force: true }); } catch { /* ignore */ }
       }
     }
   }
@@ -501,6 +887,7 @@ export class SkillStore {
       }
       try {
         const scanned = scanSkillPackageDirectory(dir);
+        const upstream = this.getUpstreamSource(row.id);
         return {
           id: row.id,
           name,
@@ -512,12 +899,14 @@ export class SkillStore {
           fileCount: scanned.files.length,
           resourceSummary: summarizeSkillFiles(scanned.files),
           files: scanned.files,
+          ...(upstream ? { upstream } : {}),
         };
       } catch {
         // Fallback to single doc metadata below
       }
     }
 
+    const upstream = this.getUpstreamSource(row.id);
     return {
       id: row.id,
       name,
@@ -527,6 +916,7 @@ export class SkillStore {
       enabled,
       ...(dir ? { packageDir: dir } : {}),
       ...makeSingleDocMeta(instructions),
+      ...(upstream ? { upstream } : {}),
     };
   }
 
@@ -895,6 +1285,7 @@ export class SkillStore {
     if (!this.db.prepare("DELETE FROM agent_skills WHERE id=? AND instructions IS NOT NULL").run(id).changes) {
       throw new Error("没有找到这个技能。");
     }
+    this.db.prepare("DELETE FROM agent_skill_sources WHERE skill_id = ?").run(id);
     const dir = this.skillDirPath(id);
     if (dir && existsSync(dir)) {
       try {

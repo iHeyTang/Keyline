@@ -39,6 +39,76 @@
   color: var(--keyline-accent);
 }
 
+.skill-pkg-badge-update {
+  background: color-mix(in srgb, var(--keyline-accent) 14%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent) 34%, transparent);
+  color: var(--keyline-accent);
+}
+
+.skill-pkg-badge-warn {
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, #f59e0b 35%, transparent);
+  color: color-mix(in srgb, #d97706 78%, var(--keyline-text-primary));
+}
+
+.skill-pkg-upstream {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  margin-block-end: 10px;
+  border: 0.5px solid var(--keyline-surface-border);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--keyline-surface-control) 55%, transparent);
+}
+
+.skill-pkg-upstream.is-outdated {
+  border-color: color-mix(in srgb, var(--keyline-accent) 32%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 7%, var(--keyline-surface-card));
+}
+
+.skill-pkg-upstream-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.skill-pkg-upstream-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.skill-pkg-upstream-repo {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--keyline-text-primary);
+}
+
+.skill-pkg-upstream-meta,
+.skill-pkg-upstream-checked {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+.skill-pkg-upstream-commit {
+  font-size: 11.5px;
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-pkg-upstream-err {
+  font-size: 11px;
+  color: var(--keyline-error, #d93025);
+}
+
 .skill-pkg-dir {
   margin-inline-start: auto;
   max-inline-size: 260px;

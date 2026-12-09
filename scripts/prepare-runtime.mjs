@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -107,6 +107,12 @@ for (const output of compiled.flatMap((result) => result.outputFiles)) {
   renameSync(temporary, output.path);
 }
 rmSync(path.join(resources, "agent-tool-runner.mjs"), { force: true });
+const curatedSkillsSrc = path.join("packages", "agent", "curated-skills");
+const curatedSkillsDest = path.join(resources, "curated-skills");
+rmSync(curatedSkillsDest, { recursive: true, force: true });
+if (existsSync(curatedSkillsSrc)) {
+  cpSync(curatedSkillsSrc, curatedSkillsDest, { recursive: true, force: true });
+}
 
 const packages = new Set(["node_modules/tinyld"]);
 for (const input of compiled.flatMap((result) => Object.keys(result.metafile.inputs))) {
