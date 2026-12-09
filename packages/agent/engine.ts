@@ -1530,16 +1530,43 @@ export class AgentEngine {
         return this.moveToBackground(validation(args.runId, "运行标识", 64));
       case "background_stop": {
         const id = validation(args.taskId, "任务标识", 64);
+        const task = this.store.backgroundDetail(id).task;
+        const stoppedRunIds: string[] = [];
         const running = [...this.backgroundRuns.values()].find((run) => run.backgroundTaskId === id);
         if (running) {
           this.stopRun(running);
-          return { runId: running.id };
+          stoppedRunIds.push(running.id);
         }
-        if (this.store.backgroundDetail(id).task.status === "queued") {
+        let stoppedQueued = false;
+        if (task.status === "queued") {
           this.store.stopQueuedBackgroundTask(id);
-          this.publish(this.snapshot());
+          stoppedQueued = true;
         }
-        return null;
+        if (task.taskKind === "matter") {
+          const children = this.store.background.listSubtasksForMatter(id, true);
+          const childIdSet = new Set(children.map((c) => c.id));
+          for (const run of this.backgroundRuns.values()) {
+            if (run.backgroundTaskId && childIdSet.has(run.backgroundTaskId)) {
+              this.stopRun(run);
+              stoppedRunIds.push(run.id);
+            }
+          }
+          for (const child of children) {
+            if (child.status === "queued") {
+              this.store.stopQueuedBackgroundTask(child.id);
+              stoppedQueued = true;
+            }
+          }
+          if (stoppedRunIds.length === 0 && (stoppedQueued || (task.matterPhase && task.matterPhase !== "completed" && task.matterPhase !== "cancelled"))) {
+            this.store.updateMatterMeta(id, {
+              matterPhase: "cancelled",
+              bossSummary: task.status === "completed" ? "已停止当前跟进" : "已停止该事项",
+            });
+            stoppedQueued = true;
+          }
+        }
+        if (stoppedQueued) this.publish(this.snapshot());
+        return stoppedRunIds.length > 0 ? { runId: stoppedRunIds[0] } : null;
       }
       case "background_retry":
         this.store.retryBackgroundTask(validation(args.taskId, "任务标识", 64));
@@ -3748,6 +3775,21 @@ export class AgentEngine {
           "   - 调用 team_list_agents 随时查看当前所有可用智能体的最新状态与负载。",
           "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏；需要读取附件压缩包或二进制文件时直接调用 artifact_materialize 落盘到工作区或共享目录。",
           "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的智能体；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
+          "当前可用智能体列表：\n" + rosterLines.join("\n"),
+        ];
+      }
+      if (task?.taskKind === "followup") {
+        const rootTask = task.rootTaskId ? this.store.background.findTask(task.rootTaskId) : undefined;
+        return [
+          ...orgPrefix,
+          ...snippetProtocol,
+          ...provisionProtocol,
+          `【任务跟进协议】你是任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}）的负责人，用户刚刚在该任务下发来新的跟进消息或补充要求。`,
+          "请基于该任务的原始目标、上一轮进展、工作区文件与关联文档，直接响应用户的最新要求并输出清晰的跟进回复：",
+          "1. 若凭你自身能力即可直接完成，请执行并直接输出更新后的结论或交付结果；",
+          "2. 若需要拆分子任务、邀请其他伙伴协作或调整既有步骤，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask；",
+          "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）更新到文档侧栏；",
+          "4. 仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报决策卡。",
           "当前可用智能体列表：\n" + rosterLines.join("\n"),
         ];
       }

@@ -42,7 +42,7 @@ export type AgentMemoryMode = "shared_global" | "private_only" | "read_global_wr
 export type ChannelKind = "direct" | "team";
 export type ChannelRole = "leader" | "worker" | "reviewer";
 export type ChannelSessionStatus = "active" | "reset" | "expired";
-export type TaskKind = "matter" | "subtask" | "review" | "recovery";
+export type TaskKind = "matter" | "subtask" | "review" | "recovery" | "followup";
 export type MatterPhase =
   | "triaged"
   | "planning"
@@ -1085,7 +1085,7 @@ export interface MatterEdge {
 
 export interface MatterTimelineItem {
   id: string;
-  kind: "mail" | "review" | "decision" | "subtask_event";
+  kind: "mail" | "review" | "decision" | "subtask_event" | "followup";
   at: number;
   taskId?: string;
   fromAgentId?: string;
