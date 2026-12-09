@@ -32,6 +32,7 @@ import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsV
 import { MatterXrayView } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { ChatConversationStage } from "./CompanionStageTransition";
 import {
   formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
 } from "./DocumentSidebar";
@@ -506,6 +507,11 @@ export function AgentWorkspaceWindow({
       trackedRunningIdRef.current = runningRun?.id ?? null;
       setCelebratingRunId(null);
       setRecentTerminalRunId(null);
+      setDotWhisper(null);
+      if (dotWhisperTimerRef.current !== null) {
+        window.clearTimeout(dotWhisperTimerRef.current);
+        dotWhisperTimerRef.current = null;
+      }
       return;
     }
     const prevRunningId = trackedRunningIdRef.current;
@@ -1627,7 +1633,28 @@ export function AgentWorkspaceWindow({
             composerHasText: Boolean(activeDraft.text.trim()),
             justCompleted: Boolean(celebratingRunId && activeChannelRun?.id === celebratingRunId),
           });
-          const headerPartner = primaryAgent ?? secretaryAgent;
+          const snapshotChannel = bundle.snapshot.channelId
+            ? bundle.channels.find((ch) => ch.id === bundle.snapshot.channelId)
+            : undefined;
+          const stageChannel = snapshotChannel ?? currentChannel;
+          const stagePrimaryAgent = stageChannel?.primaryAgentId
+            ? agentsById.get(stageChannel.primaryAgentId)
+            : undefined;
+          const stagePartner = stagePrimaryAgent ?? secretaryAgent;
+          const stageChannelId = stageChannel?.id ?? channelId;
+          const stageRailOrderIndex = (() => {
+            if (stageChannel) {
+              const extIdx = externalChannels.findIndex((ch) => ch.id === stageChannel.id);
+              if (extIdx >= 0) return directChatAgents.length + extIdx;
+              const topicIdx = localTopicChannels.findIndex((ch) => ch.id === stageChannel.id);
+              if (topicIdx >= 0) return directChatAgents.length + externalChannels.length + topicIdx;
+            }
+            if (stagePartner) {
+              const directIdx = directChatAgents.findIndex((ag) => ag.id === stagePartner.id);
+              if (directIdx >= 0) return directIdx;
+            }
+            return 0;
+          })();
           const handleDotPartnerPoke = () => {
             if (liveChatScene === "thinking" || liveChatScene === "tooling" || liveChatScene === "responding") {
               showDotWhisper("正在加紧处理中，稍等一下就好～");
@@ -2065,114 +2092,86 @@ export function AgentWorkspaceWindow({
                 );
               })()}
 
-              <div
-                className="agent-conversation"
-                data-floating-companion={(hasRuns && Boolean(headerPartner)) || undefined}
+              <ChatConversationStage
+                partner={stagePartner}
+                channelId={stageChannelId}
+                hasRuns={hasRuns}
+                railOrderIndex={stageRailOrderIndex}
+                scene={liveChatScene}
+                whisper={dotWhisper}
+                gazeContainerRef={chatMainRef}
+                onPetTap={handleDotPartnerPoke}
+                onPetDoubleClick={stagePartner ? () => {
+                  setPartnerConfigMode({ mode: "edit", agentId: stagePartner.id });
+                } : undefined}
+                title={stagePartner ? `点击与 ${stagePartner.name} 互动 · 双击自定义形象` : undefined}
               >
-                {hasRuns && headerPartner && (
-                  <div className="pp-dot-companion-stage" data-scene={liveChatScene}>
-                    <div className="pp-dot-companion-core">
-                      <div className="pp-dot-companion-veil" aria-hidden="true" />
-                      {dotWhisper && (
-                        <div className="pp-dot-companion-bubble" role="status" data-scene={liveChatScene}>
-                          {dotWhisper}
-                        </div>
-                      )}
-                      <div className="pp-dot-companion-hit">
-                        <PartnerAvatar
-                          agent={headerPartner}
-                          size="dot"
-                          interactive
-                          scene={liveChatScene}
-                          gazeContainerRef={chatMainRef}
-                          onPetTap={handleDotPartnerPoke}
-                          onPetDoubleClick={() => {
-                            setPartnerConfigMode({ mode: "edit", agentId: headerPartner.id });
-                          }}
-                          title={`点击与 ${headerPartner.name} 互动 · 双击自定义形象`}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
+                {({ renderHeroCompanion }) => (
+                  <>
+                    <div className="agent-history" ref={historyRef} role="region" aria-label="对话记录" tabIndex={0}
+                      onScroll={(event) => {
+                        const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+                        pinnedToBottom.current = scrollHeight - scrollTop - clientHeight < 52;
+                        setShowLatest(!pinnedToBottom.current);
+                      }}>
+                      <div
+                        key={hasRuns ? `runs-${stageChannelId}` : "empty-stage"}
+                        className={`agent-history-inner${hasRuns ? " pp-conv-stream-enter" : ""}`}
+                      >
+                        {standaloneChannelDocs.length > 0 && (
+                          <div className="pp-chat-doc-strip" aria-label="本对话关联的计划与文档">
+                            {standaloneChannelDocs.map((doc) => (
+                              doc.kind === "plan" ? (
+                                <InlinePlanSidebarButton
+                                  key={doc.id}
+                                  doc={doc}
+                                  active={docSidebarOpen && activeDocId === doc.id}
+                                  onOpen={openDocumentInSidebar}
+                                />
+                              ) : (
+                                <InlineDocAttachmentCard
+                                  key={doc.id}
+                                  doc={doc}
+                                  active={docSidebarOpen && activeDocId === doc.id}
+                                  onOpen={openDocumentInSidebar}
+                                />
+                              )
+                            ))}
+                          </div>
+                        )}
 
-                <div className="agent-history" ref={historyRef} role="region" aria-label="对话记录" tabIndex={0}
-                  onScroll={(event) => {
-                    const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-                    pinnedToBottom.current = scrollHeight - scrollTop - clientHeight < 52;
-                    setShowLatest(!pinnedToBottom.current);
-                  }}>
-                  <div className="agent-history-inner">
-                    {standaloneChannelDocs.length > 0 && (
-                      <div className="pp-chat-doc-strip" aria-label="本对话关联的计划与文档">
-                        {standaloneChannelDocs.map((doc) => (
-                          doc.kind === "plan" ? (
-                            <InlinePlanSidebarButton
-                              key={doc.id}
-                              doc={doc}
-                              active={docSidebarOpen && activeDocId === doc.id}
-                              onOpen={openDocumentInSidebar}
-                            />
-                          ) : (
-                            <InlineDocAttachmentCard
-                              key={doc.id}
-                              doc={doc}
-                              active={docSidebarOpen && activeDocId === doc.id}
-                              onOpen={openDocumentInSidebar}
-                            />
-                          )
-                        ))}
-                      </div>
-                    )}
-
-                    {!bundle && !error ? (
-                      <AgentLoading label="正在连接工作区…" />
-                    ) : !hasRuns ? (
-                      <div className="agent-empty">
-                        <div className="pp-empty-companion-wrap">
-                          {dotWhisper && (
-                            <div className="pp-dot-companion-bubble" role="status" data-scene={liveChatScene}>
-                              {dotWhisper}
+                        {!bundle && !error ? (
+                          <AgentLoading label="正在连接工作区…" />
+                        ) : !hasRuns ? (
+                          <div className="agent-empty">
+                            {renderHeroCompanion()}
+                            <div key={stageChannelId} className="pp-empty-copy-enter">
+                              <h2>
+                                {stageChannel && isTopicChannel(stageChannel)
+                                  ? stageChannel.title
+                                  : (stagePrimaryAgent?.name ? `与 ${stagePrimaryAgent.name} 对话` : (stageChannel?.title ?? "你好，有什么可以帮你？"))}
+                              </h2>
+                              <p>
+                                {stagePrimaryAgent?.description || stagePrimaryAgent?.roleTitle || "直接提问或交代需求；需要多位伙伴协作时随时新建任务。"}
+                              </p>
+                              <div className="pp-starter-chips">
+                                {starterPrompts.map((prompt) => (
+                                  <button key={prompt} type="button" className="pp-starter-chip"
+                                    onClick={() => {
+                                      updateDraft((prev) => ({
+                                        ...prev,
+                                        requestId: prev.requestId || crypto.randomUUID(),
+                                        text: prompt,
+                                      }));
+                                      requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+                                    }}>
+                                    {prompt}
+                                  </button>
+                                ))}
+                              </div>
                             </div>
-                          )}
-                          <PartnerAvatar
-                            agent={headerPartner}
-                            size="hero"
-                            interactive
-                            scene={liveChatScene}
-                            gazeContainerRef={chatMainRef}
-                            onPetTap={handleDotPartnerPoke}
-                            onPetDoubleClick={headerPartner ? () => {
-                              setPartnerConfigMode({ mode: "edit", agentId: headerPartner.id });
-                            } : undefined}
-                            title={headerPartner ? `点击与 ${headerPartner.name} 互动 · 双击自定义形象` : undefined}
-                          />
-                        </div>
-                        <h2>
-                          {currentChannel && isTopicChannel(currentChannel)
-                            ? currentChannel.title
-                            : (primaryAgent?.name ? `与 ${primaryAgent.name} 对话` : (currentChannel?.title ?? "你好，有什么可以帮你？"))}
-                        </h2>
-                        <p>
-                          {primaryAgent?.description || primaryAgent?.roleTitle || "直接提问或交代需求；需要多位伙伴协作时随时新建任务。"}
-                        </p>
-                        <div className="pp-starter-chips">
-                          {starterPrompts.map((prompt) => (
-                            <button key={prompt} type="button" className="pp-starter-chip"
-                              onClick={() => {
-                                updateDraft((prev) => ({
-                                  ...prev,
-                                  requestId: prev.requestId || crypto.randomUUID(),
-                                  text: prompt,
-                                }));
-                                requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
-                              }}>
-                              {prompt}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    ) : (
+                          </div>
+                        ) : (
                       bundle!.snapshot.runs.map((run: Run) => {
                         const runMessages = bundle!.snapshot.messages.filter((m) => m.runId === run.id);
                         const prompts = runMessages.filter((m) => m.role === "user");
@@ -2415,17 +2414,19 @@ export function AgentWorkspaceWindow({
                   </div>
                 </div>
 
-                {showLatest && hasRuns && (
-                  <Button variant="glass" size="large" iconOnly className="agent-latest"
-                    aria-label="回到底部" title="回到底部" onClick={() => {
-                      pinnedToBottom.current = true;
-                      setShowLatest(false);
-                      if (historyRef.current) historyRef.current.scrollTop = historyRef.current.scrollHeight;
-                    }}>
-                    ↓
-                  </Button>
+                    {showLatest && hasRuns && (
+                      <Button variant="glass" size="large" iconOnly className="agent-latest"
+                        aria-label="回到底部" title="回到底部" onClick={() => {
+                          pinnedToBottom.current = true;
+                          setShowLatest(false);
+                          if (historyRef.current) historyRef.current.scrollTop = historyRef.current.scrollHeight;
+                        }}>
+                        ↓
+                      </Button>
+                    )}
+                  </>
                 )}
-              </div>
+              </ChatConversationStage>
 
               <AgentComposer
                 composer={composerRef}

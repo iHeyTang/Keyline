@@ -38,6 +38,7 @@ export interface MountedMofliPet {
   setActivity(value: Activity): void;
   setMood(value: Mood): void;
   setPose(pose: Record<string, number>): void;
+  setGazeTarget(target: HTMLElement | Window | null): void;
   nudgeTap(): void;
   destroy(): void;
 }
@@ -159,6 +160,32 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
     engine.handle({ type: "look", value: { x: lx, y: ly } }, time);
   };
 
+  let activeGazeTarget: HTMLElement | Window | null = null;
+  let gazeAbort: AbortController | null = null;
+
+  const bindGazeTarget = (nextTarget: HTMLElement | Window | null) => {
+    if (dead || activeGazeTarget === nextTarget) return;
+    gazeAbort?.abort();
+    gazeAbort = null;
+    activeGazeTarget = nextTarget;
+    if (!nextTarget) return;
+    gazeAbort = new AbortController();
+    const gazeSignal = gazeAbort.signal;
+    const onGlobalMove = (e: Event) => {
+      const pe = e as PointerEvent;
+      if (pointer !== null) return;
+      if (pe.target instanceof Node && svg.contains(pe.target)) return;
+      updateLookFromClient(pe.clientX, pe.clientY, gazeRadius);
+    };
+    const onGlobalLeave = () => {
+      if (pointer === null) {
+        engine.handle({ type: "hover", value: false }, time);
+      }
+    };
+    nextTarget.addEventListener("pointermove", onGlobalMove, { signal: gazeSignal, passive: true });
+    nextTarget.addEventListener("pointerleave", onGlobalLeave, { signal: gazeSignal });
+  };
+
   if (interactive) {
     svg.addEventListener(
       "pointermove",
@@ -253,7 +280,7 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
     svg.addEventListener(
       "pointerleave",
       () => {
-        if (pointer === null && !gazeTarget) {
+        if (pointer === null && !activeGazeTarget) {
           engine.handle({ type: "hover", value: false }, time);
         }
       },
@@ -278,21 +305,7 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   }
 
   // Wide-area cursor gaze tracking across parent chat area or entire desktop pet window
-  if (gazeTarget) {
-    const onGlobalMove = (e: Event) => {
-      const pe = e as PointerEvent;
-      if (pointer !== null) return;
-      if (pe.target instanceof Node && svg.contains(pe.target)) return;
-      updateLookFromClient(pe.clientX, pe.clientY, gazeRadius);
-    };
-    const onGlobalLeave = () => {
-      if (pointer === null) {
-        engine.handle({ type: "hover", value: false }, time);
-      }
-    };
-    gazeTarget.addEventListener("pointermove", onGlobalMove, { signal, passive: true });
-    gazeTarget.addEventListener("pointerleave", onGlobalLeave, { signal });
-  }
+  bindGazeTarget(gazeTarget ?? null);
 
   drawNow();
   raf = requestAnimationFrame(tick);
@@ -310,6 +323,9 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
       engine.setPose(pose, time);
       drawNow();
     },
+    setGazeTarget(target: HTMLElement | Window | null) {
+      bindGazeTarget(target);
+    },
     nudgeTap() {
       engine.handle(
         { type: "tap", at: performance.now() / 1000, choice: Math.random() },
@@ -320,6 +336,9 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
     destroy() {
       if (dead) return;
       dead = true;
+      gazeAbort?.abort();
+      gazeAbort = null;
+      activeGazeTarget = null;
       abort.abort();
       cancelAnimationFrame(raf);
       renderer.destroy();
