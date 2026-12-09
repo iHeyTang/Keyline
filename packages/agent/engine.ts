@@ -57,7 +57,7 @@ import {
 } from "./workspace-isolation.ts";
 import {
   countVisibleWorkspaceEntries, listWorkspaceDirectory, readWorkspaceFileSlice,
-  resolveWorkspaceTargetInfo,
+  resolveWorkspaceTargetInfo, searchWorkspaceFiles,
 } from "./workspace-files.ts";
 import { AgentStore, decodeUpload } from "./store.ts";
 import { capabilityEvidenceScope, extensionInventoryEvidence, extensionList, hasDeclaredDesktopActions, toolCatalog, type ExtensionEntry } from "./tool-catalog.ts";
@@ -749,6 +749,17 @@ export class AgentEngine {
           roots,
           subpath,
           showHidden: Boolean(args.showHidden),
+        });
+      }
+      case "workspace_files_search": {
+        const { scope, root } = this.resolveWorkspaceRoots(args);
+        const query = typeof args.query === "string" ? args.query : "";
+        const limit = typeof args.limit === "number" ? args.limit : 20;
+        return searchWorkspaceFiles({
+          scope,
+          root,
+          query,
+          limit,
         });
       }
       case "workspace_file_read": {
@@ -1856,11 +1867,18 @@ export class AgentEngine {
     if (request.taskId !== undefined) validation(request.taskId, "话题标识", 64);
     if (request.topicAnchorId !== undefined) validation(request.topicAnchorId, "话题原消息", 64);
 
-    // Resolve @mention (by display name, full pinyin, pinyin initials, or legacy slug) when explicit agentId isn't provided
+    // Resolve @mention (by display name, full pinyin, pinyin initials, or legacy slug) when explicit agentId isn't provided.
+    // Ignore non-agent @tokens (such as @path/to/file context mentions) when determining a single target partner.
     let resolvedAgentId = request.agentId;
-    if (!resolvedAgentId && Array.isArray(request.mentions) && request.mentions.length === 1) {
-      const mentioned = this.store.workspace.findAgentByMention(request.mentions[0]!, channel.orgId);
-      if (mentioned) resolvedAgentId = mentioned.id;
+    if (!resolvedAgentId && Array.isArray(request.mentions) && request.mentions.length > 0) {
+      const matchedIds = new Set<string>();
+      for (const token of request.mentions) {
+        const mentioned = this.store.workspace.findAgentByMention(token, channel.orgId);
+        if (mentioned) matchedIds.add(mentioned.id);
+      }
+      if (matchedIds.size === 1) {
+        resolvedAgentId = [...matchedIds][0];
+      }
     }
     const agentId = resolvedAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
     const agent = this.store.workspace.getAgent(agentId);

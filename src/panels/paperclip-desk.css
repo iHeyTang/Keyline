@@ -537,13 +537,15 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-header-menu {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-header-menu,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .agent-cmd-popover {
     background: #1f2025;
     box-shadow: 0 14px 36px rgb(0 0 0 / 48%), 0 0 0 0.5px rgb(255 255 255 / 10%);
   }
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-header-menu {
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-header-menu,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .agent-cmd-popover {
   background: #1f2025;
   box-shadow: 0 14px 36px rgb(0 0 0 / 48%), 0 0 0 0.5px rgb(255 255 255 / 10%);
 }

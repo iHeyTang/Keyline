@@ -1,21 +1,182 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 import { AgentTopicGlyph } from "./AgentGlyph";
 import { Button } from "../../packages/ui/index.js";
+import type { WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
 import {
   agentMonogram,
-  findTrailingMentionQuery,
   matchAgentMentionQuery,
   type MentionableAgent,
 } from "../../packages/agent/agent-mention.ts";
+import {
+  findActiveComposerTrigger,
+  matchDocumentQuery,
+  matchSkillQuery,
+  matchSlashCommand,
+  type ComposerDocumentItem,
+  type ComposerSkillItem,
+  type ComposerSlashCommand,
+} from "../../packages/agent/composer-commands.ts";
+import { PartnerAvatar } from "./PartnerAvatar";
+import type { PartnerIdentityLike } from "./mofli-partner";
 import { addAgentDraftInput, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
 
-export function AgentComposer({ draft, onDraftChange, composer, label, placeholder, pending, available,
-  onSubmit, onOpenTask, onOpenMessage, leadingAction, runActions, showStop, notice, recipient, mentionAgents = [] }: {
+type MentionCategoryTab = "all" | "agent" | "file" | "doc" | "skill";
+
+type PaletteItem =
+  | { kind: "command"; key: string; group: string; command: ComposerSlashCommand }
+  | { kind: "skill"; key: string; group: string; skill: ComposerSkillItem }
+  | { kind: "agent"; key: string; group: string; agent: MentionableAgent }
+  | { kind: "file"; key: string; group: string; entry: WorkspaceFileEntry }
+  | { kind: "doc"; key: string; group: string; doc: ComposerDocumentItem };
+
+function SlashCommandIcon({ id }: { id: ComposerSlashCommand["id"] }) {
+  switch (id) {
+    case "plan":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 4.2h1.5M7 4.2h6M3 8h1.5M7 8h6M3 11.8h1.5M7 11.8h4.5" />
+        </svg>
+      );
+    case "review":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="7.2" cy="7.2" r="4.4" />
+          <path d="m10.5 10.5 2.8 2.8" />
+        </svg>
+      );
+    case "summarize":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 4h10M3 8h7.5M3 12h5.5" />
+        </svg>
+      );
+    case "new":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.8 8a5.2 5.2 0 1 0 1.4-3.55L2.8 5.8" />
+          <path d="M2.8 2.8v3h3" />
+        </svg>
+      );
+    case "task":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.6" y="2.6" width="10.8" height="10.8" rx="2.4" />
+          <path d="M5.5 8.1 7.2 9.8 10.6 6.2" />
+        </svg>
+      );
+    case "schedule":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="8" cy="8" r="5.4" />
+          <path d="M8 5.2V8l2 1.3" />
+        </svg>
+      );
+    case "files":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.4 4.6a1.4 1.4 0 0 1 1.4-1.4h2.5l1.3 1.5h4.6a1.4 1.4 0 0 1 1.4 1.4v5.5a1.4 1.4 0 0 1-1.4 1.4H3.8a1.4 1.4 0 0 1-1.4-1.4V4.6Z" />
+        </svg>
+      );
+    case "config":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="2.5" y1="4.5" x2="13.5" y2="4.5" />
+          <circle cx="6" cy="4.5" r="1.4" fill="currentColor" stroke="none" />
+          <line x1="2.5" y1="8" x2="13.5" y2="8" />
+          <circle cx="10.5" cy="8" r="1.4" fill="currentColor" stroke="none" />
+          <line x1="2.5" y1="11.5" x2="13.5" y2="11.5" />
+          <circle cx="5" cy="11.5" r="1.4" fill="currentColor" stroke="none" />
+        </svg>
+      );
+  }
+}
+
+function FileGlyph({ isDir }: { isDir: boolean }) {
+  if (isDir) {
+    return (
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2.2 4.6a1.4 1.4 0 0 1 1.4-1.4h2.6l1.3 1.5h4.9a1.4 1.4 0 0 1 1.4 1.4v5.4a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V4.6Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 2.4h5.3L12.6 5.7v7.9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1Z" />
+      <path d="M9.1 2.5v3.4h3.4" />
+    </svg>
+  );
+}
+
+function DocGlyph({ isPlan }: { isPlan: boolean }) {
+  if (isPlan) {
+    return (
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="2.4" width="10" height="11.2" rx="1.6" />
+        <path d="M5.5 6h5M5.5 8.6h5M5.5 11.2h3" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3.5 2.4h6.3l2.7 2.7v8.5a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1Z" />
+      <path d="M5.5 8h5M5.5 10.7h3.5" />
+    </svg>
+  );
+}
+
+function SkillSparkleGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8 2.2 9.4 6.2 13.4 7.6 9.4 9 8 13 6.6 9 2.6 7.6 6.6 6.2 8 2.2Z" />
+    </svg>
+  );
+}
+
+function parentDirOf(relativePath: string): string {
+  const idx = relativePath.lastIndexOf("/");
+  return idx > 0 ? relativePath.slice(0, idx) : "工作区根目录";
+}
+
+export function AgentComposer({
+  draft,
+  onDraftChange,
+  composer,
+  label,
+  placeholder,
+  pending,
+  available,
+  onSubmit,
+  onOpenTask,
+  onOpenMessage,
+  leadingAction,
+  runActions,
+  showStop,
+  notice,
+  recipient,
+  mentionAgents = [],
+  mentionPartnerMap,
+  slashCommands = [],
+  availableSkills = [],
+  mentionDocuments = [],
+  onSearchWorkspaceFiles,
+  onExecuteSlashAction,
+  showCommandButtons = false,
+}: {
   draft: AgentDraft;
   onDraftChange: DraftUpdate;
   composer: RefObject<HTMLTextAreaElement | null>;
@@ -32,56 +193,429 @@ export function AgentComposer({ draft, onDraftChange, composer, label, placehold
   notice?: string;
   recipient?: string;
   mentionAgents?: MentionableAgent[];
+  mentionPartnerMap?: ReadonlyMap<string, Partial<PartnerIdentityLike>>;
+  slashCommands?: readonly ComposerSlashCommand[];
+  availableSkills?: readonly ComposerSkillItem[];
+  mentionDocuments?: readonly ComposerDocumentItem[];
+  onSearchWorkspaceFiles?: (query: string) => Promise<WorkspaceFileEntry[]>;
+  onExecuteSlashAction?: (command: ComposerSlashCommand, remainingText: string) => void | Promise<void>;
+  showCommandButtons?: boolean;
 }) {
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
   const [caret, setCaret] = useState<number | null>(null);
-  const [mentionIdx, setMentionIdx] = useState(0);
-  const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const [mentionTab, setMentionTab] = useState<MentionCategoryTab>("all");
+  const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileEntry[]>([]);
+  const [searchingFiles, setSearchingFiles] = useState(false);
   const composing = useRef(false);
-  const canSend = available && !pending && !picking && Boolean(draft.text.trim() || draft.attachments.length);
+  const listRef = useRef<HTMLDivElement>(null);
+  const fileSearchSeqRef = useRef(0);
 
-  const activeMention = useMemo(() => {
-    if (pending || mentionAgents.length === 0) return null;
+  const hasCommandsEnabled = slashCommands.length > 0 || availableSkills.length > 0;
+  const hasMentionsEnabled =
+    mentionAgents.length > 0
+    || Boolean(onSearchWorkspaceFiles)
+    || mentionDocuments.length > 0
+    || availableSkills.length > 0;
+
+  const canSend =
+    available
+    && !pending
+    && !picking
+    && Boolean(
+      draft.text.trim()
+      || draft.attachments.length
+      || draft.command?.allowEmptyBody
+      || (draft.skills?.length ?? 0) > 0
+      || (draft.contextRefs?.length ?? 0) > 0,
+    );
+
+  const activeTrigger = useMemo(() => {
+    if (pending) return null;
     const pos = caret === null ? draft.text.length : Math.min(caret, draft.text.length);
-    return findTrailingMentionQuery(draft.text, pos);
-  }, [draft.text, caret, mentionAgents.length, pending]);
+    const detected = findActiveComposerTrigger(draft.text, pos);
+    if (!detected) return null;
+    if (detected.trigger === "/" && !hasCommandsEnabled) return null;
+    if (detected.trigger === "@" && !hasMentionsEnabled) return null;
+    if (detected.trigger === "$" && availableSkills.length === 0) return null;
+    return detected;
+  }, [draft.text, caret, pending, hasCommandsEnabled, hasMentionsEnabled, availableSkills.length]);
 
-  const mentionMatches = useMemo(() => {
-    if (!activeMention) return [];
-    const ranked: { agent: MentionableAgent; rank: number }[] = [];
-    for (const agent of mentionAgents) {
-      if (agent.archived) continue;
-      const rank = matchAgentMentionQuery(agent, activeMention.query);
-      if (rank < Infinity) ranked.push({ agent, rank });
-    }
-    ranked.sort((a, b) => a.rank - b.rank);
-    return ranked.slice(0, 6).map((item) => item.agent);
-  }, [activeMention, mentionAgents]);
+  const triggerKey = activeTrigger
+    ? `${activeTrigger.trigger}:${activeTrigger.start}:${activeTrigger.query}`
+    : null;
+  const triggerDismissed = Boolean(triggerKey && dismissedKey === triggerKey);
 
-  const mentionKey = activeMention ? `${activeMention.start}:${activeMention.query}` : null;
-  const mentionOpen = Boolean(activeMention && mentionMatches.length > 0 && dismissedMentionKey !== mentionKey);
+  // Reset @ category tab when entering a brand new trigger position
+  const triggerAnchorKey = activeTrigger ? `${activeTrigger.trigger}:${activeTrigger.start}` : null;
+  useEffect(() => {
+    setMentionTab("all");
+  }, [triggerAnchorKey]);
+
+  // Debounced workspace file search whenever `@` palette is active and file tab is visible
+  const shouldSearchFiles = Boolean(
+    activeTrigger
+    && activeTrigger.trigger === "@"
+    && !triggerDismissed
+    && onSearchWorkspaceFiles
+    && (mentionTab === "all" || mentionTab === "file"),
+  );
+  const fileSearchQuery = activeTrigger?.trigger === "@" ? activeTrigger.query : "";
 
   useEffect(() => {
-    setMentionIdx(0);
-  }, [mentionKey]);
+    if (!shouldSearchFiles || !onSearchWorkspaceFiles) {
+      setSearchingFiles(false);
+      return;
+    }
+    const seq = ++fileSearchSeqRef.current;
+    setSearchingFiles(true);
+    const delay = fileSearchQuery.length === 0 ? 0 : 85;
+    const timer = window.setTimeout(() => {
+      void onSearchWorkspaceFiles(fileSearchQuery)
+        .then((entries) => {
+          if (fileSearchSeqRef.current !== seq) return;
+          setWorkspaceFiles(Array.isArray(entries) ? entries : []);
+        })
+        .catch(() => {
+          if (fileSearchSeqRef.current !== seq) return;
+          setWorkspaceFiles([]);
+        })
+        .finally(() => {
+          if (fileSearchSeqRef.current === seq) setSearchingFiles(false);
+        });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [shouldSearchFiles, fileSearchQuery, onSearchWorkspaceFiles]);
 
-  const pickMention = (agent: MentionableAgent) => {
-    if (!activeMention) return;
-    const inserted = `@${agent.name} `;
-    const nextText = `${draft.text.slice(0, activeMention.start)}${inserted}${draft.text.slice(activeMention.end)}`;
-    const nextCaret = activeMention.start + inserted.length;
-    setDismissedMentionKey(null);
-    setCaret(nextCaret);
-    onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+  // Rank & build flat grouped palette items for `/`, `@`, or `$`
+  const paletteItems = useMemo<PaletteItem[]>(() => {
+    if (!activeTrigger || triggerDismissed) return [];
+    const q = activeTrigger.query;
+
+    if (activeTrigger.trigger === "/") {
+      const cmdMatches = slashCommands
+        .map((command) => ({ command, rank: matchSlashCommand(command, q) }))
+        .filter((item) => item.rank < Infinity)
+        .sort((a, b) => a.rank - b.rank)
+        .slice(0, 8)
+        .map<PaletteItem>((item) => ({
+          kind: "command",
+          key: `cmd:${item.command.id}`,
+          group: "快捷指令",
+          command: item.command,
+        }));
+
+      const skillMatches = availableSkills
+        .map((skill) => ({ skill, rank: matchSkillQuery(skill, q) }))
+        .filter((item) => item.rank < Infinity)
+        .sort((a, b) => a.rank - b.rank || (b.skill.bound ? 1 : 0) - (a.skill.bound ? 1 : 0))
+        .slice(0, 8)
+        .map<PaletteItem>((item) => ({
+          kind: "skill",
+          key: `skill:${item.skill.id}`,
+          group: "技能 · Skills",
+          skill: item.skill,
+        }));
+
+      return [...cmdMatches, ...skillMatches];
+    }
+
+    if (activeTrigger.trigger === "$") {
+      return availableSkills
+        .map((skill) => ({ skill, rank: matchSkillQuery(skill, q) }))
+        .filter((item) => item.rank < Infinity)
+        .sort((a, b) => a.rank - b.rank || (b.skill.bound ? 1 : 0) - (a.skill.bound ? 1 : 0))
+        .slice(0, 10)
+        .map<PaletteItem>((item) => ({
+          kind: "skill",
+          key: `skill:${item.skill.id}`,
+          group: "技能 · Skills",
+          skill: item.skill,
+        }));
+    }
+
+    // `@` unified mentions: partners, workspace files, documents, skills
+    const out: PaletteItem[] = [];
+    const isAll = mentionTab === "all";
+
+    if (isAll || mentionTab === "agent") {
+      const agents = mentionAgents
+        .filter((agent) => !agent.archived)
+        .map((agent) => ({ agent, rank: matchAgentMentionQuery(agent, q) }))
+        .filter((item) => item.rank < Infinity)
+        .sort((a, b) => a.rank - b.rank)
+        .slice(0, isAll ? 4 : 8);
+      for (const item of agents) {
+        out.push({
+          kind: "agent",
+          key: `agent:${item.agent.id}`,
+          group: "伙伴",
+          agent: item.agent,
+        });
+      }
+    }
+
+    if ((isAll || mentionTab === "file") && onSearchWorkspaceFiles) {
+      const files = workspaceFiles.slice(0, isAll ? 6 : 12);
+      for (const entry of files) {
+        out.push({
+          kind: "file",
+          key: `file:${entry.relativePath}`,
+          group: "工作区文件",
+          entry,
+        });
+      }
+    }
+
+    if ((isAll || mentionTab === "doc") && mentionDocuments.length > 0) {
+      const docs = mentionDocuments
+        .map((doc) => ({ doc, rank: matchDocumentQuery(doc, q) }))
+        .filter((item) => item.rank < Infinity)
+        .sort((a, b) => a.rank - b.rank)
+        .slice(0, isAll ? 4 : 10);
+      for (const item of docs) {
+        out.push({
+          kind: "doc",
+          key: `doc:${item.doc.id}`,
+          group: "计划与文档",
+          doc: item.doc,
+        });
+      }
+    }
+
+    if ((isAll || mentionTab === "skill") && availableSkills.length > 0) {
+      const skills = availableSkills
+        .map((skill) => ({ skill, rank: matchSkillQuery(skill, q) }))
+        .filter((item) => item.rank < Infinity)
+        .sort((a, b) => a.rank - b.rank || (b.skill.bound ? 1 : 0) - (a.skill.bound ? 1 : 0))
+        .slice(0, isAll ? 3 : 10);
+      for (const item of skills) {
+        out.push({
+          kind: "skill",
+          key: `skill:${item.skill.id}`,
+          group: "技能 · Skills",
+          skill: item.skill,
+        });
+      }
+    }
+
+    return out;
+  }, [
+    activeTrigger,
+    triggerDismissed,
+    slashCommands,
+    availableSkills,
+    mentionTab,
+    mentionAgents,
+    onSearchWorkspaceFiles,
+    workspaceFiles,
+    mentionDocuments,
+  ]);
+
+  // Show the popover when triggered and either has matches, is loading files, or user is browsing tabs
+  const paletteOpen = Boolean(
+    activeTrigger
+    && !triggerDismissed
+    && (
+      paletteItems.length > 0
+      || searchingFiles
+      || activeTrigger.trigger === "/"
+      || activeTrigger.trigger === "$"
+      || (activeTrigger.trigger === "@" && (mentionTab !== "all" || activeTrigger.query.length === 0))
+    ),
+  );
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [triggerKey, mentionTab]);
+
+  // Keep active keyboard item scrolled into view smoothly
+  useEffect(() => {
+    if (!paletteOpen) return;
+    const activeEl = listRef.current?.querySelector<HTMLElement>('[data-cmd-active="true"]');
+    activeEl?.scrollIntoView({ block: "nearest" });
+  }, [activeIdx, paletteOpen]);
+
+  const focusCaret = (pos: number) => {
     requestAnimationFrame(() => {
       const el = composer.current;
       if (el) {
         el.focus({ preventScroll: true });
-        el.setSelectionRange(nextCaret, nextCaret);
+        el.setSelectionRange(pos, pos);
       }
     });
   };
+
+  const replaceTriggerRange = (replacement: string): { nextText: string; nextCaret: number } => {
+    if (!activeTrigger) return { nextText: draft.text, nextCaret: draft.text.length };
+    const before = draft.text.slice(0, activeTrigger.start);
+    const after = draft.text.slice(activeTrigger.end);
+    const trimmedAfter = replacement === "" ? after.replace(/^[ \t]+/, "") : after;
+    const nextText = `${before}${replacement}${trimmedAfter}`;
+    const nextCaret = before.length + replacement.length;
+    return { nextText, nextCaret };
+  };
+
+  const pickPaletteItem = (item: PaletteItem) => {
+    if (!activeTrigger) return;
+    setDismissedKey(null);
+
+    if (item.kind === "command") {
+      const { nextText, nextCaret } = replaceTriggerRange("");
+      if (item.command.kind === "action") {
+        const remaining = nextText.trim();
+        const shouldConsumeText =
+          item.command.id === "new" || item.command.id === "task" || item.command.id === "schedule";
+        const finalText = shouldConsumeText ? "" : nextText;
+        const finalCaret = shouldConsumeText ? 0 : nextCaret;
+        setCaret(finalCaret);
+        onDraftChange((current) => ({
+          ...current,
+          text: finalText,
+          ...(shouldConsumeText ? { command: undefined } : {}),
+          requestId: crypto.randomUUID(),
+        }));
+        void onExecuteSlashAction?.(item.command, remaining);
+        focusCaret(finalCaret);
+        return;
+      }
+
+      // Mode command (`/plan`, `/review`, `/summarize`) attaches a removable directive chip
+      setCaret(nextCaret);
+      onDraftChange((current) => ({
+        ...current,
+        text: nextText,
+        command: {
+          id: item.command.id,
+          label: item.command.label,
+          title: item.command.title,
+          placeholderHint: item.command.placeholderHint,
+          allowEmptyBody: item.command.allowEmptyBody,
+        },
+        requestId: crypto.randomUUID(),
+      }));
+      focusCaret(nextCaret);
+      return;
+    }
+
+    if (item.kind === "skill") {
+      const { nextText, nextCaret } = replaceTriggerRange("");
+      setCaret(nextCaret);
+      onDraftChange((current) => {
+        const existing = current.skills ?? [];
+        const already = existing.some((s) => s.id === item.skill.id);
+        return {
+          ...current,
+          text: nextText,
+          skills: already
+            ? existing
+            : [...existing, { id: item.skill.id, name: item.skill.name, description: item.skill.description }],
+          requestId: crypto.randomUUID(),
+        };
+      });
+      focusCaret(nextCaret);
+      return;
+    }
+
+    if (item.kind === "agent") {
+      const inserted = `@${item.agent.name} `;
+      const { nextText, nextCaret } = replaceTriggerRange(inserted);
+      setCaret(nextCaret);
+      onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+      focusCaret(nextCaret);
+      return;
+    }
+
+    if (item.kind === "file") {
+      const inserted = `@${item.entry.relativePath} `;
+      const { nextText, nextCaret } = replaceTriggerRange(inserted);
+      setCaret(nextCaret);
+      const refId = `file:${item.entry.relativePath}`;
+      onDraftChange((current) => {
+        const existing = current.contextRefs ?? [];
+        const already = existing.some((r) => r.id === refId);
+        return {
+          ...current,
+          text: nextText,
+          contextRefs: already
+            ? existing
+            : [
+                ...existing,
+                {
+                  id: refId,
+                  kind: item.entry.kind,
+                  label: item.entry.name,
+                  path: item.entry.relativePath,
+                },
+              ],
+          requestId: crypto.randomUUID(),
+        };
+      });
+      focusCaret(nextCaret);
+      return;
+    }
+
+    if (item.kind === "doc") {
+      const { nextText, nextCaret } = replaceTriggerRange("");
+      setCaret(nextCaret);
+      const refId = `doc:${item.doc.id}`;
+      onDraftChange((current) => {
+        const existing = current.contextRefs ?? [];
+        const already = existing.some((r) => r.id === refId);
+        return {
+          ...current,
+          text: nextText,
+          contextRefs: already
+            ? existing
+            : [
+                ...existing,
+                {
+                  id: refId,
+                  kind: "doc",
+                  label: item.doc.title,
+                  docId: item.doc.id,
+                  docKind: item.doc.kind,
+                },
+              ],
+          requestId: crypto.randomUUID(),
+        };
+      });
+      focusCaret(nextCaret);
+    }
+  };
+
+  const triggerToolbarChar = (char: "/" | "@") => {
+    if (pending) return;
+    if (paletteOpen && activeTrigger?.trigger === char && activeTrigger.query === "") {
+      setDismissedKey(triggerKey);
+      composer.current?.focus({ preventScroll: true });
+      return;
+    }
+    const el = composer.current;
+    const rawPos = el?.selectionStart ?? draft.text.length;
+    const pos = Math.max(0, Math.min(rawPos, draft.text.length));
+    let before = draft.text.slice(0, pos);
+    const after = draft.text.slice(pos);
+
+    if (char === "/") {
+      // Slash commands trigger at start of input or start of a new line
+      if (before.length > 0 && !before.endsWith("\n")) {
+        before = `${before}\n`;
+      }
+    } else if (before.length > 0 && !/[\s(（[【,，。！？!?:：;；]$/u.test(before)) {
+      before = `${before} `;
+    }
+
+    const nextText = `${before}${char}${after}`;
+    const nextCaret = before.length + 1;
+    setDismissedKey(null);
+    setCaret(nextCaret);
+    onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+    focusCaret(nextCaret);
+  };
+
   useLayoutEffect(() => {
     const input = composer.current;
     if (!input) return;
@@ -95,7 +629,6 @@ export function AgentComposer({ draft, onDraftChange, composer, label, placehold
     let frame = 0;
     const resize = new ResizeObserver(() => {
       if (input.clientWidth === width || frame) return;
-      // A width change can rewrap the draft. Set its new height after resize delivery.
       frame = requestAnimationFrame(() => {
         frame = 0;
         width = input.clientWidth;
@@ -117,16 +650,30 @@ export function AgentComposer({ draft, onDraftChange, composer, label, placehold
 
   function addFiles(files: File[]) {
     if (!files.length || pending || picking) return;
-    const localFiles = [...draft.attachments.flatMap((attachment) => attachment.file ? [attachment.file] : []), ...files];
-    if (localFiles.reduce((sum, file) => sum + file.size, 0) > MAX_ATTACHMENT_BYTES
-      || draft.attachments.length + files.length > MAX_ATTACHMENTS) {
+    const localFiles = [
+      ...draft.attachments.flatMap((attachment) => (attachment.file ? [attachment.file] : [])),
+      ...files,
+    ];
+    if (
+      localFiles.reduce((sum, file) => sum + file.size, 0) > MAX_ATTACHMENT_BYTES
+      || draft.attachments.length + files.length > MAX_ATTACHMENTS
+    ) {
       setError("每次最多添加 6 个附件，合计不超过 16 MB。");
       return;
     }
     setError("");
-    onDraftChange((current) => addAgentDraftInput(current, "", files.map((file) => ({
-      id: crypto.randomUUID(), name: file.name, type: file.type, file,
-    }))));
+    onDraftChange((current) =>
+      addAgentDraftInput(
+        current,
+        "",
+        files.map((file) => ({
+          id: crypto.randomUUID(),
+          name: file.name,
+          type: file.type,
+          file,
+        })),
+      ),
+    );
   }
 
   async function pickFiles() {
@@ -145,142 +692,607 @@ export function AgentComposer({ draft, onDraftChange, composer, label, placehold
     }
   }
 
-  return <form className="agent-composer" onSubmit={(event) => { event.preventDefault(); send(); }}
-    onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
-    onDrop={(event) => {
-      if (!event.dataTransfer.files.length) return;
-      event.preventDefault();
-      addFiles(Array.from(event.dataTransfer.files));
-    }}>
-    {(error || notice) && <p className="agent-composer-notice keyline-error-text" role="alert">{error || notice}</p>}
-    <div className="agent-composer-box keyline-editor-surface">
-      {mentionOpen && (
-        <div className="agent-mention-popover" role="listbox" aria-label="选择要提及的智能体">
-          {mentionMatches.map((agent, index) => {
-            const active = index === (mentionIdx % mentionMatches.length);
-            return (
-              <button
-                key={agent.id}
-                type="button"
-                role="option"
-                aria-selected={active}
-                className="agent-mention-item"
-                onMouseEnter={() => setMentionIdx(index)}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  pickMention(agent);
-                }}
-              >
-                <span className="agent-mention-avatar" aria-hidden="true">
-                  {agentMonogram(agent.name)}
+  const hasDirectiveChips = Boolean(
+    draft.command
+    || (draft.skills?.length ?? 0) > 0
+    || (draft.contextRefs?.length ?? 0) > 0,
+  );
+
+  const mentionTabs: { id: MentionCategoryTab; label: string }[] = [
+    { id: "all", label: "全部" },
+    ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: "伙伴" }] : []),
+    ...(onSearchWorkspaceFiles ? [{ id: "file" as const, label: "文件" }] : []),
+    ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: "文档" }] : []),
+    ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: "技能" }] : []),
+  ];
+
+  const effectivePlaceholder = draft.command?.placeholderHint || placeholder;
+  const clampedActiveIdx = paletteItems.length > 0 ? activeIdx % paletteItems.length : 0;
+
+  return (
+    <form
+      className="agent-composer"
+      onSubmit={(event) => {
+        event.preventDefault();
+        send();
+      }}
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        addFiles(Array.from(event.dataTransfer.files));
+      }}
+    >
+      {(error || notice) && (
+        <p className="agent-composer-notice keyline-error-text" role="alert">
+          {error || notice}
+        </p>
+      )}
+      <div className="agent-composer-box keyline-editor-surface">
+        {paletteOpen && activeTrigger && (
+          <div
+            className="agent-cmd-popover"
+            role="listbox"
+            aria-label={
+              activeTrigger.trigger === "/"
+                ? "选择快捷指令或技能"
+                : activeTrigger.trigger === "$"
+                  ? "选择要调用的技能"
+                  : "引用伙伴、工作区文件或文档"
+            }
+          >
+            <div className="agent-cmd-head">
+              {activeTrigger.trigger === "@" && mentionTabs.length > 2 ? (
+                <div className="agent-cmd-tabs" role="tablist" aria-label="引用分类">
+                  {mentionTabs.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={mentionTab === tab.id}
+                      className="agent-cmd-tab"
+                      data-active={mentionTab === tab.id || undefined}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        setMentionTab(tab.id);
+                      }}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className="agent-cmd-head-title">
+                  {activeTrigger.trigger === "/"
+                    ? "指令与技能"
+                    : activeTrigger.trigger === "$"
+                      ? "调用技能"
+                      : "提及与引用"}
                 </span>
-                <span className="agent-mention-copy">
-                  <span className="agent-mention-name">{agent.name}</span>
-                  {(agent.roleTitle || agent.description) && (
-                    <span className="agent-mention-sub">{agent.roleTitle || agent.description}</span>
+              )}
+              <span className="agent-cmd-head-meta">
+                {searchingFiles
+                  ? "索引工作区…"
+                  : activeTrigger.query
+                    ? `${activeTrigger.trigger}${activeTrigger.query}`
+                    : activeTrigger.trigger === "/"
+                      ? "输入关键词筛选"
+                      : activeTrigger.trigger === "$"
+                        ? "Skills"
+                        : "输入名称或路径"}
+              </span>
+            </div>
+
+            <div className="agent-cmd-list" ref={listRef}>
+              {paletteItems.length === 0 ? (
+                <div className="agent-cmd-empty">
+                  {searchingFiles
+                    ? "正在检索工作区文件…"
+                    : activeTrigger.query
+                      ? `没有找到与「${activeTrigger.query}」匹配的项`
+                      : activeTrigger.trigger === "@" && mentionTab === "file"
+                        ? "当前工作区暂无可引用的文件"
+                        : "暂无可选项"}
+                </div>
+              ) : (
+                paletteItems.map((item, index) => {
+                  const prevGroup = index > 0 ? paletteItems[index - 1]!.group : null;
+                  const showGroupHeader =
+                    item.group !== prevGroup
+                    && !(activeTrigger.trigger === "@" && mentionTab !== "all")
+                    && activeTrigger.trigger !== "$";
+                  const isActive = index === clampedActiveIdx;
+
+                  return (
+                    <div key={item.key} className="agent-cmd-row-wrap">
+                      {showGroupHeader && (
+                        <div className="agent-cmd-group-label" aria-hidden="true">
+                          {item.group}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={isActive}
+                        data-cmd-active={isActive || undefined}
+                        className="agent-cmd-item"
+                        onMouseEnter={() => setActiveIdx(index)}
+                        onMouseDown={(event) => {
+                          event.preventDefault();
+                          pickPaletteItem(item);
+                        }}
+                      >
+                        {item.kind === "command" && (
+                          <>
+                            <span className="agent-cmd-glyph" data-kind="command" aria-hidden="true">
+                              <SlashCommandIcon id={item.command.id} />
+                            </span>
+                            <span className="agent-cmd-copy">
+                              <span className="agent-cmd-title-row">
+                                <span className="agent-cmd-token">{item.command.label}</span>
+                                <span className="agent-cmd-name">{item.command.title}</span>
+                              </span>
+                              <span className="agent-cmd-sub">{item.command.description}</span>
+                            </span>
+                            <span className="agent-cmd-tag" data-tone={item.command.kind}>
+                              {item.command.kind === "mode" ? "模式" : "执行"}
+                            </span>
+                          </>
+                        )}
+
+                        {item.kind === "skill" && (
+                          <>
+                            <span className="agent-cmd-glyph" data-kind="skill" aria-hidden="true">
+                              <SkillSparkleGlyph />
+                            </span>
+                            <span className="agent-cmd-copy">
+                              <span className="agent-cmd-title-row">
+                                <span className="agent-cmd-token">
+                                  {activeTrigger.trigger === "$" ? `$${item.skill.id}` : `/${item.skill.id}`}
+                                </span>
+                                <span className="agent-cmd-name">{item.skill.name}</span>
+                              </span>
+                              <span className="agent-cmd-sub">
+                                {item.skill.description || "调用此技能指导当前任务"}
+                              </span>
+                            </span>
+                            <span className="agent-cmd-tag" data-tone={item.skill.bound ? "bound" : "skill"}>
+                              {item.skill.bound ? "已挂载" : "技能"}
+                            </span>
+                          </>
+                        )}
+
+                        {item.kind === "agent" && (
+                          <>
+                            {mentionPartnerMap?.get(item.agent.id) ? (
+                              <PartnerAvatar
+                                agent={mentionPartnerMap.get(item.agent.id)}
+                                size="xs"
+                                fallbackLabel={agentMonogram(item.agent.name)}
+                              />
+                            ) : (
+                              <span className="agent-mention-avatar" aria-hidden="true">
+                                {agentMonogram(item.agent.name)}
+                              </span>
+                            )}
+                            <span className="agent-cmd-copy">
+                              <span className="agent-cmd-title-row">
+                                <span className="agent-cmd-name">{item.agent.name}</span>
+                              </span>
+                              {(item.agent.roleTitle || item.agent.description) && (
+                                <span className="agent-cmd-sub">
+                                  {item.agent.roleTitle || item.agent.description}
+                                </span>
+                              )}
+                            </span>
+                            <span className="agent-cmd-tag">伙伴</span>
+                          </>
+                        )}
+
+                        {item.kind === "file" && (
+                          <>
+                            <span className="agent-cmd-glyph" data-kind={item.entry.kind} aria-hidden="true">
+                              <FileGlyph isDir={item.entry.kind === "dir"} />
+                            </span>
+                            <span className="agent-cmd-copy">
+                              <span className="agent-cmd-title-row">
+                                <span className="agent-cmd-name">{item.entry.name}</span>
+                              </span>
+                              <span className="agent-cmd-sub agent-cmd-path">
+                                {item.entry.relativePath.includes("/")
+                                  ? parentDirOf(item.entry.relativePath)
+                                  : "工作区根目录"}
+                              </span>
+                            </span>
+                            <span className="agent-cmd-tag">
+                              {item.entry.kind === "dir" ? "目录" : "文件"}
+                            </span>
+                          </>
+                        )}
+
+                        {item.kind === "doc" && (
+                          <>
+                            <span className="agent-cmd-glyph" data-kind="doc" aria-hidden="true">
+                              <DocGlyph isPlan={item.doc.kind === "plan"} />
+                            </span>
+                            <span className="agent-cmd-copy">
+                              <span className="agent-cmd-title-row">
+                                <span className="agent-cmd-name">{item.doc.title}</span>
+                              </span>
+                              <span className="agent-cmd-sub">
+                                {item.doc.summary || (item.doc.kind === "plan" ? "计划文档" : "工作区文档")}
+                              </span>
+                            </span>
+                            <span className="agent-cmd-tag">
+                              {item.doc.kind === "plan" ? "计划" : "文档"}
+                            </span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="agent-cmd-foot" aria-hidden="true">
+              <span>↑↓ 切换</span>
+              <span>Enter / Tab 选用</span>
+              <span>Esc 关闭</span>
+            </div>
+          </div>
+        )}
+
+        {recipient && (
+          <div className="agent-composer-recipient" title={recipient}>
+            <AgentTopicGlyph create={false} />
+            <span>回复{recipient === "新话题" ? "新话题" : `「${recipient}」`}</span>
+          </div>
+        )}
+
+        {(draft.task || draft.replyTo) && (
+          <div className="agent-draft-references">
+            {draft.task && (
+              <div className="agent-draft-reference">
+                <button
+                  className="agent-draft-reference-link"
+                  type="button"
+                  onClick={() => draft.task && onOpenTask(draft.task.id)}
+                >
+                  <strong>继续任务</strong>
+                  <span>{draft.task.title}</span>
+                </button>
+                <Button
+                  variant="text"
+                  size="small"
+                  iconOnly
+                  disabled={pending}
+                  aria-label="移除任务"
+                  onClick={() =>
+                    onDraftChange((current) => ({ ...current, task: undefined, requestId: crypto.randomUUID() }))
+                  }
+                >
+                  ×
+                </Button>
+              </div>
+            )}
+            {draft.replyTo && (
+              <div className="agent-draft-reference">
+                <button
+                  className="agent-draft-reference-link"
+                  type="button"
+                  onClick={() => draft.replyTo && onOpenMessage(draft.replyTo.id)}
+                >
+                  <strong>引用{draft.replyTo.role === "user" ? "你的消息" : " Agent"}</strong>
+                  <span>{draft.replyTo.excerpt}</span>
+                </button>
+                <Button
+                  variant="text"
+                  size="small"
+                  iconOnly
+                  disabled={pending}
+                  aria-label="移除引用"
+                  onClick={() =>
+                    onDraftChange((current) => ({ ...current, replyTo: undefined, requestId: crypto.randomUUID() }))
+                  }
+                >
+                  ×
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {hasDirectiveChips && (
+          <div className="agent-composer-chips" aria-label="已选指令与引用上下文">
+            {draft.command && (
+              <span className="agent-composer-chip" data-kind="command" title={draft.command.title}>
+                <span className="agent-composer-chip-token">{draft.command.label}</span>
+                <span className="agent-composer-chip-label">{draft.command.title}</span>
+                <button
+                  type="button"
+                  className="agent-composer-chip-remove"
+                  disabled={pending}
+                  aria-label={`移除指令 ${draft.command.label}`}
+                  onClick={() =>
+                    onDraftChange((current) => ({
+                      ...current,
+                      command: undefined,
+                      requestId: crypto.randomUUID(),
+                    }))
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            )}
+            {(draft.skills ?? []).map((skill) => (
+              <span
+                key={`chip-skill-${skill.id}`}
+                className="agent-composer-chip"
+                data-kind="skill"
+                title={skill.description ? `${skill.name} — ${skill.description}` : skill.name}
+              >
+                <span className="agent-composer-chip-icon" aria-hidden="true">
+                  <SkillSparkleGlyph />
+                </span>
+                <span className="agent-composer-chip-label">{skill.name}</span>
+                <button
+                  type="button"
+                  className="agent-composer-chip-remove"
+                  disabled={pending}
+                  aria-label={`移除技能 ${skill.name}`}
+                  onClick={() =>
+                    onDraftChange((current) => ({
+                      ...current,
+                      skills: (current.skills ?? []).filter((s) => s.id !== skill.id),
+                      requestId: crypto.randomUUID(),
+                    }))
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            {(draft.contextRefs ?? []).map((ref) => (
+              <span
+                key={`chip-ref-${ref.id}`}
+                className="agent-composer-chip"
+                data-kind={ref.kind}
+                title={ref.path || ref.label}
+              >
+                <span className="agent-composer-chip-icon" aria-hidden="true">
+                  {ref.kind === "doc" ? (
+                    <DocGlyph isPlan={ref.docKind === "plan"} />
+                  ) : (
+                    <FileGlyph isDir={ref.kind === "dir"} />
                   )}
                 </span>
-              </button>
-            );
-          })}
+                <span className="agent-composer-chip-label">{ref.label}</span>
+                <button
+                  type="button"
+                  className="agent-composer-chip-remove"
+                  disabled={pending}
+                  aria-label={`移除引用 ${ref.label}`}
+                  onClick={() =>
+                    onDraftChange((current) => ({
+                      ...current,
+                      contextRefs: (current.contextRefs ?? []).filter((item) => item.id !== ref.id),
+                      requestId: crypto.randomUUID(),
+                    }))
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="agent-attachments">
+          {draft.attachments.map((attachment) => (
+            <span key={attachment.id}>
+              <b title={attachment.name}>{attachment.name}</b>
+              <Button
+                variant="text"
+                size="small"
+                iconOnly
+                disabled={pending}
+                aria-label={`移除 ${attachment.name}`}
+                onClick={() =>
+                  onDraftChange((current) => ({
+                    ...current,
+                    requestId: crypto.randomUUID(),
+                    attachments: current.attachments.filter((item) => item.id !== attachment.id),
+                  }))
+                }
+              >
+                ×
+              </Button>
+            </span>
+          ))}
         </div>
-      )}
-      {recipient && <div className="agent-composer-recipient" title={recipient}><AgentTopicGlyph create={false} />
-        <span>回复{recipient === "新话题" ? "新话题" : `「${recipient}」`}</span>
-      </div>}
-      {(draft.task || draft.replyTo) && <div className="agent-draft-references">
-        {draft.task && <div className="agent-draft-reference">
-          <button className="agent-draft-reference-link" type="button" onClick={() => draft.task && onOpenTask(draft.task.id)}>
-            <strong>继续任务</strong><span>{draft.task.title}</span>
-          </button>
-          <Button variant="text" size="small" iconOnly disabled={pending} aria-label="移除任务"
-            onClick={() => onDraftChange((current) => ({ ...current, task: undefined, requestId: crypto.randomUUID() }))}>×</Button>
-        </div>}
-        {draft.replyTo && <div className="agent-draft-reference">
-          <button className="agent-draft-reference-link" type="button" onClick={() => draft.replyTo && onOpenMessage(draft.replyTo.id)}>
-            <strong>引用{draft.replyTo.role === "user" ? "你的消息" : " Agent"}</strong><span>{draft.replyTo.excerpt}</span>
-          </button>
-          <Button variant="text" size="small" iconOnly disabled={pending} aria-label="移除引用"
-            onClick={() => onDraftChange((current) => ({ ...current, replyTo: undefined, requestId: crypto.randomUUID() }))}>×</Button>
-        </div>}
-      </div>}
-      <div className="agent-attachments">
-        {draft.attachments.map((attachment) => <span key={attachment.id}>
-          <b title={attachment.name}>{attachment.name}</b>
-          <Button variant="text" size="small" iconOnly disabled={pending} aria-label={`移除 ${attachment.name}`}
-            onClick={() => onDraftChange((current) => ({ ...current, requestId: crypto.randomUUID(),
-              attachments: current.attachments.filter((item) => item.id !== attachment.id) }))}>×</Button>
-        </span>)}
-      </div>
-      <textarea aria-label={label} ref={composer} rows={1} value={draft.text} disabled={pending}
-        placeholder={placeholder}
-        onChange={(event) => {
-          const text = event.target.value;
-          setCaret(event.target.selectionStart ?? text.length);
-          setDismissedMentionKey(null);
-          onDraftChange((current) => ({ ...current, text, requestId: crypto.randomUUID() }));
-        }}
-        onSelect={(event) => {
-          setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-        }}
-        onPaste={(event) => { if (event.clipboardData.files.length) addFiles(Array.from(event.clipboardData.files)); }}
-        onCompositionStart={() => { composing.current = true; }}
-        onCompositionEnd={(event) => {
-          composing.current = false;
-          setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-        }}
-        onBlur={() => { composing.current = false; }}
-        onKeyDown={(event) => {
-          const isIme = composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
-          if (isIme) return;
-          if (mentionOpen) {
-            if (event.key === "ArrowDown") {
+
+        <textarea
+          aria-label={label}
+          ref={composer}
+          rows={1}
+          value={draft.text}
+          disabled={pending}
+          placeholder={effectivePlaceholder}
+          onChange={(event) => {
+            const text = event.target.value;
+            setCaret(event.target.selectionStart ?? text.length);
+            setDismissedKey(null);
+            onDraftChange((current) => ({ ...current, text, requestId: crypto.randomUUID() }));
+          }}
+          onSelect={(event) => {
+            setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+          }}
+          onPaste={(event) => {
+            if (event.clipboardData.files.length) addFiles(Array.from(event.clipboardData.files));
+          }}
+          onCompositionStart={() => {
+            composing.current = true;
+          }}
+          onCompositionEnd={(event) => {
+            composing.current = false;
+            setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+          }}
+          onBlur={() => {
+            composing.current = false;
+          }}
+          onKeyDown={(event) => {
+            const isIme = composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
+            if (isIme) return;
+
+            if (paletteOpen) {
+              if (event.key === "ArrowDown" && paletteItems.length > 0) {
+                event.preventDefault();
+                setActiveIdx((prev) => (prev + 1) % paletteItems.length);
+                return;
+              }
+              if (event.key === "ArrowUp" && paletteItems.length > 0) {
+                event.preventDefault();
+                setActiveIdx((prev) => (prev - 1 + paletteItems.length) % paletteItems.length);
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setDismissedKey(triggerKey);
+                return;
+              }
+              if (
+                paletteItems.length > 0
+                && ((event.key === "Enter" && !event.shiftKey && !event.altKey) || event.key === "Tab")
+              ) {
+                event.preventDefault();
+                const chosen = paletteItems[clampedActiveIdx];
+                if (chosen) pickPaletteItem(chosen);
+                return;
+              }
+            }
+
+            // Backspace on empty input pops the last attached context/skill/command chip cleanly
+            if (
+              event.key === "Backspace"
+              && draft.text === ""
+              && hasDirectiveChips
+              && !event.metaKey
+              && !event.ctrlKey
+              && !event.altKey
+            ) {
               event.preventDefault();
-              setMentionIdx((prev) => (prev + 1) % mentionMatches.length);
+              onDraftChange((current) => {
+                if ((current.contextRefs?.length ?? 0) > 0) {
+                  return {
+                    ...current,
+                    contextRefs: current.contextRefs!.slice(0, -1),
+                    requestId: crypto.randomUUID(),
+                  };
+                }
+                if ((current.skills?.length ?? 0) > 0) {
+                  return {
+                    ...current,
+                    skills: current.skills!.slice(0, -1),
+                    requestId: crypto.randomUUID(),
+                  };
+                }
+                if (current.command) {
+                  return {
+                    ...current,
+                    command: undefined,
+                    requestId: crypto.randomUUID(),
+                  };
+                }
+                return current;
+              });
               return;
             }
-            if (event.key === "ArrowUp") {
-              event.preventDefault();
-              setMentionIdx((prev) => (prev - 1 + mentionMatches.length) % mentionMatches.length);
-              return;
-            }
-            if (event.key === "Escape") {
-              event.preventDefault();
-              setDismissedMentionKey(mentionKey);
-              return;
-            }
-            if ((event.key === "Enter" && !event.shiftKey && !event.altKey) || event.key === "Tab") {
-              event.preventDefault();
-              const chosen = mentionMatches[mentionIdx % mentionMatches.length];
-              if (chosen) pickMention(chosen);
-              return;
-            }
-          }
-          if (event.key !== "Enter" || event.shiftKey || event.altKey || event.defaultPrevented) return;
-          event.preventDefault();
-          if (!event.repeat) void send();
-        }} />
-      <div className="agent-composer-footer">
-        <Button variant="text" iconOnly className="agent-composer-attach" aria-label="添加附件" title="添加附件"
-          disabled={pending || picking || draft.attachments.length >= MAX_ATTACHMENTS} onClick={() => void pickFiles()}>
-          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
-            <path d="M8 3.25v9.5M3.25 8h9.5" />
-          </svg>
-        </Button>
-        {leadingAction}
-        <div className="agent-composer-submit">
-          {runActions}
-          {!showStop && <Button variant="filled" iconOnly type="submit" disabled={!canSend} aria-label="发送"
-              title="回车发送 · Shift+回车换行" aria-keyshortcuts="Enter">
-              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M8 12.5v-9m-3.5 3.5L8 3.5 11.5 7" />
-              </svg>
-            </Button>}
+
+            if (event.key !== "Enter" || event.shiftKey || event.altKey || event.defaultPrevented) return;
+            event.preventDefault();
+            if (!event.repeat) void send();
+          }}
+        />
+
+        <div className="agent-composer-footer">
+          <Button
+            variant="text"
+            iconOnly
+            className="agent-composer-attach"
+            aria-label="添加附件"
+            title="添加附件"
+            disabled={pending || picking || draft.attachments.length >= MAX_ATTACHMENTS}
+            onClick={() => void pickFiles()}
+          >
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+              <path d="M8 3.25v9.5M3.25 8h9.5" />
+            </svg>
+          </Button>
+          {showCommandButtons && hasCommandsEnabled && (
+            <button
+              type="button"
+              className="agent-composer-trigger-btn"
+              data-active={(paletteOpen && activeTrigger?.trigger === "/") || undefined}
+              disabled={pending}
+              aria-label="快捷指令与技能"
+              title="指令与技能 (输入 /)"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => triggerToolbarChar("/")}
+            >
+              /
+            </button>
+          )}
+          {showCommandButtons && hasMentionsEnabled && (
+            <button
+              type="button"
+              className="agent-composer-trigger-btn"
+              data-active={(paletteOpen && activeTrigger?.trigger === "@") || undefined}
+              disabled={pending}
+              aria-label="引用伙伴、文件或文档"
+              title="引用伙伴、文件或文档 (输入 @)"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => triggerToolbarChar("@")}
+            >
+              @
+            </button>
+          )}
+          {leadingAction}
+          <div className="agent-composer-submit">
+            {runActions}
+            {!showStop && (
+              <Button
+                variant="filled"
+                iconOnly
+                type="submit"
+                disabled={!canSend}
+                aria-label="发送"
+                title="回车发送 · Shift+回车换行"
+                aria-keyshortcuts="Enter"
+              >
+                <svg
+                  aria-hidden="true"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M8 12.5v-9m-3.5 3.5L8 3.5 11.5 7" />
+                </svg>
+              </Button>
+            )}
+          </div>
         </div>
       </div>
-    </div>
-  </form>;
+    </form>
+  );
 }
 
 function displayError(error: unknown) {

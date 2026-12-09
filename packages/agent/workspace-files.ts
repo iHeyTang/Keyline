@@ -3,17 +3,25 @@ import {
 } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
-  WorkspaceFileChunk, WorkspaceFileEntry, WorkspaceFilesListing, WorkspaceFileScope,
-  WorkspaceResolvedTarget, WorkspaceRootInfo,
+  WorkspaceFileChunk, WorkspaceFileEntry, WorkspaceFileSearchResult, WorkspaceFilesListing,
+  WorkspaceFileScope, WorkspaceResolvedTarget, WorkspaceRootInfo,
 } from "./protocol.ts";
+import { agentNamePinyinKeys } from "./agent-mention.ts";
 import { inferMimeType } from "./workspace-isolation.ts";
 
 export const MAX_WORKSPACE_LIST_ENTRIES = 400;
+export const MAX_WORKSPACE_SEARCH_VISITED = 1200;
+export const MAX_WORKSPACE_SEARCH_DEPTH = 5;
+export const MAX_WORKSPACE_SEARCH_LIMIT = 50;
 export const MAX_WORKSPACE_CHUNK_BYTES = 512 * 1024;
 export const MAX_WORKSPACE_SLICE_END_BYTES = 16 * 1024 * 1024;
 
 const IGNORED_OS_FILES = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
 const DEFAULT_HIDDEN_NAMES = new Set(["node_modules", "__pycache__", ".venv"]);
+const SEARCH_SKIP_DIR_NAMES = new Set([
+  "node_modules", "__pycache__", ".venv", "target", "dist", "build",
+  "coverage", ".next", ".nuxt", ".cache", ".worktrees", "vendor",
+]);
 
 function isHiddenEntryName(name: string): boolean {
   return name.startsWith(".") || DEFAULT_HIDDEN_NAMES.has(name);
@@ -297,5 +305,214 @@ export function resolveWorkspaceTargetInfo(
     isDir,
     size: isDir ? 0 : stat.size,
     mimeType: isDir ? "inode/directory" : inferMimeType(name),
+  };
+}
+
+function isFuzzySubsequence(needle: string, haystack: string): boolean {
+  let ni = 0;
+  for (let hi = 0; hi < haystack.length && ni < needle.length; hi += 1) {
+    if (haystack[hi] === needle[ni]) ni += 1;
+  }
+  return ni === needle.length;
+}
+
+function scoreWorkspaceSearchEntry(entry: WorkspaceFileEntry, rawQuery: string): number {
+  const q = rawQuery.trim().toLowerCase().replaceAll("\\", "/");
+  if (!q) {
+    const depth = entry.relativePath.split("/").length - 1;
+    // Prefer top-level files & folders first when query is empty
+    return depth * 2 + (entry.kind === "dir" ? 1 : 0);
+  }
+  const nameLower = entry.name.toLowerCase();
+  const relLower = entry.relativePath.toLowerCase();
+
+  if (nameLower === q) return 0;
+  if (relLower === q) return 1;
+  if (nameLower.startsWith(q)) return 2;
+  if (relLower.startsWith(q)) return 3;
+  if (nameLower.includes(q)) return 4;
+  if (relLower.includes(q)) return 5;
+
+  const compact = q.replace(/[\s/_.-]+/g, "");
+  if (compact) {
+    const keys = agentNamePinyinKeys(entry.name);
+    if (keys.full.some((f) => f.startsWith(compact)) || keys.initials.some((i) => i.startsWith(compact))) {
+      return 6;
+    }
+    if (keys.full.some((f) => f.includes(compact)) || keys.initials.some((i) => i.includes(compact))) {
+      return 7;
+    }
+  }
+
+  if (q.length >= 2 && isFuzzySubsequence(q, nameLower)) return 8;
+  if (q.length >= 2 && isFuzzySubsequence(q, relLower)) return 9;
+
+  return Infinity;
+}
+
+/**
+ * Breadth-first bounded fuzzy search across a workspace root for `@` file/folder mentions.
+ * Strictly enforces canonical root boundaries and skips build/dependency directories.
+ */
+export function searchWorkspaceFiles(options: {
+  scope: WorkspaceFileScope;
+  root: WorkspaceRootInfo;
+  query?: string;
+  limit?: number;
+  maxDepth?: number;
+}): WorkspaceFileSearchResult {
+  const { scope, root } = options;
+  const query = (options.query ?? "").trim();
+  const limit = Math.max(1, Math.min(options.limit ?? 20, MAX_WORKSPACE_SEARCH_LIMIT));
+  const maxDepth = Math.max(0, Math.min(options.maxDepth ?? MAX_WORKSPACE_SEARCH_DEPTH, 8));
+
+  if (!root.exists || !existsSync(root.path)) {
+    return {
+      scope,
+      rootKey: root.rootKey,
+      rootLabel: root.label,
+      rootPath: root.path,
+      query,
+      exists: false,
+      truncated: false,
+      entries: [],
+    };
+  }
+
+  let resolvedRoot: string;
+  try {
+    resolvedRoot = realpathSync(root.path);
+    if (!statSync(resolvedRoot).isDirectory()) {
+      return {
+        scope,
+        rootKey: root.rootKey,
+        rootLabel: root.label,
+        rootPath: root.path,
+        query,
+        exists: false,
+        truncated: false,
+        entries: [],
+      };
+    }
+  } catch {
+    return {
+      scope,
+      rootKey: root.rootKey,
+      rootLabel: root.label,
+      rootPath: root.path,
+      query,
+      exists: false,
+      truncated: false,
+      entries: [],
+    };
+  }
+
+  const visitedDirs = new Set<string>([resolvedRoot]);
+  const queue: { dirPath: string; relPrefix: string; depth: number }[] = [
+    { dirPath: resolvedRoot, relPrefix: "", depth: 0 },
+  ];
+  const matched: { entry: WorkspaceFileEntry; score: number }[] = [];
+  let visited = 0;
+  let truncated = false;
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    let rawEntries;
+    try {
+      rawEntries = readdirSync(current.dirPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const dirent of rawEntries) {
+      if (visited >= MAX_WORKSPACE_SEARCH_VISITED) {
+        truncated = true;
+        break;
+      }
+      if (IGNORED_OS_FILES.has(dirent.name) || isHiddenEntryName(dirent.name)) continue;
+
+      const fullPath = join(current.dirPath, dirent.name);
+      let lstat;
+      try {
+        lstat = lstatSync(fullPath);
+      } catch {
+        continue;
+      }
+
+      let stat = lstat;
+      let canonicalPath = fullPath;
+      if (lstat.isSymbolicLink()) {
+        try {
+          canonicalPath = realpathSync(fullPath);
+          if (canonicalPath !== resolvedRoot && !canonicalPath.startsWith(resolvedRoot + sep)) {
+            continue;
+          }
+          stat = statSync(canonicalPath);
+        } catch {
+          continue;
+        }
+      }
+
+      visited += 1;
+      const relativePath = current.relPrefix ? `${current.relPrefix}/${dirent.name}` : dirent.name;
+      const isDir = stat.isDirectory();
+      if (isDir && SEARCH_SKIP_DIR_NAMES.has(dirent.name)) continue;
+
+      const entry: WorkspaceFileEntry = isDir
+        ? {
+            name: dirent.name,
+            relativePath,
+            kind: "dir",
+            size: 0,
+            updatedAt: Math.round(stat.mtimeMs),
+            mimeType: "inode/directory",
+          }
+        : {
+            name: dirent.name,
+            relativePath,
+            kind: "file",
+            size: stat.size,
+            updatedAt: Math.round(stat.mtimeMs),
+            mimeType: inferMimeType(dirent.name),
+          };
+
+      const score = scoreWorkspaceSearchEntry(entry, query);
+      if (score < Infinity) {
+        matched.push({ entry, score });
+      }
+
+      if (isDir && current.depth < maxDepth) {
+        let realDir = canonicalPath;
+        try {
+          if (!lstat.isSymbolicLink()) realDir = realpathSync(fullPath);
+        } catch {
+          continue;
+        }
+        if (!visitedDirs.has(realDir)) {
+          visitedDirs.add(realDir);
+          queue.push({ dirPath: realDir, relPrefix: relativePath, depth: current.depth + 1 });
+        }
+      }
+    }
+    if (truncated) break;
+  }
+
+  matched.sort((a, b) => {
+    if (a.score !== b.score) return a.score - b.score;
+    const depthDiff = a.entry.relativePath.split("/").length - b.entry.relativePath.split("/").length;
+    if (query && depthDiff !== 0) return depthDiff;
+    if (b.entry.updatedAt !== a.entry.updatedAt) return b.entry.updatedAt - a.entry.updatedAt;
+    return a.entry.relativePath.localeCompare(b.entry.relativePath, "zh-CN", { sensitivity: "base" });
+  });
+
+  return {
+    scope,
+    rootKey: root.rootKey,
+    rootLabel: root.label,
+    rootPath: resolvedRoot,
+    query,
+    exists: true,
+    truncated: truncated || matched.length > limit,
+    entries: matched.slice(0, limit).map((item) => item.entry),
   };
 }

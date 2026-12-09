@@ -1058,6 +1058,17 @@ export interface WorkspaceFilesListing {
   entries: WorkspaceFileEntry[];
 }
 
+export interface WorkspaceFileSearchResult {
+  scope: WorkspaceFileScope;
+  rootKey: string;
+  rootLabel: string;
+  rootPath: string;
+  query: string;
+  exists: boolean;
+  truncated: boolean;
+  entries: WorkspaceFileEntry[];
+}
+
 export interface WorkspaceFileChunk {
   name: string;
   relativePath: string;
