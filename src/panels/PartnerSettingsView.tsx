@@ -101,6 +101,33 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, idx) => item === b[idx]);
 }
 
+function pathBaseName(fullPath: string): string {
+  const normalized = fullPath.trim().replace(/[\\/]+$/, "");
+  if (!normalized) return "";
+  const parts = normalized.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? normalized;
+}
+
+function formatHomePath(fullPath: string): string {
+  const trimmed = fullPath.trim();
+  if (!trimmed) return "";
+  return trimmed
+    .replace(/^\/Users\/[^/]+(?=\/|$)/, "~")
+    .replace(/^\/home\/[^/]+(?=\/|$)/, "~")
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, "~");
+}
+
+function compactDisplayPath(fullPath: string): string {
+  const homePath = formatHomePath(fullPath);
+  if (homePath.length <= 54) return homePath;
+  const sep = homePath.includes("\\") && !homePath.includes("/") ? "\\" : "/";
+  const parts = homePath.split(sep).filter((part, index) => index === 0 || part.length > 0);
+  if (parts.length <= 4) return homePath;
+  const head = parts[0] === "" ? `${sep}${parts[1] ?? ""}` : `${parts[0]}${sep}${parts[1] ?? ""}`;
+  const tail = parts.slice(-2).join(sep);
+  return `${head}${sep}…${sep}${tail}`;
+}
+
 const WORKSPACE_POLICY_LABELS: Record<WorkspacePolicy, string> = {
   isolated_dir: "安全隔离（自动）",
   git_worktree: "安全隔离（自动）",
@@ -478,6 +505,18 @@ export function PartnerSettingsView({
   const [catalogTools, setCatalogTools] = useState<ToolRegistryRecord[]>([]);
   const [catalogMcpServers, setCatalogMcpServers] = useState<McpServerRecord[]>([]);
   const [workspaceInfo, setWorkspaceInfo] = useState<AgentWorkspaceInfo | null>(null);
+  const [cwdMode, setCwdMode] = useState<"isolated" | "custom">(() => (
+    !startInCreateMode && initialAgent?.defaultCwd?.trim() ? "custom" : "isolated"
+  ));
+  const [pickingCwd, setPickingCwd] = useState(false);
+  const [revealingCwd, setRevealingCwd] = useState(false);
+  const [copiedCwd, setCopiedCwd] = useState(false);
+  const [cwdError, setCwdError] = useState<string | null>(null);
+  const lastCustomCwdRef = useRef<string>(
+    !startInCreateMode && initialAgent?.defaultCwd?.trim() ? initialAgent.defaultCwd.trim() : "",
+  );
+  const cwdInputRef = useRef<HTMLInputElement>(null);
+  const copiedCwdTimerRef = useRef<number | null>(null);
 
   // New Skill Modal
   const [skillModalOpen, setSkillModalOpen] = useState(false);
@@ -582,6 +621,9 @@ export function PartnerSettingsView({
     setCreating(true);
     setActivePresetId("blank");
     setDraft(emptyDraft(defaultProviderId, agents.length === 0));
+    setCwdMode("isolated");
+    lastCustomCwdRef.current = "";
+    setCwdError(null);
     setAdvancedRulesOpen(false);
     setMoreMenuOpen(false);
     setConfirmRemove(false);
@@ -595,11 +637,21 @@ export function PartnerSettingsView({
     : "";
   useEffect(() => {
     if (creating || !selectedAgent) return;
-    setDraft(draftFromAgent(selectedAgent, defaultProviderId));
+    const synced = draftFromAgent(selectedAgent, defaultProviderId);
+    setDraft(synced);
+    setCwdMode(synced.defaultCwd.trim() ? "custom" : "isolated");
+    lastCustomCwdRef.current = synced.defaultCwd.trim();
+    setCwdError(null);
     setAdvancedRulesOpen(false);
     setMoreMenuOpen(false);
     setConfirmRemove(false);
   }, [creating, selectedAgentKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => () => {
+    if (copiedCwdTimerRef.current !== null) {
+      window.clearTimeout(copiedCwdTimerRef.current);
+    }
+  }, []);
 
   // Close more menu on outside click / Escape
   useEffect(() => {
@@ -694,6 +746,9 @@ export function PartnerSettingsView({
     setCreating(true);
     setActivePresetId("blank");
     setDraft(emptyDraft(defaultProviderId, agents.length === 0));
+    setCwdMode("isolated");
+    lastCustomCwdRef.current = "";
+    setCwdError(null);
     setAdvancedRulesOpen(false);
     setMoreMenuOpen(false);
     setConfirmRemove(false);
@@ -703,7 +758,11 @@ export function PartnerSettingsView({
   const handleSelectAgent = useCallback((agent: AgentProfile) => {
     setCreating(false);
     setSelectedId(agent.id);
-    setDraft(draftFromAgent(agent, defaultProviderId));
+    const nextDraft = draftFromAgent(agent, defaultProviderId);
+    setDraft(nextDraft);
+    setCwdMode(nextDraft.defaultCwd.trim() ? "custom" : "isolated");
+    lastCustomCwdRef.current = nextDraft.defaultCwd.trim();
+    setCwdError(null);
     setAdvancedRulesOpen(false);
     setMoreMenuOpen(false);
     setConfirmRemove(false);
@@ -723,6 +782,7 @@ export function PartnerSettingsView({
   }, []);
 
   const handleReset = useCallback(() => {
+    setCwdError(null);
     if (creating) {
       if (embedded && onClose) {
         onClose();
@@ -732,13 +792,95 @@ export function PartnerSettingsView({
         handleSelectAgent(agents[0]);
       } else {
         setDraft(emptyDraft(defaultProviderId, true));
+        setCwdMode("isolated");
+        lastCustomCwdRef.current = "";
       }
       return;
     }
     if (selectedAgent) {
-      setDraft(draftFromAgent(selectedAgent, defaultProviderId));
+      const restored = draftFromAgent(selectedAgent, defaultProviderId);
+      setDraft(restored);
+      setCwdMode(restored.defaultCwd.trim() ? "custom" : "isolated");
+      lastCustomCwdRef.current = restored.defaultCwd.trim();
     }
   }, [agents, creating, defaultProviderId, embedded, handleSelectAgent, onClose, selectedAgent]);
+
+  const handleSwitchCwdMode = useCallback((nextMode: "isolated" | "custom") => {
+    setCwdError(null);
+    setCwdMode(nextMode);
+    if (nextMode === "isolated") {
+      if (draft.defaultCwd.trim()) {
+        lastCustomCwdRef.current = draft.defaultCwd.trim();
+      }
+      setDraft((prev) => (prev.defaultCwd ? { ...prev, defaultCwd: "" } : prev));
+      return;
+    }
+    const remembered = lastCustomCwdRef.current;
+    if (!draft.defaultCwd.trim() && remembered) {
+      setDraft((prev) => ({ ...prev, defaultCwd: remembered }));
+    }
+    window.requestAnimationFrame(() => cwdInputRef.current?.focus());
+  }, [draft.defaultCwd]);
+
+  const handlePickDefaultCwd = useCallback(async () => {
+    if (pickingCwd) return;
+    setPickingCwd(true);
+    setCwdError(null);
+    try {
+      const picked = await invoke<string | null>("agent_pick_directory", {
+        title: "选择默认工作目录",
+      });
+      if (picked && picked.trim()) {
+        const next = picked.trim();
+        lastCustomCwdRef.current = next;
+        setCwdMode("custom");
+        setDraft((prev) => ({ ...prev, defaultCwd: next }));
+      }
+    } catch (err) {
+      setCwdError(errorMessageText(err));
+    } finally {
+      setPickingCwd(false);
+    }
+  }, [pickingCwd]);
+
+  const handleRevealCwd = useCallback(async (rootKey: "agent" | "agent_personal") => {
+    if (creating || !selectedAgent || revealingCwd) return;
+    setRevealingCwd(true);
+    setCwdError(null);
+    try {
+      await invoke("agent_workspace_reveal", {
+        scope: "agent",
+        agentId: selectedAgent.id,
+        taskId: null,
+        orgId: null,
+        rootKey,
+        relativePath: null,
+      });
+    } catch (err) {
+      setCwdError(errorMessageText(err));
+    } finally {
+      setRevealingCwd(false);
+    }
+  }, [creating, revealingCwd, selectedAgent]);
+
+  const handleCopyCwd = useCallback(async (targetPath: string) => {
+    const trimmed = targetPath.trim();
+    if (!trimmed) return;
+    setCwdError(null);
+    try {
+      await navigator.clipboard.writeText(trimmed);
+      setCopiedCwd(true);
+      if (copiedCwdTimerRef.current !== null) {
+        window.clearTimeout(copiedCwdTimerRef.current);
+      }
+      copiedCwdTimerRef.current = window.setTimeout(() => {
+        setCopiedCwd(false);
+        copiedCwdTimerRef.current = null;
+      }, 1600);
+    } catch {
+      setCwdError("无法写入系统剪贴板。");
+    }
+  }, []);
 
   const handleSubmit = useCallback(async (event?: FormEvent) => {
     event?.preventDefault();
@@ -785,9 +927,13 @@ export function PartnerSettingsView({
         },
       });
       if (saved) {
+        const nextDraft = draftFromAgent(saved, defaultProviderId);
         setCreating(false);
         setSelectedId(saved.id);
-        setDraft(draftFromAgent(saved, defaultProviderId));
+        setDraft(nextDraft);
+        setCwdMode(nextDraft.defaultCwd.trim() ? "custom" : "isolated");
+        lastCustomCwdRef.current = nextDraft.defaultCwd.trim();
+        setCwdError(null);
         setSavedToast(true);
         window.setTimeout(() => setSavedToast(false), 1800);
         onSavedAgent?.(saved, wasCreating);
@@ -1586,79 +1732,227 @@ export function PartnerSettingsView({
               )}
 
               {/* Section 6: 工作区与记忆 */}
-              {activeSection === "workspace" && (
-              <div className="pp-set-section">
-                <div className="pp-set-section-head">
-                  <h3>工作区与记忆</h3>
+              {activeSection === "workspace" && (() => {
+                const personalWorkspaceDir = workspaceInfo?.personalWorkspaceDir
+                  ?? (!selectedAgent?.defaultCwd?.trim() ? workspaceInfo?.workspaceDir : undefined);
+                const savedCustomCwd = !creating ? (selectedAgent?.defaultCwd?.trim() ?? "") : "";
+                const draftCustomCwd = draft.defaultCwd.trim();
+                const isSavedCustomActive = Boolean(savedCustomCwd && draftCustomCwd && draftCustomCwd === savedCustomCwd);
+                return (
+                <div className="pp-set-section">
+                  <div className="pp-set-card">
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="partner-policy">工作区隔离</label>
+                        <span className="pp-set-desc">控制伙伴读写本地文件时的目录权限边界</span>
+                      </div>
+                      <div className="pp-set-control">
+                        <CapsuleSelect
+                          id="partner-policy"
+                          className="pp-set-select"
+                          variant="compact"
+                          selectedLabel={WORKSPACE_POLICY_LABELS[draft.workspacePolicy]}
+                          value={draft.workspacePolicy === "git_worktree" ? "isolated_dir" : draft.workspacePolicy}
+                          onChange={(e) => setDraft((prev) => ({ ...prev, workspacePolicy: e.target.value as WorkspacePolicy }))}
+                        >
+                          <option value="isolated_dir">{WORKSPACE_POLICY_LABELS.isolated_dir}</option>
+                          <option value="shared">{WORKSPACE_POLICY_LABELS.shared}</option>
+                        </CapsuleSelect>
+                      </div>
+                    </div>
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="partner-memory">记忆模式</label>
+                        <span className="pp-set-desc">控制是否读取全局偏好以及沉淀该伙伴的私有记忆</span>
+                      </div>
+                      <div className="pp-set-control">
+                        <CapsuleSelect
+                          id="partner-memory"
+                          className="pp-set-select"
+                          variant="compact"
+                          selectedLabel={MEMORY_MODE_LABELS[draft.memoryMode]}
+                          value={draft.memoryMode}
+                          onChange={(e) => setDraft((prev) => ({ ...prev, memoryMode: e.target.value as AgentMemoryMode }))}
+                        >
+                          <option value="read_global_write_private">{MEMORY_MODE_LABELS.read_global_write_private}</option>
+                          <option value="private_only">{MEMORY_MODE_LABELS.private_only}</option>
+                          <option value="shared_global">{MEMORY_MODE_LABELS.shared_global}</option>
+                        </CapsuleSelect>
+                      </div>
+                    </div>
+                    <div className="pp-set-row pp-set-row-stack pp-set-cwd-row">
+                      <div className="pp-set-row-stack-head pp-set-cwd-head">
+                        <div className="pp-set-copy">
+                          <label className="pp-set-label" htmlFor={cwdMode === "custom" ? "partner-cwd" : undefined}>默认工作目录</label>
+                          <span className="pp-set-desc">伙伴执行命令、读写与保存文件时的默认起始位置</span>
+                        </div>
+                        <div className="pp-set-pills" role="group" aria-label="默认工作目录模式">
+                          <button
+                            type="button"
+                            className="pp-set-pill"
+                            aria-pressed={cwdMode === "isolated"}
+                            onClick={() => handleSwitchCwdMode("isolated")}
+                          >
+                            专属隔离目录
+                          </button>
+                          <button
+                            type="button"
+                            className="pp-set-pill"
+                            aria-pressed={cwdMode === "custom"}
+                            onClick={() => handleSwitchCwdMode("custom")}
+                          >
+                            自定义目录
+                          </button>
+                        </div>
+                      </div>
+
+                      {cwdMode === "isolated" ? (
+                        <div className={`pp-cwd-card${!personalWorkspaceDir ? " pp-cwd-card-muted" : ""}`}>
+                          <span className="pp-cwd-icon" aria-hidden="true">
+                            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                              <path
+                                d="M2 4.5C2 3.67 2.67 3 3.5 3H6.1c.4 0 .78.16 1.06.44l.9.9c.14.14.33.22.53.22H12.5c.83 0 1.5.67 1.5 1.5v5.44c0 .83-.67 1.5-1.5 1.5h-9c-.83 0-1.5-.67-1.5-1.5V4.5Z"
+                                stroke="currentColor"
+                                strokeWidth="1.25"
+                                strokeLinejoin="round"
+                              />
+                            </svg>
+                          </span>
+                          <div className="pp-cwd-meta">
+                            {personalWorkspaceDir ? (
+                              <>
+                                <div className="pp-cwd-title-row">
+                                  <span className="pp-cwd-name">{pathBaseName(personalWorkspaceDir)}</span>
+                                  <span className="pp-cwd-badge" data-pending={savedCustomCwd ? "true" : undefined}>
+                                    {savedCustomCwd ? "保存后切换" : "自动隔离"}
+                                  </span>
+                                </div>
+                                <span className="pp-cwd-path" title={personalWorkspaceDir}>
+                                  {compactDisplayPath(personalWorkspaceDir)}
+                                </span>
+                              </>
+                            ) : creating ? (
+                              <>
+                                <div className="pp-cwd-title-row">
+                                  <span className="pp-cwd-name">保存后自动创建专属隔离目录</span>
+                                </div>
+                                <span className="pp-cwd-path">位于当前空间的 agents 目录下，与其他伙伴文件相互独立</span>
+                              </>
+                            ) : (
+                              <span className="pp-cwd-path">正在读取伙伴专属目录…</span>
+                            )}
+                          </div>
+                          {personalWorkspaceDir && !creating && selectedAgent && (
+                            <div className="pp-cwd-actions">
+                              <button
+                                type="button"
+                                className="pp-set-action-btn pp-cwd-btn"
+                                disabled={revealingCwd}
+                                onClick={() => { void handleRevealCwd(savedCustomCwd ? "agent_personal" : "agent"); }}
+                              >
+                                {revealingCwd ? "打开中…" : "访达中打开"}
+                              </button>
+                              <button
+                                type="button"
+                                className="pp-set-inline-btn"
+                                onClick={() => { void handleCopyCwd(personalWorkspaceDir); }}
+                              >
+                                {copiedCwd ? "已复制" : "复制"}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="pp-cwd-custom">
+                          <div className="pp-cwd-input-row">
+                            <input
+                              ref={cwdInputRef}
+                              id="partner-cwd"
+                              type="text"
+                              className="pp-set-input pp-set-input-mono pp-cwd-input"
+                              value={draft.defaultCwd}
+                              placeholder="选择或输入目录路径，如 ~/Documents/Projects"
+                              onChange={(e) => {
+                                const next = e.target.value;
+                                if (next.trim()) lastCustomCwdRef.current = next.trim();
+                                setCwdError(null);
+                                setDraft((prev) => ({ ...prev, defaultCwd: next }));
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="pp-set-action-btn pp-cwd-pick-btn"
+                              disabled={pickingCwd}
+                              onClick={() => { void handlePickDefaultCwd(); }}
+                            >
+                              {pickingCwd ? "选择中…" : "选择文件夹…"}
+                            </button>
+                          </div>
+                          <div className="pp-cwd-footer">
+                            <div className="pp-cwd-footer-lead">
+                              {cwdError ? (
+                                <span className="pp-cwd-error">{cwdError}</span>
+                              ) : !draftCustomCwd ? (
+                                <span className="pp-set-hint">支持绝对路径或 ~ 开头；留空保存将退回专属隔离目录</span>
+                              ) : isSavedCustomActive ? (
+                                <span className="pp-cwd-status" data-active="true">当前生效中</span>
+                              ) : (
+                                <span className="pp-cwd-status">保存设定后将切换至此目录</span>
+                              )}
+                            </div>
+                            {(isSavedCustomActive || draftCustomCwd) && (
+                              <div className="pp-set-inline-actions">
+                                {isSavedCustomActive && (
+                                  <button
+                                    type="button"
+                                    className="pp-set-inline-btn"
+                                    disabled={revealingCwd}
+                                    onClick={() => { void handleRevealCwd("agent"); }}
+                                  >
+                                    {revealingCwd ? "打开中…" : "访达中打开"}
+                                  </button>
+                                )}
+                                {draftCustomCwd && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="pp-set-inline-btn"
+                                      onClick={() => { void handleCopyCwd(draftCustomCwd); }}
+                                    >
+                                      {copiedCwd ? "已复制" : "复制路径"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="pp-set-inline-btn"
+                                      onClick={() => {
+                                        lastCustomCwdRef.current = "";
+                                        setCwdError(null);
+                                        setDraft((prev) => ({ ...prev, defaultCwd: "" }));
+                                        cwdInputRef.current?.focus();
+                                      }}
+                                    >
+                                      清空
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {cwdMode === "isolated" && cwdError && (
+                        <span className="pp-cwd-error">{cwdError}</span>
+                      )}
+                    </div>
+                  </div>
                 </div>
-                <div className="pp-set-card">
-                  <div className="pp-set-row">
-                    <div className="pp-set-copy">
-                      <label className="pp-set-label" htmlFor="partner-policy">工作区隔离</label>
-                      <span className="pp-set-desc">控制伙伴读写本地文件时的目录权限边界</span>
-                    </div>
-                    <div className="pp-set-control">
-                      <CapsuleSelect
-                        id="partner-policy"
-                        className="pp-set-select"
-                        variant="compact"
-                        selectedLabel={WORKSPACE_POLICY_LABELS[draft.workspacePolicy]}
-                        value={draft.workspacePolicy === "git_worktree" ? "isolated_dir" : draft.workspacePolicy}
-                        onChange={(e) => setDraft((prev) => ({ ...prev, workspacePolicy: e.target.value as WorkspacePolicy }))}
-                      >
-                        <option value="isolated_dir">{WORKSPACE_POLICY_LABELS.isolated_dir}</option>
-                        <option value="shared">{WORKSPACE_POLICY_LABELS.shared}</option>
-                      </CapsuleSelect>
-                    </div>
-                  </div>
-                  <div className="pp-set-row">
-                    <div className="pp-set-copy">
-                      <label className="pp-set-label" htmlFor="partner-memory">记忆模式</label>
-                      <span className="pp-set-desc">控制是否读取全局偏好以及沉淀该伙伴的私有记忆</span>
-                    </div>
-                    <div className="pp-set-control">
-                      <CapsuleSelect
-                        id="partner-memory"
-                        className="pp-set-select"
-                        variant="compact"
-                        selectedLabel={MEMORY_MODE_LABELS[draft.memoryMode]}
-                        value={draft.memoryMode}
-                        onChange={(e) => setDraft((prev) => ({ ...prev, memoryMode: e.target.value as AgentMemoryMode }))}
-                      >
-                        <option value="read_global_write_private">{MEMORY_MODE_LABELS.read_global_write_private}</option>
-                        <option value="private_only">{MEMORY_MODE_LABELS.private_only}</option>
-                        <option value="shared_global">{MEMORY_MODE_LABELS.shared_global}</option>
-                      </CapsuleSelect>
-                    </div>
-                  </div>
-                  <div className="pp-set-row">
-                    <div className="pp-set-copy">
-                      <label className="pp-set-label" htmlFor="partner-cwd">默认工作目录</label>
-                      <span className="pp-set-desc">
-                        {workspaceInfo?.workspaceDir && !draft.defaultCwd.trim()
-                          ? `当前专属目录：${workspaceInfo.workspaceDir}`
-                          : "留空则使用伙伴专属隔离目录"}
-                      </span>
-                    </div>
-                    <input
-                      id="partner-cwd"
-                      type="text"
-                      className="pp-set-input pp-set-input-mono"
-                      value={draft.defaultCwd}
-                      placeholder="/path/to/workspace"
-                      onChange={(e) => setDraft((prev) => ({ ...prev, defaultCwd: e.target.value }))}
-                    />
-                  </div>
-                </div>
-              </div>
-              )}
+                );
+              })()}
 
               {/* Section 7: 系统右键呼出 */}
               {activeSection === "context" && (
               <div className="pp-set-section">
-                <div className="pp-set-section-head">
-                  <h3>快捷呼出</h3>
-                </div>
                 <div className="pp-set-card">
                   <div className="pp-set-row">
                     <div className="pp-set-copy">
