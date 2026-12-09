@@ -206,6 +206,7 @@ export function MatterXrayView({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || previewArtifact || workspaceFullscreen) return;
+      if (document.fullscreenElement || (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       e.preventDefault();
@@ -972,7 +973,6 @@ export function MatterXrayView({
           onCancel={() => setPreviewArtifact(null)}
         >
           <AgentArtifactPreview
-            fullscreen
             artifact={previewArtifact}
             onClose={() => setPreviewArtifact(null)}
             onOpenLink={onOpenLink}
