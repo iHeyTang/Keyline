@@ -333,7 +333,7 @@ const SETTING_NAV_GROUPS: ReadonlyArray<{
     items: [
       { id: "skills", label: "技能", subtitle: "从共享技能库按需启用 Skills，运行时自动同步到工作区 .agents/skills/" },
       { id: "tools", label: "工具与 MCP", subtitle: "配置 Keyline 本地扩展授权，以及为伙伴挂载共享的外部 MCP 服务" },
-      { id: "connectors", label: "外部平台连接", subtitle: "将该伙伴接入飞书、钉钉或 Reddit，各渠道独立成对话并共享长期记忆" },
+      { id: "connectors", label: "外部平台连接", subtitle: "将该伙伴接入外部办公与社区平台，各渠道独立成对话并共享长期记忆" },
     ],
   },
   {
