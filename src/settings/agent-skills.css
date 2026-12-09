@@ -1,6 +1,21 @@
 .agent-skill-row { padding-block: var(--keyline-space-8); }
 .agent-skill-row .settings-row-copy { overflow-wrap: anywhere; }
 
+.agent-skills-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--keyline-space-4);
+}
+
+.agent-skill-title-wrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .agent-skill-title {
   display: inline;
   padding: 0;
@@ -21,20 +36,104 @@
 .agent-skill-title:hover .keyline-disclosure-chevron {
   color: var(--keyline-accent);
 }
+
+.agent-skill-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.agent-skill-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--keyline-surface-control);
+  box-shadow: inset 0 0 0 0.5px var(--keyline-surface-border);
+  color: var(--settings-muted);
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.agent-skill-badge-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 .agent-skills-empty { padding: var(--keyline-space-12); }
 .agent-skills-notice { margin-block: var(--keyline-space-8) 0; }
 
-.agent-skill-instructions {
+.agent-skills-local-modal {
+  --keyline-modal-width: 620px;
+}
+
+.agent-skills-local-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agent-skills-local-search {
+  inline-size: 100%;
+}
+
+.agent-skills-local-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   max-block-size: 48vh;
   overflow: auto;
-  overflow-wrap: anywhere;
-  color: var(--settings-ink);
-  font-size: var(--keyline-font-size-body);
-  line-height: var(--keyline-line-height-body);
   scrollbar-width: thin;
 }
-.agent-skill-instructions > :first-child { margin-block-start: 0; }
-.agent-skill-instructions > :last-child { margin-block-end: 0; }
-.agent-skill-instructions :is(h1, h2, h3, h4, h5, h6) { font-size: var(--keyline-font-size-reading); }
-.agent-skill-instructions :is(ul, ol) { padding-inline-start: var(--keyline-space-20); }
-.agent-skill-instructions pre { white-space: pre-wrap; }
+
+.agent-skills-local-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--keyline-surface-border);
+  border-radius: 10px;
+  background: var(--keyline-surface-card);
+}
+
+.agent-skills-local-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.agent-skills-local-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-skills-local-name {
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--settings-ink);
+}
+
+.agent-skills-local-desc {
+  font-size: 12px;
+  color: var(--settings-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-skills-local-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--settings-muted);
+  opacity: 0.8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

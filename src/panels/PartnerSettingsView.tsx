@@ -27,14 +27,20 @@ import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
 import { isExternalRuntimeProvider, readAgentModelOverride, withAgentModelOverride } from "./runtime-provider-picker";
 import { RuntimeEngineModelField } from "./RuntimeModelSelect";
+import {
+  formatSkillResourceBadges,
+  SkillPackageModal,
+  type SkillPackageInfo,
+} from "../shared/SkillPackageModal";
 
-interface CatalogSkillSummary {
-  id: string;
-  name: string;
-  description: string;
-  enabled: boolean;
-  source: "builtin" | "custom";
-}
+type CatalogSkillSummary = SkillPackageInfo;
+type SkillScaffoldDir = "scripts" | "references" | "assets" | "examples";
+const SKILL_SCAFFOLD_DIRS: readonly { id: SkillScaffoldDir; label: string }[] = [
+  { id: "scripts", label: "scripts/" },
+  { id: "references", label: "references/" },
+  { id: "assets", label: "assets/" },
+  { id: "examples", label: "examples/" },
+];
 
 interface AgentWorkspaceInfo {
   agentId: string;
@@ -570,14 +576,18 @@ export function PartnerSettingsView({
   const cwdInputRef = useRef<HTMLInputElement>(null);
   const copiedCwdTimerRef = useRef<number | null>(null);
 
-  // New Skill Modal
+  // New Skill Modal & Package Inspector
   const [skillModalOpen, setSkillModalOpen] = useState(false);
   const [skillIdInput, setSkillIdInput] = useState("");
   const [skillNameInput, setSkillNameInput] = useState("");
   const [skillDescInput, setSkillDescInput] = useState("");
   const [skillBodyInput, setSkillBodyInput] = useState("");
+  const [skillIncludeDirs, setSkillIncludeDirs] = useState<SkillScaffoldDir[]>(["scripts", "references"]);
   const [skillSaving, setSkillSaving] = useState(false);
   const [skillModalError, setSkillModalError] = useState<string | null>(null);
+  const [inspectSkillId, setInspectSkillId] = useState<string | null>(null);
+  const [skillActionBusy, setSkillActionBusy] = useState(false);
+  const [skillActionError, setSkillActionError] = useState<string | null>(null);
 
   // Import Local Skills Modal
   const [localSkillsOpen, setLocalSkillsOpen] = useState(false);
@@ -1136,8 +1146,15 @@ export function PartnerSettingsView({
     setSkillNameInput("");
     setSkillDescInput("");
     setSkillBodyInput("");
+    setSkillIncludeDirs(["scripts", "references"]);
     setSkillModalError(null);
     setSkillModalOpen(true);
+  };
+
+  const toggleSkillScaffoldDir = (dir: SkillScaffoldDir) => {
+    setSkillIncludeDirs((prev) => (
+      prev.includes(dir) ? prev.filter((item) => item !== dir) : [...prev, dir]
+    ));
   };
 
   const handleSaveNewSkill = async () => {
@@ -1151,11 +1168,12 @@ export function PartnerSettingsView({
     setSkillSaving(true);
     setSkillModalError(null);
     try {
-      const saved = await workspaceRpc<CatalogSkillSummary | { conflict: { id: string } }>("skill_upsert", {
+      const saved = await workspaceRpc<CatalogSkillSummary | { conflict: { id: string } }>("skill_scaffold", {
         id,
         ...(skillNameInput.trim() ? { name: skillNameInput.trim() } : {}),
         description,
         instructions,
+        includeDirs: skillIncludeDirs,
         replace: true,
       });
       await refreshCatalogs();
@@ -1168,6 +1186,52 @@ export function PartnerSettingsView({
       setSkillModalError(errorMessageText(err));
     } finally {
       setSkillSaving(false);
+    }
+  };
+
+  const handleImportSkillFolder = async () => {
+    if (skillActionBusy) return;
+    setSkillActionBusy(true);
+    setSkillActionError(null);
+    try {
+      const dirPath = await invoke<string | null>("agent_skill_pick_folder");
+      if (!dirPath) return;
+      const imported = await workspaceRpc<CatalogSkillSummary | { conflict: { id: string } }>("skill_import_dir", {
+        dirPath,
+        replace: true,
+      });
+      await refreshCatalogs();
+      const targetId = "conflict" in imported ? imported.conflict.id : imported.id;
+      setDraft((prev) => (
+        prev.skillIds.includes(targetId) ? prev : { ...prev, skillIds: [...prev.skillIds, targetId] }
+      ));
+    } catch (err) {
+      setSkillActionError(errorMessageText(err));
+    } finally {
+      setSkillActionBusy(false);
+    }
+  };
+
+  const handleReloadSkills = async () => {
+    if (skillActionBusy) return;
+    setSkillActionBusy(true);
+    setSkillActionError(null);
+    try {
+      await workspaceRpc("skills_reload");
+      await refreshCatalogs();
+    } catch (err) {
+      setSkillActionError(errorMessageText(err));
+    } finally {
+      setSkillActionBusy(false);
+    }
+  };
+
+  const handleRevealSkillDir = async (id?: string) => {
+    setSkillActionError(null);
+    try {
+      await invoke("agent_skill_reveal", { id: id ?? null });
+    } catch (err) {
+      setSkillActionError(errorMessageText(err));
     }
   };
 
@@ -1191,8 +1255,8 @@ export function PartnerSettingsView({
     setImportingSkillId(item.id);
     setLocalSkillsError(null);
     try {
-      const imported = await workspaceRpc<CatalogSkillSummary | { conflict: { id: string } }>("skill_import", {
-        markdown: item.markdown,
+      const imported = await workspaceRpc<CatalogSkillSummary | { conflict: { id: string } }>("skill_import_dir", {
+        dirPath: item.packageDir,
         replace: true,
       });
       await refreshCatalogs();
@@ -1669,7 +1733,24 @@ export function PartnerSettingsView({
                     <div className="pp-set-inline-actions">
                       <button
                         type="button"
+                        className="pp-set-inline-btn"
+                        disabled={skillActionBusy}
+                        onClick={() => { void handleReloadSkills(); }}
+                      >
+                        刷新
+                      </button>
+                      <button
+                        type="button"
                         className="pp-set-action-btn pp-set-head-btn"
+                        disabled={skillActionBusy}
+                        onClick={() => { void handleImportSkillFolder(); }}
+                      >
+                        导入文件夹
+                      </button>
+                      <button
+                        type="button"
+                        className="pp-set-action-btn pp-set-head-btn"
+                        disabled={skillActionBusy}
                         onClick={() => { void openLocalSkillsModal(); }}
                       >
                         从本机导入
@@ -1677,12 +1758,17 @@ export function PartnerSettingsView({
                       <button
                         type="button"
                         className="pp-set-action-btn pp-set-head-btn"
+                        disabled={skillActionBusy}
                         onClick={openNewSkillModal}
                       >
                         + 新建技能
                       </button>
                     </div>
                   </div>
+
+                  {skillActionError && (
+                    <p className="pp-modal-error" role="alert" style={{ marginBottom: 8 }}>{skillActionError}</p>
+                  )}
 
                   {enabledSkills.length >= 6 && (
                     <div className="pp-skills-search-wrap">
@@ -1708,7 +1794,7 @@ export function PartnerSettingsView({
                         <div className="pp-set-empty-copy">
                           <span className="pp-set-label">技能库暂无可用技能</span>
                           <span className="pp-set-desc">
-                            可从本机 Claude / Codex 技能目录一键导入，或新建一份共享技能供任意伙伴按需启用。
+                            可导入完整技能文件夹（含 SKILL.md、scripts、references、assets），或从本机目录一键导入。
                           </span>
                         </div>
                       </div>
@@ -1719,22 +1805,36 @@ export function PartnerSettingsView({
                     ) : (
                       filteredEnabledSkills.map((skill) => {
                         const active = draft.skillIds.includes(skill.id);
+                        const resourceBadges = formatSkillResourceBadges(skill.resourceSummary, skill.fileCount);
                         return (
                           <div key={skill.id} className="pp-set-row pp-skill-row">
                             <div className="pp-set-copy">
-                              <label className="pp-set-label pp-skill-title-row" htmlFor={`partner-skill-${skill.id}`}>
-                                <span className="pp-skill-name">{skill.name || skill.id}</span>
+                              <div className="pp-skill-title-row">
+                                <button
+                                  type="button"
+                                  className="pp-skill-inspect-btn"
+                                  onClick={() => setInspectSkillId(skill.id)}
+                                  title="查看技能包文件与说明"
+                                >
+                                  <span className="pp-skill-name">{skill.name || skill.id}</span>
+                                </button>
                                 <span className="pp-skill-source">
-                                  {skill.source === "builtin" ? "内置" : "自定义"}
+                                  {skill.source === "builtin" ? "内置" : "目录包"}
                                 </span>
-                              </label>
+                                {resourceBadges.map((badge) => (
+                                  <span key={badge} className="pp-skill-source pp-skill-res-badge">
+                                    {badge}
+                                  </span>
+                                ))}
+                              </div>
                               {skill.description && (
-                                <span className="pp-set-desc">{skill.description}</span>
+                                <span className="pp-set-desc pp-skill-desc-single">{skill.description}</span>
                               )}
                             </div>
                             <div className="pp-set-control">
                               <Switch
                                 id={`partner-skill-${skill.id}`}
+                                aria-label={`绑定技能 ${skill.name || skill.id}`}
                                 checked={active}
                                 onChange={() => toggleSkill(skill.id)}
                               />
@@ -2413,15 +2513,42 @@ export function PartnerSettingsView({
               onChange={(e) => setSkillBodyInput(e.target.value)}
             />
           </label>
+          <div className="pp-cap-field">
+            <span>初始化技能包目录（创建后可在访达中放入脚本与资料）</span>
+            <div className="pp-skill-scaffold-dirs">
+              {SKILL_SCAFFOLD_DIRS.map((item) => {
+                const checked = skillIncludeDirs.includes(item.id);
+                return (
+                  <label key={item.id} className={checked ? "pp-skill-dir-pill is-checked" : "pp-skill-dir-pill"}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleSkillScaffoldDir(item.id)}
+                    />
+                    <span>{item.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
           {skillModalError && <p className="pp-modal-error" role="alert">{skillModalError}</p>}
         </div>
       </Modal>
 
+      {/* Modal: Inspect Skill Package Directory */}
+      <SkillPackageModal
+        skill={inspectSkillId ? catalogSkills.find((s) => s.id === inspectSkillId) ?? null : null}
+        busy={skillActionBusy}
+        onClose={() => setInspectSkillId(null)}
+        onReveal={(id) => { void handleRevealSkillDir(id); }}
+        onReload={() => { void handleReloadSkills(); }}
+      />
+
       {/* Modal: Import Local Filesystem Skills */}
       <Modal
         open={localSkillsOpen}
-        title="从本机导入技能"
-        description="扫描 ~/.agents/skills、~/.claude/skills、~/.codex/skills 与 ~/.dsh/skills 中的 SKILL.md。"
+        title="从本机导入技能文件夹"
+        description="扫描 ~/.agents/skills、~/.claude/skills、~/.codex/skills 与 ~/.dsh/skills，完整导入目录与附属资源。"
         onCancel={() => setLocalSkillsOpen(false)}
         actions={(
           <Button variant="text" onClick={() => setLocalSkillsOpen(false)}>
@@ -2442,35 +2569,39 @@ export function PartnerSettingsView({
             {localSkillsLoading ? (
               <p className="pp-set-hint">正在扫描本机技能目录…</p>
             ) : filteredLocalSkills.length === 0 ? (
-              <p className="pp-set-hint">未在本机常见技能目录中发现可导入的 SKILL.md 文件。</p>
+              <p className="pp-set-hint">未在本机常见技能目录中发现包含 SKILL.md 的技能文件夹。</p>
             ) : (
               filteredLocalSkills.map((item) => {
                 const alreadyInCatalog = enabledSkillIdSet.has(item.id);
                 const alreadyBound = draft.skillIds.includes(item.id);
                 const busy = importingSkillId === item.id;
+                const badges = formatSkillResourceBadges(item.resourceSummary, item.fileCount);
                 return (
                   <div key={item.id} className="pp-local-skill-row">
                     <div className="pp-local-skill-copy">
                       <div className="pp-mcp-title-row">
                         <span className="pp-mcp-name">{item.name}</span>
                         <span className="pp-mcp-transport">{item.id}</span>
+                        {badges.map((badge) => (
+                          <span key={badge} className="pp-skill-source pp-skill-res-badge">{badge}</span>
+                        ))}
                       </div>
-                      <span className="pp-set-desc">{item.description}</span>
-                      <span className="pp-mcp-endpoint" title={item.sourcePath}>{item.sourcePath}</span>
+                      <span className="pp-set-desc pp-skill-desc-single">{item.description}</span>
+                      <span className="pp-mcp-endpoint" title={item.packageDir}>{item.packageDir}</span>
                     </div>
                     <Button
                       variant={alreadyBound ? "text" : "glass"}
                       size="small"
-                      disabled={busy || alreadyBound}
+                      disabled={busy}
                       onClick={() => {
-                        if (alreadyInCatalog) {
+                        if (alreadyInCatalog && !alreadyBound) {
                           toggleSkill(item.id);
                         } else {
                           void handleImportLocalSkill(item);
                         }
                       }}
                     >
-                      {busy ? "导入中…" : alreadyBound ? "已绑定" : alreadyInCatalog ? "直接绑定" : "导入并绑定"}
+                      {busy ? "导入中…" : alreadyBound ? "同步目录" : alreadyInCatalog ? "直接绑定" : "导入并绑定"}
                     </Button>
                   </div>
                 );

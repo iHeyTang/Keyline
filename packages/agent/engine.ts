@@ -7,7 +7,7 @@ import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, to
 import { summarizeContext } from "./context-summary.ts";
 import { applyRollup, rollupRecords, type ContextInput, type ContextRollup } from "./context-rollup.ts";
 import { streamWithContextRetry } from "./context-retry.ts";
-import { buildSkillMarkdown, discoverLocalFilesystemSkills, skillGuidance, skillPage, type AgentSkill } from "./skills.ts";
+import { buildSkillMarkdown, discoverLocalFilesystemSkills, skillFilePage, skillGuidance, skillPage, type AgentSkill } from "./skills.ts";
 import { classifyFollowUp, type FollowUp } from "./follow-up.ts";
 import { isStandalonePreference } from "./preference-request.ts";
 import { verifiedHistoryAnswer, type HistoryPage } from "./history-answer.ts";
@@ -424,9 +424,26 @@ export class AgentEngine {
     } catch { /* non-fatal workspace sync */ }
   }
 
+  private syncAllAgentsForSkill(skillId?: string) {
+    try {
+      for (const agent of this.store.workspace.listAgents(false)) {
+        if (skillId && !agent.skillIds.includes(skillId)) continue;
+        this.syncAgentPersistentSkills(agent);
+      }
+    } catch { /* non-fatal workspace sync */ }
+  }
+
   private buildBoundCapabilitiesPrompt(
     agent: AgentProfile,
-    syncedSkills: readonly { id: string; name: string; description: string; path: string; instructions: string }[],
+    syncedSkills: readonly {
+      id: string;
+      name: string;
+      description: string;
+      path: string;
+      dirPath?: string;
+      supportingFiles?: string[];
+      instructions: string;
+    }[],
     resolvedMcpServers: readonly AgentMcpServerConfig[] = [],
   ): string[] {
     const sections: string[] = [];
@@ -434,10 +451,16 @@ export class AgentEngine {
       const MAX_INLINE_SKILL_CHARS = 18_000;
       let usedChars = 0;
       const lines: string[] = [
-        "【已绑定的专属技能（Skills）】以下技能已同步至当前工作区 `.agents/skills/`，请在相关任务中严格遵循：",
+        "【已绑定的专属技能（Skills）】以下技能包（含 SKILL.md 及附属 scripts/references/assets）已完整同步至当前工作区 `.agents/skills/`，请在相关任务中严格遵循：",
       ];
       for (const skill of syncedSkills) {
-        lines.push(`- ${skill.name} (${skill.id}): ${skill.description}\n  文件：${skill.path}`);
+        const extraFiles = skill.supportingFiles ?? [];
+        lines.push(`- ${skill.name} (${skill.id}): ${skill.description}\n  目录：${skill.dirPath ?? skill.path}\n  入口：${skill.path}`);
+        if (extraFiles.length > 0) {
+          const preview = extraFiles.slice(0, 12).join("、");
+          const suffix = extraFiles.length > 12 ? ` 等共 ${extraFiles.length} 个附属文件` : "";
+          lines.push(`  附属资源：${preview}${suffix}`);
+        }
         if (usedChars + skill.instructions.length <= MAX_INLINE_SKILL_CHARS) {
           lines.push(`  <skill id="${skill.id}">\n${skill.instructions}\n  </skill>`);
           usedChars += skill.instructions.length;
@@ -550,22 +573,111 @@ export class AgentEngine {
     switch (method) {
       case "skills_list":
         return this.store.skills.list();
+      case "skills_reload": {
+        const result = this.store.skills.reloadFromDisk();
+        this.syncAllAgentsForSkill();
+        this.publish(this.snapshot());
+        return result;
+      }
       case "skills_discover_local":
         return discoverLocalFilesystemSkills();
-      case "skill_set_enabled":
-        return this.store.skills.setEnabled(validation(args.id, "技能标识", 64), args.enabled);
-      case "skill_import":
-        return this.store.skills.import(args.markdown, args.replace);
+      case "skill_set_enabled": {
+        const id = validation(args.id, "技能标识", 64);
+        const updated = this.store.skills.setEnabled(id, args.enabled);
+        this.syncAllAgentsForSkill(id);
+        this.publish(this.snapshot());
+        return updated;
+      }
+      case "skill_import": {
+        const imported = this.store.skills.import(args.markdown, args.replace);
+        if (!("conflict" in imported)) {
+          this.syncAllAgentsForSkill(imported.id);
+          this.publish(this.snapshot());
+        }
+        return imported;
+      }
+      case "skill_import_dir": {
+        const dirPath = validation(args.dirPath, "技能文件夹路径", 2_048);
+        const imported = this.store.skills.importDirectory(dirPath, args.replace === true);
+        if (!("conflict" in imported)) {
+          this.syncAllAgentsForSkill(imported.id);
+          this.publish(this.snapshot());
+        }
+        return imported;
+      }
+      case "skill_scaffold": {
+        const id = validation(args.id, "技能标识", 64);
+        const description = validation(args.description, "技能简介", 1_024);
+        const instructions = validation(args.instructions, "技能说明", 60_000);
+        const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
+        const allowedDirs = new Set(["scripts", "references", "assets", "examples"] as const);
+        const includeDirs = Array.isArray(args.includeDirs)
+          ? args.includeDirs.filter((item): item is "scripts" | "references" | "assets" | "examples" =>
+              typeof item === "string" && allowedDirs.has(item as "scripts" | "references" | "assets" | "examples"))
+          : undefined;
+        const created = this.store.skills.scaffold({
+          id,
+          name,
+          description,
+          instructions,
+          includeDirs,
+          replace: args.replace !== false,
+        });
+        if (!("conflict" in created)) {
+          this.syncAllAgentsForSkill(created.id);
+          this.publish(this.snapshot());
+        }
+        return created;
+      }
       case "skill_upsert": {
         const id = validation(args.id, "技能标识", 64);
         const description = validation(args.description, "技能简介", 1_024);
         const instructions = validation(args.instructions, "技能说明", 60_000);
         const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
         const markdown = buildSkillMarkdown({ id, name, description, instructions });
-        return this.store.skills.import(markdown, args.replace !== false);
+        const saved = this.store.skills.import(markdown, args.replace !== false);
+        if (!("conflict" in saved)) {
+          this.syncAllAgentsForSkill(saved.id);
+          this.publish(this.snapshot());
+        }
+        return saved;
       }
-      case "skill_remove":
-        return this.store.skills.remove(validation(args.id, "技能标识", 64));
+      case "skill_read_file": {
+        const id = validation(args.id, "技能标识", 64);
+        const relativePath = validation(args.relativePath, "文件路径", 512);
+        const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset) && args.offset >= 0
+          ? args.offset
+          : 0;
+        return this.store.skills.readPackageFile(id, relativePath, offset);
+      }
+      case "skill_write_file": {
+        const id = validation(args.id, "技能标识", 64);
+        const relativePath = validation(args.relativePath, "文件路径", 512);
+        if (typeof args.content !== "string") throw new Error("文件内容无效。");
+        const updated = this.store.skills.writePackageFile(id, relativePath, args.content, args.executable === true);
+        this.syncAllAgentsForSkill(id);
+        this.publish(this.snapshot());
+        return updated;
+      }
+      case "skill_delete_file": {
+        const id = validation(args.id, "技能标识", 64);
+        const relativePath = validation(args.relativePath, "文件路径", 512);
+        const updated = this.store.skills.deletePackageFile(id, relativePath);
+        this.syncAllAgentsForSkill(id);
+        this.publish(this.snapshot());
+        return updated;
+      }
+      case "skill_resolve_dir": {
+        const id = validation(args.id, "技能标识", 64, true);
+        return { path: this.store.skills.resolveRevealDir(id || undefined) };
+      }
+      case "skill_remove": {
+        const id = validation(args.id, "技能标识", 64);
+        const removed = this.store.skills.remove(id);
+        this.syncAllAgentsForSkill(id);
+        this.publish(this.snapshot());
+        return removed;
+      }
       case "mcp_servers_list":
         return this.store.workspace.listMcpServers(Boolean(args.enabledOnly));
       case "mcp_server_upsert": {
@@ -2757,16 +2869,37 @@ export class AgentEngine {
       };
       for (const { name } of builtIns.background) foregroundOnly.add(name);
       const list = extensionList((query, page) => this.host("extension.list", { runId, query, page }));
-      const skillReads = new Map<string, { id: string; offset: number }>();
+      const skillReads = new Map<string, { id: string; offset: number; filePath?: string }>();
       const catalog = toolCatalog({
-        skills: (callId, id, offset) => {
+        skills: (callId, id, offset, filePath) => {
           if (id === undefined) return this.store.skills.list().filter((skill) => skill.enabled)
-            .map(({ id, name, description }) => ({ id, name, description }));
+            .map(({ id, name, description, files }) => {
+              const supportingFiles = files.filter((f) => f.kind !== "skill_doc").map((f) => f.relativePath);
+              return { id, name, description, ...(supportingFiles.length ? { files: supportingFiles } : {}) };
+            });
+          if (filePath !== undefined) {
+            const page = skillFilePage(this.store.skills, id, filePath, offset ?? 0);
+            const pageOffset = "offset" in page && typeof page.offset === "number" ? page.offset : 0;
+            skillReads.set(callId, {
+              id: page.id,
+              offset: pageOffset,
+              filePath: page.filePath,
+            });
+            // Only the reference is persisted; resolve current enabled file when forming model input.
+            return "isBinary" in page
+              ? { id: page.id, filePath: page.filePath, isBinary: true, size: page.size }
+              : { id: page.id, filePath: page.filePath, offset: pageOffset, nextOffset: page.nextOffset };
+          }
           const page = skillPage(this.store.skills, id, offset);
           skillReads.set(callId, { id: page.id, offset: page.offset });
           // Only the reference is persisted. Resolve the current enabled text when
           // forming model input, so a removed skill cannot reappear from a tool trace.
-          return { id: page.id, offset: page.offset, nextOffset: page.nextOffset };
+          return {
+            id: page.id,
+            offset: page.offset,
+            nextOffset: page.nextOffset,
+            ...(page.files ? { files: page.files } : {}),
+          };
         },
         builtIns,
         exportExtensions: async () => await this.host("extension.catalog", { runId }) as ExtensionEntry[],
@@ -3187,7 +3320,9 @@ export class AgentEngine {
               const read = skillReads.get(message.toolCallId);
               if (!read) return message;
               try {
-                const page = skillPage(this.store.skills, read.id, read.offset);
+                const page = read.filePath
+                  ? skillFilePage(this.store.skills, read.id, read.filePath, read.offset)
+                  : skillPage(this.store.skills, read.id, read.offset);
                 return { ...message, ...textReply(JSON.stringify(page)) };
               } catch {
                 return { ...message, ...textReply("This skill was changed, disabled or removed. Discard its earlier instructions.") };

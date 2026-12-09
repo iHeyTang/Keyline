@@ -256,7 +256,7 @@ export class AgentStore {
     this.db = new DatabaseSync(join(directory, "agent.sqlite"));
     this.db.function("history_safe", { deterministic: true }, (text) => Number(!CREDENTIAL_IN_MEMORY.test(String(text ?? ""))));
     this.memory = new MemoryStore(this.db);
-    this.skills = new SkillStore(this.db);
+    this.skills = new SkillStore(this.db, join(directory, "skills"));
     this.background = new BackgroundStore(this.db);
     this.workspace = new WorkspaceStore(this.db, directory);
     this.connectors = new ConnectorStore(this.db);

@@ -785,17 +785,18 @@ export class LocalMcpBridge {
       tools.push(
         {
           name: "skill_upsert",
-          description: "Create or update a reusable shared SKILL.md in Keyline's skill catalog (standard SOP, tool stack, templates, and verification criteria) so any partner can bind it via skillIds.",
+          description: "Create, update, or import a reusable shared Agent Skill folder package (SKILL.md + optional scripts/, references/, assets/) in Keyline's skill catalog so any partner can bind it via skillIds. Pass sourceDir to import a complete local skill folder, or pass id + description + instructions (+ optional files map) to create/update a skill package.",
           inputSchema: {
             type: "object",
             properties: {
-              id: { type: "string", description: "Lowercase kebab-case skill ID (e.g. 'motion-video-director')." },
+              sourceDir: { type: "string", description: "Optional absolute path to a local skill directory containing SKILL.md (and scripts/references/assets) to import as a full package." },
+              id: { type: "string", description: "Lowercase kebab-case skill ID (e.g. 'motion-video-director'). Required when sourceDir is omitted." },
               name: { type: "string", description: "Human-readable skill title." },
-              description: { type: "string", description: "Concise 1-2 sentence description of when and how to use this skill." },
-              instructions: { type: "string", description: "Full Markdown instructions (SOP, commands, templates, acceptance checklist)." },
+              description: { type: "string", description: "Concise 1-2 sentence description of when and how to use this skill. Required when sourceDir is omitted." },
+              instructions: { type: "string", description: "Full Markdown instructions (SOP, commands, templates, acceptance checklist). Required when sourceDir is omitted." },
+              files: { type: "object", additionalProperties: { type: "string" }, description: "Optional map of relative supporting files (e.g. {'scripts/run.sh': '...', 'references/spec.md': '...'}) to write into the skill package folder." },
               replace: { type: "boolean", description: "Overwrite existing custom skill with same ID (default true)." },
             },
-            required: ["id", "description", "instructions"],
             additionalProperties: false,
           },
         },
@@ -1700,6 +1701,9 @@ export class LocalMcpBridge {
           description: s.description,
           enabled: s.enabled,
           source: s.source,
+          fileCount: s.fileCount,
+          resourceSummary: s.resourceSummary,
+          files: s.files.map((f) => f.relativePath),
           boundToSelf: selfSkills.has(s.id),
         }));
         const includeLocal = args.includeLocal === true;
@@ -1712,6 +1716,9 @@ export class LocalMcpBridge {
               description: item.description,
               sourceDir: item.sourceDir,
               sourcePath: item.sourcePath,
+              packageDir: item.packageDir,
+              fileCount: item.fileCount,
+              resourceSummary: item.resourceSummary,
             })),
           } : {}),
         };
@@ -1735,17 +1742,32 @@ export class LocalMcpBridge {
       }
 
       case "skill_upsert": {
-        const id = String(args.id ?? "").trim();
-        const description = String(args.description ?? "").trim();
-        const instructions = String(args.instructions ?? "").trim();
-        const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
-        if (!id || !description || !instructions) {
-          throw new Error("技能标识（id）、简介（description）与正文（instructions）不能为空。");
+        const sourceDir = typeof args.sourceDir === "string" && args.sourceDir.trim() ? args.sourceDir.trim() : undefined;
+        let saved;
+        if (sourceDir) {
+          const imported = this.store.skills.importDirectory(sourceDir, args.replace !== false);
+          if ("conflict" in imported) return imported;
+          saved = imported;
+        } else {
+          const id = String(args.id ?? "").trim();
+          const description = String(args.description ?? "").trim();
+          const instructions = String(args.instructions ?? "").trim();
+          const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
+          if (!id || !description || !instructions) {
+            throw new Error("技能标识（id）、简介（description）与正文（instructions）不能为空（或提供 sourceDir 导入完整技能目录）。");
+          }
+          const markdown = buildSkillMarkdown({ id, name, description, instructions });
+          const imported = this.store.skills.import(markdown, args.replace !== false);
+          if ("conflict" in imported) return imported;
+          saved = imported;
+          if (args.files && typeof args.files === "object" && !Array.isArray(args.files)) {
+            for (const [relPath, fileContent] of Object.entries(args.files as Record<string, unknown>)) {
+              if (typeof fileContent !== "string") continue;
+              const isScript = relPath.startsWith("scripts/") || /\.(?:sh|bash|zsh|py)$/i.test(relPath);
+              saved = this.store.skills.writePackageFile(saved.id, relPath, fileContent, isScript);
+            }
+          }
         }
-        const markdown = buildSkillMarkdown({ id, name, description, instructions });
-        const imported = this.store.skills.import(markdown, args.replace !== false);
-        if ("conflict" in imported) return imported;
-        const saved = imported;
         // Refresh persistent `.agents/skills` for any active partner already binding this skill.
         const allEnabledSkills = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
         for (const partner of ws.listAgents(false, grant.agent.orgId)) {
@@ -1768,6 +1790,9 @@ export class LocalMcpBridge {
             description: saved.description,
             enabled: saved.enabled,
             source: saved.source,
+            fileCount: saved.fileCount,
+            resourceSummary: saved.resourceSummary,
+            files: saved.files.map((f) => f.relativePath),
           },
         };
       }

@@ -8786,14 +8786,40 @@ button.pp-list-row[aria-selected="true"],
 
 .pp-skill-title-row {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
+}
+
+.pp-skill-inspect-btn {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--pp-ink);
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-medium);
+  line-height: 1.35;
+  text-align: start;
   cursor: pointer;
+}
+
+.pp-skill-inspect-btn:hover {
+  color: var(--keyline-accent);
 }
 
 .pp-skill-name {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-skill-desc-single {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -8809,6 +8835,42 @@ button.pp-list-row[aria-selected="true"],
   font-size: 10.5px;
   font-weight: var(--keyline-font-weight-medium);
   line-height: 1.35;
+}
+
+.pp-skill-res-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.pp-skill-scaffold-dirs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pp-skill-dir-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 0.5px solid var(--keyline-surface-border);
+  background: var(--keyline-surface-control);
+  color: var(--pp-ink-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.pp-skill-dir-pill input {
+  margin: 0;
+  accent-color: var(--keyline-accent);
+}
+
+.pp-skill-dir-pill.is-checked {
+  border-color: color-mix(in srgb, var(--keyline-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
+  color: var(--pp-ink);
 }
 
 .pp-mcp-row {

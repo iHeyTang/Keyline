@@ -884,10 +884,17 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "agent_upsert",
     "agent_archive",
     "skills_list",
+    "skills_reload",
     "skills_discover_local",
     "skill_set_enabled",
     "skill_import",
+    "skill_import_dir",
+    "skill_scaffold",
     "skill_upsert",
+    "skill_read_file",
+    "skill_write_file",
+    "skill_delete_file",
+    "skill_resolve_dir",
     "skill_remove",
     "mcp_servers_list",
     "mcp_server_upsert",
@@ -1607,6 +1614,153 @@ pub(crate) async fn agent_skill_remove(window: WebviewWindow, id: String) -> Rep
         json!({ "id": id }),
     )
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skill_pick_folder(
+    window: WebviewWindow,
+) -> Result<Option<String>, String> {
+    let app = skill_settings_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _dialog = app.state::<files::FileSaveState>().begin(window.label())?;
+        let Some(path) = files::pick_folder(&window, "选择技能文件夹（含 SKILL.md）")? else {
+            return Ok(None);
+        };
+        let info = fs::metadata(&path).map_err(|_| "无法读取所选的技能文件夹。")?;
+        if !info.is_dir() {
+            return Err("请选择包含 SKILL.md 的技能文件夹。".into());
+        }
+        let has_skill_doc = fs::read_dir(&path)
+            .map_err(|_| "无法读取所选文件夹内容。")?
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md"))
+                    && entry.path().is_file()
+            });
+        if !has_skill_doc {
+            return Err("所选文件夹根目录下未找到 SKILL.md，请直接选择单个技能文件夹。".into());
+        }
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|_| "无法打开技能文件夹选择窗口。")?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skill_import_dir(
+    window: WebviewWindow,
+    dir_path: String,
+    replace: bool,
+) -> Reply {
+    invoke(
+        skill_settings_window(&window)?,
+        "skill_import_dir",
+        json!({ "dirPath": dir_path, "replace": replace }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skills_discover_local(window: WebviewWindow) -> Reply {
+    invoke(
+        skill_settings_window(&window)?,
+        "skills_discover_local",
+        json!({}),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skills_reload(window: WebviewWindow) -> Reply {
+    invoke(
+        skill_settings_window(&window)?,
+        "skills_reload",
+        json!({}),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skill_read_file(
+    window: WebviewWindow,
+    id: String,
+    relative_path: String,
+    offset: Option<u64>,
+) -> Reply {
+    let mut payload = json!({
+        "id": id,
+        "relativePath": relative_path,
+    });
+    if let Some(off) = offset {
+        payload["offset"] = json!(off);
+    }
+    invoke(skill_settings_window(&window)?, "skill_read_file", payload).await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skill_scaffold(
+    window: WebviewWindow,
+    id: String,
+    name: Option<String>,
+    description: String,
+    instructions: String,
+    include_dirs: Option<Vec<String>>,
+    replace: Option<bool>,
+) -> Reply {
+    let mut payload = json!({
+        "id": id,
+        "description": description,
+        "instructions": instructions,
+        "replace": replace.unwrap_or(true),
+    });
+    if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
+        payload["name"] = json!(n);
+    }
+    if let Some(dirs) = include_dirs {
+        payload["includeDirs"] = json!(dirs);
+    }
+    invoke(skill_settings_window(&window)?, "skill_scaffold", payload).await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skill_reveal(
+    window: WebviewWindow,
+    id: Option<String>,
+) -> Result<(), String> {
+    let app = skill_settings_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut payload = json!({});
+        if let Some(skill_id) = id.filter(|s| !s.trim().is_empty()) {
+            payload["id"] = json!(skill_id.trim());
+        }
+        let raw = app
+            .state::<AgentState>()
+            .call(&app, "skill_resolve_dir", payload)?;
+        let target_str = raw
+            .get("path")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| PROTOCOL_ERROR.to_owned())?;
+        let target = std::fs::canonicalize(target_str)
+            .map_err(|_| "找不到对应的技能目录。".to_owned())?;
+        if !target.is_dir() {
+            return Err("目标路径不是有效目录。".into());
+        }
+        #[cfg(target_os = "macos")]
+        let opened = Command::new("/usr/bin/open")
+            .arg(&target)
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(target_os = "windows")]
+        let opened = crate::platform::open_app(&target).is_ok();
+        opened
+            .then_some(())
+            .ok_or_else(|| "无法在访达中打开该技能目录。".into())
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
 }
 
 #[tauri::command]

@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { MAX_UPLOAD_BYTES, type AgentMcpServerConfig, type Artifact, type WorkspacePolicy } from "./protocol.ts";
 import type { RuntimeMcpEndpoint } from "./runtime-adapter.ts";
-import { formatSkillAsMarkdown, type AgentSkill } from "./skills.ts";
+import { formatSkillAsMarkdown, scanSkillPackageDirectory, type AgentSkill } from "./skills.ts";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".md": "text/markdown",
@@ -223,18 +223,21 @@ export interface SyncedWorkspaceSkill {
   id: string;
   name: string;
   description: string;
+  dirPath: string;
   path: string;
   instructions: string;
+  supportingFiles: string[];
 }
 
 /**
- * Materialize an agent's bound Keyline skills into `<workspaceDir>/.agents/skills/<id>/SKILL.md`
+ * Materialize an agent's bound Keyline skills into `<workspaceDir>/.agents/skills/<id>/`
+ * (including `SKILL.md` AND all bundled `scripts/`, `references/`, `assets/`, `examples/`, etc.)
  * so every local CLI (Codex, Claude Code, Gemini CLI, Antigravity, DeepSeek Harness) can discover
- * them natively. Only directories carrying `.keyline-managed` are updated or pruned.
+ * and run them natively. Only directories carrying `.keyline-managed` are updated or pruned.
  */
 export function syncAgentSkillsToWorkspace(
   workspaceDir: string,
-  skills: readonly Pick<AgentSkill, "id" | "name" | "description" | "instructions">[],
+  skills: readonly Pick<AgentSkill, "id" | "name" | "description" | "instructions" | "packageDir">[],
 ): SyncedWorkspaceSkill[] {
   if (!workspaceDir || !existsSync(workspaceDir)) return [];
   const skillsRoot = join(workspaceDir, ".agents", "skills");
@@ -262,25 +265,70 @@ export function syncAgentSkillsToWorkspace(
     if (existsSync(skillDir) && !existsSync(join(skillDir, KEYLINE_SKILL_MARKER))) {
       // Preserve user-authored local skill folder of the same name without clobbering.
       const existingFile = join(skillDir, "SKILL.md");
+      let existingSupporting: string[] = [];
+      try {
+        existingSupporting = scanSkillPackageDirectory(skillDir).files
+          .filter((f) => f.kind !== "skill_doc")
+          .map((f) => f.relativePath);
+      } catch { /* ignore */ }
       synced.push({
         id: skill.id,
         name: skill.name,
         description: skill.description,
+        dirPath: skillDir,
         path: existsSync(existingFile) ? existingFile : skillDir,
         instructions: skill.instructions,
+        supportingFiles: existingSupporting,
       });
       continue;
     }
+
+    // Clear previously managed directory cleanly so removed scripts/assets never linger as stale ghosts.
+    if (existsSync(skillDir)) {
+      rmSync(skillDir, { recursive: true, force: true });
+    }
     mkdirSync(skillDir, { recursive: true, mode: 0o700 });
     const skillFile = join(skillDir, "SKILL.md");
-    writeFileSync(skillFile, formatSkillAsMarkdown(skill), { encoding: "utf8", mode: 0o600 });
+    const supportingFiles: string[] = [];
+
+    let mirroredFromPackage = false;
+    if (skill.packageDir && existsSync(skill.packageDir)) {
+      try {
+        const scanned = scanSkillPackageDirectory(skill.packageDir);
+        const targetReal = realpathSync(skillDir);
+        if (scanned.canonicalRoot !== targetReal) {
+          for (const file of scanned.files) {
+            const srcFile = join(scanned.canonicalRoot, file.relativePath);
+            const destRel = file.kind === "skill_doc" ? "SKILL.md" : file.relativePath;
+            const destFile = join(skillDir, destRel);
+            mkdirSync(dirname(destFile), { recursive: true, mode: 0o700 });
+            copyFileSync(srcFile, destFile);
+            try {
+              chmodSync(destFile, file.executable ? 0o700 : 0o600);
+            } catch { /* ignore on filesystems without chmod */ }
+            if (file.kind !== "skill_doc") {
+              supportingFiles.push(file.relativePath);
+            }
+          }
+          mirroredFromPackage = existsSync(skillFile);
+        }
+      } catch {
+        mirroredFromPackage = false;
+      }
+    }
+
+    if (!mirroredFromPackage) {
+      writeFileSync(skillFile, formatSkillAsMarkdown(skill), { encoding: "utf8", mode: 0o600 });
+    }
     writeFileSync(join(skillDir, KEYLINE_SKILL_MARKER), "managed-by-keyline\n", { encoding: "utf8", mode: 0o600 });
     synced.push({
       id: skill.id,
       name: skill.name,
       description: skill.description,
+      dirPath: skillDir,
       path: skillFile,
       instructions: skill.instructions,
+      supportingFiles,
     });
   }
   return synced;

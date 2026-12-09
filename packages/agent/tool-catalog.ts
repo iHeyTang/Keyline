@@ -72,7 +72,7 @@ export function extensionInventoryEvidence(value: unknown): string {
 }
 
 interface CatalogOptions {
-  skills: (callId: string, id: unknown, offset: unknown) => unknown;
+  skills: (callId: string, id: unknown, offset: unknown, filePath?: unknown) => unknown;
   builtIns: Record<BuiltInGroup, AgentTool[]>;
   exportExtensions(): Promise<ExtensionEntry[]>;
   loadExtension(extensionId: string): Promise<AgentTool[]>;
@@ -146,13 +146,14 @@ export function toolCatalog(options: CatalogOptions): AgentTool {
   return {
     name: TOOL_CATALOG,
     label: "查询工具目录",
-    description: "Discover tools and enabled skills. Use skills to list skills or read instructions by skillId. Use groups for tool categories, memory or background for their tools, or extension with one extensionId for its commands. Use all for the full tool directory.",
+    description: "Discover tools and enabled skills. Use skills to list skills, read instructions by skillId, or read bundled references/scripts by skillId + filePath. Use groups for tool categories, memory or background for their tools, or extension with one extensionId for its commands. Use all for the full tool directory.",
     parameters: {
       type: "object",
       properties: {
         scope: { type: "string", enum: ["groups", "reference", "memory", "web", "background", "extension", "skills", "all"] },
         skillId: { type: "string", maxLength: 64, description: "Enabled skill ID for scope skills. Omit to list." },
-        offset: { type: "integer", minimum: 0, description: "For a long skill, pass its nextOffset to continue reading." },
+        filePath: { type: "string", maxLength: 512, description: "Optional relative path inside a skill folder (e.g. 'references/guide.md', 'scripts/build.py')." },
+        offset: { type: "integer", minimum: 0, description: "For a long skill or file, pass its nextOffset to continue reading." },
         extensionId: { type: "string", maxLength: 100, description: "One exact extension ID, for extension." },
       },
       required: ["scope"], additionalProperties: false,
@@ -162,8 +163,8 @@ export function toolCatalog(options: CatalogOptions): AgentTool {
       signal?.throwIfAborted();
       const { scope, extensionId } = raw as Record<string, unknown>;
       if (scope === "skills") {
-        const { skillId, offset } = raw as Record<string, unknown>;
-        return reply(options.skills(_id, skillId, offset));
+        const { skillId, offset, filePath } = raw as Record<string, unknown>;
+        return reply(options.skills(_id, skillId, offset, filePath));
       }
       if (scope === "groups") {
         return reply({ groups: [

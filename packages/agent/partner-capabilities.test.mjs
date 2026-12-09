@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -199,9 +199,57 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
   assert.equal(existsSync(join(dir, ".agents", "skills", "audio-mastering")), false);
   assert.equal(existsSync(join(userSkillDir, "SKILL.md")), true);
 
+  // Full directory skill package sync mirrors scripts (with +x), references, and prunes stale files
+  const pkgRoot = tempDir(t, "keyline-pkg-skill-");
+  mkdirSync(join(pkgRoot, "scripts"), { recursive: true });
+  mkdirSync(join(pkgRoot, "references"), { recursive: true });
+  writeFileSync(join(pkgRoot, "SKILL.md"), buildSkillMarkdown({
+    id: "full-pkg",
+    name: "完整技能包",
+    description: "带脚本与参考资料的技能包",
+    instructions: "Run scripts/check.sh before finishing.",
+  }));
+  writeFileSync(join(pkgRoot, "scripts", "check.sh"), "#!/usr/bin/env bash\necho ok\n");
+  chmodSync(join(pkgRoot, "scripts", "check.sh"), 0o755);
+  writeFileSync(join(pkgRoot, "references", "old.md"), "old");
+
+  const pkgSkill = {
+    id: "full-pkg",
+    name: "完整技能包",
+    description: "带脚本与参考资料的技能包",
+    instructions: "Run scripts/check.sh before finishing.",
+    packageDir: pkgRoot,
+    files: [
+      { relativePath: "SKILL.md", size: 100, kind: "skill_doc", executable: false },
+      { relativePath: "scripts/check.sh", size: 30, kind: "script", executable: true },
+      { relativePath: "references/old.md", size: 3, kind: "reference", executable: false },
+    ],
+  };
+  const thirdSync = syncAgentSkillsToWorkspace(dir, [skillA, pkgSkill]);
+  assert.equal(thirdSync.length, 2);
+  const fullPkgThird = thirdSync.find((s) => s.id === "full-pkg");
+  assert.deepEqual(fullPkgThird.supportingFiles, ["references/old.md", "scripts/check.sh"]);
+  const syncedScript = join(dir, ".agents", "skills", "full-pkg", "scripts", "check.sh");
+  assert.ok(existsSync(syncedScript));
+  assert.ok((statSync(syncedScript).mode & 0o100) !== 0);
+  assert.ok(existsSync(join(dir, ".agents", "skills", "full-pkg", "references", "old.md")));
+
+  // Remove old.md from source package and re-sync -> stale file pruned in workspace
+  rmSync(join(pkgRoot, "references", "old.md"));
+  pkgSkill.files = pkgSkill.files.filter((f) => f.relativePath !== "references/old.md");
+  const fourthSync = syncAgentSkillsToWorkspace(dir, [skillA, pkgSkill]);
+  const fullPkgFourth = fourthSync.find((s) => s.id === "full-pkg");
+  assert.deepEqual(fullPkgFourth.supportingFiles, ["scripts/check.sh"]);
+  assert.equal(existsSync(join(dir, ".agents", "skills", "full-pkg", "references", "old.md")), false);
+  assert.equal(existsSync(join(userSkillDir, "SKILL.md")), true);
+
   // Discover local filesystem skills from a custom root (alongside any default home skills)
   const discovered = discoverLocalFilesystemSkills([join(dir, ".agents", "skills")]);
   assert.ok(discovered.some((s) => s.id === "motion-director"));
+  const foundFullPkg = discovered.find((s) => s.id === "full-pkg");
+  assert.ok(foundFullPkg);
+  assert.equal(foundFullPkg.fileCount, 2);
+  assert.equal(foundFullPkg.resourceSummary.scripts, 1);
 
   // writeWorkspaceMcpConfig merges keyline + resolved external stdio & http MCP servers
   const mcpPath = join(dir, "state", "mcp.json");
