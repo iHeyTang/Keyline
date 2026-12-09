@@ -16,9 +16,12 @@
 }
 
 .pp-mofli-canvas {
+  position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
+  overflow: visible;
   pointer-events: none;
 }
 

@@ -45,15 +45,21 @@
   justify-content: flex-end;
 }
 
-/* Give the floating desktop pet a subtle studio halo in dark desktops/themes so monochrome ink pops */
-:root[data-window="desktop-pet"] .pp-mofli-avatar[data-size="pet"] {
-  filter: drop-shadow(0 5px 12px rgba(0, 0, 0, 0.16));
+/* Soft grounded shadow under the floating desktop pet (avoids per-frame CSS filter rasterization on transparent WKWebView) */
+:root[data-window="desktop-pet"] .pp-mofli-avatar[data-size="pet"]::after {
+  left: 16%;
+  right: 16%;
+  bottom: 2px;
+  height: 12px;
+  background: radial-gradient(ellipse at center, rgba(16, 17, 20, 0.22) 0%, rgba(16, 17, 20, 0.08) 44%, rgba(16, 17, 20, 0) 74%);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-window="desktop-pet"] .pp-mofli-avatar[data-size="pet"] {
     background: radial-gradient(circle at 50% 50%, rgba(246, 246, 242, 0.92) 0%, rgba(238, 238, 233, 0.78) 54%, rgba(238, 238, 233, 0) 72%);
-    filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.42));
+  }
+  :root[data-window="desktop-pet"] .pp-mofli-avatar[data-size="pet"]::after {
+    background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.14) 48%, rgba(0, 0, 0, 0) 74%);
   }
 }
 
