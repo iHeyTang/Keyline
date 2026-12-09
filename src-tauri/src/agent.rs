@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
@@ -50,6 +50,9 @@ const PROTOCOL_ERROR: &str = "Agent 运行时返回了无效数据。";
 pub(crate) const ARTIFACT_SCHEME: &str = "keyline-artifact";
 const ARTIFACT_CACHE_MAX_ENTRIES: usize = 12;
 const ARTIFACT_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
+const WORKSPACE_STREAM_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const WORKSPACE_STREAM_MAX_RANGE_CHUNK: usize = 8 * 1024 * 1024;
+const WORKSPACE_STREAM_MAX_FULL_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone)]
 struct CachedArtifact {
@@ -809,6 +812,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "agents_list",
     "agent_get",
     "agent_workspace_info",
+    "workspace_files_list",
+    "workspace_file_read",
     "agent_upsert",
     "agent_archive",
     "skills_list",
@@ -1852,6 +1857,375 @@ fn empty_protocol_response(status: StatusCode) -> Response<Vec<u8>> {
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceResolvedTarget {
+    path: String,
+    root_path: String,
+    name: String,
+    is_dir: bool,
+    #[allow(dead_code)]
+    size: u64,
+    #[serde(default)]
+    mime_type: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct WorkspaceStreamQuery {
+    scope: String,
+    agent_id: Option<String>,
+    task_id: Option<String>,
+    org_id: Option<String>,
+    root_key: Option<String>,
+    relative_path: String,
+}
+
+fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStreamQuery> {
+    if !uri.path().starts_with("/_ws/") {
+        return None;
+    }
+    let parsed = tauri::Url::parse(&uri.to_string()).ok()?;
+    let mut scope = String::new();
+    let mut agent_id = None;
+    let mut task_id = None;
+    let mut org_id = None;
+    let mut root_key = None;
+    let mut relative_path = String::new();
+    for (k, v) in parsed.query_pairs() {
+        let val = v.into_owned();
+        if val.is_empty() {
+            continue;
+        }
+        match k.as_ref() {
+            "scope" => scope = val,
+            "agentId" => agent_id = Some(val),
+            "taskId" => task_id = Some(val),
+            "orgId" => org_id = Some(val),
+            "rootKey" => root_key = Some(val),
+            "path" => relative_path = val,
+            _ => {}
+        }
+    }
+    if !matches!(scope.as_str(), "agent" | "matter" | "org") || relative_path.trim().is_empty() {
+        return None;
+    }
+    Some(WorkspaceStreamQuery {
+        scope,
+        agent_id,
+        task_id,
+        org_id,
+        root_key,
+        relative_path,
+    })
+}
+
+fn resolve_workspace_target_blocking(
+    app: &AppHandle,
+    scope: &str,
+    agent_id: Option<&str>,
+    task_id: Option<&str>,
+    org_id: Option<&str>,
+    root_key: Option<&str>,
+    relative_path: Option<&str>,
+) -> Result<(WorkspaceResolvedTarget, PathBuf), String> {
+    if !matches!(scope, "agent" | "matter" | "org") {
+        return Err("无效的工作区范围。".into());
+    }
+    let mut payload = json!({ "scope": scope });
+    if let Some(id) = agent_id.filter(|s| !s.trim().is_empty()) {
+        payload["agentId"] = json!(id.trim());
+    }
+    if let Some(id) = task_id.filter(|s| !s.trim().is_empty()) {
+        payload["taskId"] = json!(id.trim());
+    }
+    if let Some(id) = org_id.filter(|s| !s.trim().is_empty()) {
+        payload["orgId"] = json!(id.trim());
+    }
+    if let Some(key) = root_key.filter(|s| !s.trim().is_empty()) {
+        payload["rootKey"] = json!(key.trim());
+    }
+    if let Some(rel) = relative_path.filter(|s| !s.trim().is_empty()) {
+        payload["relativePath"] = json!(rel.trim());
+    }
+    let raw = app
+        .state::<AgentState>()
+        .call(app, "workspace_file_resolve", payload)?;
+    let resolved: WorkspaceResolvedTarget =
+        serde_json::from_value(raw).map_err(|_| PROTOCOL_ERROR.to_owned())?;
+    let canonical_root = std::fs::canonicalize(&resolved.root_path)
+        .map_err(|_| "找不到对应的工作区根目录。".to_owned())?;
+    let canonical_target = std::fs::canonicalize(&resolved.path)
+        .map_err(|_| "找不到对应的工作区文件或目录。".to_owned())?;
+    if !canonical_root.is_dir() || !canonical_target.starts_with(&canonical_root) {
+        return Err("安全校验失败：目标路径超出工作区范围。".into());
+    }
+    Ok((resolved, canonical_target))
+}
+
+#[tauri::command]
+pub(crate) async fn agent_workspace_reveal(
+    app: AppHandle,
+    window: WebviewWindow,
+    scope: String,
+    agent_id: Option<String>,
+    task_id: Option<String>,
+    org_id: Option<String>,
+    root_key: Option<String>,
+    relative_path: Option<String>,
+) -> Result<(), String> {
+    launcher_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_resolved, target) = resolve_workspace_target_blocking(
+            &app,
+            &scope,
+            agent_id.as_deref(),
+            task_id.as_deref(),
+            org_id.as_deref(),
+            root_key.as_deref(),
+            relative_path.as_deref(),
+        )?;
+        #[cfg(target_os = "macos")]
+        let opened = {
+            let mut cmd = Command::new("/usr/bin/open");
+            if !target.is_dir() {
+                cmd.arg("-R");
+            }
+            cmd.arg(&target).status().is_ok_and(|status| status.success())
+        };
+        #[cfg(target_os = "windows")]
+        let opened = if target.is_dir() {
+            crate::platform::open_app(&target).is_ok()
+        } else {
+            Command::new("explorer.exe")
+                .arg(format!("/select,{}", target.display()))
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        opened
+            .then_some(())
+            .ok_or_else(|| "无法在访达中打开该路径。".into())
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_workspace_open_file(
+    app: AppHandle,
+    window: WebviewWindow,
+    scope: String,
+    agent_id: Option<String>,
+    task_id: Option<String>,
+    org_id: Option<String>,
+    root_key: Option<String>,
+    relative_path: String,
+) -> Result<(), String> {
+    launcher_only(&window)?;
+    if relative_path.trim().is_empty() {
+        return Err("请指定要打开的工作区文件。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (resolved, target) = resolve_workspace_target_blocking(
+            &app,
+            &scope,
+            agent_id.as_deref(),
+            task_id.as_deref(),
+            org_id.as_deref(),
+            root_key.as_deref(),
+            Some(&relative_path),
+        )?;
+        if resolved.is_dir || !target.is_file() {
+            return Err("目标不是可打开的文件。".into());
+        }
+        let name = files::sanitize_name(&resolved.name);
+        let ext = std::path::Path::new(&name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
+            return Err("出于安全考虑，此类型文件请在访达中查看后手动处理。".into());
+        }
+        #[cfg(target_os = "macos")]
+        let opened = Command::new("/usr/bin/open")
+            .arg(&target)
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(target_os = "windows")]
+        let opened = crate::platform::open_app(&target).is_ok();
+        opened
+            .then_some(())
+            .ok_or_else(|| "无法使用系统应用打开该文件。".into())
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_workspace_save_file(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, files::FileSaveState>,
+    scope: String,
+    agent_id: Option<String>,
+    task_id: Option<String>,
+    org_id: Option<String>,
+    root_key: Option<String>,
+    relative_path: String,
+) -> Result<bool, String> {
+    launcher_only(&window)?;
+    if relative_path.trim().is_empty() {
+        return Err("请指定要保存的工作区文件。".into());
+    }
+    let app_for_resolve = app.clone();
+    let (resolved, target) = tauri::async_runtime::spawn_blocking(move || {
+        resolve_workspace_target_blocking(
+            &app_for_resolve,
+            &scope,
+            agent_id.as_deref(),
+            task_id.as_deref(),
+            org_id.as_deref(),
+            root_key.as_deref(),
+            Some(&relative_path),
+        )
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())??;
+    if resolved.is_dir || !target.is_file() {
+        return Err("只能另存普通文件。".into());
+    }
+    let meta = fs::metadata(&target).map_err(|_| "无法读取文件信息。".to_owned())?;
+    if meta.len() > WORKSPACE_STREAM_MAX_BYTES {
+        return Err("文件超出 256 MiB 另存限制，请在访达中直接复制。".into());
+    }
+    let slot = files::window_slot(window.label()).ok_or("当前窗口无法保存文件。")?;
+    let _dialog = state.begin(slot)?;
+    let name = files::sanitize_name(&resolved.name);
+    let destination = tauri::async_runtime::spawn_blocking(move || {
+        files::save_file(&window, "另存工作区文件", name)
+    })
+    .await
+    .map_err(|_| "无法打开文件保存对话框。")??;
+    let Some(dest) = destination else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::copy(&target, &dest).map_err(|_| "保存文件失败，请检查目标位置权限。".to_owned())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+fn serve_workspace_file_protocol(
+    app: &AppHandle,
+    method: &Method,
+    query: &WorkspaceStreamQuery,
+    range_header: Option<&str>,
+) -> Response<Vec<u8>> {
+    let Ok((resolved, target)) = resolve_workspace_target_blocking(
+        app,
+        &query.scope,
+        query.agent_id.as_deref(),
+        query.task_id.as_deref(),
+        query.org_id.as_deref(),
+        query.root_key.as_deref(),
+        Some(&query.relative_path),
+    ) else {
+        return empty_protocol_response(StatusCode::NOT_FOUND);
+    };
+    if resolved.is_dir || !target.is_file() {
+        return empty_protocol_response(StatusCode::BAD_REQUEST);
+    }
+    let mime_type = resolve_artifact_mime(&resolved.name, &resolved.mime_type);
+    if !is_safe_protocol_mime(&mime_type) {
+        return empty_protocol_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let Ok(mut file) = fs::File::open(&target) else {
+        return empty_protocol_response(StatusCode::NOT_FOUND);
+    };
+    let Ok(meta) = file.metadata() else {
+        return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let file_len = meta.len();
+    if file_len > WORKSPACE_STREAM_MAX_BYTES {
+        return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let Ok(total_len) = usize::try_from(file_len) else {
+        return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
+    };
+    let svg_csp = (mime_type == "image/svg+xml")
+        .then_some("default-src 'none'; style-src 'unsafe-inline'");
+
+    match parse_byte_range(range_header, total_len) {
+        Ok(Some((start, raw_end))) => {
+            let end = raw_end.min(start.saturating_add(WORKSPACE_STREAM_MAX_RANGE_CHUNK - 1));
+            let chunk_len = end - start + 1;
+            let body = if *method == Method::HEAD {
+                Vec::new()
+            } else {
+                if file.seek(SeekFrom::Start(start as u64)).is_err() {
+                    return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+                let mut buf = vec![0u8; chunk_len];
+                if file.read_exact(&mut buf).is_err() {
+                    return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+                buf
+            };
+            let mut builder = Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, &mime_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}"))
+                .header(header::CONTENT_LENGTH, chunk_len.to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, "no-store")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if let Some(csp) = svg_csp {
+                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+            }
+            builder
+                .body(body)
+                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        Ok(None) => {
+            if total_len > WORKSPACE_STREAM_MAX_FULL_BYTES && *method != Method::HEAD {
+                return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            let body = if *method == Method::HEAD {
+                Vec::new()
+            } else {
+                let mut buf = Vec::with_capacity(total_len);
+                if file.read_to_end(&mut buf).is_err() {
+                    return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+                buf
+            };
+            let mut builder = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, &mime_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, total_len.to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, "no-store")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if let Some(csp) = svg_csp {
+                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+            }
+            builder
+                .body(body)
+                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        Err(()) => Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+            .header(header::CONTENT_LENGTH, "0")
+            .body(Vec::new())
+            .unwrap_or_else(|_| empty_protocol_response(StatusCode::RANGE_NOT_SATISFIABLE)),
+    }
+}
+
 pub(crate) fn serve_artifact_protocol(
     app: &AppHandle,
     webview_label: &str,
@@ -1880,6 +2254,18 @@ pub(crate) fn serve_artifact_protocol(
         return empty_protocol_response(StatusCode::FORBIDDEN);
     }
 
+    let range_header = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok());
+
+    if request.uri().path().starts_with("/_ws/") {
+        let Some(query) = parse_workspace_stream_query(request.uri()) else {
+            return empty_protocol_response(StatusCode::BAD_REQUEST);
+        };
+        return serve_workspace_file_protocol(app, &method, &query, range_header);
+    }
+
     let id = request
         .uri()
         .path()
@@ -1896,10 +2282,6 @@ pub(crate) fn serve_artifact_protocol(
         Err(code) => return empty_protocol_response(code),
     };
     let total_len = cached.bytes.len();
-    let range_header = request
-        .headers()
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok());
     let svg_csp = (cached.mime_type == "image/svg+xml")
         .then_some("default-src 'none'; style-src 'unsafe-inline'");
 
@@ -1982,6 +2364,41 @@ mod tests {
         assert!(valid_artifact_uri(&"https://keyline-artifact.localhost/abc/file.mp4".parse().unwrap()));
         assert!(!valid_artifact_uri(&"keyline-artifact://evil.com/abc/file.mp4".parse().unwrap()));
         assert!(!valid_artifact_uri(&"keyline-artifact://localhost:9999/abc/file.mp4".parse().unwrap()));
+    }
+
+    #[test]
+    fn workspace_stream_query_parser_validates_scope_and_decodes_utf8_paths() {
+        let uri: tauri::http::Uri =
+            "keyline-artifact://localhost/_ws/file.mp4?scope=agent&agentId=agent%3Adirector&rootKey=agent&path=renders%2F%E7%89%87%E5%A4%B4.mp4&v=12345"
+                .parse()
+                .unwrap();
+        assert!(valid_artifact_uri(&uri));
+        assert_eq!(
+            parse_workspace_stream_query(&uri),
+            Some(WorkspaceStreamQuery {
+                scope: "agent".into(),
+                agent_id: Some("agent:director".into()),
+                task_id: None,
+                org_id: None,
+                root_key: Some("agent".into()),
+                relative_path: "renders/片头.mp4".into(),
+            })
+        );
+        let invalid_scope: tauri::http::Uri =
+            "keyline-artifact://localhost/_ws/file.mp4?scope=system&path=a.mp4"
+                .parse()
+                .unwrap();
+        assert_eq!(parse_workspace_stream_query(&invalid_scope), None);
+        let missing_path: tauri::http::Uri =
+            "keyline-artifact://localhost/_ws/file.mp4?scope=matter&taskId=t1"
+                .parse()
+                .unwrap();
+        assert_eq!(parse_workspace_stream_query(&missing_path), None);
+        let regular_artifact: tauri::http::Uri =
+            "keyline-artifact://localhost/art123/file.mp4?scope=agent&path=a.mp4"
+                .parse()
+                .unwrap();
+        assert_eq!(parse_workspace_stream_query(&regular_artifact), None);
     }
 
     #[test]

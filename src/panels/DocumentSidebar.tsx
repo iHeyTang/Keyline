@@ -143,7 +143,7 @@ export function DocumentSidebar({
     [documents, activeDocId],
   );
 
-  const [mode, setMode] = useState<"read" | "edit" | "history" | "create">(activeDoc ? "read" : "create");
+  const [mode, setMode] = useState<"read" | "edit" | "history" | "create">("read");
   const [editTitle, setEditTitle] = useState("");
   const [editKind, setEditKind] = useState<MatterDocumentKind>("plan");
   const [editKey, setEditKey] = useState("plan");
@@ -158,7 +158,7 @@ export function DocumentSidebar({
 
   useEffect(() => {
     if (!activeDoc) {
-      setMode("create");
+      setMode((curr) => (curr === "create" ? curr : "read"));
       return;
     }
     if (mode !== "create") {
@@ -319,11 +319,13 @@ export function DocumentSidebar({
             </CapsuleSelect>
           ) : (
             <strong className="pp-doc-sidebar-heading">
-              {mode === "create" ? "新建计划 / 文档" : "文档侧栏"}
+              {mode === "create" ? "新建计划 / 文档" : "计划与文档"}
             </strong>
           )}
           <div className="pp-doc-sidebar-head-btns">
-            <Button variant="glass" size="small" onClick={startNewDoc}>+ 新建</Button>
+            {mode !== "create" && (
+              <Button variant="glass" size="small" onClick={startNewDoc}>+ 新建</Button>
+            )}
             {onClose && (
               <Button variant="text" size="small" aria-label="关闭文档侧栏" onClick={onClose}>×</Button>
             )}
@@ -396,9 +398,7 @@ export function DocumentSidebar({
                 onChange={(e) => setEditSummary(e.target.value)}
               />
               <div style={{ display: "flex", gap: 8 }}>
-                {activeDoc && (
-                  <Button variant="text" onClick={() => setMode("read")}>取消</Button>
-                )}
+                <Button variant="text" onClick={() => setMode("read")}>取消</Button>
                 <button
                   type="button"
                   className="pp-btn-primary"
@@ -447,7 +447,11 @@ export function DocumentSidebar({
             <AgentMarkdown text={activeDoc.content || "_（文档内容为空，点击上方「编辑」开始撰写）_"} incomplete={false} onOpenLink={onOpenLink} />
           </div>
         ) : (
-          <div className="pp-empty-note">暂无文档，点击「+ 新建」创建 Plan 或协作文档。</div>
+          <div className="pp-ws-empty">
+            <div className="pp-ws-empty-title">暂无计划或文档</div>
+            <p className="pp-ws-empty-desc">伙伴在制定执行方案或产出审校文档时，会自动同步到这里供阅读与审批。</p>
+            <Button variant="glass" size="small" onClick={startNewDoc}>+ 手动新建文档</Button>
+          </div>
         )}
       </div>
 

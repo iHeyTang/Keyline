@@ -9,6 +9,7 @@ import { formatDurationMs } from "../shared/matter-dag-layout";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
+import { WorkspaceSidebar } from "./WorkspaceSidebar";
 import { DeskHeader } from "./DeskHeader";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
@@ -124,6 +125,7 @@ export function MatterXrayView({
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [expandedSubtaskId, setExpandedSubtaskId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
 
   const matter = xray?.matter ?? fallbackMatter;
   const matterId = matter?.task.id;
@@ -267,7 +269,15 @@ export function MatterXrayView({
                 {docSidebarOpen ? "收起文档" : `文档 (${matterDocs.length})`}
               </Button>
             )}
-            <Button variant="glass" onClick={() => onRefresh(matter.task.id)}>刷新</Button>
+            <Button
+              variant="glass"
+              onClick={() => {
+                setWorkspaceRefreshSeq((n) => n + 1);
+                onRefresh(matter.task.id);
+              }}
+            >
+              刷新
+            </Button>
           </>
         )}
       />
@@ -747,24 +757,31 @@ export function MatterXrayView({
                 </div>
               )}
 
-              <div className="pp-xray-card">
-                <div className="pp-section-label">
-                  <span>交付文件</span>
-                  {artifacts.length > 0 && (
-                    <span className="pp-mono">{artifacts.length} 项</span>
-                  )}
-                </div>
-                {artifacts.length === 0 ? (
-                  <div className="pp-empty-note" style={{ textAlign: "left", padding: "4px 2px" }}>
-                    暂无交付文件，伙伴完成后会自动汇总到这里。
-                  </div>
-                ) : (
-                  <div className="pp-xray-list">
-                    {artifacts.map((art) => (
-                      <AgentArtifactCard key={art.id} artifact={art} inlineMedia={false} onOpenPreview={() => setPreviewArtifact(art)} />
-                    ))}
-                  </div>
-                )}
+              <div className="pp-xray-card pp-xray-workspace-card">
+                <WorkspaceSidebar
+                  embedded
+                  showDocsTab={false}
+                  scope="matter"
+                  taskId={matter.task.id}
+                  contextLabel="任务目录"
+                  artifacts={artifacts}
+                  documents={matterDocs}
+                  activeDocId={activeDocId}
+                  agentsById={agentsById}
+                  defaultChannelId={matter.task.channelId}
+                  defaultRootTaskId={matter.task.id}
+                  refreshToken={`${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${workspaceRefreshSeq}`}
+                  onSelectDoc={(docId) => {
+                    setActiveDocId(docId);
+                    setDocSidebarOpen(true);
+                  }}
+                  onDocumentChanged={(saved) => {
+                    setActiveDocId(saved.id);
+                    onRefresh(matter.task.id);
+                  }}
+                  onPreviewArtifact={(art) => setPreviewArtifact(art)}
+                  onOpenLink={onOpenLink}
+                />
               </div>
             </aside>
           </div>

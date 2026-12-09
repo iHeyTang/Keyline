@@ -1,12 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { Button, Card, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentFileGlyph } from "./AgentGlyph";
 import { AgentVisual } from "./AgentVisual";
 import { visualSourceLimit } from "./agent-visual-source";
-import { artifactStreamUrl, readAgentArtifactBlob, readAgentArtifactBytes } from "./agent-image";
+import {
+  artifactStreamUrl,
+  readAgentArtifactBlob,
+  readAgentArtifactBytes,
+  readWorkspaceFileBlob,
+  readWorkspaceFileBytes,
+  readWorkspaceFileSliceRpc,
+  workspaceFileStreamUrl,
+  type WorkspaceFileTarget,
+} from "./agent-image";
 import {
   canOpenArtifactExternally,
   computeInlineMediaLayout,
@@ -91,7 +100,7 @@ function FullscreenGlyph({ size = 13 }: { size?: number }) {
   );
 }
 
-function FileTypeIcon({ kind }: { kind: ArtifactPreviewKind }) {
+export function FileTypeIcon({ kind }: { kind: ArtifactPreviewKind }) {
   switch (kind) {
     case "video":
       return (
@@ -234,9 +243,92 @@ function OpenExternalArtifact({ file }: { file: AgentArtifactFile }) {
   </>;
 }
 
-function useArtifactMediaSource(artifact: AgentArtifactFile, enabled: boolean) {
-  const { id, name, mimeType, size } = artifact;
-  const streamUrl = useMemo(() => artifactStreamUrl({ id, name }), [id, name]);
+function FolderGlyph() {
+  return (
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.2 4.4A1.4 1.4 0 0 1 3.6 3h2.8l1.3 1.4h4.7a1.4 1.4 0 0 1 1.4 1.4v5.8A1.4 1.4 0 0 1 12.4 13H3.6a1.4 1.4 0 0 1-1.4-1.4V4.4Z" />
+    </svg>
+  );
+}
+
+function workspaceCommandPayload(target: WorkspaceFileTarget) {
+  return {
+    scope: target.scope,
+    agentId: target.agentId ?? null,
+    taskId: target.taskId ?? null,
+    orgId: target.orgId ?? null,
+    rootKey: target.rootKey ?? null,
+    relativePath: target.relativePath,
+  };
+}
+
+function WorkspaceFileActions({ target }: { target: WorkspaceFileTarget }) {
+  const [busy, setBusy] = useState<"reveal" | "open" | "save" | null>(null);
+  const [error, setError] = useState("");
+  const canOpen = canOpenArtifactExternally(target.name);
+
+  async function revealInFinder() {
+    setError("");
+    setBusy("reveal");
+    try {
+      await invoke("agent_workspace_reveal", workspaceCommandPayload(target));
+    } catch (failure) {
+      setError(errorText(failure, "无法在访达中显示该文件。"));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function openExternal() {
+    setError("");
+    setBusy("open");
+    try {
+      await invoke("agent_workspace_open_file", workspaceCommandPayload(target));
+    } catch (failure) {
+      setError(errorText(failure, "无法用系统应用打开该文件。"));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function saveAs() {
+    setError("");
+    setBusy("save");
+    try {
+      await invoke("agent_workspace_save_file", workspaceCommandPayload(target));
+    } catch (failure) {
+      setError(errorText(failure, "另存文件失败。"));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return <>
+    <Button variant="glass" aria-label="在访达中显示" onClick={() => void revealInFinder()} disabled={busy !== null}>
+      <FolderGlyph />{busy === "reveal" ? "打开中…" : "访达显示"}
+    </Button>
+    {canOpen && (
+      <Button variant="glass" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={busy !== null}>
+        <OpenExternalGlyph />{busy === "open" ? "打开中…" : "系统打开"}
+      </Button>
+    )}
+    <Button variant="filled" aria-label="另存为" onClick={() => void saveAs()} disabled={busy !== null}>
+      <SaveGlyph />{busy === "save" ? "保存中…" : "另存为"}
+    </Button>
+    {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
+  </>;
+}
+
+function useMediaStreamSource(options: {
+  sourceKey: string;
+  streamUrl: string;
+  loadBlob: (signal: AbortSignal) => Promise<Blob>;
+  enabled: boolean;
+}) {
+  const { sourceKey, streamUrl, loadBlob, enabled } = options;
+  const loadBlobRef = useRef(loadBlob);
+  loadBlobRef.current = loadBlob;
   const [stage, setStage] = useState<"stream" | "blob" | "failed">("stream");
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -245,7 +337,7 @@ function useArtifactMediaSource(artifact: AgentArtifactFile, enabled: boolean) {
     setStage("stream");
     setBlobUrl(null);
     setError(null);
-  }, [id, name]);
+  }, [sourceKey, streamUrl]);
 
   useEffect(() => {
     if (!enabled || stage !== "blob") return;
@@ -253,7 +345,7 @@ function useArtifactMediaSource(artifact: AgentArtifactFile, enabled: boolean) {
     let created: string | undefined;
     setBlobUrl(null);
     setError(null);
-    void readAgentArtifactBlob({ id, name, mimeType, size }, controller.signal)
+    void loadBlobRef.current(controller.signal)
       .then((blob) => {
         if (controller.signal.aborted) return;
         created = URL.createObjectURL(blob);
@@ -269,7 +361,7 @@ function useArtifactMediaSource(artifact: AgentArtifactFile, enabled: boolean) {
       controller.abort();
       if (created) URL.revokeObjectURL(created);
     };
-  }, [enabled, stage, id, name, mimeType, size]);
+  }, [enabled, stage, sourceKey]);
 
   const handleMediaError = () => {
     setStage((current) => (current === "stream" ? "blob" : "failed"));
@@ -277,6 +369,17 @@ function useArtifactMediaSource(artifact: AgentArtifactFile, enabled: boolean) {
 
   const url = stage === "stream" ? streamUrl : stage === "blob" ? blobUrl : null;
   return { url, stage, error, handleMediaError };
+}
+
+function useArtifactMediaSource(artifact: AgentArtifactFile, enabled: boolean) {
+  const { id, name, mimeType, size } = artifact;
+  const streamUrl = useMemo(() => artifactStreamUrl({ id, name }), [id, name]);
+  return useMediaStreamSource({
+    sourceKey: `artifact:${id}:${name}`,
+    streamUrl,
+    enabled,
+    loadBlob: (signal) => readAgentArtifactBlob({ id, name, mimeType, size }, signal),
+  });
 }
 
 function MediaScrubber({
@@ -1155,31 +1258,109 @@ interface PreviewProps {
 }
 
 export function AgentArtifactPreview({ artifact, onOpenLink }: PreviewProps) {
-  return <FilePreview key={artifact.id} artifact={artifact} onOpenLink={onOpenLink} />;
+  return (
+    <FilePreviewCore
+      key={`artifact:${artifact.id}`}
+      cacheKey={`artifact:${artifact.id}`}
+      file={artifact}
+      streamUrl={artifactStreamUrl(artifact)}
+      loadBlob={(signal) => readAgentArtifactBlob(artifact, signal)}
+      loadBytes={(signal) => readAgentArtifactBytes(artifact, signal)}
+      readTextSlice={async (length) => invoke<{ base64: string; nextOffset: number | null }>(
+        "agent_artifact_read", { id: artifact.id, offset: 0, length },
+      )}
+      headerActions={<>
+        <OpenExternalArtifact file={artifact} />
+        <SaveArtifact file={artifact} />
+      </>}
+      onOpenLink={onOpenLink}
+    />
+  );
 }
 
-function FilePreview({ artifact, onOpenLink }: PreviewProps) {
+export function WorkspaceFilePreview({
+  target,
+  onOpenLink,
+}: {
+  target: WorkspaceFileTarget;
+  onOpenLink(href: string): void;
+}) {
+  const key = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
+  const file = useMemo<AgentArtifactFile>(() => ({
+    id: key,
+    name: target.name,
+    mimeType: target.mimeType,
+    size: target.size,
+  }), [key, target.mimeType, target.name, target.size]);
+  const streamUrl = useMemo(() => workspaceFileStreamUrl(target), [target]);
+
+  return (
+    <FilePreviewCore
+      key={key}
+      cacheKey={key}
+      file={file}
+      subtitlePrefix={target.relativePath !== target.name ? target.relativePath : undefined}
+      streamUrl={streamUrl}
+      loadBlob={(signal) => readWorkspaceFileBlob(target, signal)}
+      loadBytes={(signal) => readWorkspaceFileBytes(target, signal)}
+      readTextSlice={(length) => readWorkspaceFileSliceRpc(target, 0, length)}
+      headerActions={<WorkspaceFileActions target={target} />}
+      onOpenLink={onOpenLink}
+    />
+  );
+}
+
+function FilePreviewCore({
+  cacheKey,
+  file,
+  subtitlePrefix,
+  streamUrl,
+  loadBlob,
+  loadBytes,
+  readTextSlice,
+  headerActions,
+  onOpenLink,
+}: {
+  cacheKey: string;
+  file: AgentArtifactFile;
+  subtitlePrefix?: string;
+  streamUrl: string;
+  loadBlob: (signal: AbortSignal) => Promise<Blob>;
+  loadBytes: (signal: AbortSignal) => Promise<Uint8Array>;
+  readTextSlice: (length: number) => Promise<{ base64: string; nextOffset: number | null }>;
+  headerActions: ReactNode;
+  onOpenLink(href: string): void;
+}) {
   const [preview, setPreview] = useState<PreviewState>();
   const [retry, setRetry] = useState(0);
   const [htmlViewMode, setHtmlViewMode] = useState<"render" | "source">("render");
   const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">("table");
-  const { id, name, mimeType, size } = artifact;
-  const kind = detectArtifactPreviewKind(artifact);
+  const { name, mimeType, size } = file;
+  const kind = detectArtifactPreviewKind(file);
   const isStreamMediaKind = kind === "image" || kind === "video" || kind === "audio" || kind === "pdf";
   const [mediaDimensions, setMediaDimensions] = useState<MediaDimensions | null>(
-    () => mediaDimensionsCache.get(id) ?? null,
+    () => mediaDimensionsCache.get(cacheKey) ?? null,
   );
+  const loadBytesRef = useRef(loadBytes);
+  loadBytesRef.current = loadBytes;
+  const readTextSliceRef = useRef(readTextSlice);
+  readTextSliceRef.current = readTextSlice;
 
   useEffect(() => {
-    setMediaDimensions(mediaDimensionsCache.get(id) ?? null);
-  }, [id]);
+    setMediaDimensions(mediaDimensionsCache.get(cacheKey) ?? null);
+  }, [cacheKey]);
 
   const handleModalMediaDimensions = useCallback((dims: MediaDimensions) => {
-    const saved = rememberMediaDimensions(id, dims.width, dims.height);
+    const saved = rememberMediaDimensions(cacheKey, dims.width, dims.height);
     if (saved) setMediaDimensions(saved);
-  }, [id]);
+  }, [cacheKey]);
 
-  const mediaSource = useArtifactMediaSource(artifact, isStreamMediaKind);
+  const mediaSource = useMediaStreamSource({
+    sourceKey: cacheKey,
+    streamUrl,
+    loadBlob,
+    enabled: isStreamMediaKind,
+  });
   const previewBytes = kind === "vega-lite" || kind === "mermaid"
     ? visualSourceLimit[kind] * 4
     : TEXT_PREVIEW_BYTES;
@@ -1192,13 +1373,11 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
       setPreview(undefined);
       try {
         if (kind === "zip") {
-          const bytes = await readAgentArtifactBytes({ id, name, mimeType, size }, controller.signal);
+          const bytes = await loadBytesRef.current(controller.signal);
           if (controller.signal.aborted) return;
           setPreview({ kind: "zip", bytes, entries: parseZipDirectory(bytes) });
         } else {
-          const { base64, nextOffset } = await invoke<{ base64: string; nextOffset: number | null }>(
-            "agent_artifact_read", { id, offset: 0, length: previewBytes },
-          );
+          const { base64, nextOffset } = await readTextSliceRef.current(previewBytes);
           if (controller.signal.aborted) return;
           const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
           const truncated = nextOffset != null;
@@ -1216,7 +1395,7 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
     return () => {
       controller.abort();
     };
-  }, [id, name, mimeType, size, kind, isStreamMediaKind, previewBytes, retry]);
+  }, [cacheKey, name, mimeType, size, kind, isStreamMediaKind, previewBytes, retry]);
 
   const effectivePreview: PreviewState | undefined = useMemo(() => {
     if (!isStreamMediaKind) return preview;
@@ -1251,11 +1430,12 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
   return (
     <section className="agent-file-preview" aria-label={`预览 ${name}`}>
       <header className="agent-file-header">
-        <FileMark file={artifact} />
+        <FileMark file={file} />
         <div className="agent-file-meta">
           <strong>{name}</strong>
-          <small>
-            {formatArtifactDetails(artifact)}
+          <small title={subtitlePrefix}>
+            {subtitlePrefix ? `${subtitlePrefix} · ` : ""}
+            {formatArtifactDetails(file)}
             {mediaDimensions ? ` · ${mediaDimensions.width} × ${mediaDimensions.height}` : ""}
           </small>
         </div>
@@ -1304,8 +1484,7 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
               </button>
             </div>
           )}
-          <OpenExternalArtifact file={artifact} />
-          <SaveArtifact file={artifact} />
+          {headerActions}
         </div>
       </header>
       <div
@@ -1318,7 +1497,7 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
       >
         {kind === "unsupported" ? (
           <div className="agent-file-empty-stage">
-            <FileMark file={artifact} />
+            <FileMark file={file} />
             <p role="status">当前格式暂不支持内置渲染，可直接用系统应用打开或保存到电脑查看。</p>
           </div>
         ) : !effectivePreview ? (
@@ -1356,7 +1535,7 @@ function FilePreview({ artifact, onOpenLink }: PreviewProps) {
               <FileTypeIcon kind="audio" />
             </div>
             <strong>{name}</strong>
-            <small>{formatArtifactDetails(artifact)}</small>
+            <small>{formatArtifactDetails(file)}</small>
             <div className="agent-file-audio-player">
               <ArtifactAudioPlayer url={effectivePreview.url} onError={mediaSource.handleMediaError} />
             </div>
