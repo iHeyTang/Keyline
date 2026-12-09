@@ -98,9 +98,27 @@ function RefreshGlyph({ spinning }: { spinning?: boolean }) {
 
 function FinderGlyph() {
   return (
-    <svg aria-hidden="true" width="14.5" height="14.5" viewBox="0 0 16 16" fill="none"
-      stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M2.2 4.5A1.4 1.4 0 0 1 3.6 3.1h2.7l1.3 1.3h4.8a1.4 1.4 0 0 1 1.4 1.4v5.7a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V4.5Z" />
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.2 4.8A1.3 1.3 0 0 1 3.5 3.5h2.7l1.3 1.3h5a1.3 1.3 0 0 1 1.3 1.3v5.1a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.8Z" />
+    </svg>
+  );
+}
+
+function ChevronRightGlyph() {
+  return (
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6.2 3.7 10.5 8l-4.3 4.3" />
+    </svg>
+  );
+}
+
+function ArrowLeftGlyph() {
+  return (
+    <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12.5 8H3.8M7.5 4.2 3.7 8l3.8 3.8" />
     </svg>
   );
 }
@@ -570,7 +588,7 @@ export function WorkspaceSidebar({
               aria-label="返回上级目录"
               onClick={() => setSubpath(parentSubpath)}
             >
-              ←
+              <ArrowLeftGlyph />
             </button>
           )} />
         ) : (
@@ -580,7 +598,7 @@ export function WorkspaceSidebar({
             aria-label="已在根目录"
             disabled
           >
-            ←
+            <ArrowLeftGlyph />
           </button>
         )}
         <div className="pp-ws-breadcrumbs">
@@ -703,7 +721,7 @@ export function WorkspaceSidebar({
                         aria-hidden="true"
                         onClick={() => openWorkspaceEntry(entry)}
                       >
-                        ›
+                        <ChevronRightGlyph />
                       </button>
                     )}
                   </div>

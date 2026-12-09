@@ -8770,14 +8770,14 @@ button.pp-list-row[aria-selected="true"],
 .pp-ws-file-chevron-btn {
   appearance: none;
   flex: none;
-  width: 18px;
+  width: 24px;
   height: 24px;
   padding: 0;
   border: 0;
+  border-radius: 6px;
   background: transparent;
-  color: var(--pp-ink-faint);
-  font-size: 14px;
-  line-height: 1;
+  color: var(--keyline-text-secondary);
+  opacity: 0.72;
   display: inline-flex;
   align-items: center;
   justify-content: center;
