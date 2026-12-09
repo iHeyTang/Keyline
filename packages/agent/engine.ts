@@ -678,6 +678,70 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return removed;
       }
+      case "skills_curated_sources":
+        return this.store.skillSync.listCuratedRepos();
+      case "skills_remote_browse": {
+        const repoUrl = validation(args.repoUrl, "远程仓库地址", 1_024);
+        const ref = validation(args.ref, "分支或标签", 128, true) || undefined;
+        const subpath = validation(args.subpath, "子目录路径", 512, true) || undefined;
+        return this.store.skillSync.browseRemoteSkills(repoUrl, {
+          ref,
+          subpath,
+          forceRefresh: args.forceRefresh !== false,
+        });
+      }
+      case "skill_install_remote": {
+        const repoUrl = validation(args.repoUrl, "远程仓库地址", 1_024);
+        const ref = validation(args.ref, "分支或标签", 128, true) || undefined;
+        const subpath = validation(args.subpath, "子目录路径", 512, true) || undefined;
+        const license = validation(args.license, "开源协议", 128, true) || undefined;
+        return this.store.skillSync.installFromRemote({
+          repoUrl,
+          ref,
+          subpath,
+          replace: args.replace === true,
+          license,
+        }).then((imported) => {
+          if (!("conflict" in imported)) {
+            this.syncAllAgentsForSkill(imported.id);
+            this.publish(this.snapshot());
+          }
+          return imported;
+        });
+      }
+      case "skills_check_updates": {
+        const ids = Array.isArray(args.ids)
+          ? args.ids.filter((item): item is string => typeof item === "string" && item.trim().length > 0).slice(0, 128)
+          : undefined;
+        return this.store.skillSync.checkForUpdates({
+          ids,
+          force: args.force === true,
+        }).then((result) => {
+          if (result.checkedCount > 0) this.publish(this.snapshot());
+          return { ...result, skills: this.store.skills.list() };
+        });
+      }
+      case "skill_sync_upstream": {
+        const id = validation(args.id, "技能标识", 64);
+        return this.store.skillSync.syncSkillFromUpstream(id, {
+          forceOverwriteLocal: args.forceOverwriteLocal === true,
+        }).then((synced) => {
+          if (!("localConflict" in synced)) {
+            this.syncAllAgentsForSkill(synced.id);
+            this.publish(this.snapshot());
+          }
+          return synced;
+        });
+      }
+      case "skills_sync_all_upstream": {
+        return this.store.skillSync.syncAllOutdatedSkills().then((result) => {
+          for (const updatedId of result.updatedIds) {
+            this.syncAllAgentsForSkill(updatedId);
+          }
+          if (result.updatedIds.length > 0) this.publish(this.snapshot());
+          return { ...result, skills: this.store.skills.list() };
+        });
+      }
       case "mcp_servers_list":
         return this.store.workspace.listMcpServers(Boolean(args.enabledOnly));
       case "mcp_server_upsert": {

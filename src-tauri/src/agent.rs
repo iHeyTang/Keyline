@@ -33,6 +33,7 @@ use crate::{
 };
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(15);
+const NETWORK_SKILL_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_RPC_LINE: usize = 24 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 6;
 const MAX_CONTEXT_GRANTS: usize = 12;
@@ -334,11 +335,19 @@ impl AgentState {
             }
             pending.insert(id, reply);
         }
+        let timeout = match method {
+            "skills_remote_browse"
+            | "skill_install_remote"
+            | "skills_check_updates"
+            | "skill_sync_upstream"
+            | "skills_sync_all_upstream" => NETWORK_SKILL_TIMEOUT,
+            _ => ACK_TIMEOUT,
+        };
         let result = client
             .write(json!({ "id": id, "method": method, "args": args }))
             .and_then(|()| {
                 response
-                    .recv_timeout(ACK_TIMEOUT)
+                    .recv_timeout(timeout)
                     .map_err(|error| match error {
                         RecvTimeoutError::Timeout => "Agent 未及时确认操作，请查看当前会话。",
                         RecvTimeoutError::Disconnected => WORKER_ERROR,
@@ -886,6 +895,12 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "skills_list",
     "skills_reload",
     "skills_discover_local",
+    "skills_curated_sources",
+    "skills_remote_browse",
+    "skill_install_remote",
+    "skills_check_updates",
+    "skill_sync_upstream",
+    "skills_sync_all_upstream",
     "skill_set_enabled",
     "skill_import",
     "skill_import_dir",
@@ -1678,6 +1693,119 @@ pub(crate) async fn agent_skills_reload(window: WebviewWindow) -> Reply {
     invoke(
         skill_settings_window(&window)?,
         "skills_reload",
+        json!({}),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skills_curated_sources(window: WebviewWindow) -> Reply {
+    invoke(
+        skill_settings_window(&window)?,
+        "skills_curated_sources",
+        json!({}),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skills_remote_browse(
+    window: WebviewWindow,
+    repo_url: String,
+    ref_name: Option<String>,
+    subpath: Option<String>,
+    force_refresh: Option<bool>,
+) -> Reply {
+    let mut payload = json!({
+        "repoUrl": repo_url,
+        "forceRefresh": force_refresh.unwrap_or(true),
+    });
+    if let Some(r) = ref_name.filter(|s| !s.trim().is_empty()) {
+        payload["ref"] = json!(r);
+    }
+    if let Some(sub) = subpath.filter(|s| !s.trim().is_empty()) {
+        payload["subpath"] = json!(sub);
+    }
+    invoke(
+        skill_settings_window(&window)?,
+        "skills_remote_browse",
+        payload,
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skill_install_remote(
+    window: WebviewWindow,
+    repo_url: String,
+    ref_name: Option<String>,
+    subpath: Option<String>,
+    replace: Option<bool>,
+    license: Option<String>,
+) -> Reply {
+    let mut payload = json!({
+        "repoUrl": repo_url,
+        "replace": replace.unwrap_or(false),
+    });
+    if let Some(r) = ref_name.filter(|s| !s.trim().is_empty()) {
+        payload["ref"] = json!(r);
+    }
+    if let Some(sub) = subpath.filter(|s| !s.trim().is_empty()) {
+        payload["subpath"] = json!(sub);
+    }
+    if let Some(lic) = license.filter(|s| !s.trim().is_empty()) {
+        payload["license"] = json!(lic);
+    }
+    invoke(
+        skill_settings_window(&window)?,
+        "skill_install_remote",
+        payload,
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skills_check_updates(
+    window: WebviewWindow,
+    ids: Option<Vec<String>>,
+    force: Option<bool>,
+) -> Reply {
+    let mut payload = json!({
+        "force": force.unwrap_or(false),
+    });
+    if let Some(list) = ids {
+        payload["ids"] = json!(list);
+    }
+    invoke(
+        skill_settings_window(&window)?,
+        "skills_check_updates",
+        payload,
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skill_sync_upstream(
+    window: WebviewWindow,
+    id: String,
+    force_overwrite_local: Option<bool>,
+) -> Reply {
+    invoke(
+        skill_settings_window(&window)?,
+        "skill_sync_upstream",
+        json!({
+            "id": id,
+            "forceOverwriteLocal": force_overwrite_local.unwrap_or(false),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_skills_sync_all_upstream(window: WebviewWindow) -> Reply {
+    invoke(
+        skill_settings_window(&window)?,
+        "skills_sync_all_upstream",
         json!({}),
     )
     .await

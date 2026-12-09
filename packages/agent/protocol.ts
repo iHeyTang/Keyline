@@ -448,6 +448,87 @@ export interface LocalDiscoveredSkill {
   resourceSummary: SkillResourceSummary;
 }
 
+export interface SkillUpstreamSource {
+  kind: "github" | "git";
+  repoUrl: string;
+  repoSlug?: string;
+  ref: string;
+  subpath: string;
+  installedTreeSha: string;
+  installedCommitSha: string;
+  installedCommitMessage?: string;
+  installedUpdatedAt?: string;
+  installedContentHash: string;
+  installedAt: number;
+  upstreamTreeSha?: string;
+  upstreamCommitSha?: string;
+  upstreamCommitMessage?: string;
+  upstreamUpdatedAt?: string;
+  lastCheckedAt?: number;
+  lastCheckError?: string;
+  license?: string;
+  bundledPreset?: boolean;
+  updateAvailable: boolean;
+  localModified: boolean;
+}
+
+export interface CuratedSkillRepo {
+  id: string;
+  label: string;
+  repoSlug: string;
+  repoUrl: string;
+  ref: string;
+  skillsRoot: string;
+  description: string;
+  license: string;
+}
+
+export interface RemoteSkillCatalogEntry {
+  id: string;
+  name: string;
+  description: string;
+  repoSlug?: string;
+  repoUrl: string;
+  ref: string;
+  subpath: string;
+  treeSha: string;
+  license?: string;
+  installed: boolean;
+  updateAvailable: boolean;
+  localModified?: boolean;
+}
+
+export interface RemoteSkillBrowseResult {
+  repoSlug?: string;
+  repoUrl: string;
+  ref: string;
+  skillsRoot: string;
+  items: RemoteSkillCatalogEntry[];
+}
+
+export interface SkillUpdateCheckResult {
+  checkedCount: number;
+  skippedCount: number;
+  outdatedIds: string[];
+  errors: { repoUrl: string; error: string }[];
+  checkedAt: number;
+}
+
+export interface SkillSyncLocalConflict {
+  localConflict: {
+    id: string;
+    name: string;
+    upstreamCommitMessage?: string;
+    upstreamUpdatedAt?: string;
+  };
+}
+
+export interface SkillBatchSyncResult {
+  updatedIds: string[];
+  skippedLocalModified: { id: string; name: string }[];
+  errors: { id: string; error: string }[];
+}
+
 export type AgentContextResource = "text" | "code" | "image" | "file" | "url";
 
 export interface AgentContextRules {

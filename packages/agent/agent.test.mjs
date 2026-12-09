@@ -2777,7 +2777,10 @@ test("loads installed skills in the runner and revokes a skill before its next m
   assert.equal(JSON.parse(read.content).instructions, marker);
   assert.doesNotMatch(JSON.stringify(revoked.messages), /SOURCE_RECONCILIATION_INSTRUCTION/);
   const listed = revoked.messages.find(({ tool_call_id }) => tool_call_id === "list-skills");
-  assert.deepEqual(JSON.parse(listed.content).map(({ id }) => id), ["data-charts"]);
+  const listedIds = JSON.parse(listed.content).map(({ id }) => id);
+  assert.ok(listedIds.includes("data-charts"));
+  assert.equal(listedIds.includes("mermaid-diagrams"), false);
+  assert.equal(listedIds.includes("reconcile"), false);
   assert.doesNotMatch(JSON.stringify(result), /SOURCE_RECONCILIATION_INSTRUCTION/);
   assert.deepEqual(await agent.request("skill_remove", { id: "reconcile" }), { id: "reconcile" });
 });

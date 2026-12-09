@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, ConfirmModal, Modal, Switch } from "../../packages/ui/index.js";
 import type {
   AgentContextResource,
   AgentMcpPolicy,
@@ -11,6 +11,9 @@ import type {
   McpServerRecord,
   McpServerTransport,
   RuntimeProviderRecord,
+  SkillBatchSyncResult,
+  SkillSyncLocalConflict,
+  SkillUpdateCheckResult,
   ToolRegistryRecord,
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
@@ -27,6 +30,7 @@ import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
 import { isExternalRuntimeProvider, readAgentModelOverride, withAgentModelOverride } from "./runtime-provider-picker";
 import { RuntimeEngineModelField } from "./RuntimeModelSelect";
+import { GitHubSkillsModal } from "../shared/GitHubSkillsModal";
 import {
   formatSkillResourceBadges,
   SkillPackageModal,
@@ -586,8 +590,18 @@ export function PartnerSettingsView({
   const [skillSaving, setSkillSaving] = useState(false);
   const [skillModalError, setSkillModalError] = useState<string | null>(null);
   const [inspectSkillId, setInspectSkillId] = useState<string | null>(null);
+  const [githubSkillsOpen, setGithubSkillsOpen] = useState(false);
   const [skillActionBusy, setSkillActionBusy] = useState(false);
+  const [skillUpdatesChecking, setSkillUpdatesChecking] = useState(false);
+  const [syncingSkillId, setSyncingSkillId] = useState<string | null>(null);
   const [skillActionError, setSkillActionError] = useState<string | null>(null);
+  const [skillActionNotice, setSkillActionNotice] = useState<string | null>(null);
+  const [skillOverwriteConfirm, setSkillOverwriteConfirm] = useState<{
+    id: string;
+    name: string;
+    commitMessage?: string;
+  } | null>(null);
+  const skillAutoCheckedRef = useRef(false);
 
   // Import Local Skills Modal
   const [localSkillsOpen, setLocalSkillsOpen] = useState(false);
@@ -1216,15 +1230,123 @@ export function PartnerSettingsView({
     if (skillActionBusy) return;
     setSkillActionBusy(true);
     setSkillActionError(null);
+    setSkillActionNotice(null);
     try {
       await workspaceRpc("skills_reload");
       await refreshCatalogs();
+      setSkillActionNotice("已与本地技能目录同步。");
     } catch (err) {
       setSkillActionError(errorMessageText(err));
     } finally {
       setSkillActionBusy(false);
     }
   };
+
+  const handleCheckSkillUpdates = async (ids?: string[], force = true) => {
+    if (skillUpdatesChecking) return;
+    setSkillUpdatesChecking(true);
+    if (force) {
+      setSkillActionError(null);
+      setSkillActionNotice(null);
+    }
+    try {
+      const res = await invoke<SkillUpdateCheckResult & { skills: CatalogSkillSummary[] }>(
+        "agent_skills_check_updates",
+        { ids: ids ?? null, force },
+      );
+      if (Array.isArray(res.skills)) setCatalogSkills(res.skills);
+      if (force) {
+        if (res.errors.length > 0) {
+          setSkillActionError(`部分上游仓库检查失败：${res.errors[0]!.error}`);
+        } else if (res.outdatedIds.length > 0) {
+          setSkillActionNotice(`发现 ${res.outdatedIds.length} 个技能有可用更新，可一键同步。`);
+        } else if (res.checkedCount > 0) {
+          setSkillActionNotice(`已检查 ${res.checkedCount} 个 GitHub 技能，全部均为最新。`);
+        } else {
+          setSkillActionNotice("当前没有绑定 GitHub 上游源的技能。");
+        }
+      }
+    } catch (err) {
+      if (force) setSkillActionError(errorMessageText(err));
+    } finally {
+      setSkillUpdatesChecking(false);
+    }
+  };
+
+  const handleSyncSingleSkill = async (id: string, forceOverwriteLocal = false) => {
+    if (syncingSkillId) return;
+    setSyncingSkillId(id);
+    setSkillActionError(null);
+    setSkillActionNotice(null);
+    try {
+      const res = await invoke<CatalogSkillSummary | SkillSyncLocalConflict>("agent_skill_sync_upstream", {
+        id,
+        forceOverwriteLocal,
+      });
+      if ("localConflict" in res) {
+        setSkillOverwriteConfirm({
+          id: res.localConflict.id,
+          name: res.localConflict.name,
+          commitMessage: res.localConflict.upstreamCommitMessage,
+        });
+        return;
+      }
+      setSkillOverwriteConfirm(null);
+      await refreshCatalogs();
+      setSkillActionNotice(`已同步更新「${res.name}」至最新版本。`);
+    } catch (err) {
+      setSkillActionError(errorMessageText(err));
+    } finally {
+      setSyncingSkillId(null);
+    }
+  };
+
+  const handleSyncAllSkills = async () => {
+    if (skillActionBusy) return;
+    setSkillActionBusy(true);
+    setSkillActionError(null);
+    setSkillActionNotice(null);
+    try {
+      const res = await invoke<SkillBatchSyncResult & { skills: CatalogSkillSummary[] }>(
+        "agent_skills_sync_all_upstream",
+      );
+      if (Array.isArray(res.skills)) setCatalogSkills(res.skills);
+      const parts: string[] = [];
+      if (res.updatedIds.length > 0) parts.push(`已更新 ${res.updatedIds.length} 个技能`);
+      if (res.skippedLocalModified.length > 0) {
+        parts.push(`跳过 ${res.skippedLocalModified.length} 个本地已修改技能`);
+      }
+      if (res.errors.length > 0) {
+        setSkillActionError(`部分技能更新失败：${res.errors[0]!.error}`);
+      }
+      if (parts.length > 0) setSkillActionNotice(`${parts.join("，")}。`);
+    } catch (err) {
+      setSkillActionError(errorMessageText(err));
+    } finally {
+      setSkillActionBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSection !== "skills" || skillAutoCheckedRef.current) return;
+    if (!catalogSkills.some((s) => Boolean(s.upstream))) return;
+    skillAutoCheckedRef.current = true;
+    void invoke<SkillUpdateCheckResult & { skills: CatalogSkillSummary[] }>(
+      "agent_skills_check_updates",
+      { ids: null, force: false },
+    ).then((res) => {
+      if (Array.isArray(res.skills)) setCatalogSkills(res.skills);
+    }).catch(() => { /* silent background check */ });
+  }, [activeSection, catalogSkills]);
+
+  const outdatedSkillCount = useMemo(
+    () => enabledSkills.filter((s) => s.upstream?.updateAvailable).length,
+    [enabledSkills],
+  );
+  const hasTrackedSkills = useMemo(
+    () => enabledSkills.some((s) => Boolean(s.upstream)),
+    [enabledSkills],
+  );
 
   const handleRevealSkillDir = async (id?: string) => {
     setSkillActionError(null);
@@ -1731,6 +1853,26 @@ export function PartnerSettingsView({
                       )}
                     </div>
                     <div className="pp-set-inline-actions">
+                      {outdatedSkillCount > 0 && (
+                        <button
+                          type="button"
+                          className="pp-set-action-btn pp-set-head-btn pp-skill-update-all-btn"
+                          disabled={skillActionBusy || skillUpdatesChecking || Boolean(syncingSkillId)}
+                          onClick={() => { void handleSyncAllSkills(); }}
+                        >
+                          一键更新 ({outdatedSkillCount})
+                        </button>
+                      )}
+                      {hasTrackedSkills && (
+                        <button
+                          type="button"
+                          className="pp-set-inline-btn"
+                          disabled={skillActionBusy || skillUpdatesChecking || Boolean(syncingSkillId)}
+                          onClick={() => { void handleCheckSkillUpdates(undefined, true); }}
+                        >
+                          {skillUpdatesChecking ? "检查中…" : "检查更新"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="pp-set-inline-btn"
@@ -1738,6 +1880,14 @@ export function PartnerSettingsView({
                         onClick={() => { void handleReloadSkills(); }}
                       >
                         刷新
+                      </button>
+                      <button
+                        type="button"
+                        className="pp-set-action-btn pp-set-head-btn"
+                        disabled={skillActionBusy}
+                        onClick={() => setGithubSkillsOpen(true)}
+                      >
+                        GitHub 技能库
                       </button>
                       <button
                         type="button"
@@ -1769,6 +1919,9 @@ export function PartnerSettingsView({
                   {skillActionError && (
                     <p className="pp-modal-error" role="alert" style={{ marginBottom: 8 }}>{skillActionError}</p>
                   )}
+                  {skillActionNotice && !skillActionError && (
+                    <p className="pp-skill-notice" role="status">{skillActionNotice}</p>
+                  )}
 
                   {enabledSkills.length >= 6 && (
                     <div className="pp-skills-search-wrap">
@@ -1794,7 +1947,7 @@ export function PartnerSettingsView({
                         <div className="pp-set-empty-copy">
                           <span className="pp-set-label">技能库暂无可用技能</span>
                           <span className="pp-set-desc">
-                            可导入完整技能文件夹（含 SKILL.md、scripts、references、assets），或从本机目录一键导入。
+                            可从 GitHub 官方精选库一键拉取，或导入完整本地技能文件夹。
                           </span>
                         </div>
                       </div>
@@ -1806,6 +1959,8 @@ export function PartnerSettingsView({
                       filteredEnabledSkills.map((skill) => {
                         const active = draft.skillIds.includes(skill.id);
                         const resourceBadges = formatSkillResourceBadges(skill.resourceSummary, skill.fileCount);
+                        const upstream = skill.upstream;
+                        const isSyncing = syncingSkillId === skill.id;
                         return (
                           <div key={skill.id} className="pp-set-row pp-skill-row">
                             <div className="pp-set-copy">
@@ -1818,9 +1973,29 @@ export function PartnerSettingsView({
                                 >
                                   <span className="pp-skill-name">{skill.name || skill.id}</span>
                                 </button>
-                                <span className="pp-skill-source">
-                                  {skill.source === "builtin" ? "内置" : "目录包"}
+                                <span
+                                  className="pp-skill-source"
+                                  title={upstream ? `${upstream.repoSlug ?? upstream.repoUrl}/${upstream.subpath}` : undefined}
+                                >
+                                  {skill.source === "builtin"
+                                    ? "内置"
+                                    : upstream?.repoSlug
+                                      ? upstream.repoSlug
+                                      : "目录包"}
                                 </span>
+                                {upstream?.updateAvailable && (
+                                  <span
+                                    className="pp-skill-source pp-skill-update-badge"
+                                    title={upstream.upstreamCommitMessage ? `最新提交：${upstream.upstreamCommitMessage}` : "发现上游更新"}
+                                  >
+                                    有更新
+                                  </span>
+                                )}
+                                {upstream?.localModified && (
+                                  <span className="pp-skill-source pp-skill-warn-badge">
+                                    本地已改
+                                  </span>
+                                )}
                                 {resourceBadges.map((badge) => (
                                   <span key={badge} className="pp-skill-source pp-skill-res-badge">
                                     {badge}
@@ -1831,7 +2006,17 @@ export function PartnerSettingsView({
                                 <span className="pp-set-desc pp-skill-desc-single">{skill.description}</span>
                               )}
                             </div>
-                            <div className="pp-set-control">
+                            <div className="pp-set-control pp-skill-row-control">
+                              {upstream?.updateAvailable && (
+                                <button
+                                  type="button"
+                                  className="pp-skill-sync-btn"
+                                  disabled={skillActionBusy || Boolean(syncingSkillId)}
+                                  onClick={() => { void handleSyncSingleSkill(skill.id, false); }}
+                                >
+                                  {isSyncing ? "同步中…" : "同步"}
+                                </button>
+                              )}
                               <Switch
                                 id={`partner-skill-${skill.id}`}
                                 aria-label={`绑定技能 ${skill.name || skill.id}`}
@@ -2538,11 +2723,46 @@ export function PartnerSettingsView({
       {/* Modal: Inspect Skill Package Directory */}
       <SkillPackageModal
         skill={inspectSkillId ? catalogSkills.find((s) => s.id === inspectSkillId) ?? null : null}
-        busy={skillActionBusy}
+        busy={skillActionBusy || skillUpdatesChecking || Boolean(syncingSkillId)}
         onClose={() => setInspectSkillId(null)}
         onReveal={(id) => { void handleRevealSkillDir(id); }}
         onReload={() => { void handleReloadSkills(); }}
+        onCheckUpdate={(id) => { void handleCheckSkillUpdates([id], true); }}
+        onSyncUpstream={(id) => { void handleSyncSingleSkill(id, false); }}
       />
+
+      {/* Modal: Browse & Install GitHub Skills */}
+      <GitHubSkillsModal
+        open={githubSkillsOpen}
+        mode="partner"
+        boundSkillIds={draft.skillIds}
+        onClose={() => setGithubSkillsOpen(false)}
+        onInstalled={(skill) => {
+          void refreshCatalogs();
+          setDraft((prev) => (
+            prev.skillIds.includes(skill.id) ? prev : { ...prev, skillIds: [...prev.skillIds, skill.id] }
+          ));
+        }}
+        onBindExisting={(skillId) => {
+          setDraft((prev) => (
+            prev.skillIds.includes(skillId) ? prev : { ...prev, skillIds: [...prev.skillIds, skillId] }
+          ));
+        }}
+      />
+
+      {/* Modal: Confirm overwriting locally modified skill on upstream sync */}
+      {skillOverwriteConfirm && (
+        <ConfirmModal
+          open
+          title={`覆盖本地修改并同步「${skillOverwriteConfirm.name}」？`}
+          description={`检测到本地修改过该技能文件夹。继续同步将以 GitHub 最新版本覆盖本地改动${skillOverwriteConfirm.commitMessage ? `（最新提交：${skillOverwriteConfirm.commitMessage}）` : ""}，保留当前绑定关系。`}
+          confirmLabel="覆盖并同步"
+          cancelLabel="取消"
+          busy={Boolean(syncingSkillId)}
+          onCancel={() => !syncingSkillId && setSkillOverwriteConfirm(null)}
+          onConfirm={() => { void handleSyncSingleSkill(skillOverwriteConfirm.id, true); }}
+        />
+      )}
 
       {/* Modal: Import Local Filesystem Skills */}
       <Modal

@@ -5,6 +5,7 @@ import type {
   SkillPackageFile,
   SkillPackageFileContent,
   SkillResourceSummary,
+  SkillUpstreamSource,
 } from "../../packages/agent/protocol";
 import { Button, Modal } from "../../packages/ui/index.js";
 import "./skill-package.css";
@@ -20,6 +21,7 @@ export interface SkillPackageInfo {
   fileCount?: number;
   resourceSummary?: SkillResourceSummary;
   files?: SkillPackageFile[];
+  upstream?: SkillUpstreamSource;
 }
 
 export function formatSkillFileSize(bytes: number): string {
@@ -44,6 +46,18 @@ export function formatSkillResourceBadges(
     badges.push(`${fileCount} 个文件`);
   }
   return badges;
+}
+
+export function formatSkillRelativeTime(input?: number | string): string {
+  if (input === undefined || input === null || input === "") return "";
+  const ts = typeof input === "number" ? input : Date.parse(input);
+  if (!Number.isFinite(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "刚刚";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 30 * 86_400) return `${Math.floor(diffSec / 86_400)} 天前`;
+  return new Date(ts).toLocaleDateString("zh-CN");
 }
 
 const KIND_LABELS: Record<SkillPackageFile["kind"], string> = {
@@ -77,6 +91,8 @@ interface SkillPackageModalProps {
   onClose: () => void;
   onReveal?: (id: string) => void;
   onReload?: () => void;
+  onCheckUpdate?: (id: string) => void;
+  onSyncUpstream?: (id: string) => void;
   onRemove?: (skill: SkillPackageInfo) => void;
   extraFooterActions?: ReactNode;
 }
@@ -87,6 +103,8 @@ export function SkillPackageModal({
   onClose,
   onReveal,
   onReload,
+  onCheckUpdate,
+  onSyncUpstream,
   onRemove,
   extraFooterActions,
 }: SkillPackageModalProps) {
@@ -183,6 +201,7 @@ export function SkillPackageModal({
 
   const resourceBadges = formatSkillResourceBadges(skill.resourceSummary, skill.fileCount ?? files.length);
   const canRenderMarkdown = selectedFile ? isMarkdownPath(selectedFile.relativePath) : true;
+  const upstream = skill.upstream;
 
   return (
     <Modal
@@ -202,6 +221,11 @@ export function SkillPackageModal({
             {skill.source === "custom" && onReload && (
               <Button variant="text" disabled={busy} onClick={onReload}>
                 重新读取
+              </Button>
+            )}
+            {upstream && onCheckUpdate && (
+              <Button variant="text" disabled={busy} onClick={() => onCheckUpdate(skill.id)}>
+                检查上游更新
               </Button>
             )}
             {skill.source === "custom" && onRemove && (
@@ -231,6 +255,51 @@ export function SkillPackageModal({
           </span>
         )}
       </div>
+
+      {upstream && (
+        <div className={upstream.updateAvailable ? "skill-pkg-upstream is-outdated" : "skill-pkg-upstream"}>
+          <div className="skill-pkg-upstream-copy">
+            <div className="skill-pkg-upstream-line">
+              <span className="skill-pkg-upstream-repo">
+                {upstream.repoSlug ?? upstream.repoUrl}
+              </span>
+              <span className="skill-pkg-upstream-meta">
+                {upstream.ref} · {upstream.installedCommitSha.slice(0, 7)}
+                {upstream.license ? ` · ${upstream.license}` : ""}
+              </span>
+              {upstream.localModified && (
+                <span className="skill-pkg-badge skill-pkg-badge-warn">本地已修改</span>
+              )}
+              {upstream.updateAvailable ? (
+                <span className="skill-pkg-badge skill-pkg-badge-update">发现新版本</span>
+              ) : upstream.lastCheckedAt ? (
+                <span className="skill-pkg-upstream-checked">
+                  已是最新（{formatSkillRelativeTime(upstream.lastCheckedAt)}检查）
+                </span>
+              ) : null}
+            </div>
+            {upstream.updateAvailable && upstream.upstreamCommitMessage && (
+              <span className="skill-pkg-upstream-commit" title={upstream.upstreamCommitMessage}>
+                上游最新提交：{upstream.upstreamCommitMessage}
+                {upstream.upstreamUpdatedAt ? `（${formatSkillRelativeTime(upstream.upstreamUpdatedAt)}）` : ""}
+              </span>
+            )}
+            {upstream.lastCheckError && (
+              <span className="skill-pkg-upstream-err">{upstream.lastCheckError}</span>
+            )}
+          </div>
+          {upstream.updateAvailable && onSyncUpstream && (
+            <Button
+              variant="filled"
+              size="small"
+              disabled={busy}
+              onClick={() => onSyncUpstream(skill.id)}
+            >
+              一键同步
+            </Button>
+          )}
+        </div>
+      )}
 
       <div className={hasMultipleFiles ? "skill-pkg-body skill-pkg-body-split" : "skill-pkg-body"}>
         {hasMultipleFiles && (

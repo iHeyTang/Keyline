@@ -1,0 +1,219 @@
+.gh-skills-modal {
+  --keyline-modal-width: 720px;
+}
+
+.gh-skills-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gh-skills-url-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gh-skills-url-input {
+  flex: 1;
+  min-inline-size: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.gh-skills-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gh-skills-tab {
+  padding: 5px 11px;
+  border: 0.5px solid var(--keyline-surface-border);
+  border-radius: 999px;
+  background: var(--keyline-surface-control);
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  cursor: pointer;
+}
+
+.gh-skills-tab:hover {
+  color: var(--keyline-text-primary);
+}
+
+.gh-skills-tab.is-active {
+  border-color: color-mix(in srgb, var(--keyline-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 13%, transparent);
+  color: var(--keyline-accent);
+}
+
+.gh-skills-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gh-skills-search {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.gh-skills-repo-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--keyline-surface-control) 50%, transparent);
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+}
+
+.gh-skills-repo-slug {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 500;
+  color: var(--keyline-text-primary);
+}
+
+.gh-skills-repo-desc {
+  flex: 1;
+  min-inline-size: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gh-skills-repo-license {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.gh-skills-error {
+  margin: 0;
+  color: var(--keyline-error, #d93025);
+  font-size: 12px;
+}
+
+.gh-skills-notice {
+  margin: 0;
+  color: var(--keyline-accent);
+  font-size: 12px;
+}
+
+.gh-skills-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-block-size: 200px;
+  max-block-size: 46vh;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.gh-skills-empty {
+  margin: 24px 0;
+  text-align: center;
+  color: var(--keyline-text-secondary);
+  font-size: 12.5px;
+}
+
+.gh-skills-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 0.5px solid var(--keyline-surface-border);
+  border-radius: 10px;
+  background: var(--keyline-surface-card);
+}
+
+.gh-skills-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.gh-skills-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.gh-skills-name {
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+}
+
+.gh-skills-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--keyline-surface-control);
+  box-shadow: inset 0 0 0 0.5px var(--keyline-surface-border);
+  color: var(--keyline-text-secondary);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.gh-skills-badge-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.gh-skills-badge-update {
+  background: color-mix(in srgb, var(--keyline-accent) 14%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent) 34%, transparent);
+  color: var(--keyline-accent);
+}
+
+.gh-skills-badge-ok {
+  color: var(--keyline-text-secondary);
+}
+
+.gh-skills-badge-warn {
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, #f59e0b 35%, transparent);
+  color: color-mix(in srgb, #d97706 78%, var(--keyline-text-primary));
+}
+
+.gh-skills-desc {
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gh-skills-subpath {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  color: var(--keyline-text-secondary);
+  opacity: 0.78;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gh-skills-row-actions {
+  flex: none;
+}
+
+.gh-skills-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  inline-size: 100%;
+}
+
+.gh-skills-footer-hint {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}

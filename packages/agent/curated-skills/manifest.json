@@ -1,0 +1,98 @@
+[
+  {
+    "id": "systematic-debugging",
+    "repoSlug": "obra/superpowers",
+    "repoUrl": "https://github.com/obra/superpowers",
+    "ref": "main",
+    "subpath": "skills/systematic-debugging",
+    "treeSha": "774f23e27e35cb0a89ede39156e7b079fbb84190",
+    "commitSha": "22f0b463e7a5e579904dd6211a520321035526f7",
+    "commitMessage": "Release v7.0.2: brainstorming tuning, harness bootstrap fixes, SDD helper fixes (#2657)",
+    "updatedAt": "2026-11-03T14:17:07-08:00",
+    "license": "MIT"
+  },
+  {
+    "id": "requesting-code-review",
+    "repoSlug": "obra/superpowers",
+    "repoUrl": "https://github.com/obra/superpowers",
+    "ref": "main",
+    "subpath": "skills/requesting-code-review",
+    "treeSha": "f4a6749898702895ea4fd57c7f186cf43205b99a",
+    "commitSha": "bb92a77741419a4ab5f06e711a283343f1ada0c3",
+    "commitMessage": "Release v7.0.0: rebuilt brainstorming, Antigravity Marketplace manifest, Windows hook fixes (#2489)",
+    "updatedAt": "2026-10-09T17:28:04-07:00",
+    "license": "MIT"
+  },
+  {
+    "id": "verification-before-completion",
+    "repoSlug": "obra/superpowers",
+    "repoUrl": "https://github.com/obra/superpowers",
+    "ref": "main",
+    "subpath": "skills/verification-before-completion",
+    "treeSha": "a4cb0b69aaefeab540947a7f1642bdaad810e37a",
+    "commitSha": "3be5aad3dd2400ef23b15680969f4bcd3b6d7b8b",
+    "commitMessage": "refactor(skills): drop persuasion sections from verification-before-completion",
+    "updatedAt": "2026-07-23T17:27:16-07:00",
+    "license": "MIT"
+  },
+  {
+    "id": "security-best-practices",
+    "repoSlug": "openai/skills",
+    "repoUrl": "https://github.com/openai/skills",
+    "ref": "main",
+    "subpath": "skills/.curated/security-best-practices",
+    "treeSha": "349d45885fd3e432e7d0e5c6e21a2a712db158ef",
+    "commitSha": "5c8f1e26803bcfaffeceef1e7accbcf7e388417a",
+    "commitMessage": "Add security best-practices, ownership-map, and threat-model skills (#83)",
+    "updatedAt": "2026-02-02T07:58:27-08:00",
+    "license": "Apache-2.0"
+  },
+  {
+    "id": "frontend-design",
+    "repoSlug": "anthropics/skills",
+    "repoUrl": "https://github.com/anthropics/skills",
+    "ref": "main",
+    "subpath": "skills/frontend-design",
+    "treeSha": "d79e2a5bb4df4a386c2adcdd9ab8709bba28c3f6",
+    "commitSha": "41bbe19d1a1a7eaab5e7bb9050a417e5c6cffc8f",
+    "commitMessage": "Update frontend-design skill to avoid generic design defaults (#1713)",
+    "updatedAt": "2026-09-03T09:37:13-07:00",
+    "license": "Apache-2.0"
+  },
+  {
+    "id": "doc-coauthoring",
+    "repoSlug": "anthropics/skills",
+    "repoUrl": "https://github.com/anthropics/skills",
+    "ref": "main",
+    "subpath": "skills/doc-coauthoring",
+    "treeSha": "d9df960e61fe2bafe9183e37de6f9f6b73b74087",
+    "commitSha": "00756142ab04c82a447693cf373c4e0c554d1005",
+    "commitMessage": "Add doc-coauthoring skill and update example skills (#134)",
+    "updatedAt": "2025-12-04T12:01:46-05:00",
+    "license": "Apache-2.0"
+  },
+  {
+    "id": "skill-creator",
+    "repoSlug": "anthropics/skills",
+    "repoUrl": "https://github.com/anthropics/skills",
+    "ref": "main",
+    "subpath": "skills/skill-creator",
+    "treeSha": "3cf9a8db32597ba3e24b584a3d696f4e11c7d7b6",
+    "commitSha": "b9e19e6f44773509fbdd7001d77ff41a49a486c1",
+    "commitMessage": "Fill in Apache 2.0 copyright notice in claude-api LICENSE.txt (#990)",
+    "updatedAt": "2026-04-20T14:38:16-07:00",
+    "license": "Apache-2.0"
+  },
+  {
+    "id": "writing-guidelines",
+    "repoSlug": "vercel-labs/agent-skills",
+    "repoUrl": "https://github.com/vercel-labs/agent-skills",
+    "ref": "main",
+    "subpath": "skills/writing-guidelines",
+    "treeSha": "17d954cadfb8dec50bf0c707c9e7634be9ae9fe8",
+    "commitSha": "2f423a2f30bcd6fd1a687e2cd52c569ada179e88",
+    "commitMessage": "Add writing-guidelines skill",
+    "updatedAt": "2026-05-25T17:50:54-07:00",
+    "license": "MIT"
+  }
+]

@@ -4,7 +4,8 @@ import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
 import { ConnectorStore } from "./connectors/connector-store.ts";
-import { SkillStore } from "./skills.ts";
+import { SkillSyncService } from "./skill-sync.ts";
+import { SkillStore, resolveDefaultCuratedSkillsDir } from "./skills.ts";
 import { WorkspaceStore } from "./workspace-store.ts";
 import { makeCheckpoint } from "./context.ts";
 import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.ts";
@@ -246,6 +247,7 @@ export class AgentStore {
   readonly connectors: ConnectorStore;
   readonly memory: MemoryStore;
   readonly skills: SkillStore;
+  readonly skillSync: SkillSyncService;
   readonly workspace: WorkspaceStore;
 
   constructor(directory: string) {
@@ -256,7 +258,10 @@ export class AgentStore {
     this.db = new DatabaseSync(join(directory, "agent.sqlite"));
     this.db.function("history_safe", { deterministic: true }, (text) => Number(!CREDENTIAL_IN_MEMORY.test(String(text ?? ""))));
     this.memory = new MemoryStore(this.db);
-    this.skills = new SkillStore(this.db, join(directory, "skills"));
+    this.skills = new SkillStore(this.db, join(directory, "skills"), {
+      curatedSkillsDir: resolveDefaultCuratedSkillsDir(),
+    });
+    this.skillSync = new SkillSyncService(this.skills, join(directory, "skill-sources"));
     this.background = new BackgroundStore(this.db);
     this.workspace = new WorkspaceStore(this.db, directory);
     this.connectors = new ConnectorStore(this.db);
