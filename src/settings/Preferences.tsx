@@ -130,7 +130,7 @@ export function AiPreferences() {
                       }} />
                   </SettingsRow>
                 )}
-                <SettingsRow label="默认模型" htmlFor="ai-model" description="供 Keyline 扩展的 AI 能力与后台辅助使用。">
+                <SettingsRow label="默认模型" htmlFor="ai-model" tooltip="供 Keyline 扩展的 AI 能力与后台辅助使用。">
                   <SettingsInput id="ai-model" className="settings-control-wide" value={form.model} required spellCheck={false}
                     autoComplete="off" onChange={(event) => { update({ model: event.target.value }); }} />
                 </SettingsRow>
@@ -256,12 +256,12 @@ export function ContextPreferences() {
         <>
           <SettingsGroup title="唤出手势">
             <SettingsRow label="启用右键长按" htmlFor="context-enabled"
-              description="按住鼠标右键，打开与所在应用、区域或所选文字相关的操作。">
+              tooltip="按住鼠标右键，打开与所在应用、区域或所选文字相关的操作。">
               <SettingsSwitch id="context-enabled" disabled={busy || !permissions.supported}
                 checked={permissions.configured} onChange={(event) => { void updateGesture({ enabled: event.target.checked }); }} />
             </SettingsRow>
             <SettingsRow label="长按时长" htmlFor="context-hold-duration"
-              description="按住右键多久后打开面板。默认 200 毫秒。">
+              tooltip="按住右键多久后打开面板。默认 200 毫秒。">
               <form className="settings-inline-controls" onSubmit={(event) => {
                 event.preventDefault();
                 if (!busy && holdDraft !== undefined) void updateGesture({ holdDurationMs: Number(holdDraft) });
@@ -288,7 +288,7 @@ export function ContextPreferences() {
           {isMac && (
             <>
               <SettingsGroup title="系统权限">
-                <SettingsRow label="辅助功能" description="读取其他应用中的选区。">
+                <SettingsRow label="辅助功能" tooltip="用于读取其他应用中的选区。">
                   <ContextStatus active={permissions.accessibility}>{permissions.accessibility ? "已授权" : "未授权"}</ContextStatus>
                 </SettingsRow>
                 <SettingsRow label="输入监控">

@@ -5,6 +5,7 @@ import type { PetConfig } from "@mofli/core";
 import { Switch } from "../../packages/ui/index.js";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
 import { MofliAvatarEditor } from "../panels/MofliAvatarEditor";
+import { SettingsInfoTip } from "./controls";
 import {
   MOFLI_PRESET_OPTIONS,
   getMofliRegistry,
@@ -142,9 +143,9 @@ export function DesktopPetSettings() {
         </div>
         <div className="pp-set-card">
           <div className="pp-set-row">
-            <div className="pp-set-copy">
+            <div className="pp-set-label-wrap">
               <label className="pp-set-label" htmlFor="desktop-pet-visible">在桌面显示桌宠</label>
-              <span className="pp-set-desc">独立悬浮于所有桌面之上，用于全局任务提醒、审批提示与快速交代任务</span>
+              <SettingsInfoTip content="独立悬浮于所有桌面之上，用于全局任务提醒、审批提示与快速交代任务。" />
             </div>
             <div className="pp-set-control">
               <Switch
@@ -158,10 +159,7 @@ export function DesktopPetSettings() {
           </div>
 
           <div className="pp-set-row">
-            <div className="pp-set-copy">
-              <label className="pp-set-label" htmlFor="desktop-pet-startup">随 Keyline 启动自动显示</label>
-              <span className="pp-set-desc">打开 Keyline 时自动把桌面宠物放到桌面角落</span>
-            </div>
+            <label className="pp-set-label" htmlFor="desktop-pet-startup">随 Keyline 启动自动显示</label>
             <div className="pp-set-control">
               <Switch
                 id="desktop-pet-startup"

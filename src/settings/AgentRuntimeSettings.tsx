@@ -261,7 +261,7 @@ export default function AgentRuntimeSettings() {
       <SettingsGroup title="已接入的本地引擎">
         <SettingsRow
           label="自动探测本机引擎"
-          description={`自动扫描 ${RUNTIME_ENGINE_CATALOG.length} 款国内外主流 Agent CLI 与 ACP 引擎（Codex、Claude Code、Gemini、Cursor、Copilot、OpenCode、DeepSeek、Qwen、Kimi、CodeBuddy、Trae、Qoder、iFlow 等），免额外 API Key。`}
+          tooltip={`自动扫描 ${RUNTIME_ENGINE_CATALOG.length} 款国内外主流 Agent CLI 与 ACP 引擎（Codex、Claude Code、Gemini、Cursor、Copilot、OpenCode、DeepSeek、Qwen、Kimi、CodeBuddy、Trae、Qoder、iFlow 等），免额外 API Key。`}
         >
           <div className="settings-inline-controls">
             <Button variant="capsule" disabled={busy} onClick={() => { void discover(); }}>
@@ -400,7 +400,7 @@ export default function AgentRuntimeSettings() {
 
       <form ref={customFormRef} onSubmit={(event) => { void addCustomProvider(event); }}>
         <SettingsGroup title="手动添加 / 指定引擎路径">
-          <SettingsRow label="引擎预设" htmlFor="custom-cli-preset" description="选择内置预设可直接复用该引擎的参数、流式解析与 MCP 注入；或选自定义 CLI / ACP 接入任意新工具。">
+          <SettingsRow label="引擎预设" htmlFor="custom-cli-preset" tooltip="选择内置预设可直接复用该引擎的参数、流式解析与 MCP 注入；或选自定义 CLI / ACP 接入任意新工具。">
             <SettingsSelect
               id="custom-cli-preset"
               selectedLabel={presetSelectLabel}
@@ -416,7 +416,7 @@ export default function AgentRuntimeSettings() {
               ))}
             </SettingsSelect>
           </SettingsRow>
-          <SettingsRow label="名称" htmlFor="custom-cli-name" description="在伙伴配置中显示的引擎名称。">
+          <SettingsRow label="名称" htmlFor="custom-cli-name">
             <SettingsInput id="custom-cli-name" value={customName} placeholder="例如：Qwen Code / Kimi CLI / 自研 Agent"
               onChange={(e) => setCustomName(e.target.value)} />
           </SettingsRow>
@@ -459,14 +459,14 @@ export default function AgentRuntimeSettings() {
               )}
             </>
           )}
-          <SettingsRow label="命令或绝对路径" htmlFor="custom-cli-cmd" description="可执行文件名（需在 PATH 中）或绝对路径。">
+          <SettingsRow label="命令或绝对路径" htmlFor="custom-cli-cmd" tooltip="可执行文件名（需在 PATH 中）或绝对路径。">
             <SettingsInput id="custom-cli-cmd" value={customCommand} placeholder="例如：qwen 或 /usr/local/bin/kimi"
               onChange={(e) => setCustomCommand(e.target.value)} />
           </SettingsRow>
           <SettingsRow
             label="参数模板（可选）"
             htmlFor="custom-cli-args"
-            description={customPreset !== "custom" && customPreset !== "acp"
+            tooltip={customPreset !== "custom" && customPreset !== "acp"
               ? "留空将自动使用该内置预设的标准参数；仅在需要覆盖默认参数时填写。"
               : "空格分隔，支持 {{prompt}} / {{cwd}} / {{sessionId}} 占位符。"}
           >
@@ -486,7 +486,7 @@ export default function AgentRuntimeSettings() {
           <SettingsRow
             label="自动分派与后台转任务"
             htmlFor="lb-auto-routing"
-            description="未指定伙伴时自动匹配负责人，并将复杂耗时请求拆为后台任务。"
+            tooltip="未指定伙伴时自动匹配负责人，并将复杂耗时请求拆为后台任务。"
           >
             <SettingsSwitch
               id="lb-auto-routing"
@@ -498,7 +498,7 @@ export default function AgentRuntimeSettings() {
           <SettingsRow
             label="自动整理长期记忆"
             htmlFor="lb-memory-review"
-            description="每轮回复后自动提炼你的偏好与约束（纯本地 CLI 场景可关闭以减少额外调用）。"
+            tooltip="每轮回复后自动提炼你的偏好与约束（纯本地 CLI 场景可关闭以减少额外调用）。"
           >
             <SettingsSwitch
               id="lb-memory-review"
@@ -510,7 +510,7 @@ export default function AgentRuntimeSettings() {
           <SettingsRow
             label="长对话自动摘要"
             htmlFor="lb-context-summary"
-            description="对话接近上下文上限时自动压缩早期轮次。"
+            tooltip="对话接近上下文上限时自动压缩早期轮次。"
           >
             <SettingsSwitch
               id="lb-context-summary"

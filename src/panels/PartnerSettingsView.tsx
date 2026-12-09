@@ -15,6 +15,7 @@ import type {
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
+import { SettingsInfoTip } from "../settings/controls";
 import { DeskHeader } from "./DeskHeader";
 import { MofliAvatarEditor } from "./MofliAvatarEditor";
 import {
@@ -1758,9 +1759,9 @@ export function PartnerSettingsView({
                     </div>
                     <div className="pp-set-card">
                       <div className="pp-set-row">
-                        <div className="pp-set-copy">
+                        <div className="pp-set-label-wrap">
                           <label className="pp-set-label" htmlFor="partner-mcp-extensions">允许调用 Keyline 工具与扩展</label>
-                          <span className="pp-set-desc">通过 Keyline 本地 MCP 调用已注册的小工具与桌面扩展</span>
+                          <SettingsInfoTip content="通过 Keyline 本地 MCP 调用已注册的小工具与桌面扩展。" />
                         </div>
                         <div className="pp-set-control">
                           <Switch
@@ -1937,9 +1938,9 @@ export function PartnerSettingsView({
                 <div className="pp-set-section">
                   <div className="pp-set-card">
                     <div className="pp-set-row">
-                      <div className="pp-set-copy">
+                      <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-mcp-team">允许参与团队协作</label>
-                        <span className="pp-set-desc">支持拆解子任务、向其他伙伴移交工作并在协作线程中沟通</span>
+                        <SettingsInfoTip content="支持拆解子任务、向其他伙伴移交工作并在协作线程中沟通。" />
                       </div>
                       <div className="pp-set-control">
                         <Switch
@@ -1950,11 +1951,9 @@ export function PartnerSettingsView({
                       </div>
                     </div>
                     <div className="pp-set-row">
-                      <div className="pp-set-copy">
+                      <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-mcp-admin">允许创建与装配伙伴</label>
-                        <span className="pp-set-desc">
-                          可读写共享技能库与外部 MCP 目录，并招募或配置其他伙伴（空间首个伙伴默认开启）
-                        </span>
+                        <SettingsInfoTip content="可读写共享技能库与外部 MCP 目录，并招募或配置其他伙伴（空间首个伙伴默认开启）。" />
                       </div>
                       <div className="pp-set-control">
                         <Switch
@@ -1979,9 +1978,9 @@ export function PartnerSettingsView({
                 <div className="pp-set-section">
                   <div className="pp-set-card">
                     <div className="pp-set-row">
-                      <div className="pp-set-copy">
+                      <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-policy">工作区隔离</label>
-                        <span className="pp-set-desc">控制伙伴读写本地文件时的目录权限边界</span>
+                        <SettingsInfoTip content="控制伙伴读写本地文件时的目录权限边界。" />
                       </div>
                       <div className="pp-set-control">
                         <CapsuleSelect
@@ -1998,9 +1997,9 @@ export function PartnerSettingsView({
                       </div>
                     </div>
                     <div className="pp-set-row">
-                      <div className="pp-set-copy">
+                      <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-memory">记忆模式</label>
-                        <span className="pp-set-desc">控制是否读取全局偏好以及沉淀该伙伴的私有记忆</span>
+                        <SettingsInfoTip content="控制是否读取全局偏好以及沉淀该伙伴的私有记忆。" />
                       </div>
                       <div className="pp-set-control">
                         <CapsuleSelect
@@ -2019,9 +2018,9 @@ export function PartnerSettingsView({
                     </div>
                     <div className="pp-set-row pp-set-row-stack pp-set-cwd-row">
                       <div className="pp-set-row-stack-head pp-set-cwd-head">
-                        <div className="pp-set-copy">
+                        <div className="pp-set-label-wrap">
                           <label className="pp-set-label" htmlFor={cwdMode === "custom" ? "partner-cwd" : undefined}>默认工作目录</label>
-                          <span className="pp-set-desc">伙伴执行命令、读写与保存文件时的默认起始位置</span>
+                          <SettingsInfoTip content="伙伴执行命令、读写与保存文件时的默认起始位置。" />
                         </div>
                         <div className="pp-set-pills" role="group" aria-label="默认工作目录模式">
                           <button
@@ -2192,9 +2191,9 @@ export function PartnerSettingsView({
               <div className="pp-set-section">
                 <div className="pp-set-card">
                   <div className="pp-set-row">
-                    <div className="pp-set-copy">
+                    <div className="pp-set-label-wrap">
                       <label className="pp-set-label" htmlFor="partner-rule-enabled">启用右键呼出</label>
-                      <span className="pp-set-desc">在系统任意位置选中文本、代码或文件时快捷唤起此伙伴</span>
+                      <SettingsInfoTip content="在系统任意位置选中文本、代码或文件时快捷唤起此伙伴。" />
                     </div>
                     <div className="pp-set-control">
                       <Switch

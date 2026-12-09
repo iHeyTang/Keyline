@@ -1,7 +1,53 @@
 import type { InputHTMLAttributes, ReactNode } from "react";
-import { Card, CapsuleSelect, TextField, type CapsuleSelectProps } from "../../packages/ui/index.js";
+import { Card, CapsuleSelect, TextField, Tooltip, type CapsuleSelectProps } from "../../packages/ui/index.js";
 
 export { Switch as SettingsSwitch } from "../../packages/ui/index.js";
+
+export function SettingsInfoTip({
+  content,
+  label = "查看说明",
+  placement = "down",
+}: {
+  content: string;
+  label?: string;
+  placement?: "up" | "down";
+}) {
+  return (
+    <Tooltip
+      content={content}
+      placement={placement}
+      className="settings-info-tip"
+      renderAnchor={(props) => (
+        <button
+          {...props}
+          type="button"
+          className="settings-info-tip-btn"
+          aria-label={label}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        >
+          <svg
+            width="13.5"
+            height="13.5"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="8" cy="8" r="6.1" />
+            <path d="M8 7.3v3.5" />
+            <circle cx="8" cy="5.1" r="0.65" fill="currentColor" stroke="none" />
+          </svg>
+        </button>
+      )}
+    />
+  );
+}
 
 export function SettingsHeading({ id, title, description, actions }: {
   id?: string;
@@ -38,19 +84,26 @@ export function SettingsGroup({ title, actions, children, className = "" }: {
   );
 }
 
-export function SettingsRow({ label, htmlFor, description, children, className = "" }: {
+export function SettingsRow({ label, htmlFor, description, tooltip, children, className = "" }: {
   label: ReactNode;
   htmlFor?: string;
   description?: ReactNode;
+  tooltip?: string;
   children?: ReactNode;
   className?: string;
 }) {
+  const labelNode = htmlFor
+    ? <label className="settings-row-label" htmlFor={htmlFor}>{label}</label>
+    : <span className="settings-row-label">{label}</span>;
   return (
     <div className={`settings-row ${className}`}>
       <div className="settings-row-copy">
-        {htmlFor
-          ? <label className="settings-row-label" htmlFor={htmlFor}>{label}</label>
-          : <span className="settings-row-label">{label}</span>}
+        {tooltip ? (
+          <div className="settings-row-label-wrap">
+            {labelNode}
+            <SettingsInfoTip content={tooltip} />
+          </div>
+        ) : labelNode}
         {description && <div className="settings-row-description">{description}</div>}
       </div>
       {children != null && <div className="settings-row-control">{children}</div>}
