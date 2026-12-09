@@ -31,6 +31,25 @@ pub(crate) const DESKTOP_PET_WINDOW_LABEL: &str = "desktop-pet";
 #[derive(Default)]
 struct AgentWorkspaceTarget(Mutex<Option<Value>>);
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopPetResizeLayout {
+    align_x: String,
+    align_y: String,
+}
+
+#[derive(Default)]
+struct DesktopPetAnchorState {
+    mode: String,
+    align_x: String,
+    align_y: String,
+    idle_pos: Option<(i32, i32)>,
+    last_set_pos: Option<(i32, i32)>,
+}
+
+#[derive(Default)]
+struct DesktopPetAnchor(Mutex<DesktopPetAnchorState>);
+
 fn default_desktop_pet_name() -> String {
     "Keyline".to_owned()
 }
@@ -1220,8 +1239,8 @@ async fn agent_workspace_open(app: AppHandle, target: Option<Value>) -> Result<(
     }
 }
 
-const DESKTOP_PET_COMPACT_W: f64 = 272.0;
-const DESKTOP_PET_COMPACT_H: f64 = 262.0;
+const DESKTOP_PET_COMPACT_W: f64 = 108.0;
+const DESKTOP_PET_COMPACT_H: f64 = 126.0;
 
 fn emit_desktop_pet_state(app: &AppHandle, visible: bool) {
     let payload = serde_json::json!({ "visible": visible });
@@ -1256,8 +1275,8 @@ fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         let area = monitor.work_area();
         let phys_w = (DESKTOP_PET_COMPACT_W * scale).round() as i32;
         let phys_h = (DESKTOP_PET_COMPACT_H * scale).round() as i32;
-        let margin_x = (24.0 * scale).round() as i32;
-        let margin_y = (16.0 * scale).round() as i32;
+        let margin_x = (10.0 * scale).round() as i32;
+        let margin_y = (8.0 * scale).round() as i32;
         let x = area.position.x + area.size.width as i32 - phys_w - margin_x;
         let y = area.position.y + area.size.height as i32 - phys_h - margin_y;
         let _ = window.set_position(PhysicalPosition::new(x.max(area.position.x), y.max(area.position.y)));
@@ -1372,40 +1391,168 @@ fn desktop_pet_is_visible(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
-fn desktop_pet_resize(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+fn desktop_pet_resize(
+    window: WebviewWindow,
+    width: f64,
+    height: f64,
+    mode: Option<String>,
+) -> Result<DesktopPetResizeLayout, String> {
     if window.label() != DESKTOP_PET_WINDOW_LABEL {
-        return Err("只能在桌面伙伴窗口调整大小。".into());
+        return Err("只能在桌面宠物窗口调整大小。".into());
     }
-    let next_w = width.clamp(220.0, 420.0);
-    let next_h = height.clamp(200.0, 540.0);
+    let next_w = width.clamp(92.0, 420.0);
+    let next_h = height.clamp(92.0, 540.0);
+    let next_mode = mode.unwrap_or_else(|| {
+        if next_w <= 150.0 && next_h <= 160.0 {
+            "idle".into()
+        } else {
+            "expanded".into()
+        }
+    });
     let scale = window.scale_factor().unwrap_or(1.0);
     let prev_pos = window.outer_position().ok();
     let prev_size = window.outer_size().ok();
+    let work_area = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| *m.work_area());
 
-    window
-        .set_size(LogicalSize::new(next_w, next_h))
-        .map_err(|error| error.to_string())?;
+    let anchor_state = window.state::<DesktopPetAnchor>();
+    let mut anchor = anchor_state.0.lock().unwrap();
+    let prev_mode = if anchor.mode.is_empty() {
+        "idle".to_owned()
+    } else {
+        anchor.mode.clone()
+    };
+    let dragged = match (prev_pos, anchor.last_set_pos) {
+        (Some(pos), Some((lx, ly))) => (pos.x - lx).abs() > 4 || (pos.y - ly).abs() > 4,
+        _ => false,
+    };
 
-    if let (Some(pos), Some(size)) = (prev_pos, prev_size) {
-        let next_phys_w = (next_w * scale).round() as i32;
-        let next_phys_h = (next_h * scale).round() as i32;
-        let center_x = pos.x + (size.width as i32) / 2;
-        let bottom_y = pos.y + size.height as i32;
-        let mut target_x = center_x - next_phys_w / 2;
-        let mut target_y = bottom_y - next_phys_h;
+    let (align_x, align_y) = if next_mode == "idle" {
+        let ax = if anchor.align_x.is_empty() {
+            "center".to_owned()
+        } else {
+            anchor.align_x.clone()
+        };
+        let ay = if anchor.align_y.is_empty() {
+            "bottom".to_owned()
+        } else {
+            anchor.align_y.clone()
+        };
+        (ax, ay)
+    } else if prev_mode == "idle" || dragged || anchor.align_x.is_empty() {
+        if prev_mode == "idle" {
+            anchor.idle_pos = prev_pos.map(|p| (p.x, p.y));
+        } else if dragged {
+            anchor.idle_pos = None;
+        }
+        let mut ax = "center".to_owned();
+        let mut ay = "bottom".to_owned();
+        if let (Some(pos), Some(size), Some(area)) = (prev_pos, prev_size, work_area) {
+            let left_gap = pos.x - area.position.x;
+            let right_gap =
+                (area.position.x + area.size.width as i32) - (pos.x + size.width as i32);
+            let top_gap = pos.y - area.position.y;
+            let edge_x_thresh = (110.0 * scale).round() as i32;
+            let edge_y_thresh = (210.0 * scale).round() as i32;
+            if right_gap <= edge_x_thresh && right_gap <= left_gap {
+                ax = "right".into();
+            } else if left_gap <= edge_x_thresh {
+                ax = "left".into();
+            }
+            if top_gap <= edge_y_thresh {
+                ay = "top".into();
+            }
+        }
+        anchor.align_x = ax.clone();
+        anchor.align_y = ay.clone();
+        (ax, ay)
+    } else {
+        (anchor.align_x.clone(), anchor.align_y.clone())
+    };
 
-        if let Ok(Some(monitor)) = window.current_monitor() {
-            let area = monitor.work_area();
+    let next_phys_w = (next_w * scale).round() as i32;
+    let next_phys_h = (next_h * scale).round() as i32;
+
+    let computed_target = if next_mode == "idle" && prev_mode != "idle" && !dragged {
+        if let Some((ix, iy)) = anchor.idle_pos {
+            Some((ix, iy))
+        } else {
+            prev_pos.zip(prev_size).map(|(pos, size)| {
+                let tx = match align_x.as_str() {
+                    "right" => pos.x + size.width as i32 - next_phys_w,
+                    "left" => pos.x,
+                    _ => pos.x + (size.width as i32) / 2 - next_phys_w / 2,
+                };
+                let ty = match align_y.as_str() {
+                    "top" => pos.y,
+                    _ => pos.y + size.height as i32 - next_phys_h,
+                };
+                (tx, ty)
+            })
+        }
+    } else {
+        prev_pos.zip(prev_size).map(|(pos, size)| {
+            let tx = match align_x.as_str() {
+                "right" => pos.x + size.width as i32 - next_phys_w,
+                "left" => pos.x,
+                _ => pos.x + (size.width as i32) / 2 - next_phys_w / 2,
+            };
+            let ty = match align_y.as_str() {
+                "top" => pos.y,
+                _ => pos.y + size.height as i32 - next_phys_h,
+            };
+            (tx, ty)
+        })
+    };
+
+    let clamped_target = computed_target.map(|(mut tx, mut ty)| {
+        if let Some(area) = work_area {
             let min_x = area.position.x;
             let max_x = area.position.x + area.size.width as i32 - next_phys_w;
             let min_y = area.position.y;
             let max_y = area.position.y + area.size.height as i32 - next_phys_h;
-            target_x = target_x.clamp(min_x, max_x.max(min_x));
-            target_y = target_y.clamp(min_y, max_y.max(min_y));
+            tx = tx.clamp(min_x, max_x.max(min_x));
+            ty = ty.clamp(min_y, max_y.max(min_y));
         }
-        let _ = window.set_position(PhysicalPosition::new(target_x, target_y));
+        (tx, ty)
+    });
+
+    anchor.mode = next_mode.clone();
+    if next_mode == "idle" {
+        anchor.idle_pos = None;
+        anchor.align_x = "center".into();
+        anchor.align_y = "bottom".into();
     }
-    Ok(())
+    drop(anchor);
+
+    window
+        .set_size(LogicalSize::new(next_w, next_h))
+        .map_err(|error| error.to_string())?;
+    if let Some((tx, ty)) = clamped_target {
+        let _ = window.set_position(PhysicalPosition::new(tx, ty));
+    }
+    let settled_pos = window
+        .outer_position()
+        .ok()
+        .map(|p| (p.x, p.y))
+        .or(clamped_target);
+    anchor_state.0.lock().unwrap().last_set_pos = settled_pos;
+
+    Ok(DesktopPetResizeLayout {
+        align_x: if next_mode == "idle" {
+            "center".into()
+        } else {
+            align_x
+        },
+        align_y: if next_mode == "idle" {
+            "bottom".into()
+        } else {
+            align_y
+        },
+    })
 }
 
 #[tauri::command]
@@ -1523,6 +1670,7 @@ pub fn run() {
         .manage(CommandPreferenceStore::default())
         .manage(LauncherContext::default())
         .manage(AgentWorkspaceTarget::default())
+        .manage(DesktopPetAnchor::default())
         .manage(extension_agent::PendingDraft::default())
         .manage(ClosingPanels::default())
         .manage(pinned::PinnedExtensions::default())

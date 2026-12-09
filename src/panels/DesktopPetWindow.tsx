@@ -58,8 +58,16 @@ interface PetAlertToast {
   target?: Record<string, unknown>;
 }
 
-const COMPACT_SIZE = { width: 272, height: 262 };
-const EXPANDED_SIZE = { width: 356, height: 446 };
+const IDLE_SIZE = { width: 108, height: 126 };
+const BUBBLE_SIZE = { width: 256, height: 214 };
+const EXPANDED_SIZE = { width: 356, height: 438 };
+
+type PetWindowMode = "idle" | "bubble" | "expanded";
+
+interface PetResizeLayout {
+  alignX: "left" | "center" | "right";
+  alignY: "top" | "bottom";
+}
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -120,6 +128,7 @@ export function DesktopPetWindow() {
   const [liveRunsMap, setLiveRunsMap] = useState<Record<string, TrackedLiveRun>>({});
   const [recentCompletions, setRecentCompletions] = useState<RecentCompletion[]>([]);
   const [expanded, setExpanded] = useState(false);
+  const [petLayout, setPetLayout] = useState<PetResizeLayout>({ alignX: "center", alignY: "bottom" });
   const [taskInput, setTaskInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<PetAlertToast | null>(null);
@@ -436,17 +445,6 @@ export function DesktopPetWindow() {
     };
   }, [handleAgentSnapshot, loadBundle, loadPetSettings]);
 
-  // Resize smoothly (bottom-center anchored in Rust so pet never shifts position)
-  useEffect(() => {
-    const dims = expanded ? EXPANDED_SIZE : COMPACT_SIZE;
-    void invoke("desktop_pet_resize", dims).catch(() => {});
-    if (expanded) {
-      window.setTimeout(() => {
-        inputRef.current?.focus({ preventScroll: true });
-      }, 60);
-    }
-  }, [expanded]);
-
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && expanded) {
@@ -758,6 +756,38 @@ export function DesktopPetWindow() {
     urgentInboxItems,
   ]);
 
+  const petWindowMode: PetWindowMode = expanded
+    ? "expanded"
+    : compactBubble
+      ? "bubble"
+      : "idle";
+
+  // Dynamically shrink window tight to the pet body when idle so it docks flush to any screen edge
+  useEffect(() => {
+    let active = true;
+    const dims = petWindowMode === "expanded"
+      ? EXPANDED_SIZE
+      : petWindowMode === "bubble"
+        ? BUBBLE_SIZE
+        : IDLE_SIZE;
+    void invoke<PetResizeLayout>("desktop_pet_resize", {
+      ...dims,
+      mode: petWindowMode,
+    })
+      .then((layout) => {
+        if (active && layout) setPetLayout(layout);
+      })
+      .catch(() => {});
+    if (petWindowMode === "expanded") {
+      window.setTimeout(() => {
+        inputRef.current?.focus({ preventScroll: true });
+      }, 60);
+    }
+    return () => {
+      active = false;
+    };
+  }, [petWindowMode]);
+
   // Combine recent completions (live chat replies + completed tasks) without duplicates
   const mergedRecentCompletions = useMemo(() => {
     const seen = new Set<string>();
@@ -801,7 +831,13 @@ export function DesktopPetWindow() {
           : null;
 
   return (
-    <div className="dp-root" data-expanded={expanded || undefined}>
+    <div
+      className="dp-root"
+      data-mode={petWindowMode}
+      data-align-x={petLayout.alignX}
+      data-align-y={petLayout.alignY}
+      data-expanded={expanded || undefined}
+    >
       {/* Expanded App-Level Keyline Mini Hub (Global Live Progress + Quick Dispatch) */}
       {expanded && (
         <section className="dp-mini-card" aria-label="Keyline 桌面动态与快捷任务">
@@ -1020,28 +1056,26 @@ export function DesktopPetWindow() {
       )}
 
       {/* Compact Floating Global Progress / Completion Speech Bubble */}
-      {!expanded && (
+      {!expanded && compactBubble && (
         <div className="dp-bubble-slot">
-          {compactBubble && (
-            <button
-              type="button"
-              className="dp-bubble"
-              data-tone={compactBubble.tone}
-              onClick={compactBubble.onClick}
-            >
-              <span className="dp-bubble-head">
-                {compactBubble.tone !== "neutral" && (
-                  <span
-                    className={`dp-status-dot${compactBubble.tone === "busy" || compactBubble.tone === "warn" ? " dp-status-dot-pulse" : ""}`}
-                    data-tone={compactBubble.tone}
-                    aria-hidden="true"
-                  />
-                )}
-                <span className="dp-bubble-title">{compactBubble.title}</span>
-              </span>
-              {compactBubble.detail && <span className="dp-bubble-detail">{compactBubble.detail}</span>}
-            </button>
-          )}
+          <button
+            type="button"
+            className="dp-bubble"
+            data-tone={compactBubble.tone}
+            onClick={compactBubble.onClick}
+          >
+            <span className="dp-bubble-head">
+              {compactBubble.tone !== "neutral" && (
+                <span
+                  className={`dp-status-dot${compactBubble.tone === "busy" || compactBubble.tone === "warn" ? " dp-status-dot-pulse" : ""}`}
+                  data-tone={compactBubble.tone}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="dp-bubble-title">{compactBubble.title}</span>
+            </span>
+            {compactBubble.detail && <span className="dp-bubble-detail">{compactBubble.detail}</span>}
+          </button>
         </div>
       )}
 
