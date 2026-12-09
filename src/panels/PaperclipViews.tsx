@@ -10,6 +10,7 @@ import { ExtensionIcon } from "../extensions/ExtensionIcon";
 import { AiPreferences, ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { DeskHeader } from "./DeskHeader";
+import { PartnerAvatar } from "./PartnerAvatar";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
@@ -681,10 +682,13 @@ export function TeamOrgView({
                           setConfirmDeleteId(null);
                         }}
                       >
-                        <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                          <span>{agentCode(a)}</span>
-                          <span className="pp-conv-dot" data-state={state} />
-                        </span>
+                        <PartnerAvatar
+                          agent={a}
+                          size="sm"
+                          animated={busy}
+                          scene={busy ? "tooling" : "idle"}
+                          dotState={state}
+                        />
                         <div className="pp-agent-row-copy">
                           <div className="pp-agent-row-top">
                             <span className="pp-agent-row-name">{a.name}</span>

@@ -10,7 +10,8 @@ import { AgentArtifactCard, AgentArtifactPreview, type AgentArtifactFile } from 
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
 import { DeskHeader } from "./DeskHeader";
-import { agentCode, agentTone, DecisionCard } from "./PaperclipViews";
+import { DecisionCard } from "./PaperclipViews";
+import { PartnerAvatar } from "./PartnerAvatar";
 
 type InboxFilter = "pending" | "history";
 
@@ -413,13 +414,7 @@ export function InboxView({
 
                   <div className="pp-inbox-meta-strip">
                     <span className="pp-inbox-meta-chip">
-                      <span
-                        className="pp-avatar-xs"
-                        data-tone={agentTone(owner)}
-                        aria-hidden="true"
-                      >
-                        {owner ? agentCode(owner) : ownerName.slice(0, 1)}
-                      </span>
+                      <PartnerAvatar agent={owner} size="xs" fallbackLabel={ownerName.slice(0, 1)} />
                       <span>负责人：{ownerName}</span>
                     </span>
                     <span className="pp-inbox-meta-chip">

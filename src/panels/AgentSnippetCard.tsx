@@ -1,6 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { AgentProfile, MatterSummary } from "../../packages/agent/protocol.ts";
 import { resolveAgentRef, type ActionSnippetCard, type AgentSnippetCardData, type PartnerSnippetCard, type TaskSnippetCard } from "./agent-snippets";
+import { PartnerAvatar } from "./PartnerAvatar";
 import "./agent-snippet.css";
 
 export interface KeylineMarkdownWorkspaceState {
@@ -108,13 +109,10 @@ function PartnerCardView({
   return (
     <div className="agent-snippet-card" data-snippet="partner">
       <div className="agent-snippet-head">
-        <span
-          className="agent-snippet-avatar"
-          data-tone={partnerTone(resolved?.slug ?? card.slug ?? displayName)}
-          aria-hidden="true"
-        >
-          {partnerMonogram(displayName)}
-        </span>
+        <PartnerAvatar
+          agent={resolved ?? { name: displayName, roleTitle: displayRole }}
+          size="md"
+        />
         <div className="agent-snippet-title-col">
           <div className="agent-snippet-title-row">
             <span className="agent-snippet-title">{displayName}</span>

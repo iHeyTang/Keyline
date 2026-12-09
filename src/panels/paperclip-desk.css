@@ -413,7 +413,8 @@
   gap: 8px;
 }
 
-.pp-shell-header-leading > .pp-conv-avatar {
+.pp-shell-header-leading > .pp-conv-avatar,
+.pp-shell-header-leading > .pp-mofli-avatar {
   pointer-events: none;
 }
 

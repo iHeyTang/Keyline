@@ -5,6 +5,7 @@ import type {
   AgentContextResource,
   AgentMcpPolicy,
   AgentMemoryMode,
+  AgentMofliConfig,
   AgentProfile,
   LocalDiscoveredSkill,
   McpServerRecord,
@@ -15,7 +16,13 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { DeskHeader } from "./DeskHeader";
-import { agentCode } from "./PaperclipViews";
+import { MofliAvatarEditor } from "./MofliAvatarEditor";
+import {
+  mofliConfigKey,
+  randomizePartnerMofli,
+  resolvePartnerMofliConfig,
+} from "./mofli-partner";
+import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
 import { isExternalRuntimeProvider, readAgentModelOverride, withAgentModelOverride } from "./runtime-provider-picker";
 import { RuntimeEngineModelField } from "./RuntimeModelSelect";
@@ -202,6 +209,7 @@ interface PartnerDraft {
   name: string;
   roleTitle: string;
   description: string;
+  avatarMofli: AgentMofliConfig | null | undefined;
   providerId: string;
   cliModel: string;
   systemPrompt: string;
@@ -222,11 +230,21 @@ interface PartnerDraft {
   rulePromptTemplate: string;
 }
 
+function sameMofliConfig(
+  a: AgentMofliConfig | null | undefined,
+  b: AgentMofliConfig | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return (a ?? null) === (b ?? null);
+  return mofliConfigKey(a) === mofliConfigKey(b);
+}
+
 function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): PartnerDraft {
   return {
     name: agent.name,
     roleTitle: agent.roleTitle ?? "",
     description: agent.description ?? "",
+    avatarMofli: agent.avatar?.mofli ?? undefined,
     providerId: agent.runtimeProviderId || fallbackProviderId,
     cliModel: readAgentModelOverride(agent),
     systemPrompt: agent.systemPrompt ?? "",
@@ -253,6 +271,7 @@ function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDr
     name: "",
     roleTitle: "",
     description: "",
+    avatarMofli: undefined,
     providerId: fallbackProviderId,
     cliModel: "",
     systemPrompt: "",
@@ -279,6 +298,7 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
     a.name === b.name
     && a.roleTitle === b.roleTitle
     && a.description === b.description
+    && sameMofliConfig(a.avatarMofli, b.avatarMofli)
     && a.providerId === b.providerId
     && a.cliModel === b.cliModel
     && a.systemPrompt === b.systemPrompt
@@ -303,6 +323,7 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
 
 type PartnerSettingSectionId =
   | "general"
+  | "appearance"
   | "prompt"
   | "skills"
   | "tools"
@@ -325,6 +346,7 @@ const SETTING_NAV_GROUPS: ReadonlyArray<{
     group: "基础设定",
     items: [
       { id: "general", label: "基本与引擎", subtitle: "设置伙伴名称、角色定位、职责简介以及所用的执行引擎与模型" },
+      { id: "appearance", label: "伙伴形象", subtitle: "用 Mofli 定制伙伴的轮廓、材质、饰品与互动表现，并支持 Studio 配置导入导出" },
       { id: "prompt", label: "专属提示词", subtitle: "定义伙伴的思考方式、沟通风格、专业视角与输出边界" },
     ],
   },
@@ -357,6 +379,15 @@ function renderSettingSectionIcon(id: PartnerSettingSectionId) {
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="8" cy="5.2" r="2.7" />
           <path d="M2.8 13.4c.7-2.4 2.7-3.8 5.2-3.8s4.5 1.4 5.2 3.8" />
+        </svg>
+      );
+    case "appearance":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.4c3.4 0 5.6 2.1 5.6 5.6S11.4 13.6 8 13.6 2.4 11.5 2.4 8 4.6 2.4 8 2.4Z" />
+          <circle cx="6.2" cy="7.4" r="0.8" fill="currentColor" stroke="none" />
+          <circle cx="9.8" cy="7.4" r="0.8" fill="currentColor" stroke="none" />
+          <path d="M6.2 10c.5.6 1.1.9 1.8.9s1.3-.3 1.8-.9" />
         </svg>
       );
     case "prompt":
@@ -417,6 +448,7 @@ export interface PartnerSavePayload {
     name: string;
     roleTitle: string;
     description: string;
+    avatarMofli?: AgentMofliConfig | null;
     runtimeProviderId: string;
     runtimeOverride?: Record<string, unknown>;
     defaultCwd?: string;
@@ -705,6 +737,7 @@ export function PartnerSettingsView({
     if (creating) {
       return {
         general: false,
+        appearance: draft.avatarMofli != null,
         prompt: draft.systemPrompt.trim().length > 0,
         skills: draft.skillIds.length > 0,
         tools: draft.mcpServerIds.length > 0 || !draft.mcpExtensions,
@@ -722,6 +755,7 @@ export function PartnerSettingsView({
         || draft.providerId !== baselineDraft.providerId
         || draft.cliModel !== baselineDraft.cliModel
       ),
+      appearance: !sameMofliConfig(draft.avatarMofli, baselineDraft.avatarMofli),
       prompt: draft.systemPrompt !== baselineDraft.systemPrompt,
       skills: !sameStringList(draft.skillIds, baselineDraft.skillIds),
       tools: (
@@ -925,6 +959,7 @@ export function PartnerSettingsView({
           name: trimmedName,
           roleTitle: draft.roleTitle.trim(),
           description: draft.description.trim(),
+          ...(draft.avatarMofli !== undefined ? { avatarMofli: draft.avatarMofli } : {}),
           runtimeProviderId: draft.providerId,
           ...(nextRuntimeOverride ? { runtimeOverride: nextRuntimeOverride } : {}),
           defaultCwd: draft.defaultCwd.trim() || undefined,
@@ -1268,19 +1303,32 @@ export function PartnerSettingsView({
     ...(draft.ruleEnabled ? { context: "已开" } : {}),
   };
 
+  const previewPartnerIdentity = useMemo(() => ({
+    id: creating ? undefined : selectedAgent?.id,
+    name: draft.name.trim() || selectedAgent?.name || "新伙伴",
+    roleTitle: draft.roleTitle.trim() || selectedAgent?.roleTitle,
+    description: draft.description.trim() || selectedAgent?.description,
+    isSecretary: creating ? agents.length === 0 : selectedAgent?.isSecretary,
+    avatar: creating ? undefined : selectedAgent?.avatar,
+  }), [agents.length, creating, draft.description, draft.name, draft.roleTitle, selectedAgent]);
+
+  const resolvedDraftMofli = useMemo(
+    () => resolvePartnerMofliConfig(
+      previewPartnerIdentity,
+      draft.avatarMofli === null ? undefined : draft.avatarMofli,
+    ),
+    [previewPartnerIdentity, draft.avatarMofli],
+  );
+
   const settingsNavRail = (
     <aside className="pp-chat-sessions-pane pp-partner-nav-pane" aria-label="伙伴设置分组">
       <div className="pp-partner-nav-identity">
-        <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-          <span>
-            {creating
-              ? (draft.name.trim() ? draft.name.trim().slice(0, 1) : "+")
-              : (selectedAgent ? agentCode(selectedAgent) : "AI")}
-          </span>
-          {!creating && selectedAgent && (
-            <span className="pp-conv-dot" data-state={selectedStatus} />
-          )}
-        </span>
+        <PartnerAvatar
+          agent={previewPartnerIdentity}
+          mofliConfig={resolvedDraftMofli}
+          size="sm"
+          dotState={!creating && selectedAgent ? selectedStatus : undefined}
+        />
         <div className="pp-partner-nav-id-copy">
           <span className="pp-partner-nav-id-name">
             {creating ? (draft.name.trim() || "新建伙伴") : (draft.name.trim() || selectedAgent?.name || "伙伴")}
@@ -1446,6 +1494,51 @@ export function PartnerSettingsView({
                 <>
                   <div className="pp-set-section">
                     <div className="pp-set-section-head">
+                      <h3>伙伴形象</h3>
+                    </div>
+                    <div className="pp-set-card pp-mofli-quick-row">
+                      <div className="pp-mofli-quick-lead">
+                        <PartnerAvatar
+                          agent={previewPartnerIdentity}
+                          mofliConfig={resolvedDraftMofli}
+                          size="lg"
+                          interactive
+                        />
+                        <div className="pp-mofli-quick-copy">
+                          <strong>{draft.name.trim() || selectedAgent?.name || "新伙伴"}</strong>
+                          <span>
+                            {draft.avatarMofli
+                              ? `已自定义 · 佩戴 ${resolvedDraftMofli.attachments.length} 件饰品`
+                              : "按角色自动匹配 Mofli 形象，对话运行时自动联动动作"}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="pp-mofli-quick-actions">
+                        <Button
+                          type="button"
+                          variant="text"
+                          size="small"
+                          onClick={() => setDraft((prev) => ({
+                            ...prev,
+                            avatarMofli: randomizePartnerMofli(resolvedDraftMofli) as AgentMofliConfig,
+                          }))}
+                        >
+                          随机换一个
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="glass"
+                          size="small"
+                          onClick={() => handleSelectSection("appearance")}
+                        >
+                          自定义形象 →
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pp-set-section">
+                    <div className="pp-set-section-head">
                       <h3>基本资料</h3>
                     </div>
                     <div className="pp-set-card">
@@ -1512,6 +1605,27 @@ export function PartnerSettingsView({
                     </div>
                   </div>
                 </>
+              )}
+
+              {/* Section: 伙伴形象（Mofli 定制器） */}
+              {activeSection === "appearance" && (
+                <MofliAvatarEditor
+                  value={resolvedDraftMofli}
+                  partnerName={draft.name.trim() || selectedAgent?.name}
+                  hasCustomOverride={Boolean(draft.avatarMofli)}
+                  onChange={(nextConfig) => {
+                    setDraft((prev) => ({
+                      ...prev,
+                      avatarMofli: nextConfig as AgentMofliConfig,
+                    }));
+                  }}
+                  onResetDefault={() => {
+                    setDraft((prev) => ({
+                      ...prev,
+                      avatarMofli: creating ? undefined : null,
+                    }));
+                  }}
+                />
               )}
 
               {/* Section 3: 专属角色提示词 */}
