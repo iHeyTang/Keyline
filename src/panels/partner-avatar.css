@@ -213,37 +213,24 @@
   overflow: visible;
 }
 
-/* Compact, feather-light radial occlusion & soft core blur hugging only the Mofli body */
-.pp-dot-companion-blur,
+/* Seamless, edge-free Gaussian radial paper mist centered on the Mofli body */
 .pp-dot-companion-veil {
   position: absolute;
-  top: 50%;
+  top: 52%;
   left: 50%;
   transform: translate(-50%, -50%);
-  border-radius: 999px;
+  width: 106px;
+  height: 102px;
   pointer-events: none;
   z-index: 0;
-}
-
-/* Subtle core blur tucked strictly behind the pet silhouette (no mask-image seam on WKWebView) */
-.pp-dot-companion-blur {
-  width: 58px;
-  height: 58px;
-  backdrop-filter: blur(2.5px);
-  -webkit-backdrop-filter: blur(2.5px);
-}
-
-/* Smooth Gaussian radial paper mist fading gently outward from body center */
-.pp-dot-companion-veil {
-  width: 96px;
-  height: 96px;
   background: radial-gradient(
-    circle at 50% 50%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 66%, transparent) 0%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 50%, transparent) 26%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 26%, transparent) 50%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 9%, transparent) 72%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 2%, transparent) 88%,
+    ellipse 50% 50% at 50% 50%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 86%, transparent) 0%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 74%, transparent) 24%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 48%, transparent) 44%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 22%, transparent) 62%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 7%, transparent) 78%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 1.5%, transparent) 90%,
     transparent 100%
   );
 }
