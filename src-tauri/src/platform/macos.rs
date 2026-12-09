@@ -323,6 +323,29 @@ pub fn configure_workspace_glass(window: &tauri::WebviewWindow) -> tauri::Result
     Ok(())
 }
 
+pub fn configure_desktop_pet_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let _marker = MainThreadMarker::new().expect("window setup must run on the main thread");
+    let pointer = window.ns_window()?;
+    unsafe {
+        let window = &*pointer.cast::<NSWindow>();
+        let mut behavior = window.collectionBehavior()
+            | NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle;
+        behavior.remove(
+            NSWindowCollectionBehavior::Managed | NSWindowCollectionBehavior::Transient,
+        );
+        window.setCollectionBehavior(behavior);
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setHasShadow(false);
+        window.setHidesOnDeactivate(false);
+        window.setExcludedFromWindowsMenu(true);
+    }
+    Ok(())
+}
+
 pub fn reduce_panel_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }

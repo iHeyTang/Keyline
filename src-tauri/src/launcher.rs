@@ -26,9 +26,13 @@ mod geometry;
 pub(crate) mod pinned;
 
 pub(crate) const AGENT_WORKSPACE_WINDOW_LABEL: &str = "agent-workspace";
+pub(crate) const DESKTOP_PET_WINDOW_LABEL: &str = "desktop-pet";
 
 #[derive(Default)]
 struct AgentWorkspaceTarget(Mutex<Option<Value>>);
+
+#[derive(Default)]
+struct DesktopPetAgent(Mutex<Option<String>>);
 
 #[cfg(target_os = "macos")]
 const PANEL_OPEN_DURATION: Duration = Duration::from_millis(170);
@@ -1144,6 +1148,194 @@ async fn agent_workspace_open(app: AppHandle, target: Option<Value>) -> Result<(
     }
 }
 
+const DESKTOP_PET_COMPACT_W: f64 = 264.0;
+const DESKTOP_PET_COMPACT_H: f64 = 256.0;
+
+fn emit_desktop_pet_state(app: &AppHandle, visible: bool) {
+    let payload = serde_json::json!({ "visible": visible });
+    let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "desktop-pet-state", payload.clone());
+    let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-state", payload);
+}
+
+fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let window = WebviewWindowBuilder::new(app, DESKTOP_PET_WINDOW_LABEL, WebviewUrl::default())
+        .title("Keyline 桌面伙伴")
+        .inner_size(DESKTOP_PET_COMPACT_W, DESKTOP_PET_COMPACT_H)
+        .decorations(false)
+        .resizable(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .transparent(true)
+        .visible(false)
+        .focused(false)
+        .build()?;
+    #[cfg(target_os = "macos")]
+    {
+        if let Err(error) = platform::configure_desktop_pet_window(&window) {
+            let _ = window.destroy();
+            return Err(error);
+        }
+    }
+    if let Ok(Some(monitor)) = window.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let area = monitor.work_area();
+        let phys_w = (DESKTOP_PET_COMPACT_W * scale).round() as i32;
+        let phys_h = (DESKTOP_PET_COMPACT_H * scale).round() as i32;
+        let margin_x = (24.0 * scale).round() as i32;
+        let margin_y = (16.0 * scale).round() as i32;
+        let x = area.position.x + area.size.width as i32 - phys_w - margin_x;
+        let y = area.position.y + area.size.height as i32 - phys_h - margin_y;
+        let _ = window.set_position(PhysicalPosition::new(x.max(area.position.x), y.max(area.position.y)));
+    }
+    Ok(window)
+}
+
+fn show_desktop_pet_window(app: &AppHandle, agent_id: Option<String>) -> tauri::Result<()> {
+    let window = match app.get_webview_window(DESKTOP_PET_WINDOW_LABEL) {
+        Some(window) => window,
+        None => build_desktop_pet_window(app)?,
+    };
+    if let Some(id) = agent_id.filter(|s| !s.trim().is_empty()) {
+        *app.state::<DesktopPetAgent>().0.lock().unwrap() = Some(id.clone());
+        let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-agent", id);
+    }
+    window.show()?;
+    emit_desktop_pet_state(app, true);
+    Ok(())
+}
+
+fn hide_desktop_pet_window(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(DESKTOP_PET_WINDOW_LABEL) {
+        window.hide()?;
+    }
+    emit_desktop_pet_state(app, false);
+    Ok(())
+}
+
+fn toggle_desktop_pet_window(app: &AppHandle, agent_id: Option<String>) -> tauri::Result<bool> {
+    if let Some(window) = app.get_webview_window(DESKTOP_PET_WINDOW_LABEL) {
+        if window.is_visible().unwrap_or(false) {
+            // If caller requested switching to a specific agent that differs, update & keep visible?
+            // Toggling from the topbar hides cleanly so the toggle button always behaves predictably.
+            hide_desktop_pet_window(app)?;
+            return Ok(false);
+        }
+    }
+    show_desktop_pet_window(app, agent_id)?;
+    Ok(true)
+}
+
+#[tauri::command]
+async fn desktop_pet_toggle(app: AppHandle, agent_id: Option<String>) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (send, mut result) = tauri::async_runtime::channel(1);
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = send.try_send(toggle_desktop_pet_window(&handle, agent_id));
+        })
+        .map_err(|error| error.to_string())?;
+        result
+            .recv()
+            .await
+            .ok_or("桌面伙伴窗口切换失败。")?
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            toggle_desktop_pet_window(&app, agent_id).map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+}
+
+#[tauri::command]
+async fn desktop_pet_show(app: AppHandle, agent_id: Option<String>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (send, mut result) = tauri::async_runtime::channel(1);
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = send.try_send(show_desktop_pet_window(&handle, agent_id));
+        })
+        .map_err(|error| error.to_string())?;
+        result
+            .recv()
+            .await
+            .ok_or("桌面伙伴窗口未能打开。")?
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            show_desktop_pet_window(&app, agent_id).map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+}
+
+#[tauri::command]
+fn desktop_pet_hide(app: AppHandle) -> Result<(), String> {
+    hide_desktop_pet_window(&app).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn desktop_pet_is_visible(app: AppHandle) -> bool {
+    app.get_webview_window(DESKTOP_PET_WINDOW_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn desktop_pet_take_agent(window: WebviewWindow) -> Option<String> {
+    if window.label() != DESKTOP_PET_WINDOW_LABEL {
+        return None;
+    }
+    window.state::<DesktopPetAgent>().0.lock().unwrap().take()
+}
+
+#[tauri::command]
+fn desktop_pet_resize(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    if window.label() != DESKTOP_PET_WINDOW_LABEL {
+        return Err("只能在桌面伙伴窗口调整大小。".into());
+    }
+    let next_w = width.clamp(220.0, 420.0);
+    let next_h = height.clamp(200.0, 540.0);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let prev_pos = window.outer_position().ok();
+    let prev_size = window.outer_size().ok();
+
+    window
+        .set_size(LogicalSize::new(next_w, next_h))
+        .map_err(|error| error.to_string())?;
+
+    if let (Some(pos), Some(size)) = (prev_pos, prev_size) {
+        let next_phys_w = (next_w * scale).round() as i32;
+        let next_phys_h = (next_h * scale).round() as i32;
+        let center_x = pos.x + (size.width as i32) / 2;
+        let bottom_y = pos.y + size.height as i32;
+        let mut target_x = center_x - next_phys_w / 2;
+        let mut target_y = bottom_y - next_phys_h;
+
+        if let Ok(Some(monitor)) = window.current_monitor() {
+            let area = monitor.work_area();
+            let min_x = area.position.x;
+            let max_x = area.position.x + area.size.width as i32 - next_phys_w;
+            let min_y = area.position.y;
+            let max_y = area.position.y + area.size.height as i32 - next_phys_h;
+            target_x = target_x.clamp(min_x, max_x.max(min_x));
+            target_y = target_y.clamp(min_y, max_y.max(min_y));
+        }
+        let _ = window.set_position(PhysicalPosition::new(target_x, target_y));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn agent_workspace_take_target(window: WebviewWindow) -> Option<Value> {
     if window.label() != AGENT_WORKSPACE_WINDOW_LABEL {
@@ -1259,6 +1451,7 @@ pub fn run() {
         .manage(CommandPreferenceStore::default())
         .manage(LauncherContext::default())
         .manage(AgentWorkspaceTarget::default())
+        .manage(DesktopPetAgent::default())
         .manage(extension_agent::PendingDraft::default())
         .manage(ClosingPanels::default())
         .manage(pinned::PinnedExtensions::default())
@@ -1333,6 +1526,12 @@ pub fn run() {
             agent_workspace_open,
             agent_workspace_take_target,
             agent_workspace_set_always_on_top,
+            desktop_pet_toggle,
+            desktop_pet_show,
+            desktop_pet_hide,
+            desktop_pet_is_visible,
+            desktop_pet_take_agent,
+            desktop_pet_resize,
             dismiss_settings,
             context::context_permission_status,
             context::open_context_permissions,
@@ -1461,10 +1660,17 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
+            let desktop_pet_item = MenuItem::with_id(
+                app,
+                DESKTOP_PET_WINDOW_LABEL,
+                "桌面伙伴（桌宠）",
+                true,
+                None::<&str>,
+            )?;
             let open = MenuItem::with_id(app, "open", "唤出闪派指令框", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Keyline 设置…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 Keyline", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&workspace_item, &open, &settings, &quit])?;
+            let menu = Menu::with_items(app, &[&workspace_item, &desktop_pet_item, &open, &settings, &quit])?;
             #[cfg(target_os = "macos")]
             let icon = tauri::include_image!("icons/status-template@2x.png");
             #[cfg(not(target_os = "macos"))]
@@ -1483,6 +1689,14 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             if let Err(error) = agent_workspace_open(handle, None).await {
                                 eprintln!("Could not show agent workspace: {error}");
+                            }
+                        });
+                    }
+                    DESKTOP_PET_WINDOW_LABEL => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(error) = desktop_pet_toggle(handle, None).await {
+                                eprintln!("Could not toggle desktop pet: {error}");
                             }
                         });
                     }
@@ -1544,6 +1758,10 @@ pub fn run() {
             ) => {
                 api.prevent_close();
                 let _ = window.hide();
+            }
+            (DESKTOP_PET_WINDOW_LABEL, WindowEvent::CloseRequested { api, .. }) => {
+                api.prevent_close();
+                let _ = hide_desktop_pet_window(window.app_handle());
             }
             (label @ ("launcher" | "context"), WindowEvent::Focused(false))
                 if extensions::files::has_open_dialog(window.app_handle(), label) => {}

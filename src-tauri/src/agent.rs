@@ -604,6 +604,11 @@ impl Client {
                 "agent-runtime-error",
                 WORKER_ERROR,
             );
+            let _ = self.app.emit_to(
+                crate::launcher::DESKTOP_PET_WINDOW_LABEL,
+                "agent-runtime-error",
+                WORKER_ERROR,
+            );
         }
     }
 
@@ -631,6 +636,11 @@ impl Client {
                 .emit_to("launcher", "agent-event", payload.clone());
             let _ = self.app.emit_to(
                 crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                "agent-event",
+                payload.clone(),
+            );
+            let _ = self.app.emit_to(
+                crate::launcher::DESKTOP_PET_WINDOW_LABEL,
                 "agent-event",
                 payload,
             );
@@ -847,7 +857,9 @@ impl ScheduleDefinition {
 fn launcher_only(window: &WebviewWindow) -> Result<AppHandle, String> {
     if !matches!(
         window.label(),
-        "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+        "launcher"
+            | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+            | crate::launcher::DESKTOP_PET_WINDOW_LABEL
     ) {
         return Err("请在主面板或工作台使用 Agent。".into());
     }
@@ -959,7 +971,10 @@ pub(crate) async fn agent_workspace_rpc(
     let label = window.label();
     let allowed_window = matches!(
         label,
-        "launcher" | "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+        "launcher"
+            | "settings"
+            | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+            | crate::launcher::DESKTOP_PET_WINDOW_LABEL
     ) || (label == "context" && matches!(method.as_str(), "channels_list" | "agents_list" | "quick_actions_list"));
     if !allowed_window {
         return Err("当前窗口无权调用工作台接口。".into());
