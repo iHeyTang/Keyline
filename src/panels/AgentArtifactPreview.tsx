@@ -194,7 +194,11 @@ function errorText(error: unknown, fallback: string) {
   return message || fallback;
 }
 
-function SaveArtifact({ file, compact = false }: { file: AgentArtifactFile; compact?: boolean }) {
+function SaveArtifact({ file, compact = false, tooltipPlacement = "up" }: {
+  file: AgentArtifactFile;
+  compact?: boolean;
+  tooltipPlacement?: "up" | "down";
+}) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   async function save() {
@@ -209,18 +213,18 @@ function SaveArtifact({ file, compact = false }: { file: AgentArtifactFile; comp
     }
   }
   return <>
-    {compact ? <Tooltip content="保存文件" placement="up" renderAnchor={(props) =>
+    {compact ? <Tooltip content="保存文件" placement={tooltipPlacement} renderAnchor={(props) =>
       <Button {...props} iconOnly variant="text" aria-label={`保存 ${file.name}`}
         onClick={() => void save()} disabled={saving}>
         <SaveGlyph />
-      </Button>} /> : <Button variant="filled" aria-label="保存文件" onClick={() => void save()} disabled={saving}>
+      </Button>} /> : <Button variant="filled" size="small" aria-label="保存文件" onClick={() => void save()} disabled={saving}>
       <SaveGlyph />保存
     </Button>}
     {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
   </>;
 }
 
-function OpenExternalArtifact({ file }: { file: AgentArtifactFile }) {
+function OpenExternalArtifact({ file, compact = false }: { file: AgentArtifactFile; compact?: boolean }) {
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
   if (!canOpenArtifactExternally(file.name)) return null;
@@ -236,9 +240,17 @@ function OpenExternalArtifact({ file }: { file: AgentArtifactFile }) {
     }
   }
   return <>
-    <Button variant="glass" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={opening}>
-      <OpenExternalGlyph />{opening ? "打开中…" : "系统打开"}
-    </Button>
+    {compact ? (
+      <Tooltip content="用系统应用打开" placement="down" renderAnchor={(props) => (
+        <Button {...props} iconOnly variant="text" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={opening}>
+          <OpenExternalGlyph />
+        </Button>
+      )} />
+    ) : (
+      <Button variant="glass" size="small" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={opening}>
+        <OpenExternalGlyph />{opening ? "打开中…" : "系统打开"}
+      </Button>
+    )}
     {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
   </>;
 }
@@ -247,7 +259,16 @@ function FolderGlyph() {
   return (
     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
       stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M2.2 4.4A1.4 1.4 0 0 1 3.6 3h2.8l1.3 1.4h4.7a1.4 1.4 0 0 1 1.4 1.4v5.8A1.4 1.4 0 0 1 12.4 13H3.6a1.4 1.4 0 0 1-1.4-1.4V4.4Z" />
+      <path d="M2.2 4.8A1.3 1.3 0 0 1 3.5 3.5h2.7l1.3 1.3h5a1.3 1.3 0 0 1 1.3 1.3v5.1a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.8Z" />
+    </svg>
+  );
+}
+
+function CloseGlyph() {
+  return (
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.55" strokeLinecap="round">
+      <path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" />
     </svg>
   );
 }
@@ -263,7 +284,7 @@ function workspaceCommandPayload(target: WorkspaceFileTarget) {
   };
 }
 
-function WorkspaceFileActions({ target }: { target: WorkspaceFileTarget }) {
+function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFileTarget; compact?: boolean }) {
   const [busy, setBusy] = useState<"reveal" | "open" | "save" | null>(null);
   const [error, setError] = useState("");
   const canOpen = canOpenArtifactExternally(target.name);
@@ -304,16 +325,39 @@ function WorkspaceFileActions({ target }: { target: WorkspaceFileTarget }) {
     }
   }
 
+  if (compact) {
+    return <>
+      <Tooltip content="在访达中显示" placement="down" renderAnchor={(props) => (
+        <Button {...props} iconOnly variant="text" aria-label="在访达中显示" onClick={() => void revealInFinder()} disabled={busy !== null}>
+          <FolderGlyph />
+        </Button>
+      )} />
+      {canOpen && (
+        <Tooltip content="用系统应用打开" placement="down" renderAnchor={(props) => (
+          <Button {...props} iconOnly variant="text" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={busy !== null}>
+            <OpenExternalGlyph />
+          </Button>
+        )} />
+      )}
+      <Tooltip content="另存为" placement="down" renderAnchor={(props) => (
+        <Button {...props} iconOnly variant="text" aria-label="另存为" onClick={() => void saveAs()} disabled={busy !== null}>
+          <SaveGlyph />
+        </Button>
+      )} />
+      {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
+    </>;
+  }
+
   return <>
-    <Button variant="glass" aria-label="在访达中显示" onClick={() => void revealInFinder()} disabled={busy !== null}>
+    <Button variant="glass" size="small" aria-label="在访达中显示" onClick={() => void revealInFinder()} disabled={busy !== null}>
       <FolderGlyph />{busy === "reveal" ? "打开中…" : "访达显示"}
     </Button>
     {canOpen && (
-      <Button variant="glass" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={busy !== null}>
+      <Button variant="glass" size="small" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={busy !== null}>
         <OpenExternalGlyph />{busy === "open" ? "打开中…" : "系统打开"}
       </Button>
     )}
-    <Button variant="filled" aria-label="另存为" onClick={() => void saveAs()} disabled={busy !== null}>
+    <Button variant="filled" size="small" aria-label="另存为" onClick={() => void saveAs()} disabled={busy !== null}>
       <SaveGlyph />{busy === "save" ? "保存中…" : "另存为"}
     </Button>
     {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
@@ -1254,15 +1298,27 @@ function ZipArchivePreview({
 
 interface PreviewProps {
   artifact: AgentArtifactFile;
+  compact?: boolean;
+  leadingAction?: ReactNode;
+  onClose?: () => void;
   onOpenLink(href: string): void;
 }
 
-export function AgentArtifactPreview({ artifact, onOpenLink }: PreviewProps) {
+export function AgentArtifactPreview({
+  artifact,
+  compact = false,
+  leadingAction,
+  onClose,
+  onOpenLink,
+}: PreviewProps) {
   return (
     <FilePreviewCore
       key={`artifact:${artifact.id}`}
       cacheKey={`artifact:${artifact.id}`}
       file={artifact}
+      compact={compact}
+      leadingAction={leadingAction}
+      onClose={onClose}
       streamUrl={artifactStreamUrl(artifact)}
       loadBlob={(signal) => readAgentArtifactBlob(artifact, signal)}
       loadBytes={(signal) => readAgentArtifactBytes(artifact, signal)}
@@ -1270,8 +1326,8 @@ export function AgentArtifactPreview({ artifact, onOpenLink }: PreviewProps) {
         "agent_artifact_read", { id: artifact.id, offset: 0, length },
       )}
       headerActions={<>
-        <OpenExternalArtifact file={artifact} />
-        <SaveArtifact file={artifact} />
+        <OpenExternalArtifact file={artifact} compact={compact} />
+        <SaveArtifact file={artifact} compact={compact} tooltipPlacement="down" />
       </>}
       onOpenLink={onOpenLink}
     />
@@ -1280,9 +1336,15 @@ export function AgentArtifactPreview({ artifact, onOpenLink }: PreviewProps) {
 
 export function WorkspaceFilePreview({
   target,
+  compact = false,
+  leadingAction,
+  onClose,
   onOpenLink,
 }: {
   target: WorkspaceFileTarget;
+  compact?: boolean;
+  leadingAction?: ReactNode;
+  onClose?: () => void;
   onOpenLink(href: string): void;
 }) {
   const key = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
@@ -1299,12 +1361,15 @@ export function WorkspaceFilePreview({
       key={key}
       cacheKey={key}
       file={file}
-      subtitlePrefix={target.relativePath !== target.name ? target.relativePath : undefined}
+      compact={compact}
+      leadingAction={leadingAction}
+      onClose={onClose}
+      subtitlePrefix={!compact && target.relativePath !== target.name ? target.relativePath : undefined}
       streamUrl={streamUrl}
       loadBlob={(signal) => readWorkspaceFileBlob(target, signal)}
       loadBytes={(signal) => readWorkspaceFileBytes(target, signal)}
       readTextSlice={(length) => readWorkspaceFileSliceRpc(target, 0, length)}
-      headerActions={<WorkspaceFileActions target={target} />}
+      headerActions={<WorkspaceFileActions target={target} compact={compact} />}
       onOpenLink={onOpenLink}
     />
   );
@@ -1313,6 +1378,9 @@ export function WorkspaceFilePreview({
 function FilePreviewCore({
   cacheKey,
   file,
+  compact = false,
+  leadingAction,
+  onClose,
   subtitlePrefix,
   streamUrl,
   loadBlob,
@@ -1323,6 +1391,9 @@ function FilePreviewCore({
 }: {
   cacheKey: string;
   file: AgentArtifactFile;
+  compact?: boolean;
+  leadingAction?: ReactNode;
+  onClose?: () => void;
   subtitlePrefix?: string;
   streamUrl: string;
   loadBlob: (signal: AbortSignal) => Promise<Blob>;
@@ -1428,11 +1499,16 @@ function FilePreviewCore({
   const isFullBleed = effectivePreview?.kind === "pdf" || effectivePreview?.kind === "zip" || (kind === "html" && htmlViewMode === "render");
 
   return (
-    <section className="agent-file-preview" aria-label={`预览 ${name}`}>
+    <section
+      className="agent-file-preview"
+      data-compact={compact || undefined}
+      aria-label={`预览 ${name}`}
+    >
       <header className="agent-file-header">
-        <FileMark file={file} />
+        {leadingAction}
+        {!compact && <FileMark file={file} />}
         <div className="agent-file-meta">
-          <strong>{name}</strong>
+          <strong title={name}>{name}</strong>
           <small title={subtitlePrefix}>
             {subtitlePrefix ? `${subtitlePrefix} · ` : ""}
             {formatArtifactDetails(file)}
@@ -1449,7 +1525,7 @@ function FilePreviewCore({
                 className="agent-file-mode-tab"
                 onClick={() => setHtmlViewMode("render")}
               >
-                页面预览
+                {compact ? "预览" : "页面预览"}
               </button>
               <button
                 type="button"
@@ -1485,6 +1561,20 @@ function FilePreviewCore({
             </div>
           )}
           {headerActions}
+          {onClose && (
+            <Tooltip content="关闭 (Esc)" placement="down" renderAnchor={(props) => (
+              <Button
+                {...props}
+                iconOnly
+                variant="text"
+                className="agent-file-close-btn"
+                aria-label="关闭预览"
+                onClick={onClose}
+              >
+                <CloseGlyph />
+              </Button>
+            )} />
+          )}
         </div>
       </header>
       <div
