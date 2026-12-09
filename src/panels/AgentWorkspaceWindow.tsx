@@ -2287,7 +2287,6 @@ export function AgentWorkspaceWindow({
           onCancel={() => setChatPreviewArtifact(null)}
         >
           <AgentArtifactPreview
-            fullscreen
             artifact={chatPreviewArtifact}
             onClose={() => setChatPreviewArtifact(null)}
             onOpenLink={openExternalLink}

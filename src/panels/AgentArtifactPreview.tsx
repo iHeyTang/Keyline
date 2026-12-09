@@ -100,6 +100,15 @@ function FullscreenGlyph({ size = 13 }: { size?: number }) {
   );
 }
 
+function FullscreenExitGlyph({ size = 13 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 2.8v2.4a.8.8 0 0 1-.8.8H2.8M13.2 6h-2.4a.8.8 0 0 1-.8-.8V2.8M10 13.2v-2.4a.8.8 0 0 1 .8-.8h2.4M2.8 10h2.4a.8.8 0 0 1 .8.8v2.4" />
+    </svg>
+  );
+}
+
 export function FileTypeIcon({ kind }: { kind: ArtifactPreviewKind }) {
   switch (kind) {
     case "video":
@@ -269,15 +278,6 @@ function CloseGlyph() {
     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
       stroke="currentColor" strokeWidth="1.55" strokeLinecap="round">
       <path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" />
-    </svg>
-  );
-}
-
-function ExitFullscreenGlyph() {
-  return (
-    <svg aria-hidden="true" width="14.5" height="14.5" viewBox="0 0 16 16" fill="none"
-      stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M6.4 2.8v3.6H2.8M9.6 13.2V9.6h3.6M2.8 2.8l3.6 3.6M13.2 13.2l-3.6-3.6" />
     </svg>
   );
 }
@@ -546,6 +546,26 @@ function MediaScrubber({
   );
 }
 
+type FullscreenDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+
+type FullscreenElement = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+type WebkitVideoElement = HTMLVideoElement & {
+  webkitDisplayingFullscreen?: boolean;
+  webkitEnterFullscreen?: () => void;
+  webkitExitFullscreen?: () => void;
+};
+
+function currentFullscreenElement(): Element | null {
+  const doc = document as FullscreenDocument;
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
+
 function ArtifactVideoPlayer({
   url,
   variant,
@@ -571,6 +591,9 @@ function ArtifactVideoPlayer({
   const [pointerActive, setPointerActive] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
   const [focusedInside, setFocusedInside] = useState(false);
+  const [domFullscreen, setDomFullscreen] = useState(false);
+  const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const isFullscreen = domFullscreen || nativeFullscreen;
 
   const clearHideTimer = useCallback(() => {
     if (hideTimerRef.current !== null) {
@@ -598,6 +621,35 @@ function ArtifactVideoPlayer({
   }, [url, clearHideTimer]);
 
   useEffect(() => () => clearHideTimer(), [clearHideTimer]);
+
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const shell = shellRef.current;
+      const video = videoRef.current as WebkitVideoElement | null;
+      const fsEl = currentFullscreenElement();
+      const inDomFs = Boolean(shell && fsEl && (fsEl === shell || shell.contains(fsEl)));
+      const inNativeFs = Boolean(video?.webkitDisplayingFullscreen);
+      setDomFullscreen(inDomFs);
+      setNativeFullscreen(inNativeFs);
+      if (inDomFs) {
+        shell?.focus({ preventScroll: true });
+        revealControlsBriefly();
+      }
+    };
+
+    const video = videoRef.current;
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    document.addEventListener("webkitfullscreenchange", syncFullscreen);
+    video?.addEventListener("webkitbeginfullscreen", syncFullscreen);
+    video?.addEventListener("webkitendfullscreen", syncFullscreen);
+    syncFullscreen();
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreen);
+      video?.removeEventListener("webkitbeginfullscreen", syncFullscreen);
+      video?.removeEventListener("webkitendfullscreen", syncFullscreen);
+    };
+  }, [url, revealControlsBriefly]);
 
   const syncDimensions = useCallback((el: HTMLVideoElement) => {
     if (el.videoWidth > 0 && el.videoHeight > 0) {
@@ -659,24 +711,75 @@ function ArtifactVideoPlayer({
   }, [rateIndex]);
 
   const toggleFullscreen = useCallback(() => {
-    const shell = shellRef.current;
-    const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    const shell = shellRef.current as FullscreenElement | null;
+    const video = videoRef.current as WebkitVideoElement | null;
     if (!shell) return;
-    if (document.fullscreenElement === shell) {
-      void document.exitFullscreen?.().catch(() => {});
+
+    const doc = document as FullscreenDocument;
+    const fsEl = currentFullscreenElement();
+
+    if (fsEl && (fsEl === shell || shell.contains(fsEl))) {
+      if (typeof doc.exitFullscreen === "function") {
+        void doc.exitFullscreen().catch(() => {
+          doc.webkitExitFullscreen?.();
+        });
+      } else {
+        doc.webkitExitFullscreen?.();
+      }
       return;
     }
-    if (typeof shell.requestFullscreen === "function") {
-      void shell.requestFullscreen().catch(() => {
+
+    if (video?.webkitDisplayingFullscreen) {
+      video.webkitExitFullscreen?.();
+      return;
+    }
+
+    const enterNativeVideo = () => {
+      try {
         video?.webkitEnterFullscreen?.();
-      });
-      return;
+      } catch {
+        // Ignore if WebKit native video fullscreen is unavailable
+      }
+    };
+
+    if (typeof shell.requestFullscreen === "function") {
+      try {
+        const result = shell.requestFullscreen();
+        if (result && typeof result.catch === "function") {
+          void result.catch(() => {
+            if (typeof shell.webkitRequestFullscreen === "function") {
+              try {
+                shell.webkitRequestFullscreen();
+                return;
+              } catch {
+                // Fall through to native video fullscreen
+              }
+            }
+            enterNativeVideo();
+          });
+        }
+        return;
+      } catch {
+        // Fall through to prefixed/native fullscreen
+      }
     }
-    video?.webkitEnterFullscreen?.();
+
+    if (typeof shell.webkitRequestFullscreen === "function") {
+      try {
+        shell.webkitRequestFullscreen();
+        return;
+      } catch {
+        // Fall through to native video fullscreen
+      }
+    }
+
+    enterNativeVideo();
   }, []);
 
+  const expandedControls = variant === "modal" || isFullscreen;
+
   const handleShellKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (variant !== "modal") return;
+    if (!expandedControls) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement) return;
     if (e.key === " " || e.key === "k" || e.key === "K") {
       e.preventDefault();
@@ -684,6 +787,9 @@ function ArtifactVideoPlayer({
     } else if (e.key === "m" || e.key === "M") {
       e.preventDefault();
       toggleMute();
+    } else if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      toggleFullscreen();
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
       seekTo(currentTime + (duration <= 30 ? 2 : 5));
@@ -702,8 +808,9 @@ function ArtifactVideoPlayer({
       ref={shellRef}
       className="agent-video-shell"
       data-variant={variant}
+      data-fullscreen={domFullscreen || undefined}
       data-controls-visible={controlsVisible || undefined}
-      tabIndex={variant === "modal" ? 0 : undefined}
+      tabIndex={expandedControls ? 0 : -1}
       onKeyDown={handleShellKeyDown}
       onPointerMove={() => {
         if (playing) revealControlsBriefly();
@@ -732,10 +839,10 @@ function ArtifactVideoPlayer({
           e.stopPropagation();
           togglePlay();
         }}
-        onDoubleClick={variant === "modal" ? (e) => {
+        onDoubleClick={(e) => {
           e.stopPropagation();
           toggleFullscreen();
-        } : undefined}
+        }}
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
           syncDimensions(el);
@@ -777,7 +884,7 @@ function ArtifactVideoPlayer({
             togglePlay();
           }}
         >
-          <PlayGlyph size={variant === "modal" ? 20 : 16} />
+          <PlayGlyph size={expandedControls ? 20 : 16} />
         </button>
       )}
 
@@ -809,7 +916,7 @@ function ArtifactVideoPlayer({
 
           <span className="agent-video-spacer" />
 
-          {variant === "modal" && (
+          {expandedControls && (
             <button
               type="button"
               className="agent-video-rate-btn"
@@ -830,29 +937,28 @@ function ArtifactVideoPlayer({
             <VolumeGlyph muted={effectiveMuted} size={13} />
           </button>
 
-          {variant === "modal" && (
-            <>
-              <input
-                type="range"
-                className="agent-video-volume-slider"
-                min={0}
-                max={1}
-                step={0.05}
-                value={effectiveMuted ? 0 : volume}
-                aria-label="音量"
-                onChange={(e) => setAudioVolume(Number(e.target.value))}
-              />
-              <button
-                type="button"
-                className="agent-video-ctl-btn"
-                aria-label="全屏播放"
-                title="全屏"
-                onClick={toggleFullscreen}
-              >
-                <FullscreenGlyph size={13} />
-              </button>
-            </>
+          {expandedControls && (
+            <input
+              type="range"
+              className="agent-video-volume-slider"
+              min={0}
+              max={1}
+              step={0.05}
+              value={effectiveMuted ? 0 : volume}
+              aria-label="音量"
+              onChange={(e) => setAudioVolume(Number(e.target.value))}
+            />
           )}
+
+          <button
+            type="button"
+            className="agent-video-ctl-btn"
+            aria-label={isFullscreen ? "退出全屏" : "全屏播放"}
+            title={isFullscreen ? "退出全屏 (Esc)" : "全屏播放"}
+            onClick={toggleFullscreen}
+          >
+            {isFullscreen ? <FullscreenExitGlyph size={13} /> : <FullscreenGlyph size={13} />}
+          </button>
         </div>
       </div>
     </div>
@@ -1030,12 +1136,6 @@ function InlineMediaArtifactCard({
             </span>
           </button>
           <div className="agent-media-bar-actions">
-            <Tooltip content="全屏预览" placement="up" renderAnchor={(props) => (
-              <Button {...props} iconOnly variant="text" aria-label={`全屏预览 ${artifact.name}`}
-                onClick={() => onOpenPreview(artifact)}>
-                <ExpandGlyph />
-              </Button>
-            )} />
             <SaveArtifact file={artifact} compact />
           </div>
         </div>
@@ -1055,8 +1155,8 @@ function InlineMediaArtifactCard({
             </span>
           </button>
           <div className="agent-media-bar-actions">
-            <Tooltip content="全屏预览" placement="up" renderAnchor={(props) => (
-              <Button {...props} iconOnly variant="text" aria-label={`全屏预览 ${artifact.name}`}
+            <Tooltip content="放大预览" placement="up" renderAnchor={(props) => (
+              <Button {...props} iconOnly variant="text" aria-label={`预览 ${artifact.name}`}
                 onClick={() => onOpenPreview(artifact)}>
                 <ExpandGlyph />
               </Button>
@@ -1125,12 +1225,6 @@ function InlineMediaArtifactCard({
           </span>
         </button>
         <div className="agent-media-bar-actions">
-          <Tooltip content="全屏预览" placement="up" renderAnchor={(props) => (
-            <Button {...props} iconOnly variant="text" aria-label={`全屏预览 ${artifact.name}`}
-              onClick={() => onOpenPreview(artifact)}>
-              <ExpandGlyph />
-            </Button>
-          )} />
           <SaveArtifact file={artifact} compact />
         </div>
       </div>
@@ -1314,7 +1408,6 @@ function ZipArchivePreview({
 interface PreviewProps {
   artifact: AgentArtifactFile;
   compact?: boolean;
-  fullscreen?: boolean;
   leadingAction?: ReactNode;
   onClose?: () => void;
   onOpenLink(href: string): void;
@@ -1323,7 +1416,6 @@ interface PreviewProps {
 export function AgentArtifactPreview({
   artifact,
   compact = false,
-  fullscreen = false,
   leadingAction,
   onClose,
   onOpenLink,
@@ -1334,7 +1426,6 @@ export function AgentArtifactPreview({
       cacheKey={`artifact:${artifact.id}`}
       file={artifact}
       compact={compact}
-      fullscreen={fullscreen}
       leadingAction={leadingAction}
       onClose={onClose}
       streamUrl={artifactStreamUrl(artifact)}
@@ -1397,7 +1488,6 @@ function FilePreviewCore({
   cacheKey,
   file,
   compact = false,
-  fullscreen = false,
   leadingAction,
   onClose,
   subtitlePrefix,
@@ -1411,7 +1501,6 @@ function FilePreviewCore({
   cacheKey: string;
   file: AgentArtifactFile;
   compact?: boolean;
-  fullscreen?: boolean;
   leadingAction?: ReactNode;
   onClose?: () => void;
   subtitlePrefix?: string;
@@ -1522,10 +1611,9 @@ function FilePreviewCore({
     <section
       className="agent-file-preview"
       data-compact={compact || undefined}
-      data-fullscreen={fullscreen || undefined}
       aria-label={`预览 ${name}`}
     >
-      <header className="agent-file-header" data-tauri-drag-region={fullscreen ? "" : undefined}>
+      <header className="agent-file-header">
         {leadingAction}
         {!compact && <FileMark file={file} />}
         <div className="agent-file-meta">
@@ -1583,16 +1671,16 @@ function FilePreviewCore({
           )}
           {headerActions}
           {onClose && (
-            <Tooltip content={fullscreen ? "退出全屏 (Esc)" : "关闭 (Esc)"} placement="down" renderAnchor={(props) => (
+            <Tooltip content="关闭 (Esc)" placement="down" renderAnchor={(props) => (
               <Button
                 {...props}
                 iconOnly
                 variant="text"
                 className="agent-file-close-btn"
-                aria-label={fullscreen ? "退出全屏" : "关闭预览"}
+                aria-label="关闭预览"
                 onClick={onClose}
               >
-                {fullscreen ? <ExitFullscreenGlyph /> : <CloseGlyph />}
+                <CloseGlyph />
               </Button>
             )} />
           )}

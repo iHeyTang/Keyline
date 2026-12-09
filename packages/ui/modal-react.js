@@ -24,11 +24,16 @@ export const Modal = forwardRef(function Modal({
       onKeyDown?.(event);
       if (event.defaultPrevented || event.key !== "Escape" || event.repeat
         || event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (document.fullscreenElement || document.webkitFullscreenElement) return;
       event.preventDefault();
       onCancel();
     },
     onCancel: (event) => {
       if (event.target !== event.currentTarget) return;
+      if (document.fullscreenElement || document.webkitFullscreenElement) {
+        event.preventDefault();
+        return;
+      }
       event.preventDefault();
       onCancel();
     },
