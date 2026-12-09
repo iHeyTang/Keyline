@@ -494,6 +494,10 @@ export class AgentEngine {
       }
       sections.push(toolLines.join("\n"));
     }
+
+    sections.push(
+      "【技能接入与更新】若用户要求搜索、安装、绑定或更新 Skill（包括直接转发 SkillHub 安装提示词如 `@namespace/slug` / `skillhub.cn`，或贴出 GitHub 技能链接），请直接调用 Keyline MCP 工具 `skill_search_remote` / `skill_install` / `skill_bind` / `skill_check_updates` / `skill_sync` 将技能接入 Keyline 技能库并同步到你的 `.agents/skills/` 工作区，无需执行外部 `curl | bash` 安装第三方 CLI。",
+    );
     return sections;
   }
 
@@ -683,24 +687,30 @@ export class AgentEngine {
       case "skills_curated_sources":
         return this.store.skillSync.listCuratedRepos();
       case "skills_remote_browse": {
-        const repoUrl = validation(args.repoUrl, "远程仓库地址", 1_024);
+        const repoUrl = validation(args.repoUrl, "远程仓库地址或搜索关键词", 1_024, true);
         const ref = validation(args.ref, "分支或标签", 128, true) || undefined;
         const subpath = validation(args.subpath, "子目录路径", 512, true) || undefined;
-        return this.store.skillSync.browseRemoteSkills(repoUrl, {
+        const limit = typeof args.limit === "number" && Number.isSafeInteger(args.limit) ? args.limit : undefined;
+        return this.store.skillSync.browseOrSearchRemote(repoUrl, {
           ref,
           subpath,
+          limit,
           forceRefresh: args.forceRefresh !== false,
         });
       }
       case "skill_install_remote": {
-        const repoUrl = validation(args.repoUrl, "远程仓库地址", 1_024);
+        const target = validation(args.repoUrl, "技能地址或标识", 1_024);
         const ref = validation(args.ref, "分支或标签", 128, true) || undefined;
         const subpath = validation(args.subpath, "子目录路径", 512, true) || undefined;
         const license = validation(args.license, "开源协议", 128, true) || undefined;
-        return this.store.skillSync.installFromRemote({
-          repoUrl,
-          ref,
-          subpath,
+        const source = args.source === "skillhub" || args.source === "git" || args.source === "local"
+          ? args.source
+          : (ref === "skillhub" ? "skillhub" : "auto");
+        return this.store.skillSync.installFromAny({
+          target: source === "skillhub" && subpath ? subpath : target,
+          source,
+          ref: ref === "skillhub" ? undefined : ref,
+          subpath: source === "skillhub" ? undefined : subpath,
           replace: args.replace === true,
           license,
         }).then((imported) => {
@@ -2964,7 +2974,130 @@ export class AgentEngine {
       const list = extensionList((query, page) => this.host("extension.list", { runId, query, page }));
       const skillReads = new Map<string, { id: string; offset: number; filePath?: string }>();
       const catalog = toolCatalog({
-        skills: (callId, id, offset, filePath) => {
+        skills: async (callId, input) => {
+          const { skillId: id, offset, filePath, action } = input;
+          if (action !== undefined) {
+            if (action === "search_remote") {
+              const query = typeof input.query === "string" ? input.query.trim() : "";
+              if (!query) throw new Error("请提供搜索关键词或仓库/SkillHub 链接。");
+              const res = await this.store.skillSync.browseOrSearchRemote(query, { limit: 10, forceRefresh: true });
+              return {
+                sourceKind: res.sourceKind ?? "skillhub",
+                total: res.total ?? res.items.length,
+                items: res.items.slice(0, 10).map((item) => ({
+                  id: item.id,
+                  ...(item.slug ? { slug: item.slug } : {}),
+                  name: item.name,
+                  description: item.description,
+                  ...(item.version ? { version: item.version } : {}),
+                  ...(typeof item.downloads === "number" ? { downloads: item.downloads } : {}),
+                  repoUrl: item.repoUrl,
+                  subpath: item.subpath,
+                  installed: item.installed,
+                  updateAvailable: item.updateAvailable,
+                })),
+              };
+            }
+            if (!allowExternalMemoryWrite) {
+              throw new Error("当前会话无权修改技能配置。");
+            }
+            if (action === "install") {
+              const target = typeof input.target === "string" ? input.target.trim() : "";
+              if (!target) throw new Error("请提供要安装的技能链接、SkillHub 标识或本地目录。");
+              const source = (input.source === "skillhub" || input.source === "git" || input.source === "local")
+                ? input.source
+                : "auto";
+              const subpath = typeof input.subpath === "string" && input.subpath.trim() ? input.subpath.trim() : undefined;
+              const ref = typeof input.ref === "string" && input.ref.trim() ? input.ref.trim() : undefined;
+              const installed = await this.store.skillSync.installFromAny({
+                target,
+                source,
+                subpath,
+                ref,
+                replace: true,
+              });
+              if ("conflict" in installed) return installed;
+              if (agentProfile && !agentProfile.skillIds.includes(installed.id)) {
+                const updated = this.store.workspace.upsertAgent({
+                  id: agentProfile.id,
+                  orgId: agentProfile.orgId,
+                  name: agentProfile.name,
+                  skillIds: [...agentProfile.skillIds, installed.id],
+                });
+                this.syncAgentPersistentSkills(updated);
+              }
+              this.syncAllAgentsForSkill(installed.id);
+              this.publish(this.snapshot());
+              return {
+                installed: true,
+                skill: {
+                  id: installed.id,
+                  name: installed.name,
+                  description: installed.description,
+                  fileCount: installed.fileCount,
+                  ...(installed.upstream ? {
+                    upstream: {
+                      kind: installed.upstream.kind,
+                      source: installed.upstream.repoSlug ?? installed.upstream.repoUrl,
+                      version: installed.upstream.installedVersion ?? installed.upstream.installedCommitSha.slice(0, 7),
+                    },
+                  } : {}),
+                },
+              };
+            }
+            if (action === "check_updates") {
+              const res = await this.store.skillSync.checkForUpdates({ force: true });
+              this.publish(this.snapshot());
+              const outdated = this.store.skills.list()
+                .filter((s) => s.upstream?.updateAvailable)
+                .map((s) => ({
+                  id: s.id,
+                  name: s.name,
+                  kind: s.upstream!.kind,
+                  installedVersion: s.upstream!.installedVersion ?? s.upstream!.installedCommitSha.slice(0, 7),
+                  upstreamVersion: s.upstream!.upstreamVersion ?? s.upstream!.upstreamCommitSha?.slice(0, 7),
+                  changelog: s.upstream!.upstreamCommitMessage,
+                  localModified: s.upstream!.localModified,
+                }));
+              return { checkedCount: res.checkedCount, outdated, errors: res.errors };
+            }
+            if (action === "sync") {
+              if (input.syncAll === true) {
+                const batch = await this.store.skillSync.syncAllOutdatedSkills();
+                for (const updatedId of batch.updatedIds) this.syncAllAgentsForSkill(updatedId);
+                this.publish(this.snapshot());
+                return batch;
+              }
+              if (typeof id !== "string" || !id.trim()) {
+                throw new Error("请提供要同步的 skillId，或设置 syncAll=true。");
+              }
+              const synced = await this.store.skillSync.syncSkillFromUpstream(id.trim(), {
+                forceOverwriteLocal: input.forceOverwriteLocal === true,
+              });
+              if ("localConflict" in synced) return synced;
+              this.syncAllAgentsForSkill(synced.id);
+              this.publish(this.snapshot());
+              return {
+                synced: true,
+                skill: {
+                  id: synced.id,
+                  name: synced.name,
+                  version: synced.upstream?.installedVersion ?? synced.upstream?.installedCommitSha.slice(0, 7),
+                },
+              };
+            }
+            if (action === "set_enabled") {
+              if (typeof id !== "string" || !id.trim() || typeof input.enabled !== "boolean") {
+                throw new Error("请提供 skillId 和 enabled（true/false）。");
+              }
+              const updated = this.store.skills.setEnabled(id.trim(), input.enabled);
+              this.syncAllAgentsForSkill(updated.id);
+              this.publish(this.snapshot());
+              return { id: updated.id, name: updated.name, enabled: updated.enabled };
+            }
+            throw new Error("不支持的技能操作。");
+          }
+
           if (id === undefined) return this.store.skills.list().filter((skill) => skill.enabled)
             .map(({ id, name, description, files }) => {
               const supportingFiles = files.filter((f) => f.kind !== "skill_doc").map((f) => f.relativePath);

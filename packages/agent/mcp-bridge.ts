@@ -757,23 +757,102 @@ export class LocalMcpBridge {
     if (policy.team || policy.extensions || policy.partnerAdmin) {
       tools.push(
         {
-          name: "skill_list",
-          description: "List shared skills in Keyline's skill catalog, and optionally discover local filesystem skills (~/.agents/skills, ~/.claude/skills, ~/.codex/skills, ~/.dsh/skills).",
-          inputSchema: {
-            type: "object",
-            properties: {
-              includeLocal: { type: "boolean", description: "When true, also scan local user skill directories." },
-            },
-            additionalProperties: false,
-          },
-        },
-        {
           name: "mcp_server_list",
           description: "List reusable external MCP servers registered in Keyline's shared MCP catalog.",
           inputSchema: {
             type: "object",
             properties: {
               enabledOnly: { type: "boolean" },
+            },
+            additionalProperties: false,
+          },
+        },
+      );
+    }
+
+    // Skill discovery & self-service installation tools available to every partner
+    tools.push(
+      {
+        name: "skill_list",
+        description: "List shared skills in Keyline's skill catalog (including GitHub/SkillHub upstream status and update availability), and optionally discover local filesystem skills.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            includeLocal: { type: "boolean", description: "When true, also scan local user skill directories." },
+          },
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "skill_search_remote",
+        description: "Search SkillHub (skillhub.cn) skills by keyword, or browse skills inside a GitHub/Git repository URL.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "Search keyword for SkillHub, SkillHub URL/@namespace/slug, or GitHub/Git repo URL (e.g. '代码审查', '@ake/dev-god', 'anthropics/skills')." },
+            limit: { type: "integer", description: "Max results for keyword search (default 10, max 25)." },
+          },
+          required: ["query"],
+          additionalProperties: false,
+        },
+      },
+    );
+
+    if (trustScope === "owner") {
+      tools.push(
+        {
+          name: "skill_install",
+          description: "Install a full Agent Skill directory package into Keyline from SkillHub (slug, @namespace/slug, or skillhub.cn URL), GitHub/Git URL, or local directory. Automatically records upstream provenance for future update tracking, binds to this partner by default, and syncs `.agents/skills/` immediately. Prefer this tool whenever the user asks to install a skill (including SkillHub install prompts) instead of running external shell install scripts.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              target: { type: "string", description: "SkillHub slug ('dev-god'), '@namespace/slug' ('@ake/dev-god'), skillhub.cn URL, GitHub/Git URL ('https://github.com/owner/repo/tree/main/skills/foo'), or local directory path." },
+              source: { type: "string", enum: ["auto", "skillhub", "git", "local"], description: "Source hint; defaults to 'auto'." },
+              subpath: { type: "string", description: "Optional subdirectory inside a Git repo." },
+              ref: { type: "string", description: "Optional Git branch or tag." },
+              bindToSelf: { type: "boolean", description: "Automatically bind the installed skill to the current partner (default true)." },
+              agentId: { type: "string", description: "Optional target partner ID to bind (requires partnerAdmin when targeting another partner)." },
+              replace: { type: "boolean", description: "Overwrite if already installed (default true)." },
+            },
+            required: ["target"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "skill_bind",
+          description: "Enable or disable an installed Keyline skill for this partner (or another partner if partnerAdmin) and immediately sync `.agents/skills/`.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              skillId: { type: "string", description: "Installed Keyline skill ID." },
+              enabled: { type: "boolean", description: "True to bind/enable (default true), false to unbind." },
+              agentId: { type: "string", description: "Optional target partner ID (requires partnerAdmin when targeting another partner)." },
+            },
+            required: ["skillId"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "skill_check_updates",
+          description: "Check upstream GitHub and SkillHub sources for all tracked Keyline skills and report which skills have newer versions available.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              ids: { type: "array", items: { type: "string" }, description: "Optional list of specific skill IDs to check." },
+              force: { type: "boolean", description: "Bypass cooldown and check immediately (default true)." },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "skill_sync",
+          description: "Sync one skill (by id) or all outdated skills (syncAll=true) to their latest GitHub/SkillHub upstream versions and refresh bound partner workspaces.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Specific skill ID to update." },
+              syncAll: { type: "boolean", description: "Update all outdated skills that have no conflicting local edits." },
+              forceOverwriteLocal: { type: "boolean", description: "Overwrite local modifications when updating a single skill (default false)." },
             },
             additionalProperties: false,
           },
@@ -1694,7 +1773,8 @@ export class LocalMcpBridge {
       }
 
       case "skill_list": {
-        const selfSkills = new Set(grant.agent.skillIds);
+        const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+        const selfSkills = new Set(latestAgent.skillIds);
         const skills = this.store.skills.list().map((s) => ({
           id: s.id,
           name: s.name,
@@ -1705,6 +1785,16 @@ export class LocalMcpBridge {
           resourceSummary: s.resourceSummary,
           files: s.files.map((f) => f.relativePath),
           boundToSelf: selfSkills.has(s.id),
+          ...(s.upstream ? {
+            upstream: {
+              kind: s.upstream.kind,
+              source: s.upstream.repoSlug ?? s.upstream.repoUrl,
+              ...(s.upstream.installedVersion ? { installedVersion: s.upstream.installedVersion } : {}),
+              ...(s.upstream.upstreamVersion ? { upstreamVersion: s.upstream.upstreamVersion } : {}),
+              updateAvailable: s.upstream.updateAvailable,
+              localModified: s.upstream.localModified,
+            },
+          } : {}),
         }));
         const includeLocal = args.includeLocal === true;
         return {
@@ -1721,6 +1811,226 @@ export class LocalMcpBridge {
               resourceSummary: item.resourceSummary,
             })),
           } : {}),
+        };
+      }
+
+      case "skill_search_remote": {
+        const query = String(args.query ?? "").trim();
+        if (!query) throw new Error("请提供搜索关键词或仓库/SkillHub 链接。");
+        const limit = typeof args.limit === "number" && Number.isSafeInteger(args.limit)
+          ? Math.min(Math.max(1, args.limit), 25)
+          : 10;
+        const result = await this.store.skillSync.browseOrSearchRemote(query, { limit, forceRefresh: true });
+        return {
+          sourceKind: result.sourceKind ?? "skillhub",
+          total: result.total ?? result.items.length,
+          items: result.items.slice(0, limit).map((item) => ({
+            id: item.id,
+            ...(item.slug ? { slug: item.slug } : {}),
+            name: item.name,
+            description: item.description,
+            sourceKind: item.sourceKind ?? result.sourceKind,
+            ...(item.version ? { version: item.version } : {}),
+            ...(typeof item.downloads === "number" ? { downloads: item.downloads } : {}),
+            ...(item.publisher ? { publisher: item.publisher } : {}),
+            ...(item.securityStatus ? { securityStatus: item.securityStatus } : {}),
+            repoUrl: item.repoUrl,
+            subpath: item.subpath,
+            installed: item.installed,
+            updateAvailable: item.updateAvailable,
+          })),
+        };
+      }
+
+      case "skill_install": {
+        const target = String(args.target ?? "").trim();
+        if (!target) throw new Error("请提供要安装的技能标识（如 SkillHub slug、@namespace/slug、GitHub 链接或本地目录）。");
+        const source = (args.source === "skillhub" || args.source === "git" || args.source === "local")
+          ? args.source
+          : "auto";
+        const subpath = typeof args.subpath === "string" && args.subpath.trim() ? args.subpath.trim() : undefined;
+        const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : undefined;
+        const requestedAgentId = typeof args.agentId === "string" && args.agentId.trim()
+          ? args.agentId.trim()
+          : undefined;
+        if (requestedAgentId && requestedAgentId !== grant.agentId && !grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能为其他伙伴绑定技能。");
+        }
+
+        const installed = await this.store.skillSync.installFromAny({
+          target,
+          source,
+          subpath,
+          ref,
+          replace: args.replace !== false,
+        });
+        if ("conflict" in installed) return installed;
+
+        const targetAgentId = requestedAgentId ?? (args.bindToSelf !== false ? grant.agentId : undefined);
+        let boundAgentId: string | undefined;
+        if (targetAgentId) {
+          const targetAgent = ws.getAgent(targetAgentId);
+          if (targetAgent) {
+            const nextSkillIds = targetAgent.skillIds.includes(installed.id)
+              ? targetAgent.skillIds
+              : [...targetAgent.skillIds, installed.id];
+            const updatedAgent = ws.upsertAgent({
+              id: targetAgent.id,
+              orgId: targetAgent.orgId,
+              name: targetAgent.name,
+              skillIds: nextSkillIds,
+            });
+            boundAgentId = updatedAgent.id;
+            const allEnabled = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
+            const boundSkills = updatedAgent.skillIds
+              .map((sid) => allEnabled.get(sid))
+              .filter((item): item is NonNullable<typeof item> => Boolean(item));
+            const org = updatedAgent.orgId ? ws.findOrganization(updatedAgent.orgId) : undefined;
+            const dirs = org ? ws.ensureAgentDirectories(org, updatedAgent) : undefined;
+            const persistentDir = updatedAgent.defaultCwd?.trim() || dirs?.workspaceDir;
+            if (persistentDir) syncAgentSkillsToWorkspace(persistentDir, boundSkills);
+            if (updatedAgent.id === grant.agentId && grant.cwd && grant.cwd !== persistentDir) {
+              syncAgentSkillsToWorkspace(grant.cwd, boundSkills);
+            }
+          }
+        }
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          installed: true,
+          boundAgentId,
+          workspaceSkillPath: grant.cwd ? `${grant.cwd}/.agents/skills/${installed.id}/SKILL.md` : undefined,
+          skill: {
+            id: installed.id,
+            name: installed.name,
+            description: installed.description,
+            fileCount: installed.fileCount,
+            files: installed.files.map((f) => f.relativePath),
+            ...(installed.upstream ? {
+              upstream: {
+                kind: installed.upstream.kind,
+                source: installed.upstream.repoSlug ?? installed.upstream.repoUrl,
+                version: installed.upstream.installedVersion ?? installed.upstream.installedCommitSha.slice(0, 7),
+              },
+            } : {}),
+          },
+        };
+      }
+
+      case "skill_bind": {
+        const skillId = String(args.skillId ?? "").trim();
+        if (!skillId) throw new Error("请提供技能标识（skillId）。");
+        const skill = this.store.skills.get(skillId);
+        if (!skill) throw new Error(`技能「${skillId}」尚未安装，请先调用 skill_install 安装。`);
+        const requestedAgentId = typeof args.agentId === "string" && args.agentId.trim()
+          ? args.agentId.trim()
+          : grant.agentId;
+        if (requestedAgentId !== grant.agentId && !grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能修改其他伙伴的技能绑定。");
+        }
+        const targetAgent = ws.getAgent(requestedAgentId);
+        if (!targetAgent) throw new Error("找不到指定的伙伴。");
+        const shouldEnable = args.enabled !== false;
+        const nextSkillIds = shouldEnable
+          ? (targetAgent.skillIds.includes(skillId) ? targetAgent.skillIds : [...targetAgent.skillIds, skillId])
+          : targetAgent.skillIds.filter((id) => id !== skillId);
+        const updatedAgent = ws.upsertAgent({
+          id: targetAgent.id,
+          orgId: targetAgent.orgId,
+          name: targetAgent.name,
+          skillIds: nextSkillIds,
+        });
+        const allEnabled = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
+        const boundSkills = updatedAgent.skillIds
+          .map((sid) => allEnabled.get(sid))
+          .filter((item): item is NonNullable<typeof item> => Boolean(item));
+        const org = updatedAgent.orgId ? ws.findOrganization(updatedAgent.orgId) : undefined;
+        const dirs = org ? ws.ensureAgentDirectories(org, updatedAgent) : undefined;
+        const persistentDir = updatedAgent.defaultCwd?.trim() || dirs?.workspaceDir;
+        if (persistentDir) syncAgentSkillsToWorkspace(persistentDir, boundSkills);
+        if (updatedAgent.id === grant.agentId && grant.cwd && grant.cwd !== persistentDir) {
+          syncAgentSkillsToWorkspace(grant.cwd, boundSkills);
+        }
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          agentId: updatedAgent.id,
+          skillId,
+          bound: shouldEnable,
+          skillIds: updatedAgent.skillIds,
+        };
+      }
+
+      case "skill_check_updates": {
+        const ids = Array.isArray(args.ids)
+          ? args.ids.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          : undefined;
+        const result = await this.store.skillSync.checkForUpdates({
+          ids,
+          force: args.force !== false,
+        });
+        const outdated = this.store.skills.list()
+          .filter((s) => s.upstream?.updateAvailable)
+          .map((s) => ({
+            id: s.id,
+            name: s.name,
+            kind: s.upstream!.kind,
+            source: s.upstream!.repoSlug ?? s.upstream!.repoUrl,
+            installedVersion: s.upstream!.installedVersion ?? s.upstream!.installedCommitSha.slice(0, 7),
+            upstreamVersion: s.upstream!.upstreamVersion ?? s.upstream!.upstreamCommitSha?.slice(0, 7),
+            changelog: s.upstream!.upstreamCommitMessage,
+            localModified: s.upstream!.localModified,
+          }));
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          checkedCount: result.checkedCount,
+          outdatedCount: outdated.length,
+          outdated,
+          errors: result.errors,
+        };
+      }
+
+      case "skill_sync": {
+        const syncAll = args.syncAll === true;
+        const targetId = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
+        const syncBoundWorkspaces = (updatedIds: readonly string[]) => {
+          if (!updatedIds.length) return;
+          const updatedSet = new Set(updatedIds);
+          const allEnabled = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
+          for (const partner of ws.listAgents(false, grant.agent.orgId)) {
+            if (!partner.skillIds.some((sid) => updatedSet.has(sid))) continue;
+            const boundSkills = partner.skillIds
+              .map((sid) => allEnabled.get(sid))
+              .filter((item): item is NonNullable<typeof item> => Boolean(item));
+            const org = partner.orgId ? ws.findOrganization(partner.orgId) : undefined;
+            const dirs = org ? ws.ensureAgentDirectories(org, partner) : undefined;
+            const persistentDir = partner.defaultCwd?.trim() || dirs?.workspaceDir;
+            if (persistentDir) syncAgentSkillsToWorkspace(persistentDir, boundSkills);
+            if (partner.id === grant.agentId && grant.cwd && grant.cwd !== persistentDir) {
+              syncAgentSkillsToWorkspace(grant.cwd, boundSkills);
+            }
+          }
+        };
+
+        if (syncAll) {
+          const batch = await this.store.skillSync.syncAllOutdatedSkills();
+          syncBoundWorkspaces(batch.updatedIds);
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return batch;
+        }
+        if (!targetId) throw new Error("请指定要同步的技能 id，或传入 syncAll=true 同步全部有更新的技能。");
+        const synced = await this.store.skillSync.syncSkillFromUpstream(targetId, {
+          forceOverwriteLocal: args.forceOverwriteLocal === true,
+        });
+        if ("localConflict" in synced) return synced;
+        syncBoundWorkspaces([synced.id]);
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          synced: true,
+          skill: {
+            id: synced.id,
+            name: synced.name,
+            fileCount: synced.fileCount,
+            version: synced.upstream?.installedVersion ?? synced.upstream?.installedCommitSha.slice(0, 7),
+          },
         };
       }
 
@@ -1747,7 +2057,7 @@ export class LocalMcpBridge {
         if (sourceDir) {
           const imported = this.store.skills.importDirectory(sourceDir, args.replace !== false);
           if ("conflict" in imported) return imported;
-          saved = imported;
+          saved = (await this.store.skillSync.attachDetectedLocalProvenance(imported.id, sourceDir)) ?? imported;
         } else {
           const id = String(args.id ?? "").trim();
           const description = String(args.description ?? "").trim();

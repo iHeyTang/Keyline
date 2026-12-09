@@ -71,8 +71,23 @@ export function extensionInventoryEvidence(value: unknown): string {
   return JSON.stringify({ items, total: overview.total, ...(overview.nextPage ? { nextPage: overview.nextPage } : {}) });
 }
 
+export interface SkillCatalogActionInput {
+  skillId?: unknown;
+  offset?: unknown;
+  filePath?: unknown;
+  action?: unknown;
+  query?: unknown;
+  target?: unknown;
+  source?: unknown;
+  subpath?: unknown;
+  ref?: unknown;
+  enabled?: unknown;
+  syncAll?: unknown;
+  forceOverwriteLocal?: unknown;
+}
+
 interface CatalogOptions {
-  skills: (callId: string, id: unknown, offset: unknown, filePath?: unknown) => unknown;
+  skills: (callId: string, input: SkillCatalogActionInput) => unknown | Promise<unknown>;
   builtIns: Record<BuiltInGroup, AgentTool[]>;
   exportExtensions(): Promise<ExtensionEntry[]>;
   loadExtension(extensionId: string): Promise<AgentTool[]>;
@@ -146,14 +161,23 @@ export function toolCatalog(options: CatalogOptions): AgentTool {
   return {
     name: TOOL_CATALOG,
     label: "查询工具目录",
-    description: "Discover tools and enabled skills. Use skills to list skills, read instructions by skillId, or read bundled references/scripts by skillId + filePath. Use groups for tool categories, memory or background for their tools, or extension with one extensionId for its commands. Use all for the full tool directory.",
+    description: "Discover tools and manage/read skills. Use scope='skills' to list/read skills by skillId (+ optional filePath), OR pass action='search_remote'|'install'|'check_updates'|'sync'|'set_enabled' to search SkillHub/GitHub, install skills from SkillHub/GitHub URLs or slugs, check updates, or sync skills. Use groups for tool categories, memory or background for their tools, extension with one extensionId for its commands, or all for the full tool directory.",
     parameters: {
       type: "object",
       properties: {
         scope: { type: "string", enum: ["groups", "reference", "memory", "web", "background", "extension", "skills", "all"] },
-        skillId: { type: "string", maxLength: 64, description: "Enabled skill ID for scope skills. Omit to list." },
+        skillId: { type: "string", maxLength: 64, description: "Skill ID for reading, syncing, or toggling enabled state." },
         filePath: { type: "string", maxLength: 512, description: "Optional relative path inside a skill folder (e.g. 'references/guide.md', 'scripts/build.py')." },
         offset: { type: "integer", minimum: 0, description: "For a long skill or file, pass its nextOffset to continue reading." },
+        action: { type: "string", enum: ["search_remote", "install", "check_updates", "sync", "set_enabled"], description: "Optional management action for scope='skills' when user asks to search, install (SkillHub/GitHub), check updates, sync, or toggle a skill." },
+        query: { type: "string", maxLength: 512, description: "Keyword or repo/SkillHub URL for action='search_remote'." },
+        target: { type: "string", maxLength: 1024, description: "SkillHub slug, @namespace/slug, skillhub.cn URL, GitHub/Git URL, or local directory for action='install'." },
+        source: { type: "string", enum: ["auto", "skillhub", "git", "local"], description: "Optional source hint for action='install'." },
+        subpath: { type: "string", maxLength: 512, description: "Optional subdirectory inside a Git repo for action='install'." },
+        ref: { type: "string", maxLength: 128, description: "Optional Git branch/tag for action='install'." },
+        enabled: { type: "boolean", description: "Target enabled state for action='set_enabled'." },
+        syncAll: { type: "boolean", description: "Update all outdated skills for action='sync'." },
+        forceOverwriteLocal: { type: "boolean", description: "Overwrite local modifications for action='sync'." },
         extensionId: { type: "string", maxLength: 100, description: "One exact extension ID, for extension." },
       },
       required: ["scope"], additionalProperties: false,
@@ -163,8 +187,10 @@ export function toolCatalog(options: CatalogOptions): AgentTool {
       signal?.throwIfAborted();
       const { scope, extensionId } = raw as Record<string, unknown>;
       if (scope === "skills") {
-        const { skillId, offset, filePath } = raw as Record<string, unknown>;
-        return reply(options.skills(_id, skillId, offset, filePath));
+        const input = raw as SkillCatalogActionInput;
+        const result = await options.skills(_id, input);
+        signal?.throwIfAborted();
+        return reply(result);
       }
       if (scope === "groups") {
         return reply({ groups: [
