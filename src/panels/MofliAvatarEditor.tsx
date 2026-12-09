@@ -31,6 +31,7 @@ import {
 export interface MofliAvatarEditorProps {
   value: PetConfig;
   partnerName?: string;
+  actionsLabel?: string;
   hasCustomOverride: boolean;
   onChange: (next: PetConfig) => void;
   onResetDefault: () => void;
@@ -43,6 +44,7 @@ const ACCESSORY_LABEL_BY_ID = new Map<string, string>(
 export function MofliAvatarEditor({
   value,
   partnerName,
+  actionsLabel = "对话运行态动作试看（运行时自动联动）",
   hasCustomOverride,
   onChange,
   onResetDefault,
@@ -183,7 +185,7 @@ export function MofliAvatarEditor({
             </div>
 
             <div className="pp-mofli-preview-actions">
-              <span className="pp-mofli-sublabel">对话运行态动作试看（运行时自动联动）</span>
+              <span className="pp-mofli-sublabel">{actionsLabel}</span>
               <div className="pp-mofli-chip-row" role="group" aria-label="试看运行动作">
                 {MOFLI_PREVIEW_ACTIONS.map((act) => (
                   <button
