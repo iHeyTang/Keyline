@@ -1647,10 +1647,49 @@ export function AgentWorkspaceWindow({
             )}
             <div
               className="pp-chat-layout"
+              data-config-open={isConfigOpen || undefined}
               data-doc-open={(docSidebarOpen && !isConfigOpen) || undefined}
               data-ws-fullscreen={(docSidebarOpen && !isConfigOpen && workspaceSidebarFullscreen) || undefined}
               style={{ "--pp-ws-sidebar-width": `${workspaceSidebarWidth}px` } as CSSProperties}
             >
+              {isConfigOpen ? (
+                <PartnerSettingsView
+                  key={partnerConfigMode.mode === "create" ? "create" : `edit:${editingPartner?.id ?? ""}`}
+                  embedded
+                  agents={activeAgents}
+                  providers={bundle?.providers ?? []}
+                  activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
+                  matterCountByAgent={matterCountByAgent}
+                  probingCli={probing}
+                  targetAgentId={editingPartner?.id}
+                  startInCreateMode={partnerConfigMode.mode === "create"}
+                  onClose={() => setPartnerConfigMode(null)}
+                  onSavedAgent={(saved, wasCreating) => {
+                    if (wasCreating) {
+                      setPartnerConfigMode(null);
+                      void ensureDirectChannel(saved);
+                    }
+                  }}
+                  onSaveAgent={handleSavePartner}
+                  onArchiveAgent={handleArchiveAgent}
+                  onDiscoverCli={handleDiscoverCli}
+                  onOpenAgentChat={(agentId) => {
+                    setPartnerConfigMode(null);
+                    const ag = agentsById.get(agentId);
+                    if (ag) void ensureDirectChannel(ag);
+                  }}
+                  onOpenChannel={(targetChannelId) => {
+                    setPartnerConfigMode(null);
+                    setChannelId(targetChannelId);
+                  }}
+                  onOpenNewTask={(agentId) => openNewTaskModal(agentId)}
+                  onViewPartnerTasks={(agentId) => {
+                    setPartnerConfigMode(null);
+                    openPartnerTasks(agentId);
+                  }}
+                />
+              ) : (
+              <>
               {/* Minimalist 1:1 Chat Rail: Flat Expert List + Optional Branched Conversations */}
               <aside className="pp-chat-sessions-pane" aria-label="伙伴与对话列表">
                 <div className="pp-chat-sessions-search">
@@ -1688,11 +1727,7 @@ export function AgentWorkspaceWindow({
                       <div className="pp-empty-note" style={{ padding: "12px 8px" }}>未找到匹配的伙伴</div>
                     ) : (
                       directChatAgents.map((ag) => {
-                        const isDirectSelected = partnerConfigMode?.mode === "create"
-                          ? false
-                          : partnerConfigMode?.mode === "edit"
-                            ? editingPartner?.id === ag.id
-                            : isExpertDirectSelected(currentChannel, ag.id);
+                        const isDirectSelected = isExpertDirectSelected(currentChannel, ag.id);
                         const busyCount = bundle?.activeRunCounts.byAgent[ag.id] ?? 0;
                         const p = providersById.get(ag.runtimeProviderId);
                         const dotState: "busy" | "ready" | "offline" = busyCount > 0 ? "busy" : p?.available ? "ready" : "offline";
@@ -1703,9 +1738,6 @@ export function AgentWorkspaceWindow({
                             className="pp-conv-row"
                             aria-current={isDirectSelected ? "true" : undefined}
                             onClick={() => {
-                              if (partnerConfigMode !== null) {
-                                setPartnerConfigMode({ mode: "edit", agentId: ag.id });
-                              }
                               void ensureDirectChannel(ag);
                             }}
                           >
@@ -1724,19 +1756,6 @@ export function AgentWorkspaceWindow({
                           </button>
                         );
                       })
-                    )}
-                    {partnerConfigMode?.mode === "create" && (
-                      <div className="pp-conv-row pp-partner-draft-row" aria-current="true">
-                        <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                          <span>+</span>
-                        </span>
-                        <span className="pp-conv-copy">
-                          <span className="pp-conv-top">
-                            <span className="pp-conv-name">新伙伴</span>
-                          </span>
-                          <span className="pp-conv-sub">创建中…</span>
-                        </span>
-                      </div>
                     )}
                   </div>
 
@@ -1858,44 +1877,6 @@ export function AgentWorkspaceWindow({
                 )}
               </aside>
 
-              {isConfigOpen ? (
-                <PartnerSettingsView
-                  key={partnerConfigMode.mode === "create" ? "create" : `edit:${editingPartner?.id ?? ""}`}
-                  embedded
-                  agents={activeAgents}
-                  providers={bundle?.providers ?? []}
-                  activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
-                  matterCountByAgent={matterCountByAgent}
-                  probingCli={probing}
-                  targetAgentId={editingPartner?.id}
-                  startInCreateMode={partnerConfigMode.mode === "create"}
-                  onClose={() => setPartnerConfigMode(null)}
-                  onSavedAgent={(saved, wasCreating) => {
-                    if (wasCreating) {
-                      setPartnerConfigMode(null);
-                      void ensureDirectChannel(saved);
-                    }
-                  }}
-                  onSaveAgent={handleSavePartner}
-                  onArchiveAgent={handleArchiveAgent}
-                  onDiscoverCli={handleDiscoverCli}
-                  onOpenAgentChat={(agentId) => {
-                    setPartnerConfigMode(null);
-                    const ag = agentsById.get(agentId);
-                    if (ag) void ensureDirectChannel(ag);
-                  }}
-                  onOpenChannel={(targetChannelId) => {
-                    setPartnerConfigMode(null);
-                    setChannelId(targetChannelId);
-                  }}
-                  onOpenNewTask={(agentId) => openNewTaskModal(agentId)}
-                  onViewPartnerTasks={(agentId) => {
-                    setPartnerConfigMode(null);
-                    openPartnerTasks(agentId);
-                  }}
-                />
-              ) : (
-              <>
               <div className="pp-chat-main agent-view">
 
               {pendingApprovals.length > 0 && (() => {
