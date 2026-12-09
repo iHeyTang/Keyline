@@ -308,7 +308,7 @@ export function MatterXrayView({
           ? "tooling"
           : matter.task.status === "failed"
             ? "failed"
-            : matter.matterPhase === "cancelled" || matter.task.status === "stopped" || matter.task.status === "interrupted"
+            : matter.matterPhase === "cancelled" || matter.matterPhase === "interrupted" || matter.task.status === "stopped" || matter.task.status === "interrupted"
               ? "interrupted"
               : "idle";
 
@@ -326,8 +326,22 @@ export function MatterXrayView({
   );
 
   const hasFinalReport = Boolean(matter.task.result?.text?.trim());
+  const isCompletedMatter = matter.matterPhase === "completed" || matter.task.status === "completed";
+  const isInterruptedMatter = !isCompletedMatter && (matter.matterPhase === "interrupted" || matter.task.status === "interrupted");
+  const isStoppedMatter = !isCompletedMatter && !isInterruptedMatter && (matter.matterPhase === "cancelled" || matter.task.status === "stopped");
+  const isFailedMatter = !isCompletedMatter && !isInterruptedMatter && !isStoppedMatter && matter.task.status === "failed";
+  const isIncompleteTerminal = isInterruptedMatter || isStoppedMatter || isFailedMatter;
+  const resultPill = isCompletedMatter
+    ? (threadTimeline.length > 0 ? { label: "最终汇报", tone: "ready" as const } : null)
+    : isInterruptedMatter
+      ? { label: "中断前进展", tone: "warn" as const }
+      : isStoppedMatter
+        ? { label: "终止前输出", tone: "muted" as const }
+        : isFailedMatter
+          ? { label: "失败前输出", tone: "error" as const }
+          : null;
   const isTerminalWithoutReport = !hasFinalReport
-    && (matter.task.status === "failed" || matter.task.status === "stopped" || matter.task.status === "interrupted");
+    && (matter.task.status === "failed" || matter.task.status === "stopped" || matter.task.status === "interrupted" || matter.matterPhase === "interrupted" || matter.matterPhase === "cancelled");
   const showInterimOwnerTurn = !hasFinalReport && !isTerminalWithoutReport && (
     isActiveMatterPhase(matter.matterPhase) || threadTimeline.length === 0
   );
@@ -661,7 +675,7 @@ export function MatterXrayView({
                     </article>
                   )}
 
-                  {/* Final Delivery Report (with inline execution trace right on the owner's header) */}
+                  {/* Final Delivery Report or Partial Pre-Stop/Interrupt Progress */}
                   {hasFinalReport && matter.task.result?.text && (
                     <article
                       className={threadTimeline.length > 0 ? "pp-assistant-msg pp-thread-final-report" : "pp-assistant-msg"}
@@ -678,8 +692,8 @@ export function MatterXrayView({
                           headerLeading={(
                             <>
                               {ownerHeaderLeading}
-                              {threadTimeline.length > 0 && (
-                                <span className="pp-handoff-kind-pill" data-tone="ready">最终汇报</span>
+                              {resultPill && (
+                                <span className="pp-handoff-kind-pill" data-tone={resultPill.tone}>{resultPill.label}</span>
                               )}
                             </>
                           )}
@@ -687,13 +701,24 @@ export function MatterXrayView({
                       ) : (
                         <div className="pp-assistant-header">
                           {ownerHeaderLeading}
-                          {threadTimeline.length > 0 && (
-                            <span className="pp-handoff-kind-pill" data-tone="ready">最终汇报</span>
+                          {resultPill && (
+                            <span className="pp-handoff-kind-pill" data-tone={resultPill.tone}>{resultPill.label}</span>
                           )}
                         </div>
                       )}
                       <div className="pp-assistant-body">
                         <AgentMarkdown text={matter.task.result.text} incomplete={false} onOpenLink={onOpenLink} />
+                        {isIncompleteTerminal && (
+                          <p className="pp-assistant-terminal-note" role="status">
+                            {matter.task.error?.trim() || (
+                              isInterruptedMatter
+                                ? "任务因应用关闭或重启而中断，以上为中断前的阶段进展，可点击右侧「重启任务」继续。"
+                                : isStoppedMatter
+                                  ? "任务已停止，未完成最终交付。"
+                                  : "任务未能完成，以上为失败前的阶段输出。"
+                            )}
+                          </p>
+                        )}
                       </div>
                       {artifacts.length > 0 && (
                         <div className="agent-artifacts">
@@ -815,14 +840,14 @@ export function MatterXrayView({
                     <span className="pp-kv-val pp-mono">{formatDurationMs(rootRunSummary.durationMs)}</span>
                   </div>
                 )}
-                {(isActiveMatterPhase(matter.matterPhase) || matter.matterPhase === "cancelled" || matter.task.status === "failed" || matter.task.status === "stopped") && (
+                {(isActiveMatterPhase(matter.matterPhase) || matter.matterPhase === "cancelled" || matter.matterPhase === "interrupted" || matter.task.status === "failed" || matter.task.status === "stopped" || matter.task.status === "interrupted") && (
                   <div className="pp-insp-actions" style={{ marginTop: 12, marginBottom: 0 }}>
                     {isActiveMatterPhase(matter.matterPhase) && (
                       <Button variant="glass" data-destructive="" onClick={() => onStopTask(matter.task.id)}>
                         停止任务
                       </Button>
                     )}
-                    {(matter.matterPhase === "cancelled" || matter.task.status === "failed" || matter.task.status === "stopped") && (
+                    {(matter.matterPhase === "cancelled" || matter.matterPhase === "interrupted" || matter.task.status === "failed" || matter.task.status === "stopped" || matter.task.status === "interrupted") && (
                       <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
                         重启任务
                       </button>

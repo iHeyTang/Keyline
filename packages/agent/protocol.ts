@@ -51,6 +51,7 @@ export type MatterPhase =
   | "needs_boss"
   | "finalizing"
   | "completed"
+  | "interrupted"
   | "cancelled";
 export type MailboxKind =
   | "delegate"

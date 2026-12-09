@@ -440,13 +440,14 @@ export class BackgroundStore {
       WHERE ${conditions.join(" AND ")}
       ORDER BY CASE matter_phase
         WHEN 'needs_boss' THEN 0
-        WHEN 'recovering' THEN 1
-        WHEN 'running' THEN 2
-        WHEN 'planning' THEN 3
-        WHEN 'triaged' THEN 4
-        WHEN 'finalizing' THEN 5
-        WHEN 'completed' THEN 6
-        ELSE 7
+        WHEN 'interrupted' THEN 1
+        WHEN 'recovering' THEN 2
+        WHEN 'running' THEN 3
+        WHEN 'planning' THEN 4
+        WHEN 'triaged' THEN 5
+        WHEN 'finalizing' THEN 6
+        WHEN 'completed' THEN 7
+        ELSE 8
       END, updated_at DESC
       LIMIT ?`).all(...params) as unknown as TaskRow[];
     return rows.map(taskFromRow);
@@ -704,7 +705,20 @@ export class BackgroundStore {
 
   start(id: string, runId: string, at: number) {
     const started = this.db.prepare(`UPDATE background_tasks
-      SET status = 'running', run_id = ?, updated_at = ? WHERE id = ? AND status = 'queued'`).run(runId, at, id);
+      SET status = 'running',
+          run_id = ?,
+          matter_phase = CASE
+            WHEN task_kind = 'matter' AND matter_phase IN ('cancelled', 'interrupted', 'needs_boss')
+              THEN 'running'
+            ELSE matter_phase
+          END,
+          boss_summary = CASE
+            WHEN task_kind = 'matter' AND boss_summary IN ('已停止该事项', '已重启任务，等待执行')
+              THEN '负责人正在推进执行'
+            ELSE boss_summary
+          END,
+          updated_at = ?
+      WHERE id = ? AND status = 'queued'`).run(runId, at, id);
     if (started.changes !== 1) throw new Error("这项后台任务已不在队列中。");
   }
 
@@ -721,8 +735,14 @@ export class BackgroundStore {
 
   retry(id: string, at: number) {
     this.ensureQueueCapacity();
-    const queued = this.db.prepare(`UPDATE background_tasks SET status = 'queued', run_id = NULL,
-      error = NULL, finished_at = NULL, updated_at = ?
+    const queued = this.db.prepare(`UPDATE background_tasks
+      SET status = 'queued',
+          run_id = NULL,
+          error = NULL,
+          finished_at = NULL,
+          matter_phase = CASE WHEN task_kind = 'matter' THEN 'running' ELSE matter_phase END,
+          boss_summary = CASE WHEN task_kind = 'matter' THEN '已重启任务，等待执行' ELSE boss_summary END,
+          updated_at = ?
       WHERE id = ? AND mode IS NULL AND status IN ('stopped', 'failed', 'interrupted')`).run(at, id);
     if (queued.changes !== 1) throw new Error("只能重试已停止、失败或中断的后台任务。");
   }
