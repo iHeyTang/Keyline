@@ -896,6 +896,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "connector_toggle",
     "connector_delete",
     "connector_test",
+    "connector_qr_begin",
+    "connector_qr_poll",
     "connector_sync_now",
     "connector_system_wake",
     "connector_channels_list",

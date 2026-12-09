@@ -1,0 +1,454 @@
+import { randomUUID } from "node:crypto";
+import type { PartnerConnectorRecord, PartnerConnectorUpsertInput } from "../protocol.ts";
+
+export type QrOnboardingPlatform = "feishu" | "dingtalk";
+
+export interface QrOnboardingBeginInput {
+  platform: QrOnboardingPlatform;
+  feishuRegion?: "feishu" | "lark";
+}
+
+export interface QrOnboardingBeginResult {
+  sessionId: string;
+  platform: QrOnboardingPlatform;
+  verificationUri: string;
+  userCode?: string;
+  expiresInSeconds: number;
+  intervalSeconds: number;
+}
+
+export interface QrOnboardingPollInput {
+  sessionId: string;
+  agentId: string;
+  agentName?: string;
+  label?: string;
+}
+
+export type QrOnboardingPollResult =
+  | { status: "pending"; intervalSeconds: number }
+  | { status: "success"; record: PartnerConnectorRecord; ownerOpenId?: string; domain?: string }
+  | { status: "denied"; error: string }
+  | { status: "expired"; error: string }
+  | { status: "failed"; error: string };
+
+interface QrOnboardingSession {
+  sessionId: string;
+  platform: QrOnboardingPlatform;
+  deviceCode: string;
+  baseUrl: string;
+  isLark: boolean;
+  switchedToLark: boolean;
+  intervalSeconds: number;
+  expiresAt: number;
+}
+
+type FetchLike = typeof fetch;
+
+const FEISHU_ACCOUNTS_BASE = "https://accounts.feishu.cn";
+const LARK_ACCOUNTS_BASE = "https://accounts.larksuite.com";
+const DINGTALK_REGISTRATION_BASE = "https://oapi.dingtalk.com";
+const DINGTALK_REGISTRATION_SOURCE = "DING_DWS_CLAW";
+const MAX_SESSIONS = 32;
+const REQUEST_TIMEOUT_MS = 12_000;
+
+async function fetchJsonSafe(
+  fetchImpl: FetchLike,
+  url: string,
+  init: RequestInit,
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetchImpl(url, { ...init, signal: controller.signal });
+    const text = await res.text();
+    let parsed: Record<string, unknown> = {};
+    if (text.trim()) {
+      try {
+        const raw = JSON.parse(text);
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+          parsed = raw as Record<string, unknown>;
+        }
+      } catch {
+        parsed = { raw: text };
+      }
+    }
+    return { status: res.status, data: parsed };
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("请求超时，请检查网络连接后重试。");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export class QrOnboardingService {
+  private readonly sessions = new Map<string, QrOnboardingSession>();
+  private readonly fetchImpl: FetchLike;
+
+  constructor(fetchImpl: FetchLike = fetch) {
+    this.fetchImpl = fetchImpl;
+  }
+
+  private pruneExpired() {
+    const now = Date.now();
+    for (const [id, session] of this.sessions.entries()) {
+      if (session.expiresAt <= now) this.sessions.delete(id);
+    }
+    while (this.sessions.size >= MAX_SESSIONS) {
+      const oldestKey = this.sessions.keys().next().value;
+      if (!oldestKey) break;
+      this.sessions.delete(oldestKey);
+    }
+  }
+
+  async begin(input: QrOnboardingBeginInput): Promise<QrOnboardingBeginResult> {
+    this.pruneExpired();
+    if (input.platform === "feishu") {
+      return this.beginFeishu(input.feishuRegion === "lark");
+    }
+    if (input.platform === "dingtalk") {
+      return this.beginDingtalk();
+    }
+    throw new Error("当前平台不支持扫码快速接入。");
+  }
+
+  private async beginFeishu(isLark: boolean): Promise<QrOnboardingBeginResult> {
+    const baseUrl = isLark ? LARK_ACCOUNTS_BASE : FEISHU_ACCOUNTS_BASE;
+    const endpoint = `${baseUrl}/oauth/v1/app/registration`;
+    const headers = { "Content-Type": "application/x-www-form-urlencoded" };
+
+    const initRes = await fetchJsonSafe(this.fetchImpl, endpoint, {
+      method: "POST",
+      headers,
+      body: new URLSearchParams({ action: "init" }).toString(),
+    });
+    const methods = Array.isArray(initRes.data.supported_auth_methods)
+      ? initRes.data.supported_auth_methods
+      : [];
+    if (initRes.status >= 400 || !methods.includes("client_secret")) {
+      throw new Error("当前环境暂不支持飞书扫码注册，请改用「手动填写凭证」。");
+    }
+
+    const beginRes = await fetchJsonSafe(this.fetchImpl, endpoint, {
+      method: "POST",
+      headers,
+      body: new URLSearchParams({
+        action: "begin",
+        archetype: "PersonalAgent",
+        auth_method: "client_secret",
+        request_user_info: "open_id",
+      }).toString(),
+    });
+    const deviceCode = typeof beginRes.data.device_code === "string" ? beginRes.data.device_code.trim() : "";
+    const rawUri = typeof beginRes.data.verification_uri_complete === "string"
+      ? beginRes.data.verification_uri_complete.trim()
+      : (typeof beginRes.data.verification_uri === "string" ? beginRes.data.verification_uri.trim() : "");
+    if (beginRes.status >= 400 || !deviceCode || !rawUri) {
+      const desc = typeof beginRes.data.error_description === "string"
+        ? beginRes.data.error_description
+        : "无法获取飞书扫码授权链接。";
+      throw new Error(desc);
+    }
+
+    let verificationUri = rawUri;
+    try {
+      const parsed = new URL(rawUri);
+      parsed.searchParams.set("from", "onboard");
+      verificationUri = parsed.toString();
+    } catch {
+      /* keep raw URI if non-standard */
+    }
+
+    const expiresInRaw = Number(beginRes.data.expire_in ?? beginRes.data.expires_in ?? 600);
+    const expiresInSeconds = Number.isFinite(expiresInRaw) && expiresInRaw > 0 ? Math.min(expiresInRaw, 3600) : 600;
+    const intervalRaw = Number(beginRes.data.interval ?? 5);
+    const intervalSeconds = Number.isFinite(intervalRaw) && intervalRaw >= 2 ? Math.min(intervalRaw, 30) : 5;
+    const userCode = typeof beginRes.data.user_code === "string" && beginRes.data.user_code.trim()
+      ? beginRes.data.user_code.trim()
+      : undefined;
+
+    const sessionId = randomUUID();
+    this.sessions.set(sessionId, {
+      sessionId,
+      platform: "feishu",
+      deviceCode,
+      baseUrl,
+      isLark,
+      switchedToLark: isLark,
+      intervalSeconds,
+      expiresAt: Date.now() + expiresInSeconds * 1000,
+    });
+
+    return {
+      sessionId,
+      platform: "feishu",
+      verificationUri,
+      ...(userCode ? { userCode } : {}),
+      expiresInSeconds,
+      intervalSeconds,
+    };
+  }
+
+  private async beginDingtalk(): Promise<QrOnboardingBeginResult> {
+    const headers = { "Content-Type": "application/json" };
+
+    const initRes = await fetchJsonSafe(this.fetchImpl, `${DINGTALK_REGISTRATION_BASE}/app/registration/init`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ source: DINGTALK_REGISTRATION_SOURCE }),
+    });
+    if (initRes.status >= 400 || Number(initRes.data.errcode) !== 0) {
+      const errmsg = typeof initRes.data.errmsg === "string" ? initRes.data.errmsg : "初始化失败";
+      throw new Error(`无法启动钉钉扫码注册（${errmsg}），请改用「手动填写凭证」。`);
+    }
+    const nonce = typeof initRes.data.nonce === "string" ? initRes.data.nonce.trim() : "";
+    if (!nonce) {
+      throw new Error("钉钉扫码注册初始化返回缺少 nonce。");
+    }
+
+    const beginRes = await fetchJsonSafe(this.fetchImpl, `${DINGTALK_REGISTRATION_BASE}/app/registration/begin`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ nonce }),
+    });
+    if (beginRes.status >= 400 || Number(beginRes.data.errcode) !== 0) {
+      const errmsg = typeof beginRes.data.errmsg === "string" ? beginRes.data.errmsg : "获取二维码失败";
+      throw new Error(`无法获取钉钉扫码链接（${errmsg}）。`);
+    }
+
+    const deviceCode = typeof beginRes.data.device_code === "string" ? beginRes.data.device_code.trim() : "";
+    const verificationUri = typeof beginRes.data.verification_uri_complete === "string"
+      ? beginRes.data.verification_uri_complete.trim()
+      : (typeof beginRes.data.verification_uri === "string" ? beginRes.data.verification_uri.trim() : "");
+    if (!deviceCode || !verificationUri) {
+      throw new Error("钉钉扫码接口返回缺少授权二维码信息。");
+    }
+
+    const expiresInRaw = Number(beginRes.data.expires_in ?? 600);
+    const expiresInSeconds = Number.isFinite(expiresInRaw) && expiresInRaw > 0 ? Math.min(expiresInRaw, 7200) : 600;
+    const intervalRaw = Number(beginRes.data.interval ?? 3);
+    const intervalSeconds = Number.isFinite(intervalRaw) && intervalRaw >= 2 ? Math.min(intervalRaw, 30) : 3;
+    const userCode = typeof beginRes.data.user_code === "string" && beginRes.data.user_code.trim()
+      ? beginRes.data.user_code.trim()
+      : undefined;
+
+    const sessionId = randomUUID();
+    this.sessions.set(sessionId, {
+      sessionId,
+      platform: "dingtalk",
+      deviceCode,
+      baseUrl: DINGTALK_REGISTRATION_BASE,
+      isLark: false,
+      switchedToLark: false,
+      intervalSeconds,
+      expiresAt: Date.now() + expiresInSeconds * 1000,
+    });
+
+    return {
+      sessionId,
+      platform: "dingtalk",
+      verificationUri,
+      ...(userCode ? { userCode } : {}),
+      expiresInSeconds,
+      intervalSeconds,
+    };
+  }
+
+  async poll(
+    input: QrOnboardingPollInput,
+    upsertConnector: (payload: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>,
+  ): Promise<QrOnboardingPollResult> {
+    const session = this.sessions.get(input.sessionId);
+    if (!session) {
+      return { status: "expired", error: "二维码已失效，请重新生成。" };
+    }
+    if (Date.now() >= session.expiresAt) {
+      this.sessions.delete(session.sessionId);
+      return { status: "expired", error: "二维码已过期，请刷新重新扫码。" };
+    }
+
+    if (session.platform === "feishu") {
+      return this.pollFeishu(session, input, upsertConnector);
+    }
+    return this.pollDingtalk(session, input, upsertConnector);
+  }
+
+  private async pollFeishu(
+    session: QrOnboardingSession,
+    input: QrOnboardingPollInput,
+    upsertConnector: (payload: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>,
+  ): Promise<QrOnboardingPollResult> {
+    const pollOnce = async (baseUrl: string) => fetchJsonSafe(
+      this.fetchImpl,
+      `${baseUrl}/oauth/v1/app/registration`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          action: "poll",
+          device_code: session.deviceCode,
+        }).toString(),
+      },
+    );
+
+    let res = await pollOnce(session.baseUrl);
+    const userInfo = res.data.user_info && typeof res.data.user_info === "object"
+      ? (res.data.user_info as Record<string, unknown>)
+      : undefined;
+    if (userInfo?.tenant_brand === "lark" && !session.switchedToLark) {
+      session.isLark = true;
+      session.switchedToLark = true;
+      session.baseUrl = LARK_ACCOUNTS_BASE;
+      res = await pollOnce(session.baseUrl);
+    }
+
+    const clientId = typeof res.data.client_id === "string" ? res.data.client_id.trim() : "";
+    const clientSecret = typeof res.data.client_secret === "string" ? res.data.client_secret.trim() : "";
+    if (clientId && clientSecret) {
+      this.sessions.delete(session.sessionId);
+      const finalUserInfo = res.data.user_info && typeof res.data.user_info === "object"
+        ? (res.data.user_info as Record<string, unknown>)
+        : userInfo;
+      const isLark = session.isLark || finalUserInfo?.tenant_brand === "lark";
+      const openDomain = isLark ? "https://open.larksuite.com" : "https://open.feishu.cn";
+      const ownerOpenId = typeof finalUserInfo?.open_id === "string" && finalUserInfo.open_id.trim()
+        ? finalUserInfo.open_id.trim()
+        : undefined;
+      const defaultLabel = `${input.agentName?.trim() || "伙伴"} · ${isLark ? "Lark" : "飞书"}`;
+      const record = await upsertConnector({
+        agentId: input.agentId,
+        platform: "feishu",
+        identityKind: "bot",
+        label: input.label?.trim() || defaultLabel,
+        enabled: true,
+        externalAppId: clientId,
+        config: {
+          domain: openDomain,
+          ...(ownerOpenId ? { ownerCanonicalIds: [ownerOpenId] } : {}),
+        },
+        secrets: { appSecret: clientSecret },
+        modes: ["interactive", "observe_and_digest"],
+        scope: {
+          allowDm: true,
+          dmPolicy: ownerOpenId ? "owner_only" : "open",
+          ownerCanonicalIds: ownerOpenId ? [ownerOpenId] : [],
+          groupPolicy: "mention_only",
+          allowChatIds: [],
+        },
+        outboundPolicy: "require_approval",
+        relayPolicy: {
+          allowInternalCollab: true,
+          allowInGroupRelay: true,
+          maxGroupRelayHops: 2,
+        },
+        triagePolicy: {
+          enabled: true,
+          notifyOnUrgency: "P1",
+          urgentKeywords: [],
+        },
+      });
+      return {
+        status: "success",
+        record,
+        ...(ownerOpenId ? { ownerOpenId } : {}),
+        domain: openDomain,
+      };
+    }
+
+    const errCode = typeof res.data.error === "string" ? res.data.error : "";
+    if (errCode === "authorization_pending" || (!errCode && res.status < 400)) {
+      return { status: "pending", intervalSeconds: session.intervalSeconds };
+    }
+    if (errCode === "slow_down") {
+      session.intervalSeconds = Math.min(session.intervalSeconds + 5, 30);
+      return { status: "pending", intervalSeconds: session.intervalSeconds };
+    }
+    if (errCode === "access_denied") {
+      this.sessions.delete(session.sessionId);
+      return { status: "denied", error: "已在手机端取消授权。" };
+    }
+    if (errCode === "expired_token") {
+      this.sessions.delete(session.sessionId);
+      return { status: "expired", error: "二维码已过期，请刷新重新扫码。" };
+    }
+
+    const errDesc = typeof res.data.error_description === "string" && res.data.error_description.trim()
+      ? res.data.error_description.trim()
+      : (errCode || "授权未能完成，请重试或改用手动填写凭证。");
+    this.sessions.delete(session.sessionId);
+    return { status: "failed", error: errDesc };
+  }
+
+  private async pollDingtalk(
+    session: QrOnboardingSession,
+    input: QrOnboardingPollInput,
+    upsertConnector: (payload: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>,
+  ): Promise<QrOnboardingPollResult> {
+    const res = await fetchJsonSafe(this.fetchImpl, `${session.baseUrl}/app/registration/poll`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device_code: session.deviceCode }),
+    });
+
+    if (res.status >= 400 || Number(res.data.errcode) !== 0) {
+      // Transient API hiccup: let caller keep polling until expiry
+      return { status: "pending", intervalSeconds: session.intervalSeconds };
+    }
+
+    const rawStatus = typeof res.data.status === "string" ? res.data.status.trim().toUpperCase() : "";
+    if (rawStatus === "WAITING" || !rawStatus) {
+      return { status: "pending", intervalSeconds: session.intervalSeconds };
+    }
+    if (rawStatus === "SUCCESS") {
+      const clientId = typeof res.data.client_id === "string" ? res.data.client_id.trim() : "";
+      const clientSecret = typeof res.data.client_secret === "string" ? res.data.client_secret.trim() : "";
+      if (!clientId || !clientSecret) {
+        this.sessions.delete(session.sessionId);
+        return { status: "failed", error: "授权成功但未返回有效凭证，请重试。" };
+      }
+      this.sessions.delete(session.sessionId);
+      const defaultLabel = `${input.agentName?.trim() || "伙伴"} · 钉钉`;
+      const record = await upsertConnector({
+        agentId: input.agentId,
+        platform: "dingtalk",
+        identityKind: "bot",
+        label: input.label?.trim() || defaultLabel,
+        enabled: true,
+        externalAppId: clientId,
+        config: {},
+        secrets: { clientSecret },
+        modes: ["interactive", "observe_and_digest"],
+        scope: {
+          allowDm: true,
+          dmPolicy: "open",
+          ownerCanonicalIds: [],
+          groupPolicy: "mention_only",
+          allowChatIds: [],
+        },
+        outboundPolicy: "require_approval",
+        relayPolicy: {
+          allowInternalCollab: true,
+          allowInGroupRelay: true,
+          maxGroupRelayHops: 2,
+        },
+        triagePolicy: {
+          enabled: true,
+          notifyOnUrgency: "P1",
+          urgentKeywords: [],
+        },
+      });
+      return { status: "success", record };
+    }
+    if (rawStatus === "EXPIRED") {
+      this.sessions.delete(session.sessionId);
+      return { status: "expired", error: "二维码已过期，请刷新重新扫码。" };
+    }
+    this.sessions.delete(session.sessionId);
+    const failReason = typeof res.data.fail_reason === "string" && res.data.fail_reason.trim()
+      ? res.data.fail_reason.trim()
+      : "钉钉扫码授权失败，请重试或改用手动填写凭证。";
+    return { status: "failed", error: failReason };
+  }
+}

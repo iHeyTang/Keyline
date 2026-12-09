@@ -30,6 +30,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
 } from "./protocol.ts";
 import { accumulateUsage, mergeUsage } from "./execution-trace.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
+import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
 import { platformDisplayName } from "./connectors/outbound-renderer.ts";
 import type {
   ConnectorPlatform,
@@ -287,6 +288,7 @@ export class AgentEngine {
   private readonly orchestrator: TeamOrchestrator;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
+  private readonly qrOnboarding = new QrOnboardingService();
   private readonly pendingExternalMeta = new Map<string, ExternalRunMeta>();
   private readonly externalRunMeta = new Map<string, ExternalRunMeta>();
   private lastConnection?: Connection;
@@ -591,6 +593,26 @@ export class AgentEngine {
       }
       case "connector_test": {
         return this.connectors.testConnector(args as Parameters<ConnectorManager["testConnector"]>[0]);
+      }
+      case "connector_qr_begin": {
+        const platform = args.platform === "feishu" || args.platform === "dingtalk" ? args.platform : null;
+        if (!platform) throw new Error("当前平台不支持扫码快速接入。");
+        const feishuRegion = args.feishuRegion === "lark" ? "lark" : "feishu";
+        return this.qrOnboarding.begin({ platform, feishuRegion });
+      }
+      case "connector_qr_poll": {
+        const sessionId = validation(args.sessionId, "扫码会话标识", 120);
+        const agentId = validation(args.agentId, "伙伴标识", 120);
+        const agent = this.store.workspace.getAgent(agentId);
+        const label = typeof args.label === "string" && args.label.trim() ? args.label.trim().slice(0, 80) : undefined;
+        return this.qrOnboarding.poll(
+          { sessionId, agentId: agent.id, agentName: agent.name, ...(label ? { label } : {}) },
+          async (payload) => {
+            const saved = await this.connectors.upsertPartnerConnector(payload);
+            this.publish(this.snapshot());
+            return saved;
+          },
+        );
       }
       case "connector_sync_now": {
         const bindingId = validation(args.bindingId, "连接绑定标识", 120);
