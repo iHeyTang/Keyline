@@ -1,8 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, posix } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, posix, relative } from "node:path";
 import { promisify } from "node:util";
 import type {
   CuratedSkillRepo,
@@ -17,6 +17,7 @@ import {
   parseSkillFrontmatterPreview,
   type AgentSkill,
   type SkillStore,
+  type SkillUpstreamSourceInput,
 } from "./skills.ts";
 
 const execFileAsync = promisify(execFile);
@@ -803,5 +804,131 @@ export class SkillSyncService {
     }
 
     return { updatedIds, skippedLocalModified, errors };
+  }
+
+  /**
+   * Automatically recognizes if a locally imported skill folder originated from GitHub / Git:
+   * 1. Embedded `.keyline-source.json`
+   * 2. Folder (or symlink target) inside a Git clone with a remote `origin`
+   * 3. Vercel `skills` CLI lockfile (`~/.agents/.skill-lock.json` or sibling `.skill-lock.json`)
+   */
+  async detectLocalGitProvenance(
+    skillId: string,
+    sourceDir: string,
+    installedPackageDir: string,
+  ): Promise<SkillUpstreamSourceInput | null> {
+    if (!sourceDir || !existsSync(sourceDir)) return null;
+    const contentHash = computeSkillPackageContentHash(installedPackageDir);
+
+    // 1. Embedded .keyline-source.json
+    const sourceJsonPath = join(sourceDir, ".keyline-source.json");
+    if (existsSync(sourceJsonPath)) {
+      try {
+        const raw = JSON.parse(readFileSync(sourceJsonPath, "utf8")) as Record<string, unknown>;
+        if (typeof raw.repoUrl === "string" && typeof raw.installedTreeSha === "string") {
+          const parsed = parseGitSkillLocation(raw.repoUrl, { allowFileScheme: this.allowFileScheme });
+          return {
+            kind: parsed.kind,
+            repoUrl: parsed.repoUrl,
+            repoSlug: parsed.repoSlug,
+            ref: typeof raw.ref === "string" && raw.ref.trim() ? raw.ref.trim() : "main",
+            subpath: typeof raw.subpath === "string" ? raw.subpath : "",
+            installedTreeSha: raw.installedTreeSha,
+            installedCommitSha: typeof raw.installedCommitSha === "string" ? raw.installedCommitSha : raw.installedTreeSha,
+            installedContentHash: contentHash,
+            license: typeof raw.license === "string" ? raw.license : undefined,
+          };
+        }
+      } catch { /* fallback to git detection */ }
+    }
+
+    // 2. Folder (or symlink target) sits inside a Git repository with an origin remote
+    try {
+      const realDir = realpathSync(sourceDir);
+      const repoRoot = (await runGit(["-C", realDir, "rev-parse", "--show-toplevel"], { timeoutMs: 5_000 })).trim();
+      if (repoRoot) {
+        const originUrl = (await runGit(["-C", realDir, "remote", "get-url", "origin"], { timeoutMs: 5_000 })).trim();
+        if (originUrl) {
+          const parsed = parseGitSkillLocation(originUrl, { allowFileScheme: this.allowFileScheme });
+          let branch = "main";
+          try {
+            const sym = (await runGit(["-C", realDir, "symbolic-ref", "--short", "HEAD"], { timeoutMs: 5_000 })).trim();
+            if (sym) branch = sym;
+          } catch {
+            // Detached HEAD fallback
+          }
+          const relRaw = relative(realpathSync(repoRoot), realDir).replaceAll("\\", "/");
+          const subpath = relRaw === "." ? "" : relRaw.replace(/^\/+|\/+$/g, "");
+          const treeExpr = subpath ? `HEAD:${subpath}` : "HEAD^{tree}";
+          const treeSha = (await runGit(["-C", realDir, "rev-parse", "--verify", treeExpr], { timeoutMs: 5_000 })).trim();
+          const logArgs = ["-C", realDir, "log", "-1", "--format=%H%x1f%cI%x1f%s", "HEAD"];
+          if (subpath) logArgs.push("--", subpath);
+          const logOut = (await runGit(logArgs, { timeoutMs: 5_000 })).trim();
+          const [commitSha = treeSha, updatedAt = "", commitMessage = ""] = logOut.split("\x1f");
+          return {
+            kind: parsed.kind,
+            repoUrl: parsed.repoUrl,
+            repoSlug: parsed.repoSlug,
+            ref: branch,
+            subpath,
+            installedTreeSha: treeSha,
+            installedCommitSha: commitSha,
+            installedCommitMessage: commitMessage || undefined,
+            installedUpdatedAt: updatedAt || undefined,
+            installedContentHash: contentHash,
+          };
+        }
+      }
+    } catch {
+      // Not inside a git repo with an origin remote
+    }
+
+    // 3. Vercel `skills` CLI lockfile (~/.agents/.skill-lock.json or parent .skill-lock.json)
+    const lockCandidates = [
+      join(dirname(sourceDir), "..", ".skill-lock.json"),
+      join(homedir(), ".agents", ".skill-lock.json"),
+    ];
+    for (const lockPath of lockCandidates) {
+      if (!existsSync(lockPath)) continue;
+      try {
+        const parsedLock = JSON.parse(readFileSync(lockPath, "utf8")) as {
+          skills?: Record<string, { sourceUrl?: string; skillPath?: string; skillFolderHash?: string }>;
+        };
+        const entry = parsedLock?.skills?.[skillId];
+        if (!entry?.sourceUrl || !entry.skillFolderHash) continue;
+        const parsed = parseGitSkillLocation(entry.sourceUrl, { allowFileScheme: this.allowFileScheme });
+        const rawPath = (entry.skillPath ?? "").replaceAll("\\", "/");
+        const subpath = rawPath.toLowerCase().endsWith("/skill.md")
+          ? posix.dirname(rawPath)
+          : rawPath.replace(/^\/+|\/+$/g, "");
+        return {
+          kind: parsed.kind,
+          repoUrl: parsed.repoUrl,
+          repoSlug: parsed.repoSlug,
+          ref: parsed.ref ?? "main",
+          subpath: subpath === "." ? "" : subpath,
+          installedTreeSha: entry.skillFolderHash,
+          installedCommitSha: entry.skillFolderHash,
+          installedContentHash: contentHash,
+        };
+      } catch { /* ignore malformed lockfile */ }
+    }
+
+    return null;
+  }
+
+  async attachDetectedLocalProvenance(skillId: string, sourceDir: string): Promise<AgentSkill | undefined> {
+    const skill = this.store.get(skillId);
+    if (!skill?.packageDir) return skill;
+    try {
+      const detected = await this.detectLocalGitProvenance(skillId, sourceDir, skill.packageDir);
+      if (detected) {
+        this.store.setUpstreamSource(skillId, detected);
+        return this.store.get(skillId);
+      }
+    } catch {
+      // Non-fatal: keep skill without upstream tracking
+    }
+    return skill;
   }
 }

@@ -230,6 +230,7 @@ test("SkillStore seeds the 8 bundled curated GitHub skills with provenance and r
   }
 
   const skillCreator = store.get("skill-creator");
+  assert.equal(skillCreator.name, "技能创建器");
   assert.ok(skillCreator.fileCount >= 10);
   assert.ok(skillCreator.resourceSummary.scripts >= 5);
   assert.equal(skillCreator.upstream?.repoSlug, "anthropics/skills");
@@ -238,6 +239,7 @@ test("SkillStore seeds the 8 bundled curated GitHub skills with provenance and r
   assert.equal(skillCreator.upstream?.updateAvailable, false);
 
   const security = store.get("security-best-practices");
+  assert.equal(security.name, "安全最佳实践");
   assert.ok(security.resourceSummary.references >= 5);
   assert.equal(security.upstream?.repoSlug, "openai/skills");
 
@@ -248,4 +250,53 @@ test("SkillStore seeds the 8 bundled curated GitHub skills with provenance and r
   const storeReloaded = new SkillStore(db, managedDir, { curatedSkillsDir: curatedDir });
   storeReloaded.initialize();
   assert.equal(storeReloaded.get("writing-guidelines"), undefined);
+});
+
+test("attachDetectedLocalProvenance automatically recognizes GitHub/Git origin from locally imported folders", async (t) => {
+  const root = tempDir(t, "keyline-local-git-skill-");
+  const remoteBare = join(root, "remote.git");
+  const localClone = join(root, "local-clone");
+  const managedDir = join(root, "managed");
+  const cacheDir = join(root, "cache");
+
+  mkdirSync(remoteBare, { recursive: true });
+  git(remoteBare, ["init", "--bare", "--initial-branch=main"]);
+  git(root, ["clone", remoteBare, localClone]);
+  git(localClone, ["checkout", "-B", "main"]);
+
+  const skillDir = join(localClone, "skills", "local-tracked");
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(join(skillDir, "SKILL.md"), skillDoc("local-tracked", "本地追踪技能", "Cloned locally", "Version 1"));
+  git(localClone, ["add", "-A"]);
+  git(localClone, ["commit", "-m", "init local tracked skill"]);
+  git(localClone, ["push", "-u", "origin", "main"]);
+
+  // Point clone's origin to file:// URL so offline checkForUpdates works cleanly
+  const remoteUrl = pathToFileURL(remoteBare).href;
+  git(localClone, ["remote", "set-url", "origin", remoteUrl]);
+
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const store = new SkillStore(db, managedDir);
+  store.initialize();
+  const sync = new SkillSyncService(store, cacheDir, { allowFileScheme: true });
+
+  // Import as a plain local directory (NOT via GitHub URL)
+  const imported = store.importDirectory(skillDir, false);
+  const attached = await sync.attachDetectedLocalProvenance(imported.id, skillDir);
+  assert.ok(attached?.upstream, "should auto-detect git provenance from local folder");
+  assert.equal(attached.upstream.repoUrl, remoteUrl);
+  assert.equal(attached.upstream.subpath, "skills/local-tracked");
+  assert.equal(attached.upstream.updateAvailable, false);
+  assert.equal(attached.upstream.localModified, false);
+
+  // Push v2 upstream -> checkForUpdates automatically detects it
+  writeFileSync(join(skillDir, "SKILL.md"), skillDoc("local-tracked", "本地追踪技能", "Cloned locally", "Version 2"));
+  git(localClone, ["add", "-A"]);
+  git(localClone, ["commit", "-m", "feat: update local tracked skill to v2"]);
+  git(localClone, ["push", "origin", "main"]);
+
+  const check = await sync.checkForUpdates({ force: true });
+  assert.deepEqual(check.outdatedIds, ["local-tracked"]);
+  assert.equal(store.get("local-tracked").upstream?.updateAvailable, true);
 });

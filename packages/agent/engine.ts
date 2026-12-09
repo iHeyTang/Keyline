@@ -599,11 +599,13 @@ export class AgentEngine {
       case "skill_import_dir": {
         const dirPath = validation(args.dirPath, "技能文件夹路径", 2_048);
         const imported = this.store.skills.importDirectory(dirPath, args.replace === true);
-        if (!("conflict" in imported)) {
-          this.syncAllAgentsForSkill(imported.id);
+        if ("conflict" in imported) return imported;
+        return this.store.skillSync.attachDetectedLocalProvenance(imported.id, dirPath).then((finalSkill) => {
+          const saved = finalSkill ?? imported;
+          this.syncAllAgentsForSkill(saved.id);
           this.publish(this.snapshot());
-        }
-        return imported;
+          return saved;
+        });
       }
       case "skill_scaffold": {
         const id = validation(args.id, "技能标识", 64);

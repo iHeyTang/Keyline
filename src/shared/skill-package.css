@@ -3,55 +3,46 @@
 }
 
 .skill-pkg-modal.skill-pkg-modal-wide {
-  --keyline-modal-width: 760px;
+  --keyline-modal-width: 740px;
 }
 
-.skill-pkg-meta-bar {
+.skill-pkg-meta-line {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
   margin-block-end: 10px;
 }
 
-.skill-pkg-badge {
+.skill-pkg-meta-text {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+}
+
+.skill-pkg-pill {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  padding: 2px 7px;
+  padding: 1px 7px;
   border-radius: 999px;
   background: var(--keyline-surface-control);
   box-shadow: inset 0 0 0 0.5px var(--keyline-surface-border);
   color: var(--keyline-text-secondary);
-  font-size: 11px;
-  line-height: 1.35;
-  white-space: nowrap;
+  font-size: 10.5px;
+  line-height: 1.4;
 }
 
-.skill-pkg-badge-id {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-.skill-pkg-badge-res {
-  color: var(--keyline-text-primary);
-}
-
-.skill-pkg-badge-exec {
-  color: var(--keyline-accent);
-}
-
-.skill-pkg-badge-update {
-  background: color-mix(in srgb, var(--keyline-accent) 14%, transparent);
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent) 34%, transparent);
-  color: var(--keyline-accent);
-}
-
-.skill-pkg-badge-warn {
+.skill-pkg-pill-warn {
   background: color-mix(in srgb, #f59e0b 14%, transparent);
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, #f59e0b 35%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, #f59e0b 32%, transparent);
   color: color-mix(in srgb, #d97706 78%, var(--keyline-text-primary));
 }
 
-.skill-pkg-upstream {
+.skill-pkg-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -60,64 +51,38 @@
   margin-block-end: 10px;
   border: 0.5px solid var(--keyline-surface-border);
   border-radius: 9px;
-  background: color-mix(in srgb, var(--keyline-surface-control) 55%, transparent);
 }
 
-.skill-pkg-upstream.is-outdated {
-  border-color: color-mix(in srgb, var(--keyline-accent) 32%, transparent);
+.skill-pkg-banner.is-update {
+  border-color: color-mix(in srgb, var(--keyline-accent) 30%, transparent);
   background: color-mix(in srgb, var(--keyline-accent) 7%, var(--keyline-surface-card));
 }
 
-.skill-pkg-upstream-copy {
+.skill-pkg-banner.is-error {
+  border-color: color-mix(in srgb, #dc2626 28%, transparent);
+  background: color-mix(in srgb, #dc2626 6%, var(--keyline-surface-card));
+}
+
+.skill-pkg-banner-copy {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   min-inline-size: 0;
   flex: 1;
 }
 
-.skill-pkg-upstream-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.skill-pkg-upstream-repo {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
-  font-weight: 500;
+.skill-pkg-banner-title {
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
   color: var(--keyline-text-primary);
 }
 
-.skill-pkg-upstream-meta,
-.skill-pkg-upstream-checked {
-  font-size: 11px;
-  color: var(--keyline-text-secondary);
-}
-
-.skill-pkg-upstream-commit {
+.skill-pkg-banner-sub {
   font-size: 11.5px;
-  color: var(--keyline-text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.skill-pkg-upstream-err {
-  font-size: 11px;
-  color: var(--keyline-error, #d93025);
-}
-
-.skill-pkg-dir {
-  margin-inline-start: auto;
-  max-inline-size: 260px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--keyline-text-secondary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .skill-pkg-body {
@@ -131,7 +96,7 @@
 }
 
 .skill-pkg-body-split {
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: 212px minmax(0, 1fr);
 }
 
 .skill-pkg-tree {
@@ -140,7 +105,7 @@
   gap: 2px;
   padding: 6px;
   border-inline-end: 0.5px solid var(--keyline-surface-border);
-  background: color-mix(in srgb, var(--keyline-surface-sidebar) 65%, transparent);
+  background: color-mix(in srgb, var(--keyline-surface-sidebar) 60%, transparent);
   overflow: auto;
   scrollbar-width: thin;
 }
@@ -161,11 +126,11 @@
 }
 
 .skill-pkg-file:hover {
-  background: color-mix(in srgb, var(--keyline-text-primary) 6%, transparent);
+  background: color-mix(in srgb, var(--keyline-text-primary) 5%, transparent);
 }
 
 .skill-pkg-file.is-active {
-  background: color-mix(in srgb, var(--keyline-accent) 14%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 13%, transparent);
   color: var(--keyline-accent);
 }
 
@@ -175,12 +140,12 @@
   border-radius: 4px;
   font-size: 10px;
   line-height: 1.3;
-  background: color-mix(in srgb, var(--keyline-text-primary) 7%, transparent);
+  background: color-mix(in srgb, var(--keyline-text-primary) 6%, transparent);
   color: var(--keyline-text-secondary);
 }
 
 .skill-pkg-file.is-active .skill-pkg-file-kind {
-  background: color-mix(in srgb, var(--keyline-accent) 18%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
   color: var(--keyline-accent);
 }
 
@@ -214,7 +179,7 @@
   gap: 8px;
   padding: 8px 12px;
   border-block-end: 0.5px solid var(--keyline-surface-border);
-  background: color-mix(in srgb, var(--keyline-surface-control) 50%, transparent);
+  background: color-mix(in srgb, var(--keyline-surface-control) 45%, transparent);
 }
 
 .skill-pkg-preview-title {
@@ -350,5 +315,5 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
