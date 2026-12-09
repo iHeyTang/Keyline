@@ -14,6 +14,7 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
 import { DeskHeader } from "./DeskHeader";
+import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
   DecisionCard, MATTER_PHASE_META, type CliLogEntry,
@@ -146,36 +147,51 @@ export function MatterXrayView({
   const [draggingRail, setDraggingRail] = useState(false);
   const railRef = useRef<HTMLElement>(null);
   const railDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const [threadLayoutRef, threadLayoutWidth] = useContainerWidth<HTMLDivElement>();
+
+  const taskPaneLayout = useMemo(
+    () => solveSplitPaneWidths({
+      containerWidth: threadLayoutWidth,
+      centerMin: 360,
+      right: {
+        open: taskRailOpen && !docSidebarOpen && !workspaceFullscreen,
+        desired: taskRailWidth,
+        min: 280,
+        max: 760,
+      },
+    }),
+    [threadLayoutWidth, taskRailOpen, docSidebarOpen, workspaceFullscreen, taskRailWidth],
+  );
 
   const setTaskRailVisible = useCallback((open: boolean) => {
     setTaskRailOpen(open);
+    if (open) setDocSidebarOpen(false);
     if (!open) setWorkspaceFullscreen(false);
     try { localStorage.setItem("keyline.paperclip.taskRailOpen", open ? "1" : "0"); } catch { /* ignore */ }
   }, []);
 
   const updateTaskRailWidth = useCallback((nextWidth: number) => {
-    const clamped = Math.round(Math.max(280, Math.min(760, nextWidth)));
+    const clamped = Math.round(Math.max(280, Math.min(taskPaneLayout.maxRight, nextWidth)));
     setTaskRailWidth(clamped);
     try { localStorage.setItem("keyline.paperclip.taskRailWidth", String(clamped)); } catch { /* ignore */ }
-  }, []);
+  }, [taskPaneLayout.maxRight]);
 
   const handleRailResizeDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    const current = railRef.current?.getBoundingClientRect().width ?? taskRailWidth;
+    const current = railRef.current?.getBoundingClientRect().width ?? taskPaneLayout.rightWidth;
     railDragRef.current = { startX: e.clientX, startWidth: current };
     setDraggingRail(true);
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
-  }, [taskRailWidth]);
+  }, [taskPaneLayout.rightWidth]);
 
   const handleRailResizeMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = railDragRef.current;
     if (!drag) return;
-    const maxW = Math.max(360, Math.min(760, Math.round(window.innerWidth * 0.62)));
-    const next = Math.round(Math.max(260, Math.min(maxW, drag.startWidth + (drag.startX - e.clientX))));
+    const next = Math.round(Math.max(280, Math.min(taskPaneLayout.maxRight, drag.startWidth + (drag.startX - e.clientX))));
     updateTaskRailWidth(next);
-  }, [updateTaskRailWidth]);
+  }, [taskPaneLayout.maxRight, updateTaskRailWidth]);
 
   const finishRailResize = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     if (!railDragRef.current) return;
@@ -385,31 +401,33 @@ export function MatterXrayView({
         )}
         sidePane={{
           open: workspaceFullscreen || (taskRailOpen && !docSidebarOpen),
-          width: taskRailWidth,
+          width: taskPaneLayout.rightWidth,
           fullscreen: workspaceFullscreen,
           resizing: draggingRail,
           onSlotChange: setTaskWsHeaderSlotEl,
         }}
         pinnedActions={(
-          <Tooltip content={taskRailOpen || workspaceFullscreen ? "收起侧栏" : "展开侧栏"} placement="down" renderAnchor={(props) => (
+          <Tooltip content={(taskRailOpen && !docSidebarOpen) || workspaceFullscreen ? "收起侧栏" : "展开侧栏"} placement="down" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
               className="pp-topbar-icon-btn"
-              data-active={(taskRailOpen || workspaceFullscreen) || undefined}
-              aria-pressed={taskRailOpen || workspaceFullscreen}
-              aria-label={taskRailOpen || workspaceFullscreen ? "收起右侧栏" : "展开右侧栏"}
+              data-active={((taskRailOpen && !docSidebarOpen) || workspaceFullscreen) || undefined}
+              aria-pressed={(taskRailOpen && !docSidebarOpen) || workspaceFullscreen}
+              aria-label={(taskRailOpen && !docSidebarOpen) || workspaceFullscreen ? "收起右侧栏" : "展开右侧栏"}
               onClick={() => {
                 if (workspaceFullscreen) {
                   setWorkspaceFullscreen(false);
                   setTaskRailVisible(false);
+                } else if (docSidebarOpen) {
+                  setTaskRailVisible(true);
                 } else {
                   setTaskRailVisible(!taskRailOpen);
                 }
               }}
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                {(taskRailOpen || workspaceFullscreen) && (
+                {((taskRailOpen && !docSidebarOpen) || workspaceFullscreen) && (
                   <path d="M10.25 3.4h1.3c1.05 0 1.55.45 1.55 1.55v6.1c0 1.1-.5 1.55-1.55 1.55h-1.3V3.4Z" fill="currentColor" fillOpacity="0.16" stroke="none" />
                 )}
                 <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
@@ -423,9 +441,10 @@ export function MatterXrayView({
       <div className="pp-xray-split-wrap" data-doc-open={docSidebarOpen || undefined}>
         <section className="pp-xray-shell" aria-label={`任务详情：${matter.task.title}`}>
           <div
+            ref={threadLayoutRef}
             className="pp-xray-thread-layout"
-            data-rail-open={taskRailOpen || undefined}
-            style={{ "--pp-task-rail-width": `${taskRailWidth}px` } as CSSProperties}
+            data-rail-open={(taskRailOpen && !docSidebarOpen) || undefined}
+            style={{ "--pp-task-rail-width": `${taskPaneLayout.rightWidth}px` } as CSSProperties}
           >
             {/* Main Column: Unified Conversational Task Thread + Composer */}
             <div className="pp-task-thread-col">
@@ -788,9 +807,9 @@ export function MatterXrayView({
             {/* Right Properties Rail: Task Info, Optional Subtasks List, Workspace & Deliverables */}
             <div
               className="pp-task-rail-drawer"
-              data-open={taskRailOpen || undefined}
+              data-open={(taskRailOpen && !docSidebarOpen) || undefined}
               data-resizing={draggingRail || undefined}
-              aria-hidden={!taskRailOpen || undefined}
+              aria-hidden={!(taskRailOpen && !docSidebarOpen) || undefined}
             >
             <aside ref={railRef} className="pp-task-props-rail" aria-label="任务信息与工作区">
               <div

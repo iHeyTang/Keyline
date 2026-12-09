@@ -1,0 +1,168 @@
+import { useCallback, useEffect, useState } from "react";
+
+export interface SplitPaneSpec {
+  open: boolean;
+  desired: number;
+  min: number;
+  max: number;
+}
+
+export interface SplitPaneLayoutInput {
+  containerWidth: number;
+  centerMin: number;
+  left?: SplitPaneSpec;
+  right?: SplitPaneSpec;
+}
+
+export interface SplitPaneLayoutResult {
+  leftWidth: number;
+  rightWidth: number;
+  maxLeft: number;
+  maxRight: number;
+  centerWidth: number;
+  canFitBoth: boolean;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
+/**
+ * Solves live widths for 2-pane or 3-pane split layouts while strictly protecting
+ * every visible pane's minimum width (especially the primary center content pane).
+ */
+export function solveSplitPaneWidths(input: SplitPaneLayoutInput): SplitPaneLayoutResult {
+  const { containerWidth, centerMin, left, right } = input;
+  const baseLeft = left ? Math.round(clamp(left.desired, left.min, left.max)) : 0;
+  const baseRight = right ? Math.round(clamp(right.desired, right.min, right.max)) : 0;
+
+  if (!Number.isFinite(containerWidth) || containerWidth <= 0) {
+    return {
+      leftWidth: baseLeft,
+      rightWidth: baseRight,
+      maxLeft: left?.max ?? 0,
+      maxRight: right?.max ?? 0,
+      centerWidth: centerMin,
+      canFitBoth: true,
+    };
+  }
+
+  const totalWidth = Math.round(containerWidth);
+  const budget = Math.max(0, totalWidth - centerMin);
+  const canFitBoth = !left || !right || totalWidth >= left.min + centerMin + right.min;
+
+  const leftOpen = Boolean(left?.open);
+  const rightOpen = Boolean(right?.open);
+
+  let leftWidth = baseLeft;
+  let rightWidth = baseRight;
+  let maxLeft = left ? Math.round(Math.min(left.max, Math.max(left.min, budget))) : 0;
+  let maxRight = right ? Math.round(Math.min(right.max, Math.max(right.min, budget))) : 0;
+
+  if (left && leftOpen && right && rightOpen) {
+    const minSum = left.min + right.min;
+    if (baseLeft + baseRight <= budget) {
+      leftWidth = baseLeft;
+      rightWidth = baseRight;
+    } else if (budget >= minSum) {
+      const leftExtra = Math.max(0, baseLeft - left.min);
+      const rightExtra = Math.max(0, baseRight - right.min);
+      const totalExtra = leftExtra + rightExtra;
+      const availableExtra = budget - minSum;
+      if (totalExtra > 0) {
+        leftWidth = Math.round(left.min + (leftExtra / totalExtra) * availableExtra);
+        leftWidth = Math.round(clamp(leftWidth, left.min, Math.min(left.max, budget - right.min)));
+        rightWidth = Math.round(clamp(budget - leftWidth, right.min, right.max));
+      } else {
+        leftWidth = left.min;
+        rightWidth = right.min;
+      }
+    } else {
+      // Extreme narrow container where both minimums + centerMin exceed totalWidth:
+      // still protect centerMin by scaling both rails proportionally within budget.
+      const ratio = minSum > 0 ? budget / minSum : 0;
+      leftWidth = Math.max(0, Math.floor(left.min * ratio));
+      rightWidth = Math.max(0, budget - leftWidth);
+    }
+
+    maxLeft = budget >= minSum
+      ? Math.round(clamp(budget - rightWidth, left.min, left.max))
+      : leftWidth;
+    maxRight = budget >= minSum
+      ? Math.round(clamp(budget - leftWidth, right.min, right.max))
+      : rightWidth;
+  } else if (left && leftOpen) {
+    if (budget >= left.min) {
+      maxLeft = Math.round(Math.min(left.max, budget));
+      leftWidth = Math.round(clamp(baseLeft, left.min, maxLeft));
+    } else {
+      maxLeft = budget;
+      leftWidth = Math.min(baseLeft, budget);
+    }
+    if (right) {
+      maxRight = Math.round(Math.min(right.max, Math.max(right.min, budget - leftWidth)));
+    }
+  } else if (right && rightOpen) {
+    if (budget >= right.min) {
+      maxRight = Math.round(Math.min(right.max, budget));
+      rightWidth = Math.round(clamp(baseRight, right.min, maxRight));
+    } else {
+      maxRight = budget;
+      rightWidth = Math.min(baseRight, budget);
+    }
+    if (left) {
+      maxLeft = Math.round(Math.min(left.max, Math.max(left.min, budget - rightWidth)));
+    }
+  }
+
+  const occupied = (leftOpen ? leftWidth : 0) + (rightOpen ? rightWidth : 0);
+  const centerWidth = Math.max(0, totalWidth - occupied);
+
+  return {
+    leftWidth,
+    rightWidth,
+    maxLeft,
+    maxRight,
+    centerWidth,
+    canFitBoth,
+  };
+}
+
+export function useContainerWidth<T extends HTMLElement = HTMLDivElement>(): [(el: T | null) => void, number] {
+  const [element, setElement] = useState<T | null>(null);
+  const [width, setWidth] = useState(0);
+
+  const ref = useCallback((node: T | null) => {
+    setElement(node);
+  }, []);
+
+  useEffect(() => {
+    if (!element) return;
+
+    const measure = () => {
+      const next = Math.round(element.getBoundingClientRect().width);
+      if (next > 0) {
+        setWidth((curr) => (curr === next ? curr : next));
+      }
+    };
+
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      const next = rect ? Math.round(rect.width) : Math.round(element.getBoundingClientRect().width);
+      if (next > 0) {
+        setWidth((curr) => (curr === next ? curr : next));
+      }
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+
+  return [ref, width];
+}

@@ -11,6 +11,7 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
 import { DeskHeader } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
+import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { DecisionCard } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { CopyActionIcon } from "./RunExecutionTrace";
@@ -99,6 +100,21 @@ export function InboxView({
   const listRail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.inboxRailOpen",
   });
+  const [inboxLayoutRef, inboxLayoutWidth] = useContainerWidth<HTMLDivElement>();
+
+  const inboxPaneLayout = useMemo(
+    () => solveSplitPaneWidths({
+      containerWidth: inboxLayoutWidth,
+      centerMin: 400,
+      left: {
+        open: listRail.open,
+        desired: listRail.width,
+        min: 200,
+        max: 420,
+      },
+    }),
+    [inboxLayoutWidth, listRail.open, listRail.width],
+  );
 
   const agentsById = useMemo(
     () => new Map(agents.map((a) => [a.id, a])),
@@ -279,10 +295,12 @@ export function InboxView({
         )}
       />
 
-      <div className="pp-inbox-layout">
+      <div ref={inboxLayoutRef} className="pp-inbox-layout">
         <DeskListSidebar
           open={listRail.open}
-          width={listRail.width}
+          width={inboxPaneLayout.leftWidth}
+          minWidth={200}
+          maxWidth={inboxPaneLayout.maxLeft}
           resizing={listRail.resizing}
           onResizeWidth={listRail.setWidth}
           onResetWidth={listRail.resetWidth}
