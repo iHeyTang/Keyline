@@ -208,10 +208,12 @@ export function PartnerConnectorsSection({
   agentId,
   agentName,
   onOpenChannel,
+  onCountChange,
 }: {
   agentId?: string;
   agentName: string;
   onOpenChannel?: (channelId: string) => void;
+  onCountChange?: (count: number) => void;
 }) {
   const [records, setRecords] = useState<PartnerConnectorRecord[]>([]);
   const [threads, setThreads] = useState<PartnerChannelThreadItem[]>([]);
@@ -237,12 +239,14 @@ export function PartnerConnectorsSection({
         workspaceRpc<PartnerConnectorRecord[]>("connectors_list", { agentId }).catch(() => []),
         workspaceRpc<PartnerChannelThreadItem[]>("connector_channels_list", { agentId }).catch(() => []),
       ]);
-      setRecords(Array.isArray(list) ? list : []);
+      const nextRecords = Array.isArray(list) ? list : [];
+      setRecords(nextRecords);
+      onCountChange?.(nextRecords.length);
       setThreads(Array.isArray(chanList) ? chanList.filter((c) => c.platform !== "desktop") : []);
     } finally {
       setLoading(false);
     }
-  }, [agentId]);
+  }, [agentId, onCountChange]);
 
   useEffect(() => {
     void loadData();

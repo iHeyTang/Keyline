@@ -274,6 +274,98 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
   );
 }
 
+type PartnerSettingSectionId =
+  | "general"
+  | "prompt"
+  | "capabilities"
+  | "connectors"
+  | "workspace"
+  | "context";
+
+interface PartnerSettingNavItem {
+  id: PartnerSettingSectionId;
+  label: string;
+  subtitle: string;
+}
+
+const SETTING_NAV_GROUPS: ReadonlyArray<{
+  group: string;
+  items: readonly PartnerSettingNavItem[];
+}> = [
+  {
+    group: "基础设定",
+    items: [
+      { id: "general", label: "基本与引擎", subtitle: "设置伙伴名称、角色定位、职责简介以及所用的执行引擎与模型" },
+      { id: "prompt", label: "专属提示词", subtitle: "定义伙伴的思考方式、沟通风格、专业视角与输出边界" },
+    ],
+  },
+  {
+    group: "能力与连接",
+    items: [
+      { id: "capabilities", label: "技能与工具", subtitle: "按需挂载共享技能（Skills）、Keyline 工具扩展、外部 MCP 与协作权限" },
+      { id: "connectors", label: "外部平台连接", subtitle: "将该伙伴接入飞书、钉钉或 Reddit，各渠道独立成对话并共享长期记忆" },
+    ],
+  },
+  {
+    group: "运行与交互",
+    items: [
+      { id: "workspace", label: "工作区与记忆", subtitle: "控制本地文件隔离边界、记忆读写策略与默认工作目录" },
+      { id: "context", label: "快捷呼出", subtitle: "配置在系统任意位置右键选中文本、代码或文件时快捷唤起此伙伴" },
+    ],
+  },
+];
+
+const SETTING_SECTION_META: Record<PartnerSettingSectionId, PartnerSettingNavItem> = Object.fromEntries(
+  SETTING_NAV_GROUPS.flatMap((g) => g.items.map((item) => [item.id, item])),
+) as Record<PartnerSettingSectionId, PartnerSettingNavItem>;
+
+function renderSettingSectionIcon(id: PartnerSettingSectionId) {
+  switch (id) {
+    case "general":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="5.2" r="2.7" />
+          <path d="M2.8 13.4c.7-2.4 2.7-3.8 5.2-3.8s4.5 1.4 5.2 3.8" />
+        </svg>
+      );
+    case "prompt":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 4h10M3 8h7M3 12h9" />
+        </svg>
+      );
+    case "capabilities":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.3" y="2.3" width="4.6" height="4.6" rx="1.1" />
+          <rect x="9.1" y="2.3" width="4.6" height="4.6" rx="1.1" />
+          <rect x="2.3" y="9.1" width="4.6" height="4.6" rx="1.1" />
+          <rect x="9.1" y="9.1" width="4.6" height="4.6" rx="1.1" />
+        </svg>
+      );
+    case "connectors":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6.4 9.6 9.6 6.4" />
+          <path d="M7.2 4.4 8.6 3a2.6 2.6 0 0 1 3.7 3.7l-1.4 1.4" />
+          <path d="M8.8 11.6 7.4 13a2.6 2.6 0 0 1-3.7-3.7l1.4-1.4" />
+        </svg>
+      );
+    case "workspace":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M2.2 4.5a1.5 1.5 0 0 1 1.5-1.5h2.6l1.3 1.4h4.7a1.5 1.5 0 0 1 1.5 1.5v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5Z" />
+        </svg>
+      );
+    case "context":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8.7 2.2 4.2 8.7h3.6l-.5 5.1 4.5-6.5H8.2l.5-5.1Z" />
+        </svg>
+      );
+  }
+}
+
 export interface PartnerSavePayload {
   existing?: AgentProfile;
   draft: {
@@ -364,8 +456,9 @@ export function PartnerSettingsView({
   );
   const [selectedId, setSelectedId] = useState<string>(() => initialAgent?.id ?? "");
   const [creating, setCreating] = useState<boolean>(() => Boolean(startInCreateMode) || agents.length === 0);
+  const [activeSection, setActiveSection] = useState<PartnerSettingSectionId>("general");
   const [activePresetId, setActivePresetId] = useState<string>("blank");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [connectorCount, setConnectorCount] = useState<number>(0);
   const [draft, setDraft] = useState<PartnerDraft>(() => (
     !startInCreateMode && initialAgent
       ? draftFromAgent(initialAgent, defaultProviderId)
@@ -378,6 +471,7 @@ export function PartnerSettingsView({
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [removing, setRemoving] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const stageScrollRef = useRef<HTMLDivElement>(null);
 
   // Shared catalogs (Skills, Keyline Tools, External MCP Servers) & Workspace info
   const [catalogSkills, setCatalogSkills] = useState<CatalogSkillSummary[]>([]);
@@ -443,6 +537,7 @@ export function PartnerSettingsView({
   useEffect(() => {
     if (creating || !selectedAgent) {
       setWorkspaceInfo(null);
+      setConnectorCount(0);
       return;
     }
     let cancelled = false;
@@ -452,6 +547,13 @@ export function PartnerSettingsView({
       })
       .catch(() => {
         if (!cancelled) setWorkspaceInfo(null);
+      });
+    void workspaceRpc<unknown[]>("connectors_list", { agentId: selectedAgent.id })
+      .then((list) => {
+        if (!cancelled) setConnectorCount(Array.isArray(list) ? list.length : 0);
+      })
+      .catch(() => {
+        if (!cancelled) setConnectorCount(0);
       });
     return () => { cancelled = true; };
   }, [creating, selectedAgent?.id, selectedAgent?.updatedAt]);
@@ -528,15 +630,56 @@ export function PartnerSettingsView({
   );
   const isDirty = creating ? draft.name.trim().length > 0 : !sameDraft(draft, baselineDraft);
 
-  const filteredAgents = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return agents;
-    return agents.filter((a) => (
-      a.name.toLowerCase().includes(q)
-      || (a.roleTitle ?? "").toLowerCase().includes(q)
-      || (a.description ?? "").toLowerCase().includes(q)
-    ));
-  }, [agents, searchQuery]);
+  const sectionDirty = useMemo<Record<PartnerSettingSectionId, boolean>>(() => {
+    if (creating) {
+      return {
+        general: false,
+        prompt: draft.systemPrompt.trim().length > 0,
+        capabilities: draft.skillIds.length > 0 || draft.mcpServerIds.length > 0,
+        connectors: false,
+        workspace: draft.defaultCwd.trim().length > 0,
+        context: draft.ruleEnabled,
+      };
+    }
+    return {
+      general: (
+        draft.name !== baselineDraft.name
+        || draft.roleTitle !== baselineDraft.roleTitle
+        || draft.description !== baselineDraft.description
+        || draft.providerId !== baselineDraft.providerId
+        || draft.cliModel !== baselineDraft.cliModel
+      ),
+      prompt: draft.systemPrompt !== baselineDraft.systemPrompt,
+      capabilities: (
+        draft.mcpTeam !== baselineDraft.mcpTeam
+        || draft.mcpExtensions !== baselineDraft.mcpExtensions
+        || draft.mcpPartnerAdmin !== baselineDraft.mcpPartnerAdmin
+        || !sameStringList(draft.skillIds, baselineDraft.skillIds)
+        || !sameStringList(draft.extensionIds, baselineDraft.extensionIds)
+        || !sameStringList(draft.mcpServerIds, baselineDraft.mcpServerIds)
+      ),
+      connectors: false,
+      workspace: (
+        draft.workspacePolicy !== baselineDraft.workspacePolicy
+        || draft.memoryMode !== baselineDraft.memoryMode
+        || draft.defaultCwd !== baselineDraft.defaultCwd
+      ),
+      context: (
+        draft.ruleEnabled !== baselineDraft.ruleEnabled
+        || draft.ruleExtensions !== baselineDraft.ruleExtensions
+        || draft.ruleKeywords !== baselineDraft.ruleKeywords
+        || draft.ruleActionLabel !== baselineDraft.ruleActionLabel
+        || draft.rulePromptTemplate !== baselineDraft.rulePromptTemplate
+        || draft.ruleResources.length !== baselineDraft.ruleResources.length
+        || draft.ruleResources.some((r, idx) => r !== baselineDraft.ruleResources[idx])
+      ),
+    };
+  }, [baselineDraft, creating, draft]);
+
+  const handleSelectSection = useCallback((next: PartnerSettingSectionId) => {
+    setActiveSection(next);
+    stageScrollRef.current?.scrollTo({ top: 0 });
+  }, []);
 
   const selectedProvider = providersById.get(draft.providerId);
   const hasValidProvider = Boolean(selectedProvider);
@@ -932,17 +1075,171 @@ export function PartnerSettingsView({
     }
   };
 
+  const activeSectionMeta = SETTING_SECTION_META[activeSection];
+  const capabilityCount = draft.skillIds.length + draft.mcpServerIds.length;
+  const navBadges: Partial<Record<PartnerSettingSectionId, string>> = {
+    ...(capabilityCount > 0 ? { capabilities: String(capabilityCount) } : {}),
+    ...(connectorCount > 0 ? { connectors: String(connectorCount) } : {}),
+    ...(draft.ruleEnabled ? { context: "已开" } : {}),
+  };
+
+  const settingsNavRail = (
+    <aside className="pp-chat-sessions-pane pp-partner-nav-pane" aria-label="伙伴设置分组">
+      <div className="pp-partner-nav-identity">
+        <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
+          <span>
+            {creating
+              ? (draft.name.trim() ? draft.name.trim().slice(0, 1) : "+")
+              : (selectedAgent ? agentCode(selectedAgent) : "AI")}
+          </span>
+          {!creating && selectedAgent && (
+            <span className="pp-conv-dot" data-state={selectedStatus} />
+          )}
+        </span>
+        <div className="pp-partner-nav-id-copy">
+          <span className="pp-partner-nav-id-name">
+            {creating ? (draft.name.trim() || "新建伙伴") : (draft.name.trim() || selectedAgent?.name || "伙伴")}
+          </span>
+          <span className="pp-partner-nav-id-sub">
+            {creating
+              ? (selectedProvider ? runtimeShortLabel(selectedProvider) : "选择执行引擎")
+              : `${selectedAgent?.roleTitle ? `${selectedAgent.roleTitle} · ` : ""}${runtimeShortLabel(selectedProviderLive)}`}
+          </span>
+        </div>
+        {!creating && selectedAgent && (
+          <div className="pp-header-more" ref={moreMenuRef}>
+            <button
+              type="button"
+              className="pp-topbar-icon-btn pp-partner-nav-more-btn"
+              data-active={moreMenuOpen || undefined}
+              aria-label="更多伙伴操作"
+              title="更多操作"
+              aria-haspopup="menu"
+              aria-expanded={moreMenuOpen}
+              onClick={() => {
+                setMoreMenuOpen((open) => !open);
+                setConfirmRemove(false);
+              }}
+            >
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <circle cx="8" cy="4.25" r="1.05" />
+                <circle cx="8" cy="8" r="1.05" />
+                <circle cx="8" cy="11.75" r="1.05" />
+              </svg>
+            </button>
+            {moreMenuOpen && (
+              <div className="pp-header-menu pp-partner-more-menu pp-partner-nav-menu" role="menu" aria-label="伙伴操作">
+                {confirmRemove ? (
+                  <div className="pp-partner-remove-confirm">
+                    <span className="pp-header-menu-title">确认移除「{selectedAgent.name}」？</span>
+                    <span className="pp-header-menu-sub">历史对话与记忆仍会安全保留。</span>
+                    <div className="pp-partner-remove-btns">
+                      <Button variant="text" size="small" disabled={removing} onClick={() => setConfirmRemove(false)}>
+                        取消
+                      </Button>
+                      <Button variant="glass" size="small" data-destructive="" disabled={removing}
+                        onClick={() => { void handleConfirmRemove(); }}>
+                        {removing ? "移除中…" : "确认移除"}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="pp-header-menu-item"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenNewTask(selectedAgent.id);
+                      }}
+                    >
+                      <span className="pp-header-menu-copy">
+                        <span className="pp-header-menu-title">派发新任务</span>
+                        <span className="pp-header-menu-sub">将后台事项直接指派给此伙伴</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="pp-header-menu-item"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onViewPartnerTasks(selectedAgent.id);
+                      }}
+                    >
+                      <span className="pp-header-menu-copy">
+                        <span className="pp-header-menu-title">查看参与的任务</span>
+                        <span className="pp-header-menu-sub">在「任务」页按此伙伴筛选</span>
+                      </span>
+                      {selectedMatterCount > 0 && (
+                        <span className="pp-header-menu-badge">{selectedMatterCount}</span>
+                      )}
+                    </button>
+                    <div className="pp-header-menu-sep" role="separator" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="pp-header-menu-item pp-header-menu-item-danger"
+                      onClick={() => setConfirmRemove(true)}
+                    >
+                      <span className="pp-header-menu-copy">
+                        <span className="pp-header-menu-title">移除伙伴</span>
+                        <span className="pp-header-menu-sub">从当前空间归档，不再参与协作</span>
+                      </span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <nav className="pp-chat-rail-scroll pp-partner-nav-scroll" aria-label="设置分组导航">
+        {SETTING_NAV_GROUPS.map((group) => (
+          <div key={group.group} className="pp-conv-group">
+            <div className="pp-rail-group-head">
+              <span>{group.group}</span>
+            </div>
+            {group.items.map((item) => {
+              const isActive = activeSection === item.id;
+              const badge = navBadges[item.id];
+              const dirty = sectionDirty[item.id];
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="pp-partner-nav-item"
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={() => handleSelectSection(item.id)}
+                >
+                  <span className="pp-partner-nav-icon">{renderSettingSectionIcon(item.id)}</span>
+                  <span className="pp-partner-nav-label">{item.label}</span>
+                  <span className="pp-partner-nav-trail">
+                    {dirty && <span className="pp-partner-nav-dirty" title="有未保存更改" aria-hidden="true" />}
+                    {badge && <span className="pp-partner-nav-badge">{badge}</span>}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
+    </aside>
+  );
+
   const stageNode = (
         <section className="pp-partner-stage" aria-label={creating ? "新建伙伴" : `${selectedAgent?.name ?? "伙伴"}设定`}>
-          <div className="pp-partner-scroll">
+          <div className="pp-partner-scroll" ref={stageScrollRef}>
             <form className="pp-partner-sheet" onSubmit={(e) => { void handleSubmit(e); }}>
-              {/* Hero Header */}
-              {creating ? (
-                <div className="pp-partner-create-head">
-                  <div>
-                    <h2 className="pp-partner-hero-name">新建伙伴</h2>
-                    <p className="pp-partner-hero-sub">选择模板快速起手，或按需自由定制身份、引擎与提示词。</p>
-                  </div>
+              {/* Active Section Header */}
+              <div className="pp-partner-section-banner">
+                <div className="pp-partner-section-banner-copy">
+                  <h2 className="pp-partner-hero-name">{activeSectionMeta.label}</h2>
+                  <p className="pp-partner-hero-sub">{activeSectionMeta.subtitle}</p>
+                </div>
+                {creating && activeSection === "general" && (
                   <div className="pp-partner-presets" role="group" aria-label="快捷模板">
                     {PARTNER_PRESETS.map((preset) => (
                       <button
@@ -956,216 +1253,105 @@ export function PartnerSettingsView({
                       </button>
                     ))}
                   </div>
-                </div>
-              ) : selectedAgent ? (
-                <div className="pp-partner-hero">
-                  <div className="pp-partner-hero-lead">
-                    <span className="pp-partner-hero-avatar" aria-hidden="true">
-                      <span>{agentCode(selectedAgent)}</span>
-                      <span className="pp-conv-dot" data-state={selectedStatus} />
-                    </span>
-                    <div className="pp-partner-hero-copy">
-                      <h2 className="pp-partner-hero-name">{selectedAgent.name}</h2>
-                      <p className="pp-partner-hero-sub">
-                        {selectedAgent.roleTitle ? `${selectedAgent.roleTitle} · ` : ""}
-                        {runtimeShortLabel(selectedProviderLive)}
-                        {selectedStatus === "busy" ? " · 工作中" : selectedStatus === "offline" ? " · 引擎未就绪" : " · 就绪"}
-                        {selectedMatterCount > 0 && (
-                          <>
-                            {" · "}
-                            <button
-                              type="button"
-                              className="pp-partner-hero-sub-link"
-                              onClick={() => onViewPartnerTasks(selectedAgent.id)}
-                            >
-                              {selectedMatterCount} 项任务 ›
-                            </button>
-                          </>
-                        )}
-                      </p>
+                )}
+              </div>
+
+              {/* Section 1 & 2: 基本与引擎 */}
+              {activeSection === "general" && (
+                <>
+                  <div className="pp-set-section">
+                    <div className="pp-set-section-head">
+                      <h3>基本资料</h3>
                     </div>
-                  </div>
-                  <div className="pp-partner-hero-actions">
-                    <button
-                      type="button"
-                      className="pp-btn-primary"
-                      onClick={() => (embedded && onClose ? onClose() : onOpenAgentChat(selectedAgent.id))}
-                    >
-                      {embedded ? "返回对话" : "开始对话"}
-                    </button>
-                    <Button variant="glass" onClick={() => onOpenNewTask(selectedAgent.id)}>
-                      派发任务
-                    </Button>
-                    <div className="pp-header-more" ref={moreMenuRef}>
-                      <button
-                        type="button"
-                        className="pp-topbar-icon-btn"
-                        data-active={moreMenuOpen || undefined}
-                        aria-label="更多操作"
-                        title="更多操作"
-                        aria-haspopup="menu"
-                        aria-expanded={moreMenuOpen}
-                        onClick={() => {
-                          setMoreMenuOpen((open) => !open);
-                          setConfirmRemove(false);
-                        }}
-                      >
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                          <circle cx="8" cy="4.25" r="1.05" />
-                          <circle cx="8" cy="8" r="1.05" />
-                          <circle cx="8" cy="11.75" r="1.05" />
-                        </svg>
-                      </button>
-                      {moreMenuOpen && (
-                        <div className="pp-header-menu pp-partner-more-menu" role="menu" aria-label="伙伴操作">
-                          {confirmRemove ? (
-                            <div className="pp-partner-remove-confirm">
-                              <span className="pp-header-menu-title">确认移除「{selectedAgent.name}」？</span>
-                              <span className="pp-header-menu-sub">历史对话与记忆仍会安全保留。</span>
-                              <div className="pp-partner-remove-btns">
-                                <Button variant="text" size="small" disabled={removing} onClick={() => setConfirmRemove(false)}>
-                                  取消
-                                </Button>
-                                <Button variant="glass" size="small" data-destructive="" disabled={removing}
-                                  onClick={() => { void handleConfirmRemove(); }}>
-                                  {removing ? "移除中…" : "确认移除"}
-                                </Button>
-                              </div>
-                            </div>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="pp-header-menu-item"
-                                onClick={() => {
-                                  setMoreMenuOpen(false);
-                                  onViewPartnerTasks(selectedAgent.id);
-                                }}
-                              >
-                                <span className="pp-header-menu-copy">
-                                  <span className="pp-header-menu-title">查看参与的任务</span>
-                                  <span className="pp-header-menu-sub">在「任务」页按此伙伴筛选</span>
-                                </span>
-                                {selectedMatterCount > 0 && (
-                                  <span className="pp-header-menu-badge">{selectedMatterCount}</span>
-                                )}
-                              </button>
-                              <div className="pp-header-menu-sep" role="separator" />
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="pp-header-menu-item pp-header-menu-item-danger"
-                                onClick={() => setConfirmRemove(true)}
-                              >
-                                <span className="pp-header-menu-copy">
-                                  <span className="pp-header-menu-title">移除伙伴</span>
-                                  <span className="pp-header-menu-sub">从当前空间归档，不再参与协作</span>
-                                </span>
-                              </button>
-                            </>
-                          )}
+                    <div className="pp-set-card">
+                      <div className="pp-set-row">
+                        <label className="pp-set-label" htmlFor="partner-name">名称</label>
+                        <input
+                          id="partner-name"
+                          type="text"
+                          className="pp-set-input"
+                          required
+                          autoFocus={creating}
+                          value={draft.name}
+                          placeholder="自由起名，如：幕僚长、代码伙伴…"
+                          onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
+                        />
+                      </div>
+                      <div className="pp-set-row">
+                        <label className="pp-set-label" htmlFor="partner-role">角色定位</label>
+                        <input
+                          id="partner-role"
+                          type="text"
+                          className="pp-set-input"
+                          value={draft.roleTitle}
+                          placeholder="可选，如 Chief of Staff"
+                          onChange={(e) => setDraft((prev) => ({ ...prev, roleTitle: e.target.value }))}
+                        />
+                      </div>
+                      <div className="pp-set-row pp-set-row-stack">
+                        <div className="pp-set-row-stack-head">
+                          <label className="pp-set-label" htmlFor="partner-desc">职责简介</label>
+                          <span className="pp-set-hint">派发任务未指定对象时据此自动匹配</span>
                         </div>
-                      )}
+                        <textarea
+                          id="partner-desc"
+                          className="pp-set-textarea"
+                          rows={2}
+                          value={draft.description}
+                          placeholder="简单描述这位伙伴擅长处理哪类事务…"
+                          onChange={(e) => setDraft((prev) => ({ ...prev, description: e.target.value }))}
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
-              ) : null}
 
-              {/* Section 1: 基本资料 */}
-              <div className="pp-set-section">
-                <div className="pp-set-section-head">
-                  <h3>基本资料</h3>
-                </div>
-                <div className="pp-set-card">
-                  <div className="pp-set-row">
-                    <label className="pp-set-label" htmlFor="partner-name">名称</label>
-                    <input
-                      id="partner-name"
-                      type="text"
-                      className="pp-set-input"
-                      required
-                      autoFocus={creating}
-                      value={draft.name}
-                      placeholder="自由起名，如：幕僚长、代码伙伴…"
-                      onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
-                    />
-                  </div>
-                  <div className="pp-set-row">
-                    <label className="pp-set-label" htmlFor="partner-role">角色定位</label>
-                    <input
-                      id="partner-role"
-                      type="text"
-                      className="pp-set-input"
-                      value={draft.roleTitle}
-                      placeholder="可选，如 Chief of Staff"
-                      onChange={(e) => setDraft((prev) => ({ ...prev, roleTitle: e.target.value }))}
-                    />
-                  </div>
-                  <div className="pp-set-row pp-set-row-stack">
-                    <div className="pp-set-row-stack-head">
-                      <label className="pp-set-label" htmlFor="partner-desc">职责简介</label>
-                      <span className="pp-set-hint">派发任务未指定对象时据此自动匹配</span>
+                  <div className="pp-set-section">
+                    <div className="pp-set-section-head">
+                      <h3>引擎与模型</h3>
                     </div>
-                    <textarea
-                      id="partner-desc"
-                      className="pp-set-textarea"
-                      rows={2}
-                      value={draft.description}
-                      placeholder="简单描述这位伙伴擅长处理哪类事务…"
-                      onChange={(e) => setDraft((prev) => ({ ...prev, description: e.target.value }))}
-                    />
+                    <div className="pp-set-card">
+                      <RuntimeEngineModelField
+                        providers={externalProviders}
+                        providerId={draft.providerId}
+                        modelId={draft.cliModel}
+                        probingCli={probingCli}
+                        onDiscoverCli={onDiscoverCli}
+                        onChange={(nextProviderId, nextModelId) => {
+                          setDraft((prev) => ({
+                            ...prev,
+                            providerId: nextProviderId,
+                            cliModel: nextModelId,
+                          }));
+                        }}
+                      />
+                    </div>
                   </div>
-                </div>
-              </div>
-
-              {/* Section 2: 引擎与模型 */}
-              <div className="pp-set-section">
-                <div className="pp-set-section-head">
-                  <h3>引擎与模型</h3>
-                </div>
-                <div className="pp-set-card">
-                  <RuntimeEngineModelField
-                    providers={externalProviders}
-                    providerId={draft.providerId}
-                    modelId={draft.cliModel}
-                    probingCli={probingCli}
-                    onDiscoverCli={onDiscoverCli}
-                    onChange={(nextProviderId, nextModelId) => {
-                      setDraft((prev) => ({
-                        ...prev,
-                        providerId: nextProviderId,
-                        cliModel: nextModelId,
-                      }));
-                    }}
-                  />
-                </div>
-              </div>
+                </>
+              )}
 
               {/* Section 3: 专属角色提示词 */}
-              <div className="pp-set-section">
-                <div className="pp-set-section-head">
-                  <h3>专属提示词</h3>
-                  <span className="pp-set-hint">决定伙伴的思考方式、语气与输出边界</span>
+              {activeSection === "prompt" && (
+                <div className="pp-set-section">
+                  <div className="pp-set-card pp-set-card-editor">
+                    <textarea
+                      id="partner-prompt"
+                      className="pp-set-prompt"
+                      rows={14}
+                      value={draft.systemPrompt}
+                      placeholder="定义这位伙伴的身份、沟通风格与执行原则…"
+                      onChange={(e) => setDraft((prev) => ({ ...prev, systemPrompt: e.target.value }))}
+                    />
+                  </div>
                 </div>
-                <div className="pp-set-card pp-set-card-editor">
-                  <textarea
-                    id="partner-prompt"
-                    className="pp-set-prompt"
-                    rows={6}
-                    value={draft.systemPrompt}
-                    placeholder="定义这位伙伴的身份、沟通风格与执行原则…"
-                    onChange={(e) => setDraft((prev) => ({ ...prev, systemPrompt: e.target.value }))}
-                  />
-                </div>
-              </div>
+              )}
 
               {/* Section 4: 能力、技能与工具 */}
-              <div className="pp-set-section">
-                <div className="pp-set-section-head">
-                  <h3>能力、技能与工具</h3>
-                  <span className="pp-set-hint">技能、工具与外部 MCP 均为共享目录，各伙伴按需勾选</span>
-                </div>
+              {activeSection === "capabilities" && (
+                <div className="pp-set-section">
+                  <div className="pp-set-section-head">
+                    <h3>能力、技能与工具</h3>
+                    <span className="pp-set-hint">技能、工具与外部 MCP 均为共享目录，各伙伴按需勾选</span>
+                  </div>
                 <div className="pp-set-card">
                   {/* Shared Skills */}
                   <div className="pp-set-row pp-set-row-stack">
@@ -1387,15 +1573,20 @@ export function PartnerSettingsView({
                   </div>
                 </div>
               </div>
+              )}
 
               {/* Section 5: 外部平台连接（飞书 / 钉钉 / Reddit） */}
-              <PartnerConnectorsSection
-                agentId={creating ? undefined : selectedAgent?.id}
-                agentName={draft.name.trim() || selectedAgent?.name || "伙伴"}
-                onOpenChannel={onOpenChannel}
-              />
+              {activeSection === "connectors" && (
+                <PartnerConnectorsSection
+                  agentId={creating ? undefined : selectedAgent?.id}
+                  agentName={draft.name.trim() || selectedAgent?.name || "伙伴"}
+                  onOpenChannel={onOpenChannel}
+                  onCountChange={setConnectorCount}
+                />
+              )}
 
               {/* Section 6: 工作区与记忆 */}
+              {activeSection === "workspace" && (
               <div className="pp-set-section">
                 <div className="pp-set-section-head">
                   <h3>工作区与记忆</h3>
@@ -1460,8 +1651,10 @@ export function PartnerSettingsView({
                   </div>
                 </div>
               </div>
+              )}
 
-              {/* Section 5: 系统右键呼出 */}
+              {/* Section 7: 系统右键呼出 */}
+              {activeSection === "context" && (
               <div className="pp-set-section">
                 <div className="pp-set-section-head">
                   <h3>快捷呼出</h3>
@@ -1575,6 +1768,7 @@ export function PartnerSettingsView({
                   )}
                 </div>
               </div>
+              )}
             </form>
           </div>
 
@@ -1885,6 +2079,7 @@ export function PartnerSettingsView({
   if (embedded) {
     return (
       <>
+        {settingsNavRail}
         {stageNode}
         {modalsNode}
       </>
@@ -1894,7 +2089,12 @@ export function PartnerSettingsView({
   return (
     <div className="pp-view-shell">
       <DeskHeader
-        title="伙伴"
+        leading={selectedAgent ? (
+          <Button variant="glass" onClick={() => onOpenAgentChat(selectedAgent.id)}>
+            ← 返回对话
+          </Button>
+        ) : undefined}
+        title={creating ? "新建伙伴" : `${selectedAgent?.name ?? "伙伴"} · 配置`}
         actions={(
           <Button
             variant="glass"
@@ -1907,88 +2107,7 @@ export function PartnerSettingsView({
       />
 
       <div className="pp-partner-layout">
-        <aside className="pp-partner-rail" aria-label="伙伴列表">
-          {agents.length > 4 && (
-            <div className="pp-chat-sessions-search">
-              <label className="pp-chat-search">
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                  <circle cx="7.2" cy="7.2" r="4.6" />
-                  <path d="m10.7 10.7 2.8 2.8" />
-                </svg>
-                <input
-                  type="text"
-                  value={searchQuery}
-                  aria-label="搜索伙伴"
-                  placeholder="搜索伙伴"
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    className="pp-chat-search-clear"
-                    aria-label="清空搜索"
-                    onClick={() => setSearchQuery("")}
-                  >
-                    ×
-                  </button>
-                )}
-              </label>
-            </div>
-          )}
-
-          <div className="pp-partner-rail-scroll">
-            <div className="pp-conv-group">
-              {filteredAgents.map((ag) => {
-                const p = providersById.get(ag.runtimeProviderId);
-                const busy = (activeRunCounts.byAgent[ag.id] ?? 0) > 0;
-                const dotState: "busy" | "ready" | "offline" = busy ? "busy" : p?.available ? "ready" : "offline";
-                const isSelected = !creating && selectedAgent?.id === ag.id;
-                return (
-                  <button
-                    key={ag.id}
-                    type="button"
-                    className="pp-conv-row"
-                    aria-current={isSelected ? "true" : undefined}
-                    onClick={() => handleSelectAgent(ag)}
-                  >
-                    <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                      <span>{agentCode(ag)}</span>
-                      <span className="pp-conv-dot" data-state={dotState} />
-                    </span>
-                    <span className="pp-conv-copy">
-                      <span className="pp-conv-top">
-                        <span className="pp-conv-name">{ag.name}</span>
-                      </span>
-                      <span className="pp-conv-sub">
-                        {ag.roleTitle || runtimeShortLabel(p)}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-
-              {creating && (
-                <div className="pp-conv-row pp-partner-draft-row" aria-current="true">
-                  <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                    <span>{draft.name.trim() ? draft.name.trim().slice(0, 1) : "+"}</span>
-                  </span>
-                  <span className="pp-conv-copy">
-                    <span className="pp-conv-top">
-                      <span className="pp-conv-name">{draft.name.trim() || "新伙伴"}</span>
-                    </span>
-                    <span className="pp-conv-sub">创建中…</span>
-                  </span>
-                </div>
-              )}
-
-              {agents.length > 0 && filteredAgents.length === 0 && !creating && (
-                <div className="pp-empty-note" style={{ padding: "14px 8px" }}>
-                  未找到匹配的伙伴
-                </div>
-              )}
-            </div>
-          </div>
-        </aside>
+        {settingsNavRail}
         {stageNode}
       </div>
       {modalsNode}
