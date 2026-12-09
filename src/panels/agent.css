@@ -505,6 +505,23 @@
   }
 }
 
+.agent-cmd-popover[data-placement="down"] {
+  top: calc(100% + 8px);
+  bottom: auto;
+  animation-name: agent-cmd-pop-down;
+}
+
+@keyframes agent-cmd-pop-down {
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .agent-cmd-head {
   display: flex;
   align-items: center;

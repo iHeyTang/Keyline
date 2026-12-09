@@ -358,6 +358,24 @@ test("partner creation routes to partnerAdmin and incidental single-word overlap
       "创建一个新的伙伴，专门用来 review 我的代码",
     );
     assert.equal(guarded.owner.id, chief.id);
+
+    // 5. matter_create persists uploaded attachments cleanly (supports unified task composer)
+    const attachedMatter = engine.handle("matter_create", {
+      orgId: org.id,
+      requestId: "req:matter-with-attachment",
+      title: "审查附件里的需求说明",
+      text: "请结合附件帮我拆解任务",
+      attachments: [{
+        name: "spec.txt",
+        mimeType: "text/plain",
+        base64: Buffer.from("Keyline task attachment spec", "utf8").toString("base64"),
+      }],
+    });
+    assert.equal(attachedMatter.ownerAgentId, chief.id);
+    const queued = store.background.queuedTasks(32).find((q) => q.task.id === attachedMatter.task.id);
+    assert.ok(queued);
+    assert.equal(queued.attachments.length, 1);
+    assert.equal(store.artifact(queued.attachments[0]).name, "spec.txt");
   } finally {
     engine.close();
     store.close();

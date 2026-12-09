@@ -2160,62 +2160,52 @@ button.pp-list-row[aria-selected="true"],
   cursor: pointer;
 }
 
-/* Minimalist Quick Task Modal (Single Borderless Prompt + Optional Quiet Chips) */
+/* Unified Quick Task Modal (Reuses AgentComposer with downward resource popover) */
 .pp-quick-task-modal {
-  width: min(540px, calc(100vw - 48px));
+  width: min(580px, calc(100vw - 48px));
+  overflow: visible;
 }
 
 .pp-quick-task-modal .keyline-modal-heading {
-  padding: 18px 20px 8px;
+  padding: 18px 20px 6px;
 }
 
 .pp-quick-task-modal .keyline-modal-body {
-  padding: 0 20px 14px;
+  padding: 0 18px 18px;
+  overflow: visible;
 }
 
-.pp-quick-task-modal .keyline-modal-actions {
-  padding: 10px 16px 14px 20px;
-}
-
-.pp-quick-task-form {
-  display: flex;
-  flex-direction: column;
+.pp-quick-task-modal .pp-task-composer {
+  width: 100%;
   margin: 0;
+  padding: 0;
 }
 
-.pp-quick-task-input {
-  width: 100%;
-  min-height: 112px;
-  padding: 2px 0;
-  border: 0;
-  background: transparent;
+.pp-quick-task-modal .pp-task-composer .agent-composer-box {
+  border-radius: 11px;
+  border-color: var(--pp-hairline-strong);
+  background: var(--pp-paper-bg);
+  box-shadow: none;
+  transition: border-color 110ms ease;
+}
+
+.pp-quick-task-modal .pp-task-composer .agent-composer-box:focus-within {
+  border-color: var(--keyline-text-primary);
+}
+
+.pp-quick-task-modal .pp-task-composer textarea {
+  min-height: 98px;
+  max-height: min(240px, 40vh);
+}
+
+.pp-quick-task-modal .pp-task-composer .agent-composer-attach {
+  border-radius: 999px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-quick-task-modal .pp-task-composer .agent-composer-attach:hover:not(:disabled) {
+  background: var(--pp-row-hover);
   color: var(--keyline-text-primary);
-  font-family: var(--keyline-font-sans);
-  font-size: 14px;
-  line-height: 1.65;
-  resize: none;
-  outline: none;
-  box-sizing: border-box;
-}
-
-.pp-quick-task-input::placeholder {
-  color: var(--pp-ink-faint);
-}
-
-.pp-quick-task-footer {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.pp-quick-task-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
 }
 
 .pp-quick-task-chip.keyline-select {
@@ -2224,12 +2214,9 @@ button.pp-list-row[aria-selected="true"],
   max-width: 170px;
 }
 
-.pp-quick-task-submit {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  margin-inline-start: auto;
+.pp-quick-task-modal .agent-composer-submit-label {
+  border-radius: 999px;
+  padding-inline: 14px;
 }
 
 /* ============================================================================

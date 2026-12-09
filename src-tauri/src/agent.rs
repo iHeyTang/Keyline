@@ -992,6 +992,23 @@ pub(crate) async fn agent_workspace_rpc(
     if !payload.is_object() {
         return Err("工作台请求参数必须是对象。".into());
     }
+    let mut draft_attachments: Vec<DraftAttachment> = Vec::new();
+    if static_method == "matter_create" {
+        if let Some(raw_attachments) = payload.get("attachments").cloned() {
+            if !raw_attachments.is_null() {
+                draft_attachments = serde_json::from_value(raw_attachments)
+                    .map_err(|_| "附件格式无效。".to_owned())?;
+                if draft_attachments.len() > MAX_ATTACHMENTS {
+                    return Err("一条消息最多添加 6 个附件。".into());
+                }
+                if !draft_attachments.is_empty() {
+                    let agent = window.app_handle().state::<AgentState>();
+                    let uploads = agent.uploads(&draft_attachments)?;
+                    payload["attachments"] = json!(uploads);
+                }
+            }
+        }
+    }
     if matches!(
         static_method,
         "matter_create" | "matter_instruct" | "approval_resolve"
@@ -1000,7 +1017,14 @@ pub(crate) async fn agent_workspace_rpc(
             payload["connection"] = json!(connection);
         }
     }
-    invoke(window.app_handle().clone(), static_method, payload).await
+    let result = invoke(window.app_handle().clone(), static_method, payload).await;
+    if result.is_ok() && !draft_attachments.is_empty() {
+        window
+            .app_handle()
+            .state::<AgentState>()
+            .consume_attachments(&draft_attachments);
+    }
+    result
 }
 
 fn web_link(raw: &str) -> Result<tauri::Url, String> {

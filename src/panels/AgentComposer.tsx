@@ -193,6 +193,9 @@ export function AgentComposer({
   onSearchWorkspaceFiles,
   onExecuteSlashAction,
   showCommandButtons = false,
+  popoverPlacement = "up",
+  submitLabel,
+  className,
 }: {
   draft: AgentDraft;
   onDraftChange: DraftUpdate;
@@ -217,6 +220,9 @@ export function AgentComposer({
   onSearchWorkspaceFiles?: (query: string) => Promise<WorkspaceFileEntry[]>;
   onExecuteSlashAction?: (command: ComposerSlashCommand, remainingText: string) => void | Promise<void>;
   showCommandButtons?: boolean;
+  popoverPlacement?: "up" | "down";
+  submitLabel?: string;
+  className?: string;
 }) {
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
@@ -314,15 +320,16 @@ export function AgentComposer({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         setPlusPickerOpen(false);
         composer.current?.focus({ preventScroll: true });
       }
     };
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [plusPickerOpen, composer]);
 
@@ -812,7 +819,7 @@ export function AgentComposer({
 
   return (
     <form
-      className="agent-composer"
+      className={className ? `agent-composer ${className}` : "agent-composer"}
       onSubmit={(event) => {
         event.preventDefault();
         send();
@@ -836,6 +843,7 @@ export function AgentComposer({
           <div
             ref={popoverRef}
             className="agent-cmd-popover"
+            data-placement={popoverPlacement}
             role="listbox"
             aria-label={
               paletteMode === "plus"
@@ -881,6 +889,7 @@ export function AgentComposer({
                     }
                     if (event.key === "Escape") {
                       event.preventDefault();
+                      event.stopPropagation();
                       setPlusPickerOpen(false);
                       composer.current?.focus({ preventScroll: true });
                       return;
@@ -1344,6 +1353,7 @@ export function AgentComposer({
               }
               if (event.key === "Escape") {
                 event.preventDefault();
+                event.stopPropagation();
                 setDismissedKey(triggerKey);
                 return;
               }
@@ -1452,29 +1462,42 @@ export function AgentComposer({
           <div className="agent-composer-submit">
             {runActions}
             {!showStop && (
-              <Button
-                variant="filled"
-                iconOnly
-                type="submit"
-                disabled={!canSend}
-                aria-label="发送"
-                title="回车发送 · Shift+回车换行"
-                aria-keyshortcuts="Enter"
-              >
-                <svg
-                  aria-hidden="true"
-                  width="16"
-                  height="16"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
+              submitLabel ? (
+                <Button
+                  variant="filled"
+                  type="submit"
+                  className="agent-composer-submit-label"
+                  disabled={!canSend}
+                  title="回车提交 · Shift+回车换行"
+                  aria-keyshortcuts="Enter"
                 >
-                  <path d="M8 12.5v-9m-3.5 3.5L8 3.5 11.5 7" />
-                </svg>
-              </Button>
+                  {submitLabel}
+                </Button>
+              ) : (
+                <Button
+                  variant="filled"
+                  iconOnly
+                  type="submit"
+                  disabled={!canSend}
+                  aria-label="发送"
+                  title="回车发送 · Shift+回车换行"
+                  aria-keyshortcuts="Enter"
+                >
+                  <svg
+                    aria-hidden="true"
+                    width="16"
+                    height="16"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M8 12.5v-9m-3.5 3.5L8 3.5 11.5 7" />
+                  </svg>
+                </Button>
+              )
             )}
           </div>
         </div>

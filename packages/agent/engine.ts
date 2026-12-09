@@ -1083,8 +1083,16 @@ export class AgentEngine {
           : `matter:${crypto.randomUUID()}`;
         const existing = this.store.findBackgroundRequest(requestId);
         if (existing) return this.store.getMatterXray(existing.id).matter;
-        const title = validation(args.title, "事项标题", 240).trim();
-        const text = validation(args.text, "事项说明", MAX_TEXT_BYTES).trim();
+        const text = validation(args.text, "事项说明", MAX_TEXT_BYTES, true).trim();
+        const attachments = Array.isArray(args.attachments) && args.attachments.length > 0
+          ? submissionAttachments(args.attachments as Send["attachments"], text)
+          : [];
+        if (!text && attachments.length === 0) {
+          throw new Error("请填写事项说明或添加附件。");
+        }
+        const title = typeof args.title === "string" && args.title.trim()
+          ? validation(args.title, "事项标题", 240).trim()
+          : this.taskTitle(text, attachments[0]);
         const explicitOrgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
         const explicitChannelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
         const explicitChannel = explicitChannelId ? this.store.workspace.getChannel(explicitChannelId) : undefined;
@@ -1133,6 +1141,7 @@ export class AgentEngine {
             requestId,
             title,
             text,
+            ...(attachments.length > 0 ? { attachments } : {}),
             channelId,
             assigneeAgentId: owner.id,
             ownerAgentId: owner.id,

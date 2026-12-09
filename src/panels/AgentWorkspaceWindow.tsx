@@ -289,6 +289,7 @@ export function AgentWorkspaceWindow({
   }, []);
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const taskComposerRef = useRef<HTMLTextAreaElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const chatMenuRef = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(true);
@@ -313,8 +314,8 @@ export function AgentWorkspaceWindow({
     null | { mode: "edit"; agentId: string } | { mode: "create" }
   >(null);
 
-  // Task form state
-  const [taskText, setTaskText] = useState("");
+  // Task form state (uses unified AgentDraft so task modal shares the exact same composer experience)
+  const [taskDraft, setTaskDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [taskAssigneeId, setTaskAssigneeId] = useState("");
   const [submittingTask, setSubmittingTask] = useState(false);
 
@@ -852,8 +853,14 @@ export function AgentWorkspaceWindow({
     new Map(),
   );
 
+  useLayoutEffect(() => {
+    if (modal === "task") {
+      requestAnimationFrame(() => taskComposerRef.current?.focus({ preventScroll: true }));
+    }
+  }, [modal]);
+
   useEffect(() => {
-    if (section !== "chat" || partnerConfigMode !== null) return;
+    if ((section !== "chat" || partnerConfigMode !== null) && modal !== "task") return;
     let alive = true;
     void workspaceRpc<{ id: string; name: string; description: string; enabled: boolean }[]>("skills_list")
       .then((list) => {
@@ -863,7 +870,12 @@ export function AgentWorkspaceWindow({
     return () => {
       alive = false;
     };
-  }, [section, partnerConfigMode, activeOrgId]);
+  }, [section, partnerConfigMode, activeOrgId, modal]);
+
+  const taskSlashCommands = useMemo(
+    () => BUILTIN_SLASH_COMMANDS.filter((cmd) => cmd.id === "plan" || cmd.id === "review"),
+    [],
+  );
 
   const availableComposerSkills = useMemo<ComposerSkillItem[]>(() => {
     const boundSet = new Set(primaryAgent?.skillIds ?? []);
@@ -879,9 +891,8 @@ export function AgentWorkspaceWindow({
       .sort((a, b) => Number(Boolean(b.bound)) - Number(Boolean(a.bound)) || a.name.localeCompare(b.name, "zh-CN"));
   }, [catalogSkills, primaryAgent?.skillIds]);
 
-  const handleSearchWorkspaceFiles = useCallback(
-    async (query: string): Promise<WorkspaceFileEntry[]> => {
-      const agentId = primaryAgent?.id;
+  const searchAgentWorkspaceFiles = useCallback(
+    async (agentId: string | undefined, query: string): Promise<WorkspaceFileEntry[]> => {
       if (!agentId) return [];
       const key = `${agentId}::${query.trim().toLowerCase()}`;
       const cached = workspaceFileSearchCacheRef.current.get(key);
@@ -902,7 +913,36 @@ export function AgentWorkspaceWindow({
       workspaceFileSearchCacheRef.current.set(key, { at: now, entries });
       return entries;
     },
-    [primaryAgent?.id],
+    [],
+  );
+
+  const handleSearchWorkspaceFiles = useCallback(
+    (query: string) => searchAgentWorkspaceFiles(primaryAgent?.id, query),
+    [searchAgentWorkspaceFiles, primaryAgent?.id],
+  );
+
+  const taskTargetAgent = useMemo(
+    () => (taskAssigneeId ? agentsById.get(taskAssigneeId) : undefined) ?? primaryAgent ?? secretaryAgent,
+    [taskAssigneeId, agentsById, primaryAgent, secretaryAgent],
+  );
+
+  const taskComposerSkills = useMemo<ComposerSkillItem[]>(() => {
+    const boundSet = new Set(taskTargetAgent?.skillIds ?? []);
+    return catalogSkills
+      .filter((s) => s.enabled || boundSet.has(s.id))
+      .map((s) => ({
+        id: s.id,
+        name: s.name || s.id,
+        description: s.description || "",
+        enabled: s.enabled,
+        bound: boundSet.has(s.id),
+      }))
+      .sort((a, b) => Number(Boolean(b.bound)) - Number(Boolean(a.bound)) || a.name.localeCompare(b.name, "zh-CN"));
+  }, [catalogSkills, taskTargetAgent?.skillIds]);
+
+  const handleSearchTaskWorkspaceFiles = useCallback(
+    (query: string) => searchAgentWorkspaceFiles(taskTargetAgent?.id, query),
+    [searchAgentWorkspaceFiles, taskTargetAgent?.id],
   );
 
   const executeSlashAction = async (command: ComposerSlashCommand, remainingText = "") => {
@@ -1235,7 +1275,7 @@ export function AgentWorkspaceWindow({
   };
 
   const openNewTaskModal = (assigneeId?: string, initialText = "") => {
-    setTaskText(initialText);
+    setTaskDraft({ ...emptyAgentDraft(), text: initialText });
     setTaskAssigneeId(assigneeId ?? "");
     setSubmittingTask(false);
     setModal("task");
@@ -1314,20 +1354,87 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const submitTaskForm = async (event?: FormEvent) => {
-    event?.preventDefault();
-    const text = taskText.trim();
-    if (!text || submittingTask) return;
+  const submitTaskDraft = async (submission: AgentDraft) => {
+    if (submittingTask) return;
+
+    let activeCommand = submission.command ?? null;
+    let activeSkills = [...(submission.skills ?? [])];
+    let bodyText = submission.text;
+
+    if (!activeCommand && bodyText.trim().startsWith("/")) {
+      const parsed = parseLeadingSlashInput(bodyText, taskComposerSkills, taskSlashCommands);
+      if (parsed?.kind === "builtin") {
+        if (!parsed.body && submission.attachments.length === 0) {
+          setTaskDraft((current) => ({
+            ...current,
+            text: "",
+            command: {
+              id: parsed.command.id,
+              label: parsed.command.label,
+              title: parsed.command.title,
+              placeholderHint: parsed.command.placeholderHint,
+              allowEmptyBody: parsed.command.allowEmptyBody,
+            },
+            requestId: crypto.randomUUID(),
+          }));
+          return;
+        }
+        activeCommand = {
+          id: parsed.command.id,
+          label: parsed.command.label,
+          title: parsed.command.title,
+          placeholderHint: parsed.command.placeholderHint,
+          allowEmptyBody: parsed.command.allowEmptyBody,
+        };
+        bodyText = parsed.body;
+      } else if (parsed?.kind === "skill") {
+        if (!activeSkills.some((s) => s.id === parsed.skill.id)) {
+          activeSkills.push({
+            id: parsed.skill.id,
+            name: parsed.skill.name,
+            description: parsed.skill.description,
+          });
+        }
+        if (!parsed.body && submission.attachments.length === 0) {
+          setTaskDraft((current) => ({
+            ...current,
+            text: "",
+            skills: activeSkills,
+            requestId: crypto.randomUUID(),
+          }));
+          return;
+        }
+        bodyText = parsed.body;
+      }
+    }
+
+    const composedText = composeComposerPrompt({
+      text: bodyText,
+      command: activeCommand,
+      skills: activeSkills,
+      contextRefs: submission.contextRefs,
+    });
+    if (!composedText && submission.attachments.length === 0) return;
+
+    const titleSource = bodyText.trim()
+      || submission.attachments[0]?.name
+      || submission.contextRefs?.[0]?.label
+      || activeSkills[0]?.name
+      || "新任务";
+
     setSubmittingTask(true);
     try {
+      const attachments = await encodeDraftAttachments(submission.attachments);
       const created = await workspaceRpc<MatterSummary>("matter_create", {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
-        requestId: crypto.randomUUID(),
-        title: deriveTaskTitleFromText(text),
-        text,
+        requestId: submission.requestId || crypto.randomUUID(),
+        title: deriveTaskTitleFromText(titleSource),
+        text: composedText,
+        ...(attachments.length > 0 ? { attachments } : {}),
         ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
         ...(taskAssigneeId ? { ownerAgentId: taskAssigneeId } : {}),
       });
+      setTaskDraft(emptyAgentDraft());
       setModal(null);
       setSelectedTaskId(created.task.id);
       setXrayMatterId(created.task.id);
@@ -2685,64 +2792,56 @@ export function AgentWorkspaceWindow({
         </Modal>
       )}
 
-      {/* Minimalist Quick Task Modal (Single Prompt Input + Optional Quiet Chips) */}
+      {/* Unified Quick Task Modal (Shares the exact same AgentComposer as Partner Chat) */}
       {modal === "task" && (
         <Modal
           open
           className="agent-form-modal pp-quick-task-modal"
           title="新建任务"
           onCancel={() => { if (!submittingTask) setModal(null); }}
-          actions={(
-            <div className="pp-quick-task-footer">
-              <div className="pp-quick-task-meta">
-                {activeAgents.length > 1 && (
-                  <CapsuleSelect
-                    id="task-assignee"
-                    className="pp-quick-task-chip"
-                    variant="compact"
-                    aria-label="负责伙伴"
-                    selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : "自动指派"}
-                    value={taskAssigneeId}
-                    onChange={(e) => setTaskAssigneeId(e.target.value)}
-                  >
-                    <option value="">自动指派</option>
-                    {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                  </CapsuleSelect>
-                )}
-              </div>
-              <div className="pp-quick-task-submit">
-                <Button variant="text" disabled={submittingTask} onClick={() => setModal(null)}>取消</Button>
-                <Button
-                  variant="filled"
-                  className="agent-modal-primary"
-                  disabled={submittingTask || !taskText.trim()}
-                  onClick={() => { void submitTaskForm(); }}
-                >
-                  {submittingTask ? "派发中…" : "派发任务"}
-                </Button>
-              </div>
-            </div>
-          )}
         >
-          <form className="pp-quick-task-form" onSubmit={(e) => { void submitTaskForm(e); }}>
-            <textarea
-              id="task-text"
-              className="pp-quick-task-input"
-              rows={5}
-              required
-              autoFocus
-              value={taskText}
-              placeholder="直接写下要推进的事、背景或交付要求，具体拆解与协作由伙伴自行决定…"
-              onChange={(e) => setTaskText(e.target.value)}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                  event.preventDefault();
-                  void submitTaskForm();
-                }
-              }}
-            />
-          </form>
+          <AgentComposer
+            className="pp-task-composer"
+            composer={taskComposerRef}
+            draft={taskDraft}
+            onDraftChange={setTaskDraft}
+            mentionAgents={activeAgents}
+            mentionPartnerMap={agentsById}
+            slashCommands={taskSlashCommands}
+            availableSkills={taskComposerSkills}
+            mentionDocuments={composerMentionDocs}
+            onSearchWorkspaceFiles={taskTargetAgent ? handleSearchTaskWorkspaceFiles : undefined}
+            showCommandButtons
+            popoverPlacement="down"
+            submitLabel={submittingTask ? "派发中…" : "派发任务"}
+            label="任务内容"
+            placeholder="直接写下要推进的事、背景或交付要求，输入 / 或 @ 引用伙伴、文件与技能…"
+            pending={submittingTask}
+            available={Boolean(bundle && activeAgents.length > 0 && !submittingTask)}
+            showStop={false}
+            onSubmit={submitTaskDraft}
+            onOpenTask={() => setSection("tasks")}
+            onOpenMessage={() => {}}
+            leadingAction={activeAgents.length > 1 ? (
+              <CapsuleSelect
+                id="task-assignee"
+                className="pp-quick-task-chip"
+                variant="compact"
+                aria-label="负责伙伴"
+                selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : "自动指派"}
+                value={taskAssigneeId}
+                onChange={(e) => setTaskAssigneeId(e.target.value)}
+              >
+                <option value="">自动指派</option>
+                {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </CapsuleSelect>
+            ) : undefined}
+            runActions={(
+              <Button variant="text" disabled={submittingTask} onClick={() => setModal(null)}>
+                取消
+              </Button>
+            )}
+          />
         </Modal>
       )}
 
