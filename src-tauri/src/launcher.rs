@@ -1542,10 +1542,10 @@ fn desktop_pet_resize(
     anchor_state.0.lock().unwrap().last_set_pos = settled_pos;
 
     Ok(DesktopPetResizeLayout {
-        align_x: if next_mode == "idle" {
-            "center".into()
-        } else {
+        align_x: if next_mode == "expanded" {
             align_x
+        } else {
+            "center".into()
         },
         align_y: if next_mode == "idle" {
             "bottom".into()

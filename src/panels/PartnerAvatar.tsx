@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import type { PetConfig } from "@mofli/core";
 import { createSvgRenderer } from "@mofli/core/browser";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
@@ -47,8 +47,6 @@ export interface PartnerAvatarProps {
   title?: string;
 }
 
-const CYCLING_SCENES = new Set<PartnerCompanionScene>(["thinking", "tooling", "responding"]);
-
 export function PartnerAvatar({
   agent,
   mofliConfig,
@@ -73,11 +71,12 @@ export function PartnerAvatar({
   const onTapRef = useRef(onPetTap);
   const onDblClickRef = useRef(onPetDoubleClick);
   const onDragStartRef = useRef(onWindowDragStart);
-  const [sceneStep, setSceneStep] = useState(0);
+  const agentNameRef = useRef(agent?.name);
 
   onTapRef.current = onPetTap;
   onDblClickRef.current = onPetDoubleClick;
   onDragStartRef.current = onWindowDragStart;
+  agentNameRef.current = agent?.name;
 
   const hasPartnerIdentity = Boolean(agent || mofliConfig);
   const resolvedConfig = useMemo<PetConfig | null>(
@@ -88,23 +87,16 @@ export function PartnerAvatar({
     () => (resolvedConfig ? mofliConfigKey(resolvedConfig) : ""),
     [resolvedConfig],
   );
+  const resolvedConfigRef = useRef<PetConfig | null>(resolvedConfig);
+  resolvedConfigRef.current = resolvedConfig;
 
   const live = interactive || animated;
   sceneRef.current = scene;
 
-  // Reset action variant when scene changes and gently cycle during long active phases
-  useEffect(() => {
-    setSceneStep(0);
-    if (!live || !CYCLING_SCENES.has(scene)) return;
-    const timer = window.setInterval(() => {
-      setSceneStep((n) => n + 1);
-    }, 6500);
-    return () => window.clearInterval(timer);
-  }, [live, scene]);
-
-  // Static mode: single synchronous cached SVG frame render (uses SVG <image> for tactile materials on non-xs sizes)
+  // Static mode: single synchronous cached SVG frame render (keyed strictly by configSig so re-renders never flicker)
   useLayoutEffect(() => {
-    if (live || !resolvedConfig) return;
+    const cfg = resolvedConfigRef.current;
+    if (live || !cfg || !configSig) return;
     const host = hostRef.current;
     if (!host) return;
     host.textContent = "";
@@ -116,7 +108,7 @@ export function PartnerAvatar({
     renderer.svg.style.display = "block";
     renderer.svg.style.overflow = "visible";
     try {
-      const frame = sampleMofliStaticFrame(resolvedConfig);
+      const frame = sampleMofliStaticFrame(cfg);
       renderer.render(frame);
     } catch {
       // Ignore unexpected frame issues cleanly
@@ -124,28 +116,29 @@ export function PartnerAvatar({
     return () => {
       renderer.destroy();
     };
-  }, [live, size, configSig, resolvedConfig]);
+  }, [live, size, configSig]);
 
   const hasWindowDrag = Boolean(onWindowDragStart);
   const hasDoubleClick = Boolean(onPetDoubleClick);
 
-  // Live mode (animated or interactive): mount synchronously before paint so transitions never flash blank
+  // Live mode (animated or interactive): mount synchronously keyed strictly by configSig so ticks never remount the pet
   useLayoutEffect(() => {
-    if (!live || !resolvedConfig) return;
+    const cfg = resolvedConfigRef.current;
+    if (!live || !cfg || !configSig) return;
     const host = hostRef.current;
     if (!host) return;
     host.textContent = "";
 
     const registry = getMofliRegistry();
     const initialChoreo = resolveSceneChoreography(sceneRef.current, 0);
-    const bootConfig = normalizeStaticMofliConfig(resolvedConfig);
+    const bootConfig = normalizeStaticMofliConfig(cfg);
     bootConfig.pose = { state: initialChoreo.stateIndex, expression: -1 };
 
     const gazeTarget = windowGaze
       ? window
       : (gazeContainerRef?.current ?? null);
     const surfaceMode = size === "xs" ? "none" : "image";
-    const labelName = agent?.name?.trim() || resolvedConfig.skin.name || "伙伴";
+    const labelName = agentNameRef.current?.trim() || cfg.skin.name || "伙伴";
 
     let pet: MountedMofliPet;
     try {
@@ -166,33 +159,30 @@ export function PartnerAvatar({
       return;
     }
 
-    pet.setActivity(initialChoreo.activity);
-    pet.setMood(initialChoreo.mood);
+    pet.setChoreography(initialChoreo.activity, initialChoreo.mood, initialChoreo.stateIndex);
 
     petRef.current = pet;
     return () => {
       petRef.current = null;
       pet.destroy();
     };
-  }, [live, interactive, size, configSig, resolvedConfig, agent?.name, windowGaze, gazeContainerRef, hasWindowDrag, hasDoubleClick]);
+  }, [live, interactive, size, configSig, windowGaze, gazeContainerRef, hasWindowDrag, hasDoubleClick]);
 
   // Attach gaze target once ancestor refs have committed (handles first mount when parent ref attaches after child layout effect)
   useEffect(() => {
     if (!live) return;
     const target = windowGaze ? window : (gazeContainerRef?.current ?? null);
     petRef.current?.setGazeTarget(target);
-  }, [live, windowGaze, gazeContainerRef, configSig, resolvedConfig]);
+  }, [live, windowGaze, gazeContainerRef, configSig]);
 
-  // Smoothly update choreography pose/activity/mood when scene or variant step changes
+  // Smoothly update choreography pose/activity/mood when semantic scene changes (no periodic hard restarts)
   useEffect(() => {
     if (!live) return;
     const pet = petRef.current;
     if (!pet) return;
-    const choreo = resolveSceneChoreography(scene, sceneStep);
-    pet.setActivity(choreo.activity);
-    pet.setMood(choreo.mood);
-    pet.setPose({ state: choreo.stateIndex, expression: -1 });
-  }, [live, scene, sceneStep]);
+    const choreo = resolveSceneChoreography(scene, 0);
+    pet.setChoreography(choreo.activity, choreo.mood, choreo.stateIndex);
+  }, [live, scene]);
 
   if (!hasPartnerIdentity) {
     return (
@@ -208,7 +198,7 @@ export function PartnerAvatar({
     );
   }
 
-  const choreoInfo = resolveSceneChoreography(scene, sceneStep);
+  const choreoInfo = resolveSceneChoreography(scene, 0);
 
   return (
     <span

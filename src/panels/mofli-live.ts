@@ -38,6 +38,7 @@ export interface MountedMofliPet {
   setActivity(value: Activity): void;
   setMood(value: Mood): void;
   setPose(pose: Record<string, number>): void;
+  setChoreography(activity: Activity, mood: Mood, stateIndex: number): void;
   setGazeTarget(target: HTMLElement | Window | null): void;
   nudgeTap(): void;
   destroy(): void;
@@ -69,8 +70,8 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   const renderer = createSvgRenderer(container, { surfaceMode });
   const svg = renderer.svg;
   const tactile = surfaceMode !== "none" && hasTactileMaterial(config);
-  // Tactile materials encode PNG snapshots via WebGL2; 24fps stays silky while keeping CPU cool.
-  const minFrameMs = tactile ? 42 : 0;
+  // Tactile materials encode PNG snapshots via WebGL2; 30fps stays fluid while keeping CPU cool.
+  const minFrameMs = tactile ? 33 : 0;
 
   if (interactive) {
     svg.setAttribute("role", "button");
@@ -304,6 +305,8 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
     );
   }
 
+  let lastStateIndex = typeof config.pose?.state === "number" ? config.pose.state : 0;
+
   // Wide-area cursor gaze tracking across parent chat area or entire desktop pet window
   bindGazeTarget(gazeTarget ?? null);
 
@@ -313,15 +316,21 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   return {
     setActivity(value: Activity) {
       engine.handle({ type: "activity", value }, time);
-      drawNow();
     },
     setMood(value: Mood) {
       engine.handle({ type: "mood", value }, time);
-      drawNow();
     },
     setPose(pose: Record<string, number>) {
+      if (typeof pose.state === "number") lastStateIndex = pose.state;
       engine.setPose(pose, time);
-      drawNow();
+    },
+    setChoreography(activity: Activity, mood: Mood, stateIndex: number) {
+      engine.handle({ type: "activity", value: activity }, time);
+      engine.handle({ type: "mood", value: mood }, time);
+      if (stateIndex !== lastStateIndex) {
+        lastStateIndex = stateIndex;
+        engine.setPose({ state: stateIndex, expression: -1 }, time);
+      }
     },
     setGazeTarget(target: HTMLElement | Window | null) {
       bindGazeTarget(target);
