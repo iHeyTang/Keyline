@@ -48,6 +48,7 @@ import {
 import { WorkspaceSidebar, type WorkspaceSidebarTab } from "./WorkspaceSidebar";
 import { InboxView } from "./InboxView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
+import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
 import {
   FirstAgentOnboardingStage,
   OrgEditModal,
@@ -326,6 +327,9 @@ export function AgentWorkspaceWindow({
   const [schedAgentId, setSchedAgentId] = useState("agent:general");
 
   const [pendingTarget, setPendingTarget] = useState<WorkspaceOpenTarget | null>(null);
+  const partnerListRail = useDeskListSidebar({
+    openStorageKey: "keyline.paperclip.partnerRailOpen",
+  });
   const [docSidebarOpen, setDocSidebarOpen] = useState<boolean>(() => {
     try { return localStorage.getItem("keyline.paperclip.docSidebar") === "1"; } catch { return false; }
   });
@@ -1641,6 +1645,7 @@ export function AgentWorkspaceWindow({
       } else if (key === "k") {
         event.preventDefault();
         setSection("chat");
+        partnerListRail.setOpen(true);
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
             convSearchRef.current?.focus();
@@ -1651,7 +1656,7 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
+  }, [modal, showFirstAgentOnboarding, showOrgOnboarding, setSection, partnerListRail.setOpen]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   const isOnboardingCard = showOrgOnboarding || showFirstAgentOnboarding;
@@ -1987,6 +1992,13 @@ export function AgentWorkspaceWindow({
               />
             ) : (
             <DeskHeader
+              leading={(
+                <DeskListSidebarToggle
+                  open={partnerListRail.open}
+                  onToggle={partnerListRail.toggle}
+                  label="伙伴列表"
+                />
+              )}
               title={currentChannel && isTopicChannel(currentChannel)
                 ? currentChannel.title
                 : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
@@ -2145,9 +2157,16 @@ export function AgentWorkspaceWindow({
                 />
               ) : (
               <>
-              {/* Minimalist 1:1 Chat Rail: Flat Expert List + Optional Branched Conversations */}
-              <aside className="pp-chat-sessions-pane" aria-label="伙伴与对话列表">
-                <div className="pp-chat-sessions-search">
+              {/* Unified Resizable Collapsible Partner Rail */}
+              <DeskListSidebar
+                open={partnerListRail.open}
+                width={partnerListRail.width}
+                resizing={partnerListRail.resizing}
+                onResizeWidth={partnerListRail.setWidth}
+                onResetWidth={partnerListRail.resetWidth}
+                onResizingChange={partnerListRail.setResizing}
+                ariaLabel="伙伴与对话列表"
+                header={(
                   <label className="pp-chat-search">
                     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
                       <circle cx="7.2" cy="7.2" r="4.6" />
@@ -2168,9 +2187,28 @@ export function AgentWorkspaceWindow({
                       </button>
                     )}
                   </label>
-                </div>
-
-                <div className="pp-chat-rail-scroll">
+                )}
+                footer={(activeMatterCount > 0 || inboxPendingCount > 0) ? (
+                  <button
+                    type="button"
+                    className="pp-rail-matter-btn"
+                    onClick={() => setSection(inboxPendingCount > 0 ? "inbox" : "tasks")}
+                  >
+                    <span
+                      className="pp-dot"
+                      data-state={inboxUrgentCount > 0 ? "warn" : inboxPendingCount > 0 ? "ready" : "busy"}
+                    />
+                    <span className="pp-rail-matter-text">
+                      {inboxUrgentCount > 0
+                        ? (activeMatterCount > 0 ? `${inboxUrgentCount} 项待确认 · ${activeMatterCount} 件进行中` : `${inboxUrgentCount} 项待确认`)
+                        : inboxPendingCount > 0
+                          ? (activeMatterCount > 0 ? `${inboxPendingCount} 项待验收 · ${activeMatterCount} 件进行中` : `${inboxPendingCount} 项待验收`)
+                          : `${activeMatterCount} 件任务推进中`}
+                    </span>
+                    <span className="pp-mono">→</span>
+                  </button>
+                ) : undefined}
+              >
                   <div className="pp-conv-group">
                     <div className="pp-rail-group-head">
                       <span>伙伴</span>
@@ -2307,31 +2345,7 @@ export function AgentWorkspaceWindow({
                       })}
                     </div>
                   )}
-                </div>
-
-                {(activeMatterCount > 0 || inboxPendingCount > 0) && (
-                  <div className="pp-rail-matter-foot">
-                    <button
-                      type="button"
-                      className="pp-rail-matter-btn"
-                      onClick={() => setSection(inboxPendingCount > 0 ? "inbox" : "tasks")}
-                    >
-                      <span
-                        className="pp-dot"
-                        data-state={inboxUrgentCount > 0 ? "warn" : inboxPendingCount > 0 ? "ready" : "busy"}
-                      />
-                      <span className="pp-rail-matter-text">
-                        {inboxUrgentCount > 0
-                          ? (activeMatterCount > 0 ? `${inboxUrgentCount} 项待确认 · ${activeMatterCount} 件进行中` : `${inboxUrgentCount} 项待确认`)
-                          : inboxPendingCount > 0
-                            ? (activeMatterCount > 0 ? `${inboxPendingCount} 项待验收 · ${activeMatterCount} 件进行中` : `${inboxPendingCount} 项待验收`)
-                            : `${activeMatterCount} 件任务推进中`}
-                      </span>
-                      <span className="pp-mono">→</span>
-                    </button>
-                  </div>
-                )}
-              </aside>
+              </DeskListSidebar>
 
               <div className="pp-chat-main agent-view" ref={chatMainRef}>
 
