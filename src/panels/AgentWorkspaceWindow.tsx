@@ -2299,10 +2299,17 @@ export function AgentWorkspaceWindow({
 
       {/* Artifact Preview Modal from Chat */}
       {chatPreviewArtifact && (
-        <Modal open className="agent-form-modal agent-preview-modal" title={chatPreviewArtifact.name}
+        <Modal
+          open
+          className="agent-form-modal agent-preview-modal"
+          title={chatPreviewArtifact.name}
           onCancel={() => setChatPreviewArtifact(null)}
-          actions={<Button variant="filled" onClick={() => setChatPreviewArtifact(null)}>关闭</Button>}>
-          <AgentArtifactPreview artifact={chatPreviewArtifact} onOpenLink={openExternalLink} />
+        >
+          <AgentArtifactPreview
+            artifact={chatPreviewArtifact}
+            onClose={() => setChatPreviewArtifact(null)}
+            onOpenLink={openExternalLink}
+          />
         </Modal>
       )}
 

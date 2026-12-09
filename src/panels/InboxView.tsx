@@ -510,9 +510,12 @@ export function InboxView({
           className="agent-artifact-modal agent-preview-modal"
           title={previewArtifact.name}
           onCancel={() => setPreviewArtifact(null)}
-          actions={<Button variant="text" onClick={() => setPreviewArtifact(null)}>关闭</Button>}
         >
-          <AgentArtifactPreview artifact={previewArtifact} onOpenLink={onOpenLink} />
+          <AgentArtifactPreview
+            artifact={previewArtifact}
+            onClose={() => setPreviewArtifact(null)}
+            onOpenLink={onOpenLink}
+          />
         </Modal>
       )}
     </div>

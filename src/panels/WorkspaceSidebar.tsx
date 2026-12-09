@@ -4,7 +4,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/tooltip.css";
 import type {
   AgentProfile, Artifact, MatterDocument, WorkspaceFileEntry, WorkspaceFilesListing,
@@ -46,7 +46,7 @@ export interface WorkspaceSidebarProps {
   onToggleFullscreen?: () => void;
   onSelectDoc: (docId: string) => void;
   onDocumentChanged: (doc: MatterDocument) => Promise<void> | void;
-  onPreviewArtifact: (artifact: Artifact) => void;
+  onPreviewArtifact?: (artifact: Artifact) => void;
   onOpenLink: (url: string) => void;
 }
 
@@ -181,7 +181,6 @@ export function WorkspaceSidebar({
   onToggleFullscreen,
   onSelectDoc,
   onDocumentChanged,
-  onPreviewArtifact,
   onOpenLink,
 }: WorkspaceSidebarProps) {
   const [uncontrolledTab, setUncontrolledTab] = useState<WorkspaceSidebarTab>("files");
@@ -198,7 +197,8 @@ export function WorkspaceSidebar({
   const [listing, setListing] = useState<WorkspaceFilesListing | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [modalFileTarget, setModalFileTarget] = useState<WorkspaceFileTarget | null>(null);
+  const [inlineFileOpen, setInlineFileOpen] = useState(false);
+  const [inlineArtifactOpen, setInlineArtifactOpen] = useState(false);
   const [selectedFileTarget, setSelectedFileTarget] = useState<WorkspaceFileTarget | null>(null);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [savingArtifactId, setSavingArtifactId] = useState<string | null>(null);
@@ -242,18 +242,32 @@ export function WorkspaceSidebar({
   }, [rootMenuOpen]);
 
   useEffect(() => {
-    if (!fullscreen || !onToggleFullscreen) return;
+    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || rootMenuOpen || modalFileTarget) return;
+      if (e.key !== "Escape" || rootMenuOpen) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      e.preventDefault();
-      e.stopPropagation();
-      onToggleFullscreen();
+      if (fullscreen && onToggleFullscreen) {
+        e.preventDefault();
+        e.stopPropagation();
+        onToggleFullscreen();
+        return;
+      }
+      if (!isSplitView && tab === "files" && inlineFileOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setInlineFileOpen(false);
+        return;
+      }
+      if (!isSplitView && tab === "artifacts" && inlineArtifactOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setInlineArtifactOpen(false);
+      }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [fullscreen, onToggleFullscreen, rootMenuOpen, modalFileTarget]);
+  }, [open, fullscreen, onToggleFullscreen, rootMenuOpen, isSplitView, tab, inlineFileOpen, inlineArtifactOpen]);
 
   const targetIdentity = `${scope}:${agentId ?? ""}:${taskId ?? ""}`;
   const prevTargetRef = useRef(targetIdentity);
@@ -268,7 +282,8 @@ export function WorkspaceSidebar({
       setListing(null);
       setSelectedFileTarget(null);
       setSelectedArtifactId(null);
-      setModalFileTarget(null);
+      setInlineFileOpen(false);
+      setInlineArtifactOpen(false);
     }
   }, [targetIdentity]);
 
@@ -359,13 +374,6 @@ export function WorkspaceSidebar({
     }
   }, [isSplitView, tab, artifacts, selectedArtifactId]);
 
-  useEffect(() => {
-    if (isSplitView && modalFileTarget) {
-      setSelectedFileTarget(modalFileTarget);
-      setModalFileTarget(null);
-    }
-  }, [isSplitView, modalFileTarget]);
-
   const selectedArtifact = useMemo(
     () => artifacts.find((a) => a.id === selectedArtifactId) ?? artifacts[0] ?? null,
     [artifacts, selectedArtifactId],
@@ -400,23 +408,22 @@ export function WorkspaceSidebar({
   const openWorkspaceEntry = useCallback((entry: WorkspaceFileEntry) => {
     if (entry.kind === "dir") {
       setSubpath(entry.relativePath);
+      setInlineFileOpen(false);
       return;
     }
     const target = entryToTarget(entry);
-    if (isSplitView) {
-      setSelectedFileTarget(target);
-    } else {
-      setSelectedFileTarget(target);
-      setModalFileTarget(target);
+    setSelectedFileTarget(target);
+    if (!isSplitView) {
+      setInlineFileOpen(true);
     }
   }, [entryToTarget, isSplitView]);
 
   const handleArtifactClick = useCallback((art: Artifact) => {
     setSelectedArtifactId(art.id);
     if (!isSplitView) {
-      onPreviewArtifact(art);
+      setInlineArtifactOpen(true);
     }
-  }, [isSplitView, onPreviewArtifact]);
+  }, [isSplitView]);
 
   const handleResizePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     if (!onWidthChange || fullscreen) return;
@@ -494,7 +501,10 @@ export function WorkspaceSidebar({
           role="tab"
           aria-selected={tab === "files"}
           className="pp-ws-tab"
-          onClick={() => setTab("files")}
+          onClick={() => {
+            if (tab === "files") setInlineFileOpen(false);
+            setTab("files");
+          }}
         >
           <span>文件</span>
           {activeRootEntryCount > 0 && (
@@ -506,7 +516,10 @@ export function WorkspaceSidebar({
           role="tab"
           aria-selected={tab === "artifacts"}
           className="pp-ws-tab"
-          onClick={() => setTab("artifacts")}
+          onClick={() => {
+            if (tab === "artifacts") setInlineArtifactOpen(false);
+            setTab("artifacts");
+          }}
         >
           <span>产物</span>
           {artifacts.length > 0 && (
@@ -928,6 +941,27 @@ export function WorkspaceSidebar({
               )}
             </div>
           </div>
+        ) : inlineFileOpen && selectedFileTarget ? (
+          <div className="pp-ws-inline-preview">
+            <WorkspaceFilePreview
+              compact
+              target={selectedFileTarget}
+              leadingAction={(
+                <Tooltip content="返回文件列表" placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-ws-preview-back"
+                    aria-label="返回文件列表"
+                    onClick={() => setInlineFileOpen(false)}
+                  >
+                    <ArrowLeftGlyph />
+                  </button>
+                )} />
+              )}
+              onOpenLink={onOpenLink}
+            />
+          </div>
         ) : (
           <div className="pp-ws-body">
             {renderFilesListContent()}
@@ -952,6 +986,27 @@ export function WorkspaceSidebar({
               )}
             </div>
           </div>
+        ) : inlineArtifactOpen && selectedArtifact ? (
+          <div className="pp-ws-inline-preview">
+            <AgentArtifactPreview
+              compact
+              artifact={selectedArtifact}
+              leadingAction={(
+                <Tooltip content="返回产物列表" placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-ws-preview-back"
+                    aria-label="返回产物列表"
+                    onClick={() => setInlineArtifactOpen(false)}
+                  >
+                    <ArrowLeftGlyph />
+                  </button>
+                )} />
+              )}
+              onOpenLink={onOpenLink}
+            />
+          </div>
         ) : (
           <div className="pp-ws-body">
             {renderArtifactsListContent()}
@@ -973,18 +1028,6 @@ export function WorkspaceSidebar({
             onOpenLink={onOpenLink}
           />
         </div>
-      )}
-
-      {modalFileTarget && !isSplitView && (
-        <Modal
-          open
-          className="agent-form-modal agent-preview-modal"
-          title={modalFileTarget.name}
-          onCancel={() => setModalFileTarget(null)}
-          actions={<Button variant="filled" onClick={() => setModalFileTarget(null)}>关闭</Button>}
-        >
-          <WorkspaceFilePreview target={modalFileTarget} onOpenLink={onOpenLink} />
-        </Modal>
       )}
     </aside>
   );
