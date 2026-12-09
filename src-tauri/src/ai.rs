@@ -441,6 +441,41 @@ pub(crate) fn agent_connection(app: &AppHandle) -> Result<AgentConnection, Strin
     })
 }
 
+fn connector_credential_service(app: &AppHandle) -> String {
+    format!("{}.connector", app.config().identifier)
+}
+
+fn validate_connector_key(key: &str) -> Result<&str, String> {
+    let key = key.trim();
+    if !key.starts_with("connector:")
+        || key.len() > 128
+        || !key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '-'))
+    {
+        return Err("连接器凭据标识无效。".into());
+    }
+    Ok(key)
+}
+
+pub(crate) fn connector_secret_get(app: &AppHandle, key: &str) -> Result<Option<String>, String> {
+    let key = validate_connector_key(key)?;
+    credentials::get(&connector_credential_service(app), key)
+}
+
+pub(crate) fn connector_secret_set(app: &AppHandle, key: &str, value: &str) -> Result<(), String> {
+    let key = validate_connector_key(key)?;
+    if value.len() > 32 * 1024 {
+        return Err("连接器凭据内容过长。".into());
+    }
+    credentials::set(&connector_credential_service(app), key, Some(value))
+}
+
+pub(crate) fn connector_secret_delete(app: &AppHandle, key: &str) -> Result<(), String> {
+    let key = validate_connector_key(key)?;
+    credentials::set(&connector_credential_service(app), key, None)
+}
+
 fn checked_prompt(prompt: &str) -> Result<&str, String> {
     let prompt = prompt.trim();
     if prompt.is_empty() || prompt.encode_utf16().take(MAX_TEXT + 1).count() > MAX_TEXT {
@@ -546,6 +581,23 @@ mod tests {
             }
             .validate();
             assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn connector_keys_are_strictly_scoped() {
+        assert_eq!(
+            validate_connector_key("connector:ep:feishu:1234abcd").unwrap(),
+            "connector:ep:feishu:1234abcd"
+        );
+        for invalid in [
+            "",
+            "openai",
+            "connector:../etc/passwd",
+            "connector:bad key",
+            &format!("connector:{}", "a".repeat(130)),
+        ] {
+            assert!(validate_connector_key(invalid).is_err());
         }
     }
 }

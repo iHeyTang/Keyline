@@ -74,7 +74,9 @@ export type ApprovalActionKind =
   | "owner_escalation"
   | "tool_publish"
   | "plan_approval"
-  | "budget_override";
+  | "budget_override"
+  | "external_send"
+  | "cross_channel_history";
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
 export type LightBrainMode = "auto" | "api" | "local_cli" | "disabled";
 export type ScheduleWorkflowMode = "single" | "team_pipeline";
@@ -1119,3 +1121,30 @@ export function errorMessage(error: unknown, secret?: string): string {
   if (secret) message = message.replaceAll(secret, "[已隐藏]");
   return boundText(message.replace(/\b(Bearer\s+)[^\s"'，。]+/gi, "$1[已隐藏]"), 1_200);
 }
+
+export type {
+  ConnectorEndpointStatus,
+  ConnectorGroupPolicy,
+  ConnectorIdentityKind,
+  ConnectorMode,
+  ConnectorOutboundPolicy,
+  ConnectorPlatform,
+  ConnectorRelayPolicy,
+  ConnectorScopePolicy,
+  ConnectorSecretPayload,
+  ConnectorSourceKind,
+  ConnectorTriagePolicy,
+  ConnectorTrustScope,
+  ConnectorVerifyResult,
+  ExternalActorAlias,
+  ExternalChannelLink,
+  ExternalEventRecord,
+  GroupRelayChain,
+  PartnerBinding,
+  PartnerConnectorRecord,
+  PartnerConnectorUpsertInput,
+  PlatformEndpoint,
+  PlatformEndpointConfig,
+  RelayRuntimeContext,
+  TriageLevel,
+} from "./connectors/types.ts";

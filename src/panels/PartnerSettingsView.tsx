@@ -16,6 +16,7 @@ import type {
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { DeskHeader } from "./DeskHeader";
 import { agentCode } from "./PaperclipViews";
+import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
 import { isExternalRuntimeProvider, readAgentModelOverride, withAgentModelOverride } from "./runtime-provider-picker";
 import { RuntimeEngineModelField } from "./RuntimeModelSelect";
 
@@ -315,6 +316,7 @@ export interface PartnerSettingsViewProps {
   onArchiveAgent: (agentId: string) => Promise<void>;
   onDiscoverCli: () => Promise<void>;
   onOpenAgentChat: (agentId: string) => void;
+  onOpenChannel?: (channelId: string) => void;
   onOpenNewTask: (agentId: string) => void;
   onViewPartnerTasks: (agentId: string) => void;
 }
@@ -335,6 +337,7 @@ export function PartnerSettingsView({
   onArchiveAgent,
   onDiscoverCli,
   onOpenAgentChat,
+  onOpenChannel,
   onOpenNewTask,
   onViewPartnerTasks,
 }: PartnerSettingsViewProps) {
@@ -1385,7 +1388,14 @@ export function PartnerSettingsView({
                 </div>
               </div>
 
-              {/* Section 5: 工作区与记忆 */}
+              {/* Section 5: 外部平台连接（飞书 / 钉钉 / Reddit） */}
+              <PartnerConnectorsSection
+                agentId={creating ? undefined : selectedAgent?.id}
+                agentName={draft.name.trim() || selectedAgent?.name || "伙伴"}
+                onOpenChannel={onOpenChannel}
+              />
+
+              {/* Section 6: 工作区与记忆 */}
               <div className="pp-set-section">
                 <div className="pp-set-section-head">
                   <h3>工作区与记忆</h3>

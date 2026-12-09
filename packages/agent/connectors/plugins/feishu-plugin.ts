@@ -1,0 +1,460 @@
+import {
+  decodePbbp2Frame,
+  encodePbbp2Frame,
+  getPbbp2Header,
+  PBBP2_METHOD_CONTROL,
+  PBBP2_METHOD_DATA,
+  Pbbp2ChunkAssembler,
+  type Pbbp2Frame,
+} from "../pbbp2.ts";
+import { renderFeishuPayloads } from "../outbound-renderer.ts";
+import type {
+  ConnectorPlugin,
+  ConnectorPluginContext,
+  ConnectorVerifyResult,
+  ExternalMention,
+  NormalizedInboundEvent,
+  OutboundMessage,
+  OutboundTarget,
+} from "../types.ts";
+
+const DEFAULT_FEISHU_DOMAIN = "https://open.feishu.cn";
+
+interface CachedToken {
+  token: string;
+  expiresAt: number;
+}
+
+const tokenCache = new Map<string, CachedToken>();
+
+function normalizeDomain(domain?: string): string {
+  const raw = (domain ?? "").trim();
+  if (!raw) return DEFAULT_FEISHU_DOMAIN;
+  return raw.replace(/\/+$/, "");
+}
+
+function getAppCredentials(ctx: ConnectorPluginContext): { appId: string; appSecret: string; domain: string } {
+  const appId = (ctx.secrets.appId || ctx.endpoint.externalAppId || "").trim();
+  const appSecret = (ctx.secrets.appSecret || "").trim();
+  const domain = normalizeDomain(ctx.endpoint.config.domain);
+  if (!appId || !appSecret) {
+    throw new Error("飞书连接缺少 App ID 或 App Secret。");
+  }
+  return { appId, appSecret, domain };
+}
+
+async function fetchTenantAccessToken(ctx: ConnectorPluginContext): Promise<string> {
+  const { appId, appSecret, domain } = getAppCredentials(ctx);
+  const cacheKey = `${domain}::${appId}`;
+  const cached = tokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() + 120_000) {
+    return cached.token;
+  }
+  const response = await fetch(`${domain}/open-apis/auth/v3/tenant_access_token/internal`, {
+    method: "POST",
+    headers: { "content-type": "application/json; charset=utf-8" },
+    body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+  });
+  const data = await response.json() as { code?: number; msg?: string; tenant_access_token?: string; expire?: number };
+  if (!response.ok || (data.code !== undefined && data.code !== 0) || !data.tenant_access_token) {
+    throw new Error(`获取飞书 tenant_access_token 失败：${data.msg || response.statusText}`);
+  }
+  const expireSec = typeof data.expire === "number" && data.expire > 60 ? data.expire : 7200;
+  tokenCache.set(cacheKey, {
+    token: data.tenant_access_token,
+    expiresAt: Date.now() + expireSec * 1000,
+  });
+  return data.tenant_access_token;
+}
+
+function extractFeishuText(messageType: string, rawContent: string, mentions: ExternalMention[]): string {
+  let text = "";
+  try {
+    const parsed = JSON.parse(rawContent) as Record<string, unknown>;
+    if (messageType === "text" && typeof parsed.text === "string") {
+      text = parsed.text;
+    } else if (messageType === "post") {
+      // Flatten rich-text post paragraphs into plain readable text
+      const langBlock = (parsed.zh_cn ?? parsed.en_us ?? parsed) as {
+        title?: string;
+        content?: Array<Array<{ tag?: string; text?: string; user_name?: string; href?: string }>>;
+      };
+      const lines: string[] = [];
+      if (typeof langBlock?.title === "string" && langBlock.title.trim()) {
+        lines.push(langBlock.title.trim());
+      }
+      if (Array.isArray(langBlock?.content)) {
+        for (const para of langBlock.content) {
+          if (!Array.isArray(para)) continue;
+          const line = para.map((el) => {
+            if (el.tag === "at") return `@${el.user_name || "用户"}`;
+            if (el.tag === "a" && el.href) return `${el.text || el.href} (${el.href})`;
+            return el.text ?? "";
+          }).join("");
+          if (line.trim()) lines.push(line);
+        }
+      }
+      text = lines.join("\n");
+    } else if (typeof parsed.text === "string") {
+      text = parsed.text;
+    } else {
+      text = `[${messageType}] ${rawContent.slice(0, 400)}`;
+    }
+  } catch {
+    text = rawContent;
+  }
+
+  for (const mention of mentions) {
+    if (mention.key && mention.name) {
+      text = text.replaceAll(mention.key, `@${mention.name}`);
+    }
+  }
+  return text.trim();
+}
+
+export function parseFeishuReceiveEvent(
+  endpointId: string,
+  botOpenId: string | undefined,
+  envelope: Record<string, unknown>,
+): NormalizedInboundEvent | null {
+  const header = (envelope.header ?? {}) as Record<string, unknown>;
+  const eventType = String(header.event_type ?? "");
+  if (eventType !== "im.message.receive_v1") return null;
+
+  const event = (envelope.event ?? {}) as Record<string, unknown>;
+  const sender = (event.sender ?? {}) as Record<string, unknown>;
+  const senderIds = (sender.sender_id ?? {}) as Record<string, unknown>;
+  const message = (event.message ?? {}) as Record<string, unknown>;
+  const chatId = String(message.chat_id ?? "").trim();
+  const messageId = String(message.message_id ?? "").trim();
+  if (!chatId || !messageId) return null;
+
+  const chatType = String(message.chat_type ?? "group");
+  const rawMentions = Array.isArray(message.mentions) ? message.mentions as Record<string, unknown>[] : [];
+  const mentions: ExternalMention[] = rawMentions.map((m) => {
+    const id = (m.id ?? {}) as Record<string, unknown>;
+    const openId = typeof id.open_id === "string" ? id.open_id : undefined;
+    const key = typeof m.key === "string" ? m.key : undefined;
+    const name = typeof m.name === "string" ? m.name : undefined;
+    const isAll = key === "@_all" || openId === "all";
+    const isBotSelf = Boolean(botOpenId && openId && openId === botOpenId);
+    return {
+      ...(openId ? { openId } : {}),
+      ...(typeof id.union_id === "string" ? { unionId: id.union_id } : {}),
+      ...(typeof id.user_id === "string" ? { userId: id.user_id } : {}),
+      ...(name ? { name } : {}),
+      ...(key ? { key } : {}),
+      isBotSelf,
+      isAll,
+    };
+  });
+
+  const mentionsBotSelf = mentions.some((m) => m.isBotSelf)
+    || (chatType === "p2p");
+  const mentionsAll = mentions.some((m) => m.isAll);
+
+  const rawContent = typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? {});
+  const messageType = String(message.message_type ?? "text");
+  const text = extractFeishuText(messageType, rawContent, mentions);
+
+  const senderOpenId = typeof senderIds.open_id === "string" ? senderIds.open_id : undefined;
+  const senderUnionId = typeof senderIds.union_id === "string" ? senderIds.union_id : undefined;
+  const senderUserId = typeof senderIds.user_id === "string" ? senderIds.user_id : undefined;
+  const senderType = sender.sender_type === "app" ? "bot" : "user";
+  const threadId = typeof message.thread_id === "string" && message.thread_id.trim()
+    ? message.thread_id.trim()
+    : (typeof message.root_id === "string" && message.root_id.trim() ? message.root_id.trim() : undefined);
+
+  const createTimeNum = Number(message.create_time ?? Date.now());
+  const timestamp = Number.isFinite(createTimeNum) && createTimeNum > 0
+    ? (createTimeNum < 1e12 ? createTimeNum * 1000 : createTimeNum)
+    : Date.now();
+
+  return {
+    externalEventId: String(header.event_id ?? messageId),
+    externalMessageId: messageId,
+    platform: "feishu",
+    endpointId,
+    sourceKind: chatType === "p2p" ? "peer_dm" : "group",
+    externalChatId: chatId,
+    ...(threadId ? { externalThreadId: threadId } : {}),
+    ...(senderOpenId ? { senderOpenId } : {}),
+    ...(senderUnionId ? { senderCanonicalId: senderUnionId } : {}),
+    ...(senderUserId ? { senderUserId } : {}),
+    senderType,
+    text,
+    rawContent: envelope,
+    mentions,
+    mentionsBotSelf,
+    mentionsAll,
+    replyContext: {
+      chatId,
+      messageId,
+      chatType,
+      ...(threadId ? { threadId } : {}),
+    },
+    timestamp,
+  };
+}
+
+export const feishuPlugin: ConnectorPlugin = {
+  platform: "feishu",
+  label: "飞书 / Lark",
+  capabilities: {
+    ingestion: ["push_ws"],
+    identities: ["bot", "user_oauth"],
+    outbound: {
+      canReply: true,
+      canSendProactive: true,
+      supportsThreads: true,
+      supportsInteractiveCard: true,
+      maxTextChars: 3_600,
+    },
+  },
+
+  async verify(ctx: ConnectorPluginContext): Promise<ConnectorVerifyResult> {
+    const { appId, domain } = getAppCredentials(ctx);
+    const token = await fetchTenantAccessToken(ctx);
+    const botRes = await fetch(`${domain}/open-apis/bot/v3/info`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const botData = await botRes.json() as {
+      code?: number;
+      msg?: string;
+      bot?: { open_id?: string; app_name?: string; activate_status?: number };
+    };
+    if (!botRes.ok || (botData.code !== undefined && botData.code !== 0)) {
+      return {
+        ok: false,
+        message: `飞书机器人校验失败：${botData.msg || botRes.statusText}（请确认已在飞书后台开启「机器人」能力并发布版本）`,
+      };
+    }
+    const botOpenId = botData.bot?.open_id;
+    const botName = botData.bot?.app_name;
+    return {
+      ok: true,
+      message: botName ? `飞书机器人「${botName}」连接校验成功` : "飞书机器人连接校验成功",
+      externalAppId: appId,
+      ...(botOpenId ? { externalActorId: botOpenId } : {}),
+      ...(botName ? { externalActorName: botName } : {}),
+    };
+  },
+
+  async startStream(ctx, emit, signal) {
+    const { appId, appSecret, domain } = getAppCredentials(ctx);
+    ctx.onStatus?.("connecting");
+
+    const wsConfigRes = await fetch(`${domain}/callback/ws/endpoint`, {
+      method: "POST",
+      headers: { "content-type": "application/json; charset=utf-8", locale: "zh" },
+      body: JSON.stringify({ AppID: appId, AppSecret: appSecret }),
+      signal,
+    });
+    const wsConfig = await wsConfigRes.json() as {
+      code?: number;
+      msg?: string;
+      data?: {
+        URL?: string;
+        ClientConfig?: { PingInterval?: number; ReconnectInterval?: number };
+      };
+    };
+    if (!wsConfigRes.ok || (wsConfig.code !== undefined && wsConfig.code !== 0) || !wsConfig.data?.URL) {
+      throw new Error(`获取飞书长连接地址失败：${wsConfig.msg || wsConfigRes.statusText}`);
+    }
+
+    const wsUrl = wsConfig.data.URL;
+    let pingIntervalMs = Math.max(10_000, (wsConfig.data.ClientConfig?.PingInterval ?? 120) * 1000);
+    const parsedUrl = new URL(wsUrl);
+    const serviceId = Number(parsedUrl.searchParams.get("service_id") ?? "0") || 0;
+
+    await new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
+      const assembler = new Pbbp2ChunkAssembler();
+      let pingTimer: NodeJS.Timeout | undefined;
+      let seqCounter = 1n;
+      let settled = false;
+
+      const cleanup = () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = undefined;
+        }
+        signal.removeEventListener("abort", onAbort);
+      };
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (err) reject(err);
+        else resolve();
+      };
+
+      const onAbort = () => {
+        try { ws.close(1000, "client shutdown"); } catch { /* ignore */ }
+        finish();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+
+      const sendPing = () => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const frame: Pbbp2Frame = {
+          seqId: seqCounter++,
+          logId: 0n,
+          service: serviceId,
+          method: PBBP2_METHOD_CONTROL,
+          headers: [{ key: "type", value: "ping" }],
+        };
+        try {
+          ws.send(encodePbbp2Frame(frame));
+        } catch { /* socket close handler will trigger reconnect */ }
+      };
+
+      const resetPingLoop = () => {
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(sendPing, pingIntervalMs);
+      };
+
+      ws.addEventListener("open", () => {
+        ctx.onStatus?.("connected");
+        sendPing();
+        resetPingLoop();
+      });
+
+      ws.addEventListener("message", async (msgEvent) => {
+        const receivedAt = Date.now();
+        try {
+          const bytes = msgEvent.data instanceof ArrayBuffer
+            ? new Uint8Array(msgEvent.data)
+            : typeof msgEvent.data === "string"
+              ? Buffer.from(msgEvent.data, "utf8")
+              : new Uint8Array(await (msgEvent.data as Blob).arrayBuffer());
+          const frame = decodePbbp2Frame(bytes);
+          const msgType = getPbbp2Header(frame, "type");
+
+          if (frame.method === PBBP2_METHOD_CONTROL) {
+            if (msgType === "pong" && frame.payload && frame.payload.length > 0) {
+              try {
+                const cfg = JSON.parse(Buffer.from(frame.payload).toString("utf8")) as { PingInterval?: number };
+                if (typeof cfg.PingInterval === "number" && cfg.PingInterval >= 10) {
+                  pingIntervalMs = cfg.PingInterval * 1000;
+                  resetPingLoop();
+                }
+              } catch { /* ignore pong payload parse errors */ }
+            }
+            return;
+          }
+
+          if (frame.method === PBBP2_METHOD_DATA) {
+            const messageId = getPbbp2Header(frame, "message_id") ?? "";
+            const sum = Number(getPbbp2Header(frame, "sum") ?? "1") || 1;
+            const seq = Number(getPbbp2Header(frame, "seq") ?? "0") || 0;
+            const assembled = assembler.push(messageId, sum, seq, frame.payload ?? new Uint8Array(0));
+
+            // Immediately acknowledge receipt within Feishu's 3-second SLA
+            const rt = Math.max(1, Date.now() - receivedAt);
+            const ackFrame: Pbbp2Frame = {
+              seqId: frame.seqId,
+              logId: frame.logId,
+              service: frame.service,
+              method: frame.method,
+              headers: [...frame.headers, { key: "biz_rt", value: String(rt) }],
+              payload: Buffer.from(JSON.stringify({ code: 200 }), "utf8"),
+              ...(frame.logIdNew ? { logIdNew: frame.logIdNew } : {}),
+            };
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(encodePbbp2Frame(ackFrame));
+            }
+
+            if (assembled && msgType === "event") {
+              const envelope = JSON.parse(Buffer.from(assembled).toString("utf8")) as Record<string, unknown>;
+              const normalized = parseFeishuReceiveEvent(ctx.endpoint.id, ctx.endpoint.externalActorId, envelope);
+              if (normalized) {
+                void Promise.resolve(emit(normalized)).catch(() => { /* logged in manager */ });
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed frame and keep socket alive
+        }
+      });
+
+      ws.addEventListener("error", () => {
+        if (!signal.aborted) {
+          finish(new Error("飞书 WebSocket 长连接异常断开。"));
+        }
+      });
+
+      ws.addEventListener("close", (ev) => {
+        if (signal.aborted) {
+          finish();
+        } else {
+          finish(new Error(`飞书长连接关闭 (code=${ev.code}${ev.reason ? `, ${ev.reason}` : ""})`));
+        }
+      });
+    });
+  },
+
+  async send(ctx, target: OutboundTarget, message: OutboundMessage) {
+    const { domain } = getAppCredentials(ctx);
+    const token = await fetchTenantAccessToken(ctx);
+    const payloads = renderFeishuPayloads(message);
+    let lastMessageId = "";
+
+    for (let i = 0; i < payloads.length; i += 1) {
+      const payload = payloads[i]!;
+      const useReply = i === 0 && Boolean(target.replyToMessageId);
+      const url = useReply
+        ? `${domain}/open-apis/im/v1/messages/${encodeURIComponent(target.replyToMessageId!)}/reply`
+        : `${domain}/open-apis/im/v1/messages?receive_id_type=chat_id`;
+      const body = useReply
+        ? { msg_type: payload.msg_type, content: payload.content }
+        : { receive_id: target.externalChatId, msg_type: payload.msg_type, content: payload.content };
+
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json; charset=utf-8",
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json() as { code?: number; msg?: string; data?: { message_id?: string } };
+      if (!res.ok || (data.code !== undefined && data.code !== 0)) {
+        throw new Error(`飞书发送消息失败：${data.msg || res.statusText}`);
+      }
+      if (data.data?.message_id) lastMessageId = data.data.message_id;
+    }
+
+    return { externalMessageId: lastMessageId || `feishu-${Date.now()}`, chunksSent: payloads.length };
+  },
+
+  async syncChatMembers(ctx, externalChatId: string) {
+    const { domain } = getAppCredentials(ctx);
+    const token = await fetchTenantAccessToken(ctx);
+    const res = await fetch(
+      `${domain}/open-apis/im/v1/chats/${encodeURIComponent(externalChatId)}/members?member_id_type=open_id&page_size=100`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    const data = await res.json() as {
+      code?: number;
+      data?: {
+        items?: Array<{ member_id?: string; name?: string; member_id_type?: string; tenant_key?: string }>;
+      };
+    };
+    if (!res.ok || (data.code !== undefined && data.code !== 0)) return [];
+    return (data.data?.items ?? [])
+      .filter((item) => typeof item.member_id === "string" && item.member_id.trim())
+      .map((item) => ({
+        openId: item.member_id!.trim(),
+        ...(item.name ? { name: item.name } : {}),
+        memberType: item.member_id_type ?? "open_id",
+      }));
+  },
+};

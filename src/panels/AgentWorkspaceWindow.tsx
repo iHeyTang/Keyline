@@ -1108,6 +1108,14 @@ export function AgentWorkspaceWindow({
     () => selectTopicChannels(bundle?.channels ?? [], agentsById, convQuery),
     [bundle?.channels, agentsById, convQuery],
   );
+  const externalChannels = useMemo(
+    () => topicChannels.filter((ch) => ch.id.startsWith("ext:")),
+    [topicChannels],
+  );
+  const localTopicChannels = useMemo(
+    () => topicChannels.filter((ch) => !ch.id.startsWith("ext:")),
+    [topicChannels],
+  );
 
   const directChatAgents = useMemo(() => {
     const list = (bundle?.agents ?? []).filter((a) => !a.archived);
@@ -1732,12 +1740,56 @@ export function AgentWorkspaceWindow({
                     )}
                   </div>
 
-                  {topicChannels.length > 0 && (
+                  {externalChannels.length > 0 && (
+                    <div className="pp-conv-group">
+                      <div className="pp-rail-group-head">
+                        <span>外部平台对话</span>
+                      </div>
+                      {externalChannels.map((ch) => {
+                        const isSelected = !isConfigOpen && isTopicSelected(currentChannel, ch.id);
+                        const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
+                        const platTag = ch.id.startsWith("ext:feishu:")
+                          ? "飞书"
+                          : ch.id.startsWith("ext:dingtalk:")
+                            ? "钉钉"
+                            : ch.id.startsWith("ext:reddit:")
+                              ? "Reddit"
+                              : "外部";
+                        return (
+                          <div key={ch.id} className="pp-conv-row-wrap">
+                            <button
+                              type="button"
+                              className="pp-conv-row"
+                              aria-current={isSelected ? "true" : undefined}
+                              onClick={() => {
+                                setPartnerConfigMode(null);
+                                setChannelId(ch.id);
+                              }}
+                            >
+                              <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
+                                <span>{platTag.slice(0, 2)}</span>
+                              </span>
+                              <span className="pp-conv-copy">
+                                <span className="pp-conv-top">
+                                  <span className="pp-conv-name">{ch.title}</span>
+                                </span>
+                                <span className="pp-conv-sub">
+                                  {chAgent ? `${platTag} · ${chAgent.name}` : `${platTag} 独立对话`}
+                                </span>
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {localTopicChannels.length > 0 && (
                     <div className="pp-conv-group">
                       <div className="pp-rail-group-head">
                         <span>历史独立对话</span>
                       </div>
-                      {topicChannels.map((ch) => {
+                      {localTopicChannels.map((ch) => {
                         const isSelected = !isConfigOpen && isTopicSelected(currentChannel, ch.id);
                         const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
                         return (
@@ -1831,6 +1883,10 @@ export function AgentWorkspaceWindow({
                     setPartnerConfigMode(null);
                     const ag = agentsById.get(agentId);
                     if (ag) void ensureDirectChannel(ag);
+                  }}
+                  onOpenChannel={(targetChannelId) => {
+                    setPartnerConfigMode(null);
+                    setChannelId(targetChannelId);
                   }}
                   onOpenNewTask={(agentId) => openNewTaskModal(agentId)}
                   onViewPartnerTasks={(agentId) => {

@@ -1,0 +1,394 @@
+export type ConnectorPlatform = "feishu" | "dingtalk" | "reddit";
+export type ConnectorIdentityKind = "bot" | "user_oauth" | "feed_public";
+export type ConnectorMode =
+  | "interactive"
+  | "observe_and_digest"
+  | "draft_and_approve"
+  | "tool_only";
+export type ConnectorGroupPolicy = "disabled" | "mention_only" | "all_messages" | "allowlist";
+export type ConnectorOutboundPolicy = "require_approval" | "auto_in_allowlist" | "read_only";
+export type ConnectorTrustScope = "owner" | "trusted_external" | "untrusted_external";
+export type ConnectorSourceKind = "owner_dm" | "peer_dm" | "group" | "forum_thread" | "feed";
+export type ConnectorEndpointStatus = "idle" | "connecting" | "connected" | "reconnecting" | "error" | "disabled";
+export type TriageLevel = "P0" | "P1" | "P2" | "P3";
+
+export interface ConnectorScopePolicy {
+  allowDm: boolean;
+  dmPolicy: "owner_only" | "allowlist" | "open";
+  ownerCanonicalIds?: string[];
+  allowSenderIds?: string[];
+  groupPolicy: ConnectorGroupPolicy;
+  allowChatIds?: string[];
+  muteChatIds?: string[];
+  subreddits?: string[];
+  keywords?: string[];
+  pollIntervalSec?: number;
+}
+
+export interface ConnectorRelayPolicy {
+  allowInternalCollab: boolean;
+  allowInGroupRelay: boolean;
+  maxGroupRelayHops: number;
+  cooldownMs?: number;
+}
+
+export interface ConnectorTriagePolicy {
+  enabled: boolean;
+  notifyOnUrgency: "P0" | "P1";
+  digestScheduleId?: string;
+  urgentKeywords?: string[];
+}
+
+export interface ConnectorSecretPayload {
+  // Feishu / Lark
+  appId?: string;
+  appSecret?: string;
+  userAccessToken?: string;
+  userRefreshToken?: string;
+  // DingTalk
+  clientId?: string;
+  clientSecret?: string;
+  robotCode?: string;
+  // Reddit
+  redditClientId?: string;
+  redditClientSecret?: string;
+  redditRefreshToken?: string;
+  redditAccessToken?: string;
+  redditUsername?: string;
+}
+
+export interface PlatformEndpointConfig {
+  domain?: string; // e.g. "https://open.feishu.cn" | "https://open.larksuite.com" | mock url
+  oauthBaseUrl?: string;
+  authBaseUrl?: string;
+  publicBaseUrl?: string;
+  useRssFallback?: boolean;
+  ownerCanonicalIds?: string[];
+  ownerOpenIds?: string[];
+  robotCode?: string;
+  subreddits?: string[];
+  keywords?: string[];
+  pollIntervalSec?: number;
+  userAgent?: string;
+}
+
+export interface PlatformEndpoint {
+  id: string;
+  platform: ConnectorPlatform;
+  identityKind: ConnectorIdentityKind;
+  label: string;
+  credentialKey: string;
+  hasSecret?: boolean;
+  externalAppId?: string;
+  externalActorId?: string;
+  externalActorName?: string;
+  config: PlatformEndpointConfig;
+  status: ConnectorEndpointStatus;
+  lastConnectedAt?: number;
+  lastError?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PartnerBinding {
+  id: string;
+  agentId: string;
+  endpointId: string;
+  enabled: boolean;
+  modes: ConnectorMode[];
+  scope: ConnectorScopePolicy;
+  outboundPolicy: ConnectorOutboundPolicy;
+  relayPolicy: ConnectorRelayPolicy;
+  triagePolicy: ConnectorTriagePolicy;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PartnerConnectorRecord {
+  binding: PartnerBinding;
+  endpoint: PlatformEndpoint;
+  channelCount: number;
+  undigestedCount: number;
+}
+
+export interface PartnerConnectorUpsertInput {
+  bindingId?: string;
+  endpointId?: string;
+  agentId: string;
+  platform: ConnectorPlatform;
+  identityKind?: ConnectorIdentityKind;
+  label: string;
+  enabled?: boolean;
+  externalAppId?: string;
+  config?: PlatformEndpointConfig;
+  secrets?: ConnectorSecretPayload;
+  modes?: ConnectorMode[];
+  scope?: Partial<ConnectorScopePolicy>;
+  outboundPolicy?: ConnectorOutboundPolicy;
+  relayPolicy?: Partial<ConnectorRelayPolicy>;
+  triagePolicy?: Partial<ConnectorTriagePolicy>;
+}
+
+export interface ExternalChannelLink {
+  id: string;
+  channelId: string;
+  agentId: string;
+  endpointId: string;
+  platform: ConnectorPlatform;
+  externalChatId: string;
+  externalThreadId?: string;
+  sourceKind: ConnectorSourceKind;
+  trustScope: ConnectorTrustScope;
+  externalTitle: string;
+  metadata?: Record<string, unknown>;
+  lastMessageAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ExternalActorAlias {
+  id: string;
+  platform: ConnectorPlatform;
+  endpointId: string;
+  externalOpenId: string;
+  canonicalActorId?: string;
+  userId?: string;
+  isOwner: boolean;
+  managedAgentId?: string;
+  displayName?: string;
+  updatedAt: number;
+}
+
+export interface ExternalMention {
+  openId?: string;
+  unionId?: string;
+  userId?: string;
+  name?: string;
+  key?: string;
+  isBotSelf?: boolean;
+  isAll?: boolean;
+}
+
+export interface NormalizedInboundEvent {
+  externalEventId: string;
+  externalMessageId?: string;
+  platform: ConnectorPlatform;
+  endpointId: string;
+  sourceKind: ConnectorSourceKind;
+  externalChatId: string;
+  externalThreadId?: string;
+  externalTitle?: string;
+  senderOpenId?: string;
+  senderCanonicalId?: string;
+  senderUserId?: string;
+  senderName?: string;
+  senderType?: "user" | "bot" | "app";
+  text: string;
+  rawContent?: unknown;
+  mentions: ExternalMention[];
+  mentionsBotSelf: boolean;
+  mentionsAll: boolean;
+  replyContext?: Record<string, unknown>;
+  sourceUrl?: string;
+  timestamp: number;
+}
+
+export interface ExternalEventRecord {
+  id: string;
+  endpointId: string;
+  externalEventId: string;
+  channelLinkId?: string;
+  sourceKind: ConnectorSourceKind;
+  actorAliasId?: string;
+  senderName?: string;
+  text: string;
+  sourceUrl?: string;
+  payload: Record<string, unknown>;
+  triageLevel: TriageLevel;
+  triageReason?: string;
+  digestedAt?: number;
+  handledAt?: number;
+  createdAt: number;
+}
+
+export interface GroupRelayChain {
+  id: string;
+  platform: ConnectorPlatform;
+  externalChatId: string;
+  rootHumanMessageId: string;
+  lastSentExternalMsgId?: string;
+  fromAgentId: string;
+  toAgentId: string;
+  hopCount: number;
+  maxHops: number;
+  visitedAgentIds: string[];
+  handoffSummary?: string;
+  status: "active" | "consumed" | "expired" | "cancelled";
+  expiresAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RelayRuntimeContext {
+  chainId: string;
+  rootHumanMessageId: string;
+  fromAgentId: string;
+  fromAgentName?: string;
+  hopCount: number;
+  maxHops: number;
+  remainingHops: number;
+  visitedAgentIds: string[];
+  handoffSummary?: string;
+}
+
+export interface OutboundMention {
+  openId: string;
+  name: string;
+}
+
+export interface OutboundTarget {
+  externalChatId: string;
+  externalThreadId?: string;
+  replyToMessageId?: string;
+  sourceKind?: ConnectorSourceKind;
+  replyContext?: Record<string, unknown>;
+}
+
+export interface OutboundMessage {
+  text: string;
+  title?: string;
+  format?: "text" | "markdown" | "card";
+  mentions?: OutboundMention[];
+}
+
+export interface ConnectorVerifyResult {
+  ok: boolean;
+  message: string;
+  externalAppId?: string;
+  externalActorId?: string;
+  externalActorName?: string;
+}
+
+export interface ConnectorCapabilities {
+  ingestion: ("push_ws" | "pull_poll")[];
+  identities: ConnectorIdentityKind[];
+  outbound: {
+    canReply: boolean;
+    canSendProactive: boolean;
+    supportsThreads: boolean;
+    supportsInteractiveCard: boolean;
+    maxTextChars: number;
+  };
+}
+
+export interface ConnectorPluginContext {
+  endpoint: PlatformEndpoint;
+  secrets: ConnectorSecretPayload;
+  getCursor: (cursorKey: string) => string | null;
+  setCursor: (cursorKey: string, value: string) => void;
+  onStatus?: (status: ConnectorEndpointStatus, detail?: string) => void;
+}
+
+export interface ConnectorPlugin {
+  readonly platform: ConnectorPlatform;
+  readonly label: string;
+  readonly capabilities: ConnectorCapabilities;
+  verify(ctx: ConnectorPluginContext): Promise<ConnectorVerifyResult>;
+  startStream?(
+    ctx: ConnectorPluginContext,
+    emit: (event: NormalizedInboundEvent) => Promise<void> | void,
+    signal: AbortSignal,
+  ): Promise<void>;
+  poll?(
+    ctx: ConnectorPluginContext,
+    signal: AbortSignal,
+  ): Promise<NormalizedInboundEvent[]>;
+  send?(
+    ctx: ConnectorPluginContext,
+    target: OutboundTarget,
+    message: OutboundMessage,
+  ): Promise<{ externalMessageId: string; chunksSent: number }>;
+  syncChatMembers?(
+    ctx: ConnectorPluginContext,
+    externalChatId: string,
+  ): Promise<Array<{ openId: string; unionId?: string; userId?: string; name?: string; memberType?: string }>>;
+}
+
+export const DEFAULT_SCOPE_POLICY: ConnectorScopePolicy = {
+  allowDm: true,
+  dmPolicy: "owner_only",
+  groupPolicy: "mention_only",
+  pollIntervalSec: 120,
+};
+
+export const DEFAULT_RELAY_POLICY: ConnectorRelayPolicy = {
+  allowInternalCollab: true,
+  allowInGroupRelay: true,
+  maxGroupRelayHops: 2,
+  cooldownMs: 3_000,
+};
+
+export const DEFAULT_TRIAGE_POLICY: ConnectorTriagePolicy = {
+  enabled: true,
+  notifyOnUrgency: "P0",
+};
+
+export const MAX_HARD_GROUP_RELAY_HOPS = 3;
+
+export function normalizeRelayPolicy(input?: Partial<ConnectorRelayPolicy>): ConnectorRelayPolicy {
+  const requestedHops = typeof input?.maxGroupRelayHops === "number" && Number.isFinite(input.maxGroupRelayHops)
+    ? Math.floor(input.maxGroupRelayHops)
+    : DEFAULT_RELAY_POLICY.maxGroupRelayHops;
+  return {
+    allowInternalCollab: input?.allowInternalCollab ?? DEFAULT_RELAY_POLICY.allowInternalCollab,
+    allowInGroupRelay: input?.allowInGroupRelay ?? DEFAULT_RELAY_POLICY.allowInGroupRelay,
+    maxGroupRelayHops: Math.max(1, Math.min(MAX_HARD_GROUP_RELAY_HOPS, requestedHops)),
+    cooldownMs: typeof input?.cooldownMs === "number" && input.cooldownMs >= 0
+      ? Math.min(300_000, Math.floor(input.cooldownMs))
+      : DEFAULT_RELAY_POLICY.cooldownMs,
+  };
+}
+
+export function normalizeScopePolicy(input?: Partial<ConnectorScopePolicy>): ConnectorScopePolicy {
+  const cleanList = (arr?: unknown) => Array.isArray(arr)
+    ? [...new Set(arr.filter((v): v is string => typeof v === "string").map((s) => s.trim()).filter(Boolean))]
+    : undefined;
+  const dmPolicy = input?.dmPolicy === "allowlist" || input?.dmPolicy === "open" || input?.dmPolicy === "owner_only"
+    ? input.dmPolicy
+    : DEFAULT_SCOPE_POLICY.dmPolicy;
+  const groupPolicy = input?.groupPolicy === "disabled"
+    || input?.groupPolicy === "mention_only"
+    || input?.groupPolicy === "all_messages"
+    || input?.groupPolicy === "allowlist"
+    ? input.groupPolicy
+    : DEFAULT_SCOPE_POLICY.groupPolicy;
+  const pollIntervalSec = typeof input?.pollIntervalSec === "number" && Number.isFinite(input.pollIntervalSec)
+    ? Math.max(15, Math.min(3600, Math.floor(input.pollIntervalSec)))
+    : DEFAULT_SCOPE_POLICY.pollIntervalSec;
+  return {
+    allowDm: input?.allowDm ?? DEFAULT_SCOPE_POLICY.allowDm,
+    dmPolicy,
+    ...(cleanList(input?.ownerCanonicalIds)?.length ? { ownerCanonicalIds: cleanList(input?.ownerCanonicalIds) } : {}),
+    ...(cleanList(input?.allowSenderIds)?.length ? { allowSenderIds: cleanList(input?.allowSenderIds) } : {}),
+    groupPolicy,
+    ...(cleanList(input?.allowChatIds)?.length ? { allowChatIds: cleanList(input?.allowChatIds) } : {}),
+    ...(cleanList(input?.muteChatIds)?.length ? { muteChatIds: cleanList(input?.muteChatIds) } : {}),
+    ...(cleanList(input?.subreddits)?.length ? { subreddits: cleanList(input?.subreddits) } : {}),
+    ...(cleanList(input?.keywords)?.length ? { keywords: cleanList(input?.keywords) } : {}),
+    pollIntervalSec,
+  };
+}
+
+export function normalizeTriagePolicy(input?: Partial<ConnectorTriagePolicy>): ConnectorTriagePolicy {
+  const urgentKeywords = Array.isArray(input?.urgentKeywords)
+    ? [...new Set(input.urgentKeywords.filter((v): v is string => typeof v === "string").map((s) => s.trim()).filter(Boolean))]
+    : undefined;
+  return {
+    enabled: input?.enabled ?? DEFAULT_TRIAGE_POLICY.enabled,
+    notifyOnUrgency: input?.notifyOnUrgency === "P1" ? "P1" : "P0",
+    ...(typeof input?.digestScheduleId === "string" && input.digestScheduleId.trim()
+      ? { digestScheduleId: input.digestScheduleId.trim() }
+      : {}),
+    ...(urgentKeywords?.length ? { urgentKeywords } : {}),
+  };
+}

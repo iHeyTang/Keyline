@@ -1,0 +1,786 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import {
+  decodePbbp2Frame,
+  encodePbbp2Frame,
+  getPbbp2Header,
+  PBBP2_METHOD_DATA,
+  Pbbp2ChunkAssembler,
+} from "./connectors/pbbp2.ts";
+import { parseFeishuReceiveEvent } from "./connectors/plugins/feishu-plugin.ts";
+import { parseDingTalkBotCallback } from "./connectors/plugins/dingtalk-plugin.ts";
+import { parseRedditAtomFeed } from "./connectors/plugins/reddit-plugin.ts";
+import { AgentEngine } from "./engine.ts";
+import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { AgentStore } from "./store.ts";
+
+async function startMockServer(handler) {
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", async () => {
+      const bodyText = Buffer.concat(chunks).toString("utf8");
+      try {
+        await handler(req, res, bodyText);
+      } catch (err) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: String(err) }));
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  return {
+    baseUrl,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+function makeTempDir() {
+  return mkdtempSync(join(tmpdir(), "keyline-connectors-test-"));
+}
+
+async function callMcp(url, token, method, params = {}) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  return res.json();
+}
+
+describe("Partner Multi-Platform Connectors", () => {
+  const tempDirs = [];
+  after(() => {
+    for (const dir of tempDirs) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("encodes/decodes Feishu PBBP2 protobuf frames and reassembles multi-chunk payloads", () => {
+    const payload = Buffer.from(JSON.stringify({ event: "im.message.receive_v1", ok: true }), "utf8");
+    const encoded = encodePbbp2Frame({
+      seqId: 9007199254740995n,
+      logId: 424242n,
+      service: 1001,
+      method: PBBP2_METHOD_DATA,
+      headers: [
+        { key: "type", value: "event" },
+        { key: "message_id", value: "msg-001" },
+      ],
+      payloadEncoding: "json",
+      payloadType: "event",
+      payload,
+      logIdNew: "trace-xyz-99",
+    });
+
+    const decoded = decodePbbp2Frame(encoded);
+    assert.equal(decoded.seqId, 9007199254740995n);
+    assert.equal(decoded.logId, 424242n);
+    assert.equal(decoded.service, 1001);
+    assert.equal(decoded.method, PBBP2_METHOD_DATA);
+    assert.equal(getPbbp2Header(decoded, "type"), "event");
+    assert.equal(getPbbp2Header(decoded, "message_id"), "msg-001");
+    assert.equal(decoded.payloadEncoding, "json");
+    assert.equal(decoded.logIdNew, "trace-xyz-99");
+    assert.equal(Buffer.from(decoded.payload).toString("utf8"), payload.toString("utf8"));
+
+    // Out-of-order chunk reassembly
+    const assembler = new Pbbp2ChunkAssembler(5_000);
+    assert.equal(assembler.push("chunked-1", 3, 2, Buffer.from("CCC")), null);
+    assert.equal(assembler.push("chunked-1", 3, 0, Buffer.from("AAA")), null);
+    // Duplicate chunk should not prematurely finish
+    assert.equal(assembler.push("chunked-1", 3, 0, Buffer.from("AAA")), null);
+    const full = assembler.push("chunked-1", 3, 1, Buffer.from("BBB"));
+    assert.ok(full);
+    assert.equal(Buffer.from(full).toString("utf8"), "AAABBBCCC");
+  });
+
+  it("supports N:M bindings (1 partner across Feishu+DingTalk+Reddit AND 2 partners with 2 Feishu bots) with keychain secret isolation", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const keychain = new Map();
+    const sentFeishuMessages = [];
+    const sentDingTalkMessages = [];
+
+    const mockServer = await startMockServer(async (req, res, bodyText) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, tenant_access_token: "t-feishu-token", expire: 7200 }));
+        return;
+      }
+      if (url.pathname === "/open-apis/bot/v3/info") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, bot: { open_id: "ou_bot_verified", app_name: "测试飞书伙伴" } }));
+        return;
+      }
+      if (url.pathname === "/open-apis/im/v1/messages") {
+        sentFeishuMessages.push(JSON.parse(bodyText));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, data: { message_id: `om_sent_${sentFeishuMessages.length}` } }));
+        return;
+      }
+      if (url.pathname === "/v1.0/oauth2/accessToken") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ accessToken: "dt-token-123", expireIn: 7200 }));
+        return;
+      }
+      if (url.pathname === "/dt-session-webhook") {
+        sentDingTalkMessages.push(JSON.parse(bodyText));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ errcode: 0, errmsg: "ok" }));
+        return;
+      }
+      if (url.pathname === "/r/LocalLLaMA/new/.rss") {
+        res.writeHead(200, { "content-type": "application/atom+xml" });
+        res.end(`<?xml version="1.0" encoding="UTF-8"?>
+          <feed xmlns="http://www.w3.org/2005/Atom">
+            <entry>
+              <id>t3_rss_002</id>
+              <title>Urgent: New Local Agent Runtime Benchmark</title>
+              <author><name>/u/alice_dev</name></author>
+              <link href="https://www.reddit.com/r/LocalLLaMA/comments/rss002"/>
+              <content>Testing multi-platform connector polling.</content>
+              <updated>2026-12-09T03:00:00Z</updated>
+            </entry>
+            <entry>
+              <id>t3_rss_001</id>
+              <title>Weekly Discussion Thread</title>
+              <author><name>/u/bob_ml</name></author>
+              <link href="https://www.reddit.com/r/LocalLLaMA/comments/rss001"/>
+              <content>Share your local LLM setups.</content>
+              <updated>2026-12-09T02:00:00Z</updated>
+            </entry>
+          </feed>`);
+        return;
+      }
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "not found", path: url.pathname }));
+    });
+
+    const store = new AgentStore(dir);
+    const engine = new AgentEngine(
+      store,
+      async (method, args) => {
+        if (method === "connector.secret_set") {
+          keychain.set(args.key, args.value);
+          return { ok: true };
+        }
+        if (method === "connector.secret_get") {
+          return { value: keychain.get(args.key) ?? null };
+        }
+        if (method === "connector.secret_delete") {
+          keychain.delete(args.key);
+          return { ok: true };
+        }
+        return null;
+      },
+      () => {},
+    );
+
+    try {
+      const partnerA = store.workspace.upsertAgent({
+        id: "agent:partner-a",
+        slug: "partner-a",
+        name: "产品伙伴 A",
+        description: "负责需求分析与跨平台动态跟踪",
+      });
+      const partnerB = store.workspace.upsertAgent({
+        id: "agent:partner-b",
+        slug: "partner-b",
+        name: "研发伙伴 B",
+        description: "负责代码排查与技术评估",
+      });
+
+      // Partner A connects to Feishu + DingTalk + Reddit simultaneously (enabled=false so no live WS loop interferes)
+      const fsA = await engine.handle("connector_upsert", {
+        agentId: partnerA.id,
+        platform: "feishu",
+        label: "A 的飞书机器人",
+        enabled: false,
+        config: { domain: mockServer.baseUrl, ownerCanonicalIds: ["on_boss_001"] },
+        secrets: { appId: "cli_app_a", appSecret: "sec_super_secret_a" },
+        modes: ["interactive", "observe_and_digest"],
+        outboundPolicy: "require_approval",
+      });
+      const dtA = await engine.handle("connector_upsert", {
+        agentId: partnerA.id,
+        platform: "dingtalk",
+        label: "A 的钉钉机器人",
+        enabled: false,
+        config: { domain: mockServer.baseUrl, ownerCanonicalIds: ["staff_boss_001"] },
+        secrets: { clientId: "ding_client_a", clientSecret: "ding_secret_a" },
+        modes: ["interactive"],
+        outboundPolicy: "auto_in_allowlist",
+      });
+      const rdA = await engine.handle("connector_upsert", {
+        agentId: partnerA.id,
+        platform: "reddit",
+        label: "A 的 Reddit 监听",
+        enabled: false,
+        config: { publicBaseUrl: mockServer.baseUrl, useRssFallback: true, subreddits: ["LocalLLaMA"] },
+        modes: ["observe_and_digest"],
+        outboundPolicy: "read_only",
+      });
+
+      // Partner B simultaneously has its OWN Feishu Bot
+      const fsB = await engine.handle("connector_upsert", {
+        agentId: partnerB.id,
+        platform: "feishu",
+        label: "B 的飞书机器人",
+        enabled: false,
+        config: { domain: mockServer.baseUrl, ownerCanonicalIds: ["on_boss_001"] },
+        secrets: { appId: "cli_app_b", appSecret: "sec_super_secret_b" },
+        modes: ["interactive"],
+        outboundPolicy: "auto_in_allowlist",
+      });
+
+      const listA = await engine.handle("connectors_list", { agentId: partnerA.id });
+      const listB = await engine.handle("connectors_list", { agentId: partnerB.id });
+      assert.equal(listA.length, 3);
+      assert.equal(listB.length, 1);
+      assert.equal(listA[0].endpoint.hasSecret, true);
+      // Verify secrets are strictly in keychain map, never serialized into endpoint records
+      assert.equal(JSON.stringify(listA).includes("sec_super_secret_a"), false);
+      assert.ok(keychain.get(fsA.endpoint.credentialKey)?.includes("sec_super_secret_a"));
+
+      // Test verify() against mock Feishu, DingTalk, and Reddit RSS endpoints
+      const verifyFeishu = await engine.handle("connector_test", { bindingId: fsA.binding.id });
+      assert.equal(verifyFeishu.ok, true);
+      assert.equal(verifyFeishu.externalActorId, "ou_bot_verified");
+
+      const verifyDingTalk = await engine.handle("connector_test", { bindingId: dtA.binding.id });
+      assert.equal(verifyDingTalk.ok, true);
+
+      const verifyReddit = await engine.handle("connector_test", { bindingId: rdA.binding.id });
+      assert.equal(verifyReddit.ok, true);
+
+      // Test DingTalk chunked send (>2000 chars splits cleanly into 2 chunks)
+      const longText = "这是一段很长的钉钉回复内容。\n".repeat(180);
+      const dtSend = await engine.connectors.sendViaEndpoint(
+        dtA.endpoint.id,
+        {
+          externalChatId: "cid_dt_1",
+          replyContext: { sessionWebhook: `${mockServer.baseUrl}/dt-session-webhook` },
+        },
+        { text: longText, format: "markdown" },
+      );
+      assert.equal(dtSend.chunksSent, 2);
+      assert.equal(sentDingTalkMessages.length, 2);
+
+      // Test Reddit RSS poll + cursor dedup + digest generation
+      store.connectors.setBindingEnabled(rdA.binding.id, true);
+      const firstPollCount = await engine.connectors.pollEndpointOnce(rdA.endpoint.id);
+      assert.equal(firstPollCount, 2);
+      // Second poll with same feed must ingest 0 duplicates (cursor + idempotent DB)
+      const secondPollCount = await engine.connectors.pollEndpointOnce(rdA.endpoint.id);
+      assert.equal(secondPollCount, 0);
+
+      const digest = engine.handle("connector_digest_now", { agentId: partnerA.id, markDigested: true });
+      assert.equal(digest.eventCount, 2);
+      assert.ok(digest.markdown.includes("Reddit"));
+      assert.ok(digest.markdown.includes("Urgent: New Local Agent Runtime Benchmark"));
+      const digestAgain = engine.handle("connector_digest_now", { agentId: partnerA.id, markDigested: true });
+      assert.equal(digestAgain.eventCount, 0);
+
+      // Test approval_resolve("external_send") actually delivers outbound Feishu message
+      const approval = store.workspace.createApproval({
+        channelId: "channel:general",
+        agentId: partnerA.id,
+        actionKind: "external_send",
+        title: "确认发送飞书回复",
+        summary: "这是待审批的飞书回复草稿",
+        detail: {
+          endpointId: fsA.endpoint.id,
+          externalChatId: "oc_dev_group",
+          text: "这是待审批的飞书回复草稿",
+        },
+      });
+      const resolved = await engine.handle("approval_resolve", {
+        approvalId: approval.id,
+        status: "approved",
+        chosenOptionId: "approve_send",
+      });
+      assert.equal(resolved.status, "approved");
+      assert.equal(sentFeishuMessages.length, 1);
+      assert.equal(sentFeishuMessages[0].receive_id, "oc_dev_group");
+      assert.ok(fsB.endpoint.id !== fsA.endpoint.id);
+    } finally {
+      engine.close();
+      store.close();
+      await mockServer.close();
+    }
+  });
+
+  it("enforces separate per-platform conversations, shared memory, and trust-scope privacy matrix for cross-channel history", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const approvalRequests = [];
+    let approvalDecision = "rejected";
+
+    const mcp = new LocalMcpBridge(store, {
+      hostCall: async () => null,
+      onTaskCreated: () => {},
+      onMailSent: () => {},
+      onSubmitReview: () => ({}),
+      requestApproval: async (input) => {
+        approvalRequests.push(input);
+        return approvalDecision;
+      },
+      listRunningAgentCounts: () => ({}),
+    });
+
+    try {
+      const partner = store.workspace.upsertAgent({
+        id: "agent:multi-chan",
+        slug: "multi-chan",
+        name: "全渠道伙伴",
+        description: "多平台独立会话测试",
+        memoryMode: "read_global_write_private",
+      });
+
+      const connFs = store.connectors.upsertPartnerConnector({
+        agentId: partner.id,
+        platform: "feishu",
+        label: "飞书Bot",
+        enabled: false,
+      });
+      const connRd = store.connectors.upsertPartnerConnector({
+        agentId: partner.id,
+        platform: "reddit",
+        label: "Reddit",
+        enabled: false,
+      });
+
+      // Create 3 distinct channels for the SAME partner: Desktop, Feishu Group, Reddit Thread
+      const desktopCh = store.workspace.createChannel({
+        id: "channel:dm:multi-chan",
+        kind: "direct",
+        title: "全渠道伙伴",
+        primaryAgentId: partner.id,
+      });
+      const feishuGroupCh = store.workspace.createChannel({
+        id: "ext:feishu:group1",
+        kind: "direct",
+        title: "[飞书] 研发项目群",
+        primaryAgentId: partner.id,
+      });
+      const redditCh = store.workspace.createChannel({
+        id: "ext:reddit:thread1",
+        kind: "direct",
+        title: "[Reddit] r/LocalLLaMA",
+        primaryAgentId: partner.id,
+      });
+
+      const fsLink = store.connectors.upsertChannelLink({
+        channelId: feishuGroupCh.id,
+        agentId: partner.id,
+        endpointId: connFs.endpoint.id,
+        platform: "feishu",
+        externalChatId: "oc_proj_1",
+        sourceKind: "group",
+        trustScope: "trusted_external",
+        externalTitle: "[飞书] 研发项目群",
+      });
+      const rdLink = store.connectors.upsertChannelLink({
+        channelId: redditCh.id,
+        agentId: partner.id,
+        endpointId: connRd.endpoint.id,
+        platform: "reddit",
+        externalChatId: "r/LocalLLaMA",
+        externalThreadId: "t3_xyz",
+        sourceKind: "forum_thread",
+        trustScope: "untrusted_external",
+        externalTitle: "[Reddit] r/LocalLLaMA",
+      });
+
+      // Seed distinct turns into Desktop and Feishu Group
+      const seedTurn = (channelId, reqText, ansText) => {
+        const sub = store.begin({
+          requestId: `req-${Math.random().toString(36).slice(2)}`,
+          text: reqText,
+          channelId,
+          agentId: partner.id,
+          connection: { provider: "openai", model: "mock", baseUrl: "", apiKey: null, primaryLanguage: "zh-CN" },
+        }, reqText);
+        store.saveAssistant(sub.id, sub.assistantId, ansText);
+        store.finish(sub.id, "completed");
+      };
+      seedTurn(desktopCh.id, "老板私密薪资预算方案是 120 万", "已记录私密预算方案。");
+      seedTurn(feishuGroupCh.id, "项目群讨论：周五上线 v2.1 接口", "收到，周五上线 v2.1。");
+
+      const baseGrant = {
+        runId: "run-test-1",
+        agentId: partner.id,
+        role: "leader",
+        agent: partner,
+        taskDir: dir,
+        cwd: dir,
+      };
+
+      // 1. Desktop (owner): sees ALL threads & can search Feishu + Desktop history
+      const ownerIssued = await mcp.issueToken({
+        ...baseGrant,
+        channelId: desktopCh.id,
+        externalTrustScope: "owner",
+      });
+      const ownerThreads = await callMcp(ownerIssued.url, ownerIssued.token, "tools/call", {
+        name: "partner_list_channel_threads",
+        arguments: {},
+      });
+      const parsedOwnerThreads = JSON.parse(ownerThreads.result.content[0].text);
+      assert.equal(parsedOwnerThreads.threads.length, 3);
+
+      const ownerSearch = await callMcp(ownerIssued.url, ownerIssued.token, "tools/call", {
+        name: "partner_search_channel_history",
+        arguments: { query: "周五上线" },
+      });
+      const parsedOwnerSearch = JSON.parse(ownerSearch.result.content[0].text);
+      assert.equal(parsedOwnerSearch.total, 1);
+      assert.equal(parsedOwnerSearch.turns[0].platform, "feishu");
+
+      // 2. Reddit (untrusted_external): memory_propose hidden, cross-channel search HARD BLOCKED
+      const redditIssued = await mcp.issueToken({
+        ...baseGrant,
+        channelId: redditCh.id,
+        externalTrustScope: "untrusted_external",
+        externalLink: rdLink,
+      });
+      const rdTools = await callMcp(redditIssued.url, redditIssued.token, "tools/list", {});
+      assert.equal(rdTools.result.tools.some((t) => t.name === "memory_propose"), false);
+
+      const rdLeakAttempt = await callMcp(redditIssued.url, redditIssued.token, "tools/call", {
+        name: "partner_search_channel_history",
+        arguments: { query: "薪资预算", includeOtherChannels: true },
+      });
+      assert.ok(rdLeakAttempt.error, "Untrusted external channel must not query other channels");
+
+      // 3. Feishu Group (trusted_external): memory_propose hidden; current group OK; cross-channel REQUIRES approval!
+      const groupIssued = await mcp.issueToken({
+        ...baseGrant,
+        channelId: feishuGroupCh.id,
+        externalTrustScope: "trusted_external",
+        externalLink: fsLink,
+      });
+      const groupTools = await callMcp(groupIssued.url, groupIssued.token, "tools/list", {});
+      assert.equal(groupTools.result.tools.some((t) => t.name === "memory_propose"), false);
+
+      // Same-group search works directly without approval
+      const groupLocal = await callMcp(groupIssued.url, groupIssued.token, "tools/call", {
+        name: "partner_search_channel_history",
+        arguments: { query: "周五上线" },
+      });
+      assert.equal(JSON.parse(groupLocal.result.content[0].text).total, 1);
+      assert.equal(approvalRequests.length, 0);
+
+      // Cross-channel search from group asks approval -> rejected blocks leak!
+      approvalDecision = "rejected";
+      const groupCrossRejected = await callMcp(groupIssued.url, groupIssued.token, "tools/call", {
+        name: "partner_search_channel_history",
+        arguments: { query: "薪资预算", platform: "desktop" },
+      });
+      assert.equal(approvalRequests.length, 1);
+      assert.equal(approvalRequests[0].actionKind, "cross_channel_history");
+      assert.equal(JSON.parse(groupCrossRejected.result.content[0].text).approved, false);
+
+      // Once approved by Boss, cross-channel lookup succeeds
+      approvalDecision = "approved";
+      const groupCrossApproved = await callMcp(groupIssued.url, groupIssued.token, "tools/call", {
+        name: "partner_search_channel_history",
+        arguments: { query: "薪资预算", platform: "desktop" },
+      });
+      const approvedData = JSON.parse(groupCrossApproved.result.content[0].text);
+      assert.equal(approvedData.approved, true);
+      assert.equal(approvedData.total, 1);
+      assert.ok(approvedData.turns[0].request.includes("120 万"));
+    } finally {
+      await mcp.close();
+      store.close();
+    }
+  });
+
+  it("enforces same-group multi-partner bounded relay hops, Feishu app-scoped @mention aliases, cycle guard, and zero un-tokenized bot loops", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const sentPayloads = [];
+    const triggeredTurns = [];
+
+    const mockServer = await startMockServer(async (req, res, bodyText) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, tenant_access_token: "t-relay-token", expire: 7200 }));
+        return;
+      }
+      if (url.pathname === "/open-apis/im/v1/messages") {
+        const parsed = JSON.parse(bodyText);
+        sentPayloads.push(parsed);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, data: { message_id: `om_relay_${sentPayloads.length}` } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: (id) => store.workspace.getAgent(id).name,
+      getAgentOrgId: (id) => store.workspace.getAgent(id).orgId,
+      ensureChannelRecord: (input) => {
+        try { store.workspace.getChannel(input.id); } catch {
+          store.workspace.createChannel({ id: input.id, orgId: input.orgId, kind: "direct", title: input.title, description: input.description, primaryAgentId: input.primaryAgentId });
+        }
+      },
+      onTriggerPartnerTurn: async (payload) => {
+        triggeredTurns.push({
+          agentId: payload.agentId,
+          channelId: payload.channelId,
+          relayContext: payload.relayContext,
+          sameGroupPeers: payload.sameGroupPeers,
+          text: payload.event.text,
+        });
+        return { replyText: `${payload.agentId} handled` };
+      },
+      onRequestExternalSendApproval: () => {},
+    });
+
+    const mcp = new LocalMcpBridge(store, {
+      hostCall: async () => null,
+      onTaskCreated: () => {},
+      onMailSent: () => {},
+      onSubmitReview: () => ({}),
+      requestApproval: async () => "approved",
+      listRunningAgentCounts: () => ({}),
+      onExecuteGroupRelay: (params) => manager.executeGroupRelay(params),
+    });
+
+    try {
+      const partnerA = store.workspace.upsertAgent({ id: "agent:a", slug: "alpha", name: "产品伙伴A", description: "产品" });
+      const partnerB = store.workspace.upsertAgent({ id: "agent:b", slug: "beta", name: "研发伙伴B", description: "研发" });
+      const partnerC = store.workspace.upsertAgent({ id: "agent:c", slug: "gamma", name: "测试伙伴C", description: "测试" });
+
+      const connA = await manager.upsertPartnerConnector({
+        agentId: partnerA.id, platform: "feishu", label: "BotA", enabled: false,
+        config: { domain: mockServer.baseUrl }, secrets: { appId: "cli_a", appSecret: "sec_a" },
+        modes: ["interactive"], outboundPolicy: "read_only",
+        relayPolicy: { allowInternalCollab: true, allowInGroupRelay: true, maxGroupRelayHops: 2, cooldownMs: 0 },
+      });
+      const connB = await manager.upsertPartnerConnector({
+        agentId: partnerB.id, platform: "feishu", label: "BotB", enabled: false,
+        config: { domain: mockServer.baseUrl }, secrets: { appId: "cli_b", appSecret: "sec_b" },
+        modes: ["interactive"], outboundPolicy: "read_only",
+        relayPolicy: { allowInternalCollab: true, allowInGroupRelay: true, maxGroupRelayHops: 2, cooldownMs: 0 },
+      });
+      const connC = await manager.upsertPartnerConnector({
+        agentId: partnerC.id, platform: "feishu", label: "BotC", enabled: false,
+        config: { domain: mockServer.baseUrl }, secrets: { appId: "cli_c", appSecret: "sec_c" },
+        modes: ["interactive"], outboundPolicy: "read_only",
+        relayPolicy: { allowInternalCollab: true, allowInGroupRelay: true, maxGroupRelayHops: 2, cooldownMs: 0 },
+      });
+
+      // Enable bindings in DB without opening real network WS
+      store.connectors.setBindingEnabled(connA.binding.id, true);
+      store.connectors.setBindingEnabled(connB.binding.id, true);
+      store.connectors.setBindingEnabled(connC.binding.id, true);
+
+      // Set each bot's own open_id + cross-app aliases in viewer apps (Feishu open_id differs per app!)
+      store.connectors.updateEndpointIdentity(connA.endpoint.id, { externalActorId: "ou_botA_self" });
+      store.connectors.updateEndpointIdentity(connB.endpoint.id, { externalActorId: "ou_botB_self" });
+      store.connectors.updateEndpointIdentity(connC.endpoint.id, { externalActorId: "ou_botC_self" });
+      // In App A's view, Bot B has open_id "ou_botB_in_appA"
+      store.connectors.upsertActorAlias({
+        platform: "feishu", endpointId: connA.endpoint.id, externalOpenId: "ou_botB_in_appA",
+        managedAgentId: partnerB.id, displayName: "研发伙伴B",
+      });
+      // In App B's view, Bot A has open_id "ou_botA_in_appB" and Bot C has "ou_botC_in_appB"
+      store.connectors.upsertActorAlias({
+        platform: "feishu", endpointId: connB.endpoint.id, externalOpenId: "ou_botA_in_appB",
+        managedAgentId: partnerA.id, displayName: "产品伙伴A",
+      });
+      store.connectors.upsertActorAlias({
+        platform: "feishu", endpointId: connB.endpoint.id, externalOpenId: "ou_botC_in_appB",
+        managedAgentId: partnerC.id, displayName: "测试伙伴C",
+      });
+      // In App C's view, Bot B has open_id "ou_botB_in_appC"
+      store.connectors.upsertActorAlias({
+        platform: "feishu", endpointId: connC.endpoint.id, externalOpenId: "ou_botB_in_appC",
+        managedAgentId: partnerB.id, displayName: "研发伙伴B",
+      });
+
+      // All 3 partners are present in the SAME Feishu group "oc_shared_dev"
+      const humanTriggerA = parseFeishuReceiveEvent(connA.endpoint.id, "ou_botA_self", {
+        header: { event_id: "ev_human_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_human_in_A", union_id: "on_boss_001" }, sender_type: "user" },
+          message: {
+            message_id: "om_human_1", chat_id: "oc_shared_dev", chat_type: "group", message_type: "text",
+            content: JSON.stringify({ text: "@_user_1 请先拆解需求再让研发伙伴评估" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_botA_self" }, name: "产品伙伴A" }],
+          },
+        },
+      });
+      // Seed B and C group presence links
+      for (const [ag, ep] of [[partnerB, connB.endpoint], [partnerC, connC.endpoint]]) {
+        const cid = `ext:feishu:seed:${ag.slug}`;
+        store.workspace.createChannel({ id: cid, kind: "direct", title: `[飞书] 研发群`, primaryAgentId: ag.id });
+        store.connectors.upsertChannelLink({
+          channelId: cid, agentId: ag.id, endpointId: ep.id, platform: "feishu",
+          externalChatId: "oc_shared_dev", sourceKind: "group", trustScope: "trusted_external",
+          externalTitle: "[飞书] 研发群",
+        });
+      }
+
+      // 1. Human @mentions Partner A -> Partner A wakes up and sees B & C as sameGroupPeers
+      await manager.handleInboundEvent(humanTriggerA);
+      assert.equal(triggeredTurns.length, 1);
+      assert.equal(triggeredTurns[0].agentId, partnerA.id);
+      assert.equal(triggeredTurns[0].sameGroupPeers.length, 2);
+
+      // 2. Un-tokenized peer-bot message from Bot A to Bot B MUST BE BLOCKED (zero accidental loop!)
+      const unAuthorizedEchoToB = parseFeishuReceiveEvent(connB.endpoint.id, "ou_botB_self", {
+        header: { event_id: "ev_echo_unauth", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_botA_in_appB" }, sender_type: "app" },
+          message: {
+            message_id: "om_echo_unauth", chat_id: "oc_shared_dev", chat_type: "group", message_type: "text",
+            content: JSON.stringify({ text: "@_user_1 随便聊一句" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_botB_self" }, name: "研发伙伴B" }],
+          },
+        },
+      });
+      await manager.handleInboundEvent(unAuthorizedEchoToB);
+      assert.equal(triggeredTurns.length, 1, "Un-tokenized peer bot message must NEVER trigger Partner B");
+
+      // 3. Partner A executes authorized Hop 1 relay -> Partner B (uses App A's open_id alias for Bot B!)
+      const hop1 = await manager.executeGroupRelay({
+        fromAgentId: partnerA.id,
+        fromChannelId: triggeredTurns[0].channelId,
+        toAgentId: partnerB.id,
+        message: "需求已拆解完毕，请评估技术方案",
+        handoffSummary: "需求聚焦接口兼容性与数据库迁移",
+        rootHumanMessageId: "om_human_1",
+      });
+      assert.equal(hop1.hopCount, 1);
+      assert.equal(hop1.remainingHops, 1);
+      const sentBody = JSON.parse(sentPayloads[0].content);
+      assert.ok(sentBody.text.includes('<at user_id="ou_botB_in_appA">研发伙伴B</at>'));
+
+      // Now Feishu delivers Bot A's relay message to Bot B -> LoopGuard consumes relay_token and wakes Partner B!
+      const authorizedRelayToB = parseFeishuReceiveEvent(connB.endpoint.id, "ou_botB_self", {
+        header: { event_id: "ev_relay_hop1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_botA_in_appB" }, sender_type: "app" },
+          message: {
+            message_id: hop1.externalMessageId, chat_id: "oc_shared_dev", chat_type: "group", message_type: "text",
+            content: JSON.stringify({ text: "@_user_1 需求已拆解完毕，请评估技术方案" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_botB_self" }, name: "研发伙伴B" }],
+          },
+        },
+      });
+      await manager.handleInboundEvent(authorizedRelayToB);
+      assert.equal(triggeredTurns.length, 2);
+      assert.equal(triggeredTurns[1].agentId, partnerB.id);
+      assert.equal(triggeredTurns[1].relayContext.hopCount, 1);
+      assert.equal(triggeredTurns[1].relayContext.remainingHops, 1);
+
+      // 4. Cycle guard: Partner B CANNOT bounce back to Partner A (already visited!)
+      await assert.rejects(
+        () => manager.executeGroupRelay({
+          fromAgentId: partnerB.id,
+          fromChannelId: triggeredTurns[1].channelId,
+          toAgentId: partnerA.id,
+          message: "踢回给 A",
+          activeRelay: triggeredTurns[1].relayContext,
+        }),
+        /防死循环已拦截回跳/,
+      );
+
+      // 5. Partner B executes Hop 2 (final hop) -> Partner C
+      const hop2 = await manager.executeGroupRelay({
+        fromAgentId: partnerB.id,
+        fromChannelId: triggeredTurns[1].channelId,
+        toAgentId: partnerC.id,
+        message: "技术方案已定，请补充测试计划",
+        activeRelay: triggeredTurns[1].relayContext,
+      });
+      assert.equal(hop2.hopCount, 2);
+      assert.equal(hop2.remainingHops, 0);
+
+      const authorizedRelayToC = parseFeishuReceiveEvent(connC.endpoint.id, "ou_botC_self", {
+        header: { event_id: "ev_relay_hop2", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_botB_in_appC" }, sender_type: "app" },
+          message: {
+            message_id: hop2.externalMessageId, chat_id: "oc_shared_dev", chat_type: "group", message_type: "text",
+            content: JSON.stringify({ text: "@_user_1 技术方案已定，请补充测试计划" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_botC_self" }, name: "测试伙伴C" }],
+          },
+        },
+      });
+      await manager.handleInboundEvent(authorizedRelayToC);
+      assert.equal(triggeredTurns.length, 3);
+      assert.equal(triggeredTurns[2].agentId, partnerC.id);
+      assert.equal(triggeredTurns[2].relayContext.remainingHops, 0);
+
+      // 6. On final hop (remainingHops === 0), LocalMcpBridge PHYSICALLY HIDES external_group_relay!
+      const linkC = store.connectors.findChannelLinkByChannelId(triggeredTurns[2].channelId);
+      const issuedC = await mcp.issueToken({
+        runId: "run-hop-final",
+        channelId: triggeredTurns[2].channelId,
+        agentId: partnerC.id,
+        role: "worker",
+        agent: partnerC,
+        taskDir: dir,
+        cwd: dir,
+        externalTrustScope: "trusted_external",
+        externalLink: linkC,
+        relayContext: triggeredTurns[2].relayContext,
+        sameGroupPeers: triggeredTurns[2].sameGroupPeers,
+      });
+      const toolsOnFinalHop = await callMcp(issuedC.url, issuedC.token, "tools/list", {});
+      assert.equal(
+        toolsOnFinalHop.result.tools.some((t) => t.name === "external_group_relay"),
+        false,
+        "external_group_relay must be hidden when remainingHops === 0",
+      );
+
+      // Direct DingTalk parser & Reddit Atom parser unit sanity checks
+      const dtEv = parseDingTalkBotCallback("ep:dt:1", {
+        conversationId: "cid_1",
+        conversationType: "2",
+        conversationTitle: "钉钉研发群",
+        msgId: "dt_msg_1",
+        senderStaffId: "staff_1",
+        senderNick: "张三",
+        text: { content: "帮我看看日志" },
+      });
+      assert.equal(dtEv.platform, "dingtalk");
+      assert.equal(dtEv.sourceKind, "group");
+      assert.equal(dtEv.text, "帮我看看日志");
+
+      const rssItems = parseRedditAtomFeed("ep:rd:1", "LocalLLaMA", `
+        <feed><entry><id>t3_1</id><title>Hello &amp; World</title><author><name>/u/test</name></author><link href="https://reddit.com/r/LocalLLaMA/1"/></entry></feed>
+      `);
+      assert.equal(rssItems.length, 1);
+      assert.equal(rssItems[0].text, "Hello & World");
+    } finally {
+      manager.close();
+      await mcp.close();
+      store.close();
+      await mockServer.close();
+    }
+  });
+});
