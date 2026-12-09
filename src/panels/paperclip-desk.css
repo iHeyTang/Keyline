@@ -8416,15 +8416,125 @@ button.pp-list-row[aria-selected="true"],
   color: #dc2626;
 }
 
+/* Split Capabilities Views: Skills, Tools & MCP, Permissions */
+.pp-set-section-head-bar {
+  align-items: center;
+  margin-bottom: 9px;
+}
+
+.pp-set-section-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pp-set-head-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.pp-skills-search-wrap {
+  margin: 0 0 8px;
+}
+
+.pp-skills-search-input {
+  width: 100%;
+  height: 31px;
+}
+
+.pp-skill-row {
+  padding: 10px 0;
+}
+
+.pp-skill-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.pp-skill-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-skill-source {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--pp-paper-bg);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 5%);
+  color: var(--pp-ink-faint);
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  line-height: 1.35;
+}
+
+.pp-mcp-row {
+  padding: 10px 0;
+}
+
+.pp-mcp-row .pp-mcp-name {
+  cursor: pointer;
+}
+
+.pp-mcp-row .pp-mcp-transport {
+  background: var(--pp-paper-bg);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 5%);
+}
+
+.pp-mcp-row-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
+
+.pp-set-empty {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 14px;
+}
+
+.pp-set-empty-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--pp-paper-bg);
+  box-shadow: 0 0.5px 1px rgb(0 0 0 / 5%), 0 0 0 0.5px rgb(0 0 0 / 4.5%);
+  color: var(--pp-ink-faint);
+}
+
+.pp-set-empty-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 @media (prefers-color-scheme: dark) {
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mcp-item,
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-cwd-card {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-cwd-card,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-set-empty-icon {
     background: rgb(255 255 255 / 6%);
     box-shadow: 0 0 0 0.5px rgb(255 255 255 / 7%);
   }
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-cwd-icon,
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-cwd-badge:not([data-pending="true"]) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-cwd-badge:not([data-pending="true"]),
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-skill-source,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mcp-row .pp-mcp-transport {
     background: rgb(255 255 255 / 8%);
+    box-shadow: none;
   }
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-cwd-badge[data-pending="true"] {
     color: #fbbf24;
@@ -8440,14 +8550,18 @@ button.pp-list-row[aria-selected="true"],
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mcp-item,
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-cwd-card {
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-cwd-card,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-set-empty-icon {
   background: rgb(255 255 255 / 6%);
   box-shadow: 0 0 0 0.5px rgb(255 255 255 / 7%);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-cwd-icon,
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-cwd-badge:not([data-pending="true"]) {
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-cwd-badge:not([data-pending="true"]),
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-skill-source,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mcp-row .pp-mcp-transport {
   background: rgb(255 255 255 / 8%);
+  box-shadow: none;
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-cwd-badge[data-pending="true"] {

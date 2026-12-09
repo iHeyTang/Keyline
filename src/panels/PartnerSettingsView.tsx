@@ -304,8 +304,10 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
 type PartnerSettingSectionId =
   | "general"
   | "prompt"
-  | "capabilities"
+  | "skills"
+  | "tools"
   | "connectors"
+  | "permissions"
   | "workspace"
   | "context";
 
@@ -329,13 +331,15 @@ const SETTING_NAV_GROUPS: ReadonlyArray<{
   {
     group: "能力与连接",
     items: [
-      { id: "capabilities", label: "技能与工具", subtitle: "按需挂载共享技能（Skills）、Keyline 工具扩展、外部 MCP 与协作权限" },
+      { id: "skills", label: "技能", subtitle: "从共享技能库按需启用 Skills，运行时自动同步到工作区 .agents/skills/" },
+      { id: "tools", label: "工具与 MCP", subtitle: "配置 Keyline 本地扩展授权，以及为伙伴挂载共享的外部 MCP 服务" },
       { id: "connectors", label: "外部平台连接", subtitle: "将该伙伴接入飞书、钉钉或 Reddit，各渠道独立成对话并共享长期记忆" },
     ],
   },
   {
-    group: "运行与交互",
+    group: "运行与权限",
     items: [
+      { id: "permissions", label: "协作与权限", subtitle: "控制该伙伴参与团队协作、拆解任务与管理其他伙伴的能力边界" },
       { id: "workspace", label: "工作区与记忆", subtitle: "控制本地文件隔离边界、记忆读写策略与默认工作目录" },
       { id: "context", label: "快捷呼出", subtitle: "配置在系统任意位置右键选中文本、代码或文件时快捷唤起此伙伴" },
     ],
@@ -361,7 +365,14 @@ function renderSettingSectionIcon(id: PartnerSettingSectionId) {
           <path d="M3 4h10M3 8h7M3 12h9" />
         </svg>
       );
-    case "capabilities":
+    case "skills":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6 8 2.2Z" />
+          <path d="M12.5 11.2v2.4M11.3 12.4h2.4" />
+        </svg>
+      );
+    case "tools":
       return (
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <rect x="2.3" y="2.3" width="4.6" height="4.6" rx="1.1" />
@@ -376,6 +387,13 @@ function renderSettingSectionIcon(id: PartnerSettingSectionId) {
           <path d="M6.4 9.6 9.6 6.4" />
           <path d="M7.2 4.4 8.6 3a2.6 2.6 0 0 1 3.7 3.7l-1.4 1.4" />
           <path d="M8.8 11.6 7.4 13a2.6 2.6 0 0 1-3.7-3.7l1.4-1.4" />
+        </svg>
+      );
+    case "permissions":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2 13 4.1v3.7c0 3.1-2.1 5.3-5 6.1-2.9-.8-5-3-5-6.1V4.1L8 2.2Z" />
+          <path d="m5.9 8.1 1.4 1.4 2.9-2.9" />
         </svg>
       );
     case "workspace":
@@ -504,6 +522,7 @@ export function PartnerSettingsView({
   const [catalogSkills, setCatalogSkills] = useState<CatalogSkillSummary[]>([]);
   const [catalogTools, setCatalogTools] = useState<ToolRegistryRecord[]>([]);
   const [catalogMcpServers, setCatalogMcpServers] = useState<McpServerRecord[]>([]);
+  const [skillsFilter, setSkillsFilter] = useState("");
   const [workspaceInfo, setWorkspaceInfo] = useState<AgentWorkspaceInfo | null>(null);
   const [cwdMode, setCwdMode] = useState<"isolated" | "custom">(() => (
     !startInCreateMode && initialAgent?.defaultCwd?.trim() ? "custom" : "isolated"
@@ -687,8 +706,10 @@ export function PartnerSettingsView({
       return {
         general: false,
         prompt: draft.systemPrompt.trim().length > 0,
-        capabilities: draft.skillIds.length > 0 || draft.mcpServerIds.length > 0,
+        skills: draft.skillIds.length > 0,
+        tools: draft.mcpServerIds.length > 0 || !draft.mcpExtensions,
         connectors: false,
+        permissions: draft.mcpPartnerAdmin || !draft.mcpTeam,
         workspace: draft.defaultCwd.trim().length > 0,
         context: draft.ruleEnabled,
       };
@@ -702,15 +723,17 @@ export function PartnerSettingsView({
         || draft.cliModel !== baselineDraft.cliModel
       ),
       prompt: draft.systemPrompt !== baselineDraft.systemPrompt,
-      capabilities: (
-        draft.mcpTeam !== baselineDraft.mcpTeam
-        || draft.mcpExtensions !== baselineDraft.mcpExtensions
-        || draft.mcpPartnerAdmin !== baselineDraft.mcpPartnerAdmin
-        || !sameStringList(draft.skillIds, baselineDraft.skillIds)
+      skills: !sameStringList(draft.skillIds, baselineDraft.skillIds),
+      tools: (
+        draft.mcpExtensions !== baselineDraft.mcpExtensions
         || !sameStringList(draft.extensionIds, baselineDraft.extensionIds)
         || !sameStringList(draft.mcpServerIds, baselineDraft.mcpServerIds)
       ),
       connectors: false,
+      permissions: (
+        draft.mcpTeam !== baselineDraft.mcpTeam
+        || draft.mcpPartnerAdmin !== baselineDraft.mcpPartnerAdmin
+      ),
       workspace: (
         draft.workspacePolicy !== baselineDraft.workspacePolicy
         || draft.memoryMode !== baselineDraft.memoryMode
@@ -1005,6 +1028,21 @@ export function PartnerSettingsView({
     () => new Set(enabledSkills.map((s) => s.id)),
     [enabledSkills],
   );
+  const filteredEnabledSkills = useMemo(() => {
+    const q = skillsFilter.trim().toLowerCase();
+    if (!q) return enabledSkills;
+    return enabledSkills.filter((skill) => (
+      skill.id.toLowerCase().includes(q)
+      || skill.name.toLowerCase().includes(q)
+      || skill.description.toLowerCase().includes(q)
+    ));
+  }, [enabledSkills, skillsFilter]);
+  const selectedSkillCount = useMemo(
+    () => (enabledSkills.length > 0
+      ? draft.skillIds.filter((id) => enabledSkillIdSet.has(id)).length
+      : draft.skillIds.length),
+    [draft.skillIds, enabledSkillIdSet, enabledSkills.length],
+  );
   const allowAllTools = draft.extensionIds.includes("*");
 
   const filteredLocalSkills = useMemo(() => {
@@ -1222,10 +1260,11 @@ export function PartnerSettingsView({
   };
 
   const activeSectionMeta = SETTING_SECTION_META[activeSection];
-  const capabilityCount = draft.skillIds.length + draft.mcpServerIds.length;
   const navBadges: Partial<Record<PartnerSettingSectionId, string>> = {
-    ...(capabilityCount > 0 ? { capabilities: String(capabilityCount) } : {}),
+    ...(selectedSkillCount > 0 ? { skills: String(selectedSkillCount) } : {}),
+    ...(draft.mcpServerIds.length > 0 ? { tools: String(draft.mcpServerIds.length) } : {}),
     ...(connectorCount > 0 ? { connectors: String(connectorCount) } : {}),
+    ...(draft.mcpPartnerAdmin ? { permissions: "管理" } : {}),
     ...(draft.ruleEnabled ? { context: "已开" } : {}),
   };
 
@@ -1491,168 +1530,227 @@ export function PartnerSettingsView({
                 </div>
               )}
 
-              {/* Section 4: 能力、技能与工具 */}
-              {activeSection === "capabilities" && (
+              {/* Section 4: 技能（Skills） */}
+              {activeSection === "skills" && (
                 <div className="pp-set-section">
-                  <div className="pp-set-section-head">
-                    <h3>能力、技能与工具</h3>
-                    <span className="pp-set-hint">技能、工具与外部 MCP 均为共享目录，各伙伴按需勾选</span>
-                  </div>
-                <div className="pp-set-card">
-                  {/* Shared Skills */}
-                  <div className="pp-set-row pp-set-row-stack">
-                    <div className="pp-set-row-stack-head">
-                      <div className="pp-set-copy">
-                        <span className="pp-set-label">
-                          专属技能（Skills）
-                          {draft.skillIds.length > 0 && (
-                            <span className="pp-set-count-tag">已选 {draft.skillIds.length}</span>
-                          )}
+                  <div className="pp-set-section-head pp-set-section-head-bar">
+                    <div className="pp-set-section-title-group">
+                      <h3>共享技能库</h3>
+                      {enabledSkills.length > 0 && (
+                        <span className="pp-set-hint">
+                          已启用 {selectedSkillCount} / {enabledSkills.length}
                         </span>
-                        <span className="pp-set-desc">
-                          运行时自动同步到工作区 .agents/skills/，所有 CLI 引擎均可直接读取
-                        </span>
-                      </div>
-                      <div className="pp-set-inline-actions">
-                        <button type="button" className="pp-set-inline-btn" onClick={() => { void openLocalSkillsModal(); }}>
-                          从本机导入
-                        </button>
-                        <button type="button" className="pp-set-inline-btn" onClick={openNewSkillModal}>
-                          + 新建技能
-                        </button>
-                      </div>
-                    </div>
-                    {enabledSkills.length > 0 ? (
-                      <div className="pp-set-pills pp-set-pills-start" role="group" aria-label="专属技能选择">
-                        {enabledSkills.map((skill) => {
-                          const active = draft.skillIds.includes(skill.id);
-                          return (
-                            <button
-                              key={skill.id}
-                              type="button"
-                              className="pp-set-pill"
-                              aria-pressed={active}
-                              title={`${skill.name} (${skill.id}) — ${skill.description}`}
-                              onClick={() => toggleSkill(skill.id)}
-                            >
-                              {skill.name || skill.id}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <span className="pp-set-hint">技能库暂无可用技能，点击「+ 新建技能」或「从本机导入」添加。</span>
-                    )}
-                  </div>
-
-                  {/* Keyline Shared Tools & Extensions */}
-                  <div className="pp-set-row">
-                    <div className="pp-set-copy">
-                      <label className="pp-set-label" htmlFor="partner-mcp-extensions">允许调用 Keyline 工具与扩展</label>
-                      <span className="pp-set-desc">通过 Keyline 本地 MCP 调用已注册的小工具与桌面扩展</span>
-                    </div>
-                    <div className="pp-set-control">
-                      <Switch
-                        id="partner-mcp-extensions"
-                        checked={draft.mcpExtensions}
-                        onChange={(e) => setDraft((prev) => ({ ...prev, mcpExtensions: e.target.checked }))}
-                      />
-                    </div>
-                  </div>
-
-                  {draft.mcpExtensions && (
-                    <div className="pp-set-row pp-set-row-stack">
-                      <div className="pp-set-row-stack-head">
-                        <span className="pp-set-label">工具范围</span>
-                        <div className="pp-set-pills" role="group" aria-label="工具授权范围">
-                          <button
-                            type="button"
-                            className="pp-set-pill"
-                            aria-pressed={allowAllTools}
-                            onClick={() => setDraft((prev) => ({ ...prev, extensionIds: ["*"] }))}
-                          >
-                            全部可用工具
-                          </button>
-                          <button
-                            type="button"
-                            className="pp-set-pill"
-                            aria-pressed={!allowAllTools}
-                            onClick={() => setDraft((prev) => ({
-                              ...prev,
-                              extensionIds: prev.extensionIds.filter((id) => id !== "*"),
-                            }))}
-                          >
-                            仅勾选指定工具
-                          </button>
-                        </div>
-                      </div>
-                      {!allowAllTools && (
-                        catalogTools.length > 0 ? (
-                          <div className="pp-set-pills pp-set-pills-start" role="group" aria-label="指定 Keyline 工具">
-                            {catalogTools.map((tool) => {
-                              const active = draft.extensionIds.includes(tool.id) || draft.extensionIds.includes(tool.slug);
-                              return (
-                                <button
-                                  key={tool.id}
-                                  type="button"
-                                  className="pp-set-pill"
-                                  aria-pressed={active}
-                                  title={tool.description || tool.title}
-                                  onClick={() => toggleToolId(tool.id)}
-                                >
-                                  {tool.title}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <span className="pp-set-hint">当前暂未注册可用的 Keyline 小工具或扩展。</span>
-                        )
                       )}
+                      {selectedSkillCount > 0 && (
+                        <button
+                          type="button"
+                          className="pp-set-inline-btn"
+                          onClick={() => setDraft((prev) => ({ ...prev, skillIds: [] }))}
+                        >
+                          清空已选
+                        </button>
+                      )}
+                    </div>
+                    <div className="pp-set-inline-actions">
+                      <button
+                        type="button"
+                        className="pp-set-action-btn pp-set-head-btn"
+                        onClick={() => { void openLocalSkillsModal(); }}
+                      >
+                        从本机导入
+                      </button>
+                      <button
+                        type="button"
+                        className="pp-set-action-btn pp-set-head-btn"
+                        onClick={openNewSkillModal}
+                      >
+                        + 新建技能
+                      </button>
+                    </div>
+                  </div>
+
+                  {enabledSkills.length >= 6 && (
+                    <div className="pp-skills-search-wrap">
+                      <input
+                        type="text"
+                        className="pp-set-input pp-skills-search-input"
+                        value={skillsFilter}
+                        placeholder="按名称、标识或简介筛选技能…"
+                        onChange={(e) => setSkillsFilter(e.target.value)}
+                      />
                     </div>
                   )}
 
-                  {/* Shared External MCP Server Catalog */}
-                  <div className="pp-set-row pp-set-row-stack">
-                    <div className="pp-set-row-stack-head">
-                      <div className="pp-set-copy">
-                        <span className="pp-set-label">
-                          外部 MCP 服务
-                          {draft.mcpServerIds.length > 0 && (
-                            <span className="pp-set-count-tag">已挂载 {draft.mcpServerIds.length}</span>
-                          )}
+                  <div className="pp-set-card">
+                    {enabledSkills.length === 0 ? (
+                      <div className="pp-set-empty">
+                        <span className="pp-set-empty-icon" aria-hidden="true">
+                          <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6 8 2.2Z" />
+                            <path d="M12.5 11.2v2.4M11.3 12.4h2.4" />
+                          </svg>
                         </span>
-                        <span className="pp-set-desc">
-                          注册一次供所有伙伴共用；勾选后自动注入 Claude / Codex / DeepSeek Harness / ACP
-                        </span>
+                        <div className="pp-set-empty-copy">
+                          <span className="pp-set-label">技能库暂无可用技能</span>
+                          <span className="pp-set-desc">
+                            可从本机 Claude / Codex 技能目录一键导入，或新建一份共享技能供任意伙伴按需启用。
+                          </span>
+                        </div>
                       </div>
-                      <div className="pp-set-inline-actions">
-                        <button type="button" className="pp-set-inline-btn" onClick={openAddMcpModal}>
-                          + 添加 MCP
-                        </button>
+                    ) : filteredEnabledSkills.length === 0 ? (
+                      <div className="pp-set-row">
+                        <span className="pp-set-desc">没有匹配「{skillsFilter.trim()}」的技能。</span>
                       </div>
-                    </div>
+                    ) : (
+                      filteredEnabledSkills.map((skill) => {
+                        const active = draft.skillIds.includes(skill.id);
+                        return (
+                          <div key={skill.id} className="pp-set-row pp-skill-row">
+                            <div className="pp-set-copy">
+                              <label className="pp-set-label pp-skill-title-row" htmlFor={`partner-skill-${skill.id}`}>
+                                <span className="pp-skill-name">{skill.name || skill.id}</span>
+                                <span className="pp-skill-source">
+                                  {skill.source === "builtin" ? "内置" : "自定义"}
+                                </span>
+                              </label>
+                              {skill.description && (
+                                <span className="pp-set-desc">{skill.description}</span>
+                              )}
+                            </div>
+                            <div className="pp-set-control">
+                              <Switch
+                                id={`partner-skill-${skill.id}`}
+                                checked={active}
+                                onChange={() => toggleSkill(skill.id)}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
 
-                    {catalogMcpServers.length > 0 ? (
-                      <div className="pp-mcp-list">
-                        {catalogMcpServers.map((srv) => {
+              {/* Section 5: 工具与 MCP */}
+              {activeSection === "tools" && (
+                <>
+                  <div className="pp-set-section">
+                    <div className="pp-set-section-head">
+                      <h3>Keyline 工具与扩展</h3>
+                      <span className="pp-set-hint">
+                        {catalogTools.length > 0 ? `已注册 ${catalogTools.length} 项` : "暂无已注册扩展"}
+                      </span>
+                    </div>
+                    <div className="pp-set-card">
+                      <div className="pp-set-row">
+                        <div className="pp-set-copy">
+                          <label className="pp-set-label" htmlFor="partner-mcp-extensions">允许调用 Keyline 工具与扩展</label>
+                          <span className="pp-set-desc">通过 Keyline 本地 MCP 调用已注册的小工具与桌面扩展</span>
+                        </div>
+                        <div className="pp-set-control">
+                          <Switch
+                            id="partner-mcp-extensions"
+                            checked={draft.mcpExtensions}
+                            onChange={(e) => setDraft((prev) => ({ ...prev, mcpExtensions: e.target.checked }))}
+                          />
+                        </div>
+                      </div>
+
+                      {draft.mcpExtensions && (
+                        catalogTools.length > 0 ? (
+                          <div className="pp-set-row pp-set-row-stack">
+                            <div className="pp-set-row-stack-head">
+                              <span className="pp-set-label">工具授权范围</span>
+                              <div className="pp-set-pills" role="group" aria-label="工具授权范围">
+                                <button
+                                  type="button"
+                                  className="pp-set-pill"
+                                  aria-pressed={allowAllTools}
+                                  onClick={() => setDraft((prev) => ({ ...prev, extensionIds: ["*"] }))}
+                                >
+                                  全部可用工具
+                                </button>
+                                <button
+                                  type="button"
+                                  className="pp-set-pill"
+                                  aria-pressed={!allowAllTools}
+                                  onClick={() => setDraft((prev) => ({
+                                    ...prev,
+                                    extensionIds: prev.extensionIds.filter((id) => id !== "*"),
+                                  }))}
+                                >
+                                  仅勾选指定工具
+                                </button>
+                              </div>
+                            </div>
+                            {!allowAllTools && (
+                              <div className="pp-set-pills pp-set-pills-start" role="group" aria-label="指定 Keyline 工具">
+                                {catalogTools.map((tool) => {
+                                  const active = draft.extensionIds.includes(tool.id) || draft.extensionIds.includes(tool.slug);
+                                  return (
+                                    <button
+                                      key={tool.id}
+                                      type="button"
+                                      className="pp-set-pill"
+                                      aria-pressed={active}
+                                      title={tool.description || tool.title}
+                                      onClick={() => toggleToolId(tool.id)}
+                                    >
+                                      {tool.title}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="pp-set-row">
+                            <div className="pp-set-copy">
+                              <span className="pp-set-label">工具授权范围</span>
+                              <span className="pp-set-desc">
+                                当前尚未注册可用的 Keyline 小工具或桌面扩展，注册后可在此按需限定范围
+                              </span>
+                            </div>
+                            <span className="pp-set-hint">
+                              {allowAllTools ? "全部可用" : "按需勾选"}
+                            </span>
+                          </div>
+                        )
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="pp-set-section">
+                    <div className="pp-set-section-head pp-set-section-head-bar">
+                      <div className="pp-set-section-title-group">
+                        <h3>外部 MCP 服务</h3>
+                        {draft.mcpServerIds.length > 0 && (
+                          <span className="pp-set-count-tag">已挂载 {draft.mcpServerIds.length}</span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="pp-set-action-btn pp-set-head-btn"
+                        onClick={openAddMcpModal}
+                      >
+                        + 添加 MCP
+                      </button>
+                    </div>
+                    <div className="pp-set-card">
+                      {catalogMcpServers.length > 0 ? (
+                        catalogMcpServers.map((srv) => {
                           const bound = draft.mcpServerIds.includes(srv.id);
                           const endpoint = srv.transport === "stdio"
                             ? [srv.command, ...srv.args].filter(Boolean).join(" ")
                             : (srv.url ?? "");
                           return (
-                            <div key={srv.id} className="pp-mcp-item" data-bound={bound || undefined}>
-                              <button
-                                type="button"
-                                className="pp-set-pill pp-mcp-toggle"
-                                aria-pressed={bound}
-                                onClick={() => toggleMcpServer(srv.id)}
-                              >
-                                {bound ? "已挂载" : "挂载"}
-                              </button>
+                            <div key={srv.id} className="pp-set-row pp-mcp-row">
                               <div className="pp-mcp-meta">
                                 <div className="pp-mcp-title-row">
-                                  <span className="pp-mcp-name">{srv.name}</span>
+                                  <label className="pp-set-label pp-mcp-name" htmlFor={`partner-mcp-${srv.id}`}>
+                                    {srv.name}
+                                  </label>
                                   <span className="pp-mcp-transport">
                                     {srv.transport === "stdio" ? "stdio" : srv.transport === "sse" ? "SSE" : "HTTP"}
                                   </span>
@@ -1661,67 +1759,56 @@ export function PartnerSettingsView({
                                   <span className="pp-mcp-endpoint" title={endpoint}>{endpoint}</span>
                                 )}
                               </div>
-                              <div className="pp-mcp-actions">
-                                <button
-                                  type="button"
-                                  className="pp-set-inline-btn"
-                                  onClick={() => openEditMcpModal(srv)}
-                                >
-                                  编辑
-                                </button>
-                                <button
-                                  type="button"
-                                  className="pp-set-inline-btn pp-set-inline-btn-danger"
-                                  onClick={() => { void handleDeleteMcpServer(srv.id); }}
-                                >
-                                  删除
-                                </button>
+                              <div className="pp-mcp-row-trail">
+                                <div className="pp-mcp-actions">
+                                  <button
+                                    type="button"
+                                    className="pp-set-inline-btn"
+                                    onClick={() => openEditMcpModal(srv)}
+                                  >
+                                    编辑
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="pp-set-inline-btn pp-set-inline-btn-danger"
+                                    onClick={() => { void handleDeleteMcpServer(srv.id); }}
+                                  >
+                                    删除
+                                  </button>
+                                </div>
+                                <Switch
+                                  id={`partner-mcp-${srv.id}`}
+                                  checked={bound}
+                                  onChange={() => toggleMcpServer(srv.id)}
+                                />
                               </div>
                             </div>
                           );
-                        })}
-                      </div>
-                    ) : (
-                      <span className="pp-set-hint">
-                        暂未注册外部 MCP 服务，点击「+ 添加 MCP」即可添加供任意伙伴按需勾选。
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Collaboration & Admin Capability Switches */}
-                  <div className="pp-set-row">
-                    <div className="pp-set-copy">
-                      <label className="pp-set-label" htmlFor="partner-mcp-team">允许参与团队协作</label>
-                      <span className="pp-set-desc">支持拆解子任务、向其他伙伴移交与协作沟通</span>
-                    </div>
-                    <div className="pp-set-control">
-                      <Switch
-                        id="partner-mcp-team"
-                        checked={draft.mcpTeam}
-                        onChange={(e) => setDraft((prev) => ({ ...prev, mcpTeam: e.target.checked }))}
-                      />
+                        })
+                      ) : (
+                        <div className="pp-set-empty">
+                          <span className="pp-set-empty-icon" aria-hidden="true">
+                            <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+                              <rect x="2.3" y="2.3" width="4.6" height="4.6" rx="1.1" />
+                              <rect x="9.1" y="2.3" width="4.6" height="4.6" rx="1.1" />
+                              <rect x="2.3" y="9.1" width="4.6" height="4.6" rx="1.1" />
+                              <rect x="9.1" y="9.1" width="4.6" height="4.6" rx="1.1" />
+                            </svg>
+                          </span>
+                          <div className="pp-set-empty-copy">
+                            <span className="pp-set-label">暂未注册外部 MCP 服务</span>
+                            <span className="pp-set-desc">
+                              支持 stdio、SSE 与 HTTP 传输协议，注册一次供所有伙伴共用，挂载后自动注入各类 CLI 引擎。
+                            </span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
-                  <div className="pp-set-row">
-                    <div className="pp-set-copy">
-                      <label className="pp-set-label" htmlFor="partner-mcp-admin">允许创建与装配伙伴</label>
-                      <span className="pp-set-desc">
-                        可读写共享技能库与外部 MCP 目录，并招募或配置新伙伴（空间首个伙伴默认开启）
-                      </span>
-                    </div>
-                    <div className="pp-set-control">
-                      <Switch
-                        id="partner-mcp-admin"
-                        checked={draft.mcpPartnerAdmin}
-                        onChange={(e) => setDraft((prev) => ({ ...prev, mcpPartnerAdmin: e.target.checked }))}
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
+                </>
               )}
 
-              {/* Section 5: 外部平台连接（飞书 / 钉钉 / Reddit） */}
+              {/* Section 6: 外部平台连接（飞书 / 钉钉 / Reddit） */}
               {activeSection === "connectors" && (
                 <PartnerConnectorsSection
                   agentId={creating ? undefined : selectedAgent?.id}
@@ -1729,6 +1816,42 @@ export function PartnerSettingsView({
                   onOpenChannel={onOpenChannel}
                   onCountChange={setConnectorCount}
                 />
+              )}
+
+              {/* Section 7: 协作与权限 */}
+              {activeSection === "permissions" && (
+                <div className="pp-set-section">
+                  <div className="pp-set-card">
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="partner-mcp-team">允许参与团队协作</label>
+                        <span className="pp-set-desc">支持拆解子任务、向其他伙伴移交工作并在协作线程中沟通</span>
+                      </div>
+                      <div className="pp-set-control">
+                        <Switch
+                          id="partner-mcp-team"
+                          checked={draft.mcpTeam}
+                          onChange={(e) => setDraft((prev) => ({ ...prev, mcpTeam: e.target.checked }))}
+                        />
+                      </div>
+                    </div>
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="partner-mcp-admin">允许创建与装配伙伴</label>
+                        <span className="pp-set-desc">
+                          可读写共享技能库与外部 MCP 目录，并招募或配置其他伙伴（空间首个伙伴默认开启）
+                        </span>
+                      </div>
+                      <div className="pp-set-control">
+                        <Switch
+                          id="partner-mcp-admin"
+                          checked={draft.mcpPartnerAdmin}
+                          onChange={(e) => setDraft((prev) => ({ ...prev, mcpPartnerAdmin: e.target.checked }))}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
               )}
 
               {/* Section 6: 工作区与记忆 */}
