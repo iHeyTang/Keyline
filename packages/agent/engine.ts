@@ -22,7 +22,7 @@ import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT,
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type MailboxMessageInput, type MatterPhase, type McpServerInput, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterPhase, type McpServerInput, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
@@ -73,6 +73,7 @@ interface ActiveRun {
   channelId: string;
   agentId: string;
   phase: RunPhase;
+  startedAt: number;
   stopRequested: boolean;
   backgroundTaskId?: string;
   delegatedTask?: boolean;
@@ -492,6 +493,18 @@ export class AgentEngine {
     return { total: this.backgroundRuns.size, byAgent };
   }
 
+  private liveRunSummaries(): LiveRunSummary[] {
+    return this.allActiveRuns().map((run) => ({
+      id: run.id,
+      channelId: run.channelId,
+      agentId: run.agentId,
+      phase: run.phase,
+      kind: run.backgroundTaskId ? "task" : "chat",
+      ...(run.backgroundTaskId ? { backgroundTaskId: run.backgroundTaskId } : {}),
+      startedAt: run.startedAt,
+    }));
+  }
+
   private scheduleMemoryJobs() {
     if (this.closed || this.memoryJob) return;
     this.memoryJob = setImmediate(() => {
@@ -862,6 +875,7 @@ export class AgentEngine {
             : [],
           inbox: this.store.listInboxItems(false, orgScope),
           activeRunCounts: this.activeCounts(),
+          liveRuns: this.liveRunSummaries(),
           snapshot: hasActiveChannel
             ? this.snapshot(undefined, activeChannel)
             : { channelId: activeChannel, messages: [], runs: [], memory: [], hasEarlier: false },
@@ -2091,7 +2105,7 @@ export class AgentEngine {
     const active: ActiveRun = {
       id: submission.id, assistantId: submission.assistantId,
       channelId: submission.channelId, agentId: submission.agentId,
-      phase: "thinking", stopRequested: false, backgroundTaskId,
+      phase: "thinking", startedAt: submission.at, stopRequested: false, backgroundTaskId,
     };
     const pendingMeta = !backgroundTaskId ? this.pendingExternalMeta.get(active.channelId) : undefined;
     if (pendingMeta) {
@@ -2118,7 +2132,7 @@ export class AgentEngine {
     const active: ActiveRun = {
       id: submission.id, assistantId: submission.assistantId,
       channelId: submission.channelId, agentId: submission.agentId,
-      phase: "thinking", stopRequested: false, backgroundTaskId,
+      phase: "thinking", startedAt: submission.at, stopRequested: false, backgroundTaskId,
       externalAbort: abort,
     };
     const pendingMeta = !backgroundTaskId ? this.pendingExternalMeta.get(active.channelId) : undefined;

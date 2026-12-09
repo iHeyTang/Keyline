@@ -186,87 +186,118 @@
 }
 
 /* --------------------------------------------------------------------------
-   Dot-Style Persistent Interactive Companion Stage Above Conversation Stream
+   Dot-Style Floating Interactive Companion Overlay Over Conversation Stream
    -------------------------------------------------------------------------- */
 
+.agent-conversation[data-floating-companion="true"] .agent-history-inner {
+  padding-top: 102px;
+}
+
 .pp-dot-companion-stage {
-  position: relative;
-  z-index: 4;
-  flex: none;
-  display: flex;
-  justify-content: center;
-  padding: 6px 20px 8px;
-  background: linear-gradient(
-    to bottom,
-    var(--pp-paper-bg, #ffffff) 74%,
-    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 0%, transparent) 100%
-  );
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
   pointer-events: none;
+  overflow: visible;
 }
 
 .pp-dot-companion-core {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  pointer-events: auto;
+  width: 74px;
+  height: 74px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  overflow: visible;
 }
 
-.pp-dot-companion-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 18px;
-}
-
-.pp-dot-companion-name {
-  font-size: 12.5px;
-  font-weight: 560;
-  color: var(--keyline-text-secondary);
-  letter-spacing: 0.01em;
-  user-select: none;
-}
-
-.pp-dot-companion-status {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
+/* Two-stage concentric radial progressive blur + paper mist strictly centered on the Mofli body */
+.pp-dot-companion-blur-outer,
+.pp-dot-companion-blur-core {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
   border-radius: 999px;
-  background: var(--pp-surface-subtle);
-  color: var(--keyline-text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.45;
-  animation: pp-dot-bubble-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  z-index: 0;
 }
 
-.pp-dot-companion-status[data-scene="thinking"],
-.pp-dot-companion-status[data-scene="tooling"],
-.pp-dot-companion-status[data-scene="responding"] {
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 11%, transparent);
-  color: var(--keyline-accent, #2563eb);
+.pp-dot-companion-blur-outer {
+  width: 158px;
+  height: 158px;
+  backdrop-filter: blur(8px) saturate(110%);
+  -webkit-backdrop-filter: blur(8px) saturate(110%);
+  background: radial-gradient(
+    circle at 50% 50%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 48%, transparent) 0%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 26%, transparent) 44%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 6%, transparent) 74%,
+    transparent 100%
+  );
+  -webkit-mask-image: radial-gradient(
+    circle at 50% 50%,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.88) 28%,
+    rgba(0, 0, 0, 0.42) 56%,
+    rgba(0, 0, 0, 0.1) 80%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  mask-image: radial-gradient(
+    circle at 50% 50%,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.88) 28%,
+    rgba(0, 0, 0, 0.42) 56%,
+    rgba(0, 0, 0, 0.1) 80%,
+    rgba(0, 0, 0, 0) 100%
+  );
 }
 
-.pp-dot-companion-status[data-scene="waiting"] {
-  background: color-mix(in srgb, var(--keyline-status-warning, #d97706) 13%, transparent);
-  color: var(--keyline-status-warning, #b45309);
+.pp-dot-companion-blur-core {
+  width: 112px;
+  height: 112px;
+  backdrop-filter: blur(18px) saturate(118%);
+  -webkit-backdrop-filter: blur(18px) saturate(118%);
+  background: radial-gradient(
+    circle at 50% 50%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 74%, transparent) 0%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 48%, transparent) 42%,
+    color-mix(in srgb, var(--pp-paper-bg, #ffffff) 12%, transparent) 74%,
+    transparent 100%
+  );
+  -webkit-mask-image: radial-gradient(
+    circle at 50% 50%,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.94) 36%,
+    rgba(0, 0, 0, 0.5) 64%,
+    rgba(0, 0, 0, 0.1) 86%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  mask-image: radial-gradient(
+    circle at 50% 50%,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.94) 36%,
+    rgba(0, 0, 0, 0.5) 64%,
+    rgba(0, 0, 0, 0.1) 86%,
+    rgba(0, 0, 0, 0) 100%
+  );
 }
 
-.pp-dot-companion-status[data-scene="completed"] {
-  background: color-mix(in srgb, var(--keyline-status-success, #16a34a) 12%, transparent);
-  color: var(--keyline-status-success, #15803d);
-}
-
-.pp-dot-companion-status[data-scene="failed"] {
-  background: color-mix(in srgb, var(--keyline-status-error, #dc2626) 12%, transparent);
-  color: var(--keyline-status-error, #dc2626);
+.pp-dot-companion-hit {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
 }
 
 .pp-dot-companion-bubble {
   position: absolute;
-  left: calc(100% + 10px);
-  top: 22px;
+  left: calc(100% + 12px);
+  top: 20px;
+  z-index: 2;
   max-width: 220px;
   padding: 6px 11px;
   border-radius: 12px 12px 12px 4px;
