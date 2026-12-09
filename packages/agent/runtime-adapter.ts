@@ -1431,6 +1431,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
   }
 
   async run(request: RuntimeLaunchRequest, emit: (event: RuntimeEvent) => void): Promise<void> {
+    if (request.signal.aborted) {
+      emit({ type: "failed", error: "运行已停止。" });
+      return;
+    }
     const presetConfig = (request.provider.preset && BUILTIN_CLI_PRESETS[request.provider.preset]?.config) || {};
     const cfg: CliProcessConfig = {
       ...(presetConfig as CliProcessConfig),
@@ -1542,7 +1546,11 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     let bufferedThought = "";
 
     const onAbort = () => killGracefully(child);
-    request.signal.addEventListener("abort", onAbort, { once: true });
+    if (request.signal.aborted) {
+      onAbort();
+    } else {
+      request.signal.addEventListener("abort", onAbort, { once: true });
+    }
     const timeout = setTimeout(() => {
       timedOut = true;
       killGracefully(child);
@@ -1754,6 +1762,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
   }
 
   async run(request: RuntimeLaunchRequest, emit: (event: RuntimeEvent) => void): Promise<void> {
+    if (request.signal.aborted) {
+      emit({ type: "failed", error: "运行已停止。" });
+      return;
+    }
     const cfg: AcpLocalConfig = {
       ...(request.provider.config as AcpLocalConfig),
       ...((request.agent.runtimeOverride ?? {}) as AcpLocalConfig),
@@ -1810,7 +1822,11 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       if (activeSessionId) sendFrame({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: activeSessionId } });
       killGracefully(child);
     };
-    request.signal.addEventListener("abort", onAbort, { once: true });
+    if (request.signal.aborted) {
+      onAbort();
+    } else {
+      request.signal.addEventListener("abort", onAbort, { once: true });
+    }
     const timeout = setTimeout(() => {
       timedOut = true;
       onAbort();

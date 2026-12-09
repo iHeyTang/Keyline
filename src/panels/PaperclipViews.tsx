@@ -102,6 +102,7 @@ export const MATTER_PHASE_META: Record<MatterPhase, { label: string; tone: "busy
   needs_boss: { label: "待确认", tone: "warn" },
   finalizing: { label: "汇总中", tone: "busy" },
   completed: { label: "已完成", tone: "ready" },
+  interrupted: { label: "已中断", tone: "warn" },
   cancelled: { label: "已终止", tone: "muted" },
 };
 
@@ -111,6 +112,14 @@ function MatterStatusGlyph({ phase }: { phase: MatterPhase }) {
       <svg className="pp-subtask-status-icon" data-tone="ready" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
         <path d="M5.2 8.2 7.1 10.1 10.9 6.1" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (phase === "interrupted") {
+    return (
+      <svg className="pp-subtask-status-icon" data-tone="warn" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
+        <path d="M6.4 5.5v5M9.6 5.5v5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
       </svg>
     );
   }
@@ -331,6 +340,7 @@ export function TasksView({
     || m.matterPhase === "recovering"
     || m.matterPhase === "finalizing"
     || m.matterPhase === "needs_boss"
+    || m.matterPhase === "interrupted"
     || m.pendingDecisionCount > 0
   );
 

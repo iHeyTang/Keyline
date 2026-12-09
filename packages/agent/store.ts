@@ -546,6 +546,28 @@ export class AgentStore {
           tools.map(({ name, status }) => `${name}: ${status}`)));
         this.event(id, "interrupted", { error: message });
         this.background.finishRun(id, "interrupted", at, message);
+        if (run.background_task_id) {
+          const bgTask = this.background.findTask(String(run.background_task_id));
+          if (bgTask) {
+            if (bgTask.taskKind === "matter") {
+              this.background.updateMatterMeta(bgTask.id, {
+                matterPhase: "interrupted",
+                bossSummary: "应用关闭或重启导致任务中断，已有进展已保留，可重启继续",
+              }, at);
+            } else if (bgTask.rootTaskId) {
+              const root = this.background.findTask(bgTask.rootTaskId);
+              const activeSiblings = this.db.prepare(`SELECT 1 FROM background_tasks
+                WHERE root_task_id = ? AND id != ? AND status IN ('queued', 'running') LIMIT 1`)
+                .get(bgTask.rootTaskId, bgTask.id);
+              if (root && root.matterPhase !== "completed" && root.matterPhase !== "cancelled" && !activeSiblings) {
+                this.background.updateMatterMeta(root.id, {
+                  matterPhase: "interrupted",
+                  bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可重启继续",
+                }, at);
+              }
+            }
+          }
+        }
         if (!run.background_task_id && !run.topic_id) this.memory.enqueue(id);
       });
     }
@@ -850,19 +872,26 @@ export class AgentStore {
     const enriched = this.withTaskResults(task, preview);
     const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId
       ?? this.workspace.findSecretaryAgent(enriched.orgId)?.id ?? DEFAULT_AGENT_ID;
-    const matterPhase: MatterPhase = enriched.matterPhase ?? (
-      enriched.status === "completed" ? "completed"
-        : enriched.status === "stopped" ? "cancelled"
-        : enriched.status === "failed" ? "needs_boss"
-        : enriched.status === "interrupted" ? "recovering"
-        : "running"
-    );
     const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
       WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(task.id, task.id) as { n: number };
     const subRow = this.db.prepare(`SELECT COUNT(*) AS n FROM background_tasks
       WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`).get(task.id, task.id) as { n: number };
     const subtaskCount = Number(subRow?.n ?? 0);
     const pendingDecisionCount = Number(pendingRow?.n ?? 0);
+    const rawPhase = enriched.matterPhase;
+    const matterPhase: MatterPhase = (
+      enriched.status === "interrupted"
+      && subtaskCount === 0
+      && (!rawPhase || rawPhase === "running" || rawPhase === "planning" || rawPhase === "triaged" || rawPhase === "recovering")
+    )
+      ? "interrupted"
+      : (rawPhase ?? (
+        enriched.status === "completed" ? "completed"
+          : enriched.status === "stopped" ? "cancelled"
+          : enriched.status === "failed" ? "needs_boss"
+          : enriched.status === "interrupted" ? "interrupted"
+          : "running"
+      ));
     const progressTotal = enriched.progressTotal ?? (subtaskCount > 0 ? subtaskCount : 1);
     const progressDone = enriched.progressDone ?? (enriched.status === "completed" ? progressTotal : 0);
 
@@ -882,6 +911,7 @@ export class AgentStore {
         const excerpt = extractReadableSummary(enriched.result?.text, 140);
         return excerpt || "已全部完成并整理最终交付";
       }
+      if (matterPhase === "interrupted") return enriched.error || "应用关闭或重启导致任务中断，已有进展已保留，可重启继续";
       if (matterPhase === "cancelled") return "已按你的指令终止该事项";
       if (matterPhase === "finalizing") return "所有子步骤已完成，负责人正在汇总交付";
       if (subtaskCount > 0) return `已完成 ${progressDone}/${progressTotal} 项内部协作步骤`;

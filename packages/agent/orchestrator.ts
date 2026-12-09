@@ -22,6 +22,7 @@ const DEFAULT_ESCALATION_OPTIONS: DecisionOption[] = [
 export class TeamOrchestrator {
   private readonly store: AgentStore;
   private readonly callbacks: OrchestratorCallbacks;
+  private closed = false;
   private readonly pendingApprovals = new Map<string, {
     resolve: (decision: "approved" | "rejected") => void;
   }>();
@@ -436,6 +437,23 @@ export class TeamOrchestrator {
     const isMatter = task.taskKind === "matter" || rootId === task.id;
 
     if (status !== "completed") {
+      if (status === "interrupted" && this.closed) {
+        if (isMatter) {
+          this.store.updateMatterMeta(task.id, {
+            matterPhase: "interrupted",
+            bossSummary: task.error || "应用关闭或重启导致任务中断，已有进展已保留，可重启继续",
+          });
+        } else {
+          const root = this.store.background.findTask(rootId);
+          if (root && root.matterPhase !== "completed" && root.matterPhase !== "cancelled") {
+            this.store.updateMatterMeta(root.id, {
+              matterPhase: "interrupted",
+              bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可重启继续",
+            });
+          }
+        }
+        return;
+      }
       if (isSubtask && (status === "failed" || status === "interrupted")) {
         this.triggerOwnerRecovery(rootId, task, task.error || `任务状态异常（${status}）`);
         return;
@@ -458,6 +476,11 @@ export class TeamOrchestrator {
       if (isMatter) {
         if (status === "stopped") {
           this.store.updateMatterMeta(task.id, { matterPhase: "cancelled", bossSummary: "已停止该事项" });
+        } else if (status === "interrupted") {
+          this.store.updateMatterMeta(task.id, {
+            matterPhase: "interrupted",
+            bossSummary: task.error || "应用关闭或重启导致任务中断，已有进展已保留，可重启继续",
+          });
         } else {
           this.escalateMatterToBoss({
             rootTaskId: task.id,
@@ -686,6 +709,7 @@ export class TeamOrchestrator {
   }
 
   close() {
+    this.closed = true;
     for (const waiter of this.pendingApprovals.values()) waiter.resolve("rejected");
     this.pendingApprovals.clear();
   }

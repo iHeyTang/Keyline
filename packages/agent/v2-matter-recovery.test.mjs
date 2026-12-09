@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -372,4 +372,189 @@ test("computes layered DAG coordinates, QA review dashed links, and transitive l
   assert.equal(formatDurationMs(12_400), "12s");
   assert.equal(formatDurationMs(125_000), "2m 5s");
 });
+
+test("marks active Matter runs as interrupted on engine.close() instead of user-stopped, recovers hard crashes, and resets phase on retry", { timeout: 15_000 }, async (t) => {
+  const dir = tempDir(t);
+  const cliScript = join(dir, "mock-codex-slow.mjs");
+  writeFileSync(cliScript, `
+process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "codex-mr591" }) + "\\n");
+process.stdout.write(JSON.stringify({
+  type: "item.completed",
+  item: { id: "item_74", type: "agent_message", text: "AppShell 的 42 项本地测试已通过，我正在核对两个静态发现。" },
+}) + "\\n");
+setTimeout(() => {}, 30000);
+`, "utf8");
+
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+
+  store.workspace.upsertProvider({
+    id: "rt:slow-test-cli",
+    name: "Slow Test CLI",
+    kind: "cli_process",
+    preset: "custom",
+    command: process.execPath,
+    config: {
+      argsTemplate: [cliScript],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+      mcpInjectMode: "env_only",
+    },
+    available: true,
+    enabled: true,
+  });
+  const coder = store.workspace.getAgent("agent:coder");
+  store.workspace.upsertAgent({
+    ...coder,
+    runtimeProviderId: "rt:slow-test-cli",
+  });
+
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  let closedStore = false;
+  t.after(() => {
+    engine.close();
+    if (!closedStore) store.close();
+  });
+
+  const matter = engine.handle("matter_create", {
+    title: "审查 MR !591",
+    text: "请只读审查 MR !591 的关键改动",
+    ownerAgentId: "agent:coder",
+  });
+
+  // Wait until the external CLI run starts and emits interim progress.
+  const deadline = Date.now() + 8_000;
+  let runningTask;
+  while (Date.now() < deadline) {
+    const detail = store.backgroundDetail(matter.task.id, false);
+    if (
+      detail.task.status === "running"
+      && detail.messages.some((m) => m.role === "assistant" && m.text.includes("42 项本地测试已通过"))
+    ) {
+      runningTask = detail.task;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  assert.ok(runningTask, "expected CLI background task to start and emit interim progress");
+
+  // Simulate app exit / restart closing the agent runner cleanly.
+  engine.close();
+
+  // Wait for runExternalRuntime's finally block to settle the DB state.
+  const settleDeadline = Date.now() + 5_000;
+  let afterClose;
+  while (Date.now() < settleDeadline) {
+    afterClose = store.getMatterXray(matter.task.id);
+    if (afterClose.matter.task.status !== "running") break;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+
+  assert.equal(afterClose.matter.task.status, "interrupted");
+  assert.equal(afterClose.matter.matterPhase, "interrupted");
+  assert.match(afterClose.matter.task.error ?? "", /应用关闭或重启/);
+  assert.doesNotMatch(afterClose.matter.bossSummary, /已停止该事项/);
+  assert.equal(store.workspace.listApprovals({ status: "pending" }).length, 0);
+  assert.match(afterClose.matter.task.result?.text ?? "", /42 项本地测试已通过/);
+
+  // Explicit retry must reset matterPhase back to 'running' and clear stale error/summary.
+  store.retryBackgroundTask(matter.task.id);
+  const afterRetry = store.getMatterXray(matter.task.id);
+  assert.equal(afterRetry.matter.task.status, "queued");
+  assert.equal(afterRetry.matter.matterPhase, "running");
+  assert.equal(afterRetry.matter.task.error, undefined);
+
+  // Simulate an abrupt SIGKILL while a Matter is running -> AgentStore.recover() on next launch must also mark matterPhase = 'interrupted'.
+  const crashRun = store.begin({
+    requestId: `crash-run:${matter.task.id}`,
+    text: "crash test",
+    channelId: matter.task.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID,
+    agentId: "agent:coder",
+  }, "crash test", matter.task.id);
+  assert.equal(store.backgroundDetail(matter.task.id, false).task.status, "running");
+  store.close();
+  closedStore = true;
+
+  const recoveredStore = new AgentStore(dir);
+  t.after(() => recoveredStore.close());
+  const recoveredXray = recoveredStore.getMatterXray(matter.task.id);
+  assert.equal(recoveredXray.matter.task.runId, crashRun.id);
+  assert.equal(recoveredXray.matter.task.status, "interrupted");
+  assert.equal(recoveredXray.matter.matterPhase, "interrupted");
+  assert.match(recoveredXray.matter.task.error ?? "", /进程退出而中断/);
+});
+
+test("preserves cancelled phase on explicit user stop and resets matterPhase when retried", { timeout: 15_000 }, async (t) => {
+  const dir = tempDir(t);
+  const cliScript = join(dir, "mock-codex-stop.mjs");
+  writeFileSync(cliScript, `
+process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: "正在执行中..." } }) + "\\n");
+setTimeout(() => {}, 30000);
+`, "utf8");
+
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+
+  store.workspace.upsertProvider({
+    id: "rt:slow-stop-cli",
+    name: "Slow Stop CLI",
+    kind: "cli_process",
+    preset: "custom",
+    command: process.execPath,
+    config: {
+      argsTemplate: [cliScript],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+      mcpInjectMode: "env_only",
+    },
+    available: true,
+    enabled: true,
+  });
+  const coder = store.workspace.getAgent("agent:coder");
+  store.workspace.upsertAgent({
+    ...coder,
+    runtimeProviderId: "rt:slow-stop-cli",
+  });
+
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const matter = engine.handle("matter_create", {
+    title: "可手动停止的事项",
+    text: "测试手动停止与重启",
+    ownerAgentId: "agent:coder",
+  });
+
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    if (store.backgroundDetail(matter.task.id, false).task.status === "running") break;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  assert.equal(store.backgroundDetail(matter.task.id, false).task.status, "running");
+
+  // User explicitly clicks Stop (even immediately during startup!).
+  engine.handle("background_stop", { taskId: matter.task.id });
+
+  const stopDeadline = Date.now() + 5_000;
+  let afterStop;
+  while (Date.now() < stopDeadline) {
+    afterStop = store.getMatterXray(matter.task.id);
+    if (afterStop.matter.task.status !== "running") break;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  assert.equal(afterStop.matter.task.status, "stopped");
+  assert.equal(afterStop.matter.matterPhase, "cancelled");
+  assert.equal(afterStop.matter.bossSummary, "已停止该事项");
+
+  // Retrying a cancelled matter must reset matterPhase back to 'running' and clear '已停止该事项'.
+  store.retryBackgroundTask(matter.task.id);
+  const afterRetry = store.getMatterXray(matter.task.id);
+  assert.equal(afterRetry.matter.task.status, "queued");
+  assert.equal(afterRetry.matter.matterPhase, "running");
+  assert.doesNotMatch(afterRetry.matter.bossSummary, /已停止该事项/);
+});
+
 

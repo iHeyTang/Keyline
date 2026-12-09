@@ -2503,7 +2503,9 @@ export function AgentWorkspaceWindow({
                                                   ? "responding"
                                                   : matter.matterPhase === "running" || matter.matterPhase === "recovering"
                                                     ? "tooling"
-                                                    : "idle"
+                                                    : matter.matterPhase === "interrupted" || matter.matterPhase === "cancelled"
+                                                      ? "interrupted"
+                                                      : "idle"
                                           }
                                           fallbackLabel="AI"
                                         />

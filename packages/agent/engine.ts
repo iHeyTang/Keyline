@@ -76,6 +76,7 @@ interface ActiveRun {
   phase: RunPhase;
   startedAt: number;
   stopRequested: boolean;
+  interruptedByShutdown?: boolean;
   backgroundTaskId?: string;
   delegatedTask?: boolean;
   route?: AbortController;
@@ -84,6 +85,8 @@ interface ActiveRun {
   review?: AbortController;
   externalAbort?: AbortController;
 }
+
+const SHUTDOWN_INTERRUPTED_MESSAGE = "应用关闭或重启，本次运行被中断。已有进展已保留。";
 
 interface ExternalRunMeta {
   trustScope: ConnectorTrustScope;
@@ -1725,6 +1728,14 @@ export class AgentEngine {
     active.externalAbort?.abort();
   }
 
+  private interruptRunForShutdown(active: ActiveRun) {
+    active.interruptedByShutdown = true;
+    active.route?.abort();
+    active.review?.abort();
+    active.agent?.abort();
+    active.externalAbort?.abort();
+  }
+
   private async matchTopic(active: ActiveRun, api: ReturnType<typeof connect>, request: string) {
     if (!this.isForegroundActive(active) || !request.trim() || CREDENTIAL_IN_MEMORY.test(request) ||
         (api.apiKey.length >= 8 && request.includes(api.apiKey))) return;
@@ -2336,6 +2347,16 @@ export class AgentEngine {
       };
 
       const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+      if (active.externalAbort?.signal.aborted) {
+        if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
+          status = "interrupted";
+          failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+        } else {
+          status = "stopped";
+          failure = undefined;
+        }
+        return;
+      }
 
       await adapter.run({
         runId,
@@ -2437,8 +2458,16 @@ export class AgentEngine {
             break;
           case "failed":
             closeOpenThinking();
-            status = active.stopRequested ? "stopped" : "failed";
-            failure = active.stopRequested ? undefined : event.error;
+            if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
+              status = "interrupted";
+              failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+            } else if (active.stopRequested) {
+              status = "stopped";
+              failure = undefined;
+            } else {
+              status = "failed";
+              failure = event.error;
+            }
             break;
         }
       });
@@ -2449,12 +2478,24 @@ export class AgentEngine {
       collectOutputArtifacts(executionWorkspace.outputsDir, (name, mimeType, bytes) =>
         this.store.putArtifact(runId, name, mimeType, bytes));
     } catch (error) {
-      status = active.stopRequested ? "stopped" : "failed";
-      failure = active.stopRequested ? undefined : errorMessage(error);
+      if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
+        status = "interrupted";
+        failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+      } else if (active.stopRequested) {
+        status = "stopped";
+        failure = undefined;
+      } else {
+        status = "failed";
+        failure = errorMessage(error);
+      }
     } finally {
       clearTimeout(publishTimer);
       if (mcpToken) this.mcp.revokeToken(mcpToken);
       workspaceCleanup();
+      if ((active.interruptedByShutdown || (this.closed && !active.stopRequested)) && status !== "completed") {
+        status = "interrupted";
+        failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+      }
       const finalText = answer || partial;
       if (active.phase !== "answer" && finalText) this.store.saveAssistant(runId, submission.assistantId, finalText);
       this.store.checkpoint(runId, "run", makeCheckpoint(
@@ -3263,7 +3304,12 @@ export class AgentEngine {
               status = "failed";
               failure = errorMessage(modelError, apiKey);
             } else if (stopReason === "aborted") {
-              status = "stopped";
+              if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
+                status = "interrupted";
+                failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+              } else {
+                status = "stopped";
+              }
             } else if (stopReason === "length") {
               status = "failed";
               failure = "模型已达到本次回答的输出上限。";
@@ -3361,7 +3407,12 @@ export class AgentEngine {
       failure = errorMessage(error, apiKey);
     } finally {
       clearTimeout(publishTimer);
-      if (active.stopRequested) {
+      if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
+        if (status !== "completed") {
+          status = "interrupted";
+          failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+        }
+      } else if (active.stopRequested) {
         status = "stopped";
         failure = undefined;
       }
@@ -4707,7 +4758,7 @@ export class AgentEngine {
     clearImmediate(this.memoryJob);
     this.connectors.close();
     this.orchestrator.close();
-    for (const run of this.allActiveRuns()) this.stopRun(run);
+    for (const run of this.allActiveRuns()) this.interruptRunForShutdown(run);
     void this.mcp.close();
   }
 }
