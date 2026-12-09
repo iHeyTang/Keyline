@@ -1748,27 +1748,7 @@ export function AgentWorkspaceWindow({
                               </span>
                               <span className="pp-header-menu-copy">
                                 <span className="pp-header-menu-title">伙伴配置</span>
-                                <span className="pp-header-menu-sub">引擎、提示词、技能、工具与外部 MCP</span>
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="pp-header-menu-item"
-                              onClick={() => {
-                                setChatMenuOpen(false);
-                                openNewTaskModal(primaryAgent.id);
-                              }}
-                            >
-                              <span className="pp-header-menu-icon" aria-hidden="true">
-                                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                                  <rect x="2.6" y="2.6" width="10.8" height="10.8" rx="2.4" />
-                                  <path d="M5.5 8.1 7.2 9.8 10.6 6.2" />
-                                </svg>
-                              </span>
-                              <span className="pp-header-menu-copy">
-                                <span className="pp-header-menu-title">派发任务</span>
-                                <span className="pp-header-menu-sub">交给「{primaryAgent.name}」在后台推进</span>
+                                <span className="pp-header-menu-sub">引擎、形象、技能与外部连接</span>
                               </span>
                             </button>
                             <div className="pp-header-menu-sep" role="separator" />
@@ -1792,7 +1772,7 @@ export function AgentWorkspaceWindow({
                           </span>
                           <span className="pp-header-menu-copy">
                             <span className="pp-header-menu-title">重新开始</span>
-                            <span className="pp-header-menu-sub">清空上下文与引擎会话，保留历史记录</span>
+                            <span className="pp-header-menu-sub">清空上下文，保留历史记录</span>
                           </span>
                           <span className="pp-header-menu-kbd">/new</span>
                         </button>

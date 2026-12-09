@@ -526,7 +526,7 @@
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  width: 248px;
+  width: 264px;
   padding: 5px;
   border-radius: 12px;
   border: 0;
@@ -603,6 +603,9 @@
   font-size: 11px;
   line-height: 1.35;
   color: var(--pp-ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pp-header-menu-kbd {
@@ -7352,7 +7355,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-partner-more-menu {
-  width: 224px;
+  width: 236px;
 }
 
 .pp-header-menu-item-danger .pp-header-menu-title {
@@ -7364,6 +7367,10 @@ button.pp-list-row[aria-selected="true"],
   flex-direction: column;
   gap: 4px;
   padding: 6px 8px;
+}
+
+.pp-partner-remove-confirm .pp-header-menu-sub {
+  white-space: normal;
 }
 
 .pp-partner-remove-btns {
