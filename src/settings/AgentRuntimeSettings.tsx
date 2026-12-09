@@ -24,7 +24,7 @@ const PROMPT_MODE_LABELS = {
 } as const;
 
 type ExternalRuntimeKind = Exclude<RuntimeKind, "builtin_api">;
-type CatalogRegionFilter = "all" | "china" | "global";
+type CatalogKindFilter = "all" | "cli_process" | "acp_local";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -38,7 +38,7 @@ export default function AgentRuntimeSettings() {
   const [error, setError] = useState("");
 
   // Catalog browsing
-  const [catalogRegion, setCatalogRegion] = useState<CatalogRegionFilter>("all");
+  const [catalogKind, setCatalogKind] = useState<CatalogKindFilter>("all");
   const [catalogQuery, setCatalogQuery] = useState("");
   const [copiedId, setCopiedId] = useState<string>("");
 
@@ -79,19 +79,19 @@ export default function AgentRuntimeSettings() {
     return map;
   }, [providers]);
 
-  const chinaCount = useMemo(
-    () => RUNTIME_ENGINE_CATALOG.filter((e) => e.region === "china").length,
+  const cliCount = useMemo(
+    () => RUNTIME_ENGINE_CATALOG.filter((e) => e.kind === "cli_process").length,
     [],
   );
-  const globalCount = useMemo(
-    () => RUNTIME_ENGINE_CATALOG.filter((e) => e.region === "global").length,
+  const acpCount = useMemo(
+    () => RUNTIME_ENGINE_CATALOG.filter((e) => e.kind === "acp_local").length,
     [],
   );
 
   const visibleCatalog = useMemo(() => {
     const q = catalogQuery.trim().toLowerCase();
     return RUNTIME_ENGINE_CATALOG.filter((entry) => {
-      if (catalogRegion !== "all" && entry.region !== catalogRegion) return false;
+      if (catalogKind !== "all" && entry.kind !== catalogKind) return false;
       if (!q) return true;
       return [
         entry.name,
@@ -102,7 +102,7 @@ export default function AgentRuntimeSettings() {
         entry.description,
       ].join(" ").toLowerCase().includes(q);
     });
-  }, [catalogRegion, catalogQuery]);
+  }, [catalogKind, catalogQuery]);
 
   async function discover() {
     setBusy(true);
@@ -261,7 +261,7 @@ export default function AgentRuntimeSettings() {
       <SettingsGroup title="已接入的本地引擎">
         <SettingsRow
           label="自动探测本机引擎"
-          tooltip={`自动扫描 ${RUNTIME_ENGINE_CATALOG.length} 款国内外主流 Agent CLI 与 ACP 引擎（Codex、Claude Code、Gemini、Cursor、Copilot、OpenCode、DeepSeek、Qwen、Kimi、CodeBuddy、Trae、Qoder、iFlow 等），免额外 API Key。`}
+          tooltip={`自动扫描 ${RUNTIME_ENGINE_CATALOG.length} 款主流 Agent CLI 与 ACP 引擎（Codex、Claude Code、Gemini、Cursor、Copilot、OpenCode、DeepSeek、Qwen、Kimi、CodeBuddy、Trae、Qoder、iFlow 等），免额外 API Key。`}
         >
           <div className="settings-inline-controls">
             <Button variant="capsule" disabled={busy} onClick={() => { void discover(); }}>
@@ -310,21 +310,21 @@ export default function AgentRuntimeSettings() {
         ))}
       </SettingsGroup>
 
-      <SettingsGroup title={`支持的国内外引擎目录（${RUNTIME_ENGINE_CATALOG.length}）`}>
+      <SettingsGroup title={`支持的引擎目录（${RUNTIME_ENGINE_CATALOG.length}）`}>
         <div className="rt-catalog-toolbar">
-          <div className="rt-catalog-tabs" role="tablist" aria-label="筛选引擎地区">
+          <div className="rt-catalog-tabs" role="tablist" aria-label="按协议筛选引擎">
             {([
               ["all", `全部 ${RUNTIME_ENGINE_CATALOG.length}`],
-              ["china", `国内主流 ${chinaCount}`],
-              ["global", `国际主流 ${globalCount}`],
+              ["cli_process", `CLI ${cliCount}`],
+              ["acp_local", `ACP ${acpCount}`],
             ] as const).map(([key, label]) => (
               <button
                 key={key}
                 type="button"
                 role="tab"
                 className="rt-catalog-tab"
-                aria-selected={catalogRegion === key}
-                onClick={() => setCatalogRegion(key)}
+                aria-selected={catalogKind === key}
+                onClick={() => setCatalogKind(key)}
               >
                 {label}
               </button>
@@ -367,7 +367,6 @@ export default function AgentRuntimeSettings() {
                 <div className="rt-catalog-item-caps">
                   {entry.supportsMcp && <span className="rt-catalog-cap">MCP 注入</span>}
                   {entry.supportsResume && <span className="rt-catalog-cap">多轮续接</span>}
-                  <span className="rt-catalog-cap">{entry.region === "china" ? "国内" : "国际"}</span>
                 </div>
                 <div className="rt-catalog-item-foot">
                   <span className="rt-catalog-cmd" title={entry.installHint}>
