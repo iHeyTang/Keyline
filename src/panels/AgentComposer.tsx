@@ -209,8 +209,10 @@ export function AgentComposer({
   const [mentionTab, setMentionTab] = useState<MentionCategoryTab>("all");
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileEntry[]>([]);
   const [searchingFiles, setSearchingFiles] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const composing = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const plusMenuRef = useRef<HTMLDivElement>(null);
   const fileSearchSeqRef = useRef(0);
 
   const hasCommandsEnabled = slashCommands.length > 0 || availableSkills.length > 0;
@@ -219,6 +221,7 @@ export function AgentComposer({
     || Boolean(onSearchWorkspaceFiles)
     || mentionDocuments.length > 0
     || availableSkills.length > 0;
+  const hasPlusMenu = showCommandButtons && (hasCommandsEnabled || hasMentionsEnabled);
 
   const canSend =
     available
@@ -430,6 +433,33 @@ export function AgentComposer({
   useEffect(() => {
     setActiveIdx(0);
   }, [triggerKey, mentionTab]);
+
+  // Close `+` menu automatically when slash/mention palette opens, on outside click, or Escape
+  useEffect(() => {
+    if (paletteOpen || pending) setPlusMenuOpen(false);
+  }, [paletteOpen, pending]);
+
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && plusMenuRef.current?.contains(target)) return;
+      setPlusMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPlusMenuOpen(false);
+        composer.current?.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [plusMenuOpen, composer]);
 
   // Keep active keyboard item scrolled into view smoothly
   useEffect(() => {
@@ -1219,46 +1249,110 @@ export function AgentComposer({
         />
 
         <div className="agent-composer-footer">
-          <Button
-            variant="text"
-            iconOnly
-            className="agent-composer-attach"
-            aria-label="添加附件"
-            title="添加附件"
-            disabled={pending || picking || draft.attachments.length >= MAX_ATTACHMENTS}
-            onClick={() => void pickFiles()}
-          >
-            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
-              <path d="M8 3.25v9.5M3.25 8h9.5" />
-            </svg>
-          </Button>
-          {showCommandButtons && hasCommandsEnabled && (
-            <button
-              type="button"
-              className="agent-composer-trigger-btn"
-              data-active={(paletteOpen && activeTrigger?.trigger === "/") || undefined}
-              disabled={pending}
-              aria-label="快捷指令与技能"
-              title="指令与技能 (输入 /)"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => triggerToolbarChar("/")}
+          {hasPlusMenu ? (
+            <div className="agent-plus-wrap" ref={plusMenuRef}>
+              <Button
+                variant="text"
+                iconOnly
+                className="agent-composer-attach"
+                data-active={plusMenuOpen || undefined}
+                aria-label="添加附件、指令或引用"
+                title="添加附件、指令 (/) 或引用 (@)"
+                aria-haspopup="menu"
+                aria-expanded={plusMenuOpen}
+                disabled={pending || picking}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setPlusMenuOpen((open) => !open)}
+              >
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+                  <path d="M8 3.25v9.5M3.25 8h9.5" />
+                </svg>
+              </Button>
+              {plusMenuOpen && (
+                <div className="agent-plus-menu" role="menu" aria-label="添加内容或指令">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="agent-plus-item"
+                    disabled={pending || picking || draft.attachments.length >= MAX_ATTACHMENTS}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      void pickFiles();
+                    }}
+                  >
+                    <span className="agent-plus-icon" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M12.4 7.8 7.5 12.7a3.1 3.1 0 0 1-4.4-4.4l5.4-5.4a2 2 0 0 1 2.9 2.9l-5.3 5.3a1 1 0 0 1-1.4-1.4l4.6-4.6" />
+                      </svg>
+                    </span>
+                    <span className="agent-plus-copy">
+                      <span className="agent-plus-title">添加附件</span>
+                      <span className="agent-plus-sub">上传本地文件或图片</span>
+                    </span>
+                  </button>
+                  <div className="agent-plus-sep" role="separator" />
+                  {hasCommandsEnabled && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="agent-plus-item"
+                      disabled={pending}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        triggerToolbarChar("/");
+                      }}
+                    >
+                      <span className="agent-plus-icon" aria-hidden="true">
+                        <span className="agent-plus-char">/</span>
+                      </span>
+                      <span className="agent-plus-copy">
+                        <span className="agent-plus-title">指令与技能</span>
+                        <span className="agent-plus-sub">快捷指令与 Skills 调用</span>
+                      </span>
+                      <span className="agent-plus-kbd">/</span>
+                    </button>
+                  )}
+                  {hasMentionsEnabled && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="agent-plus-item"
+                      disabled={pending}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        triggerToolbarChar("@");
+                      }}
+                    >
+                      <span className="agent-plus-icon" aria-hidden="true">
+                        <span className="agent-plus-char">@</span>
+                      </span>
+                      <span className="agent-plus-copy">
+                        <span className="agent-plus-title">引用上下文</span>
+                        <span className="agent-plus-sub">提及伙伴、文件或文档</span>
+                      </span>
+                      <span className="agent-plus-kbd">@</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <Button
+              variant="text"
+              iconOnly
+              className="agent-composer-attach"
+              aria-label="添加附件"
+              title="添加附件"
+              disabled={pending || picking || draft.attachments.length >= MAX_ATTACHMENTS}
+              onClick={() => void pickFiles()}
             >
-              /
-            </button>
-          )}
-          {showCommandButtons && hasMentionsEnabled && (
-            <button
-              type="button"
-              className="agent-composer-trigger-btn"
-              data-active={(paletteOpen && activeTrigger?.trigger === "@") || undefined}
-              disabled={pending}
-              aria-label="引用伙伴、文件或文档"
-              title="引用伙伴、文件或文档 (输入 @)"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => triggerToolbarChar("@")}
-            >
-              @
-            </button>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+                <path d="M8 3.25v9.5M3.25 8h9.5" />
+              </svg>
+            </Button>
           )}
           {leadingAction}
           <div className="agent-composer-submit">

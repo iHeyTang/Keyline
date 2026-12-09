@@ -811,36 +811,124 @@
   color: var(--keyline-text-primary, var(--glass-label));
 }
 
-/* Quick `/` and `@` trigger buttons in composer footer */
-.agent-composer-trigger-btn {
-  appearance: none;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--keyline-text-secondary, var(--glass-secondary));
-  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, monospace);
-  font-size: 13.5px;
-  font-weight: 500;
-  line-height: 1;
+/* Unified `+` action menu (attachments, `/` commands, `@` mentions) */
+.agent-plus-wrap {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: background-color 100ms ease, color 100ms ease;
 }
 
-.agent-composer-trigger-btn:hover:not(:disabled),
-.agent-composer-trigger-btn[data-active="true"] {
+.agent-composer-attach[data-active="true"] {
   background: var(--pp-row-hover, rgb(0 0 0 / 6%));
   color: var(--keyline-text-primary, var(--glass-label));
 }
 
-.agent-composer-trigger-btn:disabled {
+.agent-plus-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: 248px;
+  padding: 5px;
+  border-radius: 12px;
+  border: 0;
+  background: var(--pp-paper-bg, var(--glass-surface-solid, #ffffff));
+  box-shadow: 0 12px 32px rgb(0 0 0 / 12%), 0 2px 6px rgb(0 0 0 / 6%), 0 0 0 0.5px rgb(0 0 0 / 8%);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  z-index: 42;
+  animation: agent-cmd-pop-in 120ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.agent-plus-item {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--keyline-text-primary, var(--glass-label));
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease, opacity 100ms ease;
+}
+
+.agent-plus-item:hover:not(:disabled) {
+  background: var(--pp-row-hover, rgb(0 0 0 / 5%));
+}
+
+.agent-plus-item:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.agent-plus-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--pp-surface-subtle, rgb(0 0 0 / 5%));
+  color: var(--keyline-text-secondary, var(--glass-secondary));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.agent-plus-char {
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--keyline-text-primary, var(--glass-label));
+}
+
+.agent-plus-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agent-plus-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--keyline-text-primary, var(--glass-label));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-plus-sub {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--pp-ink-faint, var(--glass-secondary));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-plus-kbd {
+  flex: none;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--pp-surface-subtle, rgb(0 0 0 / 5%));
+  color: var(--pp-ink-faint, var(--glass-secondary));
+}
+
+.agent-plus-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--pp-hairline, var(--glass-separator));
 }
 .agent-composer textarea {
   display: block;
