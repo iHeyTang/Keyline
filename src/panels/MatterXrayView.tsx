@@ -130,10 +130,14 @@ export function MatterXrayView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
   const [workspaceFullscreen, setWorkspaceFullscreen] = useState(false);
+  const [taskRailOpen, setTaskRailOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem("keyline.paperclip.taskRailOpen") !== "0"; } catch { return true; }
+  });
+  const [taskWsHeaderSlotEl, setTaskWsHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const [taskRailWidth, setTaskRailWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("keyline.paperclip.taskRailWidth"));
-      if (Number.isFinite(saved) && saved >= 260 && saved <= 760) return Math.round(saved);
+      if (Number.isFinite(saved) && saved >= 280 && saved <= 760) return Math.round(saved);
     } catch { /* ignore */ }
     return 300;
   });
@@ -141,8 +145,14 @@ export function MatterXrayView({
   const railRef = useRef<HTMLElement>(null);
   const railDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
+  const setTaskRailVisible = useCallback((open: boolean) => {
+    setTaskRailOpen(open);
+    if (!open) setWorkspaceFullscreen(false);
+    try { localStorage.setItem("keyline.paperclip.taskRailOpen", open ? "1" : "0"); } catch { /* ignore */ }
+  }, []);
+
   const updateTaskRailWidth = useCallback((nextWidth: number) => {
-    const clamped = Math.round(Math.max(260, Math.min(760, nextWidth)));
+    const clamped = Math.round(Math.max(280, Math.min(760, nextWidth)));
     setTaskRailWidth(clamped);
     try { localStorage.setItem("keyline.paperclip.taskRailWidth", String(clamped)); } catch { /* ignore */ }
   }, []);
@@ -337,12 +347,45 @@ export function MatterXrayView({
             </Button>
           </>
         )}
+        sidePane={{
+          open: workspaceFullscreen || (taskRailOpen && !docSidebarOpen),
+          width: taskRailWidth,
+          fullscreen: workspaceFullscreen,
+          onSlotChange: setTaskWsHeaderSlotEl,
+        }}
+        pinnedActions={(
+          <button
+            type="button"
+            className="pp-topbar-icon-btn"
+            data-active={(taskRailOpen || workspaceFullscreen) || undefined}
+            aria-pressed={taskRailOpen || workspaceFullscreen}
+            aria-label={taskRailOpen || workspaceFullscreen ? "收起右侧栏" : "展开右侧栏"}
+            title={taskRailOpen || workspaceFullscreen ? "收起侧栏" : "展开侧栏"}
+            onClick={() => {
+              if (workspaceFullscreen) {
+                setWorkspaceFullscreen(false);
+                setTaskRailVisible(false);
+              } else {
+                setTaskRailVisible(!taskRailOpen);
+              }
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {(taskRailOpen || workspaceFullscreen) && (
+                <path d="M10.25 3.4h1.3c1.05 0 1.55.45 1.55 1.55v6.1c0 1.1-.5 1.55-1.55 1.55h-1.3V3.4Z" fill="currentColor" fillOpacity="0.16" stroke="none" />
+              )}
+              <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
+              <path d="M10.25 2.75v10.5" />
+            </svg>
+          </button>
+        )}
       />
 
       <div className="pp-xray-split-wrap" data-doc-open={docSidebarOpen || undefined}>
         <section className="pp-xray-shell" aria-label={`任务详情：${matter.task.title}`}>
           <div
             className="pp-xray-thread-layout"
+            data-rail-open={taskRailOpen || undefined}
             style={{ "--pp-task-rail-width": `${taskRailWidth}px` } as CSSProperties}
           >
             {/* Main Column: Unified Conversational Task Thread + Composer */}
@@ -695,6 +738,7 @@ export function MatterXrayView({
             </div>
 
             {/* Right Properties Rail: Task Info, Optional Subtasks List, Workspace & Deliverables */}
+            {taskRailOpen && (
             <aside ref={railRef} className="pp-task-props-rail" aria-label="任务信息与工作区">
               <div
                 className="pp-ws-resize-handle"
@@ -861,6 +905,7 @@ export function MatterXrayView({
                 </div>
               )}
             </aside>
+            )}
 
             {workspaceFullscreen && (
               <WorkspaceSidebar
@@ -875,6 +920,7 @@ export function MatterXrayView({
                 defaultChannelId={matter.task.channelId}
                 defaultRootTaskId={matter.task.id}
                 refreshToken={`${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${workspaceRefreshSeq}`}
+                headerSlot={taskWsHeaderSlotEl}
                 fullscreen
                 onToggleFullscreen={() => setWorkspaceFullscreen(false)}
                 onSelectDoc={(docId) => {
