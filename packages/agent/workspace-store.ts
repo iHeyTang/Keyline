@@ -1265,63 +1265,236 @@ export class WorkspaceStore {
   }
 
   /**
+   * Executes a table-rebuild migration with `PRAGMA foreign_keys = OFF` outside any
+   * transaction and restores the previous pragma value afterwards.
+   */
+  private withForeignKeysDisabled(fn: () => void) {
+    const row = this.db.prepare("PRAGMA foreign_keys").get() as { foreign_keys?: number } | undefined;
+    const wasEnabled = Number(row?.foreign_keys ?? 0) !== 0;
+    if (wasEnabled) this.db.exec("PRAGMA foreign_keys = OFF;");
+    try {
+      fn();
+    } finally {
+      if (wasEnabled) this.db.exec("PRAGMA foreign_keys = ON;");
+    }
+  }
+
+  /**
    * Rebuilds legacy `runtime_providers` and `agents` tables to drop `builtin_api`
    * and allow unbound `runtime_provider_id = ''` on agents without FK breakage.
-   * Must be called with `PRAGMA foreign_keys = OFF` outside an active transaction.
+   * Must be called outside an active transaction.
    */
   ensureExternalOnlyRuntimeSchema() {
-    const provDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runtime_providers'").get() as { sql?: string } | undefined)?.sql ?? "");
-    if (provDdl && provDdl.includes("builtin_api")) {
+    this.withForeignKeysDisabled(() => {
+      const provDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runtime_providers'").get() as { sql?: string } | undefined)?.sql ?? "");
+      if (provDdl && provDdl.includes("builtin_api")) {
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+          if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_sessions'").get()) {
+            this.db.exec(`
+              DELETE FROM channel_sessions
+              WHERE runtime_provider_id = 'builtin-api'
+                 OR runtime_provider_id IN (SELECT id FROM runtime_providers WHERE kind = 'builtin_api')
+            `);
+          }
+          this.db.exec(`
+            DROP TABLE IF EXISTS runtime_providers_v12;
+            CREATE TABLE runtime_providers_v12 (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              kind TEXT NOT NULL CHECK(kind IN ('acp_local', 'cli_process')),
+              preset TEXT,
+              command TEXT,
+              config_json TEXT NOT NULL,
+              available INTEGER NOT NULL DEFAULT 0 CHECK(available IN (0, 1)),
+              detected_version TEXT,
+              last_checked_at INTEGER,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            ) STRICT;
+            INSERT INTO runtime_providers_v12 (
+              id, name, kind, preset, command, config_json, available, detected_version, last_checked_at, created_at, updated_at
+            )
+            SELECT
+              id, name, kind, preset, command, config_json, available, detected_version, last_checked_at, created_at, updated_at
+            FROM runtime_providers
+            WHERE kind IN ('acp_local', 'cli_process') AND id != 'builtin-api';
+            DROP TABLE runtime_providers;
+            ALTER TABLE runtime_providers_v12 RENAME TO runtime_providers;
+          `);
+          this.db.exec("COMMIT");
+        } catch (error) {
+          this.db.exec("ROLLBACK");
+          throw error;
+        }
+      }
+
+      const hasProvidersTable = Boolean(
+        this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_providers'").get(),
+      );
+      const agentsDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get() as { sql?: string } | undefined)?.sql ?? "");
+      if (agentsDdl && /REFERENCES\s+runtime_providers\s*\(\s*id\s*\)/i.test(agentsDdl)) {
+        const cols = (this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[]).map((c) => c.name);
+        const has = (name: string) => cols.includes(name);
+        const providerExpr = hasProvidersTable
+          ? `CASE
+              WHEN runtime_provider_id = 'builtin-api'
+                OR (runtime_provider_id != '' AND runtime_provider_id NOT IN (SELECT id FROM runtime_providers))
+              THEN ''
+              ELSE runtime_provider_id
+            END`
+          : `CASE WHEN runtime_provider_id = 'builtin-api' THEN '' ELSE runtime_provider_id END`;
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+          this.db.exec(`
+            DROP TABLE IF EXISTS agents_v12;
+            CREATE TABLE agents_v12 (
+              id TEXT PRIMARY KEY,
+              slug TEXT NOT NULL,
+              name TEXT NOT NULL,
+              description TEXT NOT NULL,
+              avatar_json TEXT NOT NULL,
+              runtime_provider_id TEXT NOT NULL DEFAULT '',
+              runtime_override_json TEXT,
+              system_prompt TEXT NOT NULL DEFAULT '',
+              default_cwd TEXT,
+              workspace_policy TEXT NOT NULL DEFAULT 'isolated_dir'
+                CHECK(workspace_policy IN ('shared', 'isolated_dir', 'git_worktree')),
+              skill_ids_json TEXT NOT NULL DEFAULT '[]',
+              extension_ids_json TEXT NOT NULL DEFAULT '[]',
+              mcp_policy_json TEXT NOT NULL,
+              memory_mode TEXT NOT NULL DEFAULT 'shared_global'
+                CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
+              execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'
+                CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'full_auto')),
+              max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
+              is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
+              archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL,
+              role_title TEXT NOT NULL DEFAULT '',
+              reports_to_agent_id TEXT,
+              context_rules_json TEXT NOT NULL DEFAULT '{}',
+              is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1)),
+              monthly_budget_usd REAL,
+              org_id TEXT
+            ) STRICT;
+            INSERT INTO agents_v12 (
+              id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
+              system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
+              mcp_policy_json, memory_mode, execution_safety_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
+              role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd, org_id
+            )
+            SELECT
+              id, slug, name, description, avatar_json,
+              ${providerExpr},
+              runtime_override_json,
+              system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
+              mcp_policy_json, memory_mode,
+              ${has("execution_safety_mode") ? "COALESCE(execution_safety_mode, 'approve_high_risk')" : "'approve_high_risk'"},
+              max_concurrency, is_builtin, archived, created_at, updated_at,
+              ${has("role_title") ? "COALESCE(role_title, '')" : "''"},
+              ${has("reports_to_agent_id") ? "reports_to_agent_id" : "NULL"},
+              ${has("context_rules_json") ? "COALESCE(context_rules_json, '{}')" : "'{}'"},
+              ${has("is_secretary") ? "COALESCE(is_secretary, 0)" : "0"},
+              ${has("monthly_budget_usd") ? "monthly_budget_usd" : "NULL"},
+              ${has("org_id") ? "org_id" : "NULL"}
+            FROM agents;
+            DROP TABLE agents;
+            ALTER TABLE agents_v12 RENAME TO agents;
+            CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
+          `);
+          this.db.exec("COMMIT");
+        } catch (error) {
+          this.db.exec("ROLLBACK");
+          throw error;
+        }
+      } else if (agentsDdl) {
+        this.db.exec("UPDATE agents SET runtime_provider_id = '' WHERE runtime_provider_id = 'builtin-api'");
+      }
+    });
+  }
+
+  /**
+   * Rebuilds legacy `approval_requests` tables whose CHECK constraint predates
+   * `'external_send'` and `'cross_channel_history'`. Must run outside an active transaction.
+   */
+  ensureApprovalActionKindsSchema() {
+    this.withForeignKeysDisabled(() => {
+      const ddl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approval_requests'").get() as { sql?: string } | undefined)?.sql ?? "");
+      if (!ddl || ddl.includes("external_send")) return;
+      const cols = (this.db.prepare("PRAGMA table_info(approval_requests)").all() as { name: string }[]).map((c) => c.name);
+      const has = (name: string) => cols.includes(name);
       this.db.exec("BEGIN IMMEDIATE");
       try {
-        if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_sessions'").get()) {
-          this.db.exec("DELETE FROM channel_sessions WHERE runtime_provider_id = 'builtin-api'");
-        }
         this.db.exec(`
-          CREATE TABLE runtime_providers_v12 (
+          DROP TABLE IF EXISTS approval_requests_v8;
+          CREATE TABLE approval_requests_v8 (
             id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            kind TEXT NOT NULL CHECK(kind IN ('acp_local', 'cli_process')),
-            preset TEXT,
-            command TEXT,
-            config_json TEXT NOT NULL,
-            available INTEGER NOT NULL DEFAULT 0 CHECK(available IN (0, 1)),
-            detected_version TEXT,
-            last_checked_at INTEGER,
+            channel_id TEXT NOT NULL REFERENCES channels(id),
+            task_id TEXT REFERENCES background_tasks(id),
+            root_task_id TEXT REFERENCES background_tasks(id),
+            run_id TEXT REFERENCES runs(id),
+            agent_id TEXT NOT NULL REFERENCES agents(id),
+            action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history')),
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            attempted_json TEXT NOT NULL DEFAULT '[]',
+            options_json TEXT NOT NULL DEFAULT '[]',
+            chosen_option_id TEXT,
+            detail_json TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected', 'expired')),
+            decision_note TEXT,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            resolved_at INTEGER
           ) STRICT;
-          INSERT INTO runtime_providers_v12 (
-            id, name, kind, preset, command, config_json, available, detected_version, last_checked_at, created_at, updated_at
+          INSERT INTO approval_requests_v8 (
+            id, channel_id, task_id, root_task_id, run_id, agent_id, action_kind, title,
+            summary, attempted_json, options_json, chosen_option_id, detail_json, status,
+            decision_note, created_at, resolved_at
           )
           SELECT
-            id, name, kind, preset, command, config_json, available, detected_version, last_checked_at, created_at, updated_at
-          FROM runtime_providers
-          WHERE kind IN ('acp_local', 'cli_process') AND id != 'builtin-api';
-          DROP TABLE runtime_providers;
-          ALTER TABLE runtime_providers_v12 RENAME TO runtime_providers;
+            id, channel_id, task_id, ${has("root_task_id") ? "root_task_id" : "NULL"}, run_id, agent_id, action_kind, title,
+            ${has("summary") ? "COALESCE(summary, '')" : "''"}, ${has("attempted_json") ? "COALESCE(attempted_json, '[]')" : "'[]'"},
+            ${has("options_json") ? "COALESCE(options_json, '[]')" : "'[]'"}, ${has("chosen_option_id") ? "chosen_option_id" : "NULL"},
+            detail_json, status, decision_note, created_at, resolved_at
+          FROM approval_requests;
+          DROP TABLE approval_requests;
+          ALTER TABLE approval_requests_v8 RENAME TO approval_requests;
+          CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
+          CREATE INDEX IF NOT EXISTS approval_requests_root_idx ON approval_requests(root_task_id, status, created_at DESC);
         `);
         this.db.exec("COMMIT");
       } catch (error) {
         this.db.exec("ROLLBACK");
         throw error;
       }
-    }
+    });
+  }
 
-    const agentsDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get() as { sql?: string } | undefined)?.sql ?? "");
-    if (agentsDdl && /REFERENCES\s+runtime_providers\s*\(\s*id\s*\)/i.test(agentsDdl)) {
+  /**
+   * Rebuilds legacy `agents` tables that still have a global `slug TEXT NOT NULL UNIQUE`
+   * constraint so each organization can independently use clean slugs like `@lead` or `@coder`.
+   * Must be called outside an active transaction.
+   */
+  ensurePerOrgAgentSlugSchema() {
+    this.withForeignKeysDisabled(() => {
+      const ddl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get() as { sql?: string } | undefined)?.sql ?? "");
+      if (!ddl || !/\bslug\s+TEXT\s+NOT\s+NULL\s+UNIQUE\b/i.test(ddl)) return;
       const cols = (this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[]).map((c) => c.name);
       const has = (name: string) => cols.includes(name);
       this.db.exec("BEGIN IMMEDIATE");
       try {
         this.db.exec(`
-          CREATE TABLE agents_v12 (
+          DROP TABLE IF EXISTS agents_v7;
+          CREATE TABLE agents_v7 (
             id TEXT PRIMARY KEY,
             slug TEXT NOT NULL,
             name TEXT NOT NULL,
             description TEXT NOT NULL,
             avatar_json TEXT NOT NULL,
-            runtime_provider_id TEXT NOT NULL DEFAULT '',
+            runtime_provider_id TEXT NOT NULL REFERENCES runtime_providers(id),
             runtime_override_json TEXT,
             system_prompt TEXT NOT NULL DEFAULT '',
             default_cwd TEXT,
@@ -1332,8 +1505,6 @@ export class WorkspaceStore {
             mcp_policy_json TEXT NOT NULL,
             memory_mode TEXT NOT NULL DEFAULT 'shared_global'
               CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
-            execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'
-              CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'full_auto')),
             max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
             is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
             archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
@@ -1346,29 +1517,25 @@ export class WorkspaceStore {
             monthly_budget_usd REAL,
             org_id TEXT
           ) STRICT;
-          INSERT INTO agents_v12 (
+          INSERT INTO agents_v7 (
             id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
             system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
-            mcp_policy_json, memory_mode, execution_safety_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
+            mcp_policy_json, memory_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
             role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd, org_id
           )
           SELECT
-            id, slug, name, description, avatar_json,
-            CASE WHEN runtime_provider_id = 'builtin-api' THEN '' ELSE runtime_provider_id END,
-            runtime_override_json,
+            id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
             system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
-            mcp_policy_json, memory_mode,
-            ${has("execution_safety_mode") ? "execution_safety_mode" : "'approve_high_risk'"},
-            max_concurrency, is_builtin, archived, created_at, updated_at,
-            ${has("role_title") ? "role_title" : "''"},
+            mcp_policy_json, memory_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
+            ${has("role_title") ? "COALESCE(role_title, '')" : "''"},
             ${has("reports_to_agent_id") ? "reports_to_agent_id" : "NULL"},
-            ${has("context_rules_json") ? "context_rules_json" : "'{}'"},
-            ${has("is_secretary") ? "is_secretary" : "0"},
+            ${has("context_rules_json") ? "COALESCE(context_rules_json, '{}')" : "'{}'"},
+            ${has("is_secretary") ? "COALESCE(is_secretary, 0)" : "0"},
             ${has("monthly_budget_usd") ? "monthly_budget_usd" : "NULL"},
             ${has("org_id") ? "org_id" : "NULL"}
           FROM agents;
           DROP TABLE agents;
-          ALTER TABLE agents_v12 RENAME TO agents;
+          ALTER TABLE agents_v7 RENAME TO agents;
           CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
           CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
         `);
@@ -1377,134 +1544,7 @@ export class WorkspaceStore {
         this.db.exec("ROLLBACK");
         throw error;
       }
-    } else if (agentsDdl) {
-      this.db.exec("UPDATE agents SET runtime_provider_id = '' WHERE runtime_provider_id = 'builtin-api'");
-    }
-  }
-
-  /**
-   * Rebuilds legacy `approval_requests` tables whose CHECK constraint predates
-   * `'external_send'` and `'cross_channel_history'`. Must run with `PRAGMA foreign_keys = OFF`.
-   */
-  ensureApprovalActionKindsSchema() {
-    const ddl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approval_requests'").get() as { sql?: string } | undefined)?.sql ?? "");
-    if (!ddl || ddl.includes("external_send")) return;
-    const cols = (this.db.prepare("PRAGMA table_info(approval_requests)").all() as { name: string }[]).map((c) => c.name);
-    const has = (name: string) => cols.includes(name);
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      this.db.exec(`
-        CREATE TABLE approval_requests_v8 (
-          id TEXT PRIMARY KEY,
-          channel_id TEXT NOT NULL REFERENCES channels(id),
-          task_id TEXT REFERENCES background_tasks(id),
-          root_task_id TEXT REFERENCES background_tasks(id),
-          run_id TEXT REFERENCES runs(id),
-          agent_id TEXT NOT NULL REFERENCES agents(id),
-          action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history')),
-          title TEXT NOT NULL,
-          summary TEXT NOT NULL DEFAULT '',
-          attempted_json TEXT NOT NULL DEFAULT '[]',
-          options_json TEXT NOT NULL DEFAULT '[]',
-          chosen_option_id TEXT,
-          detail_json TEXT NOT NULL,
-          status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected', 'expired')),
-          decision_note TEXT,
-          created_at INTEGER NOT NULL,
-          resolved_at INTEGER
-        ) STRICT;
-        INSERT INTO approval_requests_v8 (
-          id, channel_id, task_id, root_task_id, run_id, agent_id, action_kind, title,
-          summary, attempted_json, options_json, chosen_option_id, detail_json, status,
-          decision_note, created_at, resolved_at
-        )
-        SELECT
-          id, channel_id, task_id, ${has("root_task_id") ? "root_task_id" : "NULL"}, run_id, agent_id, action_kind, title,
-          ${has("summary") ? "summary" : "''"}, ${has("attempted_json") ? "attempted_json" : "'[]'"},
-          ${has("options_json") ? "options_json" : "'[]'"}, ${has("chosen_option_id") ? "chosen_option_id" : "NULL"},
-          detail_json, status, decision_note, created_at, resolved_at
-        FROM approval_requests;
-        DROP TABLE approval_requests;
-        ALTER TABLE approval_requests_v8 RENAME TO approval_requests;
-        CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
-        CREATE INDEX IF NOT EXISTS approval_requests_root_idx ON approval_requests(root_task_id, status, created_at DESC);
-      `);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
-  }
-
-  /**
-   * Rebuilds legacy `agents` tables that still have a global `slug TEXT NOT NULL UNIQUE`
-   * constraint so each organization can independently use clean slugs like `@lead` or `@coder`.
-   * Must be called with `PRAGMA foreign_keys = OFF` outside an active transaction.
-   */
-  ensurePerOrgAgentSlugSchema() {
-    const ddl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get() as { sql?: string } | undefined)?.sql ?? "");
-    if (!ddl || !/\bslug\s+TEXT\s+NOT\s+NULL\s+UNIQUE\b/i.test(ddl)) return;
-    const cols = (this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[]).map((c) => c.name);
-    const has = (name: string) => cols.includes(name);
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      this.db.exec(`
-        CREATE TABLE agents_v7 (
-          id TEXT PRIMARY KEY,
-          slug TEXT NOT NULL,
-          name TEXT NOT NULL,
-          description TEXT NOT NULL,
-          avatar_json TEXT NOT NULL,
-          runtime_provider_id TEXT NOT NULL REFERENCES runtime_providers(id),
-          runtime_override_json TEXT,
-          system_prompt TEXT NOT NULL DEFAULT '',
-          default_cwd TEXT,
-          workspace_policy TEXT NOT NULL DEFAULT 'isolated_dir'
-            CHECK(workspace_policy IN ('shared', 'isolated_dir', 'git_worktree')),
-          skill_ids_json TEXT NOT NULL DEFAULT '[]',
-          extension_ids_json TEXT NOT NULL DEFAULT '[]',
-          mcp_policy_json TEXT NOT NULL,
-          memory_mode TEXT NOT NULL DEFAULT 'shared_global'
-            CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
-          max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
-          is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
-          archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
-          created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL,
-          role_title TEXT NOT NULL DEFAULT '',
-          reports_to_agent_id TEXT,
-          context_rules_json TEXT NOT NULL DEFAULT '{}',
-          is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1)),
-          monthly_budget_usd REAL,
-          org_id TEXT
-        ) STRICT;
-        INSERT INTO agents_v7 (
-          id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
-          system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
-          mcp_policy_json, memory_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
-          role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd, org_id
-        )
-        SELECT
-          id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
-          system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
-          mcp_policy_json, memory_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
-          ${has("role_title") ? "role_title" : "''"},
-          ${has("reports_to_agent_id") ? "reports_to_agent_id" : "NULL"},
-          ${has("context_rules_json") ? "context_rules_json" : "'{}'"},
-          ${has("is_secretary") ? "is_secretary" : "0"},
-          ${has("monthly_budget_usd") ? "monthly_budget_usd" : "NULL"},
-          ${has("org_id") ? "org_id" : "NULL"}
-        FROM agents;
-        DROP TABLE agents;
-        ALTER TABLE agents_v7 RENAME TO agents;
-        CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
-        CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
-      `);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
   migrateLegacyDataToDefaultOrgIfNeeded(at = Date.now()) {

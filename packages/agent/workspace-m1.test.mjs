@@ -494,3 +494,270 @@ test("runtime_discover and runtime_probe clear stale versions and unavailable ca
   assert.equal(reconciled.available, false);
   assert.equal(reconciled.detectedVersion, undefined);
 });
+
+test("migrates legacy builtin_api, per-org slug, and approval schemas with FK-referencing org data intact", async (t) => {
+  const dir = tempDir(t);
+  const dbPath = join(dir, "agent.sqlite");
+  const now = 1_796_700_000_000;
+
+  // Seed a realistic pre-external-only SQLite database with active FK relationships,
+  // including ON DELETE CASCADE child tables (partner_bindings, external_channel_links)
+  // and ON DELETE SET NULL child tables (external_actor_aliases).
+  const seed = new DatabaseSync(dbPath);
+  seed.exec(`
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE organizations (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      mission TEXT NOT NULL DEFAULT '',
+      icon TEXT NOT NULL DEFAULT 'sparkles',
+      color TEXT NOT NULL DEFAULT '#18181b',
+      workspace_dir TEXT,
+      state_dir TEXT,
+      archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE runtime_providers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('builtin_api', 'acp_local', 'cli_process')),
+      preset TEXT,
+      command TEXT,
+      config_json TEXT NOT NULL,
+      available INTEGER NOT NULL DEFAULT 0 CHECK(available IN (0, 1)),
+      detected_version TEXT,
+      last_checked_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE agents (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      avatar_json TEXT NOT NULL,
+      runtime_provider_id TEXT NOT NULL REFERENCES runtime_providers(id),
+      runtime_override_json TEXT,
+      system_prompt TEXT NOT NULL DEFAULT '',
+      default_cwd TEXT,
+      workspace_policy TEXT NOT NULL DEFAULT 'isolated_dir'
+        CHECK(workspace_policy IN ('shared', 'isolated_dir', 'git_worktree')),
+      skill_ids_json TEXT NOT NULL DEFAULT '[]',
+      extension_ids_json TEXT NOT NULL DEFAULT '[]',
+      mcp_policy_json TEXT NOT NULL,
+      memory_mode TEXT NOT NULL DEFAULT 'shared_global'
+        CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
+      max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
+      is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
+      archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      role_title TEXT NOT NULL DEFAULT '',
+      reports_to_agent_id TEXT,
+      context_rules_json TEXT NOT NULL DEFAULT '{}',
+      is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1)),
+      monthly_budget_usd REAL,
+      org_id TEXT
+    ) STRICT;
+    CREATE TABLE channels (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK(kind IN ('direct', 'team')),
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      primary_agent_id TEXT REFERENCES agents(id),
+      default_cwd TEXT,
+      guardrails_json TEXT NOT NULL,
+      pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)),
+      archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+      last_activity_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      org_id TEXT
+    ) STRICT;
+    CREATE TABLE channel_sessions (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      agent_id TEXT NOT NULL REFERENCES agents(id),
+      task_id TEXT,
+      runtime_provider_id TEXT NOT NULL REFERENCES runtime_providers(id),
+      external_session_id TEXT NOT NULL,
+      cwd TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('active', 'reset', 'expired')),
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE approval_requests (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL REFERENCES channels(id),
+      task_id TEXT,
+      root_task_id TEXT,
+      run_id TEXT,
+      agent_id TEXT NOT NULL REFERENCES agents(id),
+      action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override')),
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      attempted_json TEXT NOT NULL DEFAULT '[]',
+      options_json TEXT NOT NULL DEFAULT '[]',
+      chosen_option_id TEXT,
+      detail_json TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected', 'expired')),
+      decision_note TEXT,
+      created_at INTEGER NOT NULL,
+      resolved_at INTEGER
+    ) STRICT;
+    CREATE TABLE tool_drafts (
+      id TEXT PRIMARY KEY,
+      target_tool_id TEXT,
+      root_task_id TEXT,
+      author_agent_id TEXT NOT NULL REFERENCES agents(id),
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      staging_dir TEXT NOT NULL,
+      manifest_json TEXT NOT NULL,
+      test_report_json TEXT,
+      status TEXT NOT NULL CHECK(status IN ('drafting', 'tested', 'awaiting_approval', 'published', 'rejected')),
+      approval_id TEXT REFERENCES approval_requests(id),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE platform_endpoints (
+      id TEXT PRIMARY KEY,
+      platform TEXT NOT NULL,
+      identity_kind TEXT NOT NULL,
+      label TEXT NOT NULL,
+      external_app_id TEXT,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'disconnected',
+      status_message TEXT,
+      bot_open_id TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE partner_bindings (
+      id TEXT PRIMARY KEY,
+      agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      endpoint_id TEXT NOT NULL REFERENCES platform_endpoints(id) ON DELETE CASCADE,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      modes_json TEXT NOT NULL DEFAULT '["interactive"]',
+      scope_json TEXT NOT NULL DEFAULT '{}',
+      outbound_policy TEXT NOT NULL DEFAULT 'require_approval',
+      relay_policy_json TEXT NOT NULL DEFAULT '{}',
+      triage_policy_json TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(agent_id, endpoint_id)
+    ) STRICT;
+    CREATE TABLE external_channel_links (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL UNIQUE REFERENCES channels(id) ON DELETE CASCADE,
+      agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      endpoint_id TEXT NOT NULL REFERENCES platform_endpoints(id) ON DELETE CASCADE,
+      platform TEXT NOT NULL,
+      external_chat_id TEXT NOT NULL,
+      external_thread_id TEXT NOT NULL DEFAULT '',
+      source_kind TEXT NOT NULL,
+      trust_scope TEXT NOT NULL,
+      external_title TEXT NOT NULL,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      last_message_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(endpoint_id, external_chat_id, external_thread_id)
+    ) STRICT;
+    CREATE TABLE external_actor_aliases (
+      id TEXT PRIMARY KEY,
+      platform TEXT NOT NULL,
+      endpoint_id TEXT NOT NULL REFERENCES platform_endpoints(id) ON DELETE CASCADE,
+      external_open_id TEXT NOT NULL,
+      canonical_actor_id TEXT,
+      user_id TEXT,
+      is_owner INTEGER NOT NULL DEFAULT 0,
+      managed_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+      display_name TEXT,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(endpoint_id, external_open_id)
+    ) STRICT;
+    CREATE TABLE workspace_settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+
+    INSERT INTO organizations (id, slug, name, mission, icon, color, workspace_dir, state_dir, archived, created_at, updated_at)
+    VALUES ('org:personal', 'personal', '个人空间', '个人事务', 'sparkles', '#18191c', '${join(dir, "workspaces")}', '${join(dir, "runtime-state")}', 0, ${now}, ${now});
+    INSERT INTO workspace_settings (key, value_json, updated_at)
+    VALUES ('active_org_id', '"org:personal"', ${now});
+
+    INSERT INTO runtime_providers (id, name, kind, preset, command, config_json, available, created_at, updated_at)
+    VALUES
+      ('builtin-api', 'Keyline 内置 API', 'builtin_api', NULL, NULL, '{}', 1, ${now}, ${now}),
+      ('rt:codex', 'Codex CLI', 'cli_process', 'codex', 'codex', '{}', 1, ${now}, ${now});
+
+    INSERT INTO agents (id, slug, name, description, avatar_json, runtime_provider_id, mcp_policy_json, created_at, updated_at, role_title, is_secretary, org_id)
+    VALUES
+      ('agent:lead', 'lead', '幕僚长', '组织统筹', '{"icon":"sparkles"}', 'rt:codex', '{"mode":"all"}', ${now}, ${now}, 'Chief of Staff', 1, 'org:personal'),
+      ('agent:feishu', 'feishu', '飞书联络员', '飞书协助', '{"icon":"message"}', 'builtin-api', '{"mode":"all"}', ${now}, ${now}, '飞书助理', 0, 'org:personal');
+
+    INSERT INTO channels (id, kind, title, primary_agent_id, guardrails_json, last_activity_at, created_at, updated_at, org_id)
+    VALUES
+      ('channel:lead', 'direct', '幕僚长', 'agent:lead', '{}', ${now}, ${now}, ${now}, 'org:personal'),
+      ('channel:feishu-ext', 'direct', '飞书对话', 'agent:feishu', '{}', ${now}, ${now}, ${now}, 'org:personal');
+
+    INSERT INTO channel_sessions (id, channel_id, agent_id, runtime_provider_id, external_session_id, cwd, status, updated_at)
+    VALUES
+      ('sess:codex', 'channel:lead', 'agent:lead', 'rt:codex', 'ext-1', '/tmp', 'active', ${now}),
+      ('sess:builtin', 'channel:feishu-ext', 'agent:feishu', 'builtin-api', 'ext-2', '/tmp', 'active', ${now});
+
+    INSERT INTO approval_requests (id, channel_id, agent_id, action_kind, title, detail_json, status, created_at)
+    VALUES ('appr:1', 'channel:lead', 'agent:lead', 'tool_publish', '发布工具', '{}', 'pending', ${now});
+
+    INSERT INTO tool_drafts (id, author_agent_id, title, staging_dir, manifest_json, status, approval_id, created_at, updated_at)
+    VALUES ('draft:1', 'agent:lead', '示例工具', '/tmp/draft', '{}', 'awaiting_approval', 'appr:1', ${now}, ${now});
+
+    INSERT INTO platform_endpoints (id, platform, identity_kind, label, created_at, updated_at)
+    VALUES ('ep:1', 'feishu', 'bot', '飞书机器人', ${now}, ${now});
+
+    INSERT INTO partner_bindings (id, agent_id, endpoint_id, created_at, updated_at)
+    VALUES ('bind:1', 'agent:feishu', 'ep:1', ${now}, ${now});
+
+    INSERT INTO external_channel_links (id, channel_id, agent_id, endpoint_id, platform, external_chat_id, source_kind, trust_scope, external_title, last_message_at, created_at, updated_at)
+    VALUES ('link:1', 'channel:feishu-ext', 'agent:feishu', 'ep:1', 'feishu', 'oc_123', 'group', 'coworker', '测试群', ${now}, ${now}, ${now});
+
+    INSERT INTO external_actor_aliases (id, platform, endpoint_id, external_open_id, managed_agent_id, display_name, updated_at)
+    VALUES ('alias:1', 'feishu', 'ep:1', 'ou_123', 'agent:feishu', '飞书联络员', ${now});
+
+    PRAGMA user_version = 10;
+  `);
+  seed.close();
+
+  // Opening AgentStore must migrate cleanly under Node's default PRAGMA foreign_keys = 1.
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const bundle = await engine.handle("channel_workspace_bundle", { channelId: "channel:lead" });
+  assert.equal(bundle.organizations.length, 1);
+  assert.equal(bundle.organizations[0].id, "org:personal");
+  assert.equal(bundle.activeOrgId, "org:personal");
+  assert.equal(bundle.agents.length, 2);
+  assert.equal(bundle.agents.find((a) => a.id === "agent:lead")?.runtimeProviderId, "rt:codex");
+  assert.equal(bundle.agents.find((a) => a.id === "agent:feishu")?.runtimeProviderId, UNBOUND_RUNTIME_PROVIDER_ID);
+  assert.equal(bundle.providers.some((p) => p.id === "builtin-api"), false);
+  assert.equal(bundle.providers.some((p) => p.id === "rt:codex"), true);
+  assert.equal(bundle.connectors.length, 1);
+  assert.equal(bundle.externalChannelLinks.length, 1);
+
+  // Verify no ON DELETE CASCADE / SET NULL data loss occurred and FK enforcement is restored.
+  const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+  t.after(() => checkDb.close());
+  assert.deepEqual(checkDb.prepare("PRAGMA foreign_key_check").all(), []);
+  assert.equal(checkDb.prepare("SELECT COUNT(*) AS n FROM channel_sessions").get().n, 1);
+  assert.equal(checkDb.prepare("SELECT id FROM channel_sessions").get().id, "sess:codex");
+  assert.equal(checkDb.prepare("SELECT managed_agent_id FROM external_actor_aliases WHERE id = 'alias:1'").get().managed_agent_id, "agent:feishu");
+  assert.equal(checkDb.prepare("SELECT approval_id FROM tool_drafts WHERE id = 'draft:1'").get().approval_id, "appr:1");
+});
