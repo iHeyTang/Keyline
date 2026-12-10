@@ -7,6 +7,7 @@ import type {
   AgentMemoryMode,
   AgentMofliConfig,
   AgentProfile,
+  ExecutionSafetyMode,
   McpServerRecord,
   McpServerTransport,
   RuntimeProviderRecord,
@@ -27,8 +28,10 @@ import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import {
   isExternalRuntimeProvider,
+  providerSupportsMcp,
   readAgentModelOverride,
   revealInFileManagerLabel,
+  runtimeCapabilityBadges,
   sortRuntimeProvidersByReadiness,
   withAgentModelOverride,
 } from "./runtime-provider-picker";
@@ -150,6 +153,13 @@ const MEMORY_MODE_LABELS: Record<AgentMemoryMode, string> = {
   shared_global: "共享全局记忆",
 };
 
+const SAFETY_MODE_LABELS: Record<ExecutionSafetyMode, string> = {
+  readonly: "只读审查（禁止修改文件与高危命令）",
+  workspace_write: "工作区写入（推荐 · 高危需审批）",
+  approve_high_risk: "严格确认（写操作与命令需审批）",
+  full_auto: "全自动免确认（适合受控沙盒目录）",
+};
+
 const ALL_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "url"];
 
 interface PartnerPreset {
@@ -217,6 +227,7 @@ interface PartnerDraft {
   cliModel: string;
   systemPrompt: string;
   workspacePolicy: WorkspacePolicy;
+  executionSafetyMode: ExecutionSafetyMode;
   memoryMode: AgentMemoryMode;
   defaultCwd: string;
   skillIds: string[];
@@ -252,6 +263,7 @@ function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): Partne
     cliModel: readAgentModelOverride(agent),
     systemPrompt: agent.systemPrompt ?? "",
     workspacePolicy: agent.workspacePolicy === "shared" ? "shared" : "isolated_dir",
+    executionSafetyMode: agent.executionSafetyMode ?? "workspace_write",
     memoryMode: agent.memoryMode ?? "read_global_write_private",
     defaultCwd: agent.defaultCwd ?? "",
     skillIds: [...(agent.skillIds ?? [])],
@@ -279,6 +291,7 @@ function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDr
     cliModel: "",
     systemPrompt: "",
     workspacePolicy: "isolated_dir",
+    executionSafetyMode: "workspace_write",
     memoryMode: "read_global_write_private",
     defaultCwd: "",
     skillIds: isFirstAgent ? [...FIRST_AGENT_DEFAULT_SKILLS] : [],
@@ -306,6 +319,7 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
     && a.cliModel === b.cliModel
     && a.systemPrompt === b.systemPrompt
     && a.workspacePolicy === b.workspacePolicy
+    && a.executionSafetyMode === b.executionSafetyMode
     && a.memoryMode === b.memoryMode
     && a.defaultCwd === b.defaultCwd
     && a.mcpTeam === b.mcpTeam
@@ -457,6 +471,7 @@ export interface PartnerSavePayload {
     runtimeOverride?: Record<string, unknown>;
     defaultCwd?: string;
     workspacePolicy: WorkspacePolicy;
+    executionSafetyMode?: ExecutionSafetyMode;
     memoryMode: AgentMemoryMode;
     systemPrompt: string;
     skillIds: string[];
@@ -982,6 +997,7 @@ export function PartnerSettingsView({
           ...(nextRuntimeOverride ? { runtimeOverride: nextRuntimeOverride } : {}),
           defaultCwd: draft.defaultCwd.trim() || undefined,
           workspacePolicy: draft.workspacePolicy,
+          executionSafetyMode: draft.executionSafetyMode,
           memoryMode: draft.memoryMode,
           systemPrompt: draft.systemPrompt.trim(),
           skillIds: draft.skillIds,
@@ -1553,6 +1569,38 @@ export function PartnerSettingsView({
                           }));
                         }}
                       />
+                      {(() => {
+                        const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
+                        if (!boundProvider) return null;
+                        const badges = runtimeCapabilityBadges(boundProvider);
+                        return (
+                          <div style={{ padding: "8px 14px 12px", display: "flex", flexDirection: "column", gap: 6 }}>
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                              {badges.map((badge) => (
+                                <span
+                                  key={badge.id}
+                                  title={badge.tooltip}
+                                  style={{
+                                    fontSize: 11,
+                                    padding: "2px 8px",
+                                    borderRadius: 999,
+                                    border: "1px solid var(--border-subtle, rgba(127,127,127,0.22))",
+                                    color: badge.supported ? "var(--ink)" : "var(--muted)",
+                                    opacity: badge.supported ? 0.9 : 0.68,
+                                  }}
+                                >
+                                  {badge.supported ? "✓ " : "· "}{badge.label}
+                                </span>
+                              ))}
+                            </div>
+                            {!providerSupportsMcp(boundProvider) && (
+                              <span className="pp-set-hint">
+                                提示：该引擎暂不支持 MCP 工具注入，团队多伙伴协作、外部 MCP 和扩展工具将受限；如需完整协同建议切换 Codex / Claude Code / OpenCode / DeepSeek Harness。
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </>
@@ -1799,6 +1847,30 @@ export function PartnerSettingsView({
               {activeSection === "permissions" && (
                 <div className="pp-set-section">
                   <div className="pp-set-card">
+                    <div className="pp-set-row">
+                      <div className="pp-set-label-wrap">
+                        <label className="pp-set-label" htmlFor="partner-safety-mode">执行安全策略</label>
+                        <SettingsInfoTip content="统一控制外部 CLI / ACP 引擎的沙盒与权限参数：只读审查禁止修改文件，工作区写入允许安全编辑并在高危动作前弹窗确认。" />
+                      </div>
+                      <div className="pp-set-control">
+                        <CapsuleSelect
+                          id="partner-safety-mode"
+                          className="pp-set-select"
+                          variant="compact"
+                          selectedLabel={SAFETY_MODE_LABELS[draft.executionSafetyMode]}
+                          value={draft.executionSafetyMode}
+                          onChange={(e) => setDraft((prev) => ({
+                            ...prev,
+                            executionSafetyMode: e.target.value as ExecutionSafetyMode,
+                          }))}
+                        >
+                          <option value="readonly">{SAFETY_MODE_LABELS.readonly}</option>
+                          <option value="workspace_write">{SAFETY_MODE_LABELS.workspace_write}</option>
+                          <option value="approve_high_risk">{SAFETY_MODE_LABELS.approve_high_risk}</option>
+                          <option value="full_auto">{SAFETY_MODE_LABELS.full_auto}</option>
+                        </CapsuleSelect>
+                      </div>
+                    </div>
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-mcp-team">允许参与团队协作</label>

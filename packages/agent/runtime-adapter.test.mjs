@@ -1,16 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AcpLocalAdapter,
   BUILTIN_CLI_PRESETS,
   CliProcessAdapter,
   buildCliProcessArgs,
   buildDshRuntimePatchYaml,
+  classifyAcpPermissionRequest,
   discoverRuntimeModels,
   extractCliErrorMessage,
   formatCliFailureMessage,
+  prepareSafeArgPrompt,
   probeAgyModels,
   probeCodexAppServerModels,
   resolveAcpLaunchArgs,
@@ -773,6 +776,235 @@ test("CliProcessAdapter abort terminates grandchild processes holding stdio open
     if (grandchildPid > 0) {
       try { process.kill(grandchildPid, "SIGKILL"); } catch { /* already gone */ }
     }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("prepareSafeArgPrompt offloads oversized promptMode=arg payloads to a 0600 file in taskDir", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-arg-prompt-"));
+  try {
+    const shortRes = prepareSafeArgPrompt("hello world", dir, "arg", 1_800);
+    assert.equal(shortRes.promptValue, "hello world");
+    assert.equal(shortRes.promptFilePath, undefined);
+
+    const longBody = "A".repeat(2_400) + "\n\nUser request:\n请汇总这份架构文档的关键改动";
+    const offloaded = prepareSafeArgPrompt(longBody, dir, "arg", 1_800);
+    assert.ok(offloaded.promptFilePath);
+    assert.ok(offloaded.promptValue.includes(offloaded.promptFilePath));
+    assert.ok(offloaded.promptValue.length < 400);
+    assert.equal(readFileSync(offloaded.promptFilePath, "utf8"), longBody);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildCliProcessArgs applies ExecutionSafetyMode across Codex, Claude, Gemini, DSH, and Droid", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-safety-modes-"));
+  const mcpPath = join(dir, "mcp.json");
+  writeFileSync(mcpPath, "{}");
+  try {
+    const codexReadonly = buildCliProcessArgs({
+      executable: "/opt/homebrew/bin/codex",
+      provider: { preset: "codex", command: "codex" },
+      cfg: BUILTIN_CLI_PRESETS.codex.config,
+      vars: SAMPLE_VARS,
+      useResume: false,
+      extraWritableDirs: ["/tmp/out", "/tmp/shared"],
+      safetyMode: "readonly",
+    });
+    assert.ok(codexReadonly.includes("-s") && codexReadonly.includes("read-only"));
+    assert.ok(codexReadonly.includes("--add-dir") && codexReadonly.includes("/tmp/out"));
+
+    const claudeWrite = buildCliProcessArgs({
+      executable: "/usr/local/bin/claude",
+      provider: { preset: "claude", command: "claude" },
+      cfg: BUILTIN_CLI_PRESETS.claude.config,
+      vars: SAMPLE_VARS,
+      useResume: false,
+      mcpEndpoint: { url: SAMPLE_MCP.url, configFilePath: mcpPath },
+      extraWritableDirs: ["/tmp/out"],
+      safetyMode: "workspace_write",
+    });
+    assert.ok(claudeWrite.includes("--permission-mode") && claudeWrite.includes("acceptEdits"));
+    const allowedIdx = claudeWrite.indexOf("--allowedTools");
+    assert.ok(allowedIdx >= 0 && claudeWrite[allowedIdx + 1].includes("Edit") && claudeWrite[allowedIdx + 1].includes("mcp__keyline__*"));
+    assert.ok(claudeWrite.includes("--add-dir") && claudeWrite.includes("/tmp/out"));
+
+    const geminiReadonly = buildCliProcessArgs({
+      executable: "/usr/local/bin/gemini",
+      provider: { preset: "gemini", command: "gemini" },
+      cfg: BUILTIN_CLI_PRESETS.gemini.config,
+      vars: SAMPLE_VARS,
+      useResume: false,
+      safetyMode: "readonly",
+    });
+    assert.ok(!geminiReadonly.includes("--yolo"), "readonly mode should strip --yolo from Gemini CLI");
+    assert.ok(geminiReadonly.includes("--sandbox"));
+
+    const dshApprove = buildCliProcessArgs({
+      executable: "/usr/local/bin/dsh",
+      provider: { preset: "dsh", command: "dsh" },
+      cfg: BUILTIN_CLI_PRESETS.dsh.config,
+      vars: SAMPLE_VARS,
+      useResume: false,
+      safetyMode: "approve_high_risk",
+    });
+    assert.equal(dshApprove[dshApprove.indexOf("--approval-policy") + 1], "on-request");
+
+    const droidWrite = buildCliProcessArgs({
+      executable: "/usr/local/bin/droid",
+      provider: { preset: "droid", command: "droid" },
+      cfg: BUILTIN_CLI_PRESETS.droid.config,
+      vars: SAMPLE_VARS,
+      useResume: false,
+      safetyMode: "workspace_write",
+    });
+    assert.equal(droidWrite[droidWrite.indexOf("--auto") + 1], "medium");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("classifyAcpPermissionRequest classifies actions accurately and enforces ExecutionSafetyMode", () => {
+  assert.deepEqual(
+    classifyAcpPermissionRequest("Read package.json", { toolCall: { kind: "read" } }, "readonly"),
+    { decision: "allow", actionKind: "destructive_command" },
+  );
+  assert.deepEqual(
+    classifyAcpPermissionRequest("Edit src/index.ts", { toolCall: { kind: "edit" } }, "readonly"),
+    { decision: "reject", actionKind: "destructive_command" },
+  );
+  assert.deepEqual(
+    classifyAcpPermissionRequest("Edit src/index.ts", { toolCall: { kind: "edit" } }, "workspace_write"),
+    { decision: "allow", actionKind: "destructive_command" },
+  );
+  assert.deepEqual(
+    classifyAcpPermissionRequest("Run rm -rf dist", { toolCall: { kind: "execute" } }, "workspace_write"),
+    { decision: "ask", actionKind: "destructive_command" },
+  );
+  assert.deepEqual(
+    classifyAcpPermissionRequest("Send Feishu webhook message", { toolCall: { kind: "execute" } }, "full_auto"),
+    { decision: "ask", actionKind: "external_send" },
+  );
+  assert.deepEqual(
+    classifyAcpPermissionRequest("Modify hosts extension config", { toolCall: { kind: "edit" } }, "workspace_write"),
+    { decision: "ask", actionKind: "extension_write" },
+  );
+});
+
+test("AcpLocalAdapter pools warm processes across consecutive turns, extracts usage, and disposes cleanly", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-pool-"));
+  const mockAcp = join(dir, "mock-acp.mjs");
+  writeFileSync(mockAcp, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+let initCount = 0;
+let turnCount = 0;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    initCount += 1;
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-sess-" + process.pid } }));
+  } else if (msg.method === "session/prompt") {
+    turnCount += 1;
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "PID=" + process.pid + ",INIT=" + initCount + ",TURN=" + turnCount } } },
+    }));
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 45, costUsd: 0.002 } },
+    }));
+  }
+});
+`, { mode: 0o755 });
+
+  const adapter = new AcpLocalAdapter();
+  try {
+    const provider = {
+      id: "rt:mock-acp",
+      name: "Mock ACP",
+      kind: "acp_local",
+      preset: "acp",
+      command: mockAcp,
+      config: {},
+      available: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const agent = {
+      id: "ag-acp",
+      slug: "acp",
+      name: "ACP 伙伴",
+      roleTitle: "",
+      description: "",
+      runtimeProviderId: provider.id,
+      systemPrompt: "",
+      workspacePolicy: "shared",
+      executionSafetyMode: "workspace_write",
+      memoryMode: "private_only",
+      skillIds: [],
+      extensionIds: [],
+      maxConcurrency: 1,
+      archived: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    const ev1 = [];
+    await adapter.run({
+      runId: "r1",
+      channelId: "c1",
+      agent,
+      provider,
+      cwd: dir,
+      prompt: "turn 1",
+      systemContext: "",
+      attachments: [],
+      taskDir: dir,
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+    }, (e) => ev1.push(e));
+
+    const bound1 = ev1.find((e) => e.type === "session_bound");
+    const done1 = ev1.find((e) => e.type === "completed");
+    const usage1 = ev1.find((e) => e.type === "usage");
+    assert.ok(bound1?.externalSessionId?.startsWith("acp-sess-"));
+    assert.ok(done1?.finalText.includes("INIT=1,TURN=1"));
+    assert.equal(usage1?.usage.inputTokens, 120);
+    assert.equal(usage1?.usage.outputTokens, 45);
+    assert.equal(adapter.warmProcessCount(), 1);
+
+    // Second turn with resumeSessionId reuses the SAME warm ACP process without re-initializing
+    const ev2 = [];
+    await adapter.run({
+      runId: "r2",
+      channelId: "c1",
+      agent,
+      provider,
+      cwd: dir,
+      prompt: "turn 2",
+      systemContext: "",
+      attachments: [],
+      resumeSessionId: bound1.externalSessionId,
+      taskDir: dir,
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+    }, (e) => ev2.push(e));
+
+    const done2 = ev2.find((e) => e.type === "completed");
+    assert.ok(done2?.finalText.includes("INIT=1,TURN=2"), `Expected warm process reuse, got: ${done2?.finalText}`);
+    assert.equal(adapter.warmProcessCount(), 1);
+
+    adapter.dispose();
+    assert.equal(adapter.warmProcessCount(), 0);
+  } finally {
+    adapter.dispose();
     rmSync(dir, { recursive: true, force: true });
   }
 });

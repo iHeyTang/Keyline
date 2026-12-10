@@ -1892,6 +1892,7 @@ export function AgentWorkspaceWindow({
         ...(draft.runtimeOverride ? { runtimeOverride: draft.runtimeOverride } : {}),
         defaultCwd: draft.defaultCwd,
         workspacePolicy: draft.workspacePolicy,
+        ...(draft.executionSafetyMode ? { executionSafetyMode: draft.executionSafetyMode } : {}),
         memoryMode: draft.memoryMode,
         systemPrompt: draft.systemPrompt,
         contextRules: draft.contextRules,

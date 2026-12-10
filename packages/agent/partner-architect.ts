@@ -135,9 +135,15 @@ const ARCHETYPES: readonly ArchetypeRule[] = [
 ];
 
 export function extractLocalPathFromBrief(brief: string): string {
-  const match = brief.match(/(?:^|[\s（(「『"':：,])((?:~\/|\/Users\/|\/home\/|\/opt\/|\/Volumes\/)[A-Za-z0-9._\-\/\u4e00-\u9fa5]+)/u);
-  if (!match?.[1]) return "";
-  return match[1].replace(/[，。！？、；：）)」』"']+$/u, "").trim();
+  const posixMatch = brief.match(/(?:^|[\s（(「『"':：,])((?:~\/|\/Users\/|\/home\/|\/opt\/|\/Volumes\/)[A-Za-z0-9._\-\/\u4e00-\u9fa5]+)/u);
+  if (posixMatch?.[1]) {
+    return posixMatch[1].replace(/[，。！？、；：）)」』"']+$/u, "").trim();
+  }
+  const winMatch = brief.match(/(?:^|[\s（(「『"':：,])([A-Za-z]:[\\/][A-Za-z0-9._\-\\/\u4e00-\u9fa5]+)/u);
+  if (winMatch?.[1]) {
+    return winMatch[1].replace(/[，。！？、；：）)」』"']+$/u, "").trim();
+  }
+  return "";
 }
 
 function tokenize(text: string): string[] {
