@@ -82,15 +82,18 @@ export function ContextPanel() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [activeId, setActiveId] = useState<string>();
+  const [hoveredQuickId, setHoveredQuickId] = useState<string>();
   const [draftModeActive, setDraftModeActive] = useState(false);
   const [inlineRun, setInlineRun] = useState<InlineRunState | null>(null);
   const [tweakText, setTweakText] = useState("");
 
   const panel = useRef<HTMLElement>(null);
+  const quickStrip = useRef<HTMLDivElement>(null);
   const actionList = useRef<HTMLDivElement>(null);
   const actionItems = useRef<HTMLDivElement>(null);
   const inlineBodyRef = useRef<HTMLDivElement>(null);
   const tweakInputRef = useRef<HTMLInputElement>(null);
+  const passiveHoverEl = useRef<HTMLElement | null>(null);
   const pointer = useRef<MenuPointer | null>(null);
   const generation = useRef(0);
   const pending = useRef(false);
@@ -179,7 +182,12 @@ export function ContextPanel() {
       setInlineRun(null);
       setTweakText("");
       pointer.current = null;
+      if (passiveHoverEl.current) {
+        passiveHoverEl.current.removeAttribute("data-passive-hover");
+        passiveHoverEl.current = null;
+      }
       setActiveId(undefined);
+      setHoveredQuickId(undefined);
       setDraftModeActive(false);
     };
 
@@ -266,12 +274,36 @@ export function ContextPanel() {
     const fit = () => {
       const list = actionList.current;
       const items = actionItems.current;
+      const strip = quickStrip.current;
       let bounds: number[] | null = null;
-      if (list && items && !inlineRun) {
-        list.toggleAttribute("data-overlay-scrollbar", list.scrollHeight > list.clientHeight && list.clientWidth === list.offsetWidth);
-        bounds = items.querySelector("button[data-choice]:enabled")
-          ? [list.offsetLeft + list.clientLeft + items.offsetLeft, list.offsetTop + list.clientTop, items.offsetWidth, list.clientHeight]
-          : null;
+      if (inlineRun) {
+        bounds = [8, 8, Math.max(0, menu.clientWidth - 16), Math.max(0, menu.clientHeight - 16)];
+      } else {
+        const menuRect = menu.getBoundingClientRect();
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        const includeRect = (el: HTMLElement) => {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return;
+          minX = Math.min(minX, r.left - menuRect.left);
+          minY = Math.min(minY, r.top - menuRect.top);
+          maxX = Math.max(maxX, r.right - menuRect.left);
+          maxY = Math.max(maxY, r.bottom - menuRect.top);
+        };
+        if (strip && strip.querySelector("button[data-quick-id]:enabled")) {
+          includeRect(strip);
+        }
+        if (list && items) {
+          list.toggleAttribute("data-overlay-scrollbar", list.scrollHeight > list.clientHeight && list.clientWidth === list.offsetWidth);
+          if (items.querySelector("button[data-choice]:enabled")) {
+            includeRect(list);
+          }
+        }
+        if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+          bounds = [minX, minY, maxX - minX, maxY - minY];
+        }
       }
       if (menu.offsetHeight > 0) resize(menu.offsetHeight, bounds);
     };
@@ -282,20 +314,47 @@ export function ContextPanel() {
       frame = requestAnimationFrame(fit);
     });
     observer.observe(menu);
+    if (quickStrip.current) observer.observe(quickStrip.current);
     if (actionList.current) observer.observe(actionList.current);
     if (actionItems.current) observer.observe(actionItems.current);
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [snapshot, busy, matches.length, loading, inlineRun?.status, inlineRun?.output.length]);
+  }, [snapshot, busy, matches.length, inlineActions.length, loading, inlineRun?.status, inlineRun?.output.length]);
+
+  function setPassiveHoverTarget(next: HTMLElement | null) {
+    if (passiveHoverEl.current === next) return;
+    if (passiveHoverEl.current) {
+      passiveHoverEl.current.removeAttribute("data-passive-hover");
+    }
+    if (next) {
+      next.setAttribute("data-passive-hover", "true");
+    }
+    passiveHoverEl.current = next;
+  }
 
   function syncPointerChoice() {
-    if (inlineRun) return;
     const last = pointer.current;
-    if (!last || last.contextId !== snapshot?.contextId || !panel.current) return;
+    if (!last || last.contextId !== snapshot?.contextId || !panel.current) {
+      setPassiveHoverTarget(null);
+      return;
+    }
     const pos = last.position;
-    const row = pos && document.elementFromPoint(pos.x, pos.y)?.closest<HTMLButtonElement>("button[data-choice]:enabled");
+    const hit = pos ? document.elementFromPoint(pos.x, pos.y) : null;
+    if (inlineRun) {
+      setActiveId(undefined);
+      setHoveredQuickId(undefined);
+      setDraftModeActive(false);
+      const btn = hit?.closest<HTMLButtonElement>("button:enabled");
+      setPassiveHoverTarget(btn && panel.current.contains(btn) ? btn : null);
+      return;
+    }
+    setPassiveHoverTarget(null);
+    const pill = hit?.closest<HTMLButtonElement>("button[data-quick-id]:enabled");
+    const quickId = pill && panel.current.contains(pill) ? pill.dataset.quickId : undefined;
+    setHoveredQuickId(quickId);
+    const row = hit?.closest<HTMLButtonElement>("button[data-choice]:enabled");
     const choice = row && panel.current.contains(row) ? row.dataset.choice : undefined;
     setActiveId(choice);
     setDraftModeActive(Boolean(choice && row?.dataset.part === "launcher"));
@@ -309,7 +368,7 @@ export function ContextPanel() {
   const refreshPointerChoice = useEffectEvent(syncPointerChoice);
   useLayoutEffect(() => {
     refreshPointerChoice();
-  }, [snapshot, matches, busy, inlineRun]);
+  }, [snapshot, matches, inlineActions, busy, inlineRun]);
 
   function focusChoice(id: string, draftOnly = false) {
     pointer.current = null;
@@ -785,13 +844,15 @@ export function ContextPanel() {
           </header>
 
           {inlineActions.length > 0 && (
-            <div className="context-quick-strip" role="toolbar" aria-label="原地快办">
+            <div ref={quickStrip} className="context-quick-strip" role="toolbar" aria-label="原地快办">
               {inlineActions.map((act) => (
                 <button
                   key={act.id}
                   type="button"
                   className="context-quick-pill"
+                  data-quick-id={act.id}
                   data-kind={act.kind}
+                  data-hovered={hoveredQuickId === act.id ? "true" : undefined}
                   disabled={busy}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => { void runInlineAction(act); }}

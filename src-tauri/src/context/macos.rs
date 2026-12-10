@@ -109,6 +109,7 @@ const FILTER_EVENTS: u32 = 0;
 const LEFT_DOWN: u32 = 1;
 const RIGHT_DOWN: u32 = 3;
 const RIGHT_UP: u32 = 4;
+const MOUSE_MOVED: u32 = 5;
 const RIGHT_DRAG: u32 = 7;
 const OTHER_DOWN: u32 = 25;
 const TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
@@ -183,6 +184,7 @@ fn run_tap(captures: SyncSender<(Point, Instant)>, app: tauri::AppHandle) {
     unsafe {
         let mut mask = (1 << RIGHT_DOWN)
             | (1 << RIGHT_UP)
+            | (1 << MOUSE_MOVED)
             | (1 << RIGHT_DRAG)
             | (1 << LEFT_DOWN)
             | (1 << OTHER_DOWN);
@@ -245,6 +247,19 @@ extern "C" fn mouse_event(proxy: Ref, kind: u32, event: Ref, state: Ref) -> Ref 
     }
     if matches!(kind, input::KEY_DOWN | input::KEY_UP) {
         return if state.menu_keys.handle(&state.app, kind, event) { ptr::null_mut() } else { event };
+    }
+    if kind == MOUSE_MOVED {
+        if input::is_passive_menu() {
+            let location = unsafe { CGEventGetLocation(event) };
+            input::pointer_moved(
+                &state.app,
+                Point {
+                    x: location.x,
+                    y: location.y,
+                },
+            );
+        }
+        return event;
     }
     let location = unsafe { CGEventGetLocation(event) };
     let point = Point {
