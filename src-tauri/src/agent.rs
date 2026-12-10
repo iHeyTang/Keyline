@@ -1044,6 +1044,10 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "schedule_delete",
     "schedule_run_now",
     "schedule_history",
+    "memory_list",
+    "memory_update",
+    "memory_delete",
+    "partner_architect_draft",
 ];
 
 #[tauri::command]
@@ -1092,7 +1096,11 @@ pub(crate) async fn agent_workspace_rpc(
     }
     if matches!(
         static_method,
-        "matter_create" | "matter_instruct" | "approval_resolve"
+        "matter_create"
+            | "matter_instruct"
+            | "approval_resolve"
+            | "schedule_run_now"
+            | "partner_architect_draft"
     ) {
         if let Ok(connection) = ai::agent_connection(&window.app_handle()) {
             payload["connection"] = json!(connection);

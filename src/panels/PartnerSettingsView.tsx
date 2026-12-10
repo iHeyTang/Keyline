@@ -24,6 +24,8 @@ import {
 } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
+import { PartnerMemoryPanel } from "./PartnerMemoryPanel";
+import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import {
   isExternalRuntimeProvider,
   readAgentModelOverride,
@@ -341,32 +343,40 @@ interface PartnerSettingNavItem {
 
 const SETTING_NAV_GROUPS: ReadonlyArray<{
   group: string;
+  collapsible?: boolean;
   items: readonly PartnerSettingNavItem[];
 }> = [
   {
-    group: "基础设定",
+    group: "常用配置",
     items: [
       { id: "general", label: "基本与引擎", subtitle: "设置伙伴名称、角色定位、职责简介以及所用的执行引擎与模型" },
       { id: "appearance", label: "伙伴形象", subtitle: "用 Mofli 定制伙伴的轮廓、材质、饰品与互动表现，并支持 Studio 配置导入导出" },
-      { id: "prompt", label: "专属提示词", subtitle: "定义伙伴的思考方式、沟通风格、专业视角与输出边界" },
+      { id: "skills", label: "技能", subtitle: "从共享技能库按需启用 Skills，运行时自动同步到工作区 .agents/skills/" },
+      { id: "workspace", label: "工作区与记忆", subtitle: "控制本地文件隔离边界、默认工作目录，并管理 TA 记住的长期偏好" },
     ],
   },
   {
-    group: "能力与连接",
+    group: "高级能力",
+    collapsible: true,
     items: [
-      { id: "skills", label: "技能", subtitle: "从共享技能库按需启用 Skills，运行时自动同步到工作区 .agents/skills/" },
+      { id: "prompt", label: "专属提示词", subtitle: "定义伙伴的思考方式、沟通风格、专业视角与输出边界" },
       { id: "tools", label: "工具与 MCP", subtitle: "配置 Keyline 本地扩展授权，以及为伙伴挂载共享的外部 MCP 服务" },
       { id: "connectors", label: "外部平台连接", subtitle: "将该伙伴接入外部办公与社区平台，各渠道独立成对话并共享长期记忆" },
-    ],
-  },
-  {
-    group: "运行与权限",
-    items: [
       { id: "permissions", label: "协作与权限", subtitle: "控制该伙伴参与团队协作、拆解任务与管理其他伙伴的能力边界" },
-      { id: "workspace", label: "工作区与记忆", subtitle: "控制本地文件隔离边界、记忆读写策略与默认工作目录" },
       { id: "context", label: "快捷呼出", subtitle: "配置在系统任意位置右键选中文本、代码或文件时快捷唤起此伙伴" },
     ],
   },
+];
+
+const ADVANCED_SECTION_IDS = new Set<PartnerSettingSectionId>(
+  SETTING_NAV_GROUPS.filter((g) => g.collapsible).flatMap((g) => g.items.map((item) => item.id)),
+);
+
+const ARCHITECT_EXAMPLES: readonly string[] = [
+  "审查 ~/Projects 里的代码变更并按 P0/P1 分级输出只读报告",
+  "每天追踪 AI 行业动态与竞品更新，提炼简报",
+  "帮我润色公众号文章、周报与对外沟通文案",
+  "分析 CSV 与业务报表数据，自动生成趋势图表",
 ];
 
 const SETTING_SECTION_META: Record<PartnerSettingSectionId, PartnerSettingNavItem> = Object.fromEntries(
@@ -543,6 +553,11 @@ export function PartnerSettingsView({
       : emptyDraft(defaultProviderId, agents.length === 0)
   ));
   const [advancedRulesOpen, setAdvancedRulesOpen] = useState(false);
+  const [advancedNavOpen, setAdvancedNavOpen] = useState(false);
+  const [architectBrief, setArchitectBrief] = useState("");
+  const [architectBusy, setArchitectBusy] = useState(false);
+  const [architectResult, setArchitectResult] = useState<PartnerArchitectDraft | null>(null);
+  const [architectError, setArchitectError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -785,6 +800,9 @@ export function PartnerSettingsView({
   const handleStartCreate = useCallback(() => {
     setCreating(true);
     setActivePresetId("blank");
+    setArchitectBrief("");
+    setArchitectResult(null);
+    setArchitectError(null);
     setDraft(emptyDraft(defaultProviderId, agents.length === 0));
     setCwdMode("isolated");
     lastCustomCwdRef.current = "";
@@ -811,6 +829,8 @@ export function PartnerSettingsView({
 
   const handleApplyPreset = useCallback((preset: PartnerPreset) => {
     setActivePresetId(preset.id);
+    setArchitectResult(null);
+    setArchitectError(null);
     setDraft((prev) => ({
       ...prev,
       name: preset.name,
@@ -820,6 +840,44 @@ export function PartnerSettingsView({
       ruleResources: [...preset.resources],
     }));
   }, []);
+
+  const handleArchitectGenerate = useCallback(async (overrideBrief?: string) => {
+    const brief = (overrideBrief ?? architectBrief).trim();
+    if (!brief || architectBusy) return;
+    if (overrideBrief !== undefined) setArchitectBrief(overrideBrief);
+    setArchitectBusy(true);
+    setArchitectError(null);
+    try {
+      const generated = await workspaceRpc<PartnerArchitectDraft>("partner_architect_draft", { brief });
+      setActivePresetId("architect");
+      setArchitectResult(generated);
+      setDraft((prev) => ({
+        ...prev,
+        name: generated.name,
+        roleTitle: generated.roleTitle,
+        description: generated.description,
+        systemPrompt: generated.systemPrompt,
+        avatarMofli: undefined,
+        skillIds: generated.skillIds.length > 0 ? generated.skillIds : prev.skillIds,
+        defaultCwd: generated.defaultCwd,
+        workspacePolicy: generated.workspacePolicy,
+        ruleResources: generated.ruleResources.length > 0 ? generated.ruleResources : prev.ruleResources,
+        ruleKeywords: generated.ruleKeywords.join(", "),
+        ruleActionLabel: generated.ruleActionLabel,
+      }));
+      if (generated.defaultCwd.trim()) {
+        setCwdMode("custom");
+        lastCustomCwdRef.current = generated.defaultCwd.trim();
+      } else {
+        setCwdMode("isolated");
+      }
+      setCwdError(null);
+    } catch (err) {
+      setArchitectError(errorMessageText(err));
+    } finally {
+      setArchitectBusy(false);
+    }
+  }, [architectBrief, architectBusy]);
 
   const handleReset = useCallback(() => {
     setCwdError(null);
@@ -1317,34 +1375,63 @@ export function PartnerSettingsView({
       </div>
 
       <nav className="pp-chat-rail-scroll pp-partner-nav-scroll" aria-label="设置分组导航">
-        {SETTING_NAV_GROUPS.map((group) => (
-          <div key={group.group} className="pp-conv-group">
-            <div className="pp-rail-group-head">
-              <span>{group.group}</span>
-            </div>
-            {group.items.map((item) => {
-              const isActive = activeSection === item.id;
-              const badge = navBadges[item.id];
-              const dirty = sectionDirty[item.id];
-              return (
+        {SETTING_NAV_GROUPS.map((group) => {
+          const hasActiveChild = group.items.some((item) => item.id === activeSection);
+          const hasDirtyChild = group.items.some((item) => sectionDirty[item.id]);
+          const isCollapsible = Boolean(group.collapsible);
+          const expanded = !isCollapsible || advancedNavOpen || hasActiveChild || hasDirtyChild;
+          const badgeCount = isCollapsible
+            ? group.items.filter((item) => Boolean(navBadges[item.id])).length
+            : 0;
+          return (
+            <div key={group.group} className="pp-conv-group">
+              {isCollapsible ? (
                 <button
-                  key={item.id}
                   type="button"
-                  className="pp-partner-nav-item"
-                  aria-current={isActive ? "page" : undefined}
-                  onClick={() => handleSelectSection(item.id)}
+                  className="pp-rail-group-head pp-partner-nav-collapse-btn"
+                  aria-expanded={expanded}
+                  onClick={() => setAdvancedNavOpen((open) => !open)}
                 >
-                  <span className="pp-partner-nav-icon">{renderSettingSectionIcon(item.id)}</span>
-                  <span className="pp-partner-nav-label">{item.label}</span>
-                  <span className="pp-partner-nav-trail">
-                    {dirty && <span className="pp-partner-nav-dirty" title="有未保存更改" aria-hidden="true" />}
-                    {badge && <span className="pp-partner-nav-badge">{badge}</span>}
+                  <span>{group.group}</span>
+                  <span className="pp-partner-nav-collapse-meta">
+                    {!expanded && badgeCount > 0 && (
+                      <span className="pp-partner-nav-badge">{badgeCount}</span>
+                    )}
+                    <span className="pp-partner-nav-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
                   </span>
                 </button>
-              );
-            })}
-          </div>
-        ))}
+              ) : (
+                <div className="pp-rail-group-head">
+                  <span>{group.group}</span>
+                </div>
+              )}
+              {expanded && group.items.map((item) => {
+                const isActive = activeSection === item.id;
+                const badge = navBadges[item.id];
+                const dirty = sectionDirty[item.id];
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="pp-partner-nav-item"
+                    aria-current={isActive ? "page" : undefined}
+                    onClick={() => {
+                      if (ADVANCED_SECTION_IDS.has(item.id)) setAdvancedNavOpen(true);
+                      handleSelectSection(item.id);
+                    }}
+                  >
+                    <span className="pp-partner-nav-icon">{renderSettingSectionIcon(item.id)}</span>
+                    <span className="pp-partner-nav-label">{item.label}</span>
+                    <span className="pp-partner-nav-trail">
+                      {dirty && <span className="pp-partner-nav-dirty" title="有未保存更改" aria-hidden="true" />}
+                      {badge && <span className="pp-partner-nav-badge">{badge}</span>}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })}
       </nav>
     </aside>
   );
@@ -1379,6 +1466,71 @@ export function PartnerSettingsView({
               {/* Section 1 & 2: 基本与引擎 */}
               {activeSection === "general" && (
                 <>
+                  {creating && (
+                    <div className="pp-set-section">
+                      <div className="pp-architect-card">
+                        <div className="pp-architect-head">
+                          <div className="pp-architect-title-wrap">
+                            <span className="pp-architect-spark" aria-hidden="true">✦</span>
+                            <span className="pp-architect-title">一句话创建伙伴</span>
+                            <span className="pp-architect-sub">描述 TA 负责什么，自动填好人设、提示词、匹配技能与工作目录</span>
+                          </div>
+                        </div>
+                        <div className="pp-architect-input-row">
+                          <input
+                            type="text"
+                            className="pp-set-input pp-architect-input"
+                            value={architectBrief}
+                            placeholder="例如：帮我审查 ~/Projects/app 代码并输出 P0/P1 报告"
+                            disabled={architectBusy}
+                            onChange={(e) => setArchitectBrief(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                void handleArchitectGenerate();
+                              }
+                            }}
+                          />
+                          <Button
+                            type="button"
+                            variant="filled"
+                            size="small"
+                            disabled={architectBusy || !architectBrief.trim()}
+                            onClick={() => { void handleArchitectGenerate(); }}
+                          >
+                            {architectBusy ? "生成中…" : "一键装配"}
+                          </Button>
+                        </div>
+                        <div className="pp-architect-chips" role="group" aria-label="示例需求">
+                          {ARCHITECT_EXAMPLES.map((example) => (
+                            <button
+                              key={example}
+                              type="button"
+                              className="pp-architect-chip"
+                              disabled={architectBusy}
+                              onClick={() => { void handleArchitectGenerate(example); }}
+                            >
+                              {example}
+                            </button>
+                          ))}
+                        </div>
+                        {architectError && (
+                          <div className="pp-architect-feedback is-error" role="alert">{architectError}</div>
+                        )}
+                        {architectResult && !architectError && (
+                          <div className="pp-architect-feedback">
+                            <span>{architectResult.summaryNote}</span>
+                            {architectResult.matchedSkillNames.length > 0 && (
+                              <span className="pp-architect-skills">
+                                技能：{architectResult.matchedSkillNames.join("、")}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="pp-set-section">
                     <div className="pp-set-section-head">
                       <h3>伙伴形象</h3>
@@ -1980,6 +2132,10 @@ export function PartnerSettingsView({
                       )}
                     </div>
                   </div>
+
+                  {!creating && selectedAgent && (
+                    <PartnerMemoryPanel agent={selectedAgent} />
+                  )}
                 </div>
                 );
               })()}

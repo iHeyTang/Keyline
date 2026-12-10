@@ -50,6 +50,7 @@ import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsV
 import { MatterXrayView } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { PartnerMemoryPanel } from "./PartnerMemoryPanel";
 import { ChatConversationStage } from "./CompanionStageTransition";
 import {
   formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
@@ -320,7 +321,7 @@ export function AgentWorkspaceWindow({
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
-  const [modal, setModal] = useState<"task" | "schedule" | null>(null);
+  const [modal, setModal] = useState<"task" | "schedule" | "memory" | null>(null);
 
   // Partner configuration panel inside unified Chat view (edit active partner or create new partner)
   const [partnerConfigMode, setPartnerConfigMode] = useState<
@@ -2388,6 +2389,26 @@ export function AgentWorkspaceWindow({
                                 <span className="pp-header-menu-sub">引擎、形象、技能与外部连接</span>
                               </span>
                             </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="pp-header-menu-item"
+                              onClick={() => {
+                                setChatMenuOpen(false);
+                                setModal("memory");
+                              }}
+                            >
+                              <span className="pp-header-menu-icon" aria-hidden="true">
+                                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M5.5 3.2a2.5 2.5 0 0 0-2.5 2.5c0 .7.3 1.3.7 1.8-.5.5-.7 1.1-.7 1.8a2.5 2.5 0 0 0 2.5 2.5h.5v1h1.5v-9.6H5.5Z" />
+                                  <path d="M10.5 3.2a2.5 2.5 0 0 1 2.5 2.5c0 .7-.3 1.3-.7 1.8.5.5.7 1.1.7 1.8a2.5 2.5 0 0 1-2.5 2.5H10v1H8.5v-9.6h2Z" />
+                                </svg>
+                              </span>
+                              <span className="pp-header-menu-copy">
+                                <span className="pp-header-menu-title">TA 记住的事</span>
+                                <span className="pp-header-menu-sub">查看、编辑或忘掉长期记忆</span>
+                              </span>
+                            </button>
                             <div className="pp-header-menu-sep" role="separator" />
                           </>
                         )}
@@ -3385,6 +3406,20 @@ export function AgentWorkspaceWindow({
         </Modal>
         );
       })()}
+
+      <Modal
+        open={modal === "memory" && Boolean(primaryAgent)}
+        title={primaryAgent ? `${primaryAgent.name} · TA 记住的事` : "TA 记住的事"}
+        onCancel={() => setModal(null)}
+        className="pp-memory-modal"
+        actions={(
+          <Button variant="glass" size="small" onClick={() => setModal(null)}>
+            完成
+          </Button>
+        )}
+      >
+        {primaryAgent && <PartnerMemoryPanel agent={primaryAgent} compact />}
+      </Modal>
 
       <OrgEditModal
         open={Boolean(editingOrg)}
