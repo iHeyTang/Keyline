@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   DEFAULT_CHANNEL_ID, boundText,
-  type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
+  type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type BackgroundTask, type DecisionOption, type ReviewVerdict, type Send, type TaskReview,
 } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
@@ -24,7 +24,7 @@ export class TeamOrchestrator {
   private readonly callbacks: OrchestratorCallbacks;
   private closed = false;
   private readonly pendingApprovals = new Map<string, {
-    resolve: (decision: "approved" | "rejected") => void;
+    resolve: (decision: ApprovalDecisionResult) => void;
   }>();
 
   constructor(store: AgentStore, callbacks: OrchestratorCallbacks) {
@@ -32,7 +32,7 @@ export class TeamOrchestrator {
     this.callbacks = callbacks;
   }
 
-  requestApproval(input: ApprovalRequestInput, signal?: AbortSignal): Promise<"approved" | "rejected"> {
+  requestApprovalDecision(input: ApprovalRequestInput, signal?: AbortSignal): Promise<ApprovalDecisionResult> {
     const approval = this.store.workspace.createApproval(input);
     if (approval.rootTaskId) {
       this.store.updateMatterMeta(approval.rootTaskId, {
@@ -41,7 +41,7 @@ export class TeamOrchestrator {
       });
     }
     this.callbacks.onStateChange(input.channelId);
-    return new Promise<"approved" | "rejected">((resolve) => {
+    return new Promise<ApprovalDecisionResult>((resolve) => {
       const cleanup = () => {
         this.pendingApprovals.delete(approval.id);
         signal?.removeEventListener("abort", onAbort);
@@ -50,7 +50,7 @@ export class TeamOrchestrator {
         cleanup();
         try { this.store.workspace.resolveApproval(approval.id, "expired", "运行已取消。"); } catch { /* already decided */ }
         this.callbacks.onStateChange(input.channelId);
-        resolve("rejected");
+        resolve({ status: "rejected", note: "运行已取消。" });
       };
       if (signal?.aborted) {
         onAbort();
@@ -66,6 +66,10 @@ export class TeamOrchestrator {
     });
   }
 
+  requestApproval(input: ApprovalRequestInput, signal?: AbortSignal): Promise<"approved" | "rejected"> {
+    return this.requestApprovalDecision(input, signal).then((decision) => decision.status);
+  }
+
   resolveApproval(
     approvalId: string,
     status: Exclude<ApprovalStatus, "pending">,
@@ -74,10 +78,34 @@ export class TeamOrchestrator {
   ): ApprovalRequest {
     const resolved = this.store.workspace.resolveApproval(approvalId, status, note, Date.now(), chosenOptionId);
     const waiter = this.pendingApprovals.get(resolved.id);
-    if (waiter) waiter.resolve(status === "approved" ? "approved" : "rejected");
+    if (waiter) {
+      waiter.resolve({
+        status: status === "approved" ? "approved" : "rejected",
+        ...(resolved.chosenOptionId ? { chosenOptionId: resolved.chosenOptionId } : {}),
+        ...(resolved.decisionNote ? { note: resolved.decisionNote } : {}),
+      });
+    }
 
     if (resolved.rootTaskId) {
-      this.handleMatterDecisionResolved(resolved, status, note, chosenOptionId);
+      if (waiter && resolved.actionKind !== "owner_escalation") {
+        // Live runtime / tool permission decision: resume the paused turn without mutating
+        // or cancelling the parent Matter as if it were an owner escalation decision.
+        const remaining = this.store.workspace.listApprovals({
+          rootTaskId: resolved.rootTaskId,
+          status: "pending",
+          limit: 1,
+        });
+        if (remaining.length === 0) {
+          this.store.updateMatterMeta(resolved.rootTaskId, {
+            matterPhase: "running",
+            bossSummary: status === "approved"
+              ? `已批准「${boundText(resolved.title, 90)}」，继续执行中`
+              : `已拒绝「${boundText(resolved.title, 90)}」，伙伴正在调整执行方案`,
+          });
+        }
+      } else {
+        this.handleMatterDecisionResolved(resolved, status, note, chosenOptionId);
+      }
     }
 
     this.callbacks.onStateChange(resolved.channelId);
@@ -94,7 +122,7 @@ export class TeamOrchestrator {
         this.store.workspace.resolveApproval(ap.id, "expired", "任务已停止。", at);
       } catch { /* already resolved */ }
       const waiter = this.pendingApprovals.get(ap.id);
-      if (waiter) waiter.resolve("rejected");
+      if (waiter) waiter.resolve({ status: "rejected", note: "任务已停止。" });
     }
     return true;
   }
@@ -940,7 +968,7 @@ export class TeamOrchestrator {
 
   close() {
     this.closed = true;
-    for (const waiter of this.pendingApprovals.values()) waiter.resolve("rejected");
+    for (const waiter of this.pendingApprovals.values()) waiter.resolve({ status: "rejected" });
     this.pendingApprovals.clear();
   }
 }

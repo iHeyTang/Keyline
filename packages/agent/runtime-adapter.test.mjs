@@ -841,6 +841,28 @@ test("buildCliProcessArgs applies ExecutionSafetyMode across Codex, Claude, Gemi
     assert.ok(!geminiReadonly.includes("--yolo"), "readonly mode should strip --yolo from Gemini CLI");
     assert.ok(geminiReadonly.includes("--sandbox"));
 
+    const codexWrite = buildCliProcessArgs({
+      executable: "/opt/homebrew/bin/codex",
+      provider: { preset: "codex", command: "codex" },
+      cfg: BUILTIN_CLI_PRESETS.codex.config,
+      vars: SAMPLE_VARS,
+      useResume: false,
+      safetyMode: "workspace_write",
+    });
+    assert.ok(codexWrite.includes("workspace-write"));
+    assert.ok(codexWrite.includes("sandbox_workspace_write.network_access=true"));
+
+    const codexFullAuto = buildCliProcessArgs({
+      executable: "/opt/homebrew/bin/codex",
+      provider: { preset: "codex", command: "codex" },
+      cfg: BUILTIN_CLI_PRESETS.codex.config,
+      vars: SAMPLE_VARS,
+      useResume: false,
+      safetyMode: "full_auto",
+    });
+    assert.ok(codexFullAuto.includes("danger-full-access"));
+    assert.ok(codexFullAuto.includes('approval_policy="never"'));
+
     const dshApprove = buildCliProcessArgs({
       executable: "/usr/local/bin/dsh",
       provider: { preset: "dsh", command: "dsh" },
@@ -849,7 +871,7 @@ test("buildCliProcessArgs applies ExecutionSafetyMode across Codex, Claude, Gemi
       useResume: false,
       safetyMode: "approve_high_risk",
     });
-    assert.equal(dshApprove[dshApprove.indexOf("--approval-policy") + 1], "on-request");
+    assert.equal(dshApprove[dshApprove.indexOf("--approval-policy") + 1], "never");
 
     const droidWrite = buildCliProcessArgs({
       executable: "/usr/local/bin/droid",

@@ -5,14 +5,27 @@ import { basename, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   boundText, errorMessage,
-  type AgentMcpServerConfig, type AgentProfile, type ApprovalActionKind, type Artifact,
-  type ExecutionSafetyMode, type RuntimeKind,
+  type AgentMcpServerConfig, type AgentProfile, type ApprovalActionKind, type ApprovalDecisionResult, type Artifact,
+  type DecisionOption, type ExecutionSafetyMode, type RuntimeKind,
   type RuntimeModelCatalog, type RuntimeModelOption,
   type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type RuntimeQuotaWindow, type RunUsage,
 } from "./protocol.ts";
 import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
+import {
+  buildRuntimePermissionOptions,
+  isSessionApprovalChoice,
+  normalizePermissionDecision,
+  PauseableTimeout,
+  summarizeToolInputPreview,
+  type RuntimePermissionCallback,
+  type RuntimePermissionRequest,
+} from "./runtime-permissions.ts";
+import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
+import { runClaudeStreamControl } from "./claude-stream-adapter.ts";
+
+export type { RuntimePermissionCallback, RuntimePermissionRequest, ApprovalDecisionResult };
 
 export interface RuntimeProbeResult {
   available: boolean;
@@ -56,11 +69,7 @@ export interface RuntimeLaunchRequest {
   taskDir: string;
   timeoutMs: number;
   signal: AbortSignal;
-  onPermissionRequest?: (request: {
-    actionKind: ApprovalActionKind;
-    title: string;
-    detail: Record<string, unknown>;
-  }) => Promise<"approved" | "rejected">;
+  onPermissionRequest?: RuntimePermissionCallback;
 }
 
 export type RuntimeEvent =
@@ -1379,7 +1388,10 @@ export function buildCliProcessArgs(params: {
         : safetyMode === "full_auto"
           ? "danger-full-access"
           : "workspace-write";
-      const approvalValue = safetyMode === "approve_high_risk" ? "on-request" : "never";
+      // `dsh --profile headless` only accepts "ask" | "never" and runs single-shot without a
+      // bidirectional approval channel; keep permission-mode enforced and use "never" here
+      // while Keyline MCP tools continue to trigger interactive approval popups.
+      const approvalValue = "never";
       if (!setFlagValue(args, "--permission-mode", permValue)) {
         args.push("--permission-mode", permValue);
       }
@@ -1428,19 +1440,29 @@ export function buildCliProcessArgs(params: {
     }
     if (safetyMode) {
       const hasSandbox = args.includes("-s") || args.includes("--sandbox") || args.includes("--full-auto");
+      const hasNetworkOverride = args.some((a) => a.includes("sandbox_workspace_write.network_access"));
       if (!hasSandbox) {
         if (safetyMode === "readonly") {
           codexOptions.push(...(isResumeExec ? ["-c", 'sandbox_mode="read-only"'] : ["-s", "read-only"]));
         } else if (safetyMode === "workspace_write") {
           codexOptions.push(...(isResumeExec ? ["-c", 'sandbox_mode="workspace-write"'] : ["-s", "workspace-write"]));
+          if (!hasNetworkOverride) {
+            codexOptions.push("-c", "sandbox_workspace_write.network_access=true");
+          }
         } else if (safetyMode === "approve_high_risk") {
           codexOptions.push(
             ...(isResumeExec ? ["-c", 'sandbox_mode="workspace-write"'] : ["-s", "workspace-write"]),
+            ...(!hasNetworkOverride ? ["-c", "sandbox_workspace_write.network_access=true"] : []),
             "-c", 'approval_policy="on-request"',
           );
         } else if (safetyMode === "full_auto") {
-          codexOptions.push(...(isResumeExec ? ["-c", 'sandbox_mode="danger-full-access"'] : ["-s", "danger-full-access"]));
+          codexOptions.push(
+            ...(isResumeExec ? ["-c", 'sandbox_mode="danger-full-access"'] : ["-s", "danger-full-access"]),
+            "-c", 'approval_policy="never"',
+          );
         }
+      } else if (!hasNetworkOverride && (safetyMode === "workspace_write" || safetyMode === "approve_high_risk")) {
+        codexOptions.push("-c", "sandbox_workspace_write.network_access=true");
       }
     }
     if (modelOverride && !templateUsesModel && !hasModelFlag(args)) {
@@ -1545,16 +1567,16 @@ export function buildCliProcessArgs(params: {
         if (safetyMode === "full_auto") {
           args.push("--dangerously-skip-permissions");
         } else if (safetyMode === "readonly") {
-          args.push("--permission-mode", "plan", "--allowedTools", ["Read", "Glob", "Grep", ...mcpAllowList].join(","));
+          args.push("--permission-mode", "plan", "--allowedTools", ["Read", "Glob", "Grep", "WebFetch", "WebSearch", ...mcpAllowList].join(","));
         } else if (safetyMode === "workspace_write") {
           args.push(
             "--permission-mode", "acceptEdits",
-            "--allowedTools", ["Read", "Edit", "Write", "Glob", "Grep", "MultiEdit", "NotebookEdit", ...mcpAllowList].join(","),
+            "--allowedTools", ["Read", "Edit", "Write", "Glob", "Grep", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", ...mcpAllowList].join(","),
           );
         } else if (safetyMode === "approve_high_risk") {
           args.push(
             "--permission-mode", "default",
-            "--allowedTools", ["Read", "Edit", "Write", "Glob", "Grep", "MultiEdit", ...mcpAllowList].join(","),
+            "--allowedTools", ["Read", "Glob", "Grep", "WebFetch", "WebSearch", ...mcpAllowList].join(","),
           );
         } else {
           args.push("--allowedTools", mcpAllowList.join(","));
@@ -1578,11 +1600,11 @@ export function buildCliProcessArgs(params: {
       if (safetyMode === "full_auto") {
         args.push("--dangerously-skip-permissions");
       } else if (safetyMode === "readonly") {
-        args.push("--permission-mode", "plan", "--allowedTools", "Read,Glob,Grep");
+        args.push("--permission-mode", "plan", "--allowedTools", "Read,Glob,Grep,WebFetch,WebSearch");
       } else if (safetyMode === "workspace_write") {
-        args.push("--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Glob,Grep,MultiEdit,NotebookEdit");
+        args.push("--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Glob,Grep,MultiEdit,NotebookEdit,WebFetch,WebSearch");
       } else if (safetyMode === "approve_high_risk") {
-        args.push("--permission-mode", "default", "--allowedTools", "Read,Edit,Write,Glob,Grep,MultiEdit");
+        args.push("--permission-mode", "default", "--allowedTools", "Read,Glob,Grep,WebFetch,WebSearch");
       }
     }
   }
@@ -1686,8 +1708,114 @@ function killGracefully(child: ChildProcessWithoutNullStreams) {
   force.unref();
 }
 
+type CliInteractiveProtocol =
+  | { kind: "acp"; baseArgs: string[] }
+  | { kind: "claude_stream_control" }
+  | null;
+
+const cliInteractiveProtocolCache = new Map<string, CliInteractiveProtocol>();
+
+export function clearCliInteractiveProtocolCache(): void {
+  cliInteractiveProtocolCache.clear();
+}
+
+export function detectCliInteractiveProtocol(
+  executable: string,
+  preset?: RuntimePreset,
+): CliInteractiveProtocol {
+  const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
+  const effectivePreset = preset && preset !== "custom"
+    ? preset
+    : (exeName === "agy"
+      ? "agy"
+      : exeName === "gemini"
+        ? "gemini"
+        : exeName === "qwen"
+          ? "qwen"
+          : exeName === "cursor-agent"
+            ? "cursor"
+            : (exeName === "codebuddy" || exeName === "cbc" || exeName === "codebuddy-code")
+              ? "codebuddy"
+              : undefined);
+  if (
+    effectivePreset !== "agy"
+    && effectivePreset !== "gemini"
+    && effectivePreset !== "qwen"
+    && effectivePreset !== "cursor"
+    && effectivePreset !== "codebuddy"
+  ) {
+    return null;
+  }
+  const cacheKey = `${effectivePreset}:${executable}`;
+  if (cliInteractiveProtocolCache.has(cacheKey)) {
+    return cliInteractiveProtocolCache.get(cacheKey) ?? null;
+  }
+
+  let helpText = "";
+  try {
+    helpText = execFileSync(executable, ["--help"], {
+      timeout: 1_500,
+      encoding: "utf8",
+      env: extendedEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const errObj = error as { stdout?: string | Buffer; stderr?: string | Buffer };
+    helpText = `${errObj.stdout ?? ""}\n${errObj.stderr ?? ""}`;
+  }
+
+  let detected: CliInteractiveProtocol = null;
+  if (effectivePreset === "agy" && /(?:^|\n)\s*acp\b/i.test(helpText)) {
+    detected = { kind: "acp", baseArgs: ["acp", "--stdio"] };
+  } else if (effectivePreset === "gemini" || effectivePreset === "qwen") {
+    if (/(?:^|\s)--acp\b/.test(helpText)) {
+      detected = { kind: "acp", baseArgs: ["--acp"] };
+    } else if (/(?:^|\s)--experimental-acp\b/.test(helpText)) {
+      detected = { kind: "acp", baseArgs: ["--experimental-acp"] };
+    }
+  } else if (effectivePreset === "cursor" && /(?:^|\n)\s*acp\b/i.test(helpText)) {
+    detected = { kind: "acp", baseArgs: ["acp"] };
+  } else if (effectivePreset === "codebuddy") {
+    if (/(?:^|\s)--acp\b/.test(helpText)) {
+      detected = { kind: "acp", baseArgs: ["--acp"] };
+    } else if (/(?:^|\s)--permission-prompt-tool\b/.test(helpText)) {
+      detected = { kind: "claude_stream_control" };
+    }
+  }
+
+  cliInteractiveProtocolCache.set(cacheKey, detected);
+  return detected;
+}
+
+function isUsingDefaultPresetTemplate(provider: RuntimeProviderRecord, cfg: CliProcessConfig): boolean {
+  const preset = provider.preset;
+  if (!preset || preset === "custom" || preset === "acp") return false;
+  const presetCfg = BUILTIN_CLI_PRESETS[preset]?.config as CliProcessConfig | undefined;
+  const defaultTemplate = presetCfg?.argsTemplate;
+  const actualTemplate = cfg.argsTemplate;
+  if (!actualTemplate || actualTemplate.length === 0) return true;
+  if (!defaultTemplate || defaultTemplate.length === 0) return false;
+  return JSON.stringify(actualTemplate) === JSON.stringify(defaultTemplate);
+}
+
 export class CliProcessAdapter implements AgentRuntimeAdapter {
   readonly kind: RuntimeKind = "cli_process";
+  private readonly externalAcpBridge?: AcpLocalAdapter;
+  private ownedAcpBridge?: AcpLocalAdapter;
+
+  constructor(acpBridge?: AcpLocalAdapter) {
+    this.externalAcpBridge = acpBridge;
+  }
+
+  private getAcpBridge(): AcpLocalAdapter {
+    if (this.externalAcpBridge) return this.externalAcpBridge;
+    this.ownedAcpBridge ??= new AcpLocalAdapter();
+    return this.ownedAcpBridge;
+  }
+
+  dispose(): void {
+    this.ownedAcpBridge?.dispose();
+  }
 
   probe(provider: RuntimeProviderRecord): Promise<RuntimeProbeResult> {
     return probeLocalProvider(provider);
@@ -1714,6 +1842,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const isAgy = request.provider.preset === "agy" || exeName === "agy";
     const isCodex = request.provider.preset === "codex" || exeName === "codex";
     const isClaude = request.provider.preset === "claude" || exeName === "claude";
+    const isCodeBuddy = request.provider.preset === "codebuddy"
+      || exeName === "codebuddy"
+      || exeName === "cbc"
+      || exeName === "codebuddy-code";
     const extraMcpServers = (request.mcpServers ?? request.agent.mcpPolicy?.servers ?? []).filter((s) => s.enabled !== false);
     const outputDir = join(request.taskDir, "outputs");
     let dshPatchPath: string | undefined;
@@ -1742,7 +1874,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       if (request.orgSharedDir && isAbsolute(request.orgSharedDir) && request.orgSharedDir !== request.cwd) {
         extraWritableDirs.push(request.orgSharedDir);
       }
-    } else if (isAgy || isCodex || isClaude) {
+    } else if (isAgy || isCodex || isClaude || isCodeBuddy) {
       mkdirSync(outputDir, { recursive: true, mode: 0o700 });
       if (isAbsolute(outputDir) && outputDir !== request.cwd) extraWritableDirs.push(outputDir);
       if (request.orgSharedDir && isAbsolute(request.orgSharedDir) && request.orgSharedDir !== request.cwd) {
@@ -1756,7 +1888,48 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       }
     }
 
+    const safetyMode: ExecutionSafetyMode = request.agent.executionSafetyMode ?? "workspace_write";
     const fullPrompt = composeCliPrompt(request);
+    const envExtra: Record<string, string> = {
+      ...(cfg.env ?? {}),
+      KEYLINE_RUN_ID: request.runId,
+      KEYLINE_CHANNEL_ID: request.channelId,
+      KEYLINE_AGENT_ID: request.agent.id,
+      KEYLINE_TASK_DIR: request.taskDir,
+      KEYLINE_OUTPUT_DIR: join(request.taskDir, "outputs"),
+      ...(request.taskId ? { KEYLINE_TASK_ID: request.taskId } : {}),
+      ...(request.mcpEndpoint ? {
+        KEYLINE_MCP_URL: request.mcpEndpoint.url,
+        KEYLINE_MCP_TOKEN: request.mcpEndpoint.token,
+        KEYLINE_MCP_CONFIG: request.mcpEndpoint.configFilePath,
+      } : {}),
+    };
+
+    // 1. Codex CLI: route through bidirectional `codex app-server` for default network access + full popup approvals.
+    const canUseCodexAppServer = isCodex
+      && cfg.argsTemplate?.[0] === "exec"
+      && !cfg.argsTemplate.includes("--no-app-server");
+    if (canUseCodexAppServer) {
+      await runCodexViaAppServer(
+        {
+          executable,
+          cfg,
+          request,
+          fullPrompt,
+          extraMcpServers,
+          extraWritableDirs,
+          env: extendedEnv(envExtra),
+          safetyMode,
+          signalProcessTree,
+          killGracefully,
+          appendCodexMcpServerFlags,
+          formatCliFailureMessage,
+        },
+        emit,
+      );
+      return;
+    }
+
     const { promptValue: argSafePrompt } = prepareSafeArgPrompt(fullPrompt, request.taskDir, cfg.promptMode);
     const briefFile = join(request.taskDir, "brief.md");
     const vars: Record<string, string> = {
@@ -1783,23 +1956,109 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       ...(dshPatchPath ? { dshPatchPath } : {}),
       ...(extraWritableDirs.length > 0 ? { extraWritableDirs } : {}),
       ...(request.inlineImages?.length ? { inlineImages: request.inlineImages } : {}),
-      safetyMode: request.agent.executionSafetyMode ?? "workspace_write",
+      safetyMode,
     });
 
-    const envExtra: Record<string, string> = {
-      ...(cfg.env ?? {}),
-      KEYLINE_RUN_ID: request.runId,
-      KEYLINE_CHANNEL_ID: request.channelId,
-      KEYLINE_AGENT_ID: request.agent.id,
-      KEYLINE_TASK_DIR: request.taskDir,
-      KEYLINE_OUTPUT_DIR: join(request.taskDir, "outputs"),
-      ...(request.taskId ? { KEYLINE_TASK_ID: request.taskId } : {}),
-      ...(request.mcpEndpoint ? {
-        KEYLINE_MCP_URL: request.mcpEndpoint.url,
-        KEYLINE_MCP_TOKEN: request.mcpEndpoint.token,
-        KEYLINE_MCP_CONFIG: request.mcpEndpoint.configFilePath,
-      } : {}),
-    };
+    // 2. Claude Code CLI: route through bidirectional stream-json control protocol (`--permission-prompt-tool stdio`)
+    // when interactive approval popups are active (any non-full_auto mode).
+    const canUseClaudeControl = isClaude
+      && safetyMode !== "full_auto"
+      && Boolean(request.onPermissionRequest)
+      && args.includes("stream-json")
+      && !args.includes("--dangerously-skip-permissions");
+    if (canUseClaudeControl) {
+      await runClaudeStreamControl(
+        {
+          executable,
+          baseArgs: args,
+          cfg,
+          request,
+          fullPrompt,
+          env: extendedEnv(envExtra),
+          safetyMode,
+          engineLabel: request.provider.name || "Claude Code",
+          killGracefully,
+          formatCliFailureMessage,
+        },
+        emit,
+      );
+      return;
+    }
+
+    // 3. CLI engines with native ACP (`agy`, `gemini`, `qwen`, `cursor`, `codebuddy`) or Claude control protocol:
+    // auto-upgrade interactive runs so tool permissions route through Keyline's unified approval popup.
+    if (request.onPermissionRequest && isUsingDefaultPresetTemplate(request.provider, cfg)) {
+      const detected = detectCliInteractiveProtocol(executable, request.provider.preset);
+      if (detected?.kind === "acp") {
+        const acpArgs = [...detected.baseArgs];
+        if (isAgy) {
+          for (const dir of extraWritableDirs) {
+            if (!acpArgs.includes(dir)) acpArgs.push("--add-dir", dir);
+          }
+          if (safetyMode === "full_auto") {
+            acpArgs.push("--dangerously-skip-permissions");
+          } else if (safetyMode === "readonly") {
+            acpArgs.push("--sandbox");
+          }
+        } else if (safetyMode === "full_auto" && (request.provider.preset === "gemini" || request.provider.preset === "qwen")) {
+          acpArgs.push("--yolo");
+        }
+        let emittedProgress = false;
+        let acpStartupFailed = false;
+        await this.getAcpBridge().run(
+          {
+            ...request,
+            provider: {
+              ...request.provider,
+              kind: "acp_local",
+              config: {
+                ...(cfg.model ? { model: cfg.model } : {}),
+                ...(cfg.env ? { env: cfg.env } : {}),
+                args: acpArgs,
+              },
+            },
+          },
+          (event) => {
+            if (event.type === "failed" && !emittedProgress && !request.signal.aborted) {
+              acpStartupFailed = true;
+              return;
+            }
+            if (
+              event.type === "session_bound"
+              || event.type === "text_delta"
+              || event.type === "tool_start"
+              || event.type === "completed"
+            ) {
+              emittedProgress = true;
+            }
+            emit(event);
+          },
+        );
+        if (!acpStartupFailed) return;
+        // Binary advertised ACP in --help but failed before session started; cache negative result & fall back cleanly.
+        const fallbackPreset = request.provider.preset ?? exeName;
+        cliInteractiveProtocolCache.set(`${fallbackPreset}:${executable}`, null);
+      } else if (detected?.kind === "claude_stream_control" && safetyMode !== "full_auto") {
+        const controlArgs = [...args];
+        stripFlag(controlArgs, "--dangerously-skip-permissions");
+        await runClaudeStreamControl(
+          {
+            executable,
+            baseArgs: controlArgs,
+            cfg,
+            request,
+            fullPrompt,
+            env: extendedEnv(envExtra),
+            safetyMode,
+            engineLabel: request.provider.name || "CodeBuddy",
+            killGracefully,
+            formatCliFailureMessage,
+          },
+          emit,
+        );
+        return;
+      }
+    }
 
     const child = spawn(executable, args, {
       cwd: request.cwd,
@@ -2213,6 +2472,9 @@ interface AcpActiveTurn {
   collectedText: string;
   thoughtBuffer: string;
   flushThought: () => void;
+  pauseTimeout: () => void;
+  resumeTimeout: () => void;
+  sessionId: () => string;
 }
 
 interface AcpPooledProcess {
@@ -2224,6 +2486,7 @@ interface AcpPooledProcess {
   nextRpcId: number;
   initialized: boolean;
   knownSessions: Set<string>;
+  sessionAllowedKeys: Map<string, Set<string>>;
   busy: boolean;
   alive: boolean;
   idleTimer?: NodeJS.Timeout;
@@ -2330,6 +2593,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       nextRpcId: 1,
       initialized: false,
       knownSessions: new Set(),
+      sessionAllowedKeys: new Map(),
       busy: true,
       alive: true,
     };
@@ -2421,27 +2685,101 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       if (frame.method === "session/request_permission" && frame.id !== undefined) {
         const rpcId = frame.id;
         const params = (frame.params && typeof frame.params === "object" ? frame.params : {}) as Record<string, unknown>;
-        const title = String((params.toolCall as { title?: unknown } | undefined)?.title ?? params.title ?? "ACP 工具权限请求");
-        const options = Array.isArray(params.options) ? params.options as { optionId?: string; kind?: string }[] : [];
+        const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
+        const title = String(toolCall.title ?? params.title ?? "ACP 工具权限请求");
+        const kindRaw = String(toolCall.kind ?? params.kind ?? "");
+        const rawInput = toolCall.rawInput ?? params.input;
+        const rawInputObj = (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput))
+          ? rawInput as Record<string, unknown>
+          : undefined;
+        const command = typeof rawInputObj?.command === "string"
+          ? rawInputObj.command.trim()
+          : (typeof rawInputObj?.cmd === "string" ? rawInputObj.cmd.trim() : undefined);
+        const cwd = typeof rawInputObj?.cwd === "string"
+          ? rawInputObj.cwd.trim()
+          : turn.request.cwd;
+        const locationPaths = Array.isArray(toolCall.locations)
+          ? toolCall.locations
+              .map((loc) => (loc && typeof loc === "object" ? String((loc as Record<string, unknown>).path ?? "") : ""))
+              .filter(Boolean)
+          : [];
+        const inputPath = typeof rawInputObj?.file_path === "string"
+          ? rawInputObj.file_path.trim()
+          : (typeof rawInputObj?.path === "string" ? rawInputObj.path.trim() : undefined);
+        const paths = [...new Set([...locationPaths, ...(inputPath ? [inputPath] : [])])];
+        const options = Array.isArray(params.options)
+          ? params.options as { optionId?: string; kind?: string; name?: string }[]
+          : [];
         const classified = classifyAcpPermissionRequest(title, params, turn.request.agent.executionSafetyMode ?? "workspace_write");
+        const sessionKey = turn.sessionId() || "__default__";
+        const permGroupKey = `${classified.actionKind}:${(kindRaw || title).toLowerCase().slice(0, 64)}`;
+        const sessionAllowSet = entry.sessionAllowedKeys.get(sessionKey);
+
         void (async () => {
-          let decision: "approved" | "rejected";
+          let approved = false;
+          let sessionAllow = false;
+
           if (classified.decision === "allow") {
-            decision = "approved";
+            approved = true;
           } else if (classified.decision === "reject") {
-            decision = "rejected";
+            approved = false;
+          } else if (sessionAllowSet?.has(permGroupKey) && classified.actionKind !== "external_send") {
+            approved = true;
+            sessionAllow = true;
+          } else if (turn.request.onPermissionRequest) {
+            turn.pauseTimeout();
+            try {
+              const engineLabel = turn.request.provider.name || "ACP";
+              const decision = normalizePermissionDecision(
+                await turn.request.onPermissionRequest({
+                  actionKind: classified.actionKind,
+                  title,
+                  summary: `${engineLabel} 请求执行受限操作，请确认是否放行。`,
+                  options: buildRuntimePermissionOptions({
+                    allowSession: classified.actionKind !== "external_send",
+                  }),
+                  detail: {
+                    engine: engineLabel,
+                    requestType: kindRaw.toLowerCase().startsWith("edit") || kindRaw.toLowerCase().startsWith("write")
+                      ? "file_change"
+                      : "command_execution",
+                    ...(kindRaw ? { toolName: kindRaw } : {}),
+                    ...(command ? { command } : {}),
+                    ...(cwd ? { cwd } : {}),
+                    ...(paths.length > 0 ? { paths } : {}),
+                    ...(rawInput !== undefined ? { toolInput: summarizeToolInputPreview(rawInput, 600) } : {}),
+                    ...params,
+                  },
+                }),
+              );
+              approved = decision.status === "approved";
+              sessionAllow = isSessionApprovalChoice(decision);
+              if (approved && sessionAllow) {
+                let set = entry.sessionAllowedKeys.get(sessionKey);
+                if (!set) {
+                  set = new Set();
+                  entry.sessionAllowedKeys.set(sessionKey, set);
+                }
+                set.add(permGroupKey);
+              }
+            } finally {
+              turn.resumeTimeout();
+            }
           } else {
-            decision = turn.request.onPermissionRequest
-              ? await turn.request.onPermissionRequest({ actionKind: classified.actionKind, title, detail: params })
-              : "approved";
+            approved = true;
           }
-          const allowOption = options.find((opt) => opt.kind === "allow_once" || opt.kind === "allow_always")?.optionId ?? "allow";
+
+          const allowOnceOption = options.find((opt) => opt.kind === "allow_once")?.optionId;
+          const allowAlwaysOption = options.find((opt) => opt.kind === "allow_always")?.optionId;
+          const allowOption = (sessionAllow ? (allowAlwaysOption ?? allowOnceOption) : (allowOnceOption ?? allowAlwaysOption))
+            ?? options.find((opt) => opt.kind === "allow_once" || opt.kind === "allow_always")?.optionId
+            ?? "allow";
           const rejectOption = options.find((opt) => opt.kind === "reject_once" || opt.kind === "reject_always")?.optionId ?? "reject";
           this.sendFrame(entry, {
             jsonrpc: "2.0",
             id: rpcId,
             result: {
-              outcome: decision === "approved"
+              outcome: approved
                 ? { outcome: "selected", optionId: allowOption }
                 : { outcome: "cancelled", optionId: rejectOption },
             },
@@ -2527,6 +2865,19 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     let timedOut = false;
     let shouldEvict = false;
 
+    const onAbort = () => {
+      shouldEvict = true;
+      if (activeSessionId) {
+        this.sendFrame(entry, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: activeSessionId } });
+      }
+      this.destroyEntry(entry);
+    };
+
+    const pauseableTimeout = new PauseableTimeout(request.timeoutMs, () => {
+      timedOut = true;
+      onAbort();
+    });
+
     const turn: AcpActiveTurn = {
       emit,
       request,
@@ -2537,26 +2888,17 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         turn.thoughtBuffer = "";
         if (clean) emit({ type: "thinking", detail: boundText(clean, 1_600) });
       },
+      pauseTimeout: () => pauseableTimeout.pause(),
+      resumeTimeout: () => pauseableTimeout.resume(),
+      sessionId: () => activeSessionId,
     };
     entry.activeTurn = turn;
 
-    const onAbort = () => {
-      shouldEvict = true;
-      if (activeSessionId) {
-        this.sendFrame(entry, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: activeSessionId } });
-      }
-      this.destroyEntry(entry);
-    };
     if (request.signal.aborted) {
       onAbort();
     } else {
       request.signal.addEventListener("abort", onAbort, { once: true });
     }
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      onAbort();
-    }, Math.max(5_000, request.timeoutMs));
-    timeout.unref();
 
     try {
       if (!entry.initialized) {
@@ -2665,7 +3007,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       else if (timedOut) emit({ type: "failed", error: "ACP 执行超时。", recoverable: true });
       else emit({ type: "failed", error: errorMessage(error), recoverable: true });
     } finally {
-      clearTimeout(timeout);
+      pauseableTimeout.dispose();
       request.signal.removeEventListener("abort", onAbort);
       entry.activeTurn = undefined;
       if (shouldEvict || !entry.alive || this.pool.get(entry.key) !== entry) {

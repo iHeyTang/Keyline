@@ -2095,7 +2095,7 @@ export function PartnerSettingsView({
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-safety-mode">执行安全策略</label>
-                        <SettingsInfoTip content="统一控制外部 CLI / ACP 引擎的沙盒与权限参数：只读审查禁止修改文件，工作区写入允许安全编辑并在高危动作前弹窗确认。" />
+                        <SettingsInfoTip content="统一控制 Codex / Claude Code / Antigravity / ACP 等引擎的沙盒与权限参数：工作区写入默认允许联网，并在需要出沙箱或执行高危动作时弹出审批弹窗；严格确认会在写文件与执行命令前逐项弹窗。" />
                       </div>
                       <div className="pp-set-control">
                         <CapsuleSelect

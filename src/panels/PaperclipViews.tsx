@@ -203,7 +203,11 @@ export function DecisionCard({
   onOpenMatter?: (rootTaskId: string) => void;
 }) {
   const [note, setNote] = useState("");
-  const isExternalSend = approval.actionKind === "external_send";
+  const isExternalSend = approval.actionKind === "external_send"
+    && typeof approval.detail?.endpointId === "string"
+    && Boolean(approval.detail.endpointId.trim())
+    && typeof approval.detail?.externalChatId === "string"
+    && Boolean(approval.detail.externalChatId.trim());
   const initialDraftText = isExternalSend && typeof approval.detail?.text === "string"
     ? approval.detail.text.trim()
     : "";
@@ -224,36 +228,55 @@ export function DecisionCard({
       ];
   const options: DecisionOption[] = isExternalSend && !baseOptions.some((opt) => opt.id === "approve_and_auto_send")
     ? [
-        ...baseOptions.filter((opt) => opt.tone !== "destructive" && opt.id !== "reject"),
+        ...baseOptions.filter((opt) => opt.tone !== "destructive" && opt.id !== "reject" && opt.id !== "decline"),
         {
           id: "approve_and_auto_send",
           label: "批准并以后自动发送",
           description: "发送本次回复，并将该连接改为自动发送（后续不再审批）",
           tone: "default",
         },
-        ...baseOptions.filter((opt) => opt.tone === "destructive" || opt.id === "reject"),
+        ...baseOptions.filter((opt) => opt.tone === "destructive" || opt.id === "reject" || opt.id === "decline"),
       ]
     : baseOptions;
   const externalDraftText = isExternalSend && !compact && initialDraftText ? initialDraftText : undefined;
   const summaryText = externalDraftText ?? approval.summary;
 
   const detailMetaLines: string[] = [];
-  if (!compact && approval.detail && typeof approval.detail === "object") {
+  if (approval.detail && typeof approval.detail === "object") {
     const d = approval.detail as Record<string, unknown>;
-    if (approval.actionKind === "destructive_command") {
-      if (typeof d.command === "string" && d.command.trim()) detailMetaLines.push(`命令：${d.command.trim()}`);
-      if (typeof d.cwd === "string" && d.cwd.trim()) detailMetaLines.push(`目录：${d.cwd.trim()}`);
-    } else if (approval.actionKind === "cross_channel_history") {
+    const engineName = typeof d.engine === "string" && d.engine.trim()
+      ? d.engine.trim()
+      : (typeof d.runtimeName === "string" && d.runtimeName.trim() ? d.runtimeName.trim() : "");
+    if (engineName && !compact) detailMetaLines.push(`引擎：${engineName}`);
+    if (typeof d.command === "string" && d.command.trim()) {
+      const cmd = d.command.trim();
+      detailMetaLines.push(`命令：${compact && cmd.length > 140 ? `${cmd.slice(0, 139)}…` : cmd}`);
+    }
+    if (typeof d.networkHost === "string" && d.networkHost.trim()) {
+      detailMetaLines.push(`主机：${d.networkHost.trim()}`);
+    }
+    if (typeof d.cwd === "string" && d.cwd.trim() && (!compact || !d.command)) {
+      detailMetaLines.push(`目录：${d.cwd.trim()}`);
+    }
+    if (Array.isArray(d.paths) && d.paths.length > 0) {
+      const pList = d.paths.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+      if (pList.length > 0) {
+        detailMetaLines.push(`路径：${pList.slice(0, compact ? 2 : 5).join(", ")}${pList.length > (compact ? 2 : 5) ? ` 等 ${pList.length} 项` : ""}`);
+      }
+    }
+    if (approval.actionKind === "cross_channel_history") {
       if (typeof d.requestedPlatform === "string") detailMetaLines.push(`目标渠道：${d.requestedPlatform}`);
       if (typeof d.query === "string" && d.query.trim()) detailMetaLines.push(`检索词：${d.query.trim()}`);
     } else if (approval.actionKind === "extension_write") {
       if (typeof d.extensionId === "string") detailMetaLines.push(`扩展：${d.extensionId}`);
-      if (typeof d.command === "string") detailMetaLines.push(`命令：${d.command}`);
+    }
+    if (!compact && typeof d.toolName === "string" && d.toolName.trim() && !d.command) {
+      detailMetaLines.push(`工具：${d.toolName.trim()}`);
     }
   }
 
   const triggerOption = (opt: DecisionOption) => {
-    const isReject = opt.id === "cancel" || opt.id === "reject" || opt.tone === "destructive";
+    const isReject = opt.id === "cancel" || opt.id === "reject" || opt.id === "decline" || opt.tone === "destructive";
     const resolvedNote = isExternalSend
       ? (editingDraft && draftText.trim() && draftText.trim() !== initialDraftText ? draftText.trim() : undefined)
       : (note.trim() || undefined);

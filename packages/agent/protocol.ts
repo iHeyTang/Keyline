@@ -912,6 +912,12 @@ export interface ApprovalRequestInput {
   detail?: Record<string, unknown>;
 }
 
+export interface ApprovalDecisionResult {
+  status: "approved" | "rejected";
+  chosenOptionId?: string;
+  note?: string;
+}
+
 export interface LightBrainConfig {
   mode: LightBrainMode;
   fallbackProviderId?: string;

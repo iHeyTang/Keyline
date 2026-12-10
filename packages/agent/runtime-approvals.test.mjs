@@ -1,0 +1,657 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AgentEngine } from "./engine.ts";
+import { AgentStore } from "./store.ts";
+import {
+  BUILTIN_CLI_PRESETS,
+  CliProcessAdapter,
+  clearCliInteractiveProtocolCache,
+} from "./runtime-adapter.ts";
+import { mapSafetyModeToCodexAppServerPolicy } from "./codex-app-server-adapter.ts";
+import { buildClaudeControlArgs } from "./claude-stream-adapter.ts";
+import { PauseableTimeout } from "./runtime-permissions.ts";
+
+function tempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-approvals-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function waitUntil(check, timeoutMs = 8_000, stepMs = 25) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = check();
+    if (value) return value;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  throw new Error("Timed out waiting for condition");
+}
+
+test("mapSafetyModeToCodexAppServerPolicy enables networkAccess by default and routes approvals to user", () => {
+  const ws = mapSafetyModeToCodexAppServerPolicy("workspace_write", ["/tmp/out"], true);
+  assert.equal(ws.sandbox, "workspace-write");
+  assert.equal(ws.approvalPolicy, "on-request");
+  assert.equal(ws.approvalsReviewer, "user");
+  assert.equal(ws.sandboxPolicy.type, "workspaceWrite");
+  assert.equal(ws.sandboxPolicy.networkAccess, true);
+  assert.deepEqual(ws.sandboxPolicy.writableRoots, ["/tmp/out"]);
+
+  const strict = mapSafetyModeToCodexAppServerPolicy("approve_high_risk", [], true);
+  assert.equal(strict.approvalPolicy, "untrusted");
+  assert.equal(strict.approvalsReviewer, "user");
+  assert.equal(strict.sandboxPolicy.networkAccess, true);
+
+  const ro = mapSafetyModeToCodexAppServerPolicy("readonly", [], true);
+  assert.equal(ro.sandbox, "read-only");
+  assert.equal(ro.approvalPolicy, "never");
+  assert.equal(ro.sandboxPolicy.type, "readOnly");
+  assert.equal(ro.sandboxPolicy.networkAccess, true);
+
+  const full = mapSafetyModeToCodexAppServerPolicy("full_auto", [], true);
+  assert.equal(full.sandbox, "danger-full-access");
+  assert.equal(full.approvalPolicy, "never");
+  assert.equal(full.sandboxPolicy.type, "dangerFullAccess");
+});
+
+test("buildClaudeControlArgs appends bidirectional stream-json and stdio permission prompt flags cleanly", () => {
+  const args = buildClaudeControlArgs(["-p", "--output-format", "stream-json", "--verbose"]);
+  assert.ok(args.includes("--input-format") && args[args.indexOf("--input-format") + 1] === "stream-json");
+  assert.ok(args.includes("--permission-prompt-tool") && args[args.indexOf("--permission-prompt-tool") + 1] === "stdio");
+  // Idempotent when called twice
+  const again = buildClaudeControlArgs(args);
+  assert.deepEqual(again, args);
+});
+
+test("Codex App Server runs with networkAccess=true and routes command/file/permission approvals through Keyline approval popups", async (t) => {
+  const dir = tempDir(t);
+  const mockCodex = join(dir, "codex");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const spawnArgs = process.argv.slice(2);
+let threadId = "thr-codex-app-1";
+let turnId = "turn-1";
+let cmdDecision = null;
+let fileDecision = null;
+let permGrant = null;
+let startedSandboxPolicy = null;
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "mock-codex-app/1.0" } });
+  } else if (msg.method === "thread/start") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        thread: { id: threadId },
+        model: "gpt-5.4",
+        approvalPolicy: msg.params.approvalPolicy,
+        approvalsReviewer: msg.params.approvalsReviewer,
+        sandbox: { type: "workspaceWrite", networkAccess: true, writableRoots: [] },
+      },
+    });
+  } else if (msg.method === "turn/start") {
+    startedSandboxPolicy = msg.params.sandboxPolicy;
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+    send({
+      jsonrpc: "2.0",
+      method: "item/started",
+      params: { threadId, turnId, item: { id: "cmd-1", type: "commandExecution", command: "git fetch origin", cwd: msg.params.cwd, status: "inProgress" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: "req-cmd-1",
+      method: "item/commandExecution/requestApproval",
+      params: {
+        kind: "command",
+        threadId,
+        turnId,
+        itemId: "cmd-1",
+        startedAtMs: Date.now(),
+        environmentId: "local",
+        command: "git fetch origin",
+        cwd: msg.params.cwd,
+        reason: "需要访问公司 GitLab 拉取最新分支",
+      },
+    });
+  } else if (msg.id === "req-cmd-1") {
+    cmdDecision = msg.result?.decision;
+    send({
+      jsonrpc: "2.0",
+      method: "item/completed",
+      params: { threadId, turnId, item: { id: "cmd-1", type: "commandExecution", command: "git fetch origin", cwd: process.cwd(), status: "completed", exitCode: 0, aggregatedOutput: "FETCH_OK" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: "req-file-1",
+      method: "item/fileChange/requestApproval",
+      params: {
+        threadId,
+        turnId,
+        itemId: "file-1",
+        startedAtMs: Date.now(),
+        grantRoot: "/tmp/uxarts-glow",
+        reason: "需要在原仓库创建分支",
+      },
+    });
+  } else if (msg.id === "req-file-1") {
+    fileDecision = msg.result?.decision;
+    send({
+      jsonrpc: "2.0",
+      id: "req-perm-1",
+      method: "item/permissions/requestApproval",
+      params: {
+        threadId,
+        turnId,
+        itemId: "perm-1",
+        environmentId: "local",
+        startedAtMs: Date.now(),
+        cwd: process.cwd(),
+        reason: "申请临时网络与目录权限",
+        permissions: { network: { enabled: true }, fileSystem: { read: null, write: ["/tmp/uxarts-glow"] } },
+      },
+    });
+  } else if (msg.id === "req-perm-1") {
+    permGrant = msg.result;
+    send({
+      jsonrpc: "2.0",
+      method: "thread/tokenUsage/updated",
+      params: { threadId, turnId, tokenUsage: { total: { inputTokens: 320, outputTokens: 88, cachedInputTokens: 50, cacheWriteInputTokens: 0, totalTokens: 408 } } },
+    });
+    const summary = JSON.stringify({
+      hasNetFlag: spawnArgs.includes("sandbox_workspace_write.network_access=true"),
+      netAccess: startedSandboxPolicy?.networkAccess,
+      cmdDecision,
+      fileDecision,
+      permScope: permGrant?.scope,
+      permNet: permGrant?.permissions?.network?.enabled,
+    });
+    send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { threadId, turnId, itemId: "msg-1", delta: summary } });
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turnId, turn: { id: turnId, status: "completed", items: [], error: null } } });
+  }
+});
+`, { mode: 0o755 });
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:codex",
+    name: "Codex CLI",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:codex-test",
+    slug: "codex-test",
+    name: "飞书事务助理",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "workspace_write",
+  });
+  const channel = engine.handle("channel_create", {
+    kind: "direct",
+    title: "Codex 审批测试",
+    primaryAgentId: agent.id,
+  });
+
+  const run = engine.handle("send", {
+    requestId: "codex-approval-1",
+    channelId: channel.id,
+    text: "测试 GitLab 连通性和原仓库写权限",
+  });
+
+  // 1. Command approval -> approve for session
+  const cmdAp = await waitUntil(() => engine.handle("approvals_list", { channelId: channel.id, status: "pending" })[0] ?? null);
+  assert.equal(cmdAp.actionKind, "destructive_command");
+  assert.equal(cmdAp.detail.command, "git fetch origin");
+  assert.equal(cmdAp.detail.engine, "Codex");
+  assert.equal(cmdAp.detail.source, "runtime_permission");
+  engine.handle("approval_resolve", { approvalId: cmdAp.id, status: "approved", chosenOptionId: "accept_session" });
+
+  // 2. File change approval -> reject
+  const fileAp = await waitUntil(() => engine.handle("approvals_list", { channelId: channel.id, status: "pending" })[0] ?? null);
+  assert.equal(fileAp.actionKind, "outside_cwd_write");
+  assert.equal(fileAp.detail.grantRoot, "/tmp/uxarts-glow");
+  engine.handle("approval_resolve", { approvalId: fileAp.id, status: "rejected", chosenOptionId: "decline", note: "先只读不要写原仓" });
+
+  // 3. Permissions approval -> approve for session
+  const permAp = await waitUntil(() => engine.handle("approvals_list", { channelId: channel.id, status: "pending" })[0] ?? null);
+  assert.equal(permAp.detail.networkAccess, true);
+  engine.handle("approval_resolve", { approvalId: permAp.id, status: "approved", chosenOptionId: "accept_session" });
+
+  const snap = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: channel.id });
+    const r = s.runs.find((x) => x.id === run.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap.runs[0].status, "completed", snap.runs[0].error);
+  assert.equal(snap.runs[0].externalSessionId, "thr-codex-app-1");
+  const payload = JSON.parse(snap.messages.at(-1).text);
+  assert.equal(payload.hasNetFlag, true);
+  assert.equal(payload.netAccess, true);
+  assert.equal(payload.cmdDecision, "acceptForSession");
+  assert.equal(payload.fileDecision, "decline");
+  assert.equal(payload.permScope, "session");
+  assert.equal(payload.permNet, true);
+});
+
+test("Claude Code bidirectional stream-json routes can_use_tool through popup approvals and caches session allow", async (t) => {
+  const dir = tempDir(t);
+  const mockClaude = join(dir, "claude");
+  writeFileSync(mockClaude, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const argv = process.argv.slice(2);
+const results = {
+  hasInputStreamJson: argv.includes("--input-format") && argv[argv.indexOf("--input-format") + 1] === "stream-json",
+  hasPermStdio: argv.includes("--permission-prompt-tool") && argv[argv.indexOf("--permission-prompt-tool") + 1] === "stdio",
+  decisions: [],
+};
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user") {
+    send({ type: "system", subtype: "init", session_id: "claude-sess-42", model: "claude-sonnet-4-6" });
+    send({
+      type: "control_request",
+      request_id: "ctl-bash-1",
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "Bash",
+        input: { command: "opscli deploy list", description: "查看 OPS 部署单" },
+        permission_suggestions: [{ type: "addRules", rules: [{ toolName: "Bash" }] }],
+      },
+    });
+  } else if (msg.type === "control_response") {
+    const rid = msg.response?.request_id;
+    const resp = msg.response?.response;
+    results.decisions.push({ rid, behavior: resp?.behavior, message: resp?.message, hasUpdatedPerms: Boolean(resp?.updatedPermissions) });
+    if (rid === "ctl-bash-1") {
+      // Second Bash call in same session should auto-allow via session allowlist!
+      send({
+        type: "control_request",
+        request_id: "ctl-bash-2",
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "Bash",
+          input: { command: "opscli app version" },
+        },
+      });
+    } else if (rid === "ctl-bash-2") {
+      // Edit call under approve_high_risk should still ask user!
+      send({
+        type: "control_request",
+        request_id: "ctl-edit-1",
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "Edit",
+          input: { file_path: "/tmp/demo.ts" },
+        },
+      });
+    } else if (rid === "ctl-edit-1") {
+      send({ type: "result", subtype: "success", session_id: "claude-sess-42", result: JSON.stringify(results) });
+    }
+  }
+});
+`, { mode: 0o755 });
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:claude",
+    name: "Claude Code CLI",
+    kind: "cli_process",
+    preset: "claude",
+    command: mockClaude,
+    config: BUILTIN_CLI_PRESETS.claude.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:claude-test",
+    slug: "claude-test",
+    name: "Claude 助手",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "approve_high_risk",
+  });
+  const channel = engine.handle("channel_create", {
+    kind: "direct",
+    title: "Claude 审批测试",
+    primaryAgentId: agent.id,
+  });
+
+  const run = engine.handle("send", {
+    requestId: "claude-approval-1",
+    channelId: channel.id,
+    text: "查询 OPS 列表",
+  });
+
+  // 1. Bash approval -> approve for session
+  const bashAp = await waitUntil(() => engine.handle("approvals_list", { channelId: channel.id, status: "pending" })[0] ?? null);
+  assert.equal(bashAp.detail.command, "opscli deploy list");
+  assert.equal(bashAp.detail.toolName, "Bash");
+  engine.handle("approval_resolve", { approvalId: bashAp.id, status: "approved", chosenOptionId: "accept_session" });
+
+  // 2. Second Bash auto-approves; next pending approval should be Edit!
+  const editAp = await waitUntil(() => engine.handle("approvals_list", { channelId: channel.id, status: "pending" })[0] ?? null);
+  assert.equal(editAp.detail.toolName, "Edit");
+  assert.deepEqual(editAp.detail.paths, ["/tmp/demo.ts"]);
+  engine.handle("approval_resolve", { approvalId: editAp.id, status: "rejected", chosenOptionId: "decline", note: "不要改这个文件" });
+
+  const snap = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: channel.id });
+    const r = s.runs.find((x) => x.id === run.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap.runs[0].status, "completed", snap.runs[0].error);
+  assert.equal(snap.runs[0].externalSessionId, "claude-sess-42");
+  const parsed = JSON.parse(snap.messages.at(-1).text);
+  assert.equal(parsed.hasInputStreamJson, true);
+  assert.equal(parsed.hasPermStdio, true);
+  assert.equal(parsed.decisions.length, 3);
+  assert.equal(parsed.decisions[0].behavior, "allow");
+  assert.equal(parsed.decisions[0].hasUpdatedPerms, true);
+  assert.equal(parsed.decisions[1].behavior, "allow");
+  assert.equal(parsed.decisions[2].behavior, "deny");
+  assert.equal(parsed.decisions[2].message, "不要改这个文件");
+});
+
+test("CliProcessAdapter auto-upgrades ACP-capable CLIs (e.g. agy) for interactive popup approvals and session allowlist", async (t) => {
+  clearCliInteractiveProtocolCache();
+  const dir = tempDir(t);
+  const mockAgy = join(dir, "agy");
+  writeFileSync(mockAgy, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  console.log("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server");
+  process.exit(0);
+}
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptId = null;
+const chosenOptions = [];
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-acp-sess-1" } });
+  } else if (msg.method === "session/prompt") {
+    promptId = msg.id;
+    send({
+      jsonrpc: "2.0",
+      id: "agy-perm-1",
+      method: "session/request_permission",
+      params: {
+        toolCall: { title: "执行部署检查命令", kind: "execute", rawInput: { command: "opscli deploy list" } },
+        options: [
+          { optionId: "once_opt", kind: "allow_once" },
+          { optionId: "always_opt", kind: "allow_always" },
+          { optionId: "deny_opt", kind: "reject_once" },
+        ],
+      },
+    });
+  } else if (msg.id === "agy-perm-1") {
+    chosenOptions.push(msg.result?.outcome?.optionId);
+    // Second permission of same kind should auto-approve via session allowlist!
+    send({
+      jsonrpc: "2.0",
+      id: "agy-perm-2",
+      method: "session/request_permission",
+      params: {
+        toolCall: { title: "再次执行命令", kind: "execute", rawInput: { command: "opscli app version" } },
+        options: [
+          { optionId: "once_opt", kind: "allow_once" },
+          { optionId: "always_opt", kind: "allow_always" },
+          { optionId: "deny_opt", kind: "reject_once" },
+        ],
+      },
+    });
+  } else if (msg.id === "agy-perm-2" && promptId !== null) {
+    chosenOptions.push(msg.result?.outcome?.optionId);
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify({ args, chosenOptions }) } } },
+    });
+    send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+  }
+});
+`, { mode: 0o755 });
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    clearCliInteractiveProtocolCache();
+  });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:agy",
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    preset: "agy",
+    command: mockAgy,
+    config: BUILTIN_CLI_PRESETS.agy.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:agy-test",
+    slug: "agy-test",
+    name: "AGY 助手",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "workspace_write",
+  });
+  const channel = engine.handle("channel_create", {
+    kind: "direct",
+    title: "AGY ACP 自动升级测试",
+    primaryAgentId: agent.id,
+  });
+
+  const run = engine.handle("send", {
+    requestId: "agy-acp-upgrade-1",
+    channelId: channel.id,
+    text: "跑一下部署检查",
+  });
+
+  const ap = await waitUntil(() => engine.handle("approvals_list", { channelId: channel.id, status: "pending" })[0] ?? null);
+  assert.equal(ap.detail.command, "opscli deploy list");
+  engine.handle("approval_resolve", { approvalId: ap.id, status: "approved", chosenOptionId: "accept_session" });
+
+  const snap = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: channel.id });
+    const r = s.runs.find((x) => x.id === run.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap.runs[0].status, "completed", snap.runs[0].error);
+  const parsed = JSON.parse(snap.messages.at(-1).text);
+  assert.deepEqual(parsed.args.slice(0, 2), ["acp", "--stdio"]);
+  assert.deepEqual(parsed.chosenOptions, ["always_opt", "always_opt"]);
+});
+
+test("Rejecting a live runtime permission approval inside a background Matter does not cancel the Matter", async (t) => {
+  const dir = tempDir(t);
+  const mockCodex = join(dir, "codex");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "mock-codex/1.0" } });
+  } else if (msg.method === "thread/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-matter-1" }, model: "gpt-5.4" } });
+  } else if (msg.method === "turn/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "t1", status: "inProgress", items: [] } } });
+    send({
+      jsonrpc: "2.0",
+      id: "cmd-deny",
+      method: "item/commandExecution/requestApproval",
+      params: { kind: "command", threadId: "thr-matter-1", turnId: "t1", itemId: "c1", startedAtMs: Date.now(), environmentId: "local", command: "rm -rf /tmp/foo" },
+    });
+  } else if (msg.id === "cmd-deny") {
+    send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { threadId: "thr-matter-1", turnId: "t1", itemId: "m1", delta: "已跳过被拒绝的命令，继续完成了只读分析。" } });
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thr-matter-1", turnId: "t1", turn: { id: "t1", status: "completed", items: [], error: null } } });
+  }
+});
+`, { mode: 0o755 });
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:codex",
+    name: "Codex CLI",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:matter-worker",
+    slug: "matter-worker",
+    name: "事项执行者",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "workspace_write",
+  });
+  const channel = engine.handle("channel_create", {
+    kind: "direct",
+    title: "事项审批频道",
+    primaryAgentId: agent.id,
+  });
+
+  const matter = engine.handle("background_submit", {
+    requestId: "matter-live-approval-1",
+    channelId: channel.id,
+    assigneeAgentId: agent.id,
+    title: "排查线上状态",
+    text: "请先做只读排查",
+  });
+
+  const ap = await waitUntil(() => engine.handle("approvals_list", { channelId: channel.id, status: "pending" })[0] ?? null);
+  assert.equal(ap.rootTaskId, matter.id);
+  engine.handle("approval_resolve", { approvalId: ap.id, status: "rejected", chosenOptionId: "decline" });
+
+  const finished = await waitUntil(() => {
+    const detail = engine.handle("background_detail", { taskId: matter.id });
+    return detail.task.status !== "running" && detail.task.status !== "queued" ? detail : null;
+  });
+  assert.equal(finished.task.status, "completed");
+  assert.notEqual(finished.task.matterPhase, "cancelled");
+});
+
+test("PauseableTimeout pauses countdown while waiting for human approval", async () => {
+  let fired = false;
+  const pt = new PauseableTimeout(5_000, () => { fired = true; });
+  pt.pause();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(fired, false);
+  pt.resume();
+  pt.dispose();
+  assert.equal(fired, false);
+});
+
+test("CliProcessAdapter falls back cleanly if an ACP-capable binary fails before session startup", async (t) => {
+  clearCliInteractiveProtocolCache();
+  const dir = tempDir(t);
+  const mockGemini = join(dir, "gemini");
+  writeFileSync(mockGemini, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  console.log("Options:\\n  --acp  Experimental ACP mode");
+  process.exit(0);
+}
+if (args.includes("--acp")) {
+  process.stderr.write("ACP unsupported in this environment\\n");
+  process.exit(1);
+}
+console.log(JSON.stringify({ type: "message", role: "assistant", content: "FALLBACK_CLI_OK" }));
+console.log(JSON.stringify({ type: "result", status: "success" }));
+`, { mode: 0o755 });
+
+  const adapter = new CliProcessAdapter();
+  t.after(() => {
+    adapter.dispose();
+    clearCliInteractiveProtocolCache();
+  });
+
+  const events = [];
+  const controller = new AbortController();
+  await adapter.run({
+    runId: "fallback-1",
+    channelId: "ch-1",
+    agent: {
+      id: "agent:gem",
+      slug: "gem",
+      name: "Gemini",
+      description: "",
+      avatar: { icon: "bot" },
+      runtimeProviderId: "rt:gemini",
+      systemPrompt: "",
+      workspacePolicy: "shared",
+      executionSafetyMode: "workspace_write",
+      skillIds: [],
+      extensionIds: [],
+      mcpPolicy: { team: false, artifacts: false, memoryRead: false, memoryWrite: false, extensions: false },
+      memoryMode: "private_only",
+      maxConcurrency: 1,
+      isBuiltin: false,
+      archived: false,
+      createdAt: 0,
+      updatedAt: 0,
+    },
+    provider: {
+      id: "rt:gemini",
+      name: "Gemini CLI",
+      kind: "cli_process",
+      preset: "gemini",
+      command: mockGemini,
+      config: BUILTIN_CLI_PRESETS.gemini.config,
+      available: true,
+      createdAt: 0,
+      updatedAt: 0,
+    },
+    cwd: dir,
+    prompt: "hello",
+    systemContext: "",
+    attachments: [],
+    taskDir: dir,
+    timeoutMs: 10_000,
+    signal: controller.signal,
+    onPermissionRequest: async () => ({ status: "approved", chosenOptionId: "accept" }),
+  }, (ev) => events.push(ev));
+
+  const completed = events.find((e) => e.type === "completed");
+  assert.ok(completed, "Should fall back to standard CLI and complete");
+  assert.ok(completed.finalText.includes("FALLBACK_CLI_OK"));
+});

@@ -1117,13 +1117,18 @@ export function DesktopPetWindow() {
                       const rawOpts: DecisionOption[] = Array.isArray(ap.options) && ap.options.length > 0
                         ? ap.options
                         : [];
-                      const enrichedOpts: DecisionOption[] = ap.actionKind === "external_send"
+                      const isConnectorExternalSend = ap.actionKind === "external_send"
+                        && typeof ap.detail?.endpointId === "string"
+                        && Boolean(ap.detail.endpointId.trim())
+                        && typeof ap.detail?.externalChatId === "string"
+                        && Boolean(ap.detail.externalChatId.trim());
+                      const enrichedOpts: DecisionOption[] = isConnectorExternalSend
                         && rawOpts.length > 0
                         && !rawOpts.some((opt) => opt.id === "approve_and_auto_send")
                         ? [
-                            ...rawOpts.filter((opt) => opt.tone !== "destructive" && opt.id !== "reject"),
+                            ...rawOpts.filter((opt) => opt.tone !== "destructive" && opt.id !== "reject" && opt.id !== "decline"),
                             { id: "approve_and_auto_send", label: "批准并以后自动发送", tone: "default" },
-                            ...rawOpts.filter((opt) => opt.tone === "destructive" || opt.id === "reject"),
+                            ...rawOpts.filter((opt) => opt.tone === "destructive" || opt.id === "reject" || opt.id === "decline"),
                           ]
                         : rawOpts;
                       const opts: DecisionOption[] = enrichedOpts.slice(0, 3);
