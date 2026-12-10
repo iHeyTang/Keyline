@@ -519,16 +519,28 @@ export function InboxView({
                         )}
                         {approval.chosenOptionId && (() => {
                           const chosen = approval.options?.find((opt) => opt.id === approval.chosenOptionId);
-                          return chosen ? (
+                          const fallbackLabel = approval.chosenOptionId === "approve_and_auto_send"
+                            ? "批准并以后自动发送"
+                            : approval.chosenOptionId === "approve_send"
+                              ? "批准发送"
+                              : approval.chosenOptionId === "reject"
+                                ? "取消发送"
+                                : undefined;
+                          const label = chosen?.label ?? fallbackLabel;
+                          return label ? (
                             <div className="pp-inbox-resolution-note">
                               <span className="pp-inbox-section-kicker">已选方案</span>
-                              <p>{chosen.label}</p>
+                              <p>{label}</p>
                             </div>
                           ) : null;
                         })()}
                         {approval.decisionNote && (
                           <div className="pp-inbox-resolution-note">
-                            <span className="pp-inbox-section-kicker">补充说明</span>
+                            <span className="pp-inbox-section-kicker">
+                              {approval.actionKind === "external_send" && approval.status === "approved"
+                                ? "实际发送正文"
+                                : "补充说明"}
+                            </span>
                             <p>{approval.decisionNote}</p>
                           </div>
                         )}

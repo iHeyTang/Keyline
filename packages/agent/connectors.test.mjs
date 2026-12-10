@@ -839,6 +839,7 @@ describe("Partner Multi-Platform Connectors", () => {
     assert.equal(savedFeishuPayload.externalAppId, "cli_qr_created_1");
     assert.equal(savedFeishuPayload.secrets.appSecret, "sec_qr_created_1");
     assert.deepEqual(savedFeishuPayload.scope.ownerCanonicalIds, ["ou_owner_qr_1"]);
+    assert.deepEqual(savedFeishuPayload.config.ownerOpenIds, ["ou_owner_qr_1"]);
     assert.equal(savedFeishuPayload.scope.dmPolicy, "owner_only");
 
     // DingTalk QR Device Flow
@@ -887,5 +888,218 @@ describe("Partner Multi-Platform Connectors", () => {
     assert.equal(dtP2.status, "success");
     assert.equal(savedDtPayload.externalAppId, "ding_qr_app_1");
     assert.equal(savedDtPayload.secrets.clientSecret, "ding_qr_sec_1");
+  });
+
+  it("auto-replies in owner_dm, ignores legacy draft_and_approve conflicts, and supports approve_and_auto_send", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const sentFeishuMessages = [];
+    const approvalInputs = [];
+
+    const mockServer = await startMockServer(async (req, res, bodyText) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, tenant_access_token: "t-policy-token", expire: 7200 }));
+        return;
+      }
+      if (url.pathname === "/open-apis/im/v1/messages" || /^\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
+        const parsed = JSON.parse(bodyText);
+        sentFeishuMessages.push({ pathname: url.pathname, ...parsed });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, data: { message_id: `om_pol_${sentFeishuMessages.length}` } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const keychain = new Map();
+    const hostCall = async (method, args) => {
+      if (method === "connector.secret_set") { keychain.set(args.key, args.value); return { ok: true }; }
+      if (method === "connector.secret_get") return { value: keychain.get(args.key) ?? null };
+      if (method === "connector.secret_delete") { keychain.delete(args.key); return { ok: true }; }
+      return null;
+    };
+    const engine = new AgentEngine(store, hostCall, () => {});
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
+
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: (id) => store.workspace.getAgent(id).name,
+      getAgentOrgId: (id) => store.workspace.getAgent(id).orgId,
+      ensureChannelRecord: (input) => {
+        try { store.workspace.getChannel(input.id); } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            orgId: input.orgId,
+            kind: "direct",
+            title: input.title,
+            description: input.description,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      hostSecretGet: async (key) => keychain.get(key) ?? null,
+      hostSecretSet: async (key, value) => { keychain.set(key, value); },
+      hostSecretDelete: async (key) => { keychain.delete(key); },
+      onTriggerPartnerTurn: async (payload) => ({ replyText: `回复：${payload.event.text}` }),
+      onRequestExternalSendApproval: (input) => {
+        approvalInputs.push(input);
+        store.workspace.createApproval({
+          channelId: input.channelId,
+          agentId: input.agentId,
+          actionKind: "external_send",
+          title: input.title,
+          summary: input.summary,
+          options: [
+            { id: "approve_send", label: "批准发送", tone: "primary" },
+            { id: "approve_and_auto_send", label: "批准并以后自动发送", tone: "default" },
+            { id: "reject", label: "取消发送", tone: "destructive" },
+          ],
+          detail: input.detail,
+        });
+      },
+    });
+
+    try {
+      const partner = store.workspace.upsertAgent({
+        id: "agent:feishu-assistant",
+        slug: "feishu-assistant",
+        name: "飞书事务助理",
+        description: "飞书消息与待办处理",
+      });
+
+      // Owner open_id stored in ownerCanonicalIds (matching QR onboarding & manual UI input)
+      // Legacy draft_and_approve mode present alongside require_approval
+      const conn = await manager.upsertPartnerConnector({
+        agentId: partner.id,
+        platform: "feishu",
+        label: "飞书事务助理 · 飞书",
+        enabled: false,
+        config: { domain: mockServer.baseUrl, ownerCanonicalIds: ["ou_owner_open_1"] },
+        secrets: { appId: "cli_pol", appSecret: "sec_pol" },
+        modes: ["interactive", "draft_and_approve"],
+        scope: { allowDm: true, dmPolicy: "owner_only", ownerCanonicalIds: ["ou_owner_open_1"], groupPolicy: "mention_only" },
+        outboundPolicy: "require_approval",
+      });
+      store.connectors.setBindingEnabled(conn.binding.id, true);
+      store.connectors.updateEndpointIdentity(conn.endpoint.id, { externalActorId: "ou_bot_pol" });
+
+      // 1. Owner 1:1 DM (matched via senderOpenId against ownerCanonicalIds) MUST reply directly without approval!
+      const ownerDmEvent = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_pol", {
+        header: { event_id: "ev_owner_dm_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_owner_open_1", union_id: "on_different_union" }, sender_type: "user" },
+          message: {
+            message_id: "om_owner_dm_1",
+            chat_id: "oc_owner_dm",
+            chat_type: "p2p",
+            message_type: "text",
+            content: JSON.stringify({ text: "帮我看看今天有什么事" }),
+          },
+        },
+      });
+      await manager.handleInboundEvent(ownerDmEvent);
+      assert.equal(approvalInputs.length, 0, "owner_dm must reply directly without approval");
+      assert.equal(sentFeishuMessages.length, 1);
+      assert.equal(sentFeishuMessages[0].pathname, "/open-apis/im/v1/messages/om_owner_dm_1/reply");
+
+      // 2. Owner 1:1 DM under read_only MUST NOT send and MUST NOT create approval
+      store.connectors.setBindingOutboundPolicy(conn.binding.id, "read_only");
+      const ownerDmReadOnly = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_pol", {
+        header: { event_id: "ev_owner_dm_ro", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_owner_open_1" }, sender_type: "user" },
+          message: {
+            message_id: "om_owner_dm_ro",
+            chat_id: "oc_owner_dm",
+            chat_type: "p2p",
+            message_type: "text",
+            content: JSON.stringify({ text: "只读测试" }),
+          },
+        },
+      });
+      await manager.handleInboundEvent(ownerDmReadOnly);
+      assert.equal(sentFeishuMessages.length, 1);
+      assert.equal(approvalInputs.length, 0);
+
+      // 3. Group @mention under require_approval MUST create external_send approval
+      store.connectors.upsertPartnerConnector({
+        bindingId: conn.binding.id,
+        endpointId: conn.endpoint.id,
+        agentId: partner.id,
+        platform: "feishu",
+        label: "飞书事务助理 · 飞书",
+        enabled: true,
+        modes: ["interactive", "draft_and_approve"],
+        outboundPolicy: "require_approval",
+      });
+      const groupEvent1 = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_pol", {
+        header: { event_id: "ev_group_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_colleague_1" }, sender_type: "user" },
+          message: {
+            message_id: "om_group_1",
+            chat_id: "oc_team_group",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "@_user_1 同步一下进度" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_pol" }, name: "飞书事务助理" }],
+          },
+        },
+      });
+      await manager.handleInboundEvent(groupEvent1);
+      assert.equal(approvalInputs.length, 1);
+      assert.equal(sentFeishuMessages.length, 1);
+
+      // 4. Resolving approval with approve_and_auto_send + note override sends custom text AND enables auto-send
+      const pendingApprovals = store.workspace.listApprovals({ status: "pending" });
+      assert.equal(pendingApprovals.length, 1);
+      assert.ok(pendingApprovals[0].options.some((o) => o.id === "approve_and_auto_send"));
+
+      const resolved = await engine.handle("approval_resolve", {
+        approvalId: pendingApprovals[0].id,
+        status: "approved",
+        chosenOptionId: "approve_and_auto_send",
+        note: "改写后的群回复正文",
+      });
+      assert.equal(resolved.status, "approved");
+      assert.equal(resolved.delivery.autoSendEnabled, true);
+      assert.equal(sentFeishuMessages.length, 2);
+      assert.equal(sentFeishuMessages[1].pathname, "/open-apis/im/v1/messages/om_group_1/reply");
+      assert.ok(sentFeishuMessages[1].content.includes("改写后的群回复正文"));
+
+      const updatedBinding = store.connectors.getBinding(conn.binding.id);
+      assert.equal(updatedBinding.outboundPolicy, "auto_in_allowlist");
+      assert.equal(updatedBinding.modes.includes("draft_and_approve"), false);
+      assert.equal(updatedBinding.modes.includes("interactive"), true);
+
+      // 5. Subsequent group message sends directly without approval!
+      const groupEvent2 = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_pol", {
+        header: { event_id: "ev_group_2", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_colleague_1" }, sender_type: "user" },
+          message: {
+            message_id: "om_group_2",
+            chat_id: "oc_team_group",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "@_user_1 再确认下明天时间" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_pol" }, name: "飞书事务助理" }],
+          },
+        },
+      });
+      await manager.handleInboundEvent(groupEvent2);
+      assert.equal(approvalInputs.length, 1, "No new approval after switching to auto_in_allowlist");
+      assert.equal(sentFeishuMessages.length, 3);
+      assert.equal(sentFeishuMessages[2].pathname, "/open-apis/im/v1/messages/om_group_2/reply");
+    } finally {
+      manager.close();
+      engine.close();
+      store.close();
+      await mockServer.close();
+    }
   });
 });

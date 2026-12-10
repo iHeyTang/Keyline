@@ -390,11 +390,15 @@ export class ConnectorStore {
       ?? `bind:${randomUUID().slice(0, 10)}`;
 
     const enabled = input.enabled ?? existingBinding?.enabled ?? true;
-    const modes: ConnectorMode[] = input.modes?.length
+    const rawModes: ConnectorMode[] = input.modes?.length
       ? [...new Set(input.modes)]
       : (existingBinding?.modes ?? ["interactive"]);
     const scope = normalizeScopePolicy({ ...(existingBinding?.scope ?? {}), ...(input.scope ?? {}) });
     const outboundPolicy: ConnectorOutboundPolicy = input.outboundPolicy ?? existingBinding?.outboundPolicy ?? "require_approval";
+    // Keep outboundPolicy as the single source of truth; migrate legacy draft_and_approve mode cleanly
+    const modes: ConnectorMode[] = rawModes.includes("draft_and_approve") && outboundPolicy !== "require_approval"
+      ? [...new Set(rawModes.map((m) => (m === "draft_and_approve" ? "interactive" : m)))]
+      : rawModes;
     const relayPolicy = normalizeRelayPolicy({ ...(existingBinding?.relayPolicy ?? {}), ...(input.relayPolicy ?? {}) });
     const triagePolicy = normalizeTriagePolicy({ ...(existingBinding?.triagePolicy ?? {}), ...(input.triagePolicy ?? {}) });
 
@@ -441,6 +445,23 @@ export class ConnectorStore {
     }
     const record = this.listPartnerConnectors(binding.agentId).find((item) => item.binding.id === bindingId);
     if (!record) throw new Error("更新连接状态失败。");
+    return record;
+  }
+
+  setBindingOutboundPolicy(
+    bindingId: string,
+    outboundPolicy: ConnectorOutboundPolicy,
+    now = Date.now(),
+  ): PartnerConnectorRecord {
+    const binding = this.getBinding(bindingId);
+    if (!binding) throw new Error(`未找到连接绑定：${bindingId}`);
+    const cleanedModes: ConnectorMode[] = binding.modes.includes("draft_and_approve")
+      ? [...new Set(binding.modes.map((m) => (m === "draft_and_approve" ? "interactive" : m)))]
+      : binding.modes;
+    this.db.prepare("UPDATE partner_bindings SET outbound_policy = ?, modes_json = ?, updated_at = ? WHERE id = ?")
+      .run(outboundPolicy, JSON.stringify(cleanedModes.length ? cleanedModes : ["interactive"]), now, bindingId);
+    const record = this.listPartnerConnectors(binding.agentId).find((item) => item.binding.id === bindingId);
+    if (!record) throw new Error("更新外发策略失败。");
     return record;
   }
 

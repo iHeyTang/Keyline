@@ -2723,6 +2723,7 @@ button.pp-list-row[aria-selected="true"],
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--keyline-text-secondary);
+  white-space: pre-wrap;
 }
 
 .pp-decision-attempted {

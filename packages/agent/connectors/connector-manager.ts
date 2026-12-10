@@ -490,7 +490,7 @@ export class ConnectorManager {
     const ownerOpens = new Set(endpoint.config.ownerOpenIds ?? []);
     if (event.senderCanonicalId && ownerCanonical.has(event.senderCanonicalId)) return true;
     if (event.senderUserId && ownerCanonical.has(event.senderUserId)) return true;
-    if (event.senderOpenId && ownerOpens.has(event.senderOpenId)) return true;
+    if (event.senderOpenId && (ownerOpens.has(event.senderOpenId) || ownerCanonical.has(event.senderOpenId))) return true;
     if (this.store.isKnownOwnerByCanonical(event.platform, event.senderCanonicalId, event.senderUserId)) return true;
     return false;
   }
@@ -766,10 +766,12 @@ export class ConnectorManager {
       if (!replyText || outcome?.alreadySentExternally) continue;
 
       // 9. Outbound Policy Gate (read_only / require_approval / auto_in_allowlist)
+      // Owner 1:1 DM replies directly unless explicitly set to read_only;
+      // outbound approval applies only to non-owner destinations and is governed solely by outboundPolicy.
       if (binding.outboundPolicy === "read_only") continue;
 
-      const needsApproval = binding.outboundPolicy === "require_approval"
-        || binding.modes.includes("draft_and_approve");
+      const isOwnerDm = effectiveSourceKind === "owner_dm";
+      const needsApproval = !isOwnerDm && binding.outboundPolicy === "require_approval";
 
       if (needsApproval) {
         await this.deps.onRequestExternalSendApproval({
@@ -982,7 +984,11 @@ export class ConnectorManager {
     return plugin.send(ctx, target, message);
   }
 
-  async handleApprovedExternalSend(detail: Record<string, unknown>, overrideText?: string): Promise<{ externalMessageId: string; chunksSent: number }> {
+  async handleApprovedExternalSend(
+    detail: Record<string, unknown>,
+    overrideText?: string,
+    options?: { enableAutoSend?: boolean; agentId?: string },
+  ): Promise<{ externalMessageId: string; chunksSent: number; autoSendEnabled?: boolean }> {
     const endpointId = String(detail.endpointId ?? "");
     const externalChatId = String(detail.externalChatId ?? "");
     const text = (overrideText?.trim() || String(detail.text ?? "")).trim();
@@ -1005,7 +1011,25 @@ export class ConnectorManager {
     if (typeof detail.eventRecordId === "string") {
       this.store.markEventHandled(detail.eventRecordId);
     }
-    return result;
+    let autoSendEnabled = false;
+    if (options?.enableAutoSend) {
+      const explicitBindingId = typeof detail.bindingId === "string" && detail.bindingId.trim()
+        ? detail.bindingId.trim()
+        : undefined;
+      let targetBindingId = explicitBindingId;
+      if (!targetBindingId) {
+        const endpointBindings = this.store.listBindingsForEndpoint(endpointId);
+        const matched = options.agentId
+          ? endpointBindings.find((b) => b.agentId === options.agentId)
+          : endpointBindings[0];
+        targetBindingId = matched?.id;
+      }
+      if (targetBindingId && this.store.getBinding(targetBindingId)) {
+        this.store.setBindingOutboundPolicy(targetBindingId, "auto_in_allowlist");
+        autoSendEnabled = true;
+      }
+    }
+    return { ...result, ...(autoSendEnabled ? { autoSendEnabled: true } : {}) };
   }
 
   generateDigestForAgent(agentId: string, markDigested = true): {

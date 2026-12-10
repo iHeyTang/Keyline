@@ -701,7 +701,11 @@ export function DesktopPetWindow() {
       await loadBundle();
       if (status === "approved") {
         triggerCelebration(3000);
-        showTransientNotice(`已批准：${approval.title.slice(0, 20)}`);
+        showTransientNotice(
+          chosenOptionId === "approve_and_auto_send"
+            ? "已发送并开启自动发送"
+            : `已批准：${approval.title.slice(0, 20)}`,
+        );
       } else {
         showTransientNotice(`已拒绝：${approval.title.slice(0, 20)}`);
       }
@@ -1094,9 +1098,19 @@ export function DesktopPetWindow() {
                     {pendingApprovals.slice(0, 2).map((ap) => {
                       const requester = ap.agentId ? agentsById.get(ap.agentId) : undefined;
                       const busyAp = resolvingApprovalId === ap.id;
-                      const opts: DecisionOption[] = Array.isArray(ap.options) && ap.options.length > 0
-                        ? ap.options.slice(0, 3)
+                      const rawOpts: DecisionOption[] = Array.isArray(ap.options) && ap.options.length > 0
+                        ? ap.options
                         : [];
+                      const enrichedOpts: DecisionOption[] = ap.actionKind === "external_send"
+                        && rawOpts.length > 0
+                        && !rawOpts.some((opt) => opt.id === "approve_and_auto_send")
+                        ? [
+                            ...rawOpts.filter((opt) => opt.tone !== "destructive" && opt.id !== "reject"),
+                            { id: "approve_and_auto_send", label: "批准并以后自动发送", tone: "default" },
+                            ...rawOpts.filter((opt) => opt.tone === "destructive" || opt.id === "reject"),
+                          ]
+                        : rawOpts;
+                      const opts: DecisionOption[] = enrichedOpts.slice(0, 3);
                       return (
                         <div key={ap.id} className="dp-approval-card">
                           <div className="dp-approval-head">
