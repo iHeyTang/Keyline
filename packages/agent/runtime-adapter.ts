@@ -2169,10 +2169,10 @@ export function classifyAcpPermissionRequest(
 
   // Native Keyline connector onboarding & diagnostic MCP tools manage local connector bindings
   // (already gated by partnerAdmin on the local MCP server) and do not send messages externally.
-  if (/\b(connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test)\b/.test(titleLower)) {
+  if (/(?:^|__|[^a-z0-9_])(connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test)(?:$|[^a-z0-9_])/.test(titleLower)) {
     return { decision: "allow", actionKind: "extension_write" };
   }
-  if (/\b(connector_upsert|connector_update_binding)\b/.test(titleLower)) {
+  if (/(?:^|__|[^a-z0-9_])(connector_upsert|connector_update_binding)(?:$|[^a-z0-9_])/.test(titleLower)) {
     return {
       decision: safetyMode === "readonly" ? "reject" : "allow",
       actionKind: "extension_write",
