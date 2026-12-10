@@ -6,6 +6,7 @@ export type ConnectorMode =
   | "draft_and_approve"
   | "tool_only";
 export type ConnectorGroupPolicy = "disabled" | "mention_only" | "all_messages" | "allowlist";
+export type ConnectorGroupReplyMode = "mention_only" | "smart_judge";
 export type ConnectorOutboundPolicy = "require_approval" | "auto_in_allowlist" | "read_only";
 export type ConnectorTrustScope = "owner" | "trusted_external" | "untrusted_external";
 export type ConnectorSourceKind = "owner_dm" | "peer_dm" | "group" | "forum_thread" | "feed";
@@ -18,6 +19,12 @@ export interface ConnectorScopePolicy {
   ownerCanonicalIds?: string[];
   allowSenderIds?: string[];
   groupPolicy: ConnectorGroupPolicy;
+  /**
+   * Reply trigger mode for allowed groups (all allowed-group messages are ingested as context):
+   * - `mention_only`: only reply when explicitly @mentioned (or valid peer relay)
+   * - `smart_judge`: always reply on @mention; evaluate non-@ messages to decide whether to reply
+   */
+  groupReplyMode?: ConnectorGroupReplyMode;
   allowChatIds?: string[];
   muteChatIds?: string[];
   subreddits?: string[];
@@ -353,6 +360,15 @@ export function normalizeRelayPolicy(input?: Partial<ConnectorRelayPolicy>): Con
   };
 }
 
+export function resolveGroupReplyMode(
+  scope?: Pick<ConnectorScopePolicy, "groupPolicy" | "groupReplyMode"> | null,
+): ConnectorGroupReplyMode {
+  if (scope?.groupReplyMode === "smart_judge" || scope?.groupReplyMode === "mention_only") {
+    return scope.groupReplyMode;
+  }
+  return scope?.groupPolicy === "all_messages" ? "smart_judge" : "mention_only";
+}
+
 export function normalizeScopePolicy(input?: Partial<ConnectorScopePolicy>): ConnectorScopePolicy {
   const cleanList = (arr?: unknown) => Array.isArray(arr)
     ? [...new Set(arr.filter((v): v is string => typeof v === "string").map((s) => s.trim()).filter(Boolean))]
@@ -366,6 +382,10 @@ export function normalizeScopePolicy(input?: Partial<ConnectorScopePolicy>): Con
     || input?.groupPolicy === "allowlist"
     ? input.groupPolicy
     : DEFAULT_SCOPE_POLICY.groupPolicy;
+  const groupReplyMode: ConnectorGroupReplyMode = input?.groupReplyMode === "smart_judge"
+    || input?.groupReplyMode === "mention_only"
+    ? input.groupReplyMode
+    : (groupPolicy === "all_messages" ? "smart_judge" : "mention_only");
   const pollIntervalSec = typeof input?.pollIntervalSec === "number" && Number.isFinite(input.pollIntervalSec)
     ? Math.max(15, Math.min(3600, Math.floor(input.pollIntervalSec)))
     : DEFAULT_SCOPE_POLICY.pollIntervalSec;
@@ -375,6 +395,7 @@ export function normalizeScopePolicy(input?: Partial<ConnectorScopePolicy>): Con
     ...(cleanList(input?.ownerCanonicalIds)?.length ? { ownerCanonicalIds: cleanList(input?.ownerCanonicalIds) } : {}),
     ...(cleanList(input?.allowSenderIds)?.length ? { allowSenderIds: cleanList(input?.allowSenderIds) } : {}),
     groupPolicy,
+    groupReplyMode,
     ...(cleanList(input?.allowChatIds)?.length ? { allowChatIds: cleanList(input?.allowChatIds) } : {}),
     ...(cleanList(input?.muteChatIds)?.length ? { muteChatIds: cleanList(input?.muteChatIds) } : {}),
     ...(cleanList(input?.subreddits)?.length ? { subreddits: cleanList(input?.subreddits) } : {}),

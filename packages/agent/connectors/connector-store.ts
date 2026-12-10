@@ -851,6 +851,17 @@ export class ConnectorStore {
     this.db.prepare("UPDATE external_events SET handled_at = ? WHERE id = ?").run(now, eventId);
   }
 
+  listRecentEventsForChannelLink(channelLinkId: string, limit = 10): ExternalEventRecord[] {
+    const safeLimit = Math.max(1, Math.min(50, limit));
+    const rows = this.db.prepare(`
+      SELECT * FROM external_events
+      WHERE channel_link_id = ?
+      ORDER BY created_at DESC
+      LIMIT ?
+    `).all(channelLinkId, safeLimit) as Record<string, unknown>[];
+    return rows.map((r) => this.rowToEvent(r)).reverse();
+  }
+
   getCursor(endpointId: string, cursorKey: string): string | null {
     const row = this.db.prepare("SELECT cursor_value FROM connector_cursors WHERE endpoint_id = ? AND cursor_key = ?")
       .get(endpointId, cursorKey) as { cursor_value?: string } | undefined;

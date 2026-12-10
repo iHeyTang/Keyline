@@ -1407,4 +1407,198 @@ describe("Partner Multi-Platform Connectors", () => {
       await mockServer.close();
     }
   });
+
+  it("ingests all group messages as context and supports mention_only vs smart_judge reply modes (including with allowlist + observe_and_digest)", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const secrets = new Map();
+    const judgedRequests = [];
+    const triggeredPayloads = [];
+
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: (id) => store.workspace.getAgent(id).name,
+      getAgentOrgId: (id) => store.workspace.getAgent(id).orgId,
+      ensureChannelRecord: (input) => {
+        try {
+          store.workspace.getChannel(input.id);
+        } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            orgId: input.orgId,
+            kind: "direct",
+            title: input.title,
+            description: input.description,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      hostSecretGet: async (k) => secrets.get(k) ?? null,
+      hostSecretSet: async (k, v) => { secrets.set(k, v); },
+      hostSecretDelete: async (k) => { secrets.delete(k); },
+      onJudgeGroupReply: async (req) => {
+        judgedRequests.push(req);
+        if (req.event.text.includes("待办清单")) {
+          return { reply: true, reason: "群内询问待办清单，属于助理职责" };
+        }
+        return { reply: false, reason: "同事闲聊，保持安静" };
+      },
+      onTriggerPartnerTurn: async (payload) => {
+        triggeredPayloads.push(payload);
+        return { replyText: `回复：${payload.event.text}`, alreadySentExternally: true };
+      },
+      onRequestExternalSendApproval: async () => {},
+    });
+
+    try {
+      const org = store.workspace.upsertOrganization({ name: "Smart Group Org" });
+      const agent = store.workspace.upsertAgent({
+        orgId: org.id,
+        name: "飞书事务助理",
+        description: "负责待办与排期",
+      });
+
+      // 1. Start in mention_only mode: non-@ messages are ingested as context, never trigger reply,
+      //    and become available in recentGroupEvents when @mentioned later.
+      const conn = await manager.upsertPartnerConnector({
+        agentId: agent.id,
+        platform: "feishu",
+        identityKind: "bot",
+        label: "飞书机器人",
+        enabled: false,
+        externalAppId: "cli_smart",
+        config: {},
+        secrets: { appId: "cli_smart", appSecret: "sec_smart" },
+        modes: ["interactive", "observe_and_digest"],
+        scope: {
+          allowDm: true,
+          dmPolicy: "open",
+          groupPolicy: "allowlist",
+          groupReplyMode: "mention_only",
+          allowChatIds: ["oc_team_group"],
+        },
+        outboundPolicy: "auto_in_allowlist",
+      });
+      store.connectors.setBindingEnabled(conn.binding.id, true);
+      store.connectors.updateEndpointIdentity(conn.endpoint.id, { externalActorId: "ou_bot_smart" });
+
+      const ambient1 = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_smart", {
+        header: { event_id: "ev_amb_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_alice" }, sender_type: "user" },
+          message: {
+            message_id: "om_amb_1",
+            chat_id: "oc_team_group",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "今天下午三点要评审新版发版方案" }),
+          },
+        },
+      });
+      await manager.handleInboundEvent({ ...ambient1, externalTitle: "产品核心群", senderName: "Alice" });
+      assert.equal(judgedRequests.length, 0, "mention_only must not invoke smart judge");
+      assert.equal(triggeredPayloads.length, 0, "mention_only must not reply to non-@ message");
+
+      const mention1 = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_smart", {
+        header: { event_id: "ev_men_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_alice" }, sender_type: "user" },
+          message: {
+            message_id: "om_men_1",
+            chat_id: "oc_team_group",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "@_user_1 记一下刚才说的评审时间" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_smart" }, name: "飞书事务助理" }],
+          },
+        },
+      });
+      await manager.handleInboundEvent({ ...mention1, externalTitle: "产品核心群", senderName: "Alice" });
+      assert.equal(triggeredPayloads.length, 1);
+      assert.equal(triggeredPayloads[0].recentGroupEvents?.some((ev) => ev.text.includes("下午三点要评审")), true);
+
+      // 2. Switch to allowlist + smart_judge (with observe_and_digest still enabled!):
+      await manager.upsertPartnerConnector({
+        endpointId: conn.endpoint.id,
+        agentId: agent.id,
+        platform: "feishu",
+        identityKind: "bot",
+        label: "飞书机器人",
+        enabled: false,
+        externalAppId: "cli_smart",
+        config: {},
+        modes: ["interactive", "observe_and_digest"],
+        scope: {
+          allowDm: true,
+          dmPolicy: "open",
+          groupPolicy: "allowlist",
+          groupReplyMode: "smart_judge",
+          allowChatIds: ["oc_team_group"],
+        },
+        outboundPolicy: "auto_in_allowlist",
+      });
+      store.connectors.setBindingEnabled(conn.binding.id, true);
+
+      // 2a. Casual non-@ message -> judge says false -> recorded but silent
+      const chitchat = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_smart", {
+        header: { event_id: "ev_chat_2", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_bob" }, sender_type: "user" },
+          message: {
+            message_id: "om_chat_2",
+            chat_id: "oc_team_group",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "中午一起去吃拉面吗？" }),
+          },
+        },
+      });
+      await manager.handleInboundEvent({ ...chitchat, externalTitle: "产品核心群", senderName: "Bob" });
+      assert.equal(judgedRequests.length, 1);
+      assert.equal(triggeredPayloads.length, 1, "Judge rejected chitchat, so partner stays silent");
+
+      // 2b. Relevant non-@ question -> judge says true -> partner wakes with smartJudgeReason + recent context!
+      const relevant = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_smart", {
+        header: { event_id: "ev_rel_3", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_alice" }, sender_type: "user" },
+          message: {
+            message_id: "om_rel_3",
+            chat_id: "oc_team_group",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "谁能帮忙整理一下今天发版的待办清单？" }),
+          },
+        },
+      });
+      await manager.handleInboundEvent({ ...relevant, externalTitle: "产品核心群", senderName: "Alice" });
+      assert.equal(judgedRequests.length, 2);
+      assert.equal(triggeredPayloads.length, 2, "Judge approved relevant question, waking partner even with observe_and_digest enabled");
+      assert.match(triggeredPayloads[1].smartJudgeReason ?? "", /待办清单/);
+
+      // 2c. Explicit @mention in smart_judge mode STILL wakes directly without calling judge!
+      const directMention = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_smart", {
+        header: { event_id: "ev_men_4", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_bob" }, sender_type: "user" },
+          message: {
+            message_id: "om_men_4",
+            chat_id: "oc_team_group",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "@_user_1 帮我确认下会议室" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_smart" }, name: "飞书事务助理" }],
+          },
+        },
+      });
+      await manager.handleInboundEvent({ ...directMention, externalTitle: "产品核心群", senderName: "Bob" });
+      assert.equal(judgedRequests.length, 2, "Explicit @mention bypasses judge and always replies");
+      assert.equal(triggeredPayloads.length, 3);
+    } finally {
+      manager.close();
+      store.close();
+    }
+  });
 });
