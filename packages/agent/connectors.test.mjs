@@ -1354,7 +1354,7 @@ describe("Partner Multi-Platform Connectors", () => {
     });
 
     try {
-      const org = store.workspace.createOrganization({ name: "Test Org" });
+      const org = store.workspace.upsertOrganization({ name: "Test Org" });
       const agent = store.workspace.upsertAgent({
         orgId: org.id,
         name: "飞书事务助理",
@@ -1365,9 +1365,10 @@ describe("Partner Multi-Platform Connectors", () => {
         platform: "feishu",
         identityKind: "bot",
         label: "飞书机器人",
+        enabled: false,
         externalAppId: "cli_backfill",
-        config: { domain: mockServer.baseUrl, connectionMode: "ws" },
-        secrets: { appSecret: "sec_backfill" },
+        config: { domain: mockServer.baseUrl },
+        secrets: { appId: "cli_backfill", appSecret: "sec_backfill" },
       });
 
       const channelId = "ext:feishu:legacy-group-1";
