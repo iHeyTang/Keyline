@@ -447,6 +447,16 @@ export function MatterXrayView({
     setInstructionDraft(emptyAgentDraft());
   }, [matterId]);
 
+  const handleStopTask = useCallback(async (targetTaskId: string) => {
+    if (stoppingTaskId) return;
+    setStoppingTaskId(targetTaskId);
+    try {
+      await onStopTask(targetTaskId);
+    } finally {
+      setStoppingTaskId((curr) => (curr === targetTaskId ? null : curr));
+    }
+  }, [onStopTask, stoppingTaskId]);
+
   if (!matter || !threadModel) {
     if (embedded) {
       return (
@@ -583,16 +593,6 @@ export function MatterXrayView({
       setTaskRailVisible(true);
     }
   };
-
-  const handleStopTask = useCallback(async (targetTaskId: string) => {
-    if (stoppingTaskId) return;
-    setStoppingTaskId(targetTaskId);
-    try {
-      await onStopTask(targetTaskId);
-    } finally {
-      setStoppingTaskId((curr) => (curr === targetTaskId ? null : curr));
-    }
-  }, [onStopTask, stoppingTaskId]);
 
   const handleCopyText = async (id: string, text: string) => {
     try {
