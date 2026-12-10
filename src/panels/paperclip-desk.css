@@ -6085,6 +6085,20 @@ button.pp-list-row[aria-selected="true"],
   overflow: hidden;
 }
 
+.pp-task-thread-viewport {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.pp-task-thread-viewport > .agent-latest {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  translate: -50% 0;
+}
+
 .pp-task-thread-stream {
   flex: 1;
   min-height: 0;

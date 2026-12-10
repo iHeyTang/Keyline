@@ -32,6 +32,7 @@ import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlan
 import { WorkspaceSidebar, type SharedArtifactItem } from "./WorkspaceSidebar";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { DeskHeader } from "./DeskHeader";
+import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
@@ -178,9 +179,7 @@ export function MatterXrayView({
   const taskSwitcherRef = useRef<HTMLDivElement>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
   const [workspaceFullscreen, setWorkspaceFullscreen] = useState(false);
-  const [taskRailOpen, setTaskRailOpen] = useState<boolean>(() => {
-    try { return localStorage.getItem("keyline.paperclip.taskRailOpen") !== "0"; } catch { return true; }
-  });
+  const [taskRailOpen, setTaskRailOpen] = useState<boolean>(false);
   const [taskWsHeaderSlotEl, setTaskWsHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const [taskRailWidth, setTaskRailWidth] = useState<number>(() => {
     try {
@@ -192,9 +191,6 @@ export function MatterXrayView({
   const [draggingRail, setDraggingRail] = useState(false);
   const railRef = useRef<HTMLElement>(null);
   const railDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
-  const threadStreamRef = useRef<HTMLDivElement>(null);
-  const prevEntryCountRef = useRef<number>(0);
-  const forceScrollBottomRef = useRef<boolean>(false);
   const [threadLayoutRef, threadLayoutWidth] = useContainerWidth<HTMLDivElement>();
 
   const taskPaneLayout = useMemo(
@@ -215,7 +211,6 @@ export function MatterXrayView({
     setTaskRailOpen(open);
     if (open) setDocSidebarOpen(false);
     if (!open) setWorkspaceFullscreen(false);
-    try { localStorage.setItem("keyline.paperclip.taskRailOpen", open ? "1" : "0"); } catch { /* ignore */ }
   }, []);
 
   const updateTaskRailWidth = useCallback((nextWidth: number) => {
@@ -262,23 +257,16 @@ export function MatterXrayView({
   const matter = xray?.matter ?? fallbackMatter;
   const matterId = matter?.task.id;
 
-  const scrollThreadToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
-    const el = threadStreamRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
-  }, []);
-
   useEffect(() => {
     setExpandedSubtaskId(null);
     setEmbeddedSubtasksOpen(false);
     setTaskSwitcherOpen(false);
     setDocSidebarOpen(false);
+    setTaskRailOpen(false);
     setActiveDocId(null);
     setMatterDocOpenSeq(0);
     setStoppingTaskId(null);
     setWorkspaceFullscreen(false);
-    prevEntryCountRef.current = 0;
-    forceScrollBottomRef.current = false;
   }, [matterId]);
 
   useEffect(() => {
@@ -404,19 +392,22 @@ export function MatterXrayView({
   );
 
   const threadEntryCount = threadModel?.entries.length ?? 0;
-
-  useEffect(() => {
-    if (!matterId) return;
-    const prevCount = prevEntryCountRef.current;
-    prevEntryCountRef.current = threadEntryCount;
-    const el = threadStreamRef.current;
-    if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-    if (forceScrollBottomRef.current || (prevCount > 0 && threadEntryCount > prevCount && nearBottom)) {
-      forceScrollBottomRef.current = false;
-      requestAnimationFrame(() => scrollThreadToBottom("smooth"));
-    }
-  }, [matterId, threadEntryCount, scrollThreadToBottom]);
+  const lastTimelineItem = timeline.length > 0 ? timeline[timeline.length - 1] : undefined;
+  const threadContentVersion = [
+    xray ? "xray" : "fallback",
+    threadEntryCount,
+    matter?.task.updatedAt ?? 0,
+    matter?.bossSummary?.length ?? 0,
+    matter?.task.result?.text?.length ?? 0,
+    pendingDecisions.length,
+    xray?.documents?.length ?? 0,
+    lastTimelineItem?.id ?? "",
+    lastTimelineItem?.body?.length ?? 0,
+  ].join(":");
+  const threadScroll = useConversationStreamScroll({
+    resetKey: `${matterId ?? ""}:${embedded ? (docSidebarOpen ? "doc" : "thread") : "page"}`,
+    contentVersion: threadContentVersion,
+  });
 
   const matterSlashCommands = useMemo(
     () => BUILTIN_SLASH_COMMANDS.filter((cmd) => cmd.kind === "mode"),
@@ -576,14 +567,11 @@ export function MatterXrayView({
     if (!composedText && submission.attachments.length === 0) return;
 
     setInstructing(true);
-    forceScrollBottomRef.current = true;
+    threadScroll.scrollToBottom("instant");
     try {
       await onInstructMatter(matter.task.id, composedText, submission.attachments);
       setInstructionDraft(emptyAgentDraft());
-      requestAnimationFrame(() => scrollThreadToBottom("smooth"));
-    } catch (failure) {
-      forceScrollBottomRef.current = false;
-      throw failure;
+      requestAnimationFrame(() => threadScroll.scrollToBottom("instant"));
     } finally {
       setInstructing(false);
     }
@@ -1045,8 +1033,15 @@ export function MatterXrayView({
 
   const threadColumnNode = (
     <div className="pp-task-thread-col">
-      <div ref={threadStreamRef} className="pp-task-thread-stream" role="region" aria-label="任务对话与进展记录">
-        <div className="pp-task-thread-inner">
+      <div className="pp-task-thread-viewport">
+        <div
+          ref={threadScroll.streamRef}
+          className="pp-task-thread-stream"
+          role="region"
+          aria-label="任务对话与进展记录"
+          onScroll={threadScroll.handleScroll}
+        >
+          <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
           {pendingDecisions.length > 0 && (
             <div className="pp-decision-stack">
               {pendingDecisions.map((ap) => (
@@ -1531,7 +1526,21 @@ export function MatterXrayView({
               </article>
             );
           })}
+          </div>
         </div>
+        {threadScroll.showLatest && (
+          <Button
+            variant="glass"
+            size="large"
+            iconOnly
+            className="agent-latest"
+            aria-label="回到底部"
+            title="回到底部"
+            onClick={() => threadScroll.scrollToBottom("smooth")}
+          >
+            ↓
+          </Button>
+        )}
       </div>
 
       {/* Pinned Thread Composer */}
