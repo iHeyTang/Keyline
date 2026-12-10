@@ -15,8 +15,8 @@
       {
         "label": "launcher",
         "title": "Keyline",
-        "width": 680,
-        "height": 116,
+        "width": 640,
+        "height": 110,
         "minWidth": 520,
         "minHeight": 84,
         "decorations": false,

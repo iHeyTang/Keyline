@@ -61,8 +61,8 @@ impl PanelAppearance {
         } else if label == "launcher" {
             Self {
                 inset: LAUNCHER_SHADOW_INSET,
-                radius: 28.0,
-                ambient_blur: 27.0,
+                radius: 18.0,
+                ambient_blur: 24.0,
             }
         } else {
             Self {
@@ -237,7 +237,12 @@ pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
             layer.setMasksToBounds(true);
         }
 
-        if desktop_material() == "liquid-glass" {
+        if window_label == "launcher" {
+            // Launcher shares the main workspace's crisp opaque card surface rather than
+            // behind-window glass, while keeping the native rounded clip and Quartz shadow.
+            content.setFrame(frame);
+            shell.addSubview(&content);
+        } else if desktop_material() == "liquid-glass" {
             let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(marker), frame);
             glass.setStyle(NSGlassEffectViewStyle::Regular);
             glass.setCornerRadius(radius);
@@ -658,7 +663,7 @@ mod tests {
     fn panel_appearance_applies_shadow_inset_only_to_transient_panels() {
         let launcher = PanelAppearance::new("launcher");
         assert_eq!(launcher.inset, LAUNCHER_SHADOW_INSET);
-        assert_eq!(launcher.radius, 28.0);
+        assert_eq!(launcher.radius, 18.0);
 
         let context = PanelAppearance::new("context");
         assert_eq!(context.inset, CONTEXT_SHADOW_INSET);

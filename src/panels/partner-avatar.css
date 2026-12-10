@@ -166,18 +166,18 @@
 
 /* Dark mode: give monochrome ink pets a clean light studio medallion so silhouettes always stay crisp */
 @media (prefers-color-scheme: dark) {
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar {
+  :root:is([data-window="agent-workspace"], [data-window="launcher"]):not([data-keyline-appearance="light"]) .pp-mofli-avatar {
     --pp-mofli-badge-bg: #ebebe7;
     --pp-mofli-badge-border: rgba(255, 255, 255, 0.16);
   }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="dot"],
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="hero"],
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="stage"] {
+  :root:is([data-window="agent-workspace"], [data-window="launcher"]):not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="dot"],
+  :root:is([data-window="agent-workspace"], [data-window="launcher"]):not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="hero"],
+  :root:is([data-window="agent-workspace"], [data-window="launcher"]):not([data-keyline-appearance="light"]) .pp-mofli-avatar[data-size="stage"] {
     background: radial-gradient(circle at 50% 48%, rgba(244, 244, 240, 0.94) 0%, rgba(235, 235, 230, 0.86) 62%, rgba(235, 235, 230, 0) 76%);
   }
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-mofli-avatar {
+:root:is([data-window="agent-workspace"], [data-window="launcher"])[data-keyline-appearance="dark"] .pp-mofli-avatar {
   --pp-mofli-badge-bg: #ebebe7;
   --pp-mofli-badge-border: rgba(255, 255, 255, 0.16);
 }

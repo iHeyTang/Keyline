@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Channel, RuntimeProviderRecord, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
@@ -10,16 +9,15 @@ import {
   matchAgentMentionQuery,
   resolveMentionToken,
 } from "../../packages/agent/agent-mention.ts";
+import { getClipboardImage } from "../shared/clipboard-image";
+import { loadRegisteredExtensions, matchExtensionInput, openExtensionWithInput } from "../extensions/registry";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { useVoiceDictation } from "../shared/useVoiceDictation";
+import { PartnerAvatar } from "./PartnerAvatar";
+import "./launcher.css";
 
 const DEFAULT_AGENT_ID = "agent:general";
 const DEFAULT_CHANNEL_ID = "channel:general";
-import { getClipboardImage } from "../shared/clipboard-image";
-import { loadRegisteredExtensions, matchExtensionInput, openExtensionWithInput } from "../extensions/registry";
-import { ShortcutKeys } from "../shared/ShortcutKeys";
-import { useImeCompositionGuard } from "../shared/useImeGuard";
-import { useVoiceDictation } from "../shared/useVoiceDictation";
-import { AgentGlyph } from "./AgentGlyph";
-import "./launcher.css";
 
 interface DispatchOverview {
   channels: Channel[];
@@ -32,19 +30,20 @@ interface DispatchOverview {
 }
 
 interface MentionOption {
-  kind: "agent" | "channel";
+  kind: "auto" | "agent" | "channel";
   id: string;
-  slug?: string;
   title: string;
   subtitle: string;
   badge: string;
+  agent?: AgentProfile;
   agentId?: string;
   channelId?: string;
 }
 
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
-const COMPACT_HEIGHT = 116;
-const EXPANDED_HEIGHT = 330;
+const COMPACT_HEIGHT = 110;
+const ATTACHMENT_EXTRA_HEIGHT = 54;
+const MAX_EXPANDED_HEIGHT = 356;
 
 function toBase64(buffer: ArrayBuffer) {
   const bytes = new Uint8Array(buffer);
@@ -55,26 +54,59 @@ function toBase64(buffer: ArrayBuffer) {
   return btoa(text);
 }
 
-function ImageChip({ image, onRemove }: { image: File; onRemove: () => void }) {
+function ImageAttachmentBar({
+  image,
+  source,
+  onRemove,
+}: {
+  image: File;
+  source: "screenshot" | "paste" | null;
+  onRemove: () => void;
+}) {
   const [url, setUrl] = useState("");
   useEffect(() => {
     const next = URL.createObjectURL(image);
     setUrl(next);
     return () => URL.revokeObjectURL(next);
   }, [image]);
+
+  const hint = source === "screenshot"
+    ? "已写入剪贴板 · 可直接提问，或按 Esc 去别处粘贴"
+    : "已附带图片 · 回车即可发送给伙伴";
+
   return (
-    <button type="button" className="dispatch-image-chip" title="点击移除图片" onClick={onRemove}>
-      {url ? <img src={url} alt="" draggable={false} /> : <span>图</span>}
-    </button>
+    <div className="dispatch-attachment-bar">
+      <div className="dispatch-attachment-thumb">
+        {url ? <img src={url} alt="" draggable={false} /> : <span>图</span>}
+      </div>
+      <div className="dispatch-attachment-meta">
+        <span className="dispatch-attachment-name">{image.name || "screenshot.png"}</span>
+        <span className="dispatch-attachment-hint">{hint}</span>
+      </div>
+      <button
+        type="button"
+        className="dispatch-attachment-remove"
+        title="移除图片 (Backspace)"
+        aria-label="移除图片"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onRemove}
+      >
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+          <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+        </svg>
+      </button>
+    </div>
   );
 }
 
 export function Launcher() {
   const [text, setText] = useState("");
   const [image, setImage] = useState<File>();
+  const [imageSource, setImageSource] = useState<"screenshot" | "paste" | null>(null);
   const [mode, setMode] = useState<"task" | "chat">("task");
   const [overview, setOverview] = useState<DispatchOverview | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<{ agentId?: string; channelId?: string; label?: string }>({});
+  const [manualPickerOpen, setManualPickerOpen] = useState(false);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [toolIdx, setToolIdx] = useState(-1);
   const [busy, setBusy] = useState(false);
@@ -149,7 +181,8 @@ export function Launcher() {
         .then((shot) => {
           if (!mounted || !shot?.base64) return;
           setImage(decodeShotFile(shot));
-          setFeedback({ tone: "ok", text: "截图已复制，可直接提问或按 Esc 粘贴使用" });
+          setImageSource("screenshot");
+          setFeedback(null);
           requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
         })
         .catch(() => {});
@@ -158,7 +191,9 @@ export function Launcher() {
       if (!mounted) return;
       setText("");
       setImage(undefined);
+      setImageSource(null);
       setSelectedTarget({});
+      setManualPickerOpen(false);
       setMentionIdx(0);
       setToolIdx(-1);
       setFeedback(null);
@@ -172,10 +207,10 @@ export function Launcher() {
       listen("panel-opened", resetBar).then(keep),
       listen<{ name: string; mimeType: string; base64: string }>("launcher-screenshot-captured", ({ payload }) => {
         if (!mounted || !payload?.base64) return;
-        // Clear pending buffer in Rust so subsequent panel opens don't re-apply it
         void invoke("take_pending_screenshot").catch(() => {});
         setImage(decodeShotFile(payload));
-        setFeedback({ tone: "ok", text: "截图已复制，可直接提问或按 Esc 粘贴使用" });
+        setImageSource("screenshot");
+        setFeedback(null);
         requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
       }).then(keep),
       listen("agent-event", () => { void refreshOverview(); }).then(keep),
@@ -192,6 +227,23 @@ export function Launcher() {
     };
   }, [refreshOverview]);
 
+  const activeAgents = useMemo(
+    () => (overview?.agents ?? []).filter((a) => !a.archived),
+    [overview?.agents],
+  );
+
+  const defaultAgent = useMemo(
+    () => activeAgents.find((a) => a.id === overview?.secretaryAgentId || a.isSecretary) ?? activeAgents[0] ?? null,
+    [activeAgents, overview?.secretaryAgentId],
+  );
+
+  const selectedAgent = useMemo(
+    () => (selectedTarget.agentId ? activeAgents.find((a) => a.id === selectedTarget.agentId) ?? null : null),
+    [activeAgents, selectedTarget.agentId],
+  );
+
+  const displayAgent = selectedAgent ?? defaultAgent;
+
   // Parse trailing @mention token (Chinese name or pinyin) for interactive picker
   const trailingMention = useMemo(() => findTrailingMentionQuery(text), [text]);
   const mentionQuery = trailingMention ? trailingMention.query : null;
@@ -202,11 +254,11 @@ export function Launcher() {
   );
 
   const mentionOptions = useMemo<MentionOption[]>(() => {
-    if (mentionQuery === null || !overview) return [];
+    const query = mentionQuery !== null ? mentionQuery : manualPickerOpen ? "" : null;
+    if (query === null || !overview) return [];
     const ranked: { option: MentionOption; rank: number }[] = [];
-    for (const ag of overview.agents) {
-      if (ag.archived) continue;
-      const rank = matchAgentMentionQuery(ag, mentionQuery);
+    for (const ag of activeAgents) {
+      const rank = matchAgentMentionQuery(ag, query);
       if (rank < Infinity) {
         const p = providersById.get(ag.runtimeProviderId);
         ranked.push({
@@ -217,18 +269,29 @@ export function Launcher() {
             title: ag.name,
             subtitle: ag.roleTitle || ag.description,
             badge: p && p.kind !== "builtin_api" ? (p.preset?.toUpperCase() ?? "CLI") : "CLI",
+            agent: ag,
             agentId: ag.id,
           },
         });
       }
     }
     ranked.sort((a, b) => a.rank - b.rank);
-    return ranked.slice(0, 6).map((item) => item.option);
-  }, [mentionQuery, overview, providersById]);
+    const results = ranked.slice(0, 6).map((item) => item.option);
+    if (manualPickerOpen && mentionQuery === null && selectedTarget.agentId) {
+      results.unshift({
+        kind: "auto",
+        id: "auto:route",
+        title: "自动指派伙伴",
+        subtitle: "由系统按任务内容匹配最合适的负责人",
+        badge: "AUTO",
+      });
+    }
+    return results;
+  }, [activeAgents, manualPickerOpen, mentionQuery, overview, providersById, selectedTarget.agentId]);
 
-  const pickerOpen = mentionQuery !== null && mentionOptions.length > 0;
+  const pickerOpen = (mentionQuery !== null || manualPickerOpen) && mentionOptions.length > 0;
 
-  // Match Dual-Use Micro-Tools when user types a short tool keyword (without hijacking normal Secretary dispatch)
+  // Match Dual-Use Micro-Tools when user types a short tool keyword
   const toolMatches = useMemo<ToolRegistryRecord[]>(() => {
     if (pickerOpen || selectedTarget.agentId || selectedTarget.channelId || image) return [];
     const q = text.trim().toLowerCase();
@@ -255,23 +318,24 @@ export function Launcher() {
 
   useEffect(() => {
     setMentionIdx(0);
-  }, [mentionQuery]);
+  }, [mentionQuery, manualPickerOpen]);
 
   useEffect(() => {
     setToolIdx(-1);
   }, [text, toolsStripOpen]);
 
-  // Resize compact 1-line floating bar smoothly when @ picker or tool strip opens/closes
+  // Smoothly hug window height to compact / attachment / picker / tool strip content
   useEffect(() => {
     if (!isTauri()) return;
+    const baseHeight = COMPACT_HEIGHT + (image ? ATTACHMENT_EXTRA_HEIGHT : 0);
     const targetHeight = pickerOpen
-      ? EXPANDED_HEIGHT
+      ? Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + mentionOptions.length * 46)
       : toolsStripOpen
-        ? Math.min(EXPANDED_HEIGHT, COMPACT_HEIGHT + 34 + toolMatches.length * 46)
-        : COMPACT_HEIGHT;
-    const width = Math.max(640, Math.min(820, window.innerWidth || 680));
+        ? Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + toolMatches.length * 46)
+        : baseHeight;
+    const width = Math.max(540, Math.min(820, window.innerWidth || 640));
     void invoke("resize_launcher", { width, height: targetHeight }).catch(() => {});
-  }, [pickerOpen, toolsStripOpen, toolMatches.length]);
+  }, [image, mentionOptions.length, pickerOpen, toolMatches.length, toolsStripOpen]);
 
   const openDesk = useCallback(async (target: Record<string, unknown> = {}) => {
     try {
@@ -325,11 +389,16 @@ export function Launcher() {
   }, [dismiss, launchToolInCenter]);
 
   const pickMention = (opt: MentionOption) => {
-    const cleaned = trailingMention
-      ? `${text.slice(0, trailingMention.start)}${text.slice(trailingMention.end)}`.trim()
-      : text.trim();
-    setText(cleaned ? `${cleaned} ` : "");
-    setSelectedTarget({ agentId: opt.agentId, channelId: opt.channelId, label: opt.title });
+    if (trailingMention) {
+      const cleaned = `${text.slice(0, trailingMention.start)}${text.slice(trailingMention.end)}`.trim();
+      setText(cleaned ? `${cleaned} ` : "");
+    }
+    setManualPickerOpen(false);
+    if (opt.kind === "auto") {
+      setSelectedTarget({});
+    } else {
+      setSelectedTarget({ agentId: opt.agentId, channelId: opt.channelId, label: opt.title });
+    }
     requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
   };
 
@@ -353,13 +422,11 @@ export function Launcher() {
       }
     }
     if (!agentId && !channelId) {
-      const fallback = overview?.agents.find((a) => a.id === overview.secretaryAgentId || a.isSecretary)
-        ?? overview?.agents[0];
-      agentId = fallback?.id ?? DEFAULT_AGENT_ID;
+      agentId = defaultAgent?.id ?? DEFAULT_AGENT_ID;
       channelId = DEFAULT_CHANNEL_ID;
-      label = fallback?.name ?? "智能体";
+      label = defaultAgent?.name ?? "伙伴";
     }
-    return { body, agentId, channelId, label: label ?? "智能体", explicit };
+    return { body, agentId, channelId, label: label ?? "伙伴", explicit };
   };
 
   const dispatch = async (forceOpenDesk = false) => {
@@ -371,6 +438,7 @@ export function Launcher() {
     }
     setBusy(true);
     setFeedback(null);
+    setManualPickerOpen(false);
     try {
       const encodedAttachments = image ? [{
         name: image.name,
@@ -399,7 +467,7 @@ export function Launcher() {
         return;
       }
 
-      // Text task dispatch -> uses matter_create so unspecified recipient triggers automatic smart owner routing!
+      // Text task dispatch -> uses matter_create so unspecified recipient triggers automatic smart owner routing
       if (encodedAttachments.length === 0) {
         const created = await invoke<{ task: { id: string }; ownerAgentId: string }>("agent_workspace_rpc", {
           method: "matter_create",
@@ -419,8 +487,8 @@ export function Launcher() {
         setFeedback({
           tone: "ok",
           text: explicit
-            ? `已交由「${assignedName}」负责执行`
-            : `已自动指派「${assignedName}」负责执行`,
+            ? `已交由「${assignedName}」执行`
+            : `已自动指派「${assignedName}」执行`,
         });
         setText("");
         window.setTimeout(() => {
@@ -447,6 +515,7 @@ export function Launcher() {
       setFeedback({ tone: "ok", text: `已派发给「${label}」后台执行` });
       setText("");
       setImage(undefined);
+      setImageSource(null);
       window.setTimeout(() => {
         dismiss();
       }, 650);
@@ -466,12 +535,18 @@ export function Launcher() {
       return;
     }
     setImage(pastedImg);
+    setImageSource("paste");
+    setFeedback(null);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (launcherIme.shouldIgnoreKeyDown(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
+      if (manualPickerOpen) {
+        setManualPickerOpen(false);
+        return;
+      }
       dismiss();
       return;
     }
@@ -530,6 +605,7 @@ export function Launcher() {
     if (event.key === "Backspace" && !text && image) {
       event.preventDefault();
       setImage(undefined);
+      setImageSource(null);
       return;
     }
     if (event.key === "Backspace" && !text && (selectedTarget.agentId || selectedTarget.channelId)) {
@@ -540,6 +616,7 @@ export function Launcher() {
     if (event.key === "Enter" && !event.repeat) {
       event.preventDefault();
       const openAfter = mac ? event.metaKey : event.ctrlKey;
+      if (voice.listening) voice.stop();
       void dispatch(openAfter);
     }
   };
@@ -548,30 +625,67 @@ export function Launcher() {
   const pendingApprovals = overview?.approvals.length ?? 0;
   const isEmptyInput = !text.trim() && !image;
 
+  const placeholder = image
+    ? "针对这张图片提问或交代任务…"
+    : selectedTarget.label
+      ? `给 ${selectedTarget.label} ${mode === "task" ? "交代任务" : "发消息"}…`
+      : mode === "task"
+        ? "交代任务，输入 @ 指定伙伴，或搜索小工具…"
+        : `给 ${displayAgent?.name ?? "伙伴"} 发消息，输入 @ 切换伙伴…`;
+
   return (
     <main className="launcher dispatch-bar" onKeyDown={handleKeyDown}>
       <div className="dispatch-input-row search-field">
-        <button type="button" className="dispatch-glyph-btn"
-          title={`打开 Keyline 指挥台 (${mac ? "⌘↵" : "Ctrl+↵"})`}
-          aria-label="打开 Keyline 指挥台"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => { void openDesk({ section: "chat" }); }}>
-          <AgentGlyph size={21} />
-        </button>
-        {selectedTarget.label && (
-          <button type="button" className="dispatch-target-pill" title="点击清除指定对象"
-            onClick={() => setSelectedTarget({})}>
-            {selectedTarget.label} ×
+        {selectedTarget.label ? (
+          <div className="dispatch-target-chip">
+            <button
+              type="button"
+              className="dispatch-target-chip-main"
+              title="点击切换伙伴"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setManualPickerOpen((v) => !v)}
+            >
+              <PartnerAvatar agent={selectedAgent} size="xs" fallbackLabel={selectedTarget.label.slice(0, 1)} />
+              <span className="dispatch-target-chip-name">{selectedTarget.label}</span>
+            </button>
+            <button
+              type="button"
+              className="dispatch-target-chip-clear"
+              title="恢复自动指派 (Backspace)"
+              aria-label="清除指定伙伴"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setSelectedTarget({})}
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+              </svg>
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="dispatch-partner-btn"
+            data-active={manualPickerOpen || undefined}
+            title="当前自动指派伙伴 · 点击指定伙伴，或输入 @"
+            aria-label="选择伙伴"
+            aria-expanded={manualPickerOpen}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setManualPickerOpen((v) => !v)}
+          >
+            <PartnerAvatar
+              agent={displayAgent}
+              size="sm"
+              fallbackLabel={displayAgent?.name?.slice(0, 1) ?? "K"}
+            />
           </button>
         )}
-        {image && <ImageChip image={image} onRemove={() => setImage(undefined)} />}
+
         <input
           ref={inputRef}
+          className="dispatch-input"
           value={text}
-          aria-label="向 AI 团队下达指令"
-          placeholder={selectedTarget.label
-            ? `给 ${selectedTarget.label} 下达指令…`
-            : "交代任务、输入 @选择伙伴，或搜小工具名直达…"}
+          aria-label="向伙伴交代任务或发消息"
+          placeholder={placeholder}
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}
@@ -581,65 +695,112 @@ export function Launcher() {
           onPaste={handlePaste}
           onChange={(e) => {
             setText(e.target.value);
+            if (manualPickerOpen) setManualPickerOpen(false);
             if (feedback) setFeedback(null);
           }}
         />
-        <button
-          type="button"
-          className="dispatch-quick-icon-btn"
-          data-listening={voice.listening || undefined}
-          title={voice.listening ? "点击停止语音输入" : "语音输入"}
-          aria-label={voice.listening ? "停止语音输入" : "开始语音输入"}
-          aria-pressed={voice.listening}
-          disabled={busy}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => voice.toggle()}
-        >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
-            <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
-          </svg>
-        </button>
-        <button type="button" className="dispatch-submit-btn" disabled={busy}
-          onClick={() => {
-            if (voice.listening) voice.stop();
-            void dispatch(false);
-          }}>
-          {isEmptyInput ? "进入指挥台" : mode === "task" ? "派单" : "发送"} <ShortcutKeys keys={["↵"]} aria-hidden />
-        </button>
+
+        <div className="dispatch-input-actions">
+          <button
+            type="button"
+            className="dispatch-icon-btn"
+            data-listening={voice.listening || undefined}
+            title={voice.listening ? "点击停止语音输入" : "语音输入"}
+            aria-label={voice.listening ? "停止语音输入" : "开始语音输入"}
+            aria-pressed={voice.listening}
+            disabled={busy}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => voice.toggle()}
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
+              <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="dispatch-send-btn"
+            data-ready={!isEmptyInput || undefined}
+            disabled={busy}
+            aria-label={isEmptyInput ? "打开指挥台" : mode === "task" ? "派发后台任务" : "发送消息"}
+            title={isEmptyInput
+              ? "回车打开指挥台"
+              : mode === "task"
+                ? `回车后台派单 · ${mac ? "⌘↵" : "Ctrl+↵"} 派单并打开`
+                : "回车立即进入对话"}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (voice.listening) voice.stop();
+              void dispatch(false);
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M8 12.5V3.5M4.4 7.1 8 3.5l3.6 3.6" />
+            </svg>
+          </button>
+        </div>
       </div>
 
+      {image && (
+        <ImageAttachmentBar
+          image={image}
+          source={imageSource}
+          onRemove={() => {
+            setImage(undefined);
+            setImageSource(null);
+            requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+          }}
+        />
+      )}
+
       {pickerOpen && (
-        <div className="dispatch-mentions" role="listbox" aria-label="选择目标智能体或群聊">
+        <div className="dispatch-popover-list" role="listbox" aria-label="选择伙伴">
+          <div className="dispatch-list-heading">
+            <span>选择伙伴</span>
+            <span className="dispatch-list-hint">↑↓ 选择 · ↵ 确认</span>
+          </div>
           {mentionOptions.map((opt, idx) => (
-            <button key={opt.id} type="button" role="option" aria-selected={idx === mentionIdx}
-              className="dispatch-mention-row"
+            <button
+              key={opt.id}
+              type="button"
+              role="option"
+              aria-selected={idx === mentionIdx}
+              className="dispatch-list-row"
               onMouseEnter={() => setMentionIdx(idx)}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => pickMention(opt)}>
-              <AgentGlyph size={16} />
-              <span className="dispatch-mention-copy">
-                <span className="dispatch-mention-title">{opt.title}</span>
-                {opt.subtitle && <span className="dispatch-mention-sub">{opt.subtitle}</span>}
+              onClick={() => pickMention(opt)}
+            >
+              {opt.kind === "auto" ? (
+                <span className="dispatch-auto-glyph" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6Z" />
+                  </svg>
+                </span>
+              ) : (
+                <PartnerAvatar agent={opt.agent} size="xs" fallbackLabel={opt.title.slice(0, 1)} />
+              )}
+              <span className="dispatch-list-copy">
+                <span className="dispatch-list-title">{opt.title}</span>
+                {opt.subtitle && <span className="dispatch-list-sub">{opt.subtitle}</span>}
               </span>
-              <span className="dispatch-mention-badge">{opt.badge}</span>
+              <span className="dispatch-list-badge">{opt.badge}</span>
             </button>
           ))}
         </div>
       )}
 
       {toolsStripOpen && (
-        <div className="dispatch-mentions dispatch-tools-strip" role="listbox" aria-label="匹配的小工具（按 ↓ 选择）">
-          <div className="dispatch-tools-heading">
+        <div className="dispatch-popover-list" role="listbox" aria-label="匹配的小工具">
+          <div className="dispatch-list-heading">
             <span>小工具直达</span>
-            <span className="dispatch-tools-hint">按 ↓ 选择 · ↵ 打开运行 · 默认 ↵ 派发任务</span>
+            <span className="dispatch-list-hint">↓ 选择 · ↵ 打开 · 默认 ↵ 派发任务</span>
           </div>
           {toolMatches.map((tool, idx) => (
             <div
               key={tool.id}
               role="option"
               aria-selected={idx === toolIdx}
-              className="dispatch-mention-row dispatch-tool-row"
+              className="dispatch-list-row"
               onMouseEnter={() => setToolIdx(idx)}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => { void launchToolInCenter(tool); }}
@@ -647,9 +808,9 @@ export function Launcher() {
               <span className="dispatch-tool-icon" aria-hidden="true">
                 {tool.sourceKind === "agent_authored" ? "✦" : tool.sourceKind === "community_package" ? "◈" : "⌘"}
               </span>
-              <span className="dispatch-mention-copy">
-                <span className="dispatch-mention-title">{tool.title}</span>
-                <span className="dispatch-mention-sub">
+              <span className="dispatch-list-copy">
+                <span className="dispatch-list-title">{tool.title}</span>
+                <span className="dispatch-list-sub">
                   {tool.description || tool.slug}
                 </span>
               </span>
@@ -666,7 +827,7 @@ export function Launcher() {
                   独立窗
                 </button>
               )}
-              <span className="dispatch-mention-badge">
+              <span className="dispatch-list-badge">
                 {tool.sourceKind === "builtin" ? "内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具"}
               </span>
             </div>
@@ -676,34 +837,68 @@ export function Launcher() {
 
       <footer className="dispatch-footer launcher-status-bar">
         <div className="dispatch-footer-left">
-          <SegmentedCapsule aria-label="派发方式（按 Tab 切换）" onMouseDown={(e) => e.preventDefault()}>
-            <Button variant="capsule" aria-pressed={mode === "task"} onClick={() => setMode("task")}>
-              后台派单
-            </Button>
-            <Button variant="capsule" aria-pressed={mode === "chat"} onClick={() => setMode("chat")}>
+          <div
+            className="dispatch-mode-tabs"
+            role="tablist"
+            aria-label="派发方式（按 Tab 切换）"
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "task"}
+              className="dispatch-mode-tab"
+              onClick={() => setMode("task")}
+            >
+              后台任务
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "chat"}
+              className="dispatch-mode-tab"
+              onClick={() => setMode("chat")}
+            >
               立即对话
-            </Button>
-          </SegmentedCapsule>
-          <span className="dispatch-tab-hint">Tab</span>
+            </button>
+          </div>
+          <kbd className="dispatch-kbd" aria-hidden="true">Tab</kbd>
           {feedback && (
-            <span className="dispatch-feedback" data-tone={feedback.tone} role="status">{feedback.text}</span>
+            <span className="dispatch-feedback" data-tone={feedback.tone} role="status">
+              <span className="dispatch-feedback-dot" aria-hidden="true" />
+              {feedback.text}
+            </span>
           )}
         </div>
+
         <div className="dispatch-footer-right">
           {(activeRuns > 0 || pendingApprovals > 0) && (
-            <Button variant="glass"
+            <button
+              type="button"
+              className="dispatch-live-pill"
+              data-urgent={pendingApprovals > 0 || undefined}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => { void openDesk({ section: "tasks" }); }}>
-              {pendingApprovals > 0 ? `${pendingApprovals} 待批` : ""}
-              {pendingApprovals > 0 && activeRuns > 0 ? " · " : ""}
-              {activeRuns > 0 ? `${activeRuns} 运行中` : ""}
-            </Button>
+              onClick={() => {
+                void openDesk({ section: pendingApprovals > 0 ? "inbox" : "tasks" });
+              }}
+            >
+              <span className="dispatch-live-dot" aria-hidden="true" />
+              <span>
+                {pendingApprovals > 0 ? `${pendingApprovals} 待批` : ""}
+                {pendingApprovals > 0 && activeRuns > 0 ? " · " : ""}
+                {activeRuns > 0 ? `${activeRuns} 运行中` : ""}
+              </span>
+            </button>
           )}
-          <Button variant="glass"
+          <button
+            type="button"
+            className="dispatch-desk-btn"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => { void openDesk({ section: "chat" }); }}>
-            指挥台 <ShortcutKeys keys={[mac ? "⌘" : "Ctrl", "↵"]} aria-hidden />
-          </Button>
+            onClick={() => { void openDesk({ section: "chat" }); }}
+          >
+            <span>指挥台</span>
+            <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
+          </button>
         </div>
       </footer>
     </main>
