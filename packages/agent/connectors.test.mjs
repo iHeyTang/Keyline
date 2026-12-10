@@ -1324,6 +1324,7 @@ describe("Partner Multi-Platform Connectors", () => {
 
     const secrets = new Map();
     const notices = [];
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
     const manager = new ConnectorManager({
       store: store.connectors,
       getAgentName: (id) => store.workspace.getAgent(id).name,
