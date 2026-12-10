@@ -23,7 +23,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
   type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterPhase, type McpServerInput, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
-  type RuntimeModelCatalog, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
+  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
   type WorkspaceFileScope, type WorkspaceRootInfo,
@@ -51,6 +51,7 @@ import {
   discoverRuntimeModels,
   probeLocalProvider,
 } from "./runtime-adapter.ts";
+import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
 import {
   collectOutputArtifacts, ensureMatterSharedDir, materializeArtifactToDir,
   prepareExecutionWorkspace, syncAgentSkillsToWorkspace, writeWorkspaceMcpConfig,
@@ -297,6 +298,7 @@ export class AgentEngine {
   private readonly orchestrator: TeamOrchestrator;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
+  private readonly runtimeLifecycle: RuntimeLifecycleService;
   private readonly qrOnboarding = new QrOnboardingService();
   private readonly pendingExternalMeta = new Map<string, ExternalRunMeta>();
   private readonly externalRunMeta = new Map<string, ExternalRunMeta>();
@@ -308,6 +310,11 @@ export class AgentEngine {
     this.store = store;
     this.host = host;
     this.publish = publish;
+    this.runtimeLifecycle = new RuntimeLifecycleService({
+      dataDir: store.dataDir,
+      onProviderUpsert: (input) => store.workspace.upsertProvider(input),
+      onProviderUpdated: () => this.publish(this.snapshot()),
+    });
     this.orchestrator = new TeamOrchestrator(store, {
       onStateChange: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       scheduleTick: () => setImmediate(() => {
@@ -1057,6 +1064,39 @@ export class AgentEngine {
         return this.probeRuntimes(typeof args.providerId === "string" ? args.providerId : undefined);
       case "runtime_discover":
         return this.discoverRuntimes();
+      case "runtime_check_updates":
+        return this.runtimeLifecycle.checkUpdates(this.listExternalProviders(), {
+          force: Boolean(args.force),
+          providerId: typeof args.providerId === "string" ? args.providerId : undefined,
+        });
+      case "runtime_auth_status":
+        return this.runtimeLifecycle.checkAuthStatuses(
+          this.listExternalProviders(),
+          Boolean(args.force),
+        );
+      case "runtime_install_start": {
+        const preset = validation(args.preset, "引擎预设", 48).trim() as RuntimePreset;
+        const existing = this.listExternalProviders().find((p) => p.preset === preset || p.id === `rt:${preset}`);
+        return this.runtimeLifecycle.startInstallOrUpgrade(preset, existing);
+      }
+      case "runtime_install_status":
+        return this.runtimeLifecycle.getInstallJob(validation(args.jobId, "安装任务标识", 64));
+      case "runtime_install_cancel":
+        return this.runtimeLifecycle.cancelInstallJob(validation(args.jobId, "安装任务标识", 64));
+      case "runtime_login_start": {
+        const preset = validation(args.preset, "引擎预设", 48).trim() as RuntimePreset;
+        const existing = this.listExternalProviders().find((p) => p.preset === preset || p.id === `rt:${preset}`);
+        return this.runtimeLifecycle.startLogin(preset, existing);
+      }
+      case "runtime_login_status":
+        return this.runtimeLifecycle.getLoginJob(validation(args.jobId, "登录任务标识", 64));
+      case "runtime_login_cancel":
+        return this.runtimeLifecycle.cancelLoginJob(validation(args.jobId, "登录任务标识", 64));
+      case "runtime_terminal_login_command": {
+        const preset = validation(args.preset, "引擎预设", 48).trim() as RuntimePreset;
+        const existing = this.listExternalProviders().find((p) => p.preset === preset || p.id === `rt:${preset}`);
+        return this.runtimeLifecycle.resolveTerminalLoginCommand(preset, existing);
+      }
       case "runtime_models":
         return this.listRuntimeModels(
           validation(args.providerId, "执行器标识", 64),
@@ -5177,6 +5217,7 @@ export class AgentEngine {
   close() {
     this.closed = true;
     clearImmediate(this.memoryJob);
+    this.runtimeLifecycle.shutdown();
     this.connectors.close();
     this.orchestrator.close();
     for (const run of this.allActiveRuns()) this.interruptRunForShutdown(run);

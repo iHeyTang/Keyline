@@ -9,7 +9,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(target_os = "windows")]
@@ -340,7 +340,10 @@ impl AgentState {
             | "skill_install_remote"
             | "skills_check_updates"
             | "skill_sync_upstream"
-            | "skills_sync_all_upstream" => NETWORK_SKILL_TIMEOUT,
+            | "skills_sync_all_upstream"
+            | "runtime_check_updates"
+            | "runtime_auth_status"
+            | "runtime_discover" => NETWORK_SKILL_TIMEOUT,
             _ => ACK_TIMEOUT,
         };
         let result = client
@@ -883,6 +886,15 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "runtime_provider_delete",
     "runtime_probe",
     "runtime_discover",
+    "runtime_check_updates",
+    "runtime_auth_status",
+    "runtime_install_start",
+    "runtime_install_status",
+    "runtime_install_cancel",
+    "runtime_login_start",
+    "runtime_login_status",
+    "runtime_login_cancel",
+    "runtime_terminal_login_command",
     "runtime_models",
     "agents_list",
     "agent_get",
@@ -1302,6 +1314,105 @@ pub(crate) async fn agent_runtime_pick_executable(
     })
     .await
     .map_err(|_| "无法打开文件选择窗口。")?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_runtime_open_url(
+    window: WebviewWindow,
+    url: String,
+) -> Result<(), String> {
+    if !matches!(
+        window.label(),
+        "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    ) {
+        return Err("请在设置中打开授权页面。".into());
+    }
+    let parsed = web_link(&url)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        let opened = Command::new("/usr/bin/open")
+            .arg(parsed.as_str())
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(target_os = "windows")]
+        let opened = crate::platform::open_app(std::path::Path::new(parsed.as_str())).is_ok();
+        opened.then_some(()).ok_or_else(|| "无法打开授权链接。".into())
+    })
+    .await
+    .map_err(|_| "无法打开授权链接。".to_owned())?
+}
+
+fn posix_shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[tauri::command]
+pub(crate) async fn agent_runtime_open_terminal_login(
+    window: WebviewWindow,
+    executable: String,
+    args: Vec<String>,
+) -> Result<(), String> {
+    if !matches!(
+        window.label(),
+        "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    ) {
+        return Err("请在设置中启动终端登录。".into());
+    }
+    let exe_trimmed = executable.trim().to_owned();
+    if exe_trimmed.is_empty() || exe_trimmed.chars().any(|c| c.is_control()) {
+        return Err("无效的引擎可执行文件路径。".into());
+    }
+    if args.len() > 8 || args.iter().any(|a| a.len() > 200 || a.chars().any(|c| c.is_control())) {
+        return Err("无效的登录参数。".into());
+    }
+    let exe_path = PathBuf::from(&exe_trimmed);
+    let meta = fs::metadata(&exe_path).map_err(|_| "找不到指定的引擎可执行文件。")?;
+    if !meta.is_file() {
+        return Err("指定的引擎路径不是可执行文件。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let script_path = std::env::temp_dir().join(format!(
+                "keyline-cli-login-{}-{nonce}.command",
+                std::process::id()
+            ));
+            let mut cmd_parts = vec![posix_shell_quote(&exe_trimmed)];
+            for arg in &args {
+                cmd_parts.push(posix_shell_quote(arg));
+            }
+            let script = format!(
+                "#!/bin/sh\nrm -f -- {}\n{}\n",
+                posix_shell_quote(&script_path.to_string_lossy()),
+                cmd_parts.join(" "),
+            );
+            fs::write(&script_path, script).map_err(|_| "无法创建终端登录启动脚本。")?;
+            fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700))
+                .map_err(|_| "无法设置启动脚本权限。")?;
+            let ok = Command::new("/usr/bin/open")
+                .args(["-a", "Terminal"])
+                .arg(&script_path)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                let _ = fs::remove_file(&script_path);
+                return Err("无法打开 macOS 终端。".into());
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (&exe_trimmed, &args);
+            Err("当前系统暂不支持自动拉起终端，请复制登录命令手动执行。".into())
+        }
+    })
+    .await
+    .map_err(|_| "无法启动终端登录。".to_owned())?
 }
 
 #[tauri::command]

@@ -129,6 +129,11 @@ const USER_BIN_DIRS = [
 ];
 
 let cachedLoginShellPaths: string[] | null = null;
+let extraManagedBinDirs: string[] = [];
+
+export function setExtraRuntimeBinDirs(dirs: readonly string[]): void {
+  extraManagedBinDirs = dirs.map((d) => d.trim()).filter(Boolean);
+}
 
 export function clearLoginShellPathCache(): void {
   cachedLoginShellPaths = null;
@@ -171,7 +176,7 @@ function readNvmBinDirs(): string[] {
 function searchPaths(): string[] {
   const sep = process.platform === "win32" ? ";" : ":";
   const fromEnv = (process.env.PATH ?? "").split(sep).filter(Boolean);
-  return [...new Set([...fromEnv, ...readLoginShellPaths(), ...USER_BIN_DIRS, ...readNvmBinDirs()])];
+  return [...new Set([...fromEnv, ...readLoginShellPaths(), ...extraManagedBinDirs, ...USER_BIN_DIRS, ...readNvmBinDirs()])];
 }
 
 function isExecutable(filePath: string): boolean {
@@ -198,7 +203,7 @@ const DOUBAO_APP_CLI_PATHS: readonly string[] = process.platform === "darwin"
       ? [join(process.env.LOCALAPPDATA, "doubao_cli", "app", "current", "doubao.exe")]
       : [];
 
-function extraPathsForCommand(command: string, preset?: RuntimePreset): readonly string[] {
+export function extraPathsForCommand(command: string, preset?: RuntimePreset): readonly string[] {
   const lower = basename(command.trim()).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
   if (preset === "dsh" || lower === "dsh") return DSH_APP_CLI_PATHS;
   if (preset === "doubao" || lower === "doubao") return DOUBAO_APP_CLI_PATHS;
@@ -224,7 +229,7 @@ export function resolveExecutable(command: string, extraPaths: readonly string[]
   return undefined;
 }
 
-function runVersionProbe(executable: string, args = ["--version"]): Promise<string | undefined> {
+export function runVersionProbe(executable: string, args = ["--version"]): Promise<string | undefined> {
   return new Promise((resolve) => {
     execFile(executable, args, { timeout: 3_000, env: extendedEnv() }, (error, stdout, stderr) => {
       if (error) {
@@ -239,7 +244,7 @@ function runVersionProbe(executable: string, args = ["--version"]): Promise<stri
   });
 }
 
-function extendedEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+export function extendedEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const sep = process.platform === "win32" ? ";" : ":";
   return {
     ...process.env,
