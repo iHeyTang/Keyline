@@ -369,7 +369,7 @@ export function AgentWorkspaceWindow({
       const saved = Number(localStorage.getItem("keyline.paperclip.wsSidebarWidth"));
       if (Number.isFinite(saved) && saved >= 280 && saved <= 960) return Math.round(saved);
     } catch { /* ignore */ }
-    return 340;
+    return 360;
   });
   const [workspaceSidebarFullscreen, setWorkspaceSidebarFullscreen] = useState(false);
   const [workspaceSidebarResizing, setWorkspaceSidebarResizing] = useState(false);
@@ -3351,7 +3351,7 @@ export function AgentWorkspaceWindow({
                   maxWidth={chatPaneLayout.maxRight}
                   onWidthChange={updateWorkspaceSidebarWidth}
                   onResizingChange={handleWorkspaceSidebarResizingChange}
-                  onResetWidth={() => updateWorkspaceSidebarWidth(340)}
+                  onResetWidth={() => updateWorkspaceSidebarWidth(360)}
                   fullscreen={workspaceSidebarFullscreen}
                   onToggleFullscreen={() => setWorkspaceSidebarFullscreen((v) => !v)}
                   onSelectDoc={setActiveDocId}
