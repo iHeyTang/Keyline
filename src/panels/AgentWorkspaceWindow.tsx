@@ -88,6 +88,7 @@ import {
 import { InboxView } from "./InboxView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
+import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import {
   FirstAgentOnboardingStage,
@@ -410,10 +411,7 @@ export function AgentWorkspaceWindow({
   const taskComposerRef = useRef<HTMLTextAreaElement>(null);
   const taskModalBackdropDownRef = useRef(false);
   const taskModalCloseTimerRef = useRef<number | null>(null);
-  const historyRef = useRef<HTMLDivElement>(null);
   const chatMenuRef = useRef<HTMLDivElement>(null);
-  const pinnedToBottom = useRef(true);
-  const [showLatest, setShowLatest] = useState(false);
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
 
   const [sending, setSending] = useState(false);
@@ -440,6 +438,27 @@ export function AgentWorkspaceWindow({
     | { mode: "edit"; agentId: string }
     | { mode: "create"; initialDraft?: PartnerArchitectDraft; initialProviderId?: string }
   >(null);
+
+  const snapshotRuns = bundle?.snapshot.runs;
+  const snapshotMessages = bundle?.snapshot.messages;
+  const lastSnapshotRun = snapshotRuns && snapshotRuns.length > 0 ? snapshotRuns[snapshotRuns.length - 1] : undefined;
+  const lastSnapshotMsg = snapshotMessages && snapshotMessages.length > 0 ? snapshotMessages[snapshotMessages.length - 1] : undefined;
+  const chatContentVersion = [
+    bundle?.snapshot.channelId ?? "",
+    snapshotRuns?.length ?? 0,
+    snapshotMessages?.length ?? 0,
+    lastSnapshotRun?.id ?? "",
+    lastSnapshotRun?.status ?? "",
+    lastSnapshotRun?.updatedAt ?? 0,
+    lastSnapshotRun?.tools.length ?? 0,
+    lastSnapshotRun?.thinking?.length ?? 0,
+    lastSnapshotMsg?.id ?? "",
+    lastSnapshotMsg?.text.length ?? 0,
+  ].join(":");
+  const chatScroll = useConversationStreamScroll({
+    resetKey: `${section}:${channelId}:${bundle?.snapshot.channelId ?? ""}:${Boolean(partnerConfigMode)}`,
+    contentVersion: chatContentVersion,
+  });
 
   // Task form state (uses unified AgentDraft so task modal shares the exact same composer experience)
   const [taskDraft, setTaskDraft] = useState<AgentDraft>(() => emptyAgentDraft());
@@ -483,9 +502,7 @@ export function AgentWorkspaceWindow({
   const partnerListRail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.partnerRailOpen",
   });
-  const [docSidebarOpen, setDocSidebarOpen] = useState<boolean>(() => {
-    try { return localStorage.getItem("keyline.paperclip.docSidebar") === "1"; } catch { return false; }
-  });
+  const [docSidebarOpen, setDocSidebarOpen] = useState<boolean>(false);
   const [workspaceSidebarWidth, setWorkspaceSidebarWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("keyline.paperclip.wsSidebarWidth"));
@@ -554,14 +571,12 @@ export function AgentWorkspaceWindow({
     }
     setDocSidebarOpen(open);
     if (!open) setWorkspaceSidebarFullscreen(false);
-    try { localStorage.setItem("keyline.paperclip.docSidebar", open ? "1" : "0"); } catch { /* ignore */ }
   }, [chatPaneLayout.canFitBoth, partnerListRail]);
 
   const openPartnerListRail = useCallback(() => {
     if (!chatPaneLayout.canFitBoth && docSidebarOpen) {
       setDocSidebarOpen(false);
       setWorkspaceSidebarFullscreen(false);
-      try { localStorage.setItem("keyline.paperclip.docSidebar", "0"); } catch { /* ignore */ }
     }
     partnerListRail.setOpen(true);
   }, [chatPaneLayout.canFitBoth, docSidebarOpen, partnerListRail]);
@@ -600,7 +615,6 @@ export function AgentWorkspaceWindow({
       && docSidebarOpen
     ) {
       setDocSidebarOpen(false);
-      try { localStorage.setItem("keyline.paperclip.docSidebar", "0"); } catch { /* ignore */ }
     }
   }, [
     section,
@@ -617,6 +631,7 @@ export function AgentWorkspaceWindow({
       setWorkspaceSidebarFullscreen(false);
     }
     if (section !== "chat") {
+      setDocSidebarOpen(false);
       setSidebarDocOpenSeq(0);
     }
   }, [section, partnerConfigMode]);
@@ -1058,7 +1073,7 @@ export function AgentWorkspaceWindow({
           mentions,
         },
       });
-      pinnedToBottom.current = true;
+      chatScroll.scrollToBottom("instant");
       await loadBundle(targetChannelId);
       return true;
     } catch (failure) {
@@ -1067,7 +1082,7 @@ export function AgentWorkspaceWindow({
     } finally {
       setSending(false);
     }
-  }, [bundle?.agents, loadBundle]);
+  }, [bundle?.agents, chatScroll.scrollToBottom, loadBundle]);
 
   // Process incoming handoff target from ContextPanel / Quick Dispatch Bar
   useEffect(() => {
@@ -1163,12 +1178,6 @@ export function AgentWorkspaceWindow({
   useLayoutEffect(() => {
     if (section === "chat") composerRef.current?.focus({ preventScroll: true });
   }, [section, channelId]);
-
-  useLayoutEffect(() => {
-    const area = historyRef.current;
-    if (!area) return;
-    if (pinnedToBottom.current) area.scrollTop = area.scrollHeight;
-  }, [bundle?.snapshot.runs, bundle?.snapshot.messages, channelId, section]);
 
   const [catalogSkills, setCatalogSkills] = useState<
     { id: string; name: string; description: string; enabled: boolean }[]
@@ -3497,13 +3506,16 @@ export function AgentWorkspaceWindow({
               >
                 {({ renderHeroCompanion }) => (
                   <>
-                    <div className="agent-history" ref={historyRef} role="region" aria-label="对话记录" tabIndex={0}
-                      onScroll={(event) => {
-                        const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-                        pinnedToBottom.current = scrollHeight - scrollTop - clientHeight < 52;
-                        setShowLatest(!pinnedToBottom.current);
-                      }}>
+                    <div
+                      className="agent-history"
+                      ref={chatScroll.streamRef}
+                      role="region"
+                      aria-label="对话记录"
+                      tabIndex={0}
+                      onScroll={chatScroll.handleScroll}
+                    >
                       <div
+                        ref={chatScroll.contentRef}
                         key={hasRuns ? `runs-${stageChannelId}` : "empty-stage"}
                         className={`agent-history-inner${hasRuns ? " pp-conv-stream-enter" : ""}`}
                       >
@@ -3894,13 +3906,9 @@ export function AgentWorkspaceWindow({
                   </div>
                 </div>
 
-                    {showLatest && hasRuns && (
+                    {chatScroll.showLatest && hasRuns && (
                       <Button variant="glass" size="large" iconOnly className="agent-latest"
-                        aria-label="回到底部" title="回到底部" onClick={() => {
-                          pinnedToBottom.current = true;
-                          setShowLatest(false);
-                          if (historyRef.current) historyRef.current.scrollTop = historyRef.current.scrollHeight;
-                        }}>
+                        aria-label="回到底部" title="回到底部" onClick={() => chatScroll.scrollToBottom("smooth")}>
                         ↓
                       </Button>
                     )}
@@ -4707,6 +4715,7 @@ export function AgentWorkspaceWindow({
             window.setTimeout(() => {
               const target = document.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(hit.messageId)}"]`);
               if (target) {
+                chatScroll.unpin();
                 target.scrollIntoView({ behavior: "smooth", block: "center" });
               }
             }, 220);

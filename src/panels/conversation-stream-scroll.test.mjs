@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  DEFAULT_PIN_BOTTOM_THRESHOLD,
+  applyProgrammaticPin,
+  applyScrollEvent,
+  applyUnpin,
+  createConversationScrollState,
+  distanceFromBottom,
+  isNearBottom,
+} from "./conversation-stream-scroll.ts";
+
+test("conversation stream starts pinned to bottom by default", () => {
+  const state = createConversationScrollState();
+  assert.equal(state.pinned, true);
+  assert.equal(state.scrollingToBottom, false);
+});
+
+test("keeps stream pinned when async history loads or content grows without upward scroll", () => {
+  // Initial render with short fallback content before async matter xray arrives.
+  let state = createConversationScrollState();
+  state = applyProgrammaticPin(state, { scrollTop: 0, scrollHeight: 320, clientHeight: 600 });
+  assert.equal(state.pinned, true);
+
+  // Async xray arrives and expands scrollHeight drastically before the next snap.
+  state = applyScrollEvent(state, { scrollTop: 0, scrollHeight: 4200, clientHeight: 600 });
+  assert.equal(state.pinned, true, "content growth alone must never falsely unpin");
+
+  // Snap to bottom succeeds.
+  state = applyProgrammaticPin(state, { scrollTop: 3600, scrollHeight: 4200, clientHeight: 600 });
+  assert.equal(state.pinned, true);
+
+  // Composer expands / viewport shrinks slightly while pinned at bottom.
+  state = applyScrollEvent(state, { scrollTop: 3600, scrollHeight: 4200, clientHeight: 500 });
+  assert.equal(state.pinned, true, "viewport shrink without upward scroll keeps pin");
+});
+
+test("immediately unpins when user scrolls upward, even if content grew in the same frame", () => {
+  let state = createConversationScrollState();
+  state = applyProgrammaticPin(state, { scrollTop: 2400, scrollHeight: 3000, clientHeight: 600 });
+
+  // User scrolls up by 120px while streaming adds 80px to scrollHeight.
+  state = applyScrollEvent(state, { scrollTop: 2280, scrollHeight: 3080, clientHeight: 600 });
+  assert.equal(state.pinned, false);
+  assert.equal(state.scrollingToBottom, false);
+
+  // Further streaming while reading history must stay unpinned.
+  state = applyScrollEvent(state, { scrollTop: 2280, scrollHeight: 3400, clientHeight: 600 });
+  assert.equal(state.pinned, false);
+});
+
+test("re-pins once user scrolls back within bottom threshold", () => {
+  let state = createConversationScrollState(false);
+  state = applyScrollEvent(state, { scrollTop: 1000, scrollHeight: 3000, clientHeight: 600 });
+  assert.equal(state.pinned, false);
+
+  const nearTop = 3000 - 600 - (DEFAULT_PIN_BOTTOM_THRESHOLD - 10);
+  state = applyScrollEvent(state, { scrollTop: nearTop, scrollHeight: 3000, clientHeight: 600 });
+  assert.equal(state.pinned, true);
+  assert.equal(state.scrollingToBottom, false);
+});
+
+test("protects programmatic smooth scroll toward bottom until arrival or upward interruption", () => {
+  let state = createConversationScrollState(false);
+  // Start smooth scroll from scrolled-up position.
+  state = applyProgrammaticPin(state, { scrollTop: 400, scrollHeight: 3000, clientHeight: 600 }, true);
+  assert.equal(state.pinned, true);
+  assert.equal(state.scrollingToBottom, true);
+
+  // Intermediate downward frame still far from bottom stays pinned.
+  state = applyScrollEvent(state, { scrollTop: 1500, scrollHeight: 3000, clientHeight: 600 });
+  assert.equal(state.pinned, true);
+  assert.equal(state.scrollingToBottom, true);
+
+  // Reaching bottom finishes smooth scroll cleanly.
+  state = applyScrollEvent(state, { scrollTop: 2390, scrollHeight: 3000, clientHeight: 600 });
+  assert.equal(state.pinned, true);
+  assert.equal(state.scrollingToBottom, false);
+
+  // Upward gesture mid-smooth-scroll immediately yields to the user.
+  state = applyProgrammaticPin(state, { scrollTop: 400, scrollHeight: 3000, clientHeight: 600 }, true);
+  state = applyScrollEvent(state, { scrollTop: 900, scrollHeight: 3000, clientHeight: 600 });
+  state = applyScrollEvent(state, { scrollTop: 820, scrollHeight: 3000, clientHeight: 600 });
+  assert.equal(state.pinned, false);
+  assert.equal(state.scrollingToBottom, false);
+});
+
+test("applyUnpin releases auto-scroll when jumping to an earlier search hit", () => {
+  let state = createConversationScrollState(true);
+  state = applyProgrammaticPin(state, { scrollTop: 2400, scrollHeight: 3000, clientHeight: 600 });
+  state = applyUnpin(state, { scrollTop: 2400, scrollHeight: 3000, clientHeight: 600 });
+  assert.equal(state.pinned, false);
+  assert.equal(distanceFromBottom({ scrollTop: 2400, scrollHeight: 3000, clientHeight: 600 }), 0);
+  assert.equal(isNearBottom({ scrollTop: 100, scrollHeight: 3000, clientHeight: 600 }), false);
+});
+
+test("task and chat conversation views default detail sidebars to collapsed and wire stream auto-scroll", () => {
+  const matterSource = readFileSync(join(import.meta.dirname, "MatterXrayView.tsx"), "utf8");
+  assert.match(matterSource, /const \[taskRailOpen, setTaskRailOpen\] = useState<boolean>\(false\);/);
+  assert.doesNotMatch(matterSource, /keyline\.paperclip\.taskRailOpen/);
+  assert.match(matterSource, /setTaskRailOpen\(false\);/);
+  assert.match(matterSource, /useConversationStreamScroll\(/);
+
+  const workspaceSource = readFileSync(join(import.meta.dirname, "AgentWorkspaceWindow.tsx"), "utf8");
+  assert.match(workspaceSource, /const \[docSidebarOpen, setDocSidebarOpen\] = useState<boolean>\(false\);/);
+  assert.doesNotMatch(workspaceSource, /keyline\.paperclip\.docSidebar/);
+  assert.match(workspaceSource, /useConversationStreamScroll\(/);
+});
