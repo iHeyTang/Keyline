@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import type { AgentProfile, Channel } from "../../packages/agent/protocol.ts";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import type { AgentProfile, Channel, QuickAction } from "../../packages/agent/protocol.ts";
 import { matchContextAgents, type MatchedContextAgent } from "../shared/agent-context-routing";
 import {
   selectInlineContextActions,
   type InlineContextQuickAction,
 } from "../shared/context-quick-actions";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
 import agentIcon from "./agent-icon.svg";
 import { ContextActionRow } from "./ContextActionRow";
@@ -16,35 +17,93 @@ import "./context.css";
 type MenuKey = "Escape" | "ArrowDown" | "ArrowUp" | "Enter";
 type MenuPointer = { contextId: string; position: { x: number; y: number } | null };
 
+interface QuickStreamEvent {
+  streamId: string;
+  actionId?: string;
+  type: "delta" | "done" | "error" | "aborted";
+  delta?: string;
+  text?: string;
+  error?: string;
+}
+
+interface InlineRunHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
 interface InlineRunState {
   action: InlineContextQuickAction;
-  status: "running" | "done" | "error";
+  streamId: string;
+  status: "running" | "streaming" | "done" | "error";
   output: string;
+  customPrompt?: string;
+  history: InlineRunHistoryTurn[];
   copied?: boolean;
   notice?: string;
 }
 
 function errorMessage(error: unknown) {
-  return typeof error === "string" ? error : "操作失败，请重试。";
+  return typeof error === "string" ? error : error instanceof Error ? error.message : "操作失败，请重试。";
+}
+
+function quickTweakSuggestions(action: InlineContextQuickAction): readonly string[] {
+  if (action.id === "explain_error" || action.id === "improve_code") {
+    return ["给完整代码", "再简短点", "补充排查步骤"];
+  }
+  if (action.id === "translate" || action.id === "translate_image") {
+    return ["更地道口语", "更正式书面", "对照原句"];
+  }
+  if (action.id === "ocr_image") {
+    return ["整理成表格", "提炼要点", "翻译成中文"];
+  }
+  return ["更精炼", "更专业", "列出要点"];
+}
+
+function renderPlaybookPrompt(template: string, selectedText: string): string {
+  const clean = selectedText.trim();
+  if (/\{\{\s*input\s*\}\}/i.test(template)) {
+    return template.replace(/\{\{\s*input\s*\}\}/gi, clean);
+  }
+  const vars = [...template.matchAll(/\{\{([^{}]+)\}\}/g)].map((m) => m[1]!.trim()).filter(Boolean);
+  if (vars.length === 1 && clean) {
+    return template.replace(/\{\{[^{}]+\}\}/g, clean);
+  }
+  return template.trim();
 }
 
 export function ContextPanel() {
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
+  const [playbooks, setPlaybooks] = useState<QuickAction[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [activeId, setActiveId] = useState<string>();
   const [draftModeActive, setDraftModeActive] = useState(false);
   const [inlineRun, setInlineRun] = useState<InlineRunState | null>(null);
+  const [tweakText, setTweakText] = useState("");
 
   const panel = useRef<HTMLElement>(null);
   const actionList = useRef<HTMLDivElement>(null);
   const actionItems = useRef<HTMLDivElement>(null);
+  const inlineBodyRef = useRef<HTMLDivElement>(null);
+  const tweakInputRef = useRef<HTMLInputElement>(null);
   const pointer = useRef<MenuPointer | null>(null);
   const generation = useRef(0);
   const pending = useRef(false);
+  const activeStreamIdRef = useRef<string | null>(null);
+  const tweakIme = useImeCompositionGuard();
+
+  const abortActiveStream = () => {
+    const sid = activeStreamIdRef.current;
+    if (!sid) return;
+    activeStreamIdRef.current = null;
+    void invoke("agent_workspace_rpc", {
+      method: "context_quick_abort",
+      args: { streamId: sid },
+    }).catch(() => {});
+  };
 
   const onPassiveKey = useEffectEvent(({ contextId, key }: { contextId: string; key: MenuKey }) => {
     if (contextId === snapshot?.contextId) handleMenuKey(key);
@@ -53,18 +112,70 @@ export function ContextPanel() {
     if (snapshot && event.contextId !== snapshot.contextId) return;
     trackPointer(event);
   });
+  const onQuickStream = useEffectEvent((payload: QuickStreamEvent) => {
+    if (!payload?.streamId || payload.streamId !== activeStreamIdRef.current) return;
+    if (payload.type === "delta" && typeof payload.text === "string") {
+      setInlineRun((prev) => {
+        if (!prev || prev.streamId !== payload.streamId) return prev;
+        return {
+          ...prev,
+          status: "streaming",
+          output: payload.text!,
+          copied: false,
+          notice: undefined,
+        };
+      });
+      requestAnimationFrame(() => {
+        const el = inlineBodyRef.current;
+        if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 96) {
+          el.scrollTop = el.scrollHeight;
+        }
+      });
+    } else if (payload.type === "done" && typeof payload.text === "string") {
+      activeStreamIdRef.current = null;
+      setInlineRun((prev) => {
+        if (!prev || prev.streamId !== payload.streamId) return prev;
+        return {
+          ...prev,
+          status: "done",
+          output: payload.text!.trim() || prev.output || "未生成可用内容。",
+        };
+      });
+    } else if (payload.type === "aborted") {
+      activeStreamIdRef.current = null;
+      setInlineRun((prev) => {
+        if (!prev || prev.streamId !== payload.streamId) return prev;
+        const partial = payload.text?.trim() || prev.output;
+        return partial
+          ? { ...prev, status: "done", output: partial, notice: "已停止生成" }
+          : null;
+      });
+    } else if (payload.type === "error") {
+      activeStreamIdRef.current = null;
+      setInlineRun((prev) => {
+        if (!prev || prev.streamId !== payload.streamId) return prev;
+        return {
+          ...prev,
+          status: "error",
+          output: payload.error || "操作失败，请重试。",
+        };
+      });
+    }
+  });
 
   useEffect(() => {
     let mounted = true;
     const listeners: UnlistenFn[] = [];
     const keep = (unlisten: UnlistenFn) => (mounted ? listeners.push(unlisten) : unlisten());
     const clear = () => {
+      abortActiveStream();
       ++generation.current;
       pending.current = false;
       setBusy(false);
       setSnapshot(null);
       setError("");
       setInlineRun(null);
+      setTweakText("");
       pointer.current = null;
       setActiveId(undefined);
       setDraftModeActive(false);
@@ -79,13 +190,15 @@ export function ContextPanel() {
         const next = await invoke<ContextSnapshot | null>("context_snapshot");
         if (!isCurrent() || !next) return;
         setSnapshot(next);
-        const [agentList, channelList] = await Promise.all([
+        const [agentList, channelList, quickActionList] = await Promise.all([
           invoke<AgentProfile[]>("agent_workspace_rpc", { method: "agents_list", args: {} }).catch(() => []),
           invoke<Channel[]>("agent_workspace_rpc", { method: "channels_list", args: {} }).catch(() => []),
+          invoke<QuickAction[]>("agent_workspace_rpc", { method: "quick_actions_list", args: {} }).catch(() => []),
         ]);
         if (!isCurrent()) return;
         if (Array.isArray(agentList)) setAgents(agentList);
         if (Array.isArray(channelList)) setChannels(channelList);
+        if (Array.isArray(quickActionList)) setPlaybooks(quickActionList);
       } catch (failure) {
         if (isCurrent()) setError(errorMessage(failure));
       } finally {
@@ -102,6 +215,7 @@ export function ContextPanel() {
       listen("context-closed", clear).then(keep),
       listen<{ contextId: string; key: MenuKey }>("context-menu-key", ({ payload }) => onPassiveKey(payload)).then(keep),
       listen<MenuPointer>("context-menu-pointer", ({ payload }) => onPassivePointer(payload)).then(keep),
+      listen<QuickStreamEvent>("quick-stream", ({ payload }) => onQuickStream(payload)).then(keep),
     ]).then(() => {
       if (mounted) return readContext();
     }).catch((failure: unknown) => {
@@ -113,6 +227,7 @@ export function ContextPanel() {
 
     return () => {
       mounted = false;
+      abortActiveStream();
       listeners.forEach((unlisten) => unlisten());
     };
   }, []);
@@ -123,8 +238,14 @@ export function ContextPanel() {
   }, [snapshot, agents, channels]);
 
   const inlineActions = useMemo(
-    () => (snapshot ? selectInlineContextActions(detected.resources, snapshot.selectedText) : []),
-    [detected.resources, snapshot],
+    () => (snapshot
+      ? selectInlineContextActions(detected.resources, snapshot.selectedText, {
+          hasImage: Boolean(snapshot.selectedImage),
+          hasFiles: Boolean(snapshot.selectedFiles?.length),
+          playbooks,
+        })
+      : []),
+    [detected.resources, snapshot, playbooks],
   );
 
   const choices = useMemo(() => matches.map((m) => m.id), [matches]);
@@ -165,7 +286,7 @@ export function ContextPanel() {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [snapshot, busy, matches.length, loading, inlineRun]);
+  }, [snapshot, busy, matches.length, loading, inlineRun?.status, inlineRun?.output.length]);
 
   function syncPointerChoice() {
     if (inlineRun) return;
@@ -224,61 +345,192 @@ export function ContextPanel() {
   }
 
   async function runInlineAction(action: InlineContextQuickAction) {
-    if (!snapshot || !snapshot.selectedText?.trim()) return;
+    if (!snapshot) return;
+    const selectedText = snapshot.selectedText?.trim() ?? "";
+    const hasImage = Boolean(snapshot.selectedImage);
+    const hasFiles = Boolean(snapshot.selectedFiles?.length);
+    if (!selectedText && !hasImage && !hasFiles) return;
+
+    abortActiveStream();
     const request = generation.current;
     const isCurrent = () => generation.current === request;
-    const selectedText = snapshot.selectedText.trim();
+    const streamId = crypto.randomUUID();
 
     setError("");
-    setInlineRun({ action, status: "running", output: "" });
+    setTweakText("");
     void invoke("focus_context_detail", { contextId: snapshot.contextId }).catch(() => {});
 
     if (action.kind === "background_task") {
+      setInlineRun({ action, streamId, status: "running", output: "", history: [] });
       try {
-        const firstLine = selectedText.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "随境任务";
+        const attachments: { contextId: string; id: string }[] = [];
+        if (snapshot.selectedImage) {
+          attachments.push({ contextId: snapshot.contextId, id: snapshot.selectedImage.id });
+        }
+        if (snapshot.selectedFiles?.length) {
+          for (const file of snapshot.selectedFiles.slice(0, 6 - attachments.length)) {
+            attachments.push({ contextId: snapshot.contextId, id: file.id });
+          }
+        }
+        const firstLine = selectedText
+          ? (selectedText.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "随境任务")
+          : snapshot.selectedFiles?.length
+            ? `处理文件：${snapshot.selectedFiles.map((f) => f.name).slice(0, 2).join("、")}`
+            : `处理图片：${snapshot.selectedImage?.name ?? "随境截图"}`;
         const title = firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
-        const text = snapshot.appName
-          ? `来源应用：${snapshot.appName}\n\n请处理以下选中内容并交付结论：\n\n${selectedText}`
-          : `请处理以下选中内容并交付结论：\n\n${selectedText}`;
+        const bodyLead = snapshot.appName ? `来源应用：${snapshot.appName}\n\n` : "";
+        const text = selectedText
+          ? `${bodyLead}请处理以下选中内容并交付结论：\n\n${selectedText}`
+          : `${bodyLead}请分析处理附带的${hasFiles ? "文件" : "图片"}并交付清晰结论。`;
         await invoke("agent_workspace_rpc", {
           method: "matter_create",
           args: {
             requestId: crypto.randomUUID(),
+            contextId: snapshot.contextId,
             title,
             text,
+            ...(attachments.length > 0 ? { attachments } : {}),
           },
         });
         if (!isCurrent()) return;
         setInlineRun({
           action,
+          streamId,
           status: "done",
+          history: [],
           output: `已创建后台任务「${title}」，伙伴正在后台自动推进，完成后将通过系统通知与桌宠提醒你。`,
         });
       } catch (failure) {
         if (!isCurrent()) return;
-        setInlineRun({ action, status: "error", output: errorMessage(failure) });
+        setInlineRun({ action, streamId, status: "error", output: errorMessage(failure), history: [] });
       }
       return;
     }
 
+    const customPrompt = action.kind === "playbook_ai" && action.playbook?.promptTemplate
+      ? renderPlaybookPrompt(action.playbook.promptTemplate, selectedText)
+      : undefined;
+
+    activeStreamIdRef.current = streamId;
+    setInlineRun({
+      action,
+      streamId,
+      status: "running",
+      output: "",
+      customPrompt,
+      history: [],
+    });
+
     try {
-      const res = await invoke<{ result: string }>("agent_workspace_rpc", {
+      const res = await invoke<{ result: string; aborted?: boolean }>("agent_workspace_rpc", {
         method: "context_quick_run",
         args: {
-          actionId: action.id,
-          text: selectedText,
+          streamId,
+          contextId: snapshot.contextId,
+          actionId: action.kind === "playbook_ai" ? "playbook" : action.id,
+          ...(selectedText ? { text: selectedText } : {}),
+          ...(customPrompt ? { customPrompt } : {}),
           ...(snapshot.appName ? { appName: snapshot.appName } : {}),
         },
       });
       if (!isCurrent()) return;
-      setInlineRun({
-        action,
-        status: "done",
-        output: res?.result?.trim() || "未生成可用内容。",
+      if (activeStreamIdRef.current === streamId) activeStreamIdRef.current = null;
+      if (res?.aborted) return;
+      setInlineRun((prev) => {
+        if (!prev || prev.streamId !== streamId) return prev;
+        return {
+          ...prev,
+          status: "done",
+          output: res?.result?.trim() || prev.output || "未生成可用内容。",
+        };
       });
     } catch (failure) {
       if (!isCurrent()) return;
-      setInlineRun({ action, status: "error", output: errorMessage(failure) });
+      if (activeStreamIdRef.current === streamId) activeStreamIdRef.current = null;
+      setInlineRun((prev) => {
+        if (!prev || prev.streamId !== streamId) return prev;
+        return {
+          ...prev,
+          status: "error",
+          output: errorMessage(failure),
+        };
+      });
+    }
+  }
+
+  async function runInlineTweak(instructionRaw: string) {
+    const instruction = instructionRaw.trim();
+    if (!snapshot || !inlineRun || !instruction || inlineRun.status === "running" || inlineRun.status === "streaming") {
+      return;
+    }
+    const previousOutput = inlineRun.output.trim();
+    if (!previousOutput) return;
+
+    abortActiveStream();
+    const request = generation.current;
+    const isCurrent = () => generation.current === request;
+    const streamId = crypto.randomUUID();
+    const nextHistory: InlineRunHistoryTurn[] = [
+      ...inlineRun.history,
+      { role: "assistant", content: previousOutput },
+    ];
+    const selectedText = snapshot.selectedText?.trim() ?? "";
+
+    setError("");
+    setTweakText("");
+    activeStreamIdRef.current = streamId;
+    setInlineRun({
+      ...inlineRun,
+      streamId,
+      status: "running",
+      output: "",
+      history: nextHistory,
+      copied: false,
+      notice: `按「${instruction.slice(0, 16)}」微调中…`,
+    });
+
+    try {
+      const res = await invoke<{ result: string; aborted?: boolean }>("agent_workspace_rpc", {
+        method: "context_quick_run",
+        args: {
+          streamId,
+          contextId: snapshot.contextId,
+          actionId: inlineRun.action.kind === "playbook_ai" ? "playbook" : inlineRun.action.id,
+          ...(selectedText ? { text: selectedText } : {}),
+          ...(inlineRun.customPrompt ? { customPrompt: inlineRun.customPrompt } : {}),
+          ...(snapshot.appName ? { appName: snapshot.appName } : {}),
+          followUp: {
+            previousOutput,
+            instruction,
+            history: nextHistory,
+          },
+        },
+      });
+      if (!isCurrent()) return;
+      if (activeStreamIdRef.current === streamId) activeStreamIdRef.current = null;
+      if (res?.aborted) return;
+      setInlineRun((prev) => {
+        if (!prev || prev.streamId !== streamId) return prev;
+        return {
+          ...prev,
+          status: "done",
+          output: res?.result?.trim() || prev.output || "未生成可用内容。",
+          history: [...nextHistory, { role: "user", content: instruction }],
+          notice: undefined,
+        };
+      });
+    } catch (failure) {
+      if (!isCurrent()) return;
+      if (activeStreamIdRef.current === streamId) activeStreamIdRef.current = null;
+      setInlineRun((prev) => {
+        if (!prev || prev.streamId !== streamId) return prev;
+        return {
+          ...prev,
+          status: "error",
+          output: errorMessage(failure),
+          notice: undefined,
+        };
+      });
     }
   }
 
@@ -306,23 +558,37 @@ export function ContextPanel() {
 
   function handleContinueInDesk() {
     if (!inlineRun || !snapshot) return;
-    const promptText = `刚才通过「${inlineRun.action.label}」处理了以下内容，请继续帮我深化或完善：\n\n【原文】\n${snapshot.selectedText ?? ""}\n\n【当前结果】\n${inlineRun.output}`;
+    abortActiveStream();
+    const orig = snapshot.selectedText?.trim()
+      ? `\n\n【原文】\n${snapshot.selectedText}`
+      : "";
+    const promptText = `刚才通过「${inlineRun.action.label}」处理了当前内容，请继续帮我深化或完善：${orig}\n\n【当前结果】\n${inlineRun.output}`;
     void transfer({
       kind: "agent",
+      ...(inlineRun.action.playbook?.agentId ? { agentId: inlineRun.action.playbook.agentId } : {}),
       promptText,
       sendImmediately: false,
     }).catch((failure) => setError(errorMessage(failure)));
   }
 
   function dismiss() {
+    abortActiveStream();
     void invoke("dismiss_context").catch((failure: unknown) => { setError(errorMessage(failure)); });
   }
 
   function handleMenuKey(key: MenuKey, repeat = false) {
     if (key === "Escape") {
       if (!repeat) {
-        if (inlineRun) setInlineRun(null);
-        else dismiss();
+        if (inlineRun) {
+          if (inlineRun.status === "running" || inlineRun.status === "streaming") {
+            abortActiveStream();
+          } else {
+            setInlineRun(null);
+            setTweakText("");
+          }
+        } else {
+          dismiss();
+        }
       }
       return true;
     }
@@ -342,11 +608,28 @@ export function ContextPanel() {
   }
 
   function keyDown(event: KeyboardEvent<HTMLElement>) {
+    const target = event.target as HTMLElement | null;
+    const inTextInput = Boolean(target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"));
     const { key } = event;
+    if (inTextInput && key !== "Escape") return;
     if (key === "Escape" || key === "ArrowDown" || key === "ArrowUp" || key === "Enter") {
       if (handleMenuKey(key, event.repeat)) event.preventDefault();
     }
   }
+
+  const isInlineStreaming = inlineRun?.status === "running" || inlineRun?.status === "streaming";
+  const canTweakInline = Boolean(
+    inlineRun
+    && inlineRun.status === "done"
+    && inlineRun.action.kind !== "background_task"
+    && inlineRun.output.trim(),
+  );
+
+  const handleTweakSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!tweakText.trim()) return;
+    void runInlineTweak(tweakText);
+  };
 
   return (
     <main
@@ -369,23 +652,80 @@ export function ContextPanel() {
             <button
               type="button"
               className="context-inline-back"
-              onClick={() => setInlineRun(null)}
+              onClick={() => {
+                abortActiveStream();
+                setInlineRun(null);
+                setTweakText("");
+              }}
             >
               ← 返回
             </button>
             <span className="context-inline-title">{inlineRun.action.label}</span>
             {inlineRun.notice && <span className="context-inline-notice">{inlineRun.notice}</span>}
+            {isInlineStreaming && (
+              <button
+                type="button"
+                className="context-inline-stop"
+                onClick={abortActiveStream}
+              >
+                停止
+              </button>
+            )}
           </header>
 
-          <div className="context-inline-body">
-            {inlineRun.status === "running" ? (
+          <div ref={inlineBodyRef} className="context-inline-body">
+            {inlineRun.status === "running" && !inlineRun.output ? (
               <div className="context-inline-loading">正在快速处理…</div>
             ) : inlineRun.status === "error" ? (
               <div className="context-inline-error">{inlineRun.output}</div>
             ) : (
-              <div className="context-inline-output">{inlineRun.output}</div>
+              <div className="context-inline-output">
+                {inlineRun.output}
+                {inlineRun.status === "streaming" && <span className="context-inline-cursor" aria-hidden="true" />}
+              </div>
             )}
           </div>
+
+          {canTweakInline && (
+            <div className="context-inline-tweak">
+              <div className="context-inline-tweak-chips" role="group" aria-label="快捷微调">
+                {quickTweakSuggestions(inlineRun.action).map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    className="context-inline-tweak-chip"
+                    onClick={() => { void runInlineTweak(chip); }}
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+              <form className="context-inline-tweak-form" onSubmit={handleTweakSubmit}>
+                <input
+                  ref={tweakInputRef}
+                  type="text"
+                  className="context-inline-tweak-input"
+                  value={tweakText}
+                  placeholder="再改一句，回车原地微调…"
+                  aria-label="继续微调结果"
+                  onCompositionStart={tweakIme.onCompositionStart}
+                  onCompositionEnd={tweakIme.onCompositionEnd}
+                  onBlur={tweakIme.onBlur}
+                  onKeyDown={(e) => {
+                    tweakIme.shouldIgnoreKeyDown(e, { keys: ["Enter"] });
+                  }}
+                  onChange={(e) => setTweakText(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="context-inline-tweak-send"
+                  disabled={!tweakText.trim()}
+                >
+                  微调
+                </button>
+              </form>
+            </div>
+          )}
 
           {inlineRun.status === "done" && (
             <footer className="context-inline-footer">
@@ -398,7 +738,7 @@ export function ContextPanel() {
                   替换原文
                 </button>
               )}
-              {inlineRun.action.kind === "inline_ai" && (
+              {inlineRun.action.kind !== "background_task" && (
                 <button
                   type="button"
                   className="context-inline-btn"
@@ -407,7 +747,7 @@ export function ContextPanel() {
                   {inlineRun.copied ? "已复制" : "复制"}
                 </button>
               )}
-              {inlineRun.action.kind === "inline_ai" ? (
+              {inlineRun.action.kind !== "background_task" ? (
                 <button
                   type="button"
                   className="context-inline-btn"
@@ -440,11 +780,12 @@ export function ContextPanel() {
                   key={act.id}
                   type="button"
                   className="context-quick-pill"
+                  data-kind={act.kind}
                   disabled={busy}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => { void runInlineAction(act); }}
                 >
-                  {act.label}
+                  {act.kind === "playbook_ai" ? `/ ${act.label}` : act.label}
                 </button>
               ))}
             </div>

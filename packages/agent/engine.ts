@@ -307,6 +307,8 @@ export class AgentEngine {
   private readonly store: AgentStore;
   private readonly host: HostCall;
   private readonly publish: (snapshot: Snapshot) => void;
+  private readonly emitCustomEvent?: (event: string, payload: unknown) => void;
+  private readonly quickRunControllers = new Map<string, AbortController>();
   private readonly foregroundRuns = new Map<string, ActiveRun>();
   private readonly backgroundRuns = new Map<string, ActiveRun>();
   private readonly runtimeModelCache = new Map<string, { expiresAt: number; catalog: RuntimeModelCatalog }>();
@@ -323,10 +325,16 @@ export class AgentEngine {
   private memoryJob?: NodeJS.Immediate;
   private closed = false;
 
-  constructor(store: AgentStore, host: HostCall, publish: (snapshot: Snapshot) => void) {
+  constructor(
+    store: AgentStore,
+    host: HostCall,
+    publish: (snapshot: Snapshot) => void,
+    emitCustomEvent?: (event: string, payload: unknown) => void,
+  ) {
     this.store = store;
     this.host = host;
     this.publish = publish;
+    this.emitCustomEvent = emitCustomEvent;
     this.runtimeLifecycle = new RuntimeLifecycleService({
       dataDir: store.dataDir,
       onProviderUpsert: (input) => store.workspace.upsertProvider(input),
@@ -1695,6 +1703,16 @@ export class AgentEngine {
         return this.handlePartnerArchitectDraft(args);
       case "context_quick_run":
         return this.handleContextQuickRun(args);
+      case "context_quick_abort": {
+        const streamId = typeof args.streamId === "string" ? args.streamId.trim() : "";
+        const controller = streamId ? this.quickRunControllers.get(streamId) : undefined;
+        if (controller) {
+          controller.abort();
+          this.quickRunControllers.delete(streamId);
+          return { aborted: true };
+        }
+        return { aborted: false };
+      }
       case "matter_workspace_diff": {
         const taskId = validation(args.taskId, "任务标识", 64);
         const { workspaceDir, targetDir } = this.resolveMatterDiffDirs(taskId);
@@ -5339,58 +5357,234 @@ export class AgentEngine {
 
   private async handleContextQuickRun(args: Record<string, unknown>) {
     const actionId = validation(args.actionId ?? "summarize", "快捷动作", 64);
-    const text = validation(args.text, "选中内容", 16_000, true);
+    const streamId = typeof args.streamId === "string" && args.streamId.trim()
+      ? args.streamId.trim().slice(0, 96)
+      : randomUUID();
+    const text = typeof args.text === "string" ? args.text.trim().slice(0, 16_000) : "";
     const customPrompt = typeof args.customPrompt === "string" ? args.customPrompt.trim().slice(0, 4_000) : "";
     const appName = typeof args.appName === "string" ? args.appName.trim().slice(0, 80) : "";
     const rawConn = args.connection as Connection | undefined;
     if (!rawConn || typeof rawConn.provider !== "string" || typeof rawConn.model !== "string") {
-      throw new Error("请先在设置 → AI 服务中配置模型连接，或直接点击下方伙伴用本地引擎处理。");
+      throw new Error("请先在设置 → AI 服务中配置模型连接，再使用原地快办。");
+    }
+
+    const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+    const rawImages = Array.isArray(args.images) ? args.images : [];
+    const imageParts: ImageContent[] = [];
+    const imageNames: string[] = [];
+    for (const item of rawImages.slice(0, 4)) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const mime = typeof obj.mime === "string" ? obj.mime.trim().toLowerCase() : "";
+      const base64 = typeof obj.base64 === "string" ? obj.base64.trim() : "";
+      if (!ALLOWED_IMAGE_MIMES.has(mime) || !base64 || base64.length > 6 * 1024 * 1024) continue;
+      imageParts.push({ type: "image", data: base64, mimeType: mime });
+      if (typeof obj.name === "string" && obj.name.trim()) imageNames.push(obj.name.trim().slice(0, 120));
+    }
+
+    const rawFiles = Array.isArray(args.files) ? args.files : [];
+    const fileSections: string[] = [];
+    for (const item of rawFiles.slice(0, 4)) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 140) : "未命名文件";
+      const mime = typeof obj.mime === "string" ? obj.mime.trim() : "";
+      const sizeBytes = typeof obj.sizeBytes === "number" && Number.isFinite(obj.sizeBytes) ? obj.sizeBytes : undefined;
+      const excerpt = typeof obj.textExcerpt === "string" ? obj.textExcerpt.trim().slice(0, 14_000) : "";
+      const truncated = obj.truncated === true;
+      const sizeLabel = sizeBytes !== undefined ? `${Math.max(1, Math.round(sizeBytes / 1024))} KB` : "";
+      if (excerpt) {
+        fileSections.push(
+          `【文件：${name}${sizeLabel ? ` (${sizeLabel})` : ""}】\n${excerpt}${truncated ? "\n…（文件内容较长，已截取前段）" : ""}`,
+        );
+      } else {
+        fileSections.push(
+          `【文件：${name}${mime ? ` · ${mime}` : ""}${sizeLabel ? ` · ${sizeLabel}` : ""}】（二进制或暂不支持直接抽取纯文本的文件；如需深度解析，建议转入后台任务交给专业伙伴处理。）`,
+        );
+      }
+    }
+
+    if (!text && imageParts.length === 0 && fileSections.length === 0) {
+      throw new Error("未检测到可处理的文字、图片或文件内容。");
     }
 
     const promptMap: Record<string, string> = {
       translate: "你是精通中英文互译的翻译助手。如果原文以中文为主则译为自然地道的英文，否则译为准确流畅的中文。只输出译文正文，不要解释、不要加前缀。",
       polish: "你是精炼克制的文字润色专家。保留原意与语种，提升流畅度、清晰度与专业质感。只输出润色后的正文，不要解释、不要加引号或前缀。",
       summarize: "你是信息提炼专家。用中文提炼 3-5 条最关键的要点或行动结论，每条简洁有力，直接输出要点列表。",
-      explain_error: "你是资深工程师。用中文直接点明下面代码或报错的根本原因，并给出最短可行的修复步骤或代码片段，克制精炼。",
+      explain_error: "你是资深工程师。用中文直接点明下面代码、文件或报错的根本原因，并给出最短可行的修复步骤或代码片段，克制精炼。",
       improve_code: "你是资深工程师。指出下面代码最值得改进的 1-3 个点，并给出优化后的简洁代码片段。",
       draft_reply: "你是高效沟通助手。根据下面消息内容，用相同语种拟定一条礼貌、自然、直接可用的简短回复。只输出回复正文，不要加前缀。",
+      ocr_image: "你是高精度图文提取助手。请准确提取图片中的全部文字内容，尽量保留原有排版、列表与段落结构；不要添加多余寒暄或解释。",
+      translate_image: "你是图文翻译助手。先准确识别图片中的所有文字，若以中文为主则译为自然地道的英文，否则译为准确流畅的中文；直接输出清晰的译文，保留段落结构。",
+      explain_image: "你是视觉与工程分析助手。用中文清晰解读图片或截图的关键信息；如果是报错弹窗、代码、图表或界面问题，直接指出核心原因并给出最短可行的操作或修复步骤。",
+      summarize_file: "你是文档分析助手。用中文提炼所附文件的核心内容、关键数据与可行动要点，条理清晰、克制精炼；如果文件无法直接读取全文，明确说明并建议转入后台任务深度处理。",
+      quick_peek: "你是 Keyline 闪派快答助手。用户正在其他工作中快速提问，请直接给出准确、简洁、立即可用的回答（必要时附带精简代码或步骤），避免寒暄与长篇铺垫。",
     };
 
     const systemPrompt = customPrompt
       ? `你是 Keyline 随境快办助手。严格按指令直接给出清晰可用的结果，避免多余寒暄。指令：${customPrompt}`
       : (promptMap[actionId] ?? promptMap.summarize!);
 
-    const api = connect(rawConn);
-    const budget = tokenLimit(api.model);
-    const userContent = appName
-      ? `来源应用：${appName}\n\n---\n${text}`
-      : text;
-
-    const result = await api.models.completeSimple(api.model, {
-      systemPrompt,
-      messages: [{
-        role: "user",
-        timestamp: Date.now(),
-        content: userContent,
-      }],
-    }, {
-      apiKey: api.apiKey,
-      fetch: api.transport,
-      identity: { attribution: null },
-      signal: AbortSignal.timeout(22_000),
-      maxRetries: 0,
-      maxTokens: 1_200,
-      onPayload: (payload) => enforceProviderBudget(payload, budget.input),
-    });
-
-    const output = result.content
-      .flatMap((part) => (part.type === "text" ? [part.text] : []))
-      .join("")
-      .trim();
-    if (!output) {
-      throw new Error("模型未返回可用内容，请重试。");
+    const textBlocks: string[] = [];
+    if (appName) textBlocks.push(`来源应用：${appName}`);
+    if (text) textBlocks.push(text);
+    if (fileSections.length > 0) textBlocks.push(fileSections.join("\n\n"));
+    if (imageParts.length > 0 && textBlocks.length === 0) {
+      textBlocks.push(
+        imageNames.length > 0
+          ? `请按要求处理附带的图片（${imageNames.join("、")}）。`
+          : "请按要求处理附带的图片。",
+      );
     }
-    return { actionId, result: output };
+
+    const combinedText = textBlocks.join("\n\n---\n");
+    const firstUserContent: string | (TextContent | ImageContent)[] = imageParts.length > 0
+      ? [{ type: "text", text: combinedText }, ...imageParts]
+      : combinedText;
+
+    const api = connect(rawConn);
+    if (imageParts.length > 0 && Array.isArray(api.model.input) && !api.model.input.includes("image")) {
+      throw new Error(`当前 AI 服务模型（${api.model.id}）不支持图片理解，请在设置 → AI 服务切换支持视觉的模型，或点下方交给伙伴处理。`);
+    }
+
+    const now = Date.now();
+    const messages: Message[] = [{
+      role: "user",
+      timestamp: now,
+      content: firstUserContent,
+    }];
+
+    const followUp = args.followUp && typeof args.followUp === "object"
+      ? args.followUp as {
+          previousOutput?: unknown;
+          instruction?: unknown;
+          history?: unknown;
+        }
+      : null;
+
+    if (followUp && typeof followUp.instruction === "string" && followUp.instruction.trim()) {
+      const historyItems = Array.isArray(followUp.history) ? followUp.history : [];
+      if (historyItems.length > 0) {
+        let offset = 1;
+        for (const item of historyItems.slice(-8)) {
+          if (!item || typeof item !== "object") continue;
+          const entry = item as { role?: unknown; content?: unknown };
+          if (typeof entry.content !== "string" || !entry.content.trim()) continue;
+          if (entry.role === "assistant") {
+            const assistantMsg = assistantTemplate(api.model);
+            assistantMsg.timestamp = now + offset++;
+            assistantMsg.content = [{ type: "text", text: entry.content.slice(0, 12_000) }];
+            messages.push(assistantMsg);
+          } else if (entry.role === "user") {
+            messages.push({
+              role: "user",
+              timestamp: now + offset++,
+              content: entry.content.slice(0, 4_000),
+            });
+          }
+        }
+      } else if (typeof followUp.previousOutput === "string" && followUp.previousOutput.trim()) {
+        const assistantMsg = assistantTemplate(api.model);
+        assistantMsg.timestamp = now + 1;
+        assistantMsg.content = [{ type: "text", text: followUp.previousOutput.slice(0, 12_000) }];
+        messages.push(assistantMsg);
+      }
+      messages.push({
+        role: "user",
+        timestamp: now + 20,
+        content: `请基于上面的结果按以下要求继续调整并直接输出最新结果（不要多余解释）：${followUp.instruction.trim().slice(0, 2_000)}`,
+      });
+    }
+
+    const budget = tokenLimit(api.model);
+    const controller = new AbortController();
+    this.quickRunControllers.set(streamId, controller);
+    const timeout = setTimeout(() => controller.abort(new Error("请求超时，请重试。")), 40_000);
+
+    let output = "";
+    try {
+      const stream = api.models.streamSimple(api.model, {
+        systemPrompt,
+        messages,
+      }, {
+        apiKey: api.apiKey,
+        fetch: api.transport,
+        identity: { attribution: null },
+        signal: controller.signal,
+        maxRetries: 0,
+        maxTokens: 1_600,
+        onPayload: (payload) => enforceProviderBudget(payload, budget.input),
+      });
+
+      for await (const event of stream) {
+        if (controller.signal.aborted) break;
+        if (event.type === "text_delta" && typeof event.delta === "string" && event.delta.length > 0) {
+          output += event.delta;
+          this.emitCustomEvent?.("quick-stream", {
+            streamId,
+            actionId,
+            type: "delta",
+            delta: event.delta,
+            text: output,
+          });
+        } else if (event.type === "done") {
+          if (!output) {
+            output = event.message.content
+              .flatMap((part) => (part.type === "text" ? [part.text] : []))
+              .join("");
+          }
+        } else if (event.type === "error") {
+          const errMsg = event.error.errorMessage?.trim() || "模型调用失败，请重试。";
+          throw new Error(errMsg);
+        }
+      }
+
+      if (controller.signal.aborted) {
+        const partial = output.trim();
+        this.emitCustomEvent?.("quick-stream", {
+          streamId,
+          actionId,
+          type: "aborted",
+          text: partial,
+        });
+        return { actionId, streamId, result: partial, aborted: true };
+      }
+
+      const finalOutput = output.trim();
+      if (!finalOutput) {
+        throw new Error("模型未返回可用内容，请重试。");
+      }
+      this.emitCustomEvent?.("quick-stream", {
+        streamId,
+        actionId,
+        type: "done",
+        text: finalOutput,
+      });
+      return { actionId, streamId, result: finalOutput };
+    } catch (err) {
+      if (controller.signal.aborted) {
+        const partial = output.trim();
+        this.emitCustomEvent?.("quick-stream", {
+          streamId,
+          actionId,
+          type: "aborted",
+          text: partial,
+        });
+        return { actionId, streamId, result: partial, aborted: true };
+      }
+      const message = errorMessage(err, rawConn.apiKey ?? undefined);
+      this.emitCustomEvent?.("quick-stream", {
+        streamId,
+        actionId,
+        type: "error",
+        error: message,
+      });
+      throw new Error(message);
+    } finally {
+      clearTimeout(timeout);
+      this.quickRunControllers.delete(streamId);
+    }
   }
 
   private async handlePartnerArchitectDraft(args: Record<string, unknown>) {
@@ -5441,6 +5635,10 @@ export class AgentEngine {
   close() {
     this.closed = true;
     clearImmediate(this.memoryJob);
+    for (const controller of this.quickRunControllers.values()) {
+      controller.abort();
+    }
+    this.quickRunControllers.clear();
     this.runtimeLifecycle.shutdown();
     this.connectors.close();
     this.orchestrator.close();

@@ -662,6 +662,26 @@ impl Client {
             );
             return true;
         }
+        if frame.get("event").and_then(Value::as_str) == Some("quick-stream") {
+            let payload = frame["payload"].take();
+            let _ = self
+                .app
+                .emit_to("context", "quick-stream", payload.clone());
+            let _ = self
+                .app
+                .emit_to("launcher", "quick-stream", payload.clone());
+            let _ = self.app.emit_to(
+                crate::launcher::DESKTOP_PET_WINDOW_LABEL,
+                "quick-stream",
+                payload.clone(),
+            );
+            let _ = self.app.emit_to(
+                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                "quick-stream",
+                payload,
+            );
+            return true;
+        }
         let Some(host_call) = frame.get("hostCall").cloned() else {
             return false;
         };
@@ -1052,7 +1072,92 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_workspace_apply",
     "matter_workspace_discard",
     "context_quick_run",
+    "context_quick_abort",
 ];
+
+fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>) {
+    const MAX_QUICK_IMAGES: usize = 4;
+    const MAX_QUICK_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+    const MAX_QUICK_FILES: usize = 4;
+    const MAX_QUICK_FILE_READ_BYTES: usize = 256 * 1024;
+    const MAX_QUICK_TEXT_EXCERPT_CHARS: usize = 14_000;
+
+    let mut images = Vec::new();
+    let mut files = Vec::new();
+
+    if let Some(img) = snapshot.selected_image.as_ref() {
+        if matches!(
+            img.mime,
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        ) && !img.bytes.is_empty()
+            && img.bytes.len() <= MAX_QUICK_IMAGE_BYTES
+        {
+            images.push(json!({
+                "name": img.name,
+                "mime": img.mime,
+                "base64": STANDARD.encode(&img.bytes),
+            }));
+        }
+    }
+
+    for file in &snapshot.selected_files {
+        if matches!(
+            file.mime,
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        ) && images.len() < MAX_QUICK_IMAGES
+        {
+            if let Ok(bytes) = file.read(MAX_QUICK_IMAGE_BYTES) {
+                if !bytes.is_empty() {
+                    images.push(json!({
+                        "name": file.name,
+                        "mime": file.mime,
+                        "base64": STANDARD.encode(&bytes),
+                    }));
+                    continue;
+                }
+            }
+        }
+        if files.len() >= MAX_QUICK_FILES {
+            continue;
+        }
+        match file.read(MAX_QUICK_FILE_READ_BYTES) {
+            Ok(bytes) => {
+                let size_bytes = bytes.len();
+                let has_nul = bytes.iter().take(4096).any(|&b| b == 0);
+                if !has_nul {
+                    if let Ok(utf8) = std::str::from_utf8(&bytes) {
+                        let excerpt: String =
+                            utf8.chars().take(MAX_QUICK_TEXT_EXCERPT_CHARS).collect();
+                        files.push(json!({
+                            "name": file.name,
+                            "mime": file.mime,
+                            "sizeBytes": size_bytes,
+                            "textExcerpt": excerpt,
+                            "truncated": utf8.chars().count() > MAX_QUICK_TEXT_EXCERPT_CHARS,
+                        }));
+                        continue;
+                    }
+                }
+                files.push(json!({
+                    "name": file.name,
+                    "mime": file.mime,
+                    "sizeBytes": size_bytes,
+                    "binary": true,
+                }));
+            }
+            Err(_) => {
+                files.push(json!({
+                    "name": file.name,
+                    "mime": file.mime,
+                    "binary": true,
+                    "oversized": true,
+                }));
+            }
+        }
+    }
+
+    (images, files)
+}
 
 #[tauri::command]
 pub(crate) async fn agent_workspace_rpc(
@@ -1070,7 +1175,12 @@ pub(crate) async fn agent_workspace_rpc(
     ) || (label == "context"
         && matches!(
             method.as_str(),
-            "channels_list" | "agents_list" | "quick_actions_list" | "context_quick_run" | "matter_create"
+            "channels_list"
+                | "agents_list"
+                | "quick_actions_list"
+                | "context_quick_run"
+                | "context_quick_abort"
+                | "matter_create"
         ));
     if !allowed_window {
         return Err("当前窗口无权调用工作台接口。".into());
@@ -1084,6 +1194,29 @@ pub(crate) async fn agent_workspace_rpc(
     let mut payload = args.unwrap_or_else(|| json!({}));
     if !payload.is_object() {
         return Err("工作台请求参数必须是对象。".into());
+    }
+    if label == "context" && static_method == "matter_create" {
+        if let Some(ctx_id) = payload.get("contextId").and_then(Value::as_str) {
+            if let Some(snapshot) = crate::launcher::active_context_for_id(&window, ctx_id) {
+                window
+                    .app_handle()
+                    .state::<AgentState>()
+                    .remember_context(ctx_id, &snapshot);
+            }
+        }
+    }
+    if label == "context" && static_method == "context_quick_run" {
+        if let Some(ctx_id) = payload.get("contextId").and_then(Value::as_str) {
+            if let Some(snapshot) = crate::launcher::active_context_for_id(&window, ctx_id) {
+                let (ctx_images, ctx_files) = extract_quick_context_media(&snapshot);
+                if !ctx_images.is_empty() && payload.get("images").is_none() {
+                    payload["images"] = json!(ctx_images);
+                }
+                if !ctx_files.is_empty() && payload.get("files").is_none() {
+                    payload["files"] = json!(ctx_files);
+                }
+            }
+        }
     }
     let mut draft_attachments: Vec<DraftAttachment> = Vec::new();
     if matches!(static_method, "matter_create" | "matter_instruct") {
