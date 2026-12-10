@@ -112,6 +112,7 @@ const USER_BIN_DIRS = [
   join(homedir(), ".factory", "bin"),
   join(homedir(), ".qoder", "bin"),
   join(homedir(), ".codebuddy", "bin"),
+  join(homedir(), ".workbuddy", "bin"),
   join(homedir(), ".kimi", "bin"),
   join(homedir(), ".trae", "bin"),
   join(homedir(), ".local", "bin"),
@@ -189,9 +190,18 @@ const DSH_APP_CLI_PATHS: readonly string[] = process.platform === "darwin"
   ]
   : [];
 
+const DOUBAO_APP_CLI_PATHS: readonly string[] = process.platform === "darwin"
+  ? [join(homedir(), "Library", "Application Support", "doubao_cli", "app", "current", "doubao")]
+  : process.platform === "linux"
+    ? [join(homedir(), ".local", "share", "doubao_cli", "app", "current", "doubao")]
+    : process.platform === "win32" && process.env.LOCALAPPDATA
+      ? [join(process.env.LOCALAPPDATA, "doubao_cli", "app", "current", "doubao.exe")]
+      : [];
+
 function extraPathsForCommand(command: string, preset?: RuntimePreset): readonly string[] {
   const lower = basename(command.trim()).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
   if (preset === "dsh" || lower === "dsh") return DSH_APP_CLI_PATHS;
+  if (preset === "doubao" || lower === "doubao") return DOUBAO_APP_CLI_PATHS;
   return [];
 }
 
@@ -433,7 +443,7 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
     config: { args: ["acp"] },
   },
   codebuddy: {
-    name: "CodeBuddy CLI",
+    name: "CodeBuddy / WorkBuddy CLI",
     kind: "cli_process",
     command: "codebuddy",
     config: {
@@ -442,6 +452,18 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
       promptMode: "stdin",
       outputMode: "jsonl",
       mcpInjectMode: "claude_config",
+    },
+  },
+  doubao: {
+    name: "Doubao CLI",
+    kind: "cli_process",
+    command: "doubao",
+    config: {
+      argsTemplate: ["-p", "{{prompt}}"],
+      resumeArgsTemplate: ["--resume", "{{sessionId}}", "-p", "{{prompt}}"],
+      promptMode: "arg",
+      outputMode: "plain_text",
+      mcpInjectMode: "env_only",
     },
   },
   trae: {
@@ -510,14 +532,16 @@ const KNOWN_LOCAL_PROVIDER_CANDIDATES: readonly {
   id: string;
   preset: RuntimePreset;
   command: string;
+  fallbackCommands?: readonly string[];
   name: string;
   extraPaths?: readonly string[];
 }[] = RUNTIME_ENGINE_CATALOG.map((entry) => ({
   id: entry.id,
   preset: entry.preset,
   command: entry.command,
+  ...(entry.fallbackCommands?.length ? { fallbackCommands: entry.fallbackCommands } : {}),
   name: entry.name,
-  ...(entry.preset === "dsh" ? { extraPaths: DSH_APP_CLI_PATHS } : {}),
+  extraPaths: extraPathsForCommand(entry.command, entry.preset),
 }));
 
 export const KNOWN_LOCAL_PROVIDER_IDS: ReadonlySet<string> = new Set(
@@ -528,7 +552,13 @@ export async function discoverKnownLocalProviders(): Promise<RuntimeProviderInpu
   clearLoginShellPathCache();
   const now = Date.now();
   const results = await Promise.all(KNOWN_LOCAL_PROVIDER_CANDIDATES.map(async (item) => {
-    const resolvedPath = resolveExecutable(item.command, item.extraPaths);
+    let resolvedPath = resolveExecutable(item.command, item.extraPaths);
+    if (!resolvedPath && item.fallbackCommands) {
+      for (const alt of item.fallbackCommands) {
+        resolvedPath = resolveExecutable(alt, extraPathsForCommand(alt, item.preset));
+        if (resolvedPath) break;
+      }
+    }
     if (!resolvedPath) return null;
     const version = await runVersionProbe(resolvedPath);
     const defaults = BUILTIN_CLI_PRESETS[item.preset];
@@ -1135,7 +1165,7 @@ export async function discoverRuntimeModels(
     providerId: provider.id,
     source: "none",
     models: [],
-    note: "该 CLI 未公开模型列表接口，可直接输入自定义模型名或留空沿用默认。",
+    note: catalogEntry?.modelHint || "该 CLI 未公开模型列表接口，可直接输入自定义模型名或留空沿用默认。",
   };
 }
 
@@ -1355,7 +1385,7 @@ export function buildCliProcessArgs(params: {
     if (
       provider.preset === "claude" || exeName === "claude"
       || provider.preset === "cursor" || exeName === "cursor-agent"
-      || provider.preset === "codebuddy" || exeName === "codebuddy"
+      || provider.preset === "codebuddy" || exeName === "codebuddy" || exeName === "cbc" || exeName === "codebuddy-code"
       || provider.preset === "pi" || exeName === "pi"
       || provider.preset === "aider" || exeName === "aider"
     ) {

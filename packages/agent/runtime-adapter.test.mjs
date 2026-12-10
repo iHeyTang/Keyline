@@ -14,7 +14,7 @@ import {
   probeCodexAppServerModels,
   resolveAcpLaunchArgs,
 } from "./runtime-adapter.ts";
-import { RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
+import { RUNTIME_ENGINE_CATALOG, findRuntimeCatalogEntry } from "./runtime-catalog.ts";
 import { parseStructuredCliLine } from "./execution-trace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
@@ -476,7 +476,12 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "qwen"));
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "kimi"));
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "codebuddy"));
+  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "doubao"));
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "trae"));
+  assert.equal(findRuntimeCatalogEntry({ name: "WorkBuddy CLI" })?.preset, "codebuddy");
+  assert.equal(findRuntimeCatalogEntry({ command: "/usr/local/bin/cbc" })?.preset, "codebuddy");
+  assert.equal(findRuntimeCatalogEntry({ name: "豆包工作" })?.preset, "doubao");
+  assert.equal(findRuntimeCatalogEntry({ command: "doubao" })?.preset, "doubao");
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "qoder"));
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "iflow"));
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "global" && e.preset === "cursor"));
@@ -545,6 +550,25 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+
+  // Doubao CLI (豆包工作): -p prompt + --resume sessionId -p prompt
+  const doubaoFresh = buildCliProcessArgs({
+    executable: "/usr/local/bin/doubao",
+    provider: { preset: "doubao", command: "/usr/local/bin/doubao" },
+    cfg: BUILTIN_CLI_PRESETS.doubao.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+  });
+  assert.deepEqual(doubaoFresh, ["-p", SAMPLE_VARS.prompt]);
+
+  const doubaoResume = buildCliProcessArgs({
+    executable: "/usr/local/bin/doubao",
+    provider: { preset: "doubao", command: "/usr/local/bin/doubao" },
+    cfg: BUILTIN_CLI_PRESETS.doubao.config,
+    vars: SAMPLE_VARS,
+    useResume: true,
+  });
+  assert.deepEqual(doubaoResume, ["--resume", SAMPLE_VARS.sessionId, "-p", SAMPLE_VARS.prompt]);
 
   // Droid, Qoder, Pi, Aider presets
   const droidArgs = buildCliProcessArgs({

@@ -21,7 +21,8 @@ export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind
   if (/^GitHub\s+Copilot\s+CLI$/i.test(trimmed)) return "Copilot CLI";
   if (/^Qwen\s+Code\s+CLI$/i.test(trimmed)) return "Qwen Code";
   if (/^Kimi\s+Code\s+CLI$/i.test(trimmed)) return "Kimi CLI";
-  if (/^CodeBuddy\s+CLI$/i.test(trimmed)) return "CodeBuddy";
+  if (/^CodeBuddy(?:\s*\/\s*WorkBuddy)?\s+CLI$/i.test(trimmed)) return "CodeBuddy / WorkBuddy";
+  if (/^Doubao\s+CLI$/i.test(trimmed)) return "豆包工作";
   if (/^Trae\s+CLI$/i.test(trimmed)) return "Trae";
   if (/^Qoder\s+CLI$/i.test(trimmed)) return "Qoder";
   if (/^iFlow\s+CLI$/i.test(trimmed)) return "iFlow 心流";

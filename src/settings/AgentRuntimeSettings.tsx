@@ -98,6 +98,7 @@ export default function AgentRuntimeSettings() {
         entry.shortName,
         entry.vendor,
         entry.command,
+        ...(entry.fallbackCommands ?? []),
         entry.preset,
         entry.description,
       ].join(" ").toLowerCase().includes(q);
@@ -271,7 +272,7 @@ export default function AgentRuntimeSettings() {
       <SettingsGroup title="已接入的本地引擎">
         <SettingsRow
           label="自动探测本机引擎"
-          tooltip={`自动扫描 ${RUNTIME_ENGINE_CATALOG.length} 款主流 Agent CLI 与 ACP 引擎（Codex、Claude Code、Gemini、Cursor、Copilot、OpenCode、DeepSeek、Qwen、Kimi、CodeBuddy、Trae、Qoder、iFlow 等），免额外 API Key。`}
+          tooltip={`自动扫描 ${RUNTIME_ENGINE_CATALOG.length} 款主流 Agent CLI 与 ACP 引擎（Codex、Claude Code、Gemini、Cursor、Copilot、OpenCode、DeepSeek、Qwen、Kimi、CodeBuddy / WorkBuddy、豆包工作、Trae、Qoder、iFlow 等），免额外 API Key。`}
         >
           <div className="settings-inline-controls">
             <Button variant="capsule" disabled={busy} onClick={() => { void discover(); }}>
