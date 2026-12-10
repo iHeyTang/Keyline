@@ -763,6 +763,11 @@ export function Launcher() {
 
   const launchToolInCenter = useCallback(async (tool: ToolRegistryRecord) => {
     try {
+      if (tool.sourceKind !== "builtin") {
+        await openDesk({ toolId: tool.id });
+        dismiss();
+        return;
+      }
       const [ext] = await loadRegisteredExtensions(tool.id);
       if (ext) {
         const launch = await openExtensionWithInput(ext, { query: "" }).pinnedLaunch();
@@ -779,7 +784,7 @@ export function Launcher() {
     } catch (failure) {
       setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开扩展工具。" });
     }
-  }, [dismiss]);
+  }, [dismiss, openDesk]);
 
   const popOutToolWindow = useCallback(async (tool: ToolRegistryRecord) => {
     try {

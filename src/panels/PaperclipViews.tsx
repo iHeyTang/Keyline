@@ -4,9 +4,10 @@ import { Button, CapsuleSelect, Switch } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
-  AgentProfile, ApprovalRequest, DecisionOption,
-  MatterPhase, MatterSummary, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskSchedule,
+  AgentProfile, ApprovalRequest, DecisionOption, FolderWatcher,
+  MatterPhase, MatterSummary, QuickAction, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
+import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
 import { AiPreferences, ContextPreferences } from "../settings/Preferences";
@@ -283,6 +284,9 @@ export function TasksView({
   matters,
   agents,
   schedules,
+  watchers = [],
+  playbooks = [],
+  connectors = [],
   approvals,
   agentFilter = "all",
   onAgentFilterChange,
@@ -294,10 +298,18 @@ export function TasksView({
   onRunScheduleNow,
   onToggleSchedule,
   onDeleteSchedule,
+  onCreateWatcher,
+  onEditWatcher,
+  onToggleWatcher,
+  onDeleteWatcher,
+  onScanWatcherNow,
 }: {
   matters: MatterSummary[];
   agents: AgentProfile[];
   schedules: TaskSchedule[];
+  watchers?: FolderWatcher[];
+  playbooks?: QuickAction[];
+  connectors?: PartnerConnectorRecord[];
   approvals: ApprovalRequest[];
   agentFilter?: string;
   onAgentFilterChange?: (agentId: string) => void;
@@ -309,6 +321,11 @@ export function TasksView({
   onRunScheduleNow?: (scheduleId: string) => Promise<void> | void;
   onToggleSchedule: (scheduleId: string, enabled: boolean) => void;
   onDeleteSchedule: (scheduleId: string) => void;
+  onCreateWatcher?: () => void;
+  onEditWatcher?: (watcher: FolderWatcher) => void;
+  onToggleWatcher?: (watcherId: string, enabled: boolean) => void;
+  onDeleteWatcher?: (watcherId: string) => void;
+  onScanWatcherNow?: (watcherId: string) => Promise<void> | void;
 }) {
   const [phaseFilter, setPhaseFilter] = useState<"all" | "active" | "completed" | "scheduled">("all");
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
@@ -317,6 +334,7 @@ export function TasksView({
   const [scheduleHistoryMap, setScheduleHistoryMap] = useState<Record<string, ScheduleRunHistoryItem[]>>({});
   const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
+  const [scanningWatcherId, setScanningWatcherId] = useState<string | null>(null);
 
   const toggleScheduleHistory = (scheduleId: string) => {
     if (expandedScheduleId === scheduleId) {
@@ -386,6 +404,17 @@ export function TasksView({
     return schedules.filter((s) => s.targetAgentId === effectiveAgentFilter);
   }, [schedules, effectiveAgentFilter]);
 
+  const filteredWatchers = useMemo(() => {
+    if (effectiveAgentFilter === "all") return watchers;
+    return watchers.filter((w) => w.targetAgentId === effectiveAgentFilter);
+  }, [watchers, effectiveAgentFilter]);
+
+  const playbooksById = useMemo(() => new Map(playbooks.map((p) => [p.id, p])), [playbooks]);
+  const connectorsByBindingId = useMemo(
+    () => new Map(connectors.map((c) => [c.binding.id, c])),
+    [connectors],
+  );
+
   const filteredApprovals = useMemo(() => {
     if (effectiveAgentFilter === "all") return approvals;
     return approvals.filter((ap) => ap.agentId === effectiveAgentFilter);
@@ -407,7 +436,12 @@ export function TasksView({
       <DeskHeader
         title="任务"
         actions={phaseFilter === "scheduled" ? (
-          <Button variant="glass" onClick={onCreateSchedule}>+ 新建定时任务</Button>
+          <div className="pp-header-action-group">
+            {onCreateWatcher && (
+              <Button variant="glass" onClick={onCreateWatcher}>+ 文件夹监听</Button>
+            )}
+            <Button variant="glass" onClick={onCreateSchedule}>+ 新建定时任务</Button>
+          </div>
         ) : (
           <Button variant="glass" onClick={() => onCreateTask(activeFilterAgent?.id)}>+ 新建任务</Button>
         )}
@@ -421,7 +455,7 @@ export function TasksView({
               ["all", "全部", 0],
               ["active", "进行中", activeCount],
               ["completed", "已完成", 0],
-              ["scheduled", "定时任务", filteredSchedules.length],
+              ["scheduled", "定时与自动", filteredSchedules.length + filteredWatchers.length],
             ] as const).map(([key, label, count]) => (
               <button
                 key={key}
@@ -459,120 +493,254 @@ export function TasksView({
         {/* Main Scroll Area */}
         {phaseFilter === "scheduled" ? (
           <div className="pp-scroll">
-            <div className="pp-scroll-centered">
-              {filteredSchedules.length === 0 ? (
-                <div className="pp-empty-note">
-                  {activeFilterAgent ? (
-                    <>
-                      <span>「{activeFilterAgent.name}」暂无定时任务。</span>
-                      <button type="button" className="pp-text-link pp-empty-note-action" onClick={() => setCurrentAgentFilter("all")}>
-                        查看全部伙伴
-                      </button>
-                    </>
-                  ) : (
-                    "暂无定时任务。点击右上角「+ 新建定时任务」配置例行自动执行。"
-                  )}
+            <div className="pp-scroll-centered pp-automation-stack">
+              <div className="pp-automation-section">
+                <div className="pp-automation-head">
+                  <div>
+                    <h3 className="pp-automation-title">定时计划</h3>
+                    <p className="pp-automation-desc">按周期自动唤醒伙伴，可绑定 /Playbook、仅在有变化时提醒并推送到飞书或钉钉。</p>
+                  </div>
                 </div>
-              ) : (
-                <div className="pp-section-card">
-                  {filteredSchedules.map((s) => {
-                    const target = s.targetAgentId ? agentsById.get(s.targetAgentId) : undefined;
-                    const historyOpen = expandedScheduleId === s.id;
-                    const historyItems = scheduleHistoryMap[s.id] ?? [];
-                    const isHistoryLoading = loadingHistoryId === s.id;
-                    const isRunningNow = runningScheduleId === s.id;
-                    return (
-                      <div key={s.id} className="pp-schedule-row-group">
-                        <div className="pp-list-row">
-                          <div className="pp-row-lead">
-                            <span className="pp-dot" data-state={s.enabled ? "ready" : "offline"} />
-                            <div className="pp-row-copy">
-                              <span className="pp-row-title">{s.title}</span>
-                              <span className="pp-row-sub">
-                                {describeScheduleRule(s)} · {target ? target.name : "自动指派"}
-                                {s.enabled && s.nextAt ? ` · 下次 ${formatNextRunLabel(s.nextAt)}` : " · 已暂停"}
-                              </span>
+                {filteredSchedules.length === 0 ? (
+                  <div className="pp-empty-note">
+                    {activeFilterAgent ? (
+                      <>
+                        <span>「{activeFilterAgent.name}」暂无定时任务。</span>
+                        <button type="button" className="pp-text-link pp-empty-note-action" onClick={() => setCurrentAgentFilter("all")}>
+                          查看全部伙伴
+                        </button>
+                      </>
+                    ) : (
+                      "暂无定时任务。点击右上角「+ 新建定时任务」配置例行自动执行。"
+                    )}
+                  </div>
+                ) : (
+                  <div className="pp-section-card">
+                    {filteredSchedules.map((s) => {
+                      const target = s.targetAgentId ? agentsById.get(s.targetAgentId) : undefined;
+                      const linkedPlaybook = s.playbookId ? playbooksById.get(s.playbookId) : undefined;
+                      const linkedConnector = s.notifyConnectorBindingId
+                        ? connectorsByBindingId.get(s.notifyConnectorBindingId)
+                        : undefined;
+                      const historyOpen = expandedScheduleId === s.id;
+                      const historyItems = scheduleHistoryMap[s.id] ?? [];
+                      const isHistoryLoading = loadingHistoryId === s.id;
+                      const isRunningNow = runningScheduleId === s.id;
+                      return (
+                        <div key={s.id} className="pp-schedule-row-group">
+                          <div className="pp-list-row">
+                            <div className="pp-row-lead">
+                              <span className="pp-dot" data-state={s.enabled ? "ready" : "offline"} />
+                              <div className="pp-row-copy">
+                                <span className="pp-row-title-line">
+                                  <span className="pp-row-title">{s.title}</span>
+                                  {linkedPlaybook && (
+                                    <span className="pp-auto-badge">
+                                      /{linkedPlaybook.slashSlug || linkedPlaybook.title}
+                                    </span>
+                                  )}
+                                  {linkedConnector && (
+                                    <span className="pp-auto-badge">
+                                      推送 · {linkedConnector.endpoint.label}
+                                    </span>
+                                  )}
+                                  {s.onlyNotifyOnChange && (
+                                    <span className="pp-auto-badge">仅变化提醒</span>
+                                  )}
+                                </span>
+                                <span className="pp-row-sub">
+                                  {describeScheduleRule(s)} · {target ? target.name : "自动指派"}
+                                  {s.enabled && s.nextAt ? ` · 下次 ${formatNextRunLabel(s.nextAt)}` : " · 已暂停"}
+                                  {s.lastSkippedUnchangedAt ? " · 最近一次无变化已静默" : ""}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="pp-row-trail">
+                              {onRunScheduleNow && (
+                                <button
+                                  type="button"
+                                  className="pp-text-link"
+                                  disabled={isRunningNow}
+                                  onClick={() => {
+                                    setRunningScheduleId(s.id);
+                                    void Promise.resolve(onRunScheduleNow(s.id))
+                                      .finally(() => setRunningScheduleId((curr) => (curr === s.id ? null : curr)));
+                                  }}
+                                >
+                                  {isRunningNow ? "派发中…" : "立即试跑"}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="pp-text-link"
+                                onClick={() => toggleScheduleHistory(s.id)}
+                              >
+                                {historyOpen ? "收起记录" : "记录"}
+                              </button>
+                              {onEditSchedule && (
+                                <button
+                                  type="button"
+                                  className="pp-text-link"
+                                  onClick={() => onEditSchedule(s)}
+                                >
+                                  编辑
+                                </button>
+                              )}
+                              <Switch checked={s.enabled} aria-label={`启停 ${s.title}`}
+                                onChange={(e) => onToggleSchedule(s.id, e.target.checked)} />
+                              <button type="button" className="pp-text-link" data-destructive="true"
+                                onClick={() => onDeleteSchedule(s.id)}>删除</button>
                             </div>
                           </div>
-                          <div className="pp-row-trail">
-                            {onRunScheduleNow && (
-                              <button
-                                type="button"
-                                className="pp-text-link"
-                                disabled={isRunningNow}
-                                onClick={() => {
-                                  setRunningScheduleId(s.id);
-                                  void Promise.resolve(onRunScheduleNow(s.id))
-                                    .finally(() => setRunningScheduleId((curr) => (curr === s.id ? null : curr)));
-                                }}
-                              >
-                                {isRunningNow ? "派发中…" : "立即试跑"}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="pp-text-link"
-                              onClick={() => toggleScheduleHistory(s.id)}
-                            >
-                              {historyOpen ? "收起记录" : "记录"}
-                            </button>
-                            {onEditSchedule && (
-                              <button
-                                type="button"
-                                className="pp-text-link"
-                                onClick={() => onEditSchedule(s)}
-                              >
-                                编辑
-                              </button>
-                            )}
-                            <Switch checked={s.enabled} aria-label={`启停 ${s.title}`}
-                              onChange={(e) => onToggleSchedule(s.id, e.target.checked)} />
-                            <button type="button" className="pp-text-link" data-destructive="true"
-                              onClick={() => onDeleteSchedule(s.id)}>删除</button>
+                          {historyOpen && (
+                            <div className="pp-schedule-history">
+                              {isHistoryLoading ? (
+                                <div className="pp-schedule-history-empty">正在读取执行记录…</div>
+                              ) : historyItems.length === 0 ? (
+                                <div className="pp-schedule-history-empty">
+                                  暂无执行记录，可点击「立即试跑」验证效果。
+                                </div>
+                              ) : (
+                                historyItems.map((item) => {
+                                  const phaseInfo = item.matterPhase
+                                    ? MATTER_PHASE_META[item.matterPhase]
+                                    : undefined;
+                                  const tone = phaseInfo?.tone
+                                    ?? (item.status === "completed" ? "ready" : item.status === "failed" ? "error" : item.status === "running" ? "busy" : "muted");
+                                  const statusLabel = phaseInfo?.label
+                                    ?? (item.status === "completed" ? "已完成" : item.status === "failed" ? "失败" : item.status === "running" ? "执行中" : "已停止");
+                                  return (
+                                    <button
+                                      key={item.id}
+                                      type="button"
+                                      className="pp-schedule-history-row"
+                                      onClick={() => onOpenMatterXray(item.id)}
+                                    >
+                                      <span className="pp-dot" data-state={tone === "muted" ? "offline" : tone} />
+                                      <span className="pp-schedule-history-time pp-mono">
+                                        {new Date(item.scheduledAt ?? item.createdAt).toLocaleString("zh-CN")}
+                                      </span>
+                                      <span className="pp-schedule-history-status">{statusLabel}</span>
+                                      {item.error && <span className="pp-schedule-history-err">{item.error}</span>}
+                                      <span className="pp-schedule-history-open">查看详情 →</span>
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="pp-automation-section">
+                <div className="pp-automation-head">
+                  <div>
+                    <h3 className="pp-automation-title">文件夹自动监听</h3>
+                    <p className="pp-automation-desc">监控本地目录（如发票、合同或下载文件夹），新文件落地即自动交给伙伴处理并汇报。</p>
+                  </div>
+                  {onCreateWatcher && (
+                    <button type="button" className="pp-text-link" onClick={onCreateWatcher}>
+                      + 新建监听
+                    </button>
+                  )}
+                </div>
+                {filteredWatchers.length === 0 ? (
+                  <div className="pp-empty-note">
+                    暂无文件夹监听规则。开启后仅处理新增文件，不会重复扫描历史旧文件。
+                  </div>
+                ) : (
+                  <div className="pp-section-card">
+                    {filteredWatchers.map((w) => {
+                      const target = w.targetAgentId ? agentsById.get(w.targetAgentId) : undefined;
+                      const linkedPlaybook = w.playbookId ? playbooksById.get(w.playbookId) : undefined;
+                      const linkedConnector = w.notifyConnectorBindingId
+                        ? connectorsByBindingId.get(w.notifyConnectorBindingId)
+                        : undefined;
+                      const isScanning = scanningWatcherId === w.id;
+                      const extLabel = w.extensions.length > 0 ? w.extensions.join(" ") : "全部文件";
+                      return (
+                        <div key={w.id} className="pp-schedule-row-group">
+                          <div className="pp-list-row">
+                            <div className="pp-row-lead">
+                              <span className="pp-dot" data-state={w.enabled ? "ready" : "offline"} />
+                              <div className="pp-row-copy">
+                                <span className="pp-row-title-line">
+                                  <span className="pp-row-title">{w.title}</span>
+                                  <span className="pp-auto-badge">{extLabel}</span>
+                                  {linkedPlaybook && (
+                                    <span className="pp-auto-badge">
+                                      /{linkedPlaybook.slashSlug || linkedPlaybook.title}
+                                    </span>
+                                  )}
+                                  {linkedConnector && (
+                                    <span className="pp-auto-badge">
+                                      推送 · {linkedConnector.endpoint.label}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="pp-row-sub">
+                                  <span className="pp-mono">{w.folderPath}</span>
+                                  {" · "}
+                                  {target ? target.name : "总秘书"}
+                                  {w.triggerCount > 0
+                                    ? ` · 已自动处理 ${w.triggerCount} 个文件${w.lastFileName ? `（最近：${w.lastFileName}）` : ""}`
+                                    : w.enabled ? " · 监听中，等待新文件" : " · 已暂停"}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="pp-row-trail">
+                              {onScanWatcherNow && w.enabled && (
+                                <button
+                                  type="button"
+                                  className="pp-text-link"
+                                  disabled={isScanning}
+                                  onClick={() => {
+                                    setScanningWatcherId(w.id);
+                                    void Promise.resolve(onScanWatcherNow(w.id))
+                                      .finally(() => setScanningWatcherId((curr) => (curr === w.id ? null : curr)));
+                                  }}
+                                >
+                                  {isScanning ? "扫描中…" : "立即扫描"}
+                                </button>
+                              )}
+                              {onEditWatcher && (
+                                <button
+                                  type="button"
+                                  className="pp-text-link"
+                                  onClick={() => onEditWatcher(w)}
+                                >
+                                  编辑
+                                </button>
+                              )}
+                              {onToggleWatcher && (
+                                <Switch
+                                  checked={w.enabled}
+                                  aria-label={`启停监听 ${w.title}`}
+                                  onChange={(e) => onToggleWatcher(w.id, e.target.checked)}
+                                />
+                              )}
+                              {onDeleteWatcher && (
+                                <button
+                                  type="button"
+                                  className="pp-text-link"
+                                  data-destructive="true"
+                                  onClick={() => onDeleteWatcher(w.id)}
+                                >
+                                  删除
+                                </button>
+                              )}
+                            </div>
                           </div>
                         </div>
-                        {historyOpen && (
-                          <div className="pp-schedule-history">
-                            {isHistoryLoading ? (
-                              <div className="pp-schedule-history-empty">正在读取执行记录…</div>
-                            ) : historyItems.length === 0 ? (
-                              <div className="pp-schedule-history-empty">
-                                暂无执行记录，可点击「立即试跑」验证效果。
-                              </div>
-                            ) : (
-                              historyItems.map((item) => {
-                                const phaseInfo = item.matterPhase
-                                  ? MATTER_PHASE_META[item.matterPhase]
-                                  : undefined;
-                                const tone = phaseInfo?.tone
-                                  ?? (item.status === "completed" ? "ready" : item.status === "failed" ? "error" : item.status === "running" ? "busy" : "muted");
-                                const statusLabel = phaseInfo?.label
-                                  ?? (item.status === "completed" ? "已完成" : item.status === "failed" ? "失败" : item.status === "running" ? "执行中" : "已停止");
-                                return (
-                                  <button
-                                    key={item.id}
-                                    type="button"
-                                    className="pp-schedule-history-row"
-                                    onClick={() => onOpenMatterXray(item.id)}
-                                  >
-                                    <span className="pp-dot" data-state={tone === "muted" ? "offline" : tone} />
-                                    <span className="pp-schedule-history-time pp-mono">
-                                      {new Date(item.scheduledAt ?? item.createdAt).toLocaleString("zh-CN")}
-                                    </span>
-                                    <span className="pp-schedule-history-status">{statusLabel}</span>
-                                    {item.error && <span className="pp-schedule-history-err">{item.error}</span>}
-                                    <span className="pp-schedule-history-open">查看详情 →</span>
-                                  </button>
-                                );
-                              })
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         ) : (

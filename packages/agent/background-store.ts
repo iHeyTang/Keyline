@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
-  type BackgroundTask, type MatterPhase, type RunStatus, type ScheduleWorkflowMode,
+  type BackgroundTask, type FolderWatcher, type FolderWatcherInput, type MatterPhase, type RunStatus, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
 
@@ -68,7 +68,9 @@ type TaskRow = Omit<BackgroundTask,
 };
 
 type ScheduleRow = Omit<TaskSchedule,
-  "orgId" | "enabled" | "nextAt" | "channelId" | "targetAgentId" | "workflowMode" | "requireApprovalOnWrite"
+  | "orgId" | "enabled" | "nextAt" | "channelId" | "targetAgentId" | "workflowMode" | "requireApprovalOnWrite"
+  | "playbookId" | "notifyConnectorBindingId" | "notifyExternalChatId" | "onlyNotifyOnChange"
+  | "lastResultHash" | "lastSkippedUnchangedAt"
 > & {
   orgId: string | null;
   enabled: number;
@@ -77,6 +79,32 @@ type ScheduleRow = Omit<TaskSchedule,
   targetAgentId: string | null;
   workflowMode: ScheduleWorkflowMode | null;
   requireApprovalOnWrite: number | null;
+  playbookId: string | null;
+  notifyConnectorBindingId: string | null;
+  notifyExternalChatId: string | null;
+  onlyNotifyOnChange: number | null;
+  lastResultHash: string | null;
+  lastSkippedUnchangedAt: number | null;
+};
+
+type WatcherRow = {
+  id: string;
+  orgId: string | null;
+  title: string;
+  folderPath: string;
+  extensionsJson: string;
+  promptTemplate: string;
+  playbookId: string | null;
+  targetAgentId: string | null;
+  channelId: string | null;
+  notifyConnectorBindingId: string | null;
+  notifyExternalChatId: string | null;
+  enabled: number;
+  triggerCount: number;
+  lastTriggeredAt: number | null;
+  lastFileName: string | null;
+  createdAt: number;
+  updatedAt: number;
 };
 
 const DISCUSSION_ONLY = "(background_tasks.mode IS 'foreground' AND substr(background_tasks.request_id, 1, 6) = 'topic:')";
@@ -105,7 +133,17 @@ const HAS_VISIBLE_WORK = `NOT (
 const scheduleColumns = `id, org_id AS orgId, title, text, starts_at AS startsAt, time_zone AS timeZone, cadence, enabled,
   channel_id AS channelId, target_agent_id AS targetAgentId, workflow_mode AS workflowMode,
   require_approval_on_write AS requireApprovalOnWrite,
+  playbook_id AS playbookId, notify_connector_binding_id AS notifyConnectorBindingId,
+  notify_external_chat_id AS notifyExternalChatId, only_notify_on_change AS onlyNotifyOnChange,
+  last_result_hash AS lastResultHash, last_skipped_unchanged_at AS lastSkippedUnchangedAt,
   next_at AS nextAt, created_at AS createdAt, updated_at AS updatedAt`;
+
+const watcherColumns = `id, org_id AS orgId, title, folder_path AS folderPath,
+  extensions_json AS extensionsJson, prompt_template AS promptTemplate,
+  playbook_id AS playbookId, target_agent_id AS targetAgentId, channel_id AS channelId,
+  notify_connector_binding_id AS notifyConnectorBindingId, notify_external_chat_id AS notifyExternalChatId,
+  enabled, trigger_count AS triggerCount, last_triggered_at AS lastTriggeredAt,
+  last_file_name AS lastFileName, created_at AS createdAt, updated_at AS updatedAt`;
 
 function parseStringList(raw: string | null): string[] {
   if (!raw) return [];
@@ -163,7 +201,9 @@ function taskFromRow({
 }
 
 function scheduleFromRow({
-  orgId, enabled, nextAt, channelId, targetAgentId, workflowMode, requireApprovalOnWrite, ...schedule
+  orgId, enabled, nextAt, channelId, targetAgentId, workflowMode, requireApprovalOnWrite,
+  playbookId, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
+  lastResultHash, lastSkippedUnchangedAt, ...schedule
 }: ScheduleRow): TaskSchedule {
   return {
     ...schedule,
@@ -173,7 +213,35 @@ function scheduleFromRow({
     ...(targetAgentId ? { targetAgentId } : {}),
     ...(workflowMode ? { workflowMode } : {}),
     ...(requireApprovalOnWrite !== null ? { requireApprovalOnWrite: Boolean(requireApprovalOnWrite) } : {}),
+    ...(playbookId ? { playbookId } : {}),
+    ...(notifyConnectorBindingId ? { notifyConnectorBindingId } : {}),
+    ...(notifyExternalChatId ? { notifyExternalChatId } : {}),
+    ...(onlyNotifyOnChange ? { onlyNotifyOnChange: true } : {}),
+    ...(lastResultHash ? { lastResultHash } : {}),
+    ...(lastSkippedUnchangedAt !== null ? { lastSkippedUnchangedAt } : {}),
     ...(nextAt !== null ? { nextAt } : {}),
+  };
+}
+
+function watcherFromRow(row: WatcherRow): FolderWatcher {
+  return {
+    id: row.id,
+    ...(row.orgId ? { orgId: row.orgId } : {}),
+    title: row.title,
+    folderPath: row.folderPath,
+    extensions: parseStringList(row.extensionsJson),
+    promptTemplate: row.promptTemplate,
+    ...(row.playbookId ? { playbookId: row.playbookId } : {}),
+    ...(row.targetAgentId ? { targetAgentId: row.targetAgentId } : {}),
+    ...(row.channelId ? { channelId: row.channelId } : {}),
+    ...(row.notifyConnectorBindingId ? { notifyConnectorBindingId: row.notifyConnectorBindingId } : {}),
+    ...(row.notifyExternalChatId ? { notifyExternalChatId: row.notifyExternalChatId } : {}),
+    enabled: Boolean(row.enabled),
+    triggerCount: Number(row.triggerCount ?? 0),
+    ...(row.lastTriggeredAt !== null ? { lastTriggeredAt: row.lastTriggeredAt } : {}),
+    ...(row.lastFileName ? { lastFileName: row.lastFileName } : {}),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
   };
 }
 
@@ -339,10 +407,39 @@ export class BackgroundStore {
       ["workflow_mode", "TEXT NOT NULL DEFAULT 'single'"],
       ["require_approval_on_write", "INTEGER NOT NULL DEFAULT 1"],
       ["org_id", "TEXT"],
+      ["playbook_id", "TEXT"],
+      ["notify_connector_binding_id", "TEXT"],
+      ["notify_external_chat_id", "TEXT"],
+      ["only_notify_on_change", "INTEGER NOT NULL DEFAULT 0"],
+      ["last_result_hash", "TEXT"],
+      ["last_skipped_unchanged_at", "INTEGER"],
     ];
     for (const [col, def] of scheduleV2Columns) {
       if (!scheduleCols.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE task_schedules ADD COLUMN ${col} ${def}`);
     }
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS folder_watchers (
+        id TEXT PRIMARY KEY,
+        org_id TEXT,
+        title TEXT NOT NULL,
+        folder_path TEXT NOT NULL,
+        extensions_json TEXT NOT NULL DEFAULT '[]',
+        prompt_template TEXT NOT NULL,
+        playbook_id TEXT,
+        target_agent_id TEXT,
+        channel_id TEXT,
+        notify_connector_binding_id TEXT,
+        notify_external_chat_id TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        processed_files_json TEXT NOT NULL DEFAULT '{}',
+        trigger_count INTEGER NOT NULL DEFAULT 0,
+        last_triggered_at INTEGER,
+        last_file_name TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS folder_watchers_org_idx ON folder_watchers(org_id, enabled, updated_at DESC);
+    `);
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS background_tasks_org_idx ON background_tasks(org_id, task_kind, updated_at DESC);
       CREATE INDEX IF NOT EXISTS background_tasks_channel_idx ON background_tasks(channel_id, status, updated_at);
@@ -911,12 +1008,19 @@ export class BackgroundStore {
     const initialNextAt = cadence === "weekdays" && startsAt > at
       ? (occurrences(input, at).nextAt ?? startsAt)
       : startsAt;
+    const playbookId = input.playbookId?.trim() || null;
+    const notifyConnectorBindingId = input.notifyConnectorBindingId?.trim() || null;
+    const notifyExternalChatId = input.notifyExternalChatId?.trim() || null;
+    const onlyNotifyOnChange = input.onlyNotifyOnChange === true ? 1 : 0;
     this.db.prepare(`INSERT INTO task_schedules
       (id, org_id, request_id, title, text, starts_at, time_zone, cadence, enabled, next_at,
-       channel_id, target_agent_id, workflow_mode, require_approval_on_write, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
+       channel_id, target_agent_id, workflow_mode, require_approval_on_write,
+       playbook_id, notify_connector_binding_id, notify_external_chat_id, only_notify_on_change,
+       created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
       .run(randomUUID(), resolvedOrgId, requestId, title, text, startsAt, timeZone, cadence, initialNextAt,
-        channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite), at, at);
+        channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
+        playbookId, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange, at, at);
     const row = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE request_id = ?`).get(requestId) as ScheduleRow;
     return scheduleFromRow(row);
   }
@@ -956,13 +1060,183 @@ export class BackgroundStore {
     const targetAgentId = input.targetAgentId !== undefined ? input.targetAgentId : schedule.targetAgentId;
     const workflowMode = input.workflowMode ?? schedule.workflowMode ?? "single";
     const requireApprovalOnWrite = input.requireApprovalOnWrite ?? schedule.requireApprovalOnWrite ?? true;
+    const playbookId = input.playbookId !== undefined
+      ? (input.playbookId?.trim() || null)
+      : (schedule.playbookId ?? null);
+    const notifyConnectorBindingId = input.notifyConnectorBindingId !== undefined
+      ? (input.notifyConnectorBindingId?.trim() || null)
+      : (schedule.notifyConnectorBindingId ?? null);
+    const notifyExternalChatId = input.notifyExternalChatId !== undefined
+      ? (input.notifyExternalChatId?.trim() || null)
+      : (schedule.notifyExternalChatId ?? null);
+    const onlyNotifyOnChange = input.onlyNotifyOnChange !== undefined
+      ? Number(Boolean(input.onlyNotifyOnChange))
+      : Number(Boolean(schedule.onlyNotifyOnChange));
     this.db.prepare(`UPDATE task_schedules SET title = ?, text = ?, starts_at = ?, time_zone = ?, cadence = ?,
       channel_id = ?, target_agent_id = ?, workflow_mode = ?, require_approval_on_write = ?,
+      playbook_id = ?, notify_connector_binding_id = ?, notify_external_chat_id = ?, only_notify_on_change = ?,
       next_at = ?, updated_at = ? WHERE id = ?`)
       .run(input.title, input.text, input.startsAt, input.timeZone, input.cadence,
         channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
+        playbookId, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
         nextAt ?? null, at, id);
     return this.schedule(id);
+  }
+
+  recordScheduleResultFingerprint(id: string, hash: string, skippedUnchanged: boolean, at: number) {
+    if (skippedUnchanged) {
+      this.db.prepare("UPDATE task_schedules SET last_skipped_unchanged_at = ?, updated_at = ? WHERE id = ?")
+        .run(at, at, id);
+    } else {
+      this.db.prepare("UPDATE task_schedules SET last_result_hash = ?, updated_at = ? WHERE id = ?")
+        .run(hash, at, id);
+    }
+  }
+
+  listWatchers(orgId?: string, enabledOnly = false): FolderWatcher[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (orgId) {
+      clauses.push("(org_id = ? OR org_id IS NULL)");
+      params.push(orgId);
+    }
+    if (enabledOnly) {
+      clauses.push("enabled = 1");
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db.prepare(`SELECT ${watcherColumns} FROM folder_watchers ${where} ORDER BY created_at DESC`)
+      .all(...params) as unknown as WatcherRow[];
+    return rows.map(watcherFromRow);
+  }
+
+  watcher(id: string): FolderWatcher {
+    const row = this.db.prepare(`SELECT ${watcherColumns} FROM folder_watchers WHERE id = ?`)
+      .get(id) as WatcherRow | undefined;
+    if (!row) throw new Error("找不到这项文件夹监听规则。");
+    return watcherFromRow(row);
+  }
+
+  createWatcher(input: FolderWatcherInput, at: number): FolderWatcher {
+    const count = this.db.prepare("SELECT count(*) AS count FROM folder_watchers").get();
+    if (Number(count?.count ?? 0) >= 32) throw new Error("文件夹监听规则已达上限（最多 32 条）。");
+    const id = `watch:${randomUUID().slice(0, 12)}`;
+    const exts = (input.extensions ?? [])
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+      .map((s) => (s.startsWith(".") ? s : `.${s}`));
+    this.db.prepare(`INSERT INTO folder_watchers
+      (id, org_id, title, folder_path, extensions_json, prompt_template, playbook_id,
+       target_agent_id, channel_id, notify_connector_binding_id, notify_external_chat_id,
+       enabled, processed_files_json, trigger_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', 0, ?, ?)`)
+      .run(
+        id,
+        input.orgId?.trim() || null,
+        input.title.trim(),
+        input.folderPath.trim(),
+        JSON.stringify([...new Set(exts)]),
+        (input.promptTemplate ?? "").trim(),
+        input.playbookId?.trim() || null,
+        input.targetAgentId?.trim() || null,
+        input.channelId?.trim() || DEFAULT_CHANNEL_ID,
+        input.notifyConnectorBindingId?.trim() || null,
+        input.notifyExternalChatId?.trim() || null,
+        at,
+        at,
+      );
+    return this.watcher(id);
+  }
+
+  updateWatcher(id: string, input: FolderWatcherInput, at: number): FolderWatcher {
+    const existing = this.watcher(id);
+    const exts = (input.extensions ?? existing.extensions)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+      .map((s) => (s.startsWith(".") ? s : `.${s}`));
+    const folderChanged = existing.folderPath.trim() !== input.folderPath.trim();
+    this.db.prepare(`UPDATE folder_watchers SET
+      title = ?, folder_path = ?, extensions_json = ?, prompt_template = ?,
+      playbook_id = ?, target_agent_id = ?, channel_id = ?,
+      notify_connector_binding_id = ?, notify_external_chat_id = ?,
+      ${folderChanged ? "processed_files_json = '{}'," : ""}
+      updated_at = ?
+      WHERE id = ?`)
+      .run(
+        input.title.trim(),
+        input.folderPath.trim(),
+        JSON.stringify([...new Set(exts)]),
+        (input.promptTemplate ?? "").trim(),
+        input.playbookId !== undefined ? (input.playbookId?.trim() || null) : (existing.playbookId ?? null),
+        input.targetAgentId !== undefined ? (input.targetAgentId?.trim() || null) : (existing.targetAgentId ?? null),
+        input.channelId?.trim() || existing.channelId || DEFAULT_CHANNEL_ID,
+        input.notifyConnectorBindingId !== undefined
+          ? (input.notifyConnectorBindingId?.trim() || null)
+          : (existing.notifyConnectorBindingId ?? null),
+        input.notifyExternalChatId !== undefined
+          ? (input.notifyExternalChatId?.trim() || null)
+          : (existing.notifyExternalChatId ?? null),
+        at,
+        id,
+      );
+    return this.watcher(id);
+  }
+
+  setWatcherEnabled(id: string, enabled: boolean, at: number): FolderWatcher {
+    this.watcher(id);
+    this.db.prepare("UPDATE folder_watchers SET enabled = ?, updated_at = ? WHERE id = ?")
+      .run(Number(enabled), at, id);
+    return this.watcher(id);
+  }
+
+  deleteWatcher(id: string) {
+    const res = this.db.prepare("DELETE FROM folder_watchers WHERE id = ?").run(id);
+    if (res.changes !== 1) throw new Error("找不到这项文件夹监听规则。");
+  }
+
+  taskRequestId(taskId: string): string | undefined {
+    const row = this.db.prepare("SELECT request_id AS requestId FROM background_tasks WHERE id = ?")
+      .get(taskId) as { requestId?: string | null } | undefined;
+    return typeof row?.requestId === "string" ? row.requestId : undefined;
+  }
+
+  isWatcherFileProcessed(id: string, signature: string): boolean {
+    const row = this.db.prepare("SELECT processed_files_json AS json FROM folder_watchers WHERE id = ?")
+      .get(id) as { json?: string } | undefined;
+    if (!row?.json) return false;
+    try {
+      const map = JSON.parse(row.json) as Record<string, number>;
+      return Boolean(map && Object.prototype.hasOwnProperty.call(map, signature));
+    } catch {
+      return false;
+    }
+  }
+
+  markWatcherFileProcessed(id: string, signature: string, fileName: string, countIncrement: boolean, at: number) {
+    const row = this.db.prepare("SELECT processed_files_json AS json, trigger_count AS cnt FROM folder_watchers WHERE id = ?")
+      .get(id) as { json?: string; cnt?: number } | undefined;
+    if (!row) return;
+    let map: Record<string, number> = {};
+    try {
+      const parsed = JSON.parse(row.json ?? "{}");
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        map = parsed as Record<string, number>;
+      }
+    } catch { /* ignore */ }
+    map[signature] = at;
+    const keys = Object.keys(map);
+    if (keys.length > 300) {
+      keys.sort((a, b) => (map[a] ?? 0) - (map[b] ?? 0));
+      for (const old of keys.slice(0, keys.length - 300)) delete map[old];
+    }
+    if (countIncrement) {
+      this.db.prepare(`UPDATE folder_watchers
+        SET processed_files_json = ?, trigger_count = trigger_count + 1, last_triggered_at = ?, last_file_name = ?, updated_at = ?
+        WHERE id = ?`)
+        .run(JSON.stringify(map), at, fileName.slice(0, 180), at, id);
+    } else {
+      this.db.prepare("UPDATE folder_watchers SET processed_files_json = ? WHERE id = ?")
+        .run(JSON.stringify(map), id);
+    }
   }
 
   scheduleHistory(scheduleId: string, limit = 16): BackgroundTask[] {

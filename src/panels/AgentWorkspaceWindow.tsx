@@ -5,15 +5,16 @@ import {
   type CSSProperties, type FormEvent,
 } from "react";
 import {
-  Button, CapsuleSelect, Modal, TextField, Tooltip,
+  Button, CapsuleSelect, Modal, Switch, TextField, Tooltip,
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
-  BackgroundTask, Channel, ExtensionHandoff, InboxItem, LightBrainConfig,
+  BackgroundTask, Channel, ExtensionHandoff, FolderWatcher, InboxItem, LightBrainConfig,
   MailboxMessage, MatterDocument, MatterSummary, MatterXray, Organization,
   QuickAction, QuickActionRunMode, Run, RuntimeProviderRecord, Snapshot, TaskSchedule, TaskScheduleCadence,
-  WorkspaceFileEntry, WorkspaceFileSearchResult,
+  ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
+import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import {
   computeStartsAtFromDraft,
   defaultScheduleDraftTiming,
@@ -55,6 +56,11 @@ import { PartnerAvatar } from "./PartnerAvatar";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
+import {
+  MicroToolRunnerModal,
+  VibeMicroToolCreateModal,
+  type VibeMicroToolSeed,
+} from "./MicroToolModals";
 import {
   PlaybookEditorModal,
   PlaybookRunParamsModal,
@@ -115,6 +121,9 @@ interface WorkspaceBundle {
   matters?: MatterSummary[];
   allTasks?: BackgroundTask[];
   schedules?: TaskSchedule[];
+  watchers?: FolderWatcher[];
+  connectors?: PartnerConnectorRecord[];
+  tools?: ToolRegistryRecord[];
   activity?: ActivityFeedItem[];
   documents?: MatterDocument[];
   quickActions?: QuickAction[];
@@ -129,6 +138,7 @@ interface WorkspaceOpenTarget {
   channelId?: string;
   agentId?: string;
   taskId?: string;
+  toolId?: string;
   draftText?: string;
   sendImmediately?: boolean;
   attachments?: { id: string; name: string; type?: string; contextId?: string; base64?: string }[];
@@ -331,10 +341,12 @@ export function AgentWorkspaceWindow({
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
-  const [modal, setModal] = useState<"task" | "schedule" | "create-partner" | null>(null);
+  const [modal, setModal] = useState<"task" | "schedule" | "watcher" | "create-partner" | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [playbookEditorDraft, setPlaybookEditorDraft] = useState<PlaybookInitialDraft | null>(null);
   const [pendingPlaybookRun, setPendingPlaybookRun] = useState<{ playbook: QuickAction; trailingBody: string } | null>(null);
+  const [vibeToolSeed, setVibeToolSeed] = useState<VibeMicroToolSeed | null>(null);
+  const [activeMicroToolId, setActiveMicroToolId] = useState<string | null>(null);
 
   // Partner configuration panel inside unified Chat view (edit active partner or create new partner)
   const [partnerConfigMode, setPartnerConfigMode] = useState<
@@ -349,13 +361,30 @@ export function AgentWorkspaceWindow({
   const [submittingTask, setSubmittingTask] = useState(false);
   const [taskModalClosing, setTaskModalClosing] = useState(false);
 
-  // Schedule form state (supports both create & edit with exact time/weekday/cadence)
+  // Schedule form state (supports both create & edit with exact time/weekday/cadence + playbook + connector push)
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
   const [schedTitle, setSchedTitle] = useState("");
   const [schedText, setSchedText] = useState("");
   const [schedTiming, setSchedTiming] = useState<ScheduleDraftTiming>(() => defaultScheduleDraftTiming());
   const [schedAgentId, setSchedAgentId] = useState("agent:general");
+  const [schedPlaybookId, setSchedPlaybookId] = useState("");
+  const [schedNotifyBindingId, setSchedNotifyBindingId] = useState("");
+  const [schedNotifyChatId, setSchedNotifyChatId] = useState("");
+  const [schedOnlyOnChange, setSchedOnlyOnChange] = useState(false);
   const [submittingSchedule, setSubmittingSchedule] = useState(false);
+
+  // Folder watcher form state
+  const [editingWatcherId, setEditingWatcherId] = useState<string | null>(null);
+  const [watchTitle, setWatchTitle] = useState("");
+  const [watchFolderPath, setWatchFolderPath] = useState("");
+  const [watchExtensionsText, setWatchExtensionsText] = useState("");
+  const [watchPrompt, setWatchPrompt] = useState("");
+  const [watchPlaybookId, setWatchPlaybookId] = useState("");
+  const [watchAgentId, setWatchAgentId] = useState("agent:general");
+  const [watchNotifyBindingId, setWatchNotifyBindingId] = useState("");
+  const [watchNotifyChatId, setWatchNotifyChatId] = useState("");
+  const [submittingWatcher, setSubmittingWatcher] = useState(false);
+  const [pickingWatchDir, setPickingWatchDir] = useState(false);
 
   const [pendingTarget, setPendingTarget] = useState<WorkspaceOpenTarget | null>(null);
   const partnerListRail = useDeskListSidebar({
@@ -883,6 +912,10 @@ export function AgentWorkspaceWindow({
     const target = pendingTarget;
     setPendingTarget(null);
     void (async () => {
+      if (target.toolId) {
+        setActiveMicroToolId(target.toolId);
+        return;
+      }
       if (target.taskId) {
         setSelectedTaskId(target.taskId);
         setXrayMatterId(target.taskId);
@@ -1626,6 +1659,10 @@ export function AgentWorkspaceWindow({
     setSchedText(initialText);
     setSchedTiming(defaultScheduleDraftTiming());
     setSchedAgentId(agentId ?? bundle?.agents?.[0]?.id ?? "agent:general");
+    setSchedPlaybookId("");
+    setSchedNotifyBindingId("");
+    setSchedNotifyChatId("");
+    setSchedOnlyOnChange(false);
     setModal("schedule");
   };
 
@@ -1635,7 +1672,68 @@ export function AgentWorkspaceWindow({
     setSchedText(schedule.text);
     setSchedTiming(scheduleToDraftTiming(schedule));
     setSchedAgentId(schedule.targetAgentId ?? bundle?.agents?.[0]?.id ?? "agent:general");
+    setSchedPlaybookId(schedule.playbookId ?? "");
+    setSchedNotifyBindingId(schedule.notifyConnectorBindingId ?? "");
+    setSchedNotifyChatId(schedule.notifyExternalChatId ?? "");
+    setSchedOnlyOnChange(Boolean(schedule.onlyNotifyOnChange));
     setModal("schedule");
+  };
+
+  const openNewWatcherModal = () => {
+    setEditingWatcherId(null);
+    setWatchTitle("");
+    setWatchFolderPath("");
+    setWatchExtensionsText("");
+    setWatchPrompt("");
+    setWatchPlaybookId("");
+    setWatchAgentId(secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "agent:general");
+    setWatchNotifyBindingId("");
+    setWatchNotifyChatId("");
+    setModal("watcher");
+  };
+
+  const openEditWatcherModal = (watcher: FolderWatcher) => {
+    setEditingWatcherId(watcher.id);
+    setWatchTitle(watcher.title);
+    setWatchFolderPath(watcher.folderPath);
+    setWatchExtensionsText(watcher.extensions.join(", "));
+    setWatchPrompt(watcher.promptTemplate);
+    setWatchPlaybookId(watcher.playbookId ?? "");
+    setWatchAgentId(watcher.targetAgentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "agent:general");
+    setWatchNotifyBindingId(watcher.notifyConnectorBindingId ?? "");
+    setWatchNotifyChatId(watcher.notifyExternalChatId ?? "");
+    setModal("watcher");
+  };
+
+  const pickWatcherDirectory = async () => {
+    if (pickingWatchDir) return;
+    setPickingWatchDir(true);
+    try {
+      const picked = await invoke<string | null>("agent_pick_directory", {
+        title: "选择要自动监听的本地文件夹",
+      });
+      if (picked && picked.trim()) {
+        setWatchFolderPath(picked.trim());
+        if (!watchTitle.trim()) {
+          const base = picked.trim().split(/[\\/]/).filter(Boolean).pop();
+          if (base) setWatchTitle(`监听 ${base}`);
+        }
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setPickingWatchDir(false);
+    }
+  };
+
+  const handleScanWatcherNow = async (watcherId: string) => {
+    try {
+      const res = await workspaceRpc<{ triggered: number }>("watcher_scan_now", { watcherId });
+      await loadBundle();
+      showDotWhisper(res?.triggered ? `发现 ${res.triggered} 个新文件并已派发处理` : "当前目录没有待处理的新文件");
+    } catch (failure) {
+      setError(errorText(failure));
+    }
   };
 
   const handleRunScheduleNow = async (scheduleId: string) => {
@@ -1831,6 +1929,10 @@ export function AgentWorkspaceWindow({
         cadence: schedTiming.cadence,
         targetAgentId: schedAgentId,
         channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
+        playbookId: schedPlaybookId || undefined,
+        notifyConnectorBindingId: schedNotifyBindingId || undefined,
+        notifyExternalChatId: schedNotifyBindingId && schedNotifyChatId.trim() ? schedNotifyChatId.trim() : undefined,
+        onlyNotifyOnChange: schedOnlyOnChange,
       };
       if (editingScheduleId) {
         await workspaceRpc("schedule_update", {
@@ -1850,6 +1952,43 @@ export function AgentWorkspaceWindow({
       setError(errorText(failure));
     } finally {
       setSubmittingSchedule(false);
+    }
+  };
+
+  const submitWatcherForm = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!watchTitle.trim() || !watchFolderPath.trim() || submittingWatcher) return;
+    setSubmittingWatcher(true);
+    try {
+      const extensions = watchExtensionsText
+        .split(/[,，\s]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+        .map((s) => (s.startsWith(".") ? s : `.${s}`));
+      const payload = {
+        ...(activeOrgId ? { orgId: activeOrgId } : {}),
+        title: watchTitle.trim(),
+        folderPath: watchFolderPath.trim(),
+        extensions,
+        promptTemplate: watchPrompt.trim(),
+        playbookId: watchPlaybookId || undefined,
+        targetAgentId: watchAgentId || undefined,
+        channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
+        notifyConnectorBindingId: watchNotifyBindingId || undefined,
+        notifyExternalChatId: watchNotifyBindingId && watchNotifyChatId.trim() ? watchNotifyChatId.trim() : undefined,
+      };
+      if (editingWatcherId) {
+        await workspaceRpc("watcher_update", { watcherId: editingWatcherId, ...payload });
+      } else {
+        await workspaceRpc("watcher_create", payload);
+      }
+      setEditingWatcherId(null);
+      setModal(null);
+      await loadBundle();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setSubmittingWatcher(false);
     }
   };
 
@@ -2305,6 +2444,9 @@ export function AgentWorkspaceWindow({
             matters={matters}
             agents={bundle?.agents ?? []}
             schedules={bundle?.schedules ?? []}
+            watchers={bundle?.watchers ?? []}
+            playbooks={agentPlaybooks}
+            connectors={bundle?.connectors ?? []}
             approvals={pendingApprovals}
             agentFilter={taskAgentFilter}
             onAgentFilterChange={setTaskAgentFilter}
@@ -2324,6 +2466,17 @@ export function AgentWorkspaceWindow({
               void workspaceRpc("schedule_delete", { scheduleId })
                 .then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
+            onCreateWatcher={() => openNewWatcherModal()}
+            onEditWatcher={(watcher) => openEditWatcherModal(watcher)}
+            onToggleWatcher={(watcherId, enabled) => {
+              void workspaceRpc("watcher_set_enabled", { watcherId, enabled })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onDeleteWatcher={(watcherId) => {
+              void workspaceRpc("watcher_delete", { watcherId })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onScanWatcherNow={(watcherId) => handleScanWatcherNow(watcherId)}
           />
         )}
 
@@ -3074,6 +3227,30 @@ export function AgentWorkspaceWindow({
                                               <path d="M5.5 8h5M5.5 10.7h3.5" />
                                             </svg>
                                           </button>
+                                          <button
+                                            type="button"
+                                            className="pp-msg-action-btn pp-msg-icon-btn"
+                                            aria-label="沉淀为小工具"
+                                            title="将这次方法沉淀为常驻小工具（0 Token 复跑）"
+                                            onClick={() => {
+                                              const promptText = prompts[0]?.text?.trim() ?? "";
+                                              const firstLine = (promptText || msg.text)
+                                                .split(/\r?\n/)
+                                                .find((l) => l.trim())
+                                                ?.trim()
+                                                .slice(0, 64) ?? "";
+                                              setVibeToolSeed({
+                                                brief: promptText || firstLine,
+                                                titleHint: firstLine.slice(0, 24),
+                                                sourceContext: msg.text.slice(0, 4_000),
+                                                authorAgentId: runAgent?.id,
+                                              });
+                                            }}
+                                          >
+                                            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                              <path d="M9.7 2.4a3.3 3.3 0 0 0-3.9 4.5L2.6 10.1a1.4 1.4 0 1 0 2 2l3.2-3.2a3.3 3.3 0 0 0 4.5-3.9L10.6 6.7 9.3 5.4 11 3.7a3.3 3.3 0 0 0-1.3-1.3Z" />
+                                            </svg>
+                                          </button>
                                         </div>
                                         <div className="pp-msg-meta">
                                           <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
@@ -3448,13 +3625,22 @@ export function AgentWorkspaceWindow({
         </Modal>
       )}
 
-      {/* Scheduled Task Modal (Create & Edit with exact time / weekdays / preview) */}
+      {/* Scheduled Task Modal (Create & Edit with exact time / weekdays / Playbook / Connector push / Change-only) */}
       {modal === "schedule" && (() => {
         const previewNextAt = computeStartsAtFromDraft(schedTiming);
+        const pushConnectors = (bundle?.connectors ?? []).filter(
+          (c) => c.binding.enabled && (c.endpoint.platform === "feishu" || c.endpoint.platform === "dingtalk"),
+        );
+        const selectedSchedPlaybook = schedPlaybookId
+          ? agentPlaybooks.find((p) => p.id === schedPlaybookId)
+          : undefined;
+        const selectedSchedConnector = schedNotifyBindingId
+          ? pushConnectors.find((c) => c.binding.id === schedNotifyBindingId)
+          : undefined;
         return (
         <Modal open className="agent-form-modal"
           title={editingScheduleId ? "编辑定时任务" : "新建定时任务"}
-          description="按设定时间自动唤醒指定伙伴执行例行任务，结果自动汇总到任务与收件箱。"
+          description="按设定时间自动唤醒指定伙伴执行例行任务，支持绑定常用流程、变化静默提醒与飞书/钉钉汇报推送。"
           onCancel={() => {
             setEditingScheduleId(null);
             setModal(null);
@@ -3473,6 +3659,36 @@ export function AgentWorkspaceWindow({
             </>
           )}>
           <form className="agent-modal-form" onSubmit={(e) => { void submitScheduleForm(e); }}>
+            {agentPlaybooks.length > 0 && (
+              <div className="agent-modal-field">
+                <label htmlFor="sched-playbook">绑定常用流程 /Playbook（可选）</label>
+                <CapsuleSelect
+                  id="sched-playbook"
+                  className="agent-modal-select"
+                  variant="compact"
+                  selectedLabel={selectedSchedPlaybook ? `/${selectedSchedPlaybook.slashSlug || selectedSchedPlaybook.title}` : "不绑定，自定义指令"}
+                  value={schedPlaybookId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSchedPlaybookId(nextId);
+                    const pb = agentPlaybooks.find((p) => p.id === nextId);
+                    if (pb) {
+                      if (!schedTitle.trim()) setSchedTitle(pb.title);
+                      if (pb.promptTemplate?.trim()) setSchedText(pb.promptTemplate.trim());
+                      if (pb.agentId) setSchedAgentId(pb.agentId);
+                    }
+                  }}
+                >
+                  <option value="">不绑定，自定义指令</option>
+                  {agentPlaybooks.map((pb) => (
+                    <option key={pb.id} value={pb.id}>
+                      /{pb.slashSlug || pb.title} · {pb.title}
+                    </option>
+                  ))}
+                </CapsuleSelect>
+              </div>
+            )}
+
             <div className="agent-modal-field">
               <label htmlFor="sched-title">任务名称</label>
               <TextField id="sched-title" required autoFocus value={schedTitle} placeholder="例如：工作日晨报与代码提交汇总"
@@ -3565,8 +3781,248 @@ export function AgentWorkspaceWindow({
                 required value={schedText} placeholder="说明每次定时运行需要完成与汇总什么内容…"
                 onChange={(e) => setSchedText(e.target.value)} />
             </div>
+
+            {pushConnectors.length > 0 && (
+              <div className="agent-modal-grid">
+                <div className="agent-modal-field">
+                  <label htmlFor="sched-connector">完成后同步推送（可选）</label>
+                  <CapsuleSelect
+                    id="sched-connector"
+                    className="agent-modal-select"
+                    variant="compact"
+                    selectedLabel={selectedSchedConnector ? `${selectedSchedConnector.endpoint.platform === "feishu" ? "飞书" : "钉钉"} · ${selectedSchedConnector.endpoint.label}` : "仅保留在工作台"}
+                    value={schedNotifyBindingId}
+                    onChange={(e) => setSchedNotifyBindingId(e.target.value)}
+                  >
+                    <option value="">仅保留在工作台</option>
+                    {pushConnectors.map((c) => (
+                      <option key={c.binding.id} value={c.binding.id}>
+                        {c.endpoint.platform === "feishu" ? "飞书" : "钉钉"} · {c.endpoint.label}
+                      </option>
+                    ))}
+                  </CapsuleSelect>
+                </div>
+                {schedNotifyBindingId && (
+                  <div className="agent-modal-field">
+                    <label htmlFor="sched-chat-id">指定群 / 会话 ID（留空默认发给最近会话）</label>
+                    <TextField
+                      id="sched-chat-id"
+                      value={schedNotifyChatId}
+                      placeholder="可选，例如 oc_xxxx"
+                      onChange={(e) => setSchedNotifyChatId(e.target.value)}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="pp-schema-switch-row">
+              <div className="pp-schema-field-copy">
+                <span className="pp-schema-label">仅在结果有新变化时提醒我</span>
+                <span className="pp-schema-desc">若本次汇报内容与上次一致，自动静默记录，不打扰收件箱与外部群</span>
+              </div>
+              <Switch
+                checked={schedOnlyOnChange}
+                aria-label="仅在结果有新变化时提醒我"
+                onChange={(e) => setSchedOnlyOnChange(e.target.checked)}
+              />
+            </div>
           </form>
         </Modal>
+        );
+      })()}
+
+      {/* Folder Auto-Watcher Modal */}
+      {modal === "watcher" && (() => {
+        const pushConnectors = (bundle?.connectors ?? []).filter(
+          (c) => c.binding.enabled && (c.endpoint.platform === "feishu" || c.endpoint.platform === "dingtalk"),
+        );
+        const selectedWatchAgent = (bundle?.agents ?? []).find((a) => a.id === watchAgentId);
+        const selectedWatchPlaybook = watchPlaybookId
+          ? agentPlaybooks.find((p) => p.id === watchPlaybookId)
+          : undefined;
+        const selectedWatchConnector = watchNotifyBindingId
+          ? pushConnectors.find((c) => c.binding.id === watchNotifyBindingId)
+          : undefined;
+        const extPresets = [
+          { label: "全部文件", value: "" },
+          { label: "PDF / 文档", value: ".pdf, .docx, .md, .txt" },
+          { label: "图片 / 截图", value: ".png, .jpg, .jpeg, .webp" },
+          { label: "表格 CSV / Excel", value: ".csv, .xlsx, .xls" },
+        ];
+        return (
+          <Modal
+            open
+            className="agent-form-modal"
+            title={editingWatcherId ? "编辑文件夹监听" : "新建文件夹自动监听"}
+            description="监控本地目录：仅在有新文件落地时自动唤醒伙伴处理，历史旧文件不会被重复触发。"
+            onCancel={() => {
+              setEditingWatcherId(null);
+              setModal(null);
+            }}
+            actions={(
+              <>
+                <Button variant="text" onClick={() => {
+                  setEditingWatcherId(null);
+                  setModal(null);
+                }}>取消</Button>
+                <Button
+                  variant="filled"
+                  className="agent-modal-primary"
+                  disabled={!watchTitle.trim() || !watchFolderPath.trim() || submittingWatcher}
+                  onClick={() => { void submitWatcherForm(); }}
+                >
+                  {submittingWatcher ? "保存中…" : editingWatcherId ? "保存修改" : "开启监听"}
+                </Button>
+              </>
+            )}
+          >
+            <form className="agent-modal-form" onSubmit={(e) => { void submitWatcherForm(e); }}>
+              <div className="agent-modal-field">
+                <label htmlFor="watch-folder">监听目录</label>
+                <div className="pp-watcher-dir-row">
+                  <TextField
+                    id="watch-folder"
+                    required
+                    value={watchFolderPath}
+                    placeholder="例如 ~/Downloads/发票 或点击右侧选择目录"
+                    onChange={(e) => setWatchFolderPath(e.target.value)}
+                  />
+                  <Button
+                    variant="glass"
+                    type="button"
+                    disabled={pickingWatchDir}
+                    onClick={() => { void pickWatcherDirectory(); }}
+                  >
+                    {pickingWatchDir ? "选择中…" : "选择目录"}
+                  </Button>
+                </div>
+              </div>
+
+              <div className="agent-modal-grid">
+                <div className="agent-modal-field">
+                  <label htmlFor="watch-title">规则名称</label>
+                  <TextField
+                    id="watch-title"
+                    required
+                    value={watchTitle}
+                    placeholder="例如：发票自动归档与提取"
+                    onChange={(e) => setWatchTitle(e.target.value)}
+                  />
+                </div>
+                <div className="agent-modal-field">
+                  <label htmlFor="watch-agent">负责伙伴</label>
+                  <CapsuleSelect
+                    id="watch-agent"
+                    className="agent-modal-select"
+                    variant="compact"
+                    selectedLabel={selectedWatchAgent ? selectedWatchAgent.name : "总秘书"}
+                    value={watchAgentId}
+                    onChange={(e) => setWatchAgentId(e.target.value)}
+                  >
+                    {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}</option>
+                    ))}
+                  </CapsuleSelect>
+                </div>
+              </div>
+
+              <div className="agent-modal-field">
+                <label htmlFor="watch-exts">监控文件类型（留空表示全部新文件）</label>
+                <div className="pp-ext-preset-row">
+                  {extPresets.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className="pp-vibe-idea-chip"
+                      data-active={watchExtensionsText.trim() === preset.value || undefined}
+                      onClick={() => setWatchExtensionsText(preset.value)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <TextField
+                  id="watch-exts"
+                  value={watchExtensionsText}
+                  placeholder="例如 .pdf, .csv, .png（逗号或空格分隔）"
+                  onChange={(e) => setWatchExtensionsText(e.target.value)}
+                />
+              </div>
+
+              {agentPlaybooks.length > 0 && (
+                <div className="agent-modal-field">
+                  <label htmlFor="watch-playbook">关联常用流程 /Playbook（可选）</label>
+                  <CapsuleSelect
+                    id="watch-playbook"
+                    className="agent-modal-select"
+                    variant="compact"
+                    selectedLabel={selectedWatchPlaybook ? `/${selectedWatchPlaybook.slashSlug || selectedWatchPlaybook.title}` : "不绑定，使用下方处理指令"}
+                    value={watchPlaybookId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setWatchPlaybookId(nextId);
+                      const pb = agentPlaybooks.find((p) => p.id === nextId);
+                      if (pb?.agentId) setWatchAgentId(pb.agentId);
+                    }}
+                  >
+                    <option value="">不绑定，使用下方处理指令</option>
+                    {agentPlaybooks.map((pb) => (
+                      <option key={pb.id} value={pb.id}>
+                        /{pb.slashSlug || pb.title} · {pb.title}
+                      </option>
+                    ))}
+                  </CapsuleSelect>
+                </div>
+              )}
+
+              <div className="agent-modal-field">
+                <label htmlFor="watch-prompt">新文件落地时的处理说明</label>
+                <textarea
+                  id="watch-prompt"
+                  className="keyline-input agent-modal-textarea"
+                  rows={3}
+                  value={watchPrompt}
+                  placeholder="例如：提取发票金额、开票日期与抬头并整理为结构化清单（留空则自动提炼要点与待办）"
+                  onChange={(e) => setWatchPrompt(e.target.value)}
+                />
+              </div>
+
+              {pushConnectors.length > 0 && (
+                <div className="agent-modal-grid">
+                  <div className="agent-modal-field">
+                    <label htmlFor="watch-connector">处理完成后推送（可选）</label>
+                    <CapsuleSelect
+                      id="watch-connector"
+                      className="agent-modal-select"
+                      variant="compact"
+                      selectedLabel={selectedWatchConnector ? `${selectedWatchConnector.endpoint.platform === "feishu" ? "飞书" : "钉钉"} · ${selectedWatchConnector.endpoint.label}` : "仅保留在工作台"}
+                      value={watchNotifyBindingId}
+                      onChange={(e) => setWatchNotifyBindingId(e.target.value)}
+                    >
+                      <option value="">仅保留在工作台</option>
+                      {pushConnectors.map((c) => (
+                        <option key={c.binding.id} value={c.binding.id}>
+                          {c.endpoint.platform === "feishu" ? "飞书" : "钉钉"} · {c.endpoint.label}
+                        </option>
+                      ))}
+                    </CapsuleSelect>
+                  </div>
+                  {watchNotifyBindingId && (
+                    <div className="agent-modal-field">
+                      <label htmlFor="watch-chat-id">指定群 / 会话 ID（可选）</label>
+                      <TextField
+                        id="watch-chat-id"
+                        value={watchNotifyChatId}
+                        placeholder="留空默认推送到最近会话"
+                        onChange={(e) => setWatchNotifyChatId(e.target.value)}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </form>
+          </Modal>
         );
       })()}
 
@@ -3578,6 +4034,7 @@ export function AgentWorkspaceWindow({
         documents={channelDocs}
         playbooks={agentPlaybooks}
         schedules={bundle?.schedules ?? []}
+        tools={bundle?.tools ?? []}
         petOpen={desktopPetVisible}
         onSelectAgent={(agentId) => {
           const target = agentsById.get(agentId);
@@ -3601,6 +4058,7 @@ export function AgentWorkspaceWindow({
           setXrayMatterId(null);
           setSection("tasks");
         }}
+        onRunTool={(tool) => setActiveMicroToolId(tool.id)}
         onSelectMessage={(hit) => {
           setSection("chat");
           setPartnerConfigMode(null);
@@ -3627,6 +4085,7 @@ export function AgentWorkspaceWindow({
         onNewPartner={() => openCreatePartner()}
         onNewSchedule={() => openNewScheduleModal()}
         onNewPlaybook={() => openSavePlaybookEditor("", "", primaryAgent?.id, "chat")}
+        onNewMicroTool={() => setVibeToolSeed({})}
         onNavigate={(nextSection, nextSettingsPage) => {
           setPartnerConfigMode(null);
           setXrayMatterId(null);
@@ -3636,6 +4095,25 @@ export function AgentWorkspaceWindow({
           setSection(nextSection);
         }}
         onTogglePet={() => { void handleToggleDesktopPet(); }}
+      />
+
+      <VibeMicroToolCreateModal
+        open={Boolean(vibeToolSeed)}
+        seed={vibeToolSeed}
+        onClose={() => setVibeToolSeed(null)}
+        onPublished={(saved) => {
+          setVibeToolSeed(null);
+          void loadBundle();
+          setActiveMicroToolId(saved.id);
+          showDotWhisper(`小工具「${saved.title}」已保存并常驻闪派`);
+        }}
+      />
+
+      <MicroToolRunnerModal
+        tool={activeMicroToolId ? (bundle?.tools ?? []).find((t) => t.id === activeMicroToolId) ?? null : null}
+        onClose={() => setActiveMicroToolId(null)}
+        onChanged={() => { void loadBundle(); }}
+        onOpenLink={openExternalLink}
       />
 
       <PlaybookEditorModal

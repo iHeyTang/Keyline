@@ -76,6 +76,7 @@ export function CommandPaletteModal({
   onNewPartner,
   onNewSchedule,
   onNewPlaybook,
+  onNewMicroTool,
   onNavigate,
   onTogglePet,
 }: {
@@ -100,6 +101,7 @@ export function CommandPaletteModal({
   onNewPartner: () => void;
   onNewSchedule: () => void;
   onNewPlaybook: () => void;
+  onNewMicroTool?: () => void;
   onNavigate: (section: "chat" | "inbox" | "tasks" | "settings", settingsPage?: "permissions") => void;
   onTogglePet: () => void;
 }) {
@@ -183,6 +185,16 @@ export function CommandPaletteModal({
         keywords: ["playbook", "workflow", "slash", "流程", "指令", "模板"],
         onSelect: onNewPlaybook,
       },
+      ...(onNewMicroTool
+        ? [{
+            id: "cmd:new-micro-tool",
+            group: "快捷操作",
+            title: "一句话创建常驻小工具",
+            subtitle: "将重复处理沉淀为本机沙箱小工具（0 Token 秒出结果）",
+            keywords: ["micro", "tool", "vibe", "小工具", "微工具", "工具", "脚本"],
+            onSelect: onNewMicroTool,
+          }]
+        : []),
       {
         id: "cmd:new-schedule",
         group: "快捷操作",
@@ -435,6 +447,7 @@ export function CommandPaletteModal({
     onNewPartner,
     onNewSchedule,
     onNewPlaybook,
+    onNewMicroTool,
     onNavigate,
     onTogglePet,
   ]);

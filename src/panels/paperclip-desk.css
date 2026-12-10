@@ -12248,3 +12248,202 @@ button.pp-list-row[aria-selected="true"],
 .pp-memory-add-icon-btn[data-active] svg {
   transform: rotate(45deg);
 }
+
+
+/* ============================================================================
+   Wave 4: Vibe Micro-Tools, Automation Watchers & Schedule Badges
+   ============================================================================ */
+
+.pp-header-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-automation-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.pp-automation-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pp-automation-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 2px;
+}
+
+.pp-automation-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: var(--keyline-font-weight-semibold, 600);
+  color: var(--keyline-text-primary);
+}
+
+.pp-automation-desc {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-row-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-auto-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.pp-watcher-dir-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-watcher-dir-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.pp-ext-preset-row,
+.pp-vibe-idea-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.pp-vibe-idea-chip {
+  appearance: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.pp-vibe-idea-chip:hover,
+.pp-vibe-idea-chip[data-active] {
+  background: var(--pp-surface-hover);
+  border-color: var(--pp-hairline-strong, var(--pp-hairline));
+  color: var(--keyline-text-primary);
+}
+
+.pp-vibe-regen-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.pp-vibe-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+}
+
+.pp-vibe-preview-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+}
+
+.pp-vibe-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-vibe-code-details {
+  border: 1px solid var(--pp-hairline);
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: var(--pp-surface-subtle);
+}
+
+.pp-vibe-code-details summary {
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.pp-vibe-code-details[open] summary {
+  margin-bottom: 8px;
+}
+
+.pp-vibe-runner-head-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--pp-hairline);
+}
+
+.pp-vibe-perm-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-vibe-meta-muted {
+  font-size: 11.5px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-vibe-launcher-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+  flex: none;
+}
+
+.pp-vibe-runner-footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pp-vibe-runner-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
