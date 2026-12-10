@@ -789,5 +789,62 @@ test("v10 migration reclassifies legacy boss-instruct recovery tasks to followup
   assert.ok(healedXray.timeline.some((e) => e.kind === "followup" && e.body.includes("历史跟进已完成")));
 });
 
+test("background_stop immediately cancels running/orphan matters, expires pending approvals, and publishes snapshot", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-stop-matter-"));
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const published = [];
+  const engine = new AgentEngine(store, async () => ({}), (snap) => { published.push(snap); });
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const mockConn = {
+    provider: "openai",
+    baseUrl: "https://example.invalid/v1",
+    apiKey: "sk-test",
+    model: "gpt-test",
+    primaryLanguage: "zh",
+  };
+  const matter = await engine.handle("matter_create", {
+    requestId: "req-stop-orphan",
+    title: "测试停止孤儿运行任务",
+    text: "执行一项长时间分析",
+    ownerAgentId: "agent:coder",
+  });
+  // Simulate a task marked running in DB (e.g. mid-flight or orphaned) with a pending approval card.
+  const run = store.begin({
+    requestId: "orphan-run-1",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.updateMatterMeta(matter.task.id, { matterPhase: "planning" });
+  const approval = store.workspace.createApproval({
+    channelId: matter.task.channelId,
+    taskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    runId: run.id,
+    agentId: "agent:coder",
+    actionKind: "owner_escalation",
+    title: "待确认操作",
+    summary: "需要老板拍板",
+  });
+
+  const beforePublishCount = published.length;
+  await engine.handle("background_stop", { taskId: matter.task.id });
+
+  const afterXray = store.getMatterXray(matter.task.id);
+  assert.equal(afterXray.matter.matterPhase, "cancelled");
+  assert.equal(afterXray.matter.task.status, "stopped");
+  assert.equal(afterXray.runsByTask?.[matter.task.id]?.status, "stopped");
+  const resolvedApproval = store.workspace.listApprovals({ limit: 20 }).find((a) => a.id === approval.id);
+  assert.equal(resolvedApproval?.status, "expired");
+  assert.ok(published.length > beforePublishCount, "background_stop must publish a snapshot update");
+});
+
 
 

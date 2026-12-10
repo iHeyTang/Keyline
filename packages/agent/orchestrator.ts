@@ -84,6 +84,21 @@ export class TeamOrchestrator {
     return resolved;
   }
 
+  cancelPendingApprovalsForMatter(rootTaskId: string): boolean {
+    const pending = this.store.workspace.listApprovals({ status: "pending", limit: 100 })
+      .filter((ap) => ap.rootTaskId === rootTaskId || ap.taskId === rootTaskId);
+    if (pending.length === 0) return false;
+    const at = Date.now();
+    for (const ap of pending) {
+      try {
+        this.store.workspace.resolveApproval(ap.id, "expired", "任务已停止。", at);
+      } catch { /* already resolved */ }
+      const waiter = this.pendingApprovals.get(ap.id);
+      if (waiter) waiter.resolve("rejected");
+    }
+    return true;
+  }
+
   private handleMatterDecisionResolved(
     resolved: ApprovalRequest,
     status: Exclude<ApprovalStatus, "pending">,
@@ -575,7 +590,9 @@ export class TeamOrchestrator {
             title: `「${task.title}」执行受阻，待你拍板`,
             summary: task.error || `执行未能顺利完成（${status}）`,
           });
+          return;
         }
+        this.callbacks.onStateChange(channelId);
         return;
       }
       this.callbacks.onStateChange(channelId);

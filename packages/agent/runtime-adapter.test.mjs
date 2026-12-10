@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BUILTIN_CLI_PRESETS,
+  CliProcessAdapter,
   buildCliProcessArgs,
   buildDshRuntimePatchYaml,
   discoverRuntimeModels,
@@ -694,6 +695,84 @@ test("LocalMcpBridge attaches standard MCP safety annotations to matter_create a
     }
     store.close();
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CliProcessAdapter abort terminates grandchild processes holding stdio open and settles promptly", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cli-abort-"));
+  const scriptPath = join(dir, "spawn-grandchild.cjs");
+  writeFileSync(scriptPath, `
+    const { spawn } = require("node:child_process");
+    const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], {
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    console.log("GRANDCHILD_PID=" + grandchild.pid);
+    setInterval(() => {}, 10000);
+  `);
+  const controller = new AbortController();
+  let grandchildPid = 0;
+  const events = [];
+  const adapter = new CliProcessAdapter();
+  const startedAt = Date.now();
+  try {
+    await adapter.run({
+      runId: "run-abort-tree",
+      channelId: "channel:default",
+      agent: { id: "agent:test", name: "Test", runtimeOverride: {} },
+      provider: {
+        id: "prov-test",
+        name: "Node Test",
+        kind: "cli_process",
+        command: process.execPath,
+        config: {
+          argsTemplate: [scriptPath],
+          promptMode: "stdin",
+          outputMode: "plain_text",
+        },
+        available: true,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      cwd: dir,
+      prompt: "wait",
+      systemContext: "",
+      attachments: [],
+      taskDir: dir,
+      timeoutMs: 30_000,
+      signal: controller.signal,
+    }, (ev) => {
+      events.push(ev);
+      if (ev.type === "text_delta" || ev.type === "cli_log") {
+        const text = ev.type === "text_delta" ? ev.text : ev.line;
+        const m = text.match(/GRANDCHILD_PID=(\d+)/);
+        if (m && !grandchildPid) {
+          grandchildPid = Number(m[1]);
+          controller.abort();
+        }
+      }
+    });
+    const elapsed = Date.now() - startedAt;
+    assert.ok(grandchildPid > 0, "expected grandchild process to spawn before abort");
+    assert.ok(elapsed < 4_000, `abort should settle promptly, took ${elapsed}ms`);
+    assert.ok(events.some((e) => e.type === "failed" && e.error === "运行已停止。"));
+
+    // Verify grandchild in the process group was also terminated (give OS brief cleanup time).
+    let alive = true;
+    for (let i = 0; i < 20; i += 1) {
+      try {
+        process.kill(grandchildPid, 0);
+        await new Promise((r) => setTimeout(r, 50));
+      } catch {
+        alive = false;
+        break;
+      }
+    }
+    assert.equal(alive, false, `grandchild PID ${grandchildPid} should be terminated with process group`);
+  } finally {
+    if (grandchildPid > 0) {
+      try { process.kill(grandchildPid, "SIGKILL"); } catch { /* already gone */ }
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -2483,11 +2483,12 @@ export function AgentWorkspaceWindow({
               void resolveApproval(id, status, chosenOptionId, note);
             }}
             onInstructMatter={handleInstructMatter}
-            onStopTask={(taskId) => {
-              void invoke("agent_task_stop", { taskId })
+            onStopTask={(taskId) => (
+              invoke("agent_task_stop", { taskId })
                 .then(() => Promise.all([loadBundle(), loadMatterXray(xrayMatterId)]))
-                .catch((f) => setError(errorText(f)));
-            }}
+                .then(() => {})
+                .catch((f) => setError(errorText(f)))
+            )}
             onRetryTask={(taskId) => {
               void invoke("agent_task_retry", { taskId })
                 .then(() => Promise.all([loadBundle(), loadMatterXray(xrayMatterId)]))
@@ -3574,11 +3575,12 @@ export function AgentWorkspaceWindow({
                         void resolveApproval(id, status, chosenOptionId, note);
                       }}
                       onInstructMatter={handleInstructMatter}
-                      onStopTask={(id) => {
-                        void invoke("agent_task_stop", { taskId: id })
+                      onStopTask={(id) => (
+                        invoke("agent_task_stop", { taskId: id })
                           .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))
-                          .catch((f) => setError(errorText(f)));
-                      }}
+                          .then(() => {})
+                          .catch((f) => setError(errorText(f)))
+                      )}
                       onRetryTask={(id) => {
                         void invoke("agent_task_retry", { taskId: id })
                           .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))

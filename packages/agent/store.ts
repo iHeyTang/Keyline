@@ -1426,6 +1426,19 @@ export class AgentStore {
     this.transaction(() => this.background.finishQueued(id, "stopped", Date.now()));
   }
 
+  stopOrphanBackgroundTask(id: string): boolean {
+    const at = Date.now();
+    return this.transaction(() => {
+      const task = this.background.findTask(id);
+      if (!task || (task.status !== "queued" && task.status !== "running")) return false;
+      if (task.runId) {
+        this.db.prepare("UPDATE runs SET status = 'stopped', updated_at = ? WHERE id = ? AND status = 'running'")
+          .run(at, task.runId);
+      }
+      return this.background.forceStopTask(id, at);
+    });
+  }
+
   failQueuedBackgroundTask(id: string, error: string) {
     this.transaction(() => this.background.finishQueued(id, "failed", Date.now(), error));
   }

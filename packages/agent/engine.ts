@@ -1750,21 +1750,26 @@ export class AgentEngine {
         const id = validation(args.taskId, "任务标识", 64);
         const task = this.store.backgroundDetail(id).task;
         const stoppedRunIds: string[] = [];
+        const liveTaskIds = new Set<string>();
         const running = [...this.backgroundRuns.values()].find((run) => run.backgroundTaskId === id);
         if (running) {
+          liveTaskIds.add(id);
           this.stopRun(running);
           stoppedRunIds.push(running.id);
         }
-        let stoppedQueued = false;
+        let changed = false;
         if (task.status === "queued") {
           this.store.stopQueuedBackgroundTask(id);
-          stoppedQueued = true;
+          changed = true;
+        } else if (task.status === "running" && !liveTaskIds.has(id)) {
+          if (this.store.stopOrphanBackgroundTask(id)) changed = true;
         }
         if (task.taskKind === "matter") {
           const children = this.store.background.listSubtasksForMatter(id, true);
           const childIdSet = new Set(children.map((c) => c.id));
           for (const run of this.backgroundRuns.values()) {
             if (run.backgroundTaskId && childIdSet.has(run.backgroundTaskId)) {
+              liveTaskIds.add(run.backgroundTaskId);
               this.stopRun(run);
               stoppedRunIds.push(run.id);
             }
@@ -1772,18 +1777,25 @@ export class AgentEngine {
           for (const child of children) {
             if (child.status === "queued") {
               this.store.stopQueuedBackgroundTask(child.id);
-              stoppedQueued = true;
+              changed = true;
+            } else if (child.status === "running" && !liveTaskIds.has(child.id)) {
+              if (this.store.stopOrphanBackgroundTask(child.id)) changed = true;
             }
           }
-          if (stoppedRunIds.length === 0 && (stoppedQueued || (task.matterPhase && task.matterPhase !== "completed" && task.matterPhase !== "cancelled"))) {
+          if (this.orchestrator.cancelPendingApprovalsForMatter(id)) {
+            changed = true;
+          }
+          if (task.matterPhase && task.matterPhase !== "completed" && task.matterPhase !== "cancelled") {
             this.store.updateMatterMeta(id, {
               matterPhase: "cancelled",
               bossSummary: task.status === "completed" ? "已停止当前跟进" : "已停止该事项",
             });
-            stoppedQueued = true;
+            changed = true;
           }
         }
-        if (stoppedQueued) this.publish(this.snapshot());
+        if (changed || stoppedRunIds.length > 0) {
+          this.publish(this.snapshot(undefined, task.channelId));
+        }
         return stoppedRunIds.length > 0 ? { runId: stoppedRunIds[0] } : null;
       }
       case "background_retry":
@@ -3079,6 +3091,9 @@ export class AgentEngine {
       if ((active.interruptedByShutdown || (this.closed && !active.stopRequested)) && status !== "completed") {
         status = "interrupted";
         failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+      } else if (active.stopRequested) {
+        status = "stopped";
+        failure = undefined;
       }
       const finalText = answer || partial;
       if (active.phase !== "answer" && finalText) this.store.saveAssistant(runId, submission.assistantId, finalText);
@@ -3096,11 +3111,11 @@ export class AgentEngine {
           alreadySentExternally: extMetaDone.alreadySentExternally,
         });
       }
-      this.publish(this.snapshot(undefined, active.channelId));
       if (backgroundTaskId) {
         this.orchestrator.onTaskRunFinished(backgroundTaskId, status, finalText);
         this.handleAutomationTaskFinished(backgroundTaskId, status, finalText);
       }
+      this.publish(this.snapshot(undefined, active.channelId));
     }
   }
 
@@ -4175,11 +4190,11 @@ export class AgentEngine {
           alreadySentExternally: extMetaDone.alreadySentExternally,
         });
       }
-      this.publish(this.snapshot(undefined, active.channelId));
       if (active.backgroundTaskId) {
         this.orchestrator.onTaskRunFinished(active.backgroundTaskId, status, finalText);
         this.handleAutomationTaskFinished(active.backgroundTaskId, status, finalText);
       }
+      this.publish(this.snapshot(undefined, active.channelId));
     }
   }
 
