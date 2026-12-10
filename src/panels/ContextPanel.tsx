@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remend from "remend";
 import type { AgentProfile, Channel, QuickAction } from "../../packages/agent/protocol.ts";
 import { matchContextAgents, type MatchedContextAgent } from "../shared/agent-context-routing";
 import {
@@ -10,9 +13,8 @@ import {
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
-import { ExtensionIcon } from "../extensions/ExtensionIcon";
-import agentIcon from "./agent-icon.svg";
 import { ContextActionRow } from "./ContextActionRow";
+import { PartnerAvatar } from "./PartnerAvatar";
 import type { ContextHandoffTarget, ContextSnapshot } from "./context-handoff";
 import "./context.css";
 
@@ -88,7 +90,9 @@ export function ContextPanel() {
   const [tweakText, setTweakText] = useState("");
 
   const panel = useRef<HTMLElement>(null);
+  const panelHeader = useRef<HTMLElement>(null);
   const quickStrip = useRef<HTMLDivElement>(null);
+  const playbookStrip = useRef<HTMLDivElement>(null);
   const actionList = useRef<HTMLDivElement>(null);
   const actionItems = useRef<HTMLDivElement>(null);
   const inlineBodyRef = useRef<HTMLDivElement>(null);
@@ -257,6 +261,18 @@ export function ContextPanel() {
       : []),
     [detected.resources, snapshot, playbooks],
   );
+  const quickAiActions = useMemo(
+    () => inlineActions.filter((a) => a.kind === "inline_ai"),
+    [inlineActions],
+  );
+  const userPlaybookActions = useMemo(
+    () => inlineActions.filter((a) => a.kind === "playbook_ai"),
+    [inlineActions],
+  );
+  const backgroundTaskAction = useMemo(
+    () => inlineActions.find((a) => a.kind === "background_task") ?? null,
+    [inlineActions],
+  );
 
   const choices = useMemo(() => matches.map((m) => m.id), [matches]);
   const count = choices.length;
@@ -292,8 +308,16 @@ export function ContextPanel() {
           maxX = Math.max(maxX, r.right - menuRect.left);
           maxY = Math.max(maxY, r.bottom - menuRect.top);
         };
+        const head = panelHeader.current;
+        const pbStrip = playbookStrip.current;
+        if (head && head.querySelector("button[data-quick-id]:enabled")) {
+          includeRect(head);
+        }
         if (strip && strip.querySelector("button[data-quick-id]:enabled")) {
           includeRect(strip);
+        }
+        if (pbStrip && pbStrip.querySelector("button[data-quick-id]:enabled")) {
+          includeRect(pbStrip);
         }
         if (list && items) {
           list.toggleAttribute("data-overlay-scrollbar", list.scrollHeight > list.clientHeight && list.clientWidth === list.offsetWidth);
@@ -314,7 +338,9 @@ export function ContextPanel() {
       frame = requestAnimationFrame(fit);
     });
     observer.observe(menu);
+    if (panelHeader.current) observer.observe(panelHeader.current);
     if (quickStrip.current) observer.observe(quickStrip.current);
+    if (playbookStrip.current) observer.observe(playbookStrip.current);
     if (actionList.current) observer.observe(actionList.current);
     if (actionItems.current) observer.observe(actionItems.current);
     return () => {
@@ -745,12 +771,17 @@ export function ContextPanel() {
 
           <div ref={inlineBodyRef} className="context-inline-body">
             {inlineRun.status === "running" && !inlineRun.output ? (
-              <div className="context-inline-loading">正在快速处理…</div>
+              <div className="context-inline-loading" role="status">
+                <span className="context-inline-thinking-dot" aria-hidden="true" />
+                <span>正在处理…</span>
+              </div>
             ) : inlineRun.status === "error" ? (
               <div className="context-inline-error">{inlineRun.output}</div>
             ) : (
               <div className="context-inline-output">
-                {inlineRun.output}
+                <Markdown remarkPlugins={[remarkGfm]}>
+                  {inlineRun.status === "streaming" ? remend(inlineRun.output) : inlineRun.output}
+                </Markdown>
                 {inlineRun.status === "streaming" && <span className="context-inline-cursor" aria-hidden="true" />}
               </div>
             )}
@@ -839,49 +870,105 @@ export function ContextPanel() {
         </section>
       ) : (
         <>
-          <header className="context-panel-heading">
-            {detected.summary ? `随境快办 · ${detected.summary}` : "派给智能体"}
+          <header ref={panelHeader} className="context-panel-head">
+            <span className="context-panel-heading">
+              {detected.summary ? `随境 · ${detected.summary}` : "交给伙伴"}
+            </span>
+            {backgroundTaskAction && (
+              <button
+                type="button"
+                className="context-head-action"
+                data-quick-id={backgroundTaskAction.id}
+                data-hovered={hoveredQuickId === backgroundTaskAction.id ? "true" : undefined}
+                disabled={busy}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { void runInlineAction(backgroundTaskAction); }}
+              >
+                + 后台任务
+              </button>
+            )}
           </header>
 
-          {inlineActions.length > 0 && (
-            <div ref={quickStrip} className="context-quick-strip" role="toolbar" aria-label="原地快办">
-              {inlineActions.map((act) => (
+          {quickAiActions.length > 0 && (
+            <div ref={quickStrip} className="context-quick-grid" role="toolbar" aria-label="原地快办">
+              {quickAiActions.map((act) => (
                 <button
                   key={act.id}
                   type="button"
-                  className="context-quick-pill"
+                  className="context-quick-tile"
                   data-quick-id={act.id}
-                  data-kind={act.kind}
                   data-hovered={hoveredQuickId === act.id ? "true" : undefined}
                   disabled={busy}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => { void runInlineAction(act); }}
                 >
-                  {act.kind === "playbook_ai" ? `/ ${act.label}` : act.label}
+                  {act.label}
                 </button>
               ))}
             </div>
           )}
 
+          {userPlaybookActions.length > 0 && (
+            <div ref={playbookStrip} className="context-playbook-list" role="group" aria-label="我的常用流程">
+              {userPlaybookActions.map((act) => (
+                <button
+                  key={act.id}
+                  type="button"
+                  className="context-playbook-row"
+                  data-quick-id={act.id}
+                  data-hovered={hoveredQuickId === act.id ? "true" : undefined}
+                  disabled={busy}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { void runInlineAction(act); }}
+                >
+                  <span className="context-playbook-glyph" aria-hidden="true">/</span>
+                  <span className="context-playbook-label">{act.label}</span>
+                  {act.playbook?.slashSlug && (
+                    <span className="context-playbook-slug">/{act.playbook.slashSlug}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {(quickAiActions.length > 0 || userPlaybookActions.length > 0) && (
+            <div className="context-divider" aria-hidden="true" />
+          )}
+
           <div ref={actionList} className="context-actions" aria-busy={loading || busy} onScroll={syncPointerChoice}>
             <div ref={actionItems} className="context-action-items">
-              {matches.map((match, index) => (
-                <ContextActionRow
-                  key={match.id}
-                  id={match.id}
-                  index={index}
-                  title={match.title}
-                  detail={match.subtitle}
-                  source={match.reason}
-                  active={active === index}
-                  launcherActive={draftModeActive}
-                  disabled={busy}
-                  onFocus={focusChoice}
-                  icon={<ExtensionIcon dataUrl={agentIcon} />}
-                  onActivate={() => activate(index, false)}
-                  onOpenInLauncher={() => activate(index, true)}
-                />
-              ))}
+              {matches.map((match, index) => {
+                const genericReasons = new Set(["响应文本", "响应图片", "响应文件", "响应代码", "响应链接", "全能助手"]);
+                const roleHint = match.agent?.roleTitle?.trim();
+                const cleanCaption = !genericReasons.has(match.reason)
+                  ? match.reason
+                  : roleHint && roleHint !== match.title && roleHint.length <= 12
+                    ? roleHint
+                    : "";
+                return (
+                  <ContextActionRow
+                    key={match.id}
+                    id={match.id}
+                    index={index}
+                    title={match.title}
+                    detail={match.subtitle}
+                    source={cleanCaption}
+                    active={active === index}
+                    launcherActive={draftModeActive}
+                    disabled={busy}
+                    onFocus={focusChoice}
+                    icon={
+                      <PartnerAvatar
+                        agent={match.agent}
+                        size="xs"
+                        fallbackLabel={match.title.slice(0, 1)}
+                      />
+                    }
+                    onActivate={() => activate(index, false)}
+                    onOpenInLauncher={() => activate(index, true)}
+                  />
+                );
+              })}
               {!loading && matches.length === 0 && (
                 <p className="context-empty">尚未配置可用智能体，请先在指挥台创建伙伴。</p>
               )}
