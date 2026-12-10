@@ -38,11 +38,11 @@ const ACTION_DEFS: Record<
   explain_error: { id: "explain_error", label: "解释报错", replaceable: false, kind: "inline_ai" },
   improve_code: { id: "improve_code", label: "优化代码", replaceable: true, kind: "inline_ai" },
   draft_reply: { id: "draft_reply", label: "拟定回复", replaceable: true, kind: "inline_ai" },
-  ocr_image: { id: "ocr_image", label: "提取图中文字", replaceable: false, kind: "inline_ai" },
-  translate_image: { id: "translate_image", label: "翻译图中内容", replaceable: false, kind: "inline_ai" },
+  ocr_image: { id: "ocr_image", label: "提取文字", replaceable: false, kind: "inline_ai" },
+  translate_image: { id: "translate_image", label: "翻译图文", replaceable: false, kind: "inline_ai" },
   explain_image: { id: "explain_image", label: "解析图片", replaceable: false, kind: "inline_ai" },
   summarize_file: { id: "summarize_file", label: "总结文件", replaceable: false, kind: "inline_ai" },
-  to_task: { id: "to_task", label: "转后台任务", replaceable: false, kind: "background_task" },
+  to_task: { id: "to_task", label: "后台任务", replaceable: false, kind: "background_task" },
 };
 
 const ERROR_TRACE_RE = /(?:error|exception|traceback|panic|failed|stack|TypeError|SyntaxError|ReferenceError|ERR_|exit code|报错|异常)/i;
@@ -56,7 +56,7 @@ export function buildContextPlaybookActions(
   if (!hasAny) return [];
   const out: InlineContextQuickAction[] = [];
   for (const pb of playbooks) {
-    if (pb.kind !== "agent_prompt" || !pb.showInContext || !pb.promptTemplate?.trim()) continue;
+    if (pb.isBuiltin || pb.kind !== "agent_prompt" || !pb.showInContext || !pb.promptTemplate?.trim()) continue;
     const accepts = pb.acceptsInput ?? "any";
     if (accepts === "text" && !opts.hasText) continue;
     if (accepts === "image" && !opts.hasImage) continue;
@@ -68,7 +68,7 @@ export function buildContextPlaybookActions(
       kind: "playbook_ai",
       playbook: pb,
     });
-    if (out.length >= 4) break;
+    if (out.length >= 3) break;
   }
   return out;
 }
