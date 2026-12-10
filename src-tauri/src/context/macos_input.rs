@@ -1,4 +1,14 @@
-use std::{cell::RefCell, ffi::c_void, ptr::NonNull, sync::Mutex};
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    ptr::NonNull,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    thread,
+    time::Duration,
+};
 
 use block2::RcBlock;
 use objc2::{rc::Retained, runtime::AnyObject};
@@ -30,16 +40,38 @@ struct PassiveMenu {
 }
 
 static PASSIVE_MENU: Mutex<Option<PassiveMenu>> = Mutex::new(None);
+static PASSIVE_MENU_OPEN: AtomicBool = AtomicBool::new(false);
+static FALLBACK_POLLING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static POINTER_MONITORS: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn set_passive_menu(window: &WebviewWindow, context: Option<(String, [f64; 4])>) {
+    let open = context.is_some();
     if let Ok(mut menu) = PASSIVE_MENU.lock() {
         *menu = context.map(|(context_id, bounds)| PassiveMenu { context_id, bounds, pointer: None });
     }
+    PASSIVE_MENU_OPEN.store(open, Ordering::Relaxed);
     let app = window.app_handle().clone();
+    if open && !super::INSTALLED.load(Ordering::Relaxed) && !FALLBACK_POLLING.swap(true, Ordering::AcqRel) {
+        // Fallback when CGEventTap is unavailable (e.g. shortcut invocation without Accessibility):
+        // track pointer position while the passive overlay is open, and exit immediately on close.
+        let poll_app = app.clone();
+        if thread::Builder::new()
+            .name("context-pointer-poll".into())
+            .spawn(move || {
+                while PASSIVE_MENU_OPEN.load(Ordering::Relaxed) {
+                    sync_pointer_position(&poll_app);
+                    thread::sleep(Duration::from_millis(24));
+                }
+                FALLBACK_POLLING.store(false, Ordering::Release);
+            })
+            .is_err()
+        {
+            FALLBACK_POLLING.store(false, Ordering::Release);
+        }
+    }
     let _ = window.run_on_main_thread(move || sync_pointer_monitors(&app));
 }
 
@@ -65,7 +97,7 @@ fn sync_pointer_position(app: &AppHandle) {
 }
 
 pub(crate) fn is_passive_menu() -> bool {
-    PASSIVE_MENU.lock().is_ok_and(|menu| menu.is_some())
+    PASSIVE_MENU_OPEN.load(Ordering::Relaxed)
 }
 
 fn sync_pointer_monitors(app: &AppHandle) {
@@ -135,6 +167,7 @@ pub(super) fn mouse_down(app: &AppHandle, point: Point) -> bool {
         return true;
     }
     let dismissed = menu.take().map(|current| current.context_id);
+    PASSIVE_MENU_OPEN.store(false, Ordering::Relaxed);
     drop(menu);
     if let Some(id) = dismissed {
         crate::launcher::context_menu_input(app, id, None);
@@ -188,6 +221,7 @@ impl MenuKeys {
         }
         // Ordinary input still goes to the source application.
         let dismissed = menu.take().map(|current| current.context_id);
+        PASSIVE_MENU_OPEN.store(false, Ordering::Relaxed);
         drop(menu);
         if let Some(id) = dismissed {
             crate::launcher::context_menu_input(app, id, None);

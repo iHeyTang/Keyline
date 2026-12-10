@@ -208,6 +208,9 @@ pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
                 NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle,
             );
             window.setExcludedFromWindowsMenu(true);
+            if window_label == "context" {
+                window.setAcceptsMouseMovedEvents(true);
+            }
         }
         window.setCollectionBehavior(behavior);
         window.setOpaque(false);
@@ -394,6 +397,7 @@ pub fn show_context_menu(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     let native = unsafe { &*pointer.cast::<NSWindow>() };
     // Tauri's show() makes the window key on macOS. Ordering it directly
     // keeps the source application's focused window and text selection intact.
+    native.setAcceptsMouseMovedEvents(true);
     native.orderFrontRegardless();
     Ok(())
 }
