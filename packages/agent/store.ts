@@ -293,11 +293,19 @@ export class AgentStore {
       PRAGMA synchronous = FULL;
       PRAGMA busy_timeout = 3000;
     `);
-    this.workspace.ensurePerOrgAgentSlugSchema();
-    this.workspace.ensureApprovalActionKindsSchema();
-    this.workspace.ensureExternalOnlyRuntimeSchema();
+    // Node.js `node:sqlite` enables `PRAGMA foreign_keys = 1` by default.
+    // Table-rebuild migrations (`DROP TABLE` + `ALTER TABLE ... RENAME TO`) must run
+    // with foreign keys explicitly disabled outside a transaction so referencing tables
+    // neither fail with FOREIGN KEY constraint errors nor trigger ON DELETE CASCADE wipes.
+    this.db.exec("PRAGMA foreign_keys = OFF;");
+    try {
+      this.workspace.ensurePerOrgAgentSlugSchema();
+      this.workspace.ensureApprovalActionKindsSchema();
+      this.workspace.ensureExternalOnlyRuntimeSchema();
+    } finally {
+      this.db.exec("PRAGMA foreign_keys = ON;");
+    }
     this.db.exec(`
-      PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, assistant_id TEXT NOT NULL,
         status TEXT NOT NULL, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
