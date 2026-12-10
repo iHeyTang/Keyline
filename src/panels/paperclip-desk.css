@@ -12215,3 +12215,39 @@ button.pp-list-row[aria-selected="true"],
   min-height: 0;
   max-height: none;
 }
+
+.pp-memory-add-icon-btn {
+  appearance: none;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pp-memory-add-icon-btn:hover {
+  background: var(--pp-surface-hover);
+  border-color: var(--pp-hairline-strong, var(--pp-hairline));
+  color: var(--keyline-text-primary);
+}
+
+.pp-memory-add-icon-btn svg {
+  transition: transform 150ms ease;
+}
+
+.pp-memory-add-icon-btn[data-active] {
+  background: var(--pp-surface-hover);
+  color: var(--keyline-text-primary);
+}
+
+.pp-memory-add-icon-btn[data-active] svg {
+  transform: rotate(45deg);
+}
