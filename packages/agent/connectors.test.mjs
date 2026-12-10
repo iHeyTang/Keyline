@@ -2154,7 +2154,7 @@ describe("Partner Multi-Platform Connectors", () => {
 
     const p1 = await qr.poll({ sessionId: begun.sessionId, agentId: "agent:a1", agentName: "个人助理" }, saveConnector);
     assert.equal(p1.status, "pending");
-    assert.equal(p1.scanned, false);
+    assert.ok(!p1.scanned);
 
     const p2 = await qr.poll({ sessionId: begun.sessionId, agentId: "agent:a1", agentName: "个人助理" }, saveConnector);
     assert.equal(p2.status, "pending");
@@ -2176,7 +2176,7 @@ describe("Partner Multi-Platform Connectors", () => {
   });
 
   it("parses WeChat iLink messages and sends replies + typing indicators with proper headers", async () => {
-    const parsed = parseWeChatIlinkMessage({
+    const parsed = parseWeChatIlinkMessage("ep:wx-test", {
       message_id: "wxmsg-1",
       from_user_id: "alice@im.wechat",
       to_user_id: "bot@im.bot",
@@ -2194,13 +2194,13 @@ describe("Partner Multi-Platform Connectors", () => {
     assert.ok(parsed);
     assert.equal(parsed.platform, "wechat");
     assert.equal(parsed.sourceKind, "peer_dm");
-    assert.equal(parsed.senderId, "alice@im.wechat");
+    assert.equal(parsed.senderCanonicalId, "alice@im.wechat");
     assert.match(parsed.text, /引用：周一会议纪要/);
     assert.match(parsed.text, /帮我整理今天日程/);
     assert.equal(parsed.replyContext?.contextToken, "ctx_tok_999");
 
     // Bot echo (message_type === 2) must be ignored
-    assert.equal(parseWeChatIlinkMessage({
+    assert.equal(parseWeChatIlinkMessage("ep:wx-test", {
       message_id: "wxmsg-echo",
       from_user_id: "bot@im.bot",
       message_type: 2,
@@ -2284,24 +2284,27 @@ describe("Partner Multi-Platform Connectors", () => {
   });
 
   it("parses WeCom callbacks and handles WebSocket subscribe, stream reply, and proactive push", async () => {
-    const dmEvent = parseWeComBotCallback(
-      {
+    const dmEvent = parseWeComBotCallback("ep:wecom-ws-1", {
+      cmd: "aibot_msg_callback",
+      headers: { req_id: "req_001" },
+      body: {
         msgid: "wc_msg_1",
         chattype: "single",
         from: { userid: "ZhangSan", name: "张三" },
         msgtype: "text",
         text: { content: "帮我看下本周指标" },
       },
-      "req_001",
-    );
+    });
     assert.ok(dmEvent);
     assert.equal(dmEvent.platform, "wecom");
     assert.equal(dmEvent.sourceKind, "peer_dm");
     assert.equal(dmEvent.externalChatId, "ZhangSan");
     assert.equal(dmEvent.replyContext?.wecomReqId, "req_001");
 
-    const groupEvent = parseWeComBotCallback(
-      {
+    const groupEvent = parseWeComBotCallback("ep:wecom-ws-1", {
+      cmd: "aibot_msg_callback",
+      headers: { req_id: "req_002" },
+      body: {
         msgid: "wc_msg_2",
         chatid: "wrGroup001",
         chattype: "group",
@@ -2310,11 +2313,10 @@ describe("Partner Multi-Platform Connectors", () => {
         text: { content: "@研发助理 汇总下今日告警" },
         quote: { msgtype: "text", text: { content: "Redis 延迟升高" } },
       },
-      "req_002",
-    );
+    });
     assert.ok(groupEvent);
     assert.equal(groupEvent.sourceKind, "group");
-    assert.equal(groupEvent.mentionedBot, true);
+    assert.equal(groupEvent.mentionsBotSelf, true);
     assert.match(groupEvent.text, /引用：Redis 延迟升高/);
     assert.match(groupEvent.text, /汇总下今日告警/);
 
@@ -2345,7 +2347,7 @@ describe("Partner Multi-Platform Connectors", () => {
       send(raw) {
         const frame = JSON.parse(String(raw));
         sentFrames.push(frame);
-        if (frame.cmd === "aibot_subscribe") {
+        if (frame.headers?.req_id) {
           queueMicrotask(() => {
             this.emit("message", {
               data: JSON.stringify({ headers: { req_id: frame.headers.req_id }, errcode: 0, errmsg: "ok" }),
