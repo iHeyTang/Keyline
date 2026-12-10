@@ -411,11 +411,620 @@
   white-space: nowrap;
 }
 
-/* Modals */
+/* Modals — Flex sheet layout avoids WebKit <dialog> grid overlap bug */
+.rt-sheet-modal.keyline-modal {
+  --keyline-modal-width: 460px;
+  inline-size: min(var(--keyline-modal-width), calc(100% - 32px));
+  block-size: fit-content;
+  max-block-size: calc(100vh - 48px);
+  padding: 0;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 0;
+  background: var(--keyline-modal-surface, var(--keyline-surface-dialog, #fff));
+  box-shadow:
+    0 24px 64px rgb(0 0 0 / 16%),
+    0 4px 16px rgb(0 0 0 / 7%),
+    0 0 0 0.5px var(--keyline-surface-border, rgb(0 0 0 / 8%));
+}
+
+.rt-sheet-modal.keyline-modal::backdrop {
+  background: rgb(15 17 21 / 24%);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+.rt-sheet-modal.keyline-modal[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  animation: rt-sheet-enter 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes rt-sheet-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.rt-sheet-modal .keyline-modal-heading {
+  flex: none;
+  padding: 20px 22px 14px;
+}
+
+.rt-sheet-modal .keyline-modal-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+}
+
+.rt-sheet-modal .keyline-modal-description {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--keyline-text-secondary);
+}
+
+.rt-sheet-modal .keyline-modal-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 0 22px 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.rt-sheet-modal .keyline-modal-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 22px 14px;
+  border-top: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 8%));
+  background: color-mix(in srgb, var(--keyline-text-primary) 2%, transparent);
+}
+
+.rt-sheet-modal .rt-sheet-primary-btn.keyline-button {
+  min-height: 29px;
+  padding: 0 15px;
+  background: var(--keyline-accent, #2563eb);
+  color: #fff;
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 10%);
+  transition: filter 120ms ease, transform 100ms ease;
+}
+
+.rt-sheet-modal .rt-sheet-primary-btn.keyline-button:hover:not(:disabled) {
+  background: var(--keyline-accent, #2563eb);
+  filter: brightness(1.07);
+}
+
+.rt-sheet-modal .rt-sheet-primary-btn.keyline-button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Redesigned Install / Upgrade Sheet */
+.rt-install-modal.keyline-modal {
+  --keyline-modal-width: 452px;
+}
+
+.rt-install-modal .keyline-modal-heading {
+  padding: 20px 22px 16px;
+}
+
+.rt-install-hero {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+}
+
+.rt-install-hero-icon {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--keyline-text-primary) 4.5%, transparent);
+  border: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 8%));
+  transition: background-color 200ms ease, border-color 200ms ease;
+}
+
+.rt-install-hero-icon[data-status="running"] {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 6%, transparent);
+  border-color: transparent;
+}
+
+.rt-install-hero-icon[data-status="succeeded"] {
+  background: color-mix(in srgb, #16a34a 9%, transparent);
+  border-color: color-mix(in srgb, #16a34a 24%, transparent);
+}
+
+.rt-install-hero-icon[data-status="failed"] {
+  background: color-mix(in srgb, #dc2626 8%, transparent);
+  border-color: color-mix(in srgb, #dc2626 24%, transparent);
+}
+
+.rt-install-orbit {
+  position: absolute;
+  inset: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  pointer-events: none;
+}
+
+.rt-install-orbit-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--keyline-accent, #2563eb) 18%, transparent);
+  stroke-width: 1.75;
+}
+
+.rt-install-orbit-arc {
+  fill: none;
+  stroke: var(--keyline-accent, #2563eb);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-dasharray: 38 92;
+  transform-origin: 22px 22px;
+  animation: rt-orbit-spin 1.05s linear infinite;
+}
+
+@keyframes rt-orbit-spin {
+  to { transform: rotate(360deg); }
+}
+
+.rt-install-hero-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  box-shadow: 0 0 0 2.5px var(--keyline-modal-surface, var(--keyline-surface-dialog, #fff));
+  animation: rt-badge-pop 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rt-install-hero-badge[data-tone="ok"] {
+  background: #16a34a;
+}
+
+.rt-install-hero-badge[data-tone="error"] {
+  background: #dc2626;
+}
+
+.rt-install-hero-badge[data-tone="muted"] {
+  background: #6b7280;
+}
+
+@keyframes rt-badge-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.rt-install-hero-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rt-install-hero-title {
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.28;
+  color: var(--keyline-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rt-install-hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.rt-install-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--keyline-text-secondary);
+  background: color-mix(in srgb, var(--keyline-text-primary) 5.5%, transparent);
+  white-space: nowrap;
+}
+
+.rt-install-chip-mono {
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+}
+
+.rt-install-chip[data-tone="ok"] {
+  color: #15803d;
+  background: rgb(34 197 94 / 12%);
+}
+
+.rt-install-chip[data-tone="accent"] {
+  color: #1d4ed8;
+  background: rgb(37 99 235 / 11%);
+}
+
+.rt-install-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Running Progress Card */
+.rt-install-progress-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 11px;
+  border: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 9%));
+  background: color-mix(in srgb, var(--keyline-text-primary) 2.5%, transparent);
+}
+
+.rt-install-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rt-install-stage {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--keyline-text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rt-install-elapsed {
+  flex: none;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+}
+
+.rt-install-progress-track {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--keyline-text-primary) 8%, transparent);
+}
+
+.rt-install-progress-fill {
+  position: absolute;
+  inset-block: 0;
+  width: 42%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--keyline-accent, #2563eb) 20%, transparent) 0%,
+    var(--keyline-accent, #2563eb) 45%,
+    color-mix(in srgb, var(--keyline-accent, #2563eb) 72%, #60a5fa) 68%,
+    color-mix(in srgb, var(--keyline-accent, #2563eb) 18%, transparent) 100%
+  );
+  animation: rt-progress-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes rt-progress-slide {
+  0% { transform: translateX(-115%); }
+  100% { transform: translateX(265%); }
+}
+
+.rt-install-live-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding-top: 2px;
+}
+
+.rt-install-live-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--keyline-accent, #2563eb);
+  animation: rt-pulse 1.3s ease-in-out infinite;
+}
+
+.rt-install-live-text {
+  min-width: 0;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--keyline-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Succeeded Summary Card (Inset Grouped Key-Value Rows) */
+.rt-install-summary-card {
+  border-radius: 11px;
+  border: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 9%));
+  background: color-mix(in srgb, var(--keyline-text-primary) 2.5%, transparent);
+  overflow: hidden;
+}
+
+.rt-install-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 36px;
+  padding: 7px 13px;
+  font-size: 12.5px;
+  box-sizing: border-box;
+}
+
+.rt-install-kv + .rt-install-kv {
+  border-top: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 7%));
+}
+
+.rt-install-k {
+  flex: none;
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.rt-install-v {
+  min-width: 0;
+  color: var(--keyline-text-primary);
+  text-align: right;
+  font-size: 12.5px;
+}
+
+.rt-install-v-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.rt-install-v-mono {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.rt-install-ver-old {
+  color: var(--keyline-text-secondary);
+}
+
+.rt-install-ver-arrow {
+  color: var(--keyline-text-secondary);
+  opacity: 0.65;
+}
+
+.rt-install-ver-new {
+  font-weight: 600;
+  color: var(--keyline-text-primary);
+}
+
+.rt-install-v-path {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.rt-install-path-text {
+  min-width: 0;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rt-install-copy-chip {
+  appearance: none;
+  flex: none;
+  border: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 10%));
+  border-radius: 5px;
+  background: transparent;
+  padding: 2px 6px;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--keyline-text-secondary);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.rt-install-copy-chip:hover {
+  background: var(--keyline-state-hover, rgb(0 0 0 / 5%));
+  color: var(--keyline-text-primary);
+}
+
+/* Error & Cancelled Callouts */
+.rt-install-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.rt-install-callout-icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.rt-install-callout[data-tone="error"] {
+  color: #dc2626;
+  background: rgb(239 68 68 / 8%);
+  border: 0.5px solid rgb(239 68 68 / 20%);
+}
+
+.rt-install-callout[data-tone="muted"] {
+  color: var(--keyline-text-secondary);
+  background: color-mix(in srgb, var(--keyline-text-primary) 4%, transparent);
+  border: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 8%));
+}
+
+/* Collapsible Terminal Output Drawer */
+.rt-install-terminal {
+  border-radius: 10px;
+  border: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 10%));
+  background: color-mix(in srgb, var(--keyline-text-primary) 3.5%, transparent);
+  overflow: hidden;
+  animation: rt-drawer-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes rt-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rt-install-terminal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 8%));
+  background: color-mix(in srgb, var(--keyline-text-primary) 2.5%, transparent);
+}
+
+.rt-install-terminal-cmd {
+  min-width: 0;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rt-install-terminal-body {
+  margin: 0;
+  padding: 9px 11px;
+  max-height: 176px;
+  overflow: auto;
+  scrollbar-width: thin;
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Footer Log Disclosure Button */
+.rt-install-log-toggle {
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 4px 7px;
+  margin-left: -7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--keyline-text-secondary);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.rt-install-log-toggle:hover,
+.rt-install-log-toggle[data-open="true"] {
+  background: var(--keyline-state-hover, rgb(0 0 0 / 5%));
+  color: var(--keyline-text-primary);
+}
+
+.rt-install-log-chev {
+  flex: none;
+  transition: transform 150ms ease;
+}
+
+.rt-install-log-toggle[data-open="true"] .rt-install-log-chev {
+  transform: rotate(90deg);
+}
+
+.rt-install-log-count {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  background: color-mix(in srgb, var(--keyline-text-primary) 7%, transparent);
+  color: var(--keyline-text-secondary);
+}
+
 .rt-path-modal-title {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rt-sheet-modal.keyline-modal[open],
+  .rt-install-orbit-arc,
+  .rt-install-hero-badge,
+  .rt-install-progress-fill,
+  .rt-install-live-dot,
+  .rt-install-terminal {
+    animation: none !important;
+  }
 }
 
 .rt-path-modal-form,
@@ -617,9 +1226,25 @@
     color: #fcd34d;
     background: rgb(245 158 11 / 20%);
   }
-  .rt-job-banner[data-tone="ok"] {
+  .rt-job-banner[data-tone="ok"],
+  :root:not([data-keyline-appearance="light"]) .rt-install-chip[data-tone="ok"] {
     color: #6ee7b7;
     background: rgb(52 211 153 / 16%);
+  }
+  :root:not([data-keyline-appearance="light"]) .rt-install-chip[data-tone="accent"] {
+    color: #93c5fd;
+    background: rgb(59 130 246 / 20%);
+  }
+  :root:not([data-keyline-appearance="light"]) .rt-install-callout[data-tone="error"] {
+    color: #fca5a5;
+    background: rgb(248 113 113 / 14%);
+    border-color: rgb(248 113 113 / 26%);
+  }
+  :root:not([data-keyline-appearance="light"]) .rt-sheet-modal.keyline-modal {
+    box-shadow:
+      0 24px 64px rgb(0 0 0 / 50%),
+      0 4px 16px rgb(0 0 0 / 28%),
+      0 0 0 0.5px rgb(255 255 255 / 12%);
   }
   .rt-path-modal-error,
   .rt-menu-item[data-tone="danger"] {
@@ -628,4 +1253,24 @@
   .rt-path-modal-error {
     background: rgb(248 113 113 / 14%);
   }
+}
+
+:root[data-keyline-appearance="dark"] .rt-sheet-modal.keyline-modal {
+  box-shadow:
+    0 24px 64px rgb(0 0 0 / 50%),
+    0 4px 16px rgb(0 0 0 / 28%),
+    0 0 0 0.5px rgb(255 255 255 / 12%);
+}
+:root[data-keyline-appearance="dark"] .rt-install-chip[data-tone="ok"] {
+  color: #6ee7b7;
+  background: rgb(52 211 153 / 16%);
+}
+:root[data-keyline-appearance="dark"] .rt-install-chip[data-tone="accent"] {
+  color: #93c5fd;
+  background: rgb(59 130 246 / 20%);
+}
+:root[data-keyline-appearance="dark"] .rt-install-callout[data-tone="error"] {
+  color: #fca5a5;
+  background: rgb(248 113 113 / 14%);
+  border-color: rgb(248 113 113 / 26%);
 }
