@@ -1086,7 +1086,7 @@ pub(crate) async fn agent_workspace_rpc(
         return Err("工作台请求参数必须是对象。".into());
     }
     let mut draft_attachments: Vec<DraftAttachment> = Vec::new();
-    if static_method == "matter_create" {
+    if matches!(static_method, "matter_create" | "matter_instruct") {
         if let Some(raw_attachments) = payload.get("attachments").cloned() {
             if !raw_attachments.is_null() {
                 draft_attachments = serde_json::from_value(raw_attachments)

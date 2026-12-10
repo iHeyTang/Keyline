@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import {
   useCallback, useEffect, useMemo, useRef, useState,
   type CSSProperties, type PointerEvent as ReactPointerEvent,
@@ -5,16 +6,27 @@ import {
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask,
-  MatterDocument, MatterRunSummary, MatterSummary, MatterXray, Run,
+  MatterDocument, MatterRunSummary, MatterSummary, MatterXray,
+  QuickAction, Run, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
+import {
+  BUILTIN_SLASH_COMMANDS,
+  applyPlaybookVariables,
+  composeComposerPrompt,
+  extractPlaybookVariables,
+  parseLeadingSlashInput,
+  type ComposerDocumentItem,
+  type ComposerSkillItem,
+} from "../../packages/agent/composer-commands.ts";
 import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
 import { formatDurationMs } from "../shared/matter-dag-layout";
 import {
   buildMatterThreadModel, isActiveMatterPhase, isBossInstructionItem,
 } from "../shared/matter-thread-order";
 import { resolveAgentMatterRole, type AgentMatterItem } from "../shared/agent-matters";
-import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
+import { AgentComposer } from "./AgentComposer";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
@@ -111,6 +123,8 @@ export function MatterXrayView({
   onLoadLogs,
   onOpenLink,
   onSaveAsPlaybook,
+  availableSkills = [],
+  playbooks = [],
 }: {
   xray?: MatterXray;
   fallbackMatter?: MatterSummary;
@@ -126,16 +140,22 @@ export function MatterXrayView({
   onOpenFullPage?: (rootTaskId: string) => void;
   onRefresh: (rootTaskId: string) => void;
   onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
-  onInstructMatter: (rootTaskId: string, instruction: string) => Promise<void> | void;
+  onInstructMatter: (
+    rootTaskId: string,
+    instruction: string,
+    attachments?: AgentDraftAttachment[],
+  ) => Promise<void> | void;
   onStopTask: (taskId: string) => void;
   onRetryTask: (taskId: string) => void;
   onLoadLogs: (runId: string) => void;
   onOpenLink: (url: string) => void;
   onSaveAsPlaybook?: (title: string, prompt: string, agentId?: string) => void;
+  availableSkills?: readonly ComposerSkillItem[];
+  playbooks?: readonly QuickAction[];
 }) {
-  const [instructionText, setInstructionText] = useState("");
+  const [instructionDraft, setInstructionDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [instructing, setInstructing] = useState(false);
-  const followupIme = useImeCompositionGuard();
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [docSidebarOpen, setDocSidebarOpen] = useState(false);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
@@ -344,6 +364,42 @@ export function MatterXrayView({
     }
   }, [matterId, threadEntryCount, scrollThreadToBottom]);
 
+  const matterSlashCommands = useMemo(
+    () => BUILTIN_SLASH_COMMANDS.filter((cmd) => cmd.kind === "mode"),
+    [],
+  );
+
+  const activeMentionAgents = useMemo(
+    () => agents.filter((a) => !a.archived),
+    [agents],
+  );
+
+  const matterMentionDocs = useMemo<ComposerDocumentItem[]>(
+    () => (xray?.documents ?? []).map((doc) => ({
+      id: doc.id,
+      title: doc.title,
+      kind: doc.kind,
+    })),
+    [xray?.documents],
+  );
+
+  const handleSearchMatterWorkspaceFiles = useCallback(async (query: string): Promise<WorkspaceFileEntry[]> => {
+    if (!matterId) return [];
+    try {
+      const res = await invoke<WorkspaceFileSearchResult>("agent_workspace_rpc", {
+        method: "workspace_files_search",
+        args: { scope: "matter", taskId: matterId, query, limit: 16 },
+      });
+      return res?.entries ?? [];
+    } catch {
+      return [];
+    }
+  }, [matterId]);
+
+  useEffect(() => {
+    setInstructionDraft(emptyAgentDraft());
+  }, [matterId]);
+
   if (!matter || !threadModel) {
     if (embedded) {
       return (
@@ -393,16 +449,77 @@ export function MatterXrayView({
   const rootLogs = rootRunSummary ? logsByRun[rootRunSummary.runId] : undefined;
   const rootDurationLabel = rootRun ? formatRunElapsedDuration(rootRun) : undefined;
 
-  const sendInstruction = async () => {
-    if (!instructionText.trim() || instructing) return;
+  const handleInstructionSubmit = async (submission: AgentDraft) => {
+    if (instructing) return;
+
+    let activeCommand = submission.command ?? null;
+    let activeSkills = [...(submission.skills ?? [])];
+    let bodyText = submission.text;
+
+    if (!activeCommand && bodyText.trim().startsWith("/")) {
+      const parsed = parseLeadingSlashInput(bodyText, availableSkills, matterSlashCommands);
+      if (parsed?.kind === "builtin") {
+        if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0) {
+          setInstructionDraft((current) => ({
+            ...current,
+            text: "",
+            command: {
+              id: parsed.command.id,
+              label: parsed.command.label,
+              title: parsed.command.title,
+              placeholderHint: parsed.command.placeholderHint,
+              allowEmptyBody: parsed.command.allowEmptyBody,
+            },
+            requestId: crypto.randomUUID(),
+          }));
+          return;
+        }
+        activeCommand = {
+          id: parsed.command.id,
+          label: parsed.command.label,
+          title: parsed.command.title,
+          placeholderHint: parsed.command.placeholderHint,
+          allowEmptyBody: parsed.command.allowEmptyBody,
+        };
+        bodyText = parsed.body;
+      } else if (parsed?.kind === "skill") {
+        if (!activeSkills.some((s) => s.id === parsed.skill.id)) {
+          activeSkills.push({
+            id: parsed.skill.id,
+            name: parsed.skill.name,
+            description: parsed.skill.description,
+          });
+        }
+        if (!parsed.body && submission.attachments.length === 0) {
+          setInstructionDraft((current) => ({
+            ...current,
+            text: "",
+            skills: activeSkills,
+            requestId: crypto.randomUUID(),
+          }));
+          return;
+        }
+        bodyText = parsed.body;
+      }
+    }
+
+    const composedText = composeComposerPrompt({
+      text: bodyText,
+      command: activeCommand,
+      skills: activeSkills,
+      contextRefs: submission.contextRefs,
+    });
+    if (!composedText && submission.attachments.length === 0) return;
+
     setInstructing(true);
     forceScrollBottomRef.current = true;
     try {
-      await onInstructMatter(matter.task.id, instructionText.trim());
-      setInstructionText("");
+      await onInstructMatter(matter.task.id, composedText, submission.attachments);
+      setInstructionDraft(emptyAgentDraft());
       requestAnimationFrame(() => scrollThreadToBottom("smooth"));
-    } catch {
+    } catch (failure) {
       forceScrollBottomRef.current = false;
+      throw failure;
     } finally {
       setInstructing(false);
     }
@@ -1071,38 +1188,44 @@ export function MatterXrayView({
       />
 
       <div className="pp-task-thread-composer">
-        <div className="pp-task-composer-shell">
-          <textarea
-            rows={2}
-            className="pp-task-composer-input"
-            value={instructionText}
-            placeholder={matter.matterPhase === "cancelled"
-              ? `发送新指示给 ${owner?.name ?? "负责人"}，继续推进此任务…`
-              : `回复 ${owner?.name ?? "负责人"}，补充要求或调整方向…`}
-            onChange={(e) => setInstructionText(e.target.value)}
-            onCompositionStart={followupIme.onCompositionStart}
-            onCompositionEnd={followupIme.onCompositionEnd}
-            onBlur={followupIme.onBlur}
-            onKeyDown={(e) => {
-              if (followupIme.shouldIgnoreKeyDown(e)) return;
-              if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
-                e.preventDefault();
-                void sendInstruction();
-              }
-            }}
-          />
-          <div className="pp-task-composer-bar">
-            <span className="pp-task-composer-hint">Enter 发送 · Shift+Enter 换行</span>
-            <button
-              type="button"
-              className="pp-btn-primary"
-              disabled={!instructionText.trim() || instructing}
-              onClick={() => { void sendInstruction(); }}
-            >
-              {instructing ? "发送中…" : "发送"}
-            </button>
-          </div>
-        </div>
+        <AgentComposer
+          className="pp-matter-composer"
+          composer={composerRef}
+          draft={instructionDraft}
+          onDraftChange={setInstructionDraft}
+          mentionAgents={activeMentionAgents}
+          mentionPartnerMap={agentsById}
+          slashCommands={matterSlashCommands}
+          playbooks={playbooks}
+          availableSkills={availableSkills}
+          mentionDocuments={matterMentionDocs}
+          onSearchWorkspaceFiles={handleSearchMatterWorkspaceFiles}
+          onSelectPlaybook={(pb, rem) => {
+            const template = pb.promptTemplate ?? "";
+            if (!template) return;
+            const vars = extractPlaybookVariables(template);
+            const nextText = (vars.length === 1 && rem.trim()) || vars.length === 0
+              ? applyPlaybookVariables(template, {}, rem)
+              : (rem.trim() ? `${template}\n\n${rem.trim()}` : template);
+            setInstructionDraft((current) => ({
+              ...current,
+              text: nextText,
+              requestId: crypto.randomUUID(),
+            }));
+            requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+          }}
+          showCommandButtons
+          label="任务补充指示"
+          placeholder={matter.matterPhase === "cancelled"
+            ? `发送新指示给 ${owner?.name ?? "负责人"}，继续推进此任务…`
+            : `回复 ${owner?.name ?? "负责人"}，输入 / 唤起指令，@ 引用伙伴与文件…`}
+          pending={instructing}
+          available={!instructing}
+          showStop={false}
+          onSubmit={handleInstructionSubmit}
+          onOpenTask={() => {}}
+          onOpenMessage={() => {}}
+        />
       </div>
     </div>
   );

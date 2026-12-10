@@ -1448,9 +1448,19 @@ export class AgentEngine {
       }
       case "matter_instruct": {
         if (args.connection) this.lastConnection = args.connection as Connection;
+        const rawInstruction = typeof args.instruction === "string"
+          ? validation(args.instruction, "补充指示", MAX_TEXT_BYTES, true)
+          : "";
+        const attachments = Array.isArray(args.attachments) && args.attachments.length > 0
+          ? submissionAttachments(args.attachments as Send["attachments"], rawInstruction)
+          : [];
+        if (!rawInstruction.trim() && attachments.length === 0) {
+          throw new Error("请输入补充指示或添加附件。");
+        }
         return this.orchestrator.instructMatter(
           validation(args.taskId, "事项标识", 64),
-          validation(args.instruction, "补充指示", MAX_TEXT_BYTES),
+          rawInstruction,
+          attachments,
         );
       }
       case "activity_feed": {

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   DEFAULT_CHANNEL_ID, boundText,
   type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
-  type BackgroundTask, type DecisionOption, type ReviewVerdict, type TaskReview,
+  type BackgroundTask, type DecisionOption, type ReviewVerdict, type Send, type TaskReview,
 } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
@@ -185,9 +185,17 @@ export class TeamOrchestrator {
   /**
    * Boss sends an ad-hoc instruction / follow-up message to a Matter's Lead Owner from the Task detail pane.
    */
-  instructMatter(rootTaskId: string, instruction: string) {
-    const clean = instruction.trim();
-    if (!clean) throw new Error("补充指示不能为空。");
+  instructMatter(
+    rootTaskId: string,
+    instruction: string,
+    attachments: Send["attachments"] = [],
+  ) {
+    const cleanText = instruction.trim();
+    const safeAttachments = Array.isArray(attachments) ? attachments : [];
+    if (!cleanText && safeAttachments.length === 0) throw new Error("补充指示不能为空。");
+    const attachmentNames = safeAttachments.map((att) => (typeof att === "string" ? att : att.name)).filter(Boolean);
+    const displayBody = cleanText
+      || (attachmentNames.length > 0 ? `附上 ${attachmentNames.join("、")}，请结合这些文件继续推进。` : "请结合附件继续推进。");
     const target = this.store.background.task(rootTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const matter = this.store.backgroundDetail(rootId, false).task;
@@ -203,7 +211,8 @@ export class TeamOrchestrator {
 
     const promptSections = [
       `用户针对任务「${matter.title}」（rootTaskId: ${rootId}）发来新的跟进消息或补充要求：`,
-      clean,
+      displayBody,
+      ...(attachmentNames.length > 0 ? [`随本次消息附带的附件：${attachmentNames.join("、")}`] : []),
       `---`,
       `原始任务要求：\n${boundText(matter.text, 2_400)}`,
       ...(previousConclusion
@@ -220,6 +229,7 @@ export class TeamOrchestrator {
       requestId: `boss-instruct:${rootId}:${randomUUID().slice(0, 8)}`,
       title: `跟进响应：${matter.title}`,
       text: promptSections.join("\n\n"),
+      ...(safeAttachments.length > 0 ? { attachments: safeAttachments } : {}),
       channelId,
       assigneeAgentId: ownerAgentId,
       parentTaskId: rootId,
@@ -230,6 +240,10 @@ export class TeamOrchestrator {
       priority: (matter.priority ?? 0) + 4,
     });
 
+    const mailBody = attachmentNames.length > 0 && cleanText
+      ? `${cleanText}\n\n[附件：${attachmentNames.join("、")}]`
+      : displayBody;
+
     this.store.workspace.sendMail({
       channelId,
       taskId: rootId,
@@ -237,13 +251,16 @@ export class TeamOrchestrator {
       toAgentId: ownerAgentId,
       kind: "boss_instruction",
       subject: `补充指示：${matter.title}`,
-      body: clean,
-      metadata: { followupTaskId: followup.id },
+      body: mailBody,
+      metadata: {
+        followupTaskId: followup.id,
+        ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
+      },
     }, followup.createdAt);
 
     this.store.updateMatterMeta(rootId, {
       matterPhase: "running",
-      bossSummary: `已收到你的指示：${boundText(clean, 100)}`,
+      bossSummary: `已收到你的指示：${boundText(displayBody, 100)}`,
     });
 
     this.callbacks.onStateChange(channelId);
