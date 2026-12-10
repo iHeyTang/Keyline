@@ -307,9 +307,12 @@
 
 .rt-catalog-tab {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
   border: 0;
   border-radius: 6px;
-  padding: 4px 10px;
+  padding: 0 10px;
   background: transparent;
   color: var(--settings-muted, var(--keyline-text-secondary));
   font: inherit;
@@ -326,15 +329,16 @@
 }
 
 .rt-catalog-search {
-  width: 176px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 7px;
+  box-sizing: border-box;
+  width: 184px;
+  height: var(--keyline-control-height, 32px);
+  padding: 0 10px;
+  border-radius: 8px;
   border: 1px solid var(--settings-border, var(--glass-separator, rgb(0 0 0 / 10%)));
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   outline: none;
 }
 
