@@ -14,12 +14,14 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
 } from "./protocol.ts";
 import { accumulateUsage, mergeUsage } from "./execution-trace.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
+import { judgeGroupReplyWithCompleter } from "./connectors/group-reply-judge.ts";
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
 import { platformDisplayName } from "./connectors/outbound-renderer.ts";
 import type {
   ConnectorPlatform,
   ConnectorTrustScope,
   ExternalChannelLink,
+  ExternalEventRecord,
   PartnerConnectorUpsertInput,
   RelayRuntimeContext,
 } from "./connectors/types.ts";
@@ -94,6 +96,8 @@ interface ExternalRunMeta {
   externalLink?: ExternalChannelLink;
   relayContext?: RelayRuntimeContext;
   sameGroupPeers?: SameGroupPeerInfo[];
+  recentGroupEvents?: ExternalEventRecord[];
+  smartJudgeReason?: string;
   senderLabel?: string;
   rootHumanMessageId?: string;
   alreadySentExternally?: boolean;
@@ -315,6 +319,29 @@ export class AgentEngine {
         await host("connector.secret_delete", { key });
       },
       onTriggerPartnerTurn: (payload) => this.runConnectorTrigger(payload),
+      onJudgeGroupReply: async (request) => {
+        const agent = this.store.workspace.getAgent(request.agentId);
+        return judgeGroupReplyWithCompleter(
+          (sys, usr, sig) => this.completeLightExternalText(sys, usr, sig, agent.id),
+          {
+            agent: {
+              id: agent.id,
+              name: agent.name,
+              slug: agent.slug,
+              roleTitle: agent.roleTitle,
+              description: agent.description,
+              systemPrompt: agent.systemPrompt,
+            },
+            event: request.event,
+            triageLevel: request.triageLevel,
+            chatTitle: request.chatTitle,
+            isOwner: request.isOwner,
+            recentEvents: request.recentEvents,
+            sameGroupPeers: request.sameGroupPeers,
+          },
+          AbortSignal.timeout(12_000),
+        );
+      },
       onRequestExternalSendApproval: (input) => {
         this.store.workspace.createApproval({
           channelId: input.channelId,
@@ -2078,11 +2105,20 @@ export class AgentEngine {
     return provider;
   }
 
-  private pickLightExternalRuntime(): { agent: AgentProfile; provider: RuntimeProviderRecord } | null {
+  private pickLightExternalRuntime(preferredAgentId?: string): { agent: AgentProfile; provider: RuntimeProviderRecord } | null {
     const activeOrgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
     const providers = this.store.workspace.listProviders().filter((p) => p.available);
     if (providers.length === 0) return null;
     const providerById = new Map(providers.map((p) => [p.id, p]));
+    if (preferredAgentId) {
+      try {
+        const preferred = this.store.workspace.getAgent(preferredAgentId);
+        const bound = providerById.get(preferred.runtimeProviderId);
+        if (bound) return { agent: preferred, provider: bound };
+      } catch {
+        // fall through to active org roster
+      }
+    }
     const agents = this.store.workspace.listAgents(false, activeOrgId);
     for (const agent of agents) {
       const bound = providerById.get(agent.runtimeProviderId);
@@ -2115,8 +2151,9 @@ export class AgentEngine {
     systemPrompt: string,
     userPrompt: string,
     signal?: AbortSignal,
+    preferredAgentId?: string,
   ): Promise<string | null> {
-    const picked = this.pickLightExternalRuntime();
+    const picked = this.pickLightExternalRuntime(preferredAgentId);
     if (!picked) return null;
     const { agent, provider } = picked;
     const tempDir = join(this.store.dataDir, "light-runs", randomUUID().slice(0, 12));
@@ -2594,6 +2631,8 @@ export class AgentEngine {
         externalLink: payload.channelLink,
         relayContext: payload.relayContext,
         sameGroupPeers: payload.sameGroupPeers,
+        ...(payload.recentGroupEvents?.length ? { recentGroupEvents: payload.recentGroupEvents } : {}),
+        ...(payload.smartJudgeReason ? { smartJudgeReason: payload.smartJudgeReason } : {}),
         senderLabel,
         rootHumanMessageId: payload.relayContext?.rootHumanMessageId ?? payload.event.externalMessageId ?? payload.event.externalEventId,
         resolveDone,
@@ -2652,6 +2691,24 @@ export class AgentEngine {
         lines.push(
           `- 【接力预算】本轮由伙伴「${extMeta.relayContext.fromAgentName}」在群内交接给你（第 ${extMeta.relayContext.hopCount}/${extMeta.relayContext.maxHops} 跳，剩余可接力次数：${extMeta.relayContext.remainingHops}）。${extMeta.relayContext.remainingHops === 0 ? "本轮为最后一跳，请直接给出清晰完整的收口答复。" : ""}`,
         );
+      }
+      if (extMeta.smartJudgeReason) {
+        lines.push(
+          `- 【智能介入提示】本条群消息未直接 @ 你，但系统判断需要你参与回复（原因：${extMeta.smartJudgeReason}）。请简洁自然地回答，避免冗长打扰群聊。`,
+        );
+      }
+      const now = Date.now();
+      const ambientEvents = (extMeta.recentGroupEvents ?? [])
+        .filter((ev) => !ev.handledAt && now - ev.createdAt <= 30 * 60_000 && ev.text.trim())
+        .slice(-6);
+      if (ambientEvents.length > 0) {
+        const ctxLines = ambientEvents.map((ev) => {
+          const who = ev.senderName || "群成员";
+          const snippet = ev.text.replace(/\s+/g, " ").trim().slice(0, 180);
+          return `  · ${who}: ${snippet}`;
+        });
+        lines.push("- 【近期群内旁听上下文】（以下为本轮前你在该群静默收到的未回复消息，仅供参考背景）：");
+        lines.push(...ctxLines);
       }
     }
     return lines;

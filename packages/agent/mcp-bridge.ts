@@ -1034,6 +1034,7 @@ export class LocalMcpBridge {
                   ownerCanonicalIds: { type: "array", items: { type: "string" } },
                   allowSenderIds: { type: "array", items: { type: "string" } },
                   groupPolicy: { type: "string", enum: ["disabled", "mention_only", "allowlist", "all_messages"] },
+                  groupReplyMode: { type: "string", enum: ["mention_only", "smart_judge"] },
                   allowChatIds: { type: "array", items: { type: "string" } },
                   pollIntervalSec: { type: "integer" },
                 },

@@ -7,6 +7,7 @@ import { redditPlugin } from "./plugins/reddit-plugin.ts";
 import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts";
 import {
   MAX_HARD_GROUP_RELAY_HOPS,
+  resolveGroupReplyMode,
   type ConnectorEndpointStatus,
   type ConnectorPlatform,
   type ConnectorPlugin,
@@ -25,6 +26,7 @@ import {
   type PartnerConnectorUpsertInput,
   type PlatformEndpoint,
   type RelayRuntimeContext,
+  type TriageLevel,
 } from "./types.ts";
 
 export interface SameGroupPeerInfo {
@@ -45,6 +47,21 @@ export interface ConnectorTriggerPayload {
   eventRecord: ExternalEventRecord;
   relayContext?: RelayRuntimeContext;
   sameGroupPeers: SameGroupPeerInfo[];
+  /** Recent prior events observed in this group channel (for ambient group context). */
+  recentGroupEvents?: ExternalEventRecord[];
+  /** Optional explanation when woken via `smart_judge` group reply mode. */
+  smartJudgeReason?: string;
+}
+
+export interface ConnectorGroupReplyJudgeRequest {
+  agentId: string;
+  channelId: string;
+  chatTitle: string;
+  event: NormalizedInboundEvent;
+  triageLevel: TriageLevel;
+  isOwner: boolean;
+  recentEvents: ExternalEventRecord[];
+  sameGroupPeers: SameGroupPeerInfo[];
 }
 
 export interface ConnectorManagerDeps {
@@ -62,6 +79,11 @@ export interface ConnectorManagerDeps {
   hostSecretSet?: (key: string, value: string) => Promise<void>;
   hostSecretDelete?: (key: string) => Promise<void>;
   onTriggerPartnerTurn: (payload: ConnectorTriggerPayload) => Promise<{ replyText?: string; alreadySentExternally?: boolean } | void>;
+  /**
+   * Called in `smart_judge` group reply mode for non-@ group messages to decide
+   * whether the partner should jump in and reply or stay silent.
+   */
+  onJudgeGroupReply?: (request: ConnectorGroupReplyJudgeRequest) => Promise<{ reply: boolean; reason?: string }>;
   onRequestExternalSendApproval: (input: {
     channelId: string;
     agentId: string;
@@ -890,25 +912,56 @@ export class ConnectorManager {
         });
       }
 
-      // 8. Determine whether to wake partner for interactive handling or only keep in digest buffer
+      // 8. Determine whether to wake partner for interactive handling or only keep in context/digest buffer
+      // All messages in allowed groups have already been ingested above; reply mode governs when to speak:
+      // - `mention_only`: wake only on explicit @mention (or valid peer relay)
+      // - `smart_judge`: always wake on @mention/relay; evaluate non-@ messages to decide whether to reply
       const wantsInteractive = binding.modes.includes("interactive") || binding.modes.includes("draft_and_approve");
-      const shouldWake = Boolean(relayContext) || (
+      const sameGroupPeers = effectiveSourceKind === "group"
+        ? this.listSameGroupPeers(binding.agentId, channelLink.channelId)
+        : [];
+      const recentGroupEvents = effectiveSourceKind === "group"
+        ? this.store.listRecentEventsForChannelLink(channelLink.id, 9).filter((ev) => ev.id !== record.id)
+        : [];
+
+      let shouldWake = Boolean(relayContext) || (
         wantsInteractive && (
           effectiveSourceKind === "owner_dm"
           || effectiveSourceKind === "peer_dm"
           || effectiveSourceKind === "forum_thread"
-          || (effectiveSourceKind === "group" && (
-            event.mentionsBotSelf
-            || (binding.scope.groupPolicy === "all_messages" && !binding.modes.includes("observe_and_digest"))
-          ))
+          || (effectiveSourceKind === "group" && event.mentionsBotSelf)
         )
       );
+      let smartJudgeReason: string | undefined;
+
+      if (
+        !shouldWake
+        && wantsInteractive
+        && effectiveSourceKind === "group"
+        && resolveGroupReplyMode(binding.scope) === "smart_judge"
+        && this.deps.onJudgeGroupReply
+      ) {
+        try {
+          const decision = await this.deps.onJudgeGroupReply({
+            agentId: binding.agentId,
+            channelId: channelLink.channelId,
+            chatTitle: channelLink.externalTitle,
+            event: { ...event, sourceKind: effectiveSourceKind },
+            triageLevel: triage.level,
+            isOwner,
+            recentEvents: recentGroupEvents,
+            sameGroupPeers,
+          });
+          if (decision?.reply) {
+            shouldWake = true;
+            smartJudgeReason = decision.reason?.trim() || "智能判断认为需要回复";
+          }
+        } catch {
+          shouldWake = false;
+        }
+      }
 
       if (!shouldWake) continue;
-
-      const sameGroupPeers = effectiveSourceKind === "group"
-        ? this.listSameGroupPeers(binding.agentId, channelLink.channelId)
-        : [];
 
       const activeEndpoint = endpoint;
       await this.enqueueChannelTask(channelLink.channelId, async () => {
@@ -923,6 +976,8 @@ export class ConnectorManager {
           eventRecord: record,
           relayContext,
           sameGroupPeers,
+          ...(recentGroupEvents.length > 0 ? { recentGroupEvents } : {}),
+          ...(smartJudgeReason ? { smartJudgeReason } : {}),
         });
 
         this.store.markEventHandled(record.id);

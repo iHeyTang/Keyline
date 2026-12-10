@@ -1461,6 +1461,7 @@ export function errorMessage(error: unknown, secret?: string): string {
 export type {
   ConnectorEndpointStatus,
   ConnectorGroupPolicy,
+  ConnectorGroupReplyMode,
   ConnectorIdentityKind,
   ConnectorMode,
   ConnectorOutboundPolicy,
