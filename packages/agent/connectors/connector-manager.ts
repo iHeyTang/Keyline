@@ -396,6 +396,7 @@ export class ConnectorManager {
       }
     }
 
+    if (this.closed || state.abort.signal.aborted || this.running.get(endpointId) !== state) return;
     if (plugin.startStream) {
       void this.runStreamLoop(endpointId, plugin, state);
     }
