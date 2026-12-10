@@ -26,7 +26,7 @@ mod native;
 mod native;
 
 const DEFAULT_HOLD_MS: u32 = 200;
-const HOLD_MS_RANGE: std::ops::RangeInclusive<u32> = 1..=60_000;
+const HOLD_MS_RANGE: std::ops::RangeInclusive<u32> = 120..=1_500;
 const HOLD_MS_FILE: &str = "context-hold-duration-ms";
 static HOLD_MS: AtomicU32 = AtomicU32::new(DEFAULT_HOLD_MS);
 const MOVE_TOLERANCE: f64 = 9.0;

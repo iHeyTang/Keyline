@@ -9,6 +9,7 @@ import type {
   InboxItem,
   LiveRunSummary,
   MatterSummary,
+  Organization,
   RunPhase,
   Snapshot,
 } from "../../packages/agent/protocol.ts";
@@ -26,6 +27,7 @@ import { detectSystemPermissionFromMessage } from "../shared/system-permissions"
 import "./desktop-pet.css";
 
 interface GlobalPetBundle {
+  organizations?: Organization[];
   activeOrgId: string | null;
   agents: AgentProfile[];
   matters: MatterSummary[];
@@ -822,7 +824,9 @@ export function DesktopPetWindow() {
     }
     if (activeMatters.length > 0) {
       openWorkspace({ taskId: activeMatters[0]!.task.id });
+      return;
     }
+    setExpanded(true);
   }, [
     activeMatters,
     expanded,
@@ -957,6 +961,18 @@ export function DesktopPetWindow() {
           <header className="dp-mini-head" data-tauri-drag-region="">
             <div className="dp-mini-brand">
               <span className="dp-mini-partner-name">{petName}</span>
+              {(bundle?.organizations?.length ?? 0) > 1 && bundle?.activeOrgId && (() => {
+                const activeOrg = bundle.organizations?.find((o) => o.id === bundle.activeOrgId);
+                return activeOrg ? (
+                  <span
+                    className="dp-mini-status-pill"
+                    data-tone="neutral"
+                    title={`当前生效组织：${activeOrg.name}`}
+                  >
+                    {activeOrg.name}
+                  </span>
+                ) : null;
+              })()}
               <span
                 className="dp-mini-status-pill"
                 data-tone={
@@ -1400,7 +1416,7 @@ export function DesktopPetWindow() {
             onPetTap={handlePetTap}
             onPetDoubleClick={() => setExpanded((v) => !v)}
             onWindowDragStart={handleStartDragging}
-            title={`${petName} · ${hubStatusText} · 拖拽移动 · 双击展开`}
+            title={`${petName} · ${hubStatusText} · 单击展开 · 拖拽移动`}
           />
         </div>
 

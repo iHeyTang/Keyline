@@ -519,24 +519,25 @@ export class RuntimeLifecycleService {
       }
 
       const pkgSpec = `${spec.packageName}@latest`;
+      const extraFlags = Array.isArray(spec.installFlags) ? spec.installFlags.filter((f) => typeof f === "string" && f.trim()) : [];
       if (useManaged) {
         mkdirSync(managedPrefix, { recursive: true, mode: 0o700 });
-        const args = ["install", "--prefix", managedPrefix, "--no-audit", "--no-fund", pkgSpec];
+        const args = ["install", "--prefix", managedPrefix, "--no-audit", "--no-fund", ...extraFlags, pkgSpec];
         return {
           executable: npmBin,
           args,
           manager: "npm",
           installScope: "managed",
-          commandLine: `npm install --prefix <Keyline 托管目录> ${pkgSpec}`,
+          commandLine: `npm install --prefix <Keyline 托管目录> ${[...extraFlags, pkgSpec].join(" ")}`,
         };
       }
-      const args = ["install", "-g", "--no-audit", "--no-fund", pkgSpec];
+      const args = ["install", "-g", "--no-audit", "--no-fund", ...extraFlags, pkgSpec];
       return {
         executable: npmBin,
         args,
         manager: "npm",
         installScope: "global",
-        commandLine: `npm install -g ${pkgSpec}`,
+        commandLine: `npm install -g ${[...extraFlags, pkgSpec].join(" ")}`,
       };
     }
 
@@ -770,7 +771,9 @@ export class RuntimeLifecycleService {
       throw new Error(`尚未检测到「${entry.shortName}」可执行文件，请先安装或指定路径。`);
     }
 
-    const args = authSpec.loginArgs ? [...authSpec.loginArgs] : [];
+    const args = authSpec.mode === "device_or_qr" && authSpec.qrLoginArgs?.length
+      ? [...authSpec.qrLoginArgs]
+      : (authSpec.loginArgs ? [...authSpec.loginArgs] : []);
     const displayCmd = args.length > 0 ? `${entry.command} ${args.join(" ")}` : entry.command;
 
     // Cancel any existing running login job for this preset

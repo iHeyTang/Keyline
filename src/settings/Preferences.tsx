@@ -110,7 +110,11 @@ export function AiPreferences() {
 
   return (
     <section className="settings-page ai-settings-page" aria-labelledby="ai-settings-heading">
-      <SettingsHeading id="ai-settings-heading" title="AI 服务" />
+      <SettingsHeading
+        id="ai-settings-heading"
+        title="扩展 AI 接口（可选）"
+        description="仅用于翻译等独立扩展的辅助模型调用与界面主语言；智能体伙伴均使用「执行引擎」中的外部 CLI / ACP 工具，无需在此重复配置 Key。"
+      />
       {form ? (
         <form className="settings-form" onSubmit={(event) => { void save(event); }}>
           <div className="ai-settings-fields">
@@ -533,12 +537,30 @@ export function ContextPreferences({
                 checked={permissions.configured} onChange={(event) => { void updateGesture({ enabled: event.target.checked }); }} />
             </SettingsRow>
             <SettingsRow label="长按时长" htmlFor="context-hold-duration"
-              tooltip="按住右键多久后打开面板。默认 200 毫秒。">
+              tooltip="按住右键多久后打开面板（支持 120–1500 毫秒，默认 200 毫秒）。">
               <form className="settings-inline-controls" onSubmit={(event) => {
                 event.preventDefault();
-                if (!busy && holdDraft !== undefined) void updateGesture({ holdDurationMs: Number(holdDraft) });
+                if (!busy && holdDraft !== undefined) {
+                  const clamped = Math.min(1500, Math.max(120, Math.round(Number(holdDraft))));
+                  void updateGesture({ holdDurationMs: clamped });
+                }
               }}>
-                <SettingsInput id="context-hold-duration" type="number" min={1} max={60000} step={1} required
+                {[150, 200, 350].map((presetMs) => (
+                  <Button
+                    key={presetMs}
+                    variant={permissions.holdDurationMs === presetMs && holdDraft === undefined ? "filled" : "capsule"}
+                    size="small"
+                    type="button"
+                    disabled={busy || !permissions.supported}
+                    onClick={() => {
+                      setHoldDraft(undefined);
+                      void updateGesture({ holdDurationMs: presetMs });
+                    }}
+                  >
+                    {presetMs}ms
+                  </Button>
+                ))}
+                <SettingsInput id="context-hold-duration" type="number" min={120} max={1500} step={10} required
                   aria-describedby="context-hold-unit" className="context-hold-input"
                   disabled={busy || !permissions.supported} value={holdDraft ?? permissions.holdDurationMs}
                   onChange={(event) => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "../../packages/ui/index.js";
+import { revealInFileManagerLabel } from "./runtime-provider-picker";
 import type {
   WorkspaceDiffFile,
   WorkspaceDiffSummary,
@@ -176,7 +177,7 @@ export function WorkspaceDiffPanel({
         <div className="pp-diff-header-actions">
           {summary.workspacePath && (
             <button type="button" className="pp-text-link" onClick={handleOpenFolder}>
-              访达打开
+              {revealInFileManagerLabel()}
             </button>
           )}
           <button type="button" className="pp-text-link" disabled={loading} onClick={() => { void loadDiff(); }}>
@@ -232,7 +233,7 @@ export function WorkspaceDiffPanel({
                     <div className="pp-diff-code-wrap">
                       <pre className="pp-diff-code">{renderDiffLines(file.diff || "（无文本差异预览）")}</pre>
                       {file.truncated && (
-                        <div className="pp-diff-truncated">内容较长已截断预览，可点击右上角「访达打开」查看完整文件。</div>
+                        <div className="pp-diff-truncated">内容较长已截断预览，可点击右上角「{revealInFileManagerLabel()}」查看完整文件。</div>
                       )}
                     </div>
                   )}

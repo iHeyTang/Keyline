@@ -340,7 +340,7 @@ export function AgentWorkspaceWindow({
 }: AgentWorkspaceProps = {}) {
   const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : readStoredSection()));
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
-  const [settingsPage, setSettingsPage] = useState<SettingsPageId>("ai");
+  const [settingsPage, setSettingsPage] = useState<SettingsPageId>("runtimes");
   const convSearchRef = useRef<HTMLInputElement | null>(null);
   const [convQuery, setConvQuery] = useState("");
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
@@ -2381,8 +2381,15 @@ export function AgentWorkspaceWindow({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229 || modal) return;
       const mod = mac ? event.metaKey : event.ctrlKey;
-      if (!mod || event.altKey || event.shiftKey) return;
+      if (!mod || event.altKey) return;
       const key = event.key.toLowerCase();
+      if (event.shiftKey) {
+        if (key === "o" && !showOrgOnboarding && !showFirstAgentOnboarding) {
+          event.preventDefault();
+          setOrgSwitcherOpen((open) => !open);
+        }
+        return;
+      }
       if (key === ",") {
         event.preventDefault();
         setSection("settings");
@@ -2571,6 +2578,10 @@ export function AgentWorkspaceWindow({
             error={onboardingError}
             onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
             onEditCurrentOrg={(org) => setEditingOrg(org)}
+            onOpenSettings={() => {
+              setSettingsPage("runtimes");
+              setSection("settings");
+            }}
             onDiscoverRuntimes={handleOnboardingDiscoverRuntimes}
             onCreateAgent={handleCreateFirstAgent}
           />
@@ -3475,6 +3486,7 @@ export function AgentWorkspaceWindow({
                               return (
                                 <article
                                   key={msg.id}
+                                  data-message-id={msg.id}
                                   className="pp-user-msg-wrap"
                                   aria-label={originBadge ? `${originBadge.scopeLabel}${originBadge.senderLabel ? ` · ${originBadge.senderLabel}` : ""}` : "你"}
                                 >
@@ -3565,7 +3577,7 @@ export function AgentWorkspaceWindow({
                                 />
 
                                 {visibleReplies.map((msg, replyIdx) => (
-                                  <article key={msg.id} className="pp-assistant-msg"
+                                  <article key={msg.id} data-message-id={msg.id} className="pp-assistant-msg"
                                     aria-label={runAgent?.name ?? "智能体"}>
                                     <div className="pp-assistant-body">
                                       <AgentMarkdown text={msg.text} incomplete={run.status === "running"}
@@ -4435,6 +4447,8 @@ export function AgentWorkspaceWindow({
       <CommandPaletteModal
         open={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
+        organizations={organizations}
+        activeOrgId={activeOrg?.id}
         agents={bundle?.agents ?? []}
         matters={matters}
         documents={channelDocs}
@@ -4442,6 +4456,8 @@ export function AgentWorkspaceWindow({
         schedules={bundle?.schedules ?? []}
         tools={bundle?.tools ?? []}
         petOpen={desktopPetVisible}
+        onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
+        onOpenOrgSwitcher={() => setOrgSwitcherOpen(true)}
         onSelectAgent={(agentId) => {
           const target = agentsById.get(agentId);
           if (!target) return;
@@ -4475,6 +4491,14 @@ export function AgentWorkspaceWindow({
             setChannelId(hit.channelId);
           } else if (targetAgent) {
             void ensureDirectChannel(targetAgent);
+          }
+          if (hit.messageId) {
+            window.setTimeout(() => {
+              const target = document.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(hit.messageId)}"]`);
+              if (target) {
+                target.scrollIntoView({ behavior: "smooth", block: "center" });
+              }
+            }, 220);
           }
         }}
         onSelectMemory={(hit) => {

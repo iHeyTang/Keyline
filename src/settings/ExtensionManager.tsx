@@ -63,7 +63,7 @@ function ExtensionArtwork({ extension }: { extension: ExtensionInfo }) {
   );
 }
 
-export function ExtensionManager() {
+export function ExtensionManager({ embedded = false }: { embedded?: boolean } = {}) {
   const [inventory, setInventory] = useState<ExtensionInfo[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [detail, setDetail] = useState<{ id: string; data: ExtensionData }>();
@@ -187,28 +187,29 @@ export function ExtensionManager() {
     });
   }
 
-  return (
-    <ManagementWindow sidebar={(
-      <div className="settings-navigation extension-manager-sidebar">
-        <nav className="extension-manager-list" aria-label="扩展列表" aria-busy={loading}>
-          {inventory.map((extension) => (
-            <button key={extension.id} type="button" title={extension.title}
-              aria-current={selectedId === extension.id ? "page" : undefined}
-              onClick={() => { setSelectedId(extension.id); setStatus(""); setError(""); }}>
-              <ExtensionArtwork extension={extension} />
-              <span className="extension-manager-label">
-                <strong>{extension.title}</strong>
-                <small>{extensionStatus(extension)}{extension.kind !== "data" && ` · ${extension.commandCount} 项命令`}</small>
-              </span>
-            </button>
-          ))}
-        </nav>
-        <footer className="extension-manager-sidebar-footer">
-          <Button variant="glass" disabled={busy} onClick={importExtension}>导入扩展</Button>
-        </footer>
-      </div>
-    )}>
-      <section className="settings-page extension-manager" aria-labelledby="extension-settings-heading">
+  const sidebar = (
+    <div className="settings-navigation extension-manager-sidebar">
+      <nav className="extension-manager-list" aria-label="扩展列表" aria-busy={loading}>
+        {inventory.map((extension) => (
+          <button key={extension.id} type="button" title={extension.title}
+            aria-current={selectedId === extension.id ? "page" : undefined}
+            onClick={() => { setSelectedId(extension.id); setStatus(""); setError(""); }}>
+            <ExtensionArtwork extension={extension} />
+            <span className="extension-manager-label">
+              <strong>{extension.title}</strong>
+              <small>{extensionStatus(extension)}{extension.kind !== "data" && ` · ${extension.commandCount} 项命令`}</small>
+            </span>
+          </button>
+        ))}
+      </nav>
+      <footer className="extension-manager-sidebar-footer">
+        <Button variant="glass" disabled={busy} onClick={importExtension}>导入扩展</Button>
+      </footer>
+    </div>
+  );
+
+  const pageBody = (
+    <section className="settings-page extension-manager" aria-labelledby="extension-settings-heading">
         <SettingsHeading id="extension-settings-heading" title={selected?.title ?? "扩展管理"}
           description={selected?.kind === "data" ? `已卸载 · ${selected.id}` : selected?.id}
           actions={selected && selected.kind !== "data" && (
@@ -291,6 +292,20 @@ export function ExtensionManager() {
           />
         )}
       </section>
+  );
+
+  if (embedded) {
+    return (
+      <div style={{ display: "grid", gridTemplateColumns: "220px minmax(0, 1fr)", gap: 18, alignItems: "start" }}>
+        {sidebar}
+        {pageBody}
+      </div>
+    );
+  }
+
+  return (
+    <ManagementWindow sidebar={sidebar}>
+      {pageBody}
     </ManagementWindow>
   );
 }

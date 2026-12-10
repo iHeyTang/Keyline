@@ -4,6 +4,7 @@ import type {
   AgentProfile,
   MatterDocument,
   MatterSummary,
+  Organization,
   QuickAction,
   TaskSchedule,
   ToolRegistryRecord,
@@ -16,6 +17,9 @@ import {
 } from "../../packages/agent/composer-commands.ts";
 import type { RegisteredExtension } from "../extensions/registry";
 import { getInstalledExtensionsCached, openRegisteredExtensionById } from "../shared/extension-handoff";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { usePlatformCapabilities } from "../shared/platform-capabilities";
+import type { SettingsPageId } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { describeScheduleRule } from "../shared/schedule-helpers";
 
@@ -57,6 +61,8 @@ export interface CommandPaletteActionItem {
 export function CommandPaletteModal({
   open,
   onClose,
+  organizations = [],
+  activeOrgId,
   agents,
   matters,
   documents,
@@ -64,6 +70,8 @@ export function CommandPaletteModal({
   schedules,
   tools = [],
   petOpen,
+  onSelectOrg,
+  onOpenOrgSwitcher,
   onSelectAgent,
   onSelectMatter,
   onSelectDocument,
@@ -82,6 +90,8 @@ export function CommandPaletteModal({
 }: {
   open: boolean;
   onClose: () => void;
+  organizations?: Organization[];
+  activeOrgId?: string;
   agents: AgentProfile[];
   matters: MatterSummary[];
   documents: MatterDocument[];
@@ -89,12 +99,14 @@ export function CommandPaletteModal({
   schedules: TaskSchedule[];
   tools?: ToolRegistryRecord[];
   petOpen: boolean;
+  onSelectOrg?: (orgId: string) => void;
+  onOpenOrgSwitcher?: () => void;
   onSelectAgent: (agentId: string) => void;
   onSelectMatter: (taskId: string) => void;
   onSelectDocument: (doc: MatterDocument) => void;
   onRunPlaybook: (playbook: QuickAction) => void;
   onSelectSchedule: (schedule: TaskSchedule) => void;
-  onSelectMessage?: (hit: { channelId: string; agentId?: string }) => void;
+  onSelectMessage?: (hit: { messageId: string; channelId: string; agentId?: string }) => void;
   onSelectMemory?: (hit: { scope: string; key: string }) => void;
   onRunTool?: (tool: ToolRegistryRecord) => void;
   onNewTask: () => void;
@@ -102,21 +114,27 @@ export function CommandPaletteModal({
   onNewSchedule: () => void;
   onNewPlaybook: () => void;
   onNewMicroTool?: () => void;
-  onNavigate: (section: "chat" | "inbox" | "tasks" | "settings", settingsPage?: "permissions") => void;
+  onNavigate: (section: "chat" | "inbox" | "tasks" | "settings", settingsPage?: SettingsPageId) => void;
   onTogglePet: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const [extensions, setExtensions] = useState<RegisteredExtension[]>([]);
   const [fulltext, setFulltext] = useState<FulltextSearchResult>({ messages: [], memories: [] });
+  const [fulltextLoading, setFulltextLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const ime = useImeCompositionGuard();
+  const caps = usePlatformCapabilities();
+  const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
+  const modKey = isMac ? "⌘" : "Ctrl+";
 
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setActiveIdx(0);
     setFulltext({ messages: [], memories: [] });
+    setFulltextLoading(false);
     requestAnimationFrame(() => inputRef.current?.focus());
     let active = true;
     void getInstalledExtensionsCached().then((list) => {
@@ -125,14 +143,21 @@ export function CommandPaletteModal({
     return () => { active = false; };
   }, [open]);
 
+  const canFulltext = useMemo(() => {
+    const clean = query.trim();
+    return clean.length >= 2 || /[\u4e00-\u9fff]/.test(clean);
+  }, [query]);
+
   useEffect(() => {
     if (!open) return;
     const clean = query.trim();
-    if (clean.length < 2) {
+    if (!canFulltext) {
       setFulltext({ messages: [], memories: [] });
+      setFulltextLoading(false);
       return;
     }
     let active = true;
+    setFulltextLoading(true);
     const timer = window.setTimeout(() => {
       void invoke<FulltextSearchResult>("agent_workspace_rpc", {
         method: "workspace_fulltext_search",
@@ -148,13 +173,16 @@ export function CommandPaletteModal({
         })
         .catch(() => {
           if (active) setFulltext({ messages: [], memories: [] });
+        })
+        .finally(() => {
+          if (active) setFulltextLoading(false);
         });
     }, 150);
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [open, query]);
+  }, [open, query, canFulltext]);
 
   const items = useMemo<CommandPaletteActionItem[]>(() => {
     const q = query.trim().toLowerCase();
@@ -204,22 +232,52 @@ export function CommandPaletteModal({
         onSelect: onNewSchedule,
       },
       {
+        id: "cmd:tasks",
+        group: "快捷操作",
+        title: "查看全部任务与定时计划",
+        shortcut: `${modKey}1`,
+        keywords: ["tasks", "renwu", "任务列表"],
+        onSelect: () => onNavigate("tasks"),
+      },
+      {
         id: "cmd:inbox",
         group: "快捷操作",
         title: "打开收件箱",
         subtitle: "审阅待拍板决策、计划与已交付结果",
-        shortcut: "⌘2",
+        shortcut: `${modKey}2`,
         keywords: ["inbox", "shoujianxiang", "收件箱", "审批", "待办"],
         onSelect: () => onNavigate("inbox"),
       },
       {
-        id: "cmd:tasks",
+        id: "cmd:chat",
         group: "快捷操作",
-        title: "查看全部任务与定时计划",
-        shortcut: "⌘1",
-        keywords: ["tasks", "renwu", "任务列表"],
-        onSelect: () => onNavigate("tasks"),
+        title: "返回伙伴对话",
+        subtitle: "切换到伙伴对话工作区",
+        shortcut: `${modKey}3`,
+        keywords: ["chat", "partner", "huoban", "对话", "伙伴"],
+        onSelect: () => onNavigate("chat"),
       },
+      ...(onOpenOrgSwitcher
+        ? [{
+            id: "cmd:org-switch",
+            group: "快捷操作",
+            title: "切换组织工作区",
+            subtitle: organizations.length > 1 ? `当前共 ${organizations.length} 个组织` : "管理或新建组织工作区",
+            shortcut: isMac ? "⌘⇧O" : "Ctrl+Shift+O",
+            keywords: ["org", "workspace", "zuzhi", "组织", "空间", "切换"],
+            onSelect: onOpenOrgSwitcher,
+          }]
+        : []),
+      ...(caps.screenshotOverlay
+        ? [{
+            id: "cmd:screenshot",
+            group: "快捷操作",
+            title: "发起全局框选截屏",
+            subtitle: "框选屏幕区域后直接悬浮提问或 OCR 提取",
+            keywords: ["screenshot", "capture", "jietu", "截屏", "截图", "ocr"],
+            onSelect: () => { void invoke("trigger_screenshot_capture").catch(() => {}); },
+          }]
+        : []),
       {
         id: "cmd:pet",
         group: "快捷操作",
@@ -229,12 +287,28 @@ export function CommandPaletteModal({
         onSelect: onTogglePet,
       },
       {
-        id: "cmd:settings",
+        id: "cmd:runtimes",
         group: "快捷操作",
-        title: "打开系统设置",
-        shortcut: "⌘,",
-        keywords: ["settings", "shezhi", "设置", "引擎", "通知"],
-        onSelect: () => onNavigate("settings"),
+        title: "管理执行引擎（CLI / ACP）",
+        subtitle: "安装、登录或检测 Codex、Claude Code、Gemini CLI 等外部引擎",
+        keywords: ["runtime", "cli", "acp", "codex", "claude", "engine", "执行引擎", "引擎"],
+        onSelect: () => onNavigate("settings", "runtimes"),
+      },
+      {
+        id: "cmd:extensions",
+        group: "快捷操作",
+        title: "管理已安装扩展与数据",
+        subtitle: "导入、停用或查看本机原生扩展（笔记 / 剪贴板 / 图片等）",
+        keywords: ["extension", "plugin", "kuozhan", "扩展", "插件", "工具"],
+        onSelect: () => onNavigate("settings", "extensions"),
+      },
+      {
+        id: "cmd:notifications",
+        group: "快捷操作",
+        title: "配置通知与提醒",
+        subtitle: "管理系统横幅通知开关与测试通知",
+        keywords: ["notification", "tongzhi", "通知", "提醒"],
+        onSelect: () => onNavigate("settings", "notifications"),
       },
       {
         id: "cmd:permissions",
@@ -245,12 +319,12 @@ export function CommandPaletteModal({
         onSelect: () => onNavigate("settings", "permissions"),
       },
       {
-        id: "cmd:extensions",
+        id: "cmd:settings",
         group: "快捷操作",
-        title: "管理已安装扩展与数据",
-        subtitle: "导入、停用或查看本机原生扩展（笔记 / 剪贴板 / 图片等）",
-        keywords: ["extension", "plugin", "kuozhan", "扩展", "插件", "工具"],
-        onSelect: () => { void invoke("show_extension_manager").catch(() => {}); },
+        title: "打开系统设置",
+        shortcut: `${modKey},`,
+        keywords: ["settings", "shezhi", "设置", "引擎", "通知"],
+        onSelect: () => onNavigate("settings", "runtimes"),
       },
     ];
 
@@ -379,8 +453,24 @@ export function CommandPaletteModal({
       });
     }
 
-    // 5.8 Fulltext History Messages & Memories (when searching >= 2 chars)
-    if (q.length >= 2) {
+    // 5.7 Organizations (when switching between multiple orgs)
+    if (organizations.length > 1 && onSelectOrg) {
+      for (const org of organizations) {
+        if (org.id === activeOrgId) continue;
+        if (!matchesSimple(org.name, org.mission ?? "", ["组织", "org", "workspace", "切换"])) continue;
+        out.push({
+          id: `org:${org.id}`,
+          group: "切换组织",
+          title: `切换到「${org.name}」`,
+          subtitle: org.mission || org.workspaceDir,
+          badge: "组织",
+          onSelect: () => onSelectOrg(org.id),
+        });
+      }
+    }
+
+    // 5.8 Fulltext History Messages & Memories
+    if (canFulltext) {
       const agentsById = new Map(agents.map((a) => [a.id, a]));
       for (const hit of fulltext.messages.slice(0, 5)) {
         const hitAgent = hit.agentId ? agentsById.get(hit.agentId) : undefined;
@@ -391,7 +481,7 @@ export function CommandPaletteModal({
           subtitle: `${hitAgent?.name || hit.channelTitle || "对话"} · ${hit.role === "user" ? "我的消息" : "伙伴回复"}`,
           agent: hitAgent,
           onSelect: () => {
-            onSelectMessage?.({ channelId: hit.channelId, agentId: hit.agentId });
+            onSelectMessage?.({ messageId: hit.messageId, channelId: hit.channelId, agentId: hit.agentId });
           },
         });
       }
@@ -420,12 +510,18 @@ export function CommandPaletteModal({
       out.push(...matchedActions);
     } else {
       // Put quick actions at the very top when search input is empty for instant keyboard flow
-      out.unshift(...matchedActions.slice(0, 5));
+      out.unshift(...matchedActions.slice(0, 7));
     }
 
     return out;
   }, [
     query,
+    canFulltext,
+    organizations,
+    activeOrgId,
+    isMac,
+    modKey,
+    caps.screenshotOverlay,
     agents,
     matters,
     documents,
@@ -435,6 +531,8 @@ export function CommandPaletteModal({
     tools,
     fulltext,
     petOpen,
+    onSelectOrg,
+    onOpenOrgSwitcher,
     onSelectAgent,
     onSelectMatter,
     onSelectDocument,
@@ -496,7 +594,7 @@ export function CommandPaletteModal({
           } else if (e.key === "ArrowUp") {
             e.preventDefault();
             if (items.length > 0) setActiveIdx((prev) => (prev - 1 + items.length) % items.length);
-          } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+          } else if (e.key === "Enter" && !ime.shouldIgnoreKeyDown(e)) {
             e.preventDefault();
             const chosen = items[clampedIdx];
             if (chosen) executeItem(chosen);
@@ -516,13 +614,20 @@ export function CommandPaletteModal({
             placeholder="搜索伙伴、任务、扩展小工具、/流程、历史对话或记忆…"
             aria-label="全局搜索与命令"
             onChange={(e) => setQuery(e.target.value)}
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
           />
           <kbd className="pp-cmd-palette-esc">ESC</kbd>
         </div>
 
         <div ref={listRef} className="pp-cmd-palette-list" role="listbox">
+          {fulltextLoading && (
+            <div className="pp-cmd-palette-group" style={{ opacity: 0.72 }}>正在检索历史对话与长期记忆…</div>
+          )}
           {items.length === 0 ? (
-            <div className="pp-cmd-palette-empty">未找到匹配结果，换个关键词试试。</div>
+            <div className="pp-cmd-palette-empty">
+              {fulltextLoading ? "正在检索…" : "未找到匹配结果，换个关键词试试。"}
+            </div>
           ) : (
             items.map((item, idx) => {
               const showGroup = item.group !== lastGroup;

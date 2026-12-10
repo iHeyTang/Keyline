@@ -11,6 +11,7 @@ import {
   type InlineContextQuickAction,
 } from "../shared/context-quick-actions";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import { ContextActionRow } from "./ContextActionRow";
@@ -47,6 +48,7 @@ interface InlineRunState {
   customPrompt?: string;
   history: InlineRunHistoryTurn[];
   copied?: boolean;
+  savedNote?: boolean;
   notice?: string;
 }
 
@@ -84,6 +86,8 @@ export function ContextPanel() {
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [playbooks, setPlaybooks] = useState<QuickAction[]>([]);
+  const [activeOrgLabel, setActiveOrgLabel] = useState<string>("");
+  const [orgCount, setOrgCount] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -107,6 +111,8 @@ export function ContextPanel() {
   const pending = useRef(false);
   const activeStreamIdRef = useRef<string | null>(null);
   const tweakIme = useImeCompositionGuard();
+  const caps = usePlatformCapabilities();
+  const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
 
   const abortActiveStream = () => {
     const sid = activeStreamIdRef.current;
@@ -221,15 +227,19 @@ export function ContextPanel() {
         const next = await invoke<ContextSnapshot | null>("context_snapshot");
         if (!isCurrent() || !next) return;
         setSnapshot(next);
-        const [agentList, channelList, quickActionList] = await Promise.all([
+        const [agentList, channelList, quickActionList, routingSnap, orgList] = await Promise.all([
           invoke<AgentProfile[]>("agent_workspace_rpc", { method: "agents_list", args: {} }).catch(() => []),
           invoke<Channel[]>("agent_workspace_rpc", { method: "channels_list", args: {} }).catch(() => []),
           invoke<QuickAction[]>("agent_workspace_rpc", { method: "quick_actions_list", args: {} }).catch(() => []),
+          invoke<{ orgName?: string }>("agent_workspace_rpc", { method: "quick_action_routing_get", args: {} }).catch(() => null),
+          invoke<unknown[]>("agent_workspace_rpc", { method: "organizations_list", args: {} }).catch(() => []),
         ]);
         if (!isCurrent()) return;
         if (Array.isArray(agentList)) setAgents(agentList);
         if (Array.isArray(channelList)) setChannels(channelList);
         if (Array.isArray(quickActionList)) setPlaybooks(quickActionList);
+        setActiveOrgLabel(routingSnap?.orgName?.trim() || "");
+        setOrgCount(Array.isArray(orgList) ? orgList.length : 0);
       } catch (failure) {
         if (isCurrent()) setError(errorMessage(failure));
       } finally {
@@ -655,8 +665,36 @@ export function ContextPanel() {
     }
   }
 
+  async function handleSaveInlineNote() {
+    if (!inlineRun?.output) return;
+    try {
+      const orig = snapshot?.selectedText?.trim();
+      const noteText = orig
+        ? `${inlineRun.output}\n\n---\n> 原文：${orig.slice(0, 600)}`
+        : inlineRun.output;
+      await invoke("quick_save_note", {
+        title: `${inlineRun.action.label} · ${(orig || inlineRun.output).slice(0, 36)}`,
+        text: noteText,
+        tags: ["Keyline", "随境"],
+        image: null,
+      });
+      setInlineRun((prev) => (prev ? { ...prev, savedNote: true, notice: "已存入「笔记」" } : prev));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  }
+
   async function handleReplaceSelection() {
     if (!inlineRun?.output) return;
+    if (!caps.replaceSelection) {
+      try {
+        await invoke("copy_text", { text: inlineRun.output });
+        setInlineRun((prev) => (prev ? { ...prev, copied: true, notice: "已复制到剪贴板，请直接粘贴替换" } : prev));
+      } catch (failure) {
+        setError(errorMessage(failure));
+      }
+      return;
+    }
     try {
       const pasted = await invoke<boolean>("context_replace_selection", { text: inlineRun.output });
       if (!pasted) {
@@ -726,7 +764,22 @@ export function ContextPanel() {
     const target = event.target as HTMLElement | null;
     const inTextInput = Boolean(target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"));
     const { key } = event;
+    const mod = isMac ? event.metaKey : event.ctrlKey;
+    if (inlineRun && inlineRun.status === "done" && inlineRun.action.kind !== "background_task" && mod && key === "Enter") {
+      event.preventDefault();
+      handleContinueInDesk();
+      return;
+    }
     if (inTextInput && key !== "Escape") return;
+    if (!inlineRun && !event.metaKey && !event.ctrlKey && !event.altKey && !busy && /^[1-4]$/.test(key)) {
+      const quickIdx = Number(key) - 1;
+      const quickAct = quickAiActions[quickIdx];
+      if (quickAct) {
+        event.preventDefault();
+        void runInlineAction(quickAct);
+        return;
+      }
+    }
     if (key === "Escape" || key === "ArrowDown" || key === "ArrowUp" || key === "Enter") {
       if (handleMenuKey(key, event.repeat)) event.preventDefault();
     }
@@ -860,7 +913,7 @@ export function ContextPanel() {
 
           {inlineRun.status === "done" && (
             <footer className="context-inline-footer">
-              {inlineRun.action.replaceable && (
+              {inlineRun.action.replaceable && caps.replaceSelection && (
                 <button
                   type="button"
                   className="context-inline-btn is-primary"
@@ -870,21 +923,31 @@ export function ContextPanel() {
                 </button>
               )}
               {inlineRun.action.kind !== "background_task" && (
-                <button
-                  type="button"
-                  className="context-inline-btn"
-                  onClick={() => { void handleCopyInlineResult(); }}
-                >
-                  {inlineRun.copied ? "已复制" : "复制"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className={`context-inline-btn${!caps.replaceSelection && inlineRun.action.replaceable ? " is-primary" : ""}`}
+                    onClick={() => { void handleCopyInlineResult(); }}
+                  >
+                    {inlineRun.copied ? "已复制" : "复制"}
+                  </button>
+                  <button
+                    type="button"
+                    className="context-inline-btn"
+                    onClick={() => { void handleSaveInlineNote(); }}
+                  >
+                    {inlineRun.savedNote ? "已存笔记" : "存入笔记"}
+                  </button>
+                </>
               )}
               {inlineRun.action.kind !== "background_task" ? (
                 <button
                   type="button"
                   className="context-inline-btn"
+                  title={`继续深聊 (${isMac ? "⌘↵" : "Ctrl+↵"})`}
                   onClick={handleContinueInDesk}
                 >
-                  转入指挥台
+                  继续深聊 {isMac ? "⌘↵" : "Ctrl+↵"}
                 </button>
               ) : (
                 <button
@@ -903,6 +966,7 @@ export function ContextPanel() {
           <header ref={panelHeader} className="context-panel-head">
             <span className="context-panel-heading">
               {detected.summary ? `随境 · ${detected.summary}` : "交给伙伴"}
+              {orgCount > 1 && activeOrgLabel ? ` · ${activeOrgLabel}` : ""}
             </span>
             {backgroundTaskAction && (
               <button
@@ -921,18 +985,24 @@ export function ContextPanel() {
 
           {quickAiActions.length > 0 && (
             <div ref={quickStrip} className="context-quick-grid" role="toolbar" aria-label="原地快办">
-              {quickAiActions.map((act) => (
+              {quickAiActions.map((act, idx) => (
                 <button
                   key={act.id}
                   type="button"
                   className="context-quick-tile"
                   data-quick-id={act.id}
                   data-hovered={hoveredQuickId === act.id ? "true" : undefined}
+                  title={idx < 4 ? `${act.label}（按 ${idx + 1}）` : act.label}
                   disabled={busy}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => { void runInlineAction(act); }}
                 >
-                  {act.label}
+                  <span>{act.label}</span>
+                  {idx < 4 && (
+                    <kbd style={{ marginLeft: 4, fontSize: 10, opacity: 0.55 }} aria-hidden="true">
+                      {idx + 1}
+                    </kbd>
+                  )}
                 </button>
               ))}
             </div>
@@ -1000,7 +1070,19 @@ export function ContextPanel() {
                 );
               })}
               {!loading && matches.length === 0 && (
-                <p className="context-empty">尚未配置可用智能体，请先在指挥台创建伙伴。</p>
+                <div className="context-empty" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <span>尚未创建智能体伙伴</span>
+                  <button
+                    type="button"
+                    className="context-inline-btn is-primary"
+                    onClick={() => {
+                      dismiss();
+                      void invoke("agent_workspace_open", { target: { section: "chat" } }).catch(() => {});
+                    }}
+                  >
+                    前往创建 →
+                  </button>
+                </div>
               )}
             </div>
           </div>

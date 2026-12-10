@@ -73,6 +73,8 @@ interface QuickChip {
   kind: "peek" | "save_note";
 }
 
+const SHOT_PEEK_TWEAK_CHIPS = ["更精简", "提取待办", "翻译成中文", "翻译成英文"] as const;
+
 const SHOT_CHIPS: QuickChip[] = [
   { id: "ocr", label: "提取文字", actionId: "ocr_image", kind: "peek" },
   { id: "translate", label: "翻译图文", actionId: "translate_image", kind: "peek" },
@@ -536,6 +538,48 @@ export function ScreenshotOverlay() {
     }
   }, [abortQuickPeekStream, cropSelectionPng, dismissOverlay, quickPeek, text]);
 
+  const dispatchShotAsTask = useCallback(async () => {
+    const cropped = await cropSelectionPng(false);
+    if (!cropped || busy) return;
+    abortQuickPeekStream();
+    setBusy(true);
+    const typed = text.trim();
+    const body = quickPeek
+      ? [
+          quickPeek.displayPrompt ? `问题：${quickPeek.displayPrompt}` : "",
+          quickPeek.output ? `初步结果：\n${quickPeek.output}` : "",
+          typed ? `进一步要求：${typed}` : "请基于这张截图与初步结果继续推进并交付完整结论。",
+        ].filter(Boolean).join("\n\n")
+      : (typed || "请处理这张截图并交付完整结论。");
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "matter_create",
+        args: {
+          requestId: crypto.randomUUID(),
+          title: (typed || quickPeek?.displayPrompt || "处理截图").slice(0, 48),
+          text: body,
+          ...(quickPeek?.agentId ? { ownerAgentId: quickPeek.agentId } : {}),
+          attachments: [
+            {
+              name: cropped.name,
+              mime: "image/png",
+              sizeBytes: Math.round((cropped.base64.length * 3) / 4),
+              base64: cropped.base64,
+            },
+          ],
+        },
+      });
+      setStatusMsg({ tone: "ok", text: "已派发为后台任务" });
+      window.setTimeout(() => dismissOverlay(true), 600);
+    } catch (failure) {
+      setBusy(false);
+      setStatusMsg({
+        tone: "error",
+        text: typeof failure === "string" ? failure : "派发后台任务失败。",
+      });
+    }
+  }, [abortQuickPeekStream, busy, cropSelectionPng, dismissOverlay, quickPeek, text]);
+
   const triggerChip = useCallback(async (chip: QuickChip) => {
     if (busy) return;
     if (chip.kind === "save_note") {
@@ -997,12 +1041,37 @@ export function ScreenshotOverlay() {
                   ) : quickPeek.status === "error" ? (
                     <div className="shot-peek-error">{quickPeek.output}</div>
                   ) : (
-                    <div className="shot-peek-md">
-                      <Markdown remarkPlugins={[remarkGfm]}>
-                        {quickPeek.status === "streaming" ? remend(quickPeek.output) : quickPeek.output}
-                      </Markdown>
-                      {quickPeek.status === "streaming" && <span className="shot-peek-cursor" aria-hidden="true" />}
-                    </div>
+                    <>
+                      <div className="shot-peek-md">
+                        <Markdown remarkPlugins={[remarkGfm]}>
+                          {quickPeek.status === "streaming" ? remend(quickPeek.output) : quickPeek.output}
+                        </Markdown>
+                        {quickPeek.status === "streaming" && <span className="shot-peek-cursor" aria-hidden="true" />}
+                      </div>
+                      {quickPeek.status === "done" && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }} role="group" aria-label="快捷微调">
+                          {SHOT_PEEK_TWEAK_CHIPS.map((chip) => (
+                            <button
+                              key={chip}
+                              type="button"
+                              className="shot-footer-btn"
+                              style={{ fontSize: 11.5, padding: "2px 8px" }}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => {
+                                void runQuickPeek({
+                                  title: quickPeek.title,
+                                  actionId: quickPeek.actionId,
+                                  prompt: chip,
+                                  isFollowUp: true,
+                                });
+                              }}
+                            >
+                              {chip}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               </section>
@@ -1062,6 +1131,16 @@ export function ScreenshotOverlay() {
                   }}
                 >
                   {quickPeek.savedNote ? "已存入笔记" : "存入笔记"}
+                </button>
+
+                <button
+                  type="button"
+                  className="shot-footer-btn"
+                  disabled={busy}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => { void dispatchShotAsTask(); }}
+                >
+                  + 后台任务
                 </button>
 
                 <div className="shot-right-group">

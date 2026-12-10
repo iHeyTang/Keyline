@@ -236,6 +236,40 @@ fn desktop_notification_set_enabled(
     Ok(saved)
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlatformCapabilities {
+    platform: &'static str,
+    screenshot_overlay: bool,
+    voice_dictation: bool,
+    replace_selection: bool,
+    native_notifications: bool,
+}
+
+#[tauri::command]
+fn platform_capabilities() -> PlatformCapabilities {
+    #[cfg(target_os = "macos")]
+    {
+        PlatformCapabilities {
+            platform: "macos",
+            screenshot_overlay: true,
+            voice_dictation: true,
+            replace_selection: true,
+            native_notifications: true,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        PlatformCapabilities {
+            platform: std::env::consts::OS,
+            screenshot_overlay: false,
+            voice_dictation: false,
+            replace_selection: false,
+            native_notifications: false,
+        }
+    }
+}
+
 #[tauri::command]
 fn desktop_notification_test(_app: AppHandle) -> Result<(), String> {
     let id = format!("test:{}", uuid::Uuid::new_v4());
@@ -2477,6 +2511,7 @@ pub fn run() {
             desktop_notification_settings,
             desktop_notification_set_enabled,
             desktop_notification_test,
+            platform_capabilities,
             tray_update_status,
             dismiss_settings,
             context::context_permission_status,

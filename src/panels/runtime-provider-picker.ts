@@ -37,6 +37,59 @@ export function isRuntimeProviderReady(
   return isExternalRuntimeProvider(provider) && provider.available;
 }
 
+export interface RuntimeCapabilityBadge {
+  id: "mcp" | "resume" | "protocol";
+  label: string;
+  supported: boolean;
+  tooltip: string;
+}
+
+export function providerSupportsMcp(
+  provider?: Pick<RuntimeProviderRecord, "id" | "kind" | "preset" | "name" | "command"> | null,
+): boolean {
+  if (!provider) return false;
+  if (provider.kind === "acp_local") return true;
+  return findRuntimeCatalogEntry(provider)?.supportsMcp === true;
+}
+
+export function runtimeCapabilityBadges(
+  provider?: Pick<RuntimeProviderRecord, "id" | "kind" | "preset" | "name" | "command"> | null,
+): RuntimeCapabilityBadge[] {
+  if (!provider) return [];
+  const entry = findRuntimeCatalogEntry(provider);
+  const supportsMcp = providerSupportsMcp(provider);
+  const supportsResume = provider.kind === "acp_local" || entry?.supportsResume === true;
+  return [
+    {
+      id: "protocol",
+      label: provider.kind === "acp_local" ? "ACP" : "CLI",
+      supported: true,
+      tooltip: provider.kind === "acp_local" ? "基于 ACP 结构化协议接入" : "基于本地 CLI 进程接入",
+    },
+    {
+      id: "mcp",
+      label: supportsMcp ? "MCP" : "无 MCP",
+      supported: supportsMcp,
+      tooltip: supportsMcp
+        ? "支持注入 Keyline MCP 与外部 MCP 工具、团队协作和长期记忆写入"
+        : "仅支持环境变量传入，无法调用团队协作、外部 MCP 或扩展工具",
+    },
+    {
+      id: "resume",
+      label: supportsResume ? "多轮续接" : "单轮",
+      supported: supportsResume,
+      tooltip: supportsResume ? "支持复用外部引擎会话上下文" : "每轮独立调用",
+    },
+  ];
+}
+
+export function revealInFileManagerLabel(): string {
+  if (typeof navigator !== "undefined" && navigator.platform.startsWith("Mac")) {
+    return "在访达中打开";
+  }
+  return "在文件管理器中打开";
+}
+
 /**
  * Readiness priority for displaying configured runtimes:
  * 0 = available and ready to run (authenticated or no separate login required)

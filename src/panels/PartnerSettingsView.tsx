@@ -28,6 +28,7 @@ import type { PartnerArchitectDraft } from "../../packages/agent/partner-archite
 import {
   isExternalRuntimeProvider,
   readAgentModelOverride,
+  revealInFileManagerLabel,
   sortRuntimeProvidersByReadiness,
   withAgentModelOverride,
 } from "./runtime-provider-picker";
@@ -1947,7 +1948,7 @@ export function PartnerSettingsView({
                                 disabled={revealingCwd}
                                 onClick={() => { void handleRevealCwd(savedCustomCwd ? "agent_personal" : "agent"); }}
                               >
-                                {revealingCwd ? "打开中…" : "访达中打开"}
+                                {revealingCwd ? "打开中…" : revealInFileManagerLabel()}
                               </button>
                               <button
                                 type="button"
@@ -2006,7 +2007,7 @@ export function PartnerSettingsView({
                                     disabled={revealingCwd}
                                     onClick={() => { void handleRevealCwd("agent"); }}
                                   >
-                                    {revealingCwd ? "打开中…" : "访达中打开"}
+                                    {revealingCwd ? "打开中…" : revealInFileManagerLabel()}
                                   </button>
                                 )}
                                 {draftCustomCwd && (

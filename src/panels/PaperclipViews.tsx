@@ -13,17 +13,32 @@ import { ExtensionIcon } from "../extensions/ExtensionIcon";
 import { AiPreferences, ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { SystemPermissionsPreferences } from "../settings/SystemPermissionsPreferences";
+import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
+import { fetchSystemPermissions } from "../shared/system-permissions";
+import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { DeskHeader } from "./DeskHeader";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
+const ExtensionManager = lazy(() =>
+  import("../settings/ExtensionManager").then(({ ExtensionManager }) => ({ default: ExtensionManager })),
+);
 const DesktopPetSettings = lazy(() =>
   import("../settings/DesktopPetSettings").then(({ DesktopPetSettings }) => ({ default: DesktopPetSettings })),
 );
 
-export type SettingsPageId = "ai" | "runtimes" | "skills" | "shortcuts" | "context" | "desktop-pet" | "permissions";
+export type SettingsPageId =
+  | "runtimes"
+  | "skills"
+  | "extensions"
+  | "ai"
+  | "shortcuts"
+  | "context"
+  | "notifications"
+  | "desktop-pet"
+  | "permissions";
 
 export interface CapabilityItem {
   id: string;
@@ -1357,25 +1372,141 @@ interface SettingsNavItem {
 
 const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem[] }[] = [
   {
-    title: "智能与能力",
+    title: "引擎与能力",
     items: [
-      { id: "ai", label: "AI 服务", summary: "配置全局 AI 服务商、默认模型、API 密钥与界面主语言，供扩展与后台辅助使用。" },
-      { id: "runtimes", label: "执行引擎", summary: "管理本机 CLI 执行引擎、自定义命令与后台智能辅助。" },
+      { id: "runtimes", label: "执行引擎", summary: "安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。" },
       { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
+      { id: "extensions", label: "扩展管理", summary: "导入、启停与管理原生 Keyline 扩展及其本地数据。" },
+      { id: "ai", label: "扩展 AI 接口（可选）", summary: "仅用于翻译等独立扩展的辅助模型配置与界面主语言。" },
     ],
   },
   {
     title: "系统交互",
     items: [
-      { id: "shortcuts", label: "快捷键", summary: "自定义快速唤起面板与全局截屏的系统快捷键。" },
-      { id: "context", label: "随境面板", summary: "控制选中文本、文件或网页时随境菜单的触发与展示行为。" },
-      { id: "desktop-pet", label: "桌面宠物", summary: "管理 Keyline 独立悬浮桌宠的常驻开关、专属形象以及全局任务提醒。" },
+      { id: "shortcuts", label: "快捷键", summary: "自定义闪派指令框与全局框选截屏的系统快捷键。" },
+      { id: "context", label: "随境 · 截屏 · 快答", summary: "配置随境手势与随境/截屏/闪派快答的承接智能体。" },
+      { id: "notifications", label: "通知与提醒", summary: "管理后台交付完成、待拍板审批与紧急消息的系统横幅通知。" },
+      { id: "desktop-pet", label: "桌面宠物", summary: "管理 Keyline 独立悬浮桌宠的常驻开关、启动显示与专属形象。" },
       { id: "permissions", label: "系统权限", summary: "统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。" },
     ],
   },
 ];
 
 const ALL_SETTINGS_ITEMS: readonly SettingsNavItem[] = SETTINGS_GROUPS.flatMap((group) => group.items);
+
+function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: () => void }) {
+  const caps = usePlatformCapabilities();
+  const [enabled, setEnabled] = useState(true);
+  const [permDenied, setPermDenied] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+    const refreshPerm = () => {
+      void fetchSystemPermissions()
+        .then((snap) => {
+          if (!mounted || !snap?.supported) return;
+          const item = snap.items.find((entry) => entry.kind === "notifications");
+          setPermDenied(item?.status === "denied");
+        })
+        .catch(() => {});
+    };
+    refreshPerm();
+    window.addEventListener("focus", refreshPerm);
+    void invoke<{ enabled: boolean }>("desktop_notification_settings")
+      .then((prefs) => {
+        if (mounted && prefs && typeof prefs.enabled === "boolean") setEnabled(prefs.enabled);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+      window.removeEventListener("focus", refreshPerm);
+    };
+  }, []);
+
+  return (
+    <section className="settings-page">
+      <div className="pp-set-section">
+        <div className="pp-set-section-head">
+          <h3>系统横幅通知</h3>
+          {notice && <span className="pp-set-hint">{notice}</span>}
+        </div>
+        <div className="pp-set-card">
+          {caps.nativeNotifications ? (
+            <>
+              <div className="pp-set-row">
+                <div className="pp-set-label-wrap">
+                  <label className="pp-set-label" htmlFor="settings-notifications-enabled">开启系统通知提醒</label>
+                  <span className="pp-set-hint">任务交付完成、出现待拍板审批或收到紧急外部消息时，在后台弹出系统横幅并支持点击直达。</span>
+                </div>
+                <div className="pp-set-control" style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                  <Button
+                    variant="glass"
+                    size="small"
+                    disabled={!enabled || testing}
+                    onClick={() => {
+                      setTesting(true);
+                      setError("");
+                      void invoke("desktop_notification_test")
+                        .then(() => {
+                          setNotice("已发送测试通知");
+                          window.setTimeout(() => setNotice((curr) => (curr === "已发送测试通知" ? "" : curr)), 2200);
+                        })
+                        .catch((failure) => setError(typeof failure === "string" ? failure : "发送测试通知失败。"))
+                        .finally(() => setTesting(false));
+                    }}
+                  >
+                    {testing ? "发送中…" : "发送测试通知"}
+                  </Button>
+                  <Switch
+                    id="settings-notifications-enabled"
+                    checked={enabled}
+                    aria-label="开启系统通知提醒"
+                    onChange={(event) => {
+                      const next = event.target.checked;
+                      setEnabled(next);
+                      setError("");
+                      void invoke<{ enabled: boolean }>("desktop_notification_set_enabled", { enabled: next })
+                        .then((saved) => {
+                          if (saved) setEnabled(saved.enabled);
+                          setNotice(next ? "已开启系统通知" : "已关闭系统通知");
+                          window.setTimeout(() => setNotice((curr) => (curr === (next ? "已开启系统通知" : "已关闭系统通知") ? "" : curr)), 1800);
+                        })
+                        .catch((failure) => setError(typeof failure === "string" ? failure : "保存通知设置失败。"));
+                    }}
+                  />
+                </div>
+              </div>
+              {enabled && permDenied && (
+                <div style={{ padding: "8px 12px 2px" }}>
+                  <PermissionPromptBanner kind="notifications" onGranted={() => setPermDenied(false)} />
+                </div>
+              )}
+              <div className="pp-set-row">
+                <span className="pp-set-label">通知权限状态</span>
+                <div className="pp-set-control">
+                  <Button variant="text" size="small" onClick={onOpenPermissions}>
+                    前往「系统权限」查看 →
+                  </Button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="pp-set-row">
+              <div className="pp-set-label-wrap">
+                <span className="pp-set-label">当前平台暂不支持原生系统横幅通知</span>
+                <span className="pp-set-hint">任务交付与待拍板状态会在指挥台、系统托盘和桌面宠物中实时提示。</span>
+              </div>
+            </div>
+          )}
+        </div>
+        {error && <p className="pp-field-error" role="alert">{error}</p>}
+      </div>
+    </section>
+  );
+}
 
 function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
   switch (kind) {
@@ -1400,6 +1531,15 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <path d="M2.5 10.9 8 13.8l5.5-2.9" />
         </svg>
       );
+    case "extensions":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
+          <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
+          <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
+          <path d="M11.25 9v4.5M9 11.25h4.5" />
+        </svg>
+      );
     case "shortcuts":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1412,6 +1552,13 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.2" />
           <path d="M2.2 6h11.6" />
           <path d="M5.2 9.4h5.6" />
+        </svg>
+      );
+    case "notifications":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.4a3.6 3.6 0 0 1 3.6 3.6v2.6l1.1 1.7H3.3l1.1-1.7V6A3.6 3.6 0 0 1 8 2.4Z" />
+          <path d="M6.6 12.2a1.4 1.4 0 0 0 2.8 0" />
         </svg>
       );
     case "desktop-pet":
@@ -1501,15 +1648,25 @@ export function SettingsView({
                   </Suspense>
                 </section>
               )}
+              {activePage === "extensions" && (
+                <section className="settings-page">
+                  <Suspense fallback={<p className="settings-note" role="status">正在读取扩展…</p>}>
+                    <ExtensionManager embedded />
+                  </Suspense>
+                </section>
+              )}
               {activePage === "shortcuts" && <ShortcutPreferences />}
               {activePage === "context" && (
                 <ContextPreferences onOpenPermissions={() => onChangePage("permissions")} />
+              )}
+              {activePage === "notifications" && (
+                <NotificationsPreferences onOpenPermissions={() => onChangePage("permissions")} />
               )}
               {activePage === "permissions" && <SystemPermissionsPreferences />}
               {activePage === "desktop-pet" && (
                 <section className="settings-page">
                   <Suspense fallback={<p className="settings-note" role="status">正在加载桌面宠物设定…</p>}>
-                    <DesktopPetSettings />
+                    <DesktopPetSettings onOpenNotifications={() => onChangePage("notifications")} />
                   </Suspense>
                 </section>
               )}
