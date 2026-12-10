@@ -591,6 +591,7 @@ fn ensure_host_window(window: &WebviewWindow) -> Result<(), String> {
         window.label(),
         "launcher"
             | "context"
+            | crate::launcher::SCREENSHOT_WINDOW_LABEL
             | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             | crate::launcher::DESKTOP_PET_WINDOW_LABEL
     ) {

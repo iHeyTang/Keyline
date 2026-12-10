@@ -228,6 +228,27 @@ pub(crate) fn deliver_native_notification(
 ) {
 }
 
+pub fn configure_screenshot_overlay(_window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    Ok(())
+}
+
+pub fn cursor_screen_rect() -> Option<super::ScreenRect> {
+    None
+}
+
+pub fn position_screenshot_overlay(
+    _window: &tauri::WebviewWindow,
+    _rect: super::ScreenRect,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
+pub fn reveal_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
+
 pub(crate) fn synthesize_paste() -> bool {
     false
 }

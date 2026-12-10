@@ -205,6 +205,34 @@ mod native {
             }
         }
     }
+    pub(super) fn request_screen_recording_prompt_only() {
+        let _ = unsafe { keyline_perm_request_screen_recording() };
+    }
+}
+
+pub(crate) fn has_screen_recording_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        native::query(SystemPermissionKind::ScreenRecording) == SystemPermissionStatus::Granted
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+pub(crate) fn request_screen_recording_prompt_once() {
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static PROMPTED: AtomicBool = AtomicBool::new(false);
+        if PROMPTED
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            native::request_screen_recording_prompt_only();
+        }
+    }
 }
 
 fn collect_snapshot() -> SystemPermissionsSnapshot {
