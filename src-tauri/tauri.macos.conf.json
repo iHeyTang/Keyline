@@ -2,6 +2,7 @@
   "bundle": {
     "externalBin": ["binaries/keyline-node", "binaries/keyline-hosts-writer"],
     "macOS": {
+      "entitlements": "entitlements/app.plist",
       "files": {
         "Resources/Assets.car": "icons/Assets.car",
         "Library/LaunchDaemons/keyline-hosts-writer.plist": "binaries/hosts-release/keyline-hosts-writer.plist"
