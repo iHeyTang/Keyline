@@ -1028,7 +1028,9 @@ export class AgentEngine {
         return { activeOrgId };
       }
       case "agents_list": {
-        const orgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (args.allOrgs ? undefined : (this.store.workspace.getActiveOrganizationId() ?? undefined));
         return this.store.workspace.listAgents(Boolean(args.includeArchived), orgId);
       }
       case "agent_get":
@@ -1092,7 +1094,9 @@ export class AgentEngine {
       case "agent_archive":
         return this.store.workspace.setAgentArchived(validation(args.id, "智能体标识", 64), Boolean(args.archived));
       case "channels_list": {
-        const orgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (args.allOrgs ? undefined : (this.store.workspace.getActiveOrganizationId() ?? undefined));
         return this.store.workspace.listChannels(Boolean(args.includeArchived), orgId);
       }
       case "channel_get":
@@ -1486,7 +1490,9 @@ export class AgentEngine {
           throw new Error("当前组织尚未创建智能体，请先添加至少一位智能体。");
         }
         const resolveMatterChannelId = (owner: AgentProfile): string => {
-          if (explicitChannel) return explicitChannel.id;
+          if (explicitChannel && (!effectiveOrgId || explicitChannel.orgId === effectiveOrgId)) {
+            return explicitChannel.id;
+          }
           if (effectiveOrgId) {
             return this.store.workspace.ensureAgentDirectChannel(owner).id;
           }

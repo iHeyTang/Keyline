@@ -1564,13 +1564,18 @@ export class WorkspaceStore {
       SET workspace_policy = 'isolated_dir'
       WHERE id = 'agent:coder' AND is_builtin = 1 AND workspace_policy = 'git_worktree'`).run();
 
+    // Built-in quick actions should dynamically follow the active workspace partner
+    // rather than binding to the legacy unscoped agent:general row.
+    this.db.prepare(`UPDATE quick_actions
+      SET agent_id = NULL
+      WHERE is_builtin = 1 AND agent_id = ?`).run(DEFAULT_AGENT_ID);
+
     const builtinQuickActions: Omit<QuickAction, "createdAt" | "updatedAt">[] = [
       {
         id: "qa:summarize",
         title: "3 句话提炼要点",
         description: "将剪贴板或选中内容提炼为 3 条结论与行动项",
         kind: "agent_prompt",
-        agentId: DEFAULT_AGENT_ID,
         promptTemplate: "请用 3 条简洁要点提炼以下内容的核心结论与下一步行动：\n\n{{input}}",
         autoSend: true,
         openInWindow: false,
@@ -1586,7 +1591,6 @@ export class WorkspaceStore {
         title: "翻译并润色",
         description: "自动识别语种并默认翻译润色为自然流畅的中文",
         kind: "agent_prompt",
-        agentId: DEFAULT_AGENT_ID,
         promptTemplate: "请自动识别以下内容的语种，默认将其翻译并润色为自然、准确、流畅的简体中文（除非明确指定其他目标语言；若原文已是中文则直接润色表达）：\n\n{{input}}",
         autoSend: true,
         openInWindow: false,
@@ -1602,7 +1606,6 @@ export class WorkspaceStore {
         title: "排查报错与代码",
         description: "定位代码或报错根因并给出修复方案",
         kind: "agent_prompt",
-        agentId: DEFAULT_AGENT_ID,
         promptTemplate: "请分析以下代码或报错信息的根因，并给出清晰、可直接执行的修复方案：\n\n{{input}}",
         autoSend: true,
         openInWindow: false,
@@ -1618,7 +1621,6 @@ export class WorkspaceStore {
         title: "转为演示大纲",
         description: "将内容提炼为结构化分页大纲与要点",
         kind: "agent_prompt",
-        agentId: DEFAULT_AGENT_ID,
         promptTemplate: "请将以下内容整理成结构化的分页演示大纲，给出每页标题、核心论点与视觉建议：\n\n{{input}}",
         autoSend: true,
         openInWindow: false,
@@ -1909,9 +1911,7 @@ export class WorkspaceStore {
     const trimmed = typeof token === "string" ? token.trim() : "";
     if (!trimmed) return undefined;
     const scoped = this.listAgents(false, orgId);
-    const inScope = resolveMentionToken(scoped, trimmed);
-    if (inScope || !orgId) return inScope;
-    return resolveMentionToken(this.listAgents(false), trimmed);
+    return resolveMentionToken(scoped, trimmed);
   }
 
   ensureAgentDirectChannel(agent: AgentProfile, at = Date.now()): Channel {

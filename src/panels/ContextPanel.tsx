@@ -650,9 +650,13 @@ export function ContextPanel() {
       ? `\n\n【原文】\n${snapshot.selectedText}`
       : "";
     const promptText = `刚才通过「${inlineRun.action.label}」处理了当前内容，请继续帮我深化或完善：${orig}\n\n【当前结果】\n${inlineRun.output}`;
+    const pbAgentId = inlineRun.action.playbook?.agentId;
+    const scopedPbAgentId = pbAgentId && agents.some((a) => !a.archived && a.id === pbAgentId)
+      ? pbAgentId
+      : undefined;
     void transfer({
       kind: "agent",
-      ...(inlineRun.action.playbook?.agentId ? { agentId: inlineRun.action.playbook.agentId } : {}),
+      ...(scopedPbAgentId ? { agentId: scopedPbAgentId } : {}),
       promptText,
       sendImmediately: false,
     }).catch((failure) => setError(errorMessage(failure)));
