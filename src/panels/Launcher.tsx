@@ -14,6 +14,9 @@ import {
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remend from "remend";
 import type {
   AgentProfile, ApprovalRequest, Channel, QuickAction, RuntimeProviderRecord, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
@@ -104,6 +107,7 @@ interface QuickPeekState {
   title: string;
   actionId: string;
   prompt: string;
+  displayPrompt: string;
   status: "running" | "streaming" | "done" | "error";
   output: string;
   history: Array<{ role: "user" | "assistant"; content: string }>;
@@ -140,7 +144,6 @@ const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 const COMPACT_HEIGHT = 110;
 const SINGLE_IMAGE_EXTRA_HEIGHT = 40;
 const MULTI_FILES_EXTRA_HEIGHT = 76;
-const QUICK_PEEK_EXTRA_HEIGHT = 276;
 const PLAYBOOK_VARS_EXTRA_HEIGHT = 188;
 const MAX_EXPANDED_HEIGHT = 472;
 const DRAWER_CLOSE_MS = 200;
@@ -231,6 +234,7 @@ export function Launcher() {
     permissionKind?: SystemPermissionKind;
   } | null>(null);
   const [quickPeek, setQuickPeek] = useState<QuickPeekState | null>(null);
+  const [peekContentHeight, setPeekContentHeight] = useState(0);
   const [footerRevealedByTab, setFooterRevealedByTab] = useState(false);
   const [resumeSyncNonce, setResumeSyncNonce] = useState(0);
   const [pendingPlaybookVars, setPendingPlaybookVars] = useState<{
@@ -246,6 +250,8 @@ export function Launcher() {
   const mainRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const peekBodyRef = useRef<HTMLDivElement>(null);
+  const peekInnerRef = useRef<HTMLDivElement>(null);
+  const prevPeekOpenRef = useRef(false);
   const textRef = useRef(text);
   textRef.current = text;
   const activeStreamIdRef = useRef<string | null>(null);
@@ -666,6 +672,23 @@ export function Launcher() {
     && !manualPickerOpen
     && !selectedTarget.label,
   );
+  // Measure live Quick Peek reading content height so the window hugs short & long answers seamlessly
+  useLayoutEffect(() => {
+    if (!quickPeek) {
+      setPeekContentHeight(0);
+      return;
+    }
+    const el = peekInnerRef.current;
+    if (!el) return;
+    const measure = () => {
+      setPeekContentHeight(Math.ceil(el.getBoundingClientRect().height));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [quickPeek?.streamId, quickPeek?.status, quickPeek?.output.length]);
+
   useEffect(() => {
     if (!isTauri()) return;
     const attachExtra = attachments.length === 0 || isCleanScreenshotMode
@@ -681,7 +704,8 @@ export function Launcher() {
         baseHeight + Math.max(PLAYBOOK_VARS_EXTRA_HEIGHT, 96 + pendingPlaybookVars.vars.length * 58),
       );
     } else if (quickPeek) {
-      targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + QUICK_PEEK_EXTRA_HEIGHT);
+      const desiredPeek = Math.max(76, Math.min(340, peekContentHeight > 0 ? peekContentHeight + 28 : 84));
+      targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + desiredPeek);
     } else if (pickerOpen) {
       targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + mentionOptions.length * 46);
     } else if (playbooksDrawerOpen) {
@@ -689,9 +713,12 @@ export function Launcher() {
     } else if (toolsStripOpen) {
       targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + toolMatches.length * 46);
     }
+    const peekToggled = Boolean(quickPeek) !== prevPeekOpenRef.current;
+    prevPeekOpenRef.current = Boolean(quickPeek);
     const shouldAnimate = animateResizeReadyRef.current
       && lastTargetHeightRef.current !== null
-      && lastTargetHeightRef.current !== targetHeight;
+      && lastTargetHeightRef.current !== targetHeight
+      && (!quickPeek || peekToggled);
     const applyHeight = (nextHeight: number, animate: boolean) => {
       lastTargetHeightRef.current = nextHeight;
       animateResizeReadyRef.current = true;
@@ -720,6 +747,7 @@ export function Launcher() {
     feedback,
     isCleanScreenshotMode,
     mentionOptions.length,
+    peekContentHeight,
     pendingPlaybookVars,
     pickerOpen,
     playbookMatches.length,
@@ -928,11 +956,12 @@ export function Launcher() {
       title: opts.title,
       actionId: opts.actionId,
       prompt: prevPeek ? prevPeek.prompt : opts.prompt,
+      displayPrompt: opts.prompt.trim() || opts.title,
       status: "running",
       output: "",
       history: nextHistory,
     });
-    if (opts.isFollowUp) setText("");
+    setText("");
 
     try {
       const res = await invoke<{ result: string; aborted?: boolean }>("agent_workspace_rpc", {
@@ -1037,7 +1066,7 @@ export function Launcher() {
     explicit: boolean;
     forceOpenDesk: boolean;
   }) => {
-    if (opts.targetMode === "peek" && !opts.forceOpenDesk) {
+    if ((opts.targetMode === "peek" || quickPeek) && !opts.forceOpenDesk) {
       const isFollowUp = Boolean(quickPeek && quickPeek.status === "done" && opts.body);
       await runQuickPeek({
         title: isFollowUp ? quickPeek!.title : "原地快答",
@@ -1150,8 +1179,8 @@ export function Launcher() {
 
   const dispatch = async (forceOpenDesk = false) => {
     if (busy) return;
-    if (quickPeek && !text.trim() && forceOpenDesk) {
-      await handleContinuePeekInDesk();
+    if (quickPeek && !text.trim()) {
+      if (forceOpenDesk) await handleContinuePeekInDesk();
       return;
     }
     // Check if user typed `/slug arg` directly and pressed Enter
@@ -1413,7 +1442,7 @@ export function Launcher() {
   const isPeekStreaming = quickPeek?.status === "running" || quickPeek?.status === "streaming";
 
   const placeholder = quickPeek
-    ? "继续追问一句，或按 Esc 收起快答…"
+    ? "继续追问一句…"
     : singleImageAttachment?.source === "screenshot"
       ? "问这张截图，或按 Esc 直接粘贴…"
       : attachments.length > 0
@@ -1711,81 +1740,29 @@ export function Launcher() {
         </form>
       )}
 
-      {/* Quick Peek Inline Streaming Answer Panel */}
+      {/* Seamless Immersive Quick Peek Reading Canvas (Zero Box-in-Box) */}
       {quickPeek && !pendingPlaybookVars && (
-        <section className="dispatch-peek-panel" aria-label={quickPeek.title}>
-          <header className="dispatch-peek-head">
-            <span className="dispatch-peek-title">{quickPeek.title}</span>
-            <div className="dispatch-peek-head-actions">
-              {isPeekStreaming ? (
-                <button type="button" className="dispatch-peek-stop" onClick={abortQuickPeekStream}>
-                  停止
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="dispatch-peek-link"
-                  onClick={() => {
-                    setQuickPeek(null);
-                    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
-                  }}
-                >
-                  收起
-                </button>
-              )}
-            </div>
-          </header>
-
-          <div ref={peekBodyRef} className="dispatch-peek-body">
+        <section ref={peekBodyRef} className="dispatch-peek-canvas" aria-label={quickPeek.title}>
+          <div ref={peekInnerRef} className="dispatch-peek-inner">
+            {quickPeek.displayPrompt && (
+              <div className="dispatch-peek-eyebrow">{quickPeek.displayPrompt}</div>
+            )}
             {quickPeek.status === "running" && !quickPeek.output ? (
-              <div className="dispatch-peek-loading">正在快速思考…</div>
+              <div className="dispatch-peek-loading" role="status">
+                <span className="dispatch-peek-thinking-dot" aria-hidden="true" />
+                <span>正在思考…</span>
+              </div>
             ) : quickPeek.status === "error" ? (
               <div className="dispatch-peek-error">{quickPeek.output}</div>
             ) : (
-              <div className="dispatch-peek-output">
-                {quickPeek.output}
+              <div className="dispatch-peek-md" data-streaming={quickPeek.status === "streaming" || undefined}>
+                <Markdown remarkPlugins={[remarkGfm]}>
+                  {quickPeek.status === "streaming" ? remend(quickPeek.output) : quickPeek.output}
+                </Markdown>
                 {quickPeek.status === "streaming" && <span className="dispatch-peek-cursor" aria-hidden="true" />}
               </div>
             )}
           </div>
-
-          {quickPeek.status === "done" && (
-            <footer className="dispatch-peek-foot">
-              <button
-                type="button"
-                className="dispatch-peek-btn"
-                onClick={() => {
-                  void invoke("copy_text", { text: quickPeek.output })
-                    .then(() => setQuickPeek((prev) => (prev ? { ...prev, copied: true } : prev)))
-                    .catch(() => {});
-                }}
-              >
-                {quickPeek.copied ? "已复制" : "复制"}
-              </button>
-              <button
-                type="button"
-                className="dispatch-peek-btn"
-                onClick={() => {
-                  void saveContentToNote({
-                    title: quickPeek.prompt.slice(0, 48) || quickPeek.title,
-                    text: quickPeek.output,
-                    image: attachments.find((a) => a.isImage),
-                  }).then((ok) => {
-                    if (ok) setQuickPeek((prev) => (prev ? { ...prev, savedNote: true } : prev));
-                  });
-                }}
-              >
-                {quickPeek.savedNote ? "已存笔记" : "存入笔记"}
-              </button>
-              <button
-                type="button"
-                className="dispatch-peek-primary-btn"
-                onClick={() => { void handleContinuePeekInDesk(); }}
-              >
-                转入指挥台深聊 {mac ? "⌘↵" : "Ctrl↵"}
-              </button>
-            </footer>
-          )}
         </section>
       )}
 
@@ -1928,6 +1905,111 @@ export function Launcher() {
 
       {!isCleanScreenshotMode && (
       <footer className="dispatch-footer launcher-status-bar">
+        {quickPeek && !pendingPlaybookVars ? (
+          <>
+            <div className="dispatch-footer-left dispatch-peek-bar-actions">
+              {isPeekStreaming ? (
+                <>
+                  <span className="dispatch-peek-status-label">
+                    <span className="dispatch-peek-thinking-dot" aria-hidden="true" />
+                    正在回答…
+                  </span>
+                  <button
+                    type="button"
+                    className="dispatch-peek-ghost-btn is-danger"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={abortQuickPeekStream}
+                  >
+                    停止
+                  </button>
+                </>
+              ) : (
+                <>
+                  {quickPeek.status === "done" && (
+                    <>
+                      <button
+                        type="button"
+                        className="dispatch-peek-ghost-btn"
+                        data-done={quickPeek.copied || undefined}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          void invoke("copy_text", { text: quickPeek.output })
+                            .then(() => setQuickPeek((prev) => (prev ? { ...prev, copied: true } : prev)))
+                            .catch(() => {});
+                        }}
+                      >
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          {quickPeek.copied ? (
+                            <path d="M3.5 8.5 6.5 11.5 12.5 5" />
+                          ) : (
+                            <>
+                              <rect x="5.2" y="5.2" width="7.8" height="8.2" rx="1.6" />
+                              <path d="M10.5 5.2V3.8A1.4 1.4 0 0 0 9.1 2.4H4.2A1.4 1.4 0 0 0 2.8 3.8v5.4a1.4 1.4 0 0 0 1.4 1.4h1" />
+                            </>
+                          )}
+                        </svg>
+                        <span>{quickPeek.copied ? "已复制" : "复制"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="dispatch-peek-ghost-btn"
+                        data-done={quickPeek.savedNote || undefined}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          void saveContentToNote({
+                            title: quickPeek.prompt.slice(0, 48) || quickPeek.title,
+                            text: quickPeek.output,
+                            image: attachments.find((a) => a.isImage),
+                          }).then((ok) => {
+                            if (ok) setQuickPeek((prev) => (prev ? { ...prev, savedNote: true } : prev));
+                          });
+                        }}
+                      >
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          {quickPeek.savedNote ? (
+                            <path d="M3.5 8.5 6.5 11.5 12.5 5" />
+                          ) : (
+                            <>
+                              <path d="M3.5 2.4h6.3l2.7 2.7v8.5a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1Z" />
+                              <path d="M5.5 8h5M5.5 10.7h3.5" />
+                            </>
+                          )}
+                        </svg>
+                        <span>{quickPeek.savedNote ? "已存笔记" : "存入笔记"}</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="dispatch-peek-ghost-btn"
+                    title="返回 (Esc)"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setQuickPeek(null);
+                      requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+                    }}
+                  >
+                    返回
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="dispatch-footer-right">
+              {quickPeek.status === "done" && (
+                <button
+                  type="button"
+                  className="dispatch-desk-btn is-peek-continue"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { void handleContinuePeekInDesk(); }}
+                >
+                  <span>继续深聊</span>
+                  <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+        <>
         <div className="dispatch-footer-left">
           <div
             className="dispatch-mode-tabs"
@@ -2011,6 +2093,8 @@ export function Launcher() {
             <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
           </button>
         </div>
+        </>
+        )}
       </footer>
       )}
     </main>
