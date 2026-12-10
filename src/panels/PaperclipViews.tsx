@@ -1,11 +1,13 @@
+import { invoke } from "@tauri-apps/api/core";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Button, CapsuleSelect, Switch } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
   AgentProfile, ApprovalRequest, DecisionOption,
-  MatterPhase, MatterSummary, RuntimeProviderRecord, TaskSchedule,
+  MatterPhase, MatterSummary, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
+import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
 import { AiPreferences, ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
@@ -36,12 +38,6 @@ export interface CliLogEntry {
   line: string;
   createdAt: number;
 }
-
-const CADENCE_LABELS: Record<TaskSchedule["cadence"], string> = {
-  once: "单次",
-  daily: "每日",
-  weekly: "每周",
-};
 
 const RISKY_EXTENSION_IDS = new Set([
   "keyline.hosts",
@@ -293,6 +289,8 @@ export function TasksView({
   onResolveApproval,
   onCreateTask,
   onCreateSchedule,
+  onEditSchedule,
+  onRunScheduleNow,
   onToggleSchedule,
   onDeleteSchedule,
 }: {
@@ -306,12 +304,43 @@ export function TasksView({
   onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
   onCreateTask: (assigneeId?: string) => void;
   onCreateSchedule: () => void;
+  onEditSchedule?: (schedule: TaskSchedule) => void;
+  onRunScheduleNow?: (scheduleId: string) => Promise<void> | void;
   onToggleSchedule: (scheduleId: string, enabled: boolean) => void;
   onDeleteSchedule: (scheduleId: string) => void;
 }) {
   const [phaseFilter, setPhaseFilter] = useState<"all" | "active" | "completed" | "scheduled">("all");
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
   const [expandedMatters, setExpandedMatters] = useState<Set<string>>(() => new Set());
+  const [expandedScheduleId, setExpandedScheduleId] = useState<string | null>(null);
+  const [scheduleHistoryMap, setScheduleHistoryMap] = useState<Record<string, ScheduleRunHistoryItem[]>>({});
+  const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
+  const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
+
+  const toggleScheduleHistory = (scheduleId: string) => {
+    if (expandedScheduleId === scheduleId) {
+      setExpandedScheduleId(null);
+      return;
+    }
+    setExpandedScheduleId(scheduleId);
+    setLoadingHistoryId(scheduleId);
+    void invoke<ScheduleRunHistoryItem[]>("agent_workspace_rpc", {
+      method: "schedule_history",
+      args: { scheduleId, limit: 12 },
+    })
+      .then((items) => {
+        setScheduleHistoryMap((prev) => ({
+          ...prev,
+          [scheduleId]: Array.isArray(items) ? items : [],
+        }));
+      })
+      .catch(() => {
+        setScheduleHistoryMap((prev) => ({ ...prev, [scheduleId]: prev[scheduleId] ?? [] }));
+      })
+      .finally(() => {
+        setLoadingHistoryId((curr) => (curr === scheduleId ? null : curr));
+      });
+  };
 
   const currentAgentFilter = onAgentFilterChange ? agentFilter : localAgentFilter;
   const setCurrentAgentFilter = onAgentFilterChange ?? setLocalAgentFilter;
@@ -447,24 +476,97 @@ export function TasksView({
                 <div className="pp-section-card">
                   {filteredSchedules.map((s) => {
                     const target = s.targetAgentId ? agentsById.get(s.targetAgentId) : undefined;
+                    const historyOpen = expandedScheduleId === s.id;
+                    const historyItems = scheduleHistoryMap[s.id] ?? [];
+                    const isHistoryLoading = loadingHistoryId === s.id;
+                    const isRunningNow = runningScheduleId === s.id;
                     return (
-                      <div key={s.id} className="pp-list-row">
-                        <div className="pp-row-lead">
-                          <span className="pp-dot" data-state={s.enabled ? "ready" : "offline"} />
-                          <div className="pp-row-copy">
-                            <span className="pp-row-title">{s.title}</span>
-                            <span className="pp-row-sub">
-                              {CADENCE_LABELS[s.cadence]} · {target ? target.name : "自动指派"}
-                              {s.nextAt ? ` · 下次 ${new Date(s.nextAt).toLocaleString("zh-CN")}` : ""}
-                            </span>
+                      <div key={s.id} className="pp-schedule-row-group">
+                        <div className="pp-list-row">
+                          <div className="pp-row-lead">
+                            <span className="pp-dot" data-state={s.enabled ? "ready" : "offline"} />
+                            <div className="pp-row-copy">
+                              <span className="pp-row-title">{s.title}</span>
+                              <span className="pp-row-sub">
+                                {describeScheduleRule(s)} · {target ? target.name : "自动指派"}
+                                {s.enabled && s.nextAt ? ` · 下次 ${formatNextRunLabel(s.nextAt)}` : " · 已暂停"}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="pp-row-trail">
+                            {onRunScheduleNow && (
+                              <button
+                                type="button"
+                                className="pp-text-link"
+                                disabled={isRunningNow}
+                                onClick={() => {
+                                  setRunningScheduleId(s.id);
+                                  void Promise.resolve(onRunScheduleNow(s.id))
+                                    .finally(() => setRunningScheduleId((curr) => (curr === s.id ? null : curr)));
+                                }}
+                              >
+                                {isRunningNow ? "派发中…" : "立即试跑"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="pp-text-link"
+                              onClick={() => toggleScheduleHistory(s.id)}
+                            >
+                              {historyOpen ? "收起记录" : "记录"}
+                            </button>
+                            {onEditSchedule && (
+                              <button
+                                type="button"
+                                className="pp-text-link"
+                                onClick={() => onEditSchedule(s)}
+                              >
+                                编辑
+                              </button>
+                            )}
+                            <Switch checked={s.enabled} aria-label={`启停 ${s.title}`}
+                              onChange={(e) => onToggleSchedule(s.id, e.target.checked)} />
+                            <button type="button" className="pp-text-link" data-destructive="true"
+                              onClick={() => onDeleteSchedule(s.id)}>删除</button>
                           </div>
                         </div>
-                        <div className="pp-row-trail">
-                          <Switch checked={s.enabled} aria-label={`启停 ${s.title}`}
-                            onChange={(e) => onToggleSchedule(s.id, e.target.checked)} />
-                          <button type="button" className="pp-text-link" data-destructive="true"
-                            onClick={() => onDeleteSchedule(s.id)}>删除</button>
-                        </div>
+                        {historyOpen && (
+                          <div className="pp-schedule-history">
+                            {isHistoryLoading ? (
+                              <div className="pp-schedule-history-empty">正在读取执行记录…</div>
+                            ) : historyItems.length === 0 ? (
+                              <div className="pp-schedule-history-empty">
+                                暂无执行记录，可点击「立即试跑」验证效果。
+                              </div>
+                            ) : (
+                              historyItems.map((item) => {
+                                const phaseInfo = item.matterPhase
+                                  ? MATTER_PHASE_META[item.matterPhase]
+                                  : undefined;
+                                const tone = phaseInfo?.tone
+                                  ?? (item.status === "completed" ? "ready" : item.status === "failed" ? "error" : item.status === "running" ? "busy" : "muted");
+                                const statusLabel = phaseInfo?.label
+                                  ?? (item.status === "completed" ? "已完成" : item.status === "failed" ? "失败" : item.status === "running" ? "执行中" : "已停止");
+                                return (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    className="pp-schedule-history-row"
+                                    onClick={() => onOpenMatterXray(item.id)}
+                                  >
+                                    <span className="pp-dot" data-state={tone === "muted" ? "offline" : tone} />
+                                    <span className="pp-schedule-history-time pp-mono">
+                                      {new Date(item.scheduledAt ?? item.createdAt).toLocaleString("zh-CN")}
+                                    </span>
+                                    <span className="pp-schedule-history-status">{statusLabel}</span>
+                                    {item.error && <span className="pp-schedule-history-err">{item.error}</span>}
+                                    <span className="pp-schedule-history-open">查看详情 →</span>
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

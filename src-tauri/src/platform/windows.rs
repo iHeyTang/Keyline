@@ -204,3 +204,16 @@ pub fn open_app(target: &Path) -> Result<(), String> {
         ))
     }
 }
+
+pub(crate) fn setup_notifications(_app: &tauri::AppHandle) {}
+
+pub(crate) fn request_notification_permission() {}
+
+pub(crate) fn deliver_native_notification(
+    _id: &str,
+    _title: &str,
+    _subtitle: Option<&str>,
+    _body: &str,
+    _target_json: Option<&str>,
+) {
+}

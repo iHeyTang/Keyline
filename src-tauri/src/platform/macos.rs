@@ -28,9 +28,13 @@ use objc2_core_graphics::{CGBlendMode, CGContext, CGPath};
 use super::{AppEntry, CONTEXT_SHADOW_INSET, LAUNCHER_SHADOW_INSET};
 
 mod dialogs;
+mod notifications;
 mod pinned_windows;
 mod system_colors;
 pub(crate) use dialogs::{panel_confirm, run_panel_modal};
+pub(crate) use notifications::{
+    deliver_native_notification, request_notification_permission, setup_notifications,
+};
 pub(crate) use pinned_windows::{install_pinned_window_shortcut, remove_pinned_window_shortcut, sync_pinned_window_levels};
 pub(crate) use system_colors::sample_screen_color;
 pub use system_colors::{observe_system_colors, read_system_colors, stop_observing_system_colors};

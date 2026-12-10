@@ -479,6 +479,16 @@ export function DesktopPetWindow() {
 
   const totalLiveProgress = liveChatRuns.length + activeMatters.length;
 
+  // Keep macOS menu bar tray status synchronized even when main Command Center is closed
+  useEffect(() => {
+    const urgentCount = Math.max(pendingApprovals.length, urgentInboxItems.length);
+    void invoke("tray_update_status", {
+      activeCount: totalLiveProgress,
+      urgentCount,
+      pendingInboxCount: pendingInboxItems.length,
+    }).catch(() => {});
+  }, [pendingApprovals.length, pendingInboxItems.length, totalLiveProgress, urgentInboxItems.length]);
+
   // Tick elapsed timer ONLY while the expanded Mini Hub is open (keeps compact pet 100% jitter-free)
   useEffect(() => {
     if (!expanded || (liveRuns.length === 0 && activeMatters.length === 0)) return;
@@ -487,14 +497,15 @@ export function DesktopPetWindow() {
     return () => window.clearInterval(id);
   }, [activeMatters.length, expanded, liveRuns.length]);
 
-  // Celebrate whenever any background Matter completes
+  // Celebrate & send native system notification whenever any background Matter completes / needs boss / fails
   useEffect(() => {
     const currentMatters = bundle?.matters ?? [];
     const prevMap = prevActiveMattersRef.current;
     if (prevMap.size > 0) {
       for (const [taskId, title] of prevMap.entries()) {
         const nowMatter = currentMatters.find((m) => m.task.id === taskId);
-        if (nowMatter && nowMatter.matterPhase === "completed") {
+        if (!nowMatter) continue;
+        if (nowMatter.matterPhase === "completed") {
           triggerCelebration(7000);
           pushRecentCompletion({
             id: `matter:${taskId}`,
@@ -504,7 +515,32 @@ export function DesktopPetWindow() {
             target: { taskId },
             at: Date.now(),
           });
+          void invoke("desktop_notify", {
+            id: `matter-done:${taskId}`,
+            title: "任务已完成",
+            subtitle: title,
+            body: nowMatter.bossSummary || "点击查看交付成果",
+            target: { taskId },
+          }).catch(() => {});
           break;
+        }
+        if (nowMatter.matterPhase === "needs_boss") {
+          void invoke("desktop_notify", {
+            id: `matter-boss:${taskId}:${nowMatter.task.updatedAt}`,
+            title: "有事项需要你拍板",
+            subtitle: title,
+            body: nowMatter.bossSummary || "伙伴正在等待你的确认",
+            target: { section: "inbox" },
+          }).catch(() => {});
+        } else if (nowMatter.task.status === "failed") {
+          triggerFailureAlert(5600);
+          void invoke("desktop_notify", {
+            id: `matter-failed:${taskId}:${nowMatter.task.updatedAt}`,
+            title: "任务执行失败",
+            subtitle: title,
+            body: nowMatter.task.error || "点击查看报错原因并重试",
+            target: { taskId },
+          }).catch(() => {});
         }
       }
     }
@@ -513,7 +549,7 @@ export function DesktopPetWindow() {
       if (isActiveMatter(m)) nextMap.set(m.task.id, m.task.title);
     }
     prevActiveMattersRef.current = nextMap;
-  }, [bundle?.matters, pushRecentCompletion, triggerCelebration]);
+  }, [bundle?.matters, pushRecentCompletion, triggerCelebration, triggerFailureAlert]);
 
   // Map every live status directly onto Mofli's native expressive states & rim cues (no external status pill)
   const rawLiveScene = useMemo<PartnerCompanionScene>(() => {

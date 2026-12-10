@@ -1703,6 +1703,23 @@ export class AgentStore {
     this.transaction(() => this.background.deleteSchedule(id));
   }
 
+  runScheduleNow(id: string) {
+    return this.transaction(() => this.background.runScheduleNow(id, Date.now()));
+  }
+
+  scheduleHistory(id: string, limit = 16) {
+    return this.background.scheduleHistory(id, limit).map((task) => ({
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      ...(task.matterPhase ? { matterPhase: task.matterPhase } : {}),
+      ...(task.scheduledAt !== undefined ? { scheduledAt: task.scheduledAt } : {}),
+      createdAt: task.createdAt,
+      ...(task.finishedAt !== undefined ? { finishedAt: task.finishedAt } : {}),
+      ...(task.error ? { error: task.error } : {}),
+    }));
+  }
+
   materializeSchedules(now: number) {
     return this.background.hasDueSchedule(now) && this.transaction(() => this.background.materializeSchedules(now));
   }

@@ -1,6 +1,6 @@
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Message, TextContent, UserMessage } from "@earendil-works/pi-ai";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, tokenLimit, type TopicComparisonItem } from "./context.ts";
@@ -264,7 +264,13 @@ function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
   const { startsAt, cadence } = args;
   if (typeof startsAt !== "number" || !Number.isSafeInteger(startsAt) || startsAt < 1 ||
       !Number.isFinite(new Date(startsAt).getTime())) throw new Error("计划时间无效。");
-  if (cadence !== "once" && cadence !== "daily" && cadence !== "weekly") throw new Error("重复频率无效。");
+  if (
+    cadence !== "once"
+    && cadence !== "hourly"
+    && cadence !== "daily"
+    && cadence !== "weekdays"
+    && cadence !== "weekly"
+  ) throw new Error("重复频率无效。");
   try {
     new Intl.DateTimeFormat("en", { timeZone });
   } catch {
@@ -1631,15 +1637,18 @@ export class AgentEngine {
       case "background_tick":
         return this.tickBackground(args.connection as Connection | undefined);
       case "schedule_create": {
-        const requestId = validation(args.requestId, "发送标识", 128);
+        const requestId = typeof args.requestId === "string" && args.requestId.trim()
+          ? validation(args.requestId, "发送标识", 128)
+          : randomUUID();
         const schedule = this.store.createSchedule({ requestId, ...scheduleInput(args) });
         this.publish(this.snapshot());
         return schedule;
       }
-      case "schedule_update":
-        this.store.updateSchedule(validation(args.scheduleId, "计划标识", 64), scheduleInput(args));
+      case "schedule_update": {
+        const updated = this.store.updateSchedule(validation(args.scheduleId, "计划标识", 64), scheduleInput(args));
         this.publish(this.snapshot());
-        return null;
+        return updated;
+      }
       case "schedule_set_enabled":
         if (typeof args.enabled !== "boolean") throw new Error("计划状态无效。");
         this.store.setScheduleEnabled(validation(args.scheduleId, "计划标识", 64), args.enabled);
@@ -1649,6 +1658,18 @@ export class AgentEngine {
         this.store.deleteSchedule(validation(args.scheduleId, "计划标识", 64));
         this.publish(this.snapshot());
         return null;
+      case "schedule_run_now": {
+        const scheduleId = validation(args.scheduleId, "计划标识", 64);
+        const task = this.store.runScheduleNow(scheduleId);
+        this.publish(this.snapshot(undefined, task.channelId));
+        this.tickBackground(args.connection as Connection | undefined);
+        return task;
+      }
+      case "schedule_history": {
+        const scheduleId = validation(args.scheduleId, "计划标识", 64);
+        const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 16;
+        return this.store.scheduleHistory(scheduleId, limit);
+      }
       case "restart": {
         const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
         if (this.foregroundRuns.has(channelId)) throw new Error("请等待当前回复结束后再重新开始。");
@@ -4767,7 +4788,7 @@ export class AgentEngine {
           ...taskFields,
           firstRun: { type: "string", description: "First execution in ISO 8601 format, with an explicit UTC offset." },
           timeZone: { type: "string", description: "IANA timezone such as Asia/Shanghai." },
-          cadence: { type: "string", enum: ["once", "daily", "weekly"] },
+          cadence: { type: "string", enum: ["once", "hourly", "daily", "weekdays", "weekly"] },
         }, ["title", "text", "firstRun", "timeZone", "cadence"]),
         replay: "never",
         execute: async (_id, raw, signal) => {
@@ -4782,7 +4803,13 @@ export class AgentEngine {
           const localTime = new Intl.DateTimeFormat("sv-SE", {
             timeZone: schedule.timeZone, dateStyle: "short", timeStyle: "short",
           }).format(schedule.nextAt ?? schedule.startsAt);
-          const frequency = { once: "one execution", daily: "every day", weekly: "every week" }[schedule.cadence];
+          const frequency = {
+            once: "one execution",
+            hourly: "every hour",
+            daily: "every day",
+            weekdays: "every weekday (Mon-Fri)",
+            weekly: "every week",
+          }[schedule.cadence];
           return textReply(JSON.stringify({ id: schedule.id, title: schedule.title, status: "scheduled",
             firstRunLocalTime: localTime, timeZone: schedule.timeZone, frequency,
           }));

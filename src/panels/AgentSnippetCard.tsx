@@ -1,6 +1,14 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { AgentProfile, MatterSummary } from "../../packages/agent/protocol.ts";
-import { resolveAgentRef, type ActionSnippetCard, type AgentSnippetCardData, type PartnerSnippetCard, type TaskSnippetCard } from "./agent-snippets";
+import {
+  resolveAgentRef,
+  type ActionSnippetCard,
+  type AgentSnippetCardData,
+  type PartnerSnippetCard,
+  type ScheduleSnippetCard,
+  type TaskSnippetCard,
+} from "./agent-snippets";
+import { SCHEDULE_CADENCE_LABELS, WEEKDAY_LABELS } from "../shared/schedule-helpers";
 import { PartnerAvatar } from "./PartnerAvatar";
 import "./agent-snippet.css";
 
@@ -258,6 +266,57 @@ function ActionCardView({
   );
 }
 
+function ScheduleCardView({
+  card,
+  onOpenLink,
+}: {
+  card: ScheduleSnippetCard;
+  onOpenLink(href: string): void;
+}) {
+  const { agents } = useKeylineMarkdownWorkspace();
+  const target = card.agentId ? resolveAgentRef(agents, card.agentId) : undefined;
+  const cadenceLabel = card.cadence ? SCHEDULE_CADENCE_LABELS[card.cadence] : "每天";
+  const timeBadge = card.cadence === "weekly" && card.weekday !== undefined
+    ? `每${WEEKDAY_LABELS[card.weekday]} ${card.time || "09:00"}`
+    : `${cadenceLabel}${card.time ? ` ${card.time}` : ""}`;
+
+  const params = new URLSearchParams();
+  params.set("title", card.title);
+  params.set("text", card.text);
+  if (card.cadence) params.set("cadence", card.cadence);
+  if (card.time) params.set("time", card.time);
+  if (card.weekday !== undefined) params.set("weekday", String(card.weekday));
+  if (target?.id || card.agentId) params.set("agentId", target?.id || card.agentId!);
+
+  return (
+    <div className="agent-snippet-card" data-snippet="schedule">
+      <div className="agent-snippet-head">
+        <div className="agent-snippet-title-col">
+          <div className="agent-snippet-title-row">
+            <span className="agent-snippet-title">{card.title}</span>
+            <span className="agent-snippet-pill" data-tone="busy">{timeBadge}</span>
+          </div>
+          {target && <span className="agent-snippet-subtitle">执行伙伴：{target.name}</span>}
+        </div>
+      </div>
+
+      <p className="agent-snippet-summary">{card.text}</p>
+
+      <div className="agent-snippet-actions">
+        <button
+          type="button"
+          className="agent-snippet-btn"
+          data-tone="primary"
+          onClick={() => onOpenLink(`keyline://schedule/new?${params.toString()}`)}
+        >
+          <span>{card.actionLabel || "确认并创建定时任务"}</span>
+          <span aria-hidden="true">→</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function AgentSnippetBlock({
   cards,
   onOpenLink,
@@ -273,6 +332,9 @@ export function AgentSnippetBlock({
         }
         if (card.type === "task") {
           return <TaskCardView key={`task-${card.taskId}-${idx}`} card={card} onOpenLink={onOpenLink} />;
+        }
+        if (card.type === "schedule") {
+          return <ScheduleCardView key={`schedule-${card.title}-${idx}`} card={card} onOpenLink={onOpenLink} />;
         }
         return <ActionCardView key={`action-${card.title}-${idx}`} card={card} onOpenLink={onOpenLink} />;
       })}

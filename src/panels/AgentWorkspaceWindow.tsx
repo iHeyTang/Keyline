@@ -11,9 +11,18 @@ import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
   BackgroundTask, Channel, ExtensionHandoff, InboxItem, LightBrainConfig,
   MailboxMessage, MatterDocument, MatterSummary, MatterXray, Organization,
-  Run, RuntimeProviderRecord, Snapshot, TaskSchedule,
+  Run, RuntimeProviderRecord, Snapshot, TaskSchedule, TaskScheduleCadence,
   WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
+import {
+  computeStartsAtFromDraft,
+  defaultScheduleDraftTiming,
+  formatNextRunLabel,
+  SCHEDULE_CADENCE_LABELS,
+  scheduleToDraftTiming,
+  WEEKDAY_LABELS,
+  type ScheduleDraftTiming,
+} from "../shared/schedule-helpers";
 import { extractMentionTokens, matchAgentMentionQuery, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -324,11 +333,13 @@ export function AgentWorkspaceWindow({
   const [submittingTask, setSubmittingTask] = useState(false);
   const [taskModalClosing, setTaskModalClosing] = useState(false);
 
-  // Schedule form state
+  // Schedule form state (supports both create & edit with exact time/weekday/cadence)
+  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
   const [schedTitle, setSchedTitle] = useState("");
   const [schedText, setSchedText] = useState("");
-  const [schedCadence, setSchedCadence] = useState<"once" | "daily" | "weekly">("daily");
+  const [schedTiming, setSchedTiming] = useState<ScheduleDraftTiming>(() => defaultScheduleDraftTiming());
   const [schedAgentId, setSchedAgentId] = useState("agent:general");
+  const [submittingSchedule, setSubmittingSchedule] = useState(false);
 
   const [pendingTarget, setPendingTarget] = useState<WorkspaceOpenTarget | null>(null);
   const partnerListRail = useDeskListSidebar({
@@ -1347,6 +1358,24 @@ export function AgentWorkspaceWindow({
         setSection("inbox");
         return;
       }
+      if (internal.kind === "schedule_new") {
+        const matchedAgent = internal.agentId
+          ? resolveAgentRef(bundle?.agents ?? [], internal.agentId)
+          : undefined;
+        const base = defaultScheduleDraftTiming();
+        setEditingScheduleId(null);
+        setSchedTitle(internal.title ?? "");
+        setSchedText(internal.text ?? "");
+        setSchedTiming({
+          ...base,
+          ...(internal.cadence ? { cadence: internal.cadence } : {}),
+          ...(internal.time ? { timeOfDay: internal.time } : {}),
+          ...(internal.weekday !== undefined ? { weekday: internal.weekday } : {}),
+        });
+        setSchedAgentId(matchedAgent?.id ?? primaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "agent:general");
+        setModal("schedule");
+        return;
+      }
       if (internal.kind === "artifact") {
         void invoke<Artifact>("agent_artifact_get", { id: internal.id })
           .then((file) => setChatPreviewArtifact(file))
@@ -1460,11 +1489,33 @@ export function AgentWorkspaceWindow({
   };
 
   const openNewScheduleModal = (agentId?: string, initialText = "") => {
+    setEditingScheduleId(null);
     setSchedTitle("");
     setSchedText(initialText);
-    setSchedCadence("daily");
+    setSchedTiming(defaultScheduleDraftTiming());
     setSchedAgentId(agentId ?? bundle?.agents?.[0]?.id ?? "agent:general");
     setModal("schedule");
+  };
+
+  const openEditScheduleModal = (schedule: TaskSchedule) => {
+    setEditingScheduleId(schedule.id);
+    setSchedTitle(schedule.title);
+    setSchedText(schedule.text);
+    setSchedTiming(scheduleToDraftTiming(schedule));
+    setSchedAgentId(schedule.targetAgentId ?? bundle?.agents?.[0]?.id ?? "agent:general");
+    setModal("schedule");
+  };
+
+  const handleRunScheduleNow = async (scheduleId: string) => {
+    try {
+      const created = await workspaceRpc<BackgroundTask>("schedule_run_now", { scheduleId });
+      await loadBundle();
+      if (created?.id) {
+        openMatterXray(created.id);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    }
   };
 
   const handleArchiveAgent = async (agentId: string) => {
@@ -1634,27 +1685,39 @@ export function AgentWorkspaceWindow({
 
   const submitScheduleForm = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!schedTitle.trim() || !schedText.trim()) return;
+    if (!schedTitle.trim() || !schedText.trim() || submittingSchedule) return;
+    setSubmittingSchedule(true);
     try {
-      const startsAt = Date.now() + 60 * 60 * 1000;
+      const startsAt = computeStartsAtFromDraft(schedTiming);
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
-      await invoke("agent_schedule_create", {
-        request: {
-          ...(activeOrgId ? { orgId: activeOrgId } : {}),
+      const payload = {
+        ...(activeOrgId ? { orgId: activeOrgId } : {}),
+        title: schedTitle.trim(),
+        text: schedText.trim(),
+        startsAt,
+        timeZone,
+        cadence: schedTiming.cadence,
+        targetAgentId: schedAgentId,
+        channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
+      };
+      if (editingScheduleId) {
+        await workspaceRpc("schedule_update", {
+          scheduleId: editingScheduleId,
+          ...payload,
+        });
+      } else {
+        await workspaceRpc("schedule_create", {
           requestId: crypto.randomUUID(),
-          title: schedTitle.trim(),
-          text: schedText.trim(),
-          startsAt,
-          timeZone,
-          cadence: schedCadence,
-          targetAgentId: schedAgentId,
-          channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
-        },
-      });
+          ...payload,
+        });
+      }
+      setEditingScheduleId(null);
       setModal(null);
       await loadBundle();
     } catch (failure) {
       setError(errorText(failure));
+    } finally {
+      setSubmittingSchedule(false);
     }
   };
 
@@ -1767,6 +1830,65 @@ export function AgentWorkspaceWindow({
     )).length,
     [matters],
   );
+
+  // Sync macOS menu bar tray live indicator & deliver native OS notifications on state transitions
+  const prevWorkspaceMattersRef = useRef<Map<string, { phase: string; status: string }>>(new Map());
+  const workspaceMattersHydratedRef = useRef(false);
+
+  useEffect(() => {
+    const activeTotal = Math.max(activeMatterCount, bundle?.activeRunCounts.total ?? 0);
+    const urgentTotal = Math.max(pendingCount, inboxUrgentCount);
+    void invoke("tray_update_status", {
+      activeCount: activeTotal,
+      urgentCount: urgentTotal,
+      pendingInboxCount: inboxPendingCount,
+    }).catch(() => {});
+  }, [activeMatterCount, bundle?.activeRunCounts.total, inboxPendingCount, inboxUrgentCount, pendingCount]);
+
+  useEffect(() => {
+    if (!bundle) return;
+    const prev = prevWorkspaceMattersRef.current;
+    if (workspaceMattersHydratedRef.current) {
+      for (const m of matters) {
+        const before = prev.get(m.task.id);
+        const wasActive = before && (
+          before.phase === "triaged" || before.phase === "planning" || before.phase === "running"
+          || before.phase === "recovering" || before.phase === "finalizing"
+        );
+        if (wasActive && m.matterPhase === "completed") {
+          void invoke("desktop_notify", {
+            id: `matter-done:${m.task.id}`,
+            title: "任务已完成",
+            subtitle: m.task.title,
+            body: m.bossSummary || "点击查看交付成果",
+            target: { taskId: m.task.id },
+          }).catch(() => {});
+        } else if (before?.phase !== "needs_boss" && m.matterPhase === "needs_boss") {
+          void invoke("desktop_notify", {
+            id: `matter-boss:${m.task.id}:${m.task.updatedAt}`,
+            title: "有事项需要你拍板",
+            subtitle: m.task.title,
+            body: m.bossSummary || "伙伴正在等待你的确认",
+            target: { section: "inbox" },
+          }).catch(() => {});
+        } else if (before?.status !== "failed" && m.task.status === "failed") {
+          void invoke("desktop_notify", {
+            id: `matter-failed:${m.task.id}:${m.task.updatedAt}`,
+            title: "任务执行失败",
+            subtitle: m.task.title,
+            body: m.task.error || "点击查看报错详情并重试",
+            target: { taskId: m.task.id },
+          }).catch(() => {});
+        }
+      }
+    }
+    const next = new Map<string, { phase: string; status: string }>();
+    for (const m of matters) {
+      next.set(m.task.id, { phase: m.matterPhase, status: m.task.status });
+    }
+    prevWorkspaceMattersRef.current = next;
+    workspaceMattersHydratedRef.current = true;
+  }, [bundle, matters]);
   const matterCountByAgent = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const m of matters) {
@@ -2064,12 +2186,14 @@ export function AgentWorkspaceWindow({
             }}
             onCreateTask={(assigneeId) => openNewTaskModal(assigneeId)}
             onCreateSchedule={() => openNewScheduleModal()}
+            onEditSchedule={(schedule) => openEditScheduleModal(schedule)}
+            onRunScheduleNow={(scheduleId) => handleRunScheduleNow(scheduleId)}
             onToggleSchedule={(scheduleId, enabled) => {
-              void invoke("agent_schedule_set_enabled", { scheduleId, enabled })
+              void workspaceRpc("schedule_set_enabled", { scheduleId, enabled })
                 .then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
             onDeleteSchedule={(scheduleId) => {
-              void invoke("agent_schedule_delete", { scheduleId })
+              void workspaceRpc("schedule_delete", { scheduleId })
                 .then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
           />
@@ -3140,26 +3264,34 @@ export function AgentWorkspaceWindow({
         </Modal>
       )}
 
-      {/* Scheduled Task Modal */}
-      {modal === "schedule" && (
+      {/* Scheduled Task Modal (Create & Edit with exact time / weekdays / preview) */}
+      {modal === "schedule" && (() => {
+        const previewNextAt = computeStartsAtFromDraft(schedTiming);
+        return (
         <Modal open className="agent-form-modal"
-          title="新建定时任务"
-          description="按周期自动唤醒指定伙伴执行例行任务，结果自动汇总到任务与收件箱。"
-          onCancel={() => setModal(null)}
+          title={editingScheduleId ? "编辑定时任务" : "新建定时任务"}
+          description="按设定时间自动唤醒指定伙伴执行例行任务，结果自动汇总到任务与收件箱。"
+          onCancel={() => {
+            setEditingScheduleId(null);
+            setModal(null);
+          }}
           actions={(
             <>
-              <Button variant="text" onClick={() => setModal(null)}>取消</Button>
+              <Button variant="text" onClick={() => {
+                setEditingScheduleId(null);
+                setModal(null);
+              }}>取消</Button>
               <Button variant="filled" className="agent-modal-primary"
-                disabled={!schedTitle.trim() || !schedText.trim()}
+                disabled={!schedTitle.trim() || !schedText.trim() || submittingSchedule}
                 onClick={() => { void submitScheduleForm(); }}>
-                创建定时任务
+                {submittingSchedule ? "保存中…" : editingScheduleId ? "保存修改" : "创建定时任务"}
               </Button>
             </>
           )}>
           <form className="agent-modal-form" onSubmit={(e) => { void submitScheduleForm(e); }}>
             <div className="agent-modal-field">
               <label htmlFor="sched-title">任务名称</label>
-              <TextField id="sched-title" required autoFocus value={schedTitle} placeholder="例如：每日项目进度与日志汇总"
+              <TextField id="sched-title" required autoFocus value={schedTitle} placeholder="例如：工作日晨报与代码提交汇总"
                 onChange={(e) => setSchedTitle(e.target.value)} />
             </div>
             <div className="agent-modal-grid">
@@ -3169,21 +3301,80 @@ export function AgentWorkspaceWindow({
                   selectedLabel={selectedSchedAgent ? selectedSchedAgent.name : "选择伙伴"}
                   value={schedAgentId}
                   onChange={(e) => setSchedAgentId(e.target.value)}>
-                  {(bundle?.agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
                 </CapsuleSelect>
               </div>
               <div className="agent-modal-field">
-                <label htmlFor="sched-cadence">执行周期</label>
+                <label htmlFor="sched-cadence">重复频率</label>
                 <CapsuleSelect id="sched-cadence" className="agent-modal-select" variant="compact"
-                  selectedLabel={schedCadence === "once" ? "单次（1小时后）" : schedCadence === "daily" ? "每天" : "每周"}
-                  value={schedCadence}
-                  onChange={(e) => setSchedCadence(e.target.value as "once" | "daily" | "weekly")}>
+                  selectedLabel={SCHEDULE_CADENCE_LABELS[schedTiming.cadence]}
+                  value={schedTiming.cadence}
+                  onChange={(e) => setSchedTiming((prev) => ({
+                    ...prev,
+                    cadence: e.target.value as TaskScheduleCadence,
+                  }))}>
                   <option value="daily">每天</option>
+                  <option value="weekdays">工作日（周一至周五）</option>
                   <option value="weekly">每周</option>
-                  <option value="once">单次（1小时后）</option>
+                  <option value="hourly">每小时</option>
+                  <option value="once">单次</option>
                 </CapsuleSelect>
               </div>
             </div>
+
+            <div className="agent-modal-grid">
+              {schedTiming.cadence === "once" && (
+                <div className="agent-modal-field">
+                  <label htmlFor="sched-date">执行日期</label>
+                  <input
+                    id="sched-date"
+                    type="date"
+                    className="keyline-input"
+                    value={schedTiming.dateStr}
+                    onChange={(e) => setSchedTiming((prev) => ({ ...prev, dateStr: e.target.value }))}
+                  />
+                </div>
+              )}
+              <div className="agent-modal-field">
+                <label htmlFor="sched-time">
+                  {schedTiming.cadence === "hourly" ? "每小时触发分钟（取分钟位）" : "触发时间"}
+                </label>
+                <input
+                  id="sched-time"
+                  type="time"
+                  className="keyline-input"
+                  value={schedTiming.timeOfDay}
+                  onChange={(e) => setSchedTiming((prev) => ({ ...prev, timeOfDay: e.target.value || "09:00" }))}
+                />
+              </div>
+            </div>
+
+            {schedTiming.cadence === "weekly" && (
+              <div className="agent-modal-field">
+                <label>执行星期</label>
+                <div className="pp-sched-weekday-row" role="radiogroup" aria-label="选择每周执行日">
+                  {([1, 2, 3, 4, 5, 6, 0] as const).map((dayIdx) => (
+                    <button
+                      key={dayIdx}
+                      type="button"
+                      role="radio"
+                      aria-checked={schedTiming.weekday === dayIdx}
+                      className="pp-sched-weekday-pill"
+                      onClick={() => setSchedTiming((prev) => ({ ...prev, weekday: dayIdx }))}
+                    >
+                      {WEEKDAY_LABELS[dayIdx]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="pp-sched-preview">
+              下次执行：<strong>{formatNextRunLabel(previewNextAt)}</strong>
+            </div>
+
             <div className="agent-modal-field">
               <label htmlFor="sched-text">任务指令</label>
               <textarea id="sched-text" className="keyline-input agent-modal-textarea" rows={3}
@@ -3192,7 +3383,8 @@ export function AgentWorkspaceWindow({
             </div>
           </form>
         </Modal>
-      )}
+        );
+      })()}
 
       <OrgEditModal
         open={Boolean(editingOrg)}

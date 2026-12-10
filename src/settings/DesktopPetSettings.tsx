@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PetConfig } from "@mofli/core";
-import { Switch } from "../../packages/ui/index.js";
+import { Button, Switch } from "../../packages/ui/index.js";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
 import { MofliAvatarEditor } from "../panels/MofliAvatarEditor";
 import { SettingsInfoTip } from "./controls";
@@ -42,6 +42,8 @@ export function DesktopPetSettings() {
   const [nameInput, setNameInput] = useState("Keyline");
   const [visible, setVisible] = useState(false);
   const [busyToggle, setBusyToggle] = useState(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const [testingNotify, setTestingNotify] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string>("");
   const [error, setError] = useState<string>("");
 
@@ -57,6 +59,13 @@ export function DesktopPetSettings() {
     void invoke<boolean>("desktop_pet_is_visible")
       .then((v) => {
         if (mounted) setVisible(Boolean(v));
+      })
+      .catch(() => {});
+    void invoke<{ enabled: boolean }>("desktop_notification_settings")
+      .then((prefs) => {
+        if (mounted && prefs && typeof prefs.enabled === "boolean") {
+          setNotificationsEnabled(prefs.enabled);
+        }
       })
       .catch(() => {});
 
@@ -167,6 +176,52 @@ export function DesktopPetSettings() {
                 aria-label="随 Keyline 启动自动显示"
                 onChange={(e) => {
                   void persist({ ...settings, showOnStartup: e.target.checked });
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="pp-set-row">
+            <div className="pp-set-label-wrap">
+              <label className="pp-set-label" htmlFor="desktop-notifications-enabled">系统通知提醒</label>
+              <SettingsInfoTip content="任务交付完成、出现待拍板审批或收到紧急外部消息时，在后台发送系统横幅通知，点击可直达对应界面。" />
+            </div>
+            <div className="pp-set-control" style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+              <Button
+                variant="glass"
+                size="small"
+                disabled={!notificationsEnabled || testingNotify}
+                onClick={() => {
+                  setTestingNotify(true);
+                  void invoke("desktop_notification_test")
+                    .then(() => {
+                      setStatusNotice("已发送测试通知");
+                      window.setTimeout(() => {
+                        setStatusNotice((curr) => (curr === "已发送测试通知" ? "" : curr));
+                      }, 2200);
+                    })
+                    .catch((failure) => setError(typeof failure === "string" ? failure : "发送测试通知失败。"))
+                    .finally(() => setTestingNotify(false));
+                }}
+              >
+                {testingNotify ? "发送中…" : "测试通知"}
+              </Button>
+              <Switch
+                id="desktop-notifications-enabled"
+                checked={notificationsEnabled}
+                aria-label="系统通知提醒"
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setNotificationsEnabled(next);
+                  void invoke<{ enabled: boolean }>("desktop_notification_set_enabled", { enabled: next })
+                    .then((saved) => {
+                      if (saved) setNotificationsEnabled(saved.enabled);
+                      setStatusNotice(next ? "已开启系统通知" : "已关闭系统通知");
+                      window.setTimeout(() => {
+                        setStatusNotice((curr) => (curr === (next ? "已开启系统通知" : "已关闭系统通知") ? "" : curr));
+                      }, 1800);
+                    })
+                    .catch((failure) => setError(typeof failure === "string" ? failure : "保存通知设置失败。"));
                 }}
               />
             </div>
