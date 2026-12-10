@@ -1,15 +1,21 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import type { AgentProfile, MatterSummary } from "../../packages/agent/protocol.ts";
 import {
   resolveAgentRef,
   type ActionSnippetCard,
   type AgentSnippetCardData,
+  type ConnectorQrSnippetCard,
   type PartnerSnippetCard,
   type ScheduleSnippetCard,
   type TaskSnippetCard,
 } from "./agent-snippets";
+import { encodeQrDataUrl } from "../shared/qr-svg";
 import { SCHEDULE_CADENCE_LABELS, WEEKDAY_LABELS } from "../shared/schedule-helpers";
 import { PartnerAvatar } from "./PartnerAvatar";
+import feishuLogoUrl from "./assets/connectors/feishu.svg";
+import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
+import wechatLogoUrl from "./assets/connectors/wechat.svg";
 import "./agent-snippet.css";
 
 export interface KeylineMarkdownWorkspaceState {
@@ -317,6 +323,324 @@ function ScheduleCardView({
   );
 }
 
+const QR_PLATFORM_META: Record<
+  ConnectorQrSnippetCard["platform"],
+  { name: string; logo: string; scanHint: string; showOpenBrowser: boolean }
+> = {
+  wechat: {
+    name: "微信",
+    logo: wechatLogoUrl,
+    scanHint: "请打开手机微信扫一扫并点击确认",
+    showOpenBrowser: false,
+  },
+  feishu: {
+    name: "飞书",
+    logo: feishuLogoUrl,
+    scanHint: "请打开手机飞书 / Lark 扫码确认",
+    showOpenBrowser: true,
+  },
+  dingtalk: {
+    name: "钉钉",
+    logo: dingtalkLogoUrl,
+    scanHint: "请打开手机钉钉扫码确认",
+    showOpenBrowser: true,
+  },
+};
+
+type QrCardPhase = "waiting" | "scanned" | "success" | "expired" | "denied" | "failed";
+
+interface QrCardPollResponse {
+  status: "pending" | "success" | "expired" | "denied" | "failed";
+  scanned?: boolean;
+  intervalSeconds?: number;
+  error?: string;
+  record?: {
+    endpoint?: {
+      label?: string;
+      externalActorName?: string;
+    };
+  };
+}
+
+interface QrCardBeginResponse {
+  sessionId: string;
+  platform: "feishu" | "dingtalk" | "wechat";
+  verificationUri: string;
+  userCode?: string;
+  intervalSeconds: number;
+  expiresInSeconds: number;
+}
+
+function ConnectorQrCardView({
+  card,
+  onOpenLink,
+}: {
+  card: ConnectorQrSnippetCard;
+  onOpenLink(href: string): void;
+}) {
+  const { agents } = useKeylineMarkdownWorkspace();
+  const resolvedAgent = card.agentId ? resolveAgentRef(agents, card.agentId) : undefined;
+  const targetAgentId = resolvedAgent?.id ?? card.agentId;
+  const targetAgentName = resolvedAgent?.name ?? card.agentName;
+  const meta = QR_PLATFORM_META[card.platform];
+  const platformName = card.platform === "feishu" && card.feishuRegion === "lark" ? "Lark" : meta.name;
+
+  const [sessionId, setSessionId] = useState(card.sessionId);
+  const [verificationUri, setVerificationUri] = useState(card.verificationUri);
+  const [userCode, setUserCode] = useState(card.userCode);
+  const [phase, setPhase] = useState<QrCardPhase>(card.sessionId ? "waiting" : "waiting");
+  const [statusMessage, setStatusMessage] = useState<string>(meta.scanHint);
+  const [connectedLabel, setConnectedLabel] = useState<string | undefined>(undefined);
+  const [regenerating, setRegenerating] = useState(false);
+  const pollRunRef = useRef(0);
+
+  useEffect(() => {
+    setSessionId(card.sessionId);
+    setVerificationUri(card.verificationUri);
+    setUserCode(card.userCode);
+    setPhase("waiting");
+    setStatusMessage(meta.scanHint);
+    setConnectedLabel(undefined);
+  }, [card.sessionId, card.verificationUri, card.userCode, meta.scanHint]);
+
+  const qrImageUrl = useMemo(() => {
+    try {
+      return encodeQrDataUrl(verificationUri);
+    } catch {
+      return "";
+    }
+  }, [verificationUri]);
+
+  useEffect(() => {
+    if (!sessionId || !targetAgentId) return;
+    const runToken = ++pollRunRef.current;
+    let cancelled = false;
+
+    const sleep = (ms: number) => new Promise<void>((resolve) => {
+      window.setTimeout(resolve, ms);
+    });
+
+    const loop = async () => {
+      let delayMs = card.platform === "wechat" ? 400 : 1800;
+      while (!cancelled && pollRunRef.current === runToken) {
+        try {
+          const res = await invoke<QrCardPollResponse>("agent_workspace_rpc", {
+            method: "connector_qr_poll",
+            args: {
+              sessionId,
+              agentId: targetAgentId,
+              ...(card.label ? { label: card.label } : {}),
+            },
+          });
+          if (cancelled || pollRunRef.current !== runToken) return;
+          if (res.status === "success") {
+            setPhase("success");
+            const epLabel = res.record?.endpoint?.externalActorName || res.record?.endpoint?.label;
+            setConnectedLabel(epLabel);
+            setStatusMessage(epLabel ? `已完成授权并启动连接（${epLabel}）` : "已完成扫码授权并启动连接");
+            return;
+          }
+          if (res.status === "expired") {
+            setPhase("expired");
+            setStatusMessage(res.error || "二维码已过期，请重新生成");
+            return;
+          }
+          if (res.status === "denied") {
+            setPhase("denied");
+            setStatusMessage(res.error || "已取消授权");
+            return;
+          }
+          if (res.status === "failed") {
+            setPhase("failed");
+            setStatusMessage(res.error || "授权失败，请重试");
+            return;
+          }
+          if (res.scanned) {
+            setPhase("scanned");
+            setStatusMessage(`已扫码，请在手机${platformName}上点击确认…`);
+            delayMs = 800;
+          } else {
+            setPhase("waiting");
+            setStatusMessage(meta.scanHint);
+            delayMs = card.platform === "wechat"
+              ? 1000
+              : Math.max(2500, (res.intervalSeconds ?? 4) * 1000);
+          }
+        } catch (err) {
+          if (cancelled || pollRunRef.current !== runToken) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          // Stop polling if Tauri IPC is unavailable (e.g. non-desktop preview)
+          if (msg.includes("__TAURI_INTERNALS__") || msg.includes("invoke")) {
+            return;
+          }
+          delayMs = 3500;
+        }
+        await sleep(delayMs);
+      }
+    };
+
+    void loop();
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, targetAgentId, card.platform, card.label, meta.scanHint, platformName]);
+
+  const handleRegenerate = useCallback(async () => {
+    setRegenerating(true);
+    try {
+      const res = await invoke<QrCardBeginResponse>("agent_workspace_rpc", {
+        method: "connector_qr_begin",
+        args: {
+          platform: card.platform,
+          ...(card.platform === "feishu" ? { feishuRegion: card.feishuRegion ?? "feishu" } : {}),
+        },
+      });
+      setSessionId(res.sessionId);
+      setVerificationUri(res.verificationUri);
+      setUserCode(res.userCode);
+      setPhase("waiting");
+      setStatusMessage(meta.scanHint);
+      setConnectedLabel(undefined);
+    } catch (err) {
+      setPhase("failed");
+      setStatusMessage(err instanceof Error ? err.message : "重新生成二维码失败");
+    } finally {
+      setRegenerating(false);
+    }
+  }, [card.platform, card.feishuRegion, meta.scanHint]);
+
+  const statusPill = phase === "success"
+    ? { label: "已连接", tone: "ready" as const }
+    : phase === "scanned"
+      ? { label: "待确认", tone: "busy" as const }
+      : phase === "expired" || phase === "denied" || phase === "failed"
+        ? { label: phase === "expired" ? "已过期" : "未完成", tone: "warn" as const }
+        : { label: "等待扫码", tone: "busy" as const };
+
+  const isTerminalError = phase === "expired" || phase === "denied" || phase === "failed";
+
+  return (
+    <div className="agent-snippet-card agent-snippet-qr-card" data-snippet="connector_qr" data-platform={card.platform} data-phase={phase}>
+      <div className="agent-snippet-head">
+        <div className="agent-snippet-qr-logo">
+          <img src={meta.logo} alt={platformName} />
+        </div>
+        <div className="agent-snippet-title-col">
+          <div className="agent-snippet-title-row">
+            <span className="agent-snippet-title">{card.title || `扫码接入${platformName}`}</span>
+            <span className="agent-snippet-pill" data-tone={statusPill.tone}>
+              {statusPill.label}
+            </span>
+          </div>
+          {targetAgentName && (
+            <span className="agent-snippet-subtitle">绑定伙伴：{targetAgentName}</span>
+          )}
+        </div>
+      </div>
+
+      {card.description && phase !== "success" && (
+        <p className="agent-snippet-summary">{card.description}</p>
+      )}
+
+      {phase === "success" ? (
+        <div className="agent-snippet-qr-done">
+          <span className="agent-snippet-qr-done-icon" aria-hidden="true">✓</span>
+          <div className="agent-snippet-qr-done-text">
+            <strong>{connectedLabel || `${platformName}已接入`}</strong>
+            <span>{statusMessage}</span>
+          </div>
+        </div>
+      ) : (
+        <div className="agent-snippet-qr-body">
+          <div className={`agent-snippet-qr-frame ${isTerminalError ? "is-dimmed" : ""}`}>
+            {qrImageUrl ? (
+              <img
+                src={qrImageUrl}
+                alt={`${platformName}授权二维码`}
+                className="agent-snippet-qr-img"
+              />
+            ) : (
+              <div className="agent-snippet-qr-fallback">二维码加载失败</div>
+            )}
+            {isTerminalError && (
+              <div className="agent-snippet-qr-overlay">
+                <button
+                  type="button"
+                  className="agent-snippet-btn"
+                  data-tone="primary"
+                  disabled={regenerating}
+                  onClick={() => void handleRegenerate()}
+                >
+                  {regenerating ? "生成中…" : "重新生成二维码"}
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="agent-snippet-qr-meta">
+            <div className="agent-snippet-qr-status" data-phase={phase}>
+              {phase === "waiting" || phase === "scanned" ? (
+                <span className="agent-snippet-qr-dot" aria-hidden="true" />
+              ) : null}
+              <span>{statusMessage}</span>
+            </div>
+            {userCode && (
+              <div className="agent-snippet-qr-code">
+                授权码：<code>{userCode}</code>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="agent-snippet-actions">
+        {phase === "success" && targetAgentId && (
+          <button
+            type="button"
+            className="agent-snippet-btn"
+            data-tone="primary"
+            onClick={() => onOpenLink(buildPartnerHref(targetAgentId, "config"))}
+          >
+            <span>查看连接配置</span>
+            <span aria-hidden="true">→</span>
+          </button>
+        )}
+        {phase !== "success" && (
+          <button
+            type="button"
+            className="agent-snippet-btn"
+            data-tone={isTerminalError ? "primary" : "secondary"}
+            disabled={regenerating}
+            onClick={() => void handleRegenerate()}
+          >
+            {regenerating ? "生成中…" : "刷新二维码"}
+          </button>
+        )}
+        {phase !== "success" && meta.showOpenBrowser && (
+          <button
+            type="button"
+            className="agent-snippet-btn"
+            data-tone="secondary"
+            onClick={() => onOpenLink(verificationUri)}
+          >
+            <span>在浏览器中打开</span>
+            <span aria-hidden="true">↗</span>
+          </button>
+        )}
+        {targetAgentId && phase !== "success" && (
+          <button
+            type="button"
+            className="agent-snippet-btn"
+            data-tone="secondary"
+            onClick={() => onOpenLink(buildPartnerHref(targetAgentId, "config"))}
+          >
+            伙伴配置
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function AgentSnippetBlock({
   cards,
   onOpenLink,
@@ -335,6 +659,9 @@ export function AgentSnippetBlock({
         }
         if (card.type === "schedule") {
           return <ScheduleCardView key={`schedule-${card.title}-${idx}`} card={card} onOpenLink={onOpenLink} />;
+        }
+        if (card.type === "connector_qr") {
+          return <ConnectorQrCardView key={`qr-${card.platform}-${card.sessionId || idx}`} card={card} onOpenLink={onOpenLink} />;
         }
         return <ActionCardView key={`action-${card.title}-${idx}`} card={card} onOpenLink={onOpenLink} />;
       })}

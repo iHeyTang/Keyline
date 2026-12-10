@@ -14,6 +14,14 @@ import {
   type McpServerTransport, type RelayRuntimeContext, type ReviewVerdict, type ToolDefinition,
 } from "./protocol.ts";
 import type { SameGroupPeerInfo } from "./connectors/connector-manager.ts";
+import { platformDisplayName } from "./connectors/outbound-renderer.ts";
+import type {
+  ConnectorPlatform,
+  ConnectorSecretPayload,
+  ConnectorVerifyResult,
+  PartnerConnectorRecord,
+  PartnerConnectorUpsertInput,
+} from "./connectors/types.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
 import type { AgentStore } from "./store.ts";
 import { selectBestOwnerLocally } from "./task-router.ts";
@@ -95,8 +103,18 @@ export interface McpBridgeCallbacks {
     mode: ConnectorReplyMode;
     reason?: string;
   }) => void;
-  onConnectorQrBegin?: (params: { platform: "feishu" | "dingtalk"; feishuRegion?: "feishu" | "lark" }) => Promise<unknown>;
+  onConnectorQrBegin?: (params: { platform: "feishu" | "dingtalk" | "wechat"; feishuRegion?: "feishu" | "lark" }) => Promise<unknown>;
   onConnectorQrPoll?: (params: { sessionId: string; agentId: string; label?: string }) => Promise<unknown>;
+  onConnectorUpsert?: (input: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>;
+  onConnectorTest?: (params: {
+    bindingId?: string;
+    endpointId?: string;
+    platform?: ConnectorPlatform;
+    config?: Record<string, unknown>;
+    secrets?: ConnectorSecretPayload;
+    externalAppId?: string;
+  }) => Promise<ConnectorVerifyResult>;
+  onConnectorDelete?: (bindingId: string) => Promise<{ ok: boolean }>;
   onConnectorUpdateBinding?: (params: {
     bindingId: string;
     enabled?: boolean;
@@ -140,6 +158,7 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "mcp_server_list",
   "connector_list",
   "connector_list_chats",
+  "connector_test",
   "external_group_set_reply_mode",
 ]);
 
@@ -702,11 +721,11 @@ export class LocalMcpBridge {
       tools.push(
         {
           name: "partner_list_channel_threads",
-          description: "List this partner's independent conversations across Keyline desktop and connected external platforms (Feishu, DingTalk, Reddit).",
+          description: "List this partner's independent conversations across Keyline desktop and connected external platforms (Feishu, DingTalk, WeChat, WeCom, Reddit, Webhook).",
           inputSchema: {
             type: "object",
             properties: {
-              platform: { type: "string", enum: ["desktop", "feishu", "dingtalk", "reddit", "webhook"] },
+              platform: { type: "string", enum: ["desktop", "feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"] },
             },
             additionalProperties: false,
           },
@@ -718,7 +737,7 @@ export class LocalMcpBridge {
             type: "object",
             properties: {
               query: { type: "string", description: "Keyword or phrase to search for; leave empty for most recent turns." },
-              platform: { type: "string", enum: ["desktop", "feishu", "dingtalk", "reddit", "webhook"] },
+              platform: { type: "string", enum: ["desktop", "feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"] },
               channelId: { type: "string", description: "Optional specific channelId from partner_list_channel_threads." },
               includeOtherChannels: { type: "boolean", description: "Set true to search channels other than the current conversation." },
               limit: { type: "integer" },
@@ -1020,24 +1039,26 @@ export class LocalMcpBridge {
         },
         {
           name: "connector_list",
-          description: "List Keyline's native external platform connectors (Feishu / Lark, DingTalk, Reddit) with binding policies, live connection status, and channel counts. Secrets are redacted. Always use this instead of querying SQLite or inspecting UI.",
+          description: "List Keyline's native external platform connectors (Feishu / Lark, DingTalk, WeChat iLink, WeCom Smart Bot, Reddit, Webhook) with binding policies, live connection status, and channel counts. Secrets are redacted. Always use this instead of querying SQLite or inspecting UI.",
           inputSchema: {
             type: "object",
             properties: {
               agentId: { type: "string", description: "Optional filter by partner agentId." },
-              platform: { type: "string", enum: ["feishu", "dingtalk", "reddit", "webhook"] },
+              platform: { type: "string", enum: ["feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"] },
             },
             additionalProperties: false,
           },
         },
         {
           name: "connector_qr_begin",
-          description: "Start Keyline's native QR device-authorization onboarding flow for Feishu / Lark or DingTalk. Returns sessionId and verificationUri so the user can scan/authorize without manual UI clicking.",
+          description: "Start Keyline's native QR device-authorization onboarding flow for WeChat (个人微信 iLink), Feishu / Lark (飞书), or DingTalk (钉钉). Returns sessionId, verificationUri, and a ready-to-render keyline-card (`cardSnippet`) that displays a live scannable QR code with automatic polling directly inside the chat stream. Never drive the desktop UI to show QR codes.",
           inputSchema: {
             type: "object",
             properties: {
-              platform: { type: "string", enum: ["feishu", "dingtalk"] },
-              feishuRegion: { type: "string", enum: ["feishu", "lark"] },
+              platform: { type: "string", enum: ["feishu", "dingtalk", "wechat"] },
+              agentId: { type: "string", description: "Target partner agentId to bind after the user scans. Defaults to the current partner if omitted." },
+              feishuRegion: { type: "string", enum: ["feishu", "lark"], description: "Only for platform='feishu': 'feishu' (China) or 'lark' (Global)." },
+              label: { type: "string", description: "Optional custom display label for this connector." },
             },
             required: ["platform"],
             additionalProperties: false,
@@ -1045,7 +1066,7 @@ export class LocalMcpBridge {
         },
         {
           name: "connector_qr_poll",
-          description: "Poll an active QR onboarding session and automatically save & start the partner connector binding once the user finishes scanning on mobile.",
+          description: "Poll an active QR onboarding session (WeChat / Feishu / DingTalk) and automatically save & start the partner connector binding once the user finishes scanning on mobile.",
           inputSchema: {
             type: "object",
             properties: {
@@ -1054,6 +1075,129 @@ export class LocalMcpBridge {
               label: { type: "string" },
             },
             required: ["sessionId", "agentId"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "connector_upsert",
+          description: "Create or update a partner's native external platform connector (WeCom Smart Bot via Bot ID + Secret long connection, WeChat iLink via Bot Token, Feishu, DingTalk, Reddit, Webhook) directly via Keyline's connector manager and start it immediately. Always use this tool instead of clicking desktop settings or touching SQLite.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              agentId: { type: "string", description: "Target partner agentId." },
+              platform: { type: "string", enum: ["feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"] },
+              bindingId: { type: "string", description: "Optional existing bindingId to update in place." },
+              endpointId: { type: "string", description: "Optional existing endpointId to update in place." },
+              label: { type: "string", description: "Human-friendly connection display name." },
+              enabled: { type: "boolean", description: "Whether to start the connector immediately (defaults to true)." },
+              externalAppId: { type: "string", description: "Optional platform app/bot identifier (auto-derived from secrets.botId / appId / clientId when omitted)." },
+              domain: { type: "string", description: "Optional platform domain/endpoint URL (e.g. 'feishu'/'lark', WeChat iLink base URL, or WeCom WebSocket URL)." },
+              robotCode: { type: "string", description: "Optional DingTalk robotCode." },
+              webhookFormat: { type: "string", enum: ["generic", "slack", "discord", "wecom"] },
+              pollUrl: { type: "string", description: "Optional JSON feed poll URL for webhook platform." },
+              subreddits: { type: "array", items: { type: "string" } },
+              keywords: { type: "array", items: { type: "string" } },
+              pollIntervalSec: { type: "integer" },
+              secrets: {
+                type: "object",
+                description: "Platform credentials stored securely in Keyline keychain (never echoed back).",
+                properties: {
+                  appId: { type: "string" },
+                  appSecret: { type: "string" },
+                  clientId: { type: "string" },
+                  clientSecret: { type: "string" },
+                  robotCode: { type: "string" },
+                  botToken: { type: "string" },
+                  botId: { type: "string" },
+                  botSecret: { type: "string" },
+                  webhookUrl: { type: "string" },
+                  webhookSecret: { type: "string" },
+                  redditClientId: { type: "string" },
+                  redditClientSecret: { type: "string" },
+                  redditRefreshToken: { type: "string" },
+                },
+                additionalProperties: false,
+              },
+              modes: { type: "array", items: { type: "string", enum: ["interactive", "observe_and_digest", "draft_and_approve"] } },
+              outboundPolicy: { type: "string", enum: ["read_only", "require_approval", "auto_in_allowlist"] },
+              scope: {
+                type: "object",
+                properties: {
+                  allowDm: { type: "boolean" },
+                  dmPolicy: { type: "string", enum: ["owner_only", "allowlist", "open"] },
+                  ownerCanonicalIds: { type: "array", items: { type: "string" } },
+                  allowSenderIds: { type: "array", items: { type: "string" } },
+                  groupPolicy: { type: "string", enum: ["disabled", "mention_only", "allowlist", "all_messages"] },
+                  groupReplyMode: { type: "string", enum: ["mention_only", "smart_judge"] },
+                  typingReaction: { type: "boolean" },
+                  allowChatIds: { type: "array", items: { type: "string" } },
+                  pollIntervalSec: { type: "integer" },
+                },
+                additionalProperties: false,
+              },
+              relayPolicy: {
+                type: "object",
+                properties: {
+                  allowInternalCollab: { type: "boolean" },
+                  allowInGroupRelay: { type: "boolean" },
+                  maxGroupRelayHops: { type: "integer" },
+                },
+                additionalProperties: false,
+              },
+              triagePolicy: {
+                type: "object",
+                properties: {
+                  enabled: { type: "boolean" },
+                  notifyOnUrgency: { type: "string", enum: ["P0", "P1", "P2"] },
+                  urgentKeywords: { type: "array", items: { type: "string" } },
+                },
+                additionalProperties: false,
+              },
+            },
+            required: ["agentId", "platform"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "connector_test",
+          description: "Verify connectivity and credentials for an existing connector (by bindingId/endpointId) or candidate credentials before saving.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              bindingId: { type: "string" },
+              endpointId: { type: "string" },
+              platform: { type: "string", enum: ["feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"] },
+              domain: { type: "string" },
+              externalAppId: { type: "string" },
+              secrets: {
+                type: "object",
+                properties: {
+                  appId: { type: "string" },
+                  appSecret: { type: "string" },
+                  clientId: { type: "string" },
+                  clientSecret: { type: "string" },
+                  robotCode: { type: "string" },
+                  botToken: { type: "string" },
+                  botId: { type: "string" },
+                  botSecret: { type: "string" },
+                  webhookUrl: { type: "string" },
+                  webhookSecret: { type: "string" },
+                },
+                additionalProperties: false,
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "connector_delete",
+          description: "Remove a partner's external platform connector binding and stop its connection cleanly.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              bindingId: { type: "string" },
+            },
+            required: ["bindingId"],
             additionalProperties: false,
           },
         },
@@ -1112,7 +1256,7 @@ export class LocalMcpBridge {
             type: "object",
             properties: {
               agentId: { type: "string" },
-              platform: { type: "string", enum: ["feishu", "dingtalk", "reddit", "webhook"] },
+              platform: { type: "string", enum: ["feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"] },
               includeRecentEvents: { type: "boolean" },
               limit: { type: "integer" },
             },
@@ -1716,7 +1860,7 @@ export class LocalMcpBridge {
       case "partner_list_channel_threads": {
         const trustScope = grant.externalTrustScope ?? "owner";
         const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit" || args.platform === "webhook")
+          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "reddit" || args.platform === "webhook")
           ? args.platform
           : undefined;
         const allThreads = this.store.listPartnerChannelThreads(grant.agentId, platform);
@@ -1736,7 +1880,7 @@ export class LocalMcpBridge {
         const trustScope = grant.externalTrustScope ?? "owner";
         const query = typeof args.query === "string" ? args.query.trim() : "";
         const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit" || args.platform === "webhook")
+          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "reddit" || args.platform === "webhook")
           ? args.platform
           : undefined;
         const requestedChannelId = typeof args.channelId === "string" && args.channelId.trim()
@@ -2620,10 +2764,57 @@ export class LocalMcpBridge {
         if (!this.callbacks.onConnectorQrBegin) {
           throw new Error("当前运行时未启用扫码接入回调。");
         }
-        const platform = args.platform === "feishu" || args.platform === "dingtalk" ? args.platform : null;
-        if (!platform) throw new Error("platform 仅支持 feishu 或 dingtalk。");
+        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat"
+          ? args.platform
+          : null;
+        if (!platform) throw new Error("platform 仅支持 wechat、feishu 或 dingtalk。");
         const feishuRegion = args.feishuRegion === "lark" ? "lark" : "feishu";
-        return this.callbacks.onConnectorQrBegin({ platform, feishuRegion });
+        const targetAgentId = typeof args.agentId === "string" && args.agentId.trim()
+          ? args.agentId.trim()
+          : grant.agentId;
+        const targetAgent = this.store.workspace.getAgent(targetAgentId);
+        const label = typeof args.label === "string" && args.label.trim() ? args.label.trim().slice(0, 80) : undefined;
+        const raw = await this.callbacks.onConnectorQrBegin({ platform, feishuRegion }) as {
+          sessionId: string;
+          platform: "feishu" | "dingtalk" | "wechat";
+          verificationUri: string;
+          userCode?: string;
+          intervalSeconds?: number;
+          expiresInSeconds?: number;
+        };
+        const expiresInSeconds = typeof raw?.expiresInSeconds === "number" && raw.expiresInSeconds > 0
+          ? raw.expiresInSeconds
+          : 300;
+        const expiresAt = Date.now() + expiresInSeconds * 1000;
+        const platformName = platform === "feishu"
+          ? (feishuRegion === "lark" ? "Lark" : "飞书")
+          : platformDisplayName(platform);
+        const keylineCard: Record<string, unknown> = {
+          type: "connector_qr",
+          platform,
+          sessionId: raw.sessionId,
+          verificationUri: raw.verificationUri,
+          agentId: targetAgent.id,
+          agentName: targetAgent.name,
+          title: `扫码接入${platformName}`,
+          description: platform === "wechat"
+            ? `请使用手机微信扫描下方二维码并点击确认，授权后将自动绑定到「${targetAgent.name}」并启动连接。`
+            : `请使用手机${platformName}扫描下方二维码完成授权，Keyline 将自动创建机器人并绑定到「${targetAgent.name}」。`,
+          expiresAt,
+          ...(raw.userCode ? { userCode: raw.userCode } : {}),
+          ...(platform === "feishu" ? { feishuRegion } : {}),
+          ...(label ? { label } : {}),
+        };
+        const cardSnippet = `\`\`\`keyline-card\n${JSON.stringify(keylineCard)}\n\`\`\``;
+        return {
+          ...raw,
+          agentId: targetAgent.id,
+          agentName: targetAgent.name,
+          expiresAt,
+          keylineCard,
+          cardSnippet,
+          instruction: "请直接将 cardSnippet 原样包含在给用户的回复中，Keyline 会在对话流中直接渲染高清二维码并自动轮询授权状态、完成后自动绑定并启动连接；切勿操作桌面界面或只输出纯文本链接。",
+        };
       }
 
       case "connector_qr_poll": {
@@ -2638,6 +2829,186 @@ export class LocalMcpBridge {
         if (!sessionId || !agentId) throw new Error("请提供 sessionId 与 agentId。");
         const label = typeof args.label === "string" && args.label.trim() ? args.label.trim().slice(0, 80) : undefined;
         return this.callbacks.onConnectorQrPoll({ sessionId, agentId, ...(label ? { label } : {}) });
+      }
+
+      case "connector_upsert": {
+        if (!grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能创建或配置外部平台连接器。");
+        }
+        if (!this.callbacks.onConnectorUpsert) {
+          throw new Error("当前运行时未启用连接器创建/更新回调。");
+        }
+        const agentId = String(args.agentId ?? "").trim();
+        if (!agentId) throw new Error("请提供目标伙伴的 agentId。");
+        const targetAgent = this.store.workspace.getAgent(agentId);
+        const validPlatforms: ConnectorPlatform[] = ["feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"];
+        const platform = typeof args.platform === "string" && validPlatforms.includes(args.platform as ConnectorPlatform)
+          ? (args.platform as ConnectorPlatform)
+          : null;
+        if (!platform) throw new Error("platform 仅支持 feishu、dingtalk、wechat、wecom、reddit 或 webhook。");
+
+        const existingBinding = typeof args.bindingId === "string" && args.bindingId.trim()
+          ? this.store.connectors.getBinding(args.bindingId.trim())
+          : undefined;
+        const existingEndpointId = (typeof args.endpointId === "string" && args.endpointId.trim())
+          || existingBinding?.endpointId
+          || undefined;
+        const existingEndpoint = existingEndpointId
+          ? this.store.connectors.getEndpoint(existingEndpointId)
+          : undefined;
+
+        const rawSecrets = args.secrets && typeof args.secrets === "object"
+          ? (args.secrets as Record<string, unknown>)
+          : undefined;
+        const cleanSecrets: ConnectorSecretPayload = {};
+        if (rawSecrets) {
+          const allowedSecretKeys: Array<keyof ConnectorSecretPayload> = [
+            "appId", "appSecret", "clientId", "clientSecret", "robotCode",
+            "botToken", "botId", "botSecret",
+            "webhookUrl", "webhookSecret",
+            "redditClientId", "redditClientSecret", "redditRefreshToken",
+          ];
+          for (const key of allowedSecretKeys) {
+            const val = rawSecrets[key];
+            if (typeof val === "string" && val.trim()) {
+              cleanSecrets[key] = val.trim();
+            }
+          }
+        }
+        const hasNewSecrets = Object.keys(cleanSecrets).length > 0;
+
+        const derivedExternalAppId = (typeof args.externalAppId === "string" && args.externalAppId.trim())
+          || (platform === "wecom" ? cleanSecrets.botId : undefined)
+          || (platform === "feishu" ? cleanSecrets.appId : undefined)
+          || (platform === "dingtalk" ? cleanSecrets.clientId : undefined)
+          || existingEndpoint?.externalAppId
+          || undefined;
+
+        const nextConfig: NonNullable<PartnerConnectorUpsertInput["config"]> = {
+          ...(existingEndpoint?.config ?? {}),
+          ...(typeof args.domain === "string" && args.domain.trim() ? { domain: args.domain.trim() } : {}),
+          ...(typeof args.robotCode === "string" && args.robotCode.trim() ? { robotCode: args.robotCode.trim() } : {}),
+          ...(cleanSecrets.robotCode ? { robotCode: cleanSecrets.robotCode } : {}),
+          ...(cleanSecrets.webhookUrl ? { webhookUrl: cleanSecrets.webhookUrl } : {}),
+          ...(typeof args.webhookFormat === "string" && ["generic", "slack", "discord", "wecom"].includes(args.webhookFormat)
+            ? { webhookFormat: args.webhookFormat as "generic" | "slack" | "discord" | "wecom" }
+            : {}),
+          ...(typeof args.pollUrl === "string" && args.pollUrl.trim() ? { pollUrl: args.pollUrl.trim() } : {}),
+          ...(Array.isArray(args.subreddits) ? { subreddits: args.subreddits.map((s) => String(s).trim()).filter(Boolean) } : {}),
+          ...(Array.isArray(args.keywords) ? { keywords: args.keywords.map((s) => String(s).trim()).filter(Boolean) } : {}),
+          ...(typeof args.pollIntervalSec === "number" ? { pollIntervalSec: Math.max(30, Math.floor(args.pollIntervalSec)) } : {}),
+        };
+
+        const rawScope = args.scope && typeof args.scope === "object"
+          ? (args.scope as Record<string, unknown>)
+          : undefined;
+        const defaultScope: PartnerConnectorUpsertInput["scope"] = platform === "wechat"
+          ? { allowDm: true, dmPolicy: "owner_only", groupPolicy: "disabled", typingReaction: true }
+          : platform === "wecom" || platform === "feishu" || platform === "dingtalk"
+            ? { allowDm: true, dmPolicy: "owner_only", groupPolicy: "mention_only", typingReaction: true }
+            : { allowDm: true, dmPolicy: "owner_only", groupPolicy: "disabled" };
+
+        const mergedScope = {
+          ...(existingBinding?.scope ?? defaultScope),
+          ...(rawScope ?? {}),
+        };
+
+        const label = (typeof args.label === "string" && args.label.trim() ? args.label.trim().slice(0, 80) : undefined)
+          || existingEndpoint?.label
+          || `${targetAgent.name} · ${platformDisplayName(platform)}`;
+
+        const saved = await this.callbacks.onConnectorUpsert({
+          ...(existingEndpoint ? { endpointId: existingEndpoint.id } : {}),
+          agentId: targetAgent.id,
+          platform,
+          identityKind: platform === "reddit" && nextConfig.useRssFallback ? "feed_public" : "bot",
+          label,
+          enabled: typeof args.enabled === "boolean" ? args.enabled : (existingBinding?.enabled ?? true),
+          ...(derivedExternalAppId ? { externalAppId: derivedExternalAppId } : {}),
+          config: nextConfig,
+          ...(hasNewSecrets ? { secrets: cleanSecrets } : {}),
+          modes: Array.isArray(args.modes)
+            ? (args.modes.map(String) as PartnerConnectorUpsertInput["modes"])
+            : (existingBinding?.modes ?? ["interactive"]),
+          scope: mergedScope,
+          outboundPolicy: typeof args.outboundPolicy === "string"
+            ? (args.outboundPolicy as PartnerConnectorUpsertInput["outboundPolicy"])
+            : (existingBinding?.outboundPolicy ?? "require_approval"),
+          ...(args.relayPolicy && typeof args.relayPolicy === "object"
+            ? { relayPolicy: { ...(existingBinding?.relayPolicy ?? {}), ...(args.relayPolicy as Record<string, unknown>) } }
+            : existingBinding?.relayPolicy ? { relayPolicy: existingBinding.relayPolicy } : {}),
+          ...(args.triagePolicy && typeof args.triagePolicy === "object"
+            ? { triagePolicy: { ...(existingBinding?.triagePolicy ?? {}), ...(args.triagePolicy as Record<string, unknown>) } }
+            : existingBinding?.triagePolicy ? { triagePolicy: existingBinding.triagePolicy } : {}),
+        });
+
+        const configLink = `keyline://agent/${targetAgent.id}/config`;
+        const cardSnippet = `\`\`\`keyline-card\n${JSON.stringify({
+          type: "action",
+          title: `查看「${targetAgent.name}」的${platformDisplayName(platform)}连接配置`,
+          description: `连接状态：${saved.endpoint.status} · 可在伙伴设置中调整私聊/群聊权限与策略`,
+          actionLabel: "打开配置",
+          href: configLink,
+        })}\n\`\`\``;
+        return {
+          bindingId: saved.binding.id,
+          endpointId: saved.endpoint.id,
+          agentId: saved.binding.agentId,
+          agentName: targetAgent.name,
+          platform: saved.endpoint.platform,
+          label: saved.endpoint.label,
+          status: saved.endpoint.status,
+          hasSecret: Boolean(saved.endpoint.hasSecret),
+          externalAppId: saved.endpoint.externalAppId,
+          enabled: saved.binding.enabled,
+          modes: saved.binding.modes,
+          scope: saved.binding.scope,
+          outboundPolicy: saved.binding.outboundPolicy,
+          configLink,
+          cardSnippet,
+        };
+      }
+
+      case "connector_test": {
+        if (!grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能测试外部平台连接。");
+        }
+        if (!this.callbacks.onConnectorTest) {
+          throw new Error("当前运行时未启用连接测试回调。");
+        }
+        const validPlatforms: ConnectorPlatform[] = ["feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"];
+        const platform = typeof args.platform === "string" && validPlatforms.includes(args.platform as ConnectorPlatform)
+          ? (args.platform as ConnectorPlatform)
+          : undefined;
+        const bindingId = typeof args.bindingId === "string" && args.bindingId.trim() ? args.bindingId.trim() : undefined;
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        if (!bindingId && !endpointId && !platform) {
+          throw new Error("请提供 bindingId、endpointId 或 platform。");
+        }
+        const secrets = args.secrets && typeof args.secrets === "object"
+          ? (args.secrets as ConnectorSecretPayload)
+          : undefined;
+        return this.callbacks.onConnectorTest({
+          ...(bindingId ? { bindingId } : {}),
+          ...(endpointId ? { endpointId } : {}),
+          ...(platform ? { platform } : {}),
+          ...(typeof args.domain === "string" && args.domain.trim() ? { config: { domain: args.domain.trim() } } : {}),
+          ...(typeof args.externalAppId === "string" && args.externalAppId.trim() ? { externalAppId: args.externalAppId.trim() } : {}),
+          ...(secrets ? { secrets } : {}),
+        });
+      }
+
+      case "connector_delete": {
+        if (!grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能移除外部平台连接。");
+        }
+        if (!this.callbacks.onConnectorDelete) {
+          throw new Error("当前运行时未启用连接删除回调。");
+        }
+        const bindingId = String(args.bindingId ?? "").trim();
+        if (!bindingId) throw new Error("请提供 bindingId。");
+        const result = await this.callbacks.onConnectorDelete(bindingId);
+        return { ...result, bindingId };
       }
 
       case "connector_update_binding": {
@@ -2666,7 +3037,7 @@ export class LocalMcpBridge {
         }
         const agentId = String(args.agentId ?? "").trim();
         if (!agentId) throw new Error("请提供 agentId。");
-        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit" || args.platform === "webhook"
+        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "reddit" || args.platform === "webhook"
           ? args.platform
           : undefined;
         const links = this.store.connectors.listChannelLinksForAgent(agentId, platform);

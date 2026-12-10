@@ -515,6 +515,17 @@ export class AgentEngine {
           },
         );
       },
+      onConnectorUpsert: async (payload) => {
+        const saved = await this.connectors.upsertPartnerConnector(payload);
+        this.publish(this.snapshot());
+        return saved;
+      },
+      onConnectorTest: async (params) => this.connectors.testConnector(params),
+      onConnectorDelete: async (bindingId) => {
+        const result = await this.connectors.deleteBinding(bindingId);
+        this.publish(this.snapshot());
+        return result;
+      },
       onConnectorUpdateBinding: async (params) => {
         const existingBinding = this.store.connectors.getBinding(params.bindingId);
         if (!existingBinding) throw new Error("找不到指定的外部平台连接绑定。");
@@ -1045,7 +1056,9 @@ export class AgentEngine {
         return this.connectors.testConnector(args as Parameters<ConnectorManager["testConnector"]>[0]);
       }
       case "connector_qr_begin": {
-        const platform = args.platform === "feishu" || args.platform === "dingtalk" ? args.platform : null;
+        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat"
+          ? args.platform
+          : null;
         if (!platform) throw new Error("当前平台不支持扫码快速接入。");
         const feishuRegion = args.feishuRegion === "lark" ? "lark" : "feishu";
         return this.qrOnboarding.begin({ platform, feishuRegion });
@@ -1074,7 +1087,7 @@ export class AgentEngine {
       case "connector_channels_list": {
         const agentId = validation(args.agentId, "伙伴标识", 120);
         const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit" || args.platform === "webhook")
+          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "reddit" || args.platform === "webhook")
           ? args.platform
           : undefined;
         return this.store.listPartnerChannelThreads(agentId, platform);
@@ -1094,7 +1107,7 @@ export class AgentEngine {
       case "connector_channel_history_search": {
         const agentId = validation(args.agentId, "伙伴标识", 120);
         const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit" || args.platform === "webhook")
+          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "reddit" || args.platform === "webhook")
           ? args.platform
           : undefined;
         const threads = this.store.listPartnerChannelThreads(agentId, platform);
@@ -3419,12 +3432,13 @@ export class AgentEngine {
     });
 
     const snippetProtocol = [
-      "【自定义交互片段与内部跳转语法】Keyline 会把以下标准 Markdown 语法渲染为可点击的原生交互卡片与行内跳转胶囊，用于引导用户一键跳转：",
+      "【自定义交互片段与内部跳转语法】Keyline 会把以下标准 Markdown 语法渲染为可点击的原生交互卡片与行内跳转胶囊，用于引导用户一键跳转或在对话流内完成扫码等可视化交互：",
       "- 行内跳转：`[伙伴名](keyline://agent/<agentId>)`（直达该伙伴对话，可附 `?prefill=预填内容`）、`[配置](keyline://agent/<agentId>/config)`、`[任务名](keyline://task/<taskId>)`、`[文件名](keyline://artifact/<artifactId>)`、`[收件箱](keyline://inbox)`。",
-      "- 交互卡片块（使用 ```keyline-card 代码块输出单条 JSON 对象或数组，支持 `partner` / `task` / `action` 三种类型）：",
+      "- 交互卡片块（使用 ```keyline-card 代码块输出单条 JSON 对象或数组，支持 `partner` / `task` / `action` / `connector_qr` 四种类型）：",
       "  ```keyline-card",
       '  {"type":"partner","agentId":"<agentId>","summary":"一句话说明适合交给 Ta 做什么","actionLabel":"开始对话","prefill":"可选：点击后预填的开场指令"}',
       "  ```",
+      "- 当需要用户扫码接入外部渠道（微信 / 飞书 / 钉钉）时，先调用 `connector_qr_begin`，然后直接把工具返回的 `cardSnippet`（`type: \"connector_qr\"`）原样输出在回复里；Keyline 会在对话流内直接渲染高清二维码并自动轮询授权结果、完成后自动绑定并启动连接。",
       "- 当你创建、更新或向用户推荐其他伙伴（或引导查看某个任务）时，优先在回复中附上对应的 `keyline-card` 卡片或 `keyline://agent/<agentId>` 链接，方便用户一键跳转，而不要只写纯文字路径（如「去伙伴里找某某」）。",
     ];
 
@@ -3435,7 +3449,9 @@ export class AgentEngine {
         "2. 若缺少所需领域规范或外部 MCP，调用 skill_upsert 沉淀可复用的共享 SKILL.md（含标准工作流 SOP、技术栈/命令选型、代码模板与验收标准），调用 mcp_server_upsert 注册通用外部 MCP 服务（stdio/http）；",
         "3. 调用 team_upsert_agent 创建或更新伙伴，从共享目录按需勾选 skillIds、extensionIds（Keyline 工具白名单）与 mcpServerIds（外部 MCP 服务 ID 列表），并可通过 seedFiles 在该伙伴的持久化工作区预置脚手架、模板或脚本；编写伙伴 systemPrompt 时切勿硬编码当前组织名称（组织可随时改名，运行时已自动注入【所属组织】并支持动态变量 {{org_name}} / {{org_mission}}），如需指代所属组织请统一写 {{org_name}} 或「本组织」；",
         "4. 检查本机运行所需 CLI 依赖（如 ffmpeg / node 等），最后向用户清楚列出该伙伴已绑定的技能、工具、MCP 与预置工作区内容，并在回复末尾附上 `team_upsert_agent` 返回的 `keyline-card`（`type: \"partner\"`）交互卡片，让用户点击即可直接跳转到新伙伴对话。",
-        "5. 当需要为伙伴接入飞书 / 钉钉等外部平台，或调整私聊/群聊范围与自动回复策略时，务必直接调用原生连接器工具（`connector_list`、`connector_qr_begin`、`connector_qr_poll`、`connector_update_binding`、`connector_list_chats`），严禁去翻找 Keyline 源码、直接查 `agent.sqlite` 或调用桌面操控工具（如 `cua_repl`）点击 Keyline 界面；若需用户手机扫码授权，直接发 1 张决策卡（`team_escalate_to_boss`）附扫码链接或 `keyline://agent/<agentId>/config` 直达链接，然后立即结束本轮等待用户拍板。",
+        "5. 【外部渠道接入原则（原生工具 + 对话流交互）】当需要为伙伴接入微信（个人微信 iLink）、企业微信（智能机器人长连接）、飞书 / Lark、钉钉、Reddit 或 Webhook，或调整私聊/群聊范围与自动回复策略时，必须且只能通过原生连接器 MCP 工具完成（`connector_list`、`connector_qr_begin`、`connector_qr_poll`、`connector_upsert`、`connector_test`、`connector_update_binding`、`connector_delete`、`connector_list_chats`），严禁翻找 Keyline 源码、直接查改 `agent.sqlite`，更严禁使用桌面操控工具（如 `cua_repl` / 模拟鼠标点击）去点 Keyline 设置界面！",
+        "   - 扫码接入渠道（`wechat` 个人微信、`feishu` 飞书/Lark、`dingtalk` 钉钉）：在当前对话直接调用 `connector_qr_begin(platform, agentId)`（无需后台立项），把返回的 `cardSnippet`（`type: \"connector_qr\"`）原样贴进对话回复即可在聊天气泡内渲染可扫二维码并自动轮询绑好；切勿只贴原始链接或让用户去点菜单。",
+        "   - 凭证配置渠道（如 `wecom` 企业微信智能机器人需要 Bot ID 与 Secret，或手动填 Token/Webhook）：在当前对话中简洁引导用户提供对应凭证（例如企业微信管理后台 → 智能机器人 → API 模式 → 长连接获取 Bot ID 与 Secret），拿到后直接调用 `connector_upsert` 保存并调用 `connector_test` 验证连通性。",
       ]
       : [];
 

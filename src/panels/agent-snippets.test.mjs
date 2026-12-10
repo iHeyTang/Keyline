@@ -84,6 +84,62 @@ test("parseAgentSnippetBlock parses partner, task, and action cards safely and t
   assert.equal(parseAgentSnippetBlock("not valid json"), null);
 });
 
+test("parseAgentSnippetBlock parses connector_qr cards and rejects unsafe URLs or unknown platforms", () => {
+  const wechatQr = parseAgentSnippetBlock(JSON.stringify({
+    type: "connector_qr",
+    platform: "wechat",
+    sessionId: "qr-session-1",
+    verificationUri: "https://liteapp.weixin.qq.com/q/abc123",
+    agentId: "agent:secretary",
+    agentName: "办公秘书",
+    title: "扫码接入微信",
+    description: "请用手机微信扫码确认",
+    expiresAt: 1900000000000,
+  }));
+  assert.deepEqual(wechatQr, [{
+    type: "connector_qr",
+    platform: "wechat",
+    sessionId: "qr-session-1",
+    verificationUri: "https://liteapp.weixin.qq.com/q/abc123",
+    agentId: "agent:secretary",
+    agentName: "办公秘书",
+    title: "扫码接入微信",
+    description: "请用手机微信扫码确认",
+    expiresAt: 1900000000000,
+  }]);
+
+  const feishuAlias = parseAgentSnippetBlock(JSON.stringify({
+    type: "qr",
+    platform: "feishu",
+    session_id: "qr-fs-1",
+    verification_uri: "https://accounts.feishu.cn/device?code=XYZ",
+    user_code: "XYZ-123",
+    feishuRegion: "lark",
+  }));
+  assert.deepEqual(feishuAlias, [{
+    type: "connector_qr",
+    platform: "feishu",
+    sessionId: "qr-fs-1",
+    verificationUri: "https://accounts.feishu.cn/device?code=XYZ",
+    userCode: "XYZ-123",
+    feishuRegion: "lark",
+  }]);
+
+  // Unsafe URI or unsupported platform must be rejected
+  assert.equal(parseAgentSnippetBlock(JSON.stringify({
+    type: "connector_qr",
+    platform: "wechat",
+    sessionId: "bad",
+    verificationUri: "javascript:alert(1)",
+  })), null);
+  assert.equal(parseAgentSnippetBlock(JSON.stringify({
+    type: "connector_qr",
+    platform: "wecom",
+    sessionId: "bad",
+    verificationUri: "https://work.weixin.qq.com/qr",
+  })), null);
+});
+
 test("resolveAgentRef matches partners by id, slug, @slug, or exact Chinese name", () => {
   const agents = [
     { id: "agent:chief", slug: "chief", name: "幕僚长", archived: false },

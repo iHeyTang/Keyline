@@ -35,12 +35,20 @@ const KNOWN_PLATFORMS: Record<string, ConnectorPlatform> = {
   lark: "feishu",
   "钉钉": "dingtalk",
   dingtalk: "dingtalk",
+  "微信": "wechat",
+  "个人微信": "wechat",
+  wechat: "wechat",
+  weixin: "wechat",
+  "企业微信": "wecom",
+  "企微": "wecom",
+  wecom: "wecom",
+  wework: "wecom",
   reddit: "reddit",
   webhook: "webhook",
   "通用 webhook": "webhook",
 };
 
-const OPAQUE_ID_RE = /^(?:ou_|on_|oc_|cli_|om_|union_|open_|user_|staff_|chat_)[a-zA-Z0-9_-]{4,}$|^[0-9a-f]{16,}$|^[0-9a-f]{8}-[0-9a-f-]{12,}$/i;
+const OPAQUE_ID_RE = /^(?:ou_|on_|oc_|cli_|om_|union_|open_|user_|staff_|chat_|wxid_)[a-zA-Z0-9_-]{4,}$|^[0-9a-f]{16,}$|^[0-9a-f]{8}-[0-9a-f-]{12,}$|^[a-zA-Z0-9._-]+@im\.(?:wechat|bot)$/i;
 
 export function isOpaqueExternalId(value?: string | null): boolean {
   const clean = value?.trim();
@@ -52,7 +60,7 @@ export function cleanExternalChannelTitle(rawTitle?: string | null, platformLabe
   const trimmed = (rawTitle ?? "").trim();
   if (!trimmed) return "";
   const stripped = trimmed
-    .replace(/^\[(?:飞书|钉钉|Reddit|Lark|Feishu|DingTalk)\]\s*/i, "")
+    .replace(/^\[(?:飞书|钉钉|微信|企业微信|企微|Reddit|Lark|Feishu|DingTalk|WeChat|WeCom)\]\s*/i, "")
     .trim();
   if (platformLabel && stripped.startsWith(`${platformLabel} · `)) {
     return stripped.slice(platformLabel.length + 3).trim();
@@ -61,7 +69,16 @@ export function cleanExternalChannelTitle(rawTitle?: string | null, platformLabe
 }
 
 function resolvePlatformKey(platform?: string, platformLabel?: string): ConnectorPlatform | "external" {
-  if (platform === "feishu" || platform === "dingtalk" || platform === "reddit" || platform === "webhook") return platform;
+  if (
+    platform === "feishu"
+    || platform === "dingtalk"
+    || platform === "wechat"
+    || platform === "wecom"
+    || platform === "reddit"
+    || platform === "webhook"
+  ) {
+    return platform;
+  }
   const key = (platformLabel ?? platform ?? "").trim().toLowerCase();
   return KNOWN_PLATFORMS[key] ?? KNOWN_PLATFORMS[(platformLabel ?? "").trim()] ?? "external";
 }
@@ -69,6 +86,8 @@ function resolvePlatformKey(platform?: string, platformLabel?: string): Connecto
 function platformLabelFromId(channelId?: string): { platformKey: ConnectorPlatform | "external"; platformLabel: string } {
   if (channelId?.startsWith("ext:feishu:")) return { platformKey: "feishu", platformLabel: "飞书" };
   if (channelId?.startsWith("ext:dingtalk:")) return { platformKey: "dingtalk", platformLabel: "钉钉" };
+  if (channelId?.startsWith("ext:wechat:")) return { platformKey: "wechat", platformLabel: "微信" };
+  if (channelId?.startsWith("ext:wecom:")) return { platformKey: "wecom", platformLabel: "企业微信" };
   if (channelId?.startsWith("ext:reddit:")) return { platformKey: "reddit", platformLabel: "Reddit" };
   if (channelId?.startsWith("ext:webhook:")) return { platformKey: "webhook", platformLabel: "Webhook" };
   return { platformKey: "external", platformLabel: "外部" };
@@ -86,7 +105,15 @@ function isGenericChatTitle(title: string, sourceKind: ConnectorSourceKind): boo
 
 function buildBadgeFromOrigin(origin: MessageExternalOrigin): ExternalOriginBadge {
   const platformKey = resolvePlatformKey(origin.platform, origin.platformLabel);
-  const platformLabel = origin.platformLabel || (platformKey === "feishu" ? "飞书" : platformKey === "dingtalk" ? "钉钉" : platformKey === "reddit" ? "Reddit" : platformKey === "webhook" ? "Webhook" : "外部");
+  const platformLabel = origin.platformLabel || (
+    platformKey === "feishu" ? "飞书"
+      : platformKey === "dingtalk" ? "钉钉"
+        : platformKey === "wechat" ? "微信"
+          : platformKey === "wecom" ? "企业微信"
+            : platformKey === "reddit" ? "Reddit"
+              : platformKey === "webhook" ? "Webhook"
+                : "外部"
+  );
   const cleanTitle = cleanExternalChannelTitle(origin.chatTitle, platformLabel);
 
   if (origin.relayFromAgentName) {
@@ -262,11 +289,15 @@ export function formatExternalChannelBadge(
     ? "飞书"
     : platformKey === "dingtalk"
       ? "钉钉"
-      : platformKey === "reddit"
-        ? "Reddit"
-        : platformKey === "webhook"
-          ? "Webhook"
-          : fromId.platformLabel;
+      : platformKey === "wechat"
+        ? "微信"
+        : platformKey === "wecom"
+          ? "企业微信"
+          : platformKey === "reddit"
+            ? "Reddit"
+            : platformKey === "webhook"
+              ? "Webhook"
+              : fromId.platformLabel;
   const cleanTitle = cleanExternalChannelTitle(channelLink?.externalTitle || channel.title, platformLabel)
     || channel.title;
   const sourceKind = channelLink?.sourceKind ?? inferSourceKindFromLegacyTitle(cleanTitle);

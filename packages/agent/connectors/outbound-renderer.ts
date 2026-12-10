@@ -80,10 +80,34 @@ export function renderRedditPayloads(message: OutboundMessage): string[] {
   return chunkText(`${prefix}${message.text.trim()}`, 9_200);
 }
 
+export function renderWeChatPayloads(message: OutboundMessage): string[] {
+  const prefix = message.title?.trim() ? `${message.title.trim()}\n\n` : "";
+  const raw = `${prefix}${message.text.trim()}`.trim();
+  // Personal WeChat renders plain text rather than Markdown — gently strip noisy heading/fence syntax
+  // while keeping bullets, links, and readability intact.
+  const cleaned = raw
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1 ($2)");
+  return chunkText(cleaned || raw, 2_000);
+}
+
+export function renderWeComPayloads(message: OutboundMessage): string[] {
+  const mentionPrefix = (message.mentions ?? [])
+    .filter((m) => m.name)
+    .map((m) => `@${m.name}`)
+    .join(" ");
+  const titlePrefix = message.title?.trim() ? `**${message.title.trim()}**\n\n` : "";
+  const body = mentionPrefix ? `${mentionPrefix} ${message.text}`.trim() : message.text.trim();
+  return chunkText(`${titlePrefix}${body}`.trim(), 3_800);
+}
+
 export function platformDisplayName(platform: ConnectorPlatform): string {
   switch (platform) {
     case "feishu": return "飞书";
     case "dingtalk": return "钉钉";
+    case "wechat": return "微信";
+    case "wecom": return "企业微信";
     case "reddit": return "Reddit";
     case "webhook": return "Webhook";
   }

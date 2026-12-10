@@ -1,4 +1,4 @@
-export type ConnectorPlatform = "feishu" | "dingtalk" | "reddit" | "webhook";
+export type ConnectorPlatform = "feishu" | "dingtalk" | "wechat" | "wecom" | "reddit" | "webhook";
 export type ConnectorIdentityKind = "bot" | "user_oauth" | "feed_public";
 export type ConnectorMode =
   | "interactive"
@@ -61,6 +61,11 @@ export interface ConnectorSecretPayload {
   clientId?: string;
   clientSecret?: string;
   robotCode?: string;
+  // Personal WeChat (iLink / ClawBot)
+  botToken?: string;
+  // WeCom (Enterprise WeChat AI Bot Long-Connection)
+  botId?: string;
+  botSecret?: string;
   // Reddit
   redditClientId?: string;
   redditClientSecret?: string;
@@ -355,11 +360,11 @@ export interface ConnectorPlugin {
   ): Promise<string | undefined>;
   beginTypingIndicator?(
     ctx: ConnectorPluginContext,
-    target: { externalChatId: string; externalMessageId: string },
+    target: { externalChatId: string; externalMessageId: string; replyContext?: Record<string, unknown> },
   ): Promise<string | null>;
   endTypingIndicator?(
     ctx: ConnectorPluginContext,
-    target: { externalChatId: string; externalMessageId: string; handle: string },
+    target: { externalChatId: string; externalMessageId: string; handle: string; replyContext?: Record<string, unknown> },
   ): Promise<void>;
 }
 

@@ -245,6 +245,172 @@
   opacity: 0.6;
 }
 
+/* Inline Connector QR Onboarding Card */
+.agent-snippet-qr-logo {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--keyline-state-hover, rgb(0 0 0 / 5%));
+  flex: none;
+  overflow: hidden;
+}
+
+.agent-snippet-qr-logo img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  display: block;
+}
+
+.agent-snippet-qr-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 10px;
+  border-radius: 10px;
+  background: var(--keyline-state-hover, rgb(0 0 0 / 3%));
+}
+
+.agent-snippet-qr-frame {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 188px;
+  height: 188px;
+  padding: 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
+  overflow: hidden;
+}
+
+.agent-snippet-qr-img {
+  width: 168px;
+  height: 168px;
+  display: block;
+  image-rendering: pixelated;
+  transition: opacity 160ms ease, filter 160ms ease;
+}
+
+.agent-snippet-qr-frame.is-dimmed .agent-snippet-qr-img {
+  opacity: 0.22;
+  filter: blur(2px);
+}
+
+.agent-snippet-qr-fallback {
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.agent-snippet-qr-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(255 255 255 / 60%);
+}
+
+.agent-snippet-qr-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+
+.agent-snippet-qr-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 540;
+  color: var(--keyline-text-primary, var(--glass-label));
+}
+
+.agent-snippet-qr-status[data-phase="scanned"] {
+  color: #059669;
+}
+
+.agent-snippet-qr-status[data-phase="expired"],
+.agent-snippet-qr-status[data-phase="denied"],
+.agent-snippet-qr-status[data-phase="failed"] {
+  color: #b45309;
+}
+
+.agent-snippet-qr-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #2563eb;
+  animation: agent-snippet-qr-pulse 1.6s ease-in-out infinite;
+}
+
+.agent-snippet-qr-status[data-phase="scanned"] .agent-snippet-qr-dot {
+  background: #07c160;
+}
+
+@keyframes agent-snippet-qr-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.82); }
+}
+
+.agent-snippet-qr-code {
+  font-size: 12px;
+  color: var(--keyline-text-secondary, var(--glass-secondary));
+}
+
+.agent-snippet-qr-code code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--keyline-state-hover, rgb(0 0 0 / 6%));
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.agent-snippet-qr-done {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: rgb(34 197 94 / 10%);
+  border: 1px solid rgb(34 197 94 / 22%);
+}
+
+.agent-snippet-qr-done-icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: #16a34a;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
+  flex: none;
+}
+
+.agent-snippet-qr-done-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agent-snippet-qr-done-text strong {
+  font-size: 13px;
+  font-weight: 620;
+  color: #15803d;
+}
+
+.agent-snippet-qr-done-text span {
+  font-size: 12px;
+  color: var(--keyline-text-secondary, var(--glass-secondary));
+}
+
 @media (prefers-color-scheme: dark) {
   .agent-snippet-card {
     background: var(--pp-surface-card, rgb(32 34 40 / 88%));
@@ -261,5 +427,19 @@
   .agent-snippet-btn[data-tone="primary"] {
     background: #f4f6fa;
     color: #111318;
+  }
+  .agent-snippet-qr-status[data-phase="scanned"] { color: #6ee7b7; }
+  .agent-snippet-qr-status[data-phase="expired"],
+  .agent-snippet-qr-status[data-phase="denied"],
+  .agent-snippet-qr-status[data-phase="failed"] { color: #fcd34d; }
+  .agent-snippet-qr-done {
+    background: rgb(52 211 153 / 12%);
+    border-color: rgb(52 211 153 / 24%);
+  }
+  .agent-snippet-qr-done-text strong {
+    color: #6ee7b7;
+  }
+  .agent-snippet-qr-overlay {
+    background: rgb(20 22 28 / 65%);
   }
 }

@@ -2806,7 +2806,7 @@ export class AgentStore {
     return { messages, runs };
   }
 
-  listPartnerChannelThreads(agentId: string, platform?: "desktop" | "feishu" | "dingtalk" | "reddit" | "webhook") {
+  listPartnerChannelThreads(agentId: string, platform?: "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "reddit" | "webhook") {
     const externalLinks = this.connectors.listChannelLinksForAgent(
       agentId,
       platform && platform !== "desktop" ? platform : undefined,
@@ -2833,7 +2833,7 @@ export class AgentStore {
     const results: Array<{
       channelId: string;
       title: string;
-      platform: "desktop" | "feishu" | "dingtalk" | "reddit" | "webhook";
+      platform: "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "reddit" | "webhook";
       sourceKind: string;
       trustScope: string;
       endpointId?: string;
@@ -2924,7 +2924,7 @@ export class AgentStore {
       runId: row.runId,
       channelId: row.channelId,
       channelTitle: row.extTitle || row.channelTitle,
-      platform: (row.extPlatform || "desktop") as "desktop" | "feishu" | "dingtalk" | "reddit" | "webhook",
+      platform: (row.extPlatform || "desktop") as "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "reddit" | "webhook",
       sourceKind: row.extSourceKind || "desktop",
       createdAt: Number(row.createdAt),
       userMessageId: row.userMessageId,

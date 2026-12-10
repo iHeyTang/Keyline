@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#1677FF"/>
+  <!-- Clean WeCom-inspired interconnected enterprise chat mark -->
+  <path d="M128 48C81.608 48 44 80.236 44 120C44 142.34 55.86 162.3 74.54 175.46L66.8 198.84C66.08 201.02 68.38 202.92 70.42 201.84L98.18 187.16C107.52 190.28 117.56 192 128 192C174.392 192 212 159.764 212 120C212 80.236 174.392 48 128 48Z" fill="#FFFFFF"/>
+  <!-- Geometric 4-node enterprise connection accents inside bubble -->
+  <rect x="82" y="92" width="38" height="22" rx="11" fill="#1677FF"/>
+  <rect x="132" y="92" width="42" height="22" rx="11" fill="#38BDF8"/>
+  <rect x="82" y="126" width="52" height="22" rx="11" fill="#10B981"/>
+  <rect x="146" y="126" width="28" height="22" rx="11" fill="#F59E0B"/>
+</svg>
