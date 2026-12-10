@@ -222,5 +222,5 @@ test("promotes a previously custom skill to built-in cleanly while preserving en
   assert.equal(list[0].enabled, false);
   const rawRow = db.prepare("SELECT name, description, instructions, enabled FROM agent_skills WHERE id = ?")
     .get("feishu-liaison");
-  assert.deepEqual(rawRow, { name: null, description: null, instructions: null, enabled: 0 });
+  assert.deepEqual({ ...rawRow }, { name: null, description: null, instructions: null, enabled: 0 });
 });
