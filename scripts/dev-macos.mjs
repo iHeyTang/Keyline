@@ -14,6 +14,7 @@ const bundleId = "dev.keyline.launcher.dev";
 const installed = join(applications, bundleName);
 const lock = join(applications, ".keyline-dev-build.lock");
 const log = join(targetDir, "keyline-dev.log");
+const appEntitlements = join(root, "src-tauri", "entitlements", "app.plist");
 const nodeEntitlements = join(root, "src-tauri", "entitlements", "node.plist");
 const previewRecord = join("Contents", "Resources", "keyline-dev-build.json");
 const agentRuntime = join("Contents", "Resources", "raycast-runtime", "agent-runner.mjs");
@@ -191,7 +192,7 @@ async function installBundle(bundle, identity, previous, source) {
     const sign = ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime"];
     run("/usr/bin/codesign", [...sign, "--entitlements", nodeEntitlements, join(incoming, "Contents", "MacOS", "keyline-node")]);
     run("/usr/bin/codesign", [...sign, "--identifier", "keyline-hosts-writer", join(incoming, "Contents", "MacOS", "keyline-hosts-writer")]);
-    run("/usr/bin/codesign", [...sign, incoming]);
+    run("/usr/bin/codesign", [...sign, "--entitlements", appEntitlements, incoming]);
     run("/usr/bin/codesign", ["--verify", "--deep", "--strict", incoming]);
     if (previous) {
       const match = spawnSync("/usr/bin/codesign", [

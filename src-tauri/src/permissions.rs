@@ -337,4 +337,22 @@ mod tests {
         assert_eq!(decode_status(3), SystemPermissionStatus::Restricted);
         assert_eq!(decode_status(99), SystemPermissionStatus::Unsupported);
     }
+
+    #[test]
+    fn macos_microphone_entitlement_and_usage_descriptions_configured() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let entitlements = std::fs::read_to_string(manifest_dir.join("entitlements/app.plist"))
+            .expect("app.plist should exist for macOS Hardened Runtime signing");
+        assert!(entitlements.contains("<key>com.apple.security.device.audio-input</key>"));
+        assert!(entitlements.contains("<true/>"));
+
+        let info_plist = std::fs::read_to_string(manifest_dir.join("Info.plist"))
+            .expect("Info.plist should exist");
+        assert!(info_plist.contains("<key>NSMicrophoneUsageDescription</key>"));
+        assert!(info_plist.contains("<key>NSSpeechRecognitionUsageDescription</key>"));
+
+        let macos_conf = std::fs::read_to_string(manifest_dir.join("tauri.macos.conf.json"))
+            .expect("tauri.macos.conf.json should exist");
+        assert!(macos_conf.contains("\"entitlements\": \"entitlements/app.plist\""));
+    }
 }
