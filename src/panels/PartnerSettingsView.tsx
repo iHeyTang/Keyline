@@ -372,13 +372,6 @@ const ADVANCED_SECTION_IDS = new Set<PartnerSettingSectionId>(
   SETTING_NAV_GROUPS.filter((g) => g.collapsible).flatMap((g) => g.items.map((item) => item.id)),
 );
 
-const ARCHITECT_EXAMPLES: readonly string[] = [
-  "审查 ~/Projects 里的代码变更并按 P0/P1 分级输出只读报告",
-  "每天追踪 AI 行业动态与竞品更新，提炼简报",
-  "帮我润色公众号文章、周报与对外沟通文案",
-  "分析 CSV 与业务报表数据，自动生成趋势图表",
-];
-
 const SETTING_SECTION_META: Record<PartnerSettingSectionId, PartnerSettingNavItem> = Object.fromEntries(
   SETTING_NAV_GROUPS.flatMap((g) => g.items.map((item) => [item.id, item])),
 ) as Record<PartnerSettingSectionId, PartnerSettingNavItem>;
@@ -489,6 +482,8 @@ export interface PartnerSettingsViewProps {
   embedded?: boolean;
   targetAgentId?: string;
   startInCreateMode?: boolean;
+  initialArchitectDraft?: PartnerArchitectDraft | null;
+  initialProviderId?: string;
   onCreateModeEntered?: () => void;
   onClose?: () => void;
   onSavedAgent?: (saved: AgentProfile, wasCreating: boolean) => void;
@@ -510,6 +505,8 @@ export function PartnerSettingsView({
   embedded = false,
   targetAgentId,
   startInCreateMode,
+  initialArchitectDraft,
+  initialProviderId,
   onCreateModeEntered,
   onClose,
   onSavedAgent,
@@ -554,10 +551,6 @@ export function PartnerSettingsView({
   ));
   const [advancedRulesOpen, setAdvancedRulesOpen] = useState(false);
   const [advancedNavOpen, setAdvancedNavOpen] = useState(false);
-  const [architectBrief, setArchitectBrief] = useState("");
-  const [architectBusy, setArchitectBusy] = useState(false);
-  const [architectResult, setArchitectResult] = useState<PartnerArchitectDraft | null>(null);
-  const [architectError, setArchitectError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -664,21 +657,43 @@ export function PartnerSettingsView({
     }
   }, [agents, creating, defaultProviderId, selectedId]);
 
-  // Enter Create Mode when triggered externally (e.g. from Chat rail "+ 新建")
+  // Enter Create Mode when triggered externally (e.g. from QuickCreatePartnerModal detailed config link)
   useEffect(() => {
     if (!startInCreateMode) return;
     setCreating(true);
-    setActivePresetId("blank");
-    setDraft(emptyDraft(defaultProviderId, agents.length === 0));
-    setCwdMode("isolated");
-    lastCustomCwdRef.current = "";
+    const base = emptyDraft(initialProviderId || defaultProviderId, agents.length === 0);
+    if (initialArchitectDraft) {
+      setActivePresetId("architect");
+      setDraft({
+        ...base,
+        name: initialArchitectDraft.name,
+        roleTitle: initialArchitectDraft.roleTitle,
+        description: initialArchitectDraft.description,
+        systemPrompt: initialArchitectDraft.systemPrompt,
+        avatarMofli: undefined,
+        skillIds: initialArchitectDraft.skillIds.length > 0 ? initialArchitectDraft.skillIds : base.skillIds,
+        defaultCwd: initialArchitectDraft.defaultCwd,
+        workspacePolicy: initialArchitectDraft.workspacePolicy,
+        ruleResources: initialArchitectDraft.ruleResources.length > 0 ? initialArchitectDraft.ruleResources : base.ruleResources,
+        ruleKeywords: initialArchitectDraft.ruleKeywords.join(", "),
+        ruleActionLabel: initialArchitectDraft.ruleActionLabel,
+      });
+      const customCwd = initialArchitectDraft.defaultCwd.trim();
+      setCwdMode(customCwd ? "custom" : "isolated");
+      lastCustomCwdRef.current = customCwd;
+    } else {
+      setActivePresetId("blank");
+      setDraft(base);
+      setCwdMode("isolated");
+      lastCustomCwdRef.current = "";
+    }
     setCwdError(null);
     setAdvancedRulesOpen(false);
     setMoreMenuOpen(false);
     setConfirmRemove(false);
     setSavedToast(false);
     onCreateModeEntered?.();
-  }, [startInCreateMode, defaultProviderId, agents.length, onCreateModeEntered]);
+  }, [startInCreateMode, initialArchitectDraft, initialProviderId, defaultProviderId, agents.length, onCreateModeEntered]);
 
   // Sync draft when switching selected partner or after backend save updates the agent
   const selectedAgentKey = selectedAgent
@@ -742,7 +757,12 @@ export function PartnerSettingsView({
         connectors: false,
         permissions: draft.mcpPartnerAdmin || !draft.mcpTeam,
         workspace: draft.defaultCwd.trim().length > 0,
-        context: draft.ruleEnabled,
+        context: Boolean(
+          draft.ruleExtensions.trim()
+          || draft.ruleKeywords.trim()
+          || draft.ruleActionLabel.trim()
+          || draft.rulePromptTemplate.trim(),
+        ),
       };
     }
     return {
@@ -800,9 +820,6 @@ export function PartnerSettingsView({
   const handleStartCreate = useCallback(() => {
     setCreating(true);
     setActivePresetId("blank");
-    setArchitectBrief("");
-    setArchitectResult(null);
-    setArchitectError(null);
     setDraft(emptyDraft(defaultProviderId, agents.length === 0));
     setCwdMode("isolated");
     lastCustomCwdRef.current = "";
@@ -829,8 +846,6 @@ export function PartnerSettingsView({
 
   const handleApplyPreset = useCallback((preset: PartnerPreset) => {
     setActivePresetId(preset.id);
-    setArchitectResult(null);
-    setArchitectError(null);
     setDraft((prev) => ({
       ...prev,
       name: preset.name,
@@ -840,44 +855,6 @@ export function PartnerSettingsView({
       ruleResources: [...preset.resources],
     }));
   }, []);
-
-  const handleArchitectGenerate = useCallback(async (overrideBrief?: string) => {
-    const brief = (overrideBrief ?? architectBrief).trim();
-    if (!brief || architectBusy) return;
-    if (overrideBrief !== undefined) setArchitectBrief(overrideBrief);
-    setArchitectBusy(true);
-    setArchitectError(null);
-    try {
-      const generated = await workspaceRpc<PartnerArchitectDraft>("partner_architect_draft", { brief });
-      setActivePresetId("architect");
-      setArchitectResult(generated);
-      setDraft((prev) => ({
-        ...prev,
-        name: generated.name,
-        roleTitle: generated.roleTitle,
-        description: generated.description,
-        systemPrompt: generated.systemPrompt,
-        avatarMofli: undefined,
-        skillIds: generated.skillIds.length > 0 ? generated.skillIds : prev.skillIds,
-        defaultCwd: generated.defaultCwd,
-        workspacePolicy: generated.workspacePolicy,
-        ruleResources: generated.ruleResources.length > 0 ? generated.ruleResources : prev.ruleResources,
-        ruleKeywords: generated.ruleKeywords.join(", "),
-        ruleActionLabel: generated.ruleActionLabel,
-      }));
-      if (generated.defaultCwd.trim()) {
-        setCwdMode("custom");
-        lastCustomCwdRef.current = generated.defaultCwd.trim();
-      } else {
-        setCwdMode("isolated");
-      }
-      setCwdError(null);
-    } catch (err) {
-      setArchitectError(errorMessageText(err));
-    } finally {
-      setArchitectBusy(false);
-    }
-  }, [architectBrief, architectBusy]);
 
   const handleReset = useCallback(() => {
     setCwdError(null);
@@ -1466,71 +1443,6 @@ export function PartnerSettingsView({
               {/* Section 1 & 2: 基本与引擎 */}
               {activeSection === "general" && (
                 <>
-                  {creating && (
-                    <div className="pp-set-section">
-                      <div className="pp-architect-card">
-                        <div className="pp-architect-head">
-                          <div className="pp-architect-title-wrap">
-                            <span className="pp-architect-spark" aria-hidden="true">✦</span>
-                            <span className="pp-architect-title">一句话创建伙伴</span>
-                            <span className="pp-architect-sub">描述 TA 负责什么，自动填好人设、提示词、匹配技能与工作目录</span>
-                          </div>
-                        </div>
-                        <div className="pp-architect-input-row">
-                          <input
-                            type="text"
-                            className="pp-set-input pp-architect-input"
-                            value={architectBrief}
-                            placeholder="例如：帮我审查 ~/Projects/app 代码并输出 P0/P1 报告"
-                            disabled={architectBusy}
-                            onChange={(e) => setArchitectBrief(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                                e.preventDefault();
-                                void handleArchitectGenerate();
-                              }
-                            }}
-                          />
-                          <Button
-                            type="button"
-                            variant="filled"
-                            size="small"
-                            disabled={architectBusy || !architectBrief.trim()}
-                            onClick={() => { void handleArchitectGenerate(); }}
-                          >
-                            {architectBusy ? "生成中…" : "一键装配"}
-                          </Button>
-                        </div>
-                        <div className="pp-architect-chips" role="group" aria-label="示例需求">
-                          {ARCHITECT_EXAMPLES.map((example) => (
-                            <button
-                              key={example}
-                              type="button"
-                              className="pp-architect-chip"
-                              disabled={architectBusy}
-                              onClick={() => { void handleArchitectGenerate(example); }}
-                            >
-                              {example}
-                            </button>
-                          ))}
-                        </div>
-                        {architectError && (
-                          <div className="pp-architect-feedback is-error" role="alert">{architectError}</div>
-                        )}
-                        {architectResult && !architectError && (
-                          <div className="pp-architect-feedback">
-                            <span>{architectResult.summaryNote}</span>
-                            {architectResult.matchedSkillNames.length > 0 && (
-                              <span className="pp-architect-skills">
-                                技能：{architectResult.matchedSkillNames.join("、")}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
                   <div className="pp-set-section">
                     <div className="pp-set-section-head">
                       <h3>伙伴形象</h3>
