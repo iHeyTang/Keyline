@@ -53,7 +53,10 @@ function findCatalogForProvider(provider: RuntimeProviderRecord): RuntimeCatalog
 
 function isAutoInstallable(entry: RuntimeCatalogEntry): boolean {
   const manager = entry.packageSpec?.manager;
-  return manager === "npm" || manager === "pypi" || manager === "homebrew";
+  return manager === "npm"
+    || manager === "pypi"
+    || manager === "homebrew"
+    || (manager === "script" && Boolean(entry.packageSpec?.scriptUrl));
 }
 
 export default function AgentRuntimeSettings() {
@@ -919,7 +922,9 @@ export default function AgentRuntimeSettings() {
             ? "全局目录无写入权限，已自动安装到 Keyline 托管目录（免 sudo）。"
             : installQueue.length > 0
               ? `队列中还有 ${installQueue.length} 个引擎待更新。`
-              : `安装通道：${installJob.manager === "npm" ? "npm" : installJob.manager === "pypi" ? "uv / pip" : "Homebrew"}`)
+              : installJob.manager === "script" && installEntry?.packageSpec?.scriptUrl
+                ? `安装通道：官方脚本（${installEntry.packageSpec.scriptUrl}）`
+                : `安装通道：${installJob.manager === "npm" ? "npm" : installJob.manager === "pypi" ? "uv / pip" : "Homebrew"}`)
           : undefined}
         onCancel={closeInstallModal}
         actions={installJob && installEntry ? (

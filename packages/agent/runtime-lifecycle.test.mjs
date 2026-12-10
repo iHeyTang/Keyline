@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -7,6 +7,7 @@ import {
   RuntimeLifecycleService,
   compareSemver,
   extractSemver,
+  managedNpmBinDir,
   parseAuthStatusOutput,
   parseLoginLineSignals,
   stripAnsi,
@@ -200,4 +201,61 @@ exit 0
   // Cached auth status immediately reflects authenticated after login succeeds
   const postStatus = await svc.checkAuthStatus(provider, false);
   assert.equal(postStatus.status, "authenticated");
+});
+
+test("RuntimeLifecycleService supports one-click HTTPS script installation for script-based CLIs (Cursor Agent)", async (t) => {
+  const dir = makeTempDir(t, "keyline-rt-script-");
+  const binDir = managedNpmBinDir(dir);
+  mkdirSync(binDir, { recursive: true });
+  const targetBin = join(binDir, "cursor-agent");
+  const upserted = [];
+
+  const mockFetch = async (url) => {
+    assert.equal(String(url), "https://cursor.com/install");
+    const script = `#!/usr/bin/env bash
+set -euo pipefail
+echo "Downloading Cursor Agent..."
+cat <<'EOF' > "${targetBin}"
+#!/bin/sh
+echo "cursor-agent 1.4.2"
+EOF
+chmod +x "${targetBin}"
+echo "Installed cursor-agent successfully"
+`;
+    return new Response(script, { status: 200 });
+  };
+
+  const svc = new RuntimeLifecycleService({
+    dataDir: dir,
+    fetchImpl: mockFetch,
+    onProviderUpsert: (input) => {
+      upserted.push(input);
+      return {
+        ...input,
+        id: input.id ?? "rt:cursor",
+        config: input.config ?? {},
+        available: Boolean(input.available),
+        createdAt: 1,
+        updatedAt: 1,
+      };
+    },
+  });
+  t.after(() => svc.shutdown());
+
+  const started = await svc.startInstallOrUpgrade("cursor");
+  assert.equal(started.manager, "script");
+  assert.equal(started.status, "running");
+
+  let latest = started;
+  for (let i = 0; i < 60 && latest.status === "running"; i += 1) {
+    await new Promise((r) => setTimeout(r, 50));
+    latest = svc.getInstallJob(started.jobId) ?? latest;
+  }
+
+  assert.equal(latest.status, "succeeded", latest.error);
+  assert.equal(existsSync(targetBin), true);
+  assert.equal(latest.detectedVersion, "cursor-agent 1.4.2");
+  assert.equal(upserted.length, 1);
+  assert.equal(upserted[0].preset, "cursor");
+  assert.ok(latest.logs.some((line) => line.includes("Installed cursor-agent successfully")));
 });

@@ -1,6 +1,7 @@
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type {
   RuntimeAuthStateInfo,
@@ -35,6 +36,8 @@ const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 const AUTH_PROBE_TIMEOUT_MS = 6_000;
 const MAX_JOB_LOG_LINES = 240;
 const MAX_QR_IMAGE_BYTES = 256 * 1024;
+const MAX_INSTALL_SCRIPT_BYTES = 2 * 1024 * 1024;
+const SCRIPT_FETCH_TIMEOUT_MS = 30_000;
 
 // eslint-disable-next-line no-control-regex
 const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
@@ -185,11 +188,19 @@ function runExecFile(
   });
 }
 
-function canAutoInstallEntry(entry?: RuntimeCatalogEntry): boolean {
+function canCheckVersionEntry(entry?: RuntimeCatalogEntry): boolean {
   if (!entry?.packageSpec) return false;
   return entry.packageSpec.manager === "npm"
     || entry.packageSpec.manager === "pypi"
     || entry.packageSpec.manager === "homebrew";
+}
+
+function canAutoInstallEntry(entry?: RuntimeCatalogEntry): boolean {
+  if (!entry?.packageSpec) return false;
+  if (canCheckVersionEntry(entry)) return true;
+  return entry.packageSpec.manager === "script"
+    && Boolean(entry.packageSpec.scriptUrl?.startsWith("https://"))
+    && process.platform !== "win32";
 }
 
 function readQrPngAsDataUrl(filePath: string): string | undefined {
@@ -212,6 +223,7 @@ interface InternalInstallJob {
   record: RuntimeInstallJob;
   child?: ChildProcess;
   timer?: NodeJS.Timeout;
+  cleanupPath?: string;
 }
 
 interface InternalLoginJob {
@@ -329,7 +341,7 @@ export class RuntimeLifecycleService {
       const entry = findRuntimeCatalogEntry(provider);
       const preset = entry?.preset ?? provider.preset ?? "custom";
       const installedVersion = extractSemver(provider.detectedVersion);
-      const canAutoUpgrade = canAutoInstallEntry(entry);
+      const canAutoUpgrade = canCheckVersionEntry(entry);
 
       if (!entry || !canAutoUpgrade) {
         return {
@@ -425,9 +437,60 @@ export class RuntimeLifecycleService {
     manager: RuntimePackageManager;
     installScope?: "global" | "managed";
     commandLine: string;
+    cleanupPath?: string;
   }> {
     const spec = entry.packageSpec;
-    if (!spec?.packageName || !canAutoInstallEntry(entry)) {
+    if (!spec || !canAutoInstallEntry(entry)) {
+      throw new Error(`「${entry.shortName}」暂不支持自动安装，请参考安装命令手动安装。`);
+    }
+
+    if (spec.manager === "script") {
+      const scriptUrl = spec.scriptUrl;
+      if (!scriptUrl || !scriptUrl.startsWith("https://")) {
+        throw new Error(`「${entry.shortName}」缺少有效的官方安装脚本地址。`);
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), SCRIPT_FETCH_TIMEOUT_MS);
+      timer.unref();
+      let scriptBody = "";
+      try {
+        const res = await this.fetchImpl(scriptUrl, {
+          headers: { "User-Agent": "Keyline-Runtime-Installer/0.4" },
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          throw new Error(`下载官方安装脚本失败（HTTP ${res.status}）。`);
+        }
+        scriptBody = await res.text();
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          throw new Error("下载官方安装脚本超时，请检查网络连接或代理配置。");
+        }
+        throw err instanceof Error ? err : new Error("无法下载官方安装脚本。");
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (!scriptBody.trim() || Buffer.byteLength(scriptBody, "utf8") > MAX_INSTALL_SCRIPT_BYTES) {
+        throw new Error("下载到的官方安装脚本内容异常或体积超限。");
+      }
+      const tempScript = join(tmpdir(), `keyline-install-${entry.preset}-${randomUUID().slice(0, 8)}.sh`);
+      writeFileSync(tempScript, scriptBody, { encoding: "utf8", mode: 0o700 });
+      const firstLine = scriptBody.split(/\r?\n/, 1)[0] ?? "";
+      const preferBash = /bash/i.test(firstLine) || /bash/i.test(entry.installHint);
+      const shell = preferBash
+        ? (resolveExecutable("bash") ?? "/bin/bash")
+        : (resolveExecutable("sh") ?? "/bin/sh");
+      return {
+        executable: shell,
+        args: [tempScript],
+        manager: "script",
+        commandLine: entry.installHint,
+        cleanupPath: tempScript,
+      };
+    }
+
+    if (!spec.packageName) {
       throw new Error(`「${entry.shortName}」暂不支持自动安装，请参考安装命令手动安装。`);
     }
 
@@ -554,14 +617,22 @@ export class RuntimeLifecycleService {
     const child = spawn(plan.executable, plan.args, {
       env: extendedEnv({
         CI: "1",
+        NO_COLOR: "1",
         NPM_CONFIG_UPDATE_NOTIFIER: "false",
         HOMEBREW_NO_AUTO_UPDATE: "1",
       }),
       stdio: ["ignore", "pipe", "pipe"],
     });
 
-    const job: InternalInstallJob = { record, child };
+    const job: InternalInstallJob = { record, child, cleanupPath: plan.cleanupPath };
     this.installJobs.set(jobId, job);
+
+    const cleanupTempScript = () => {
+      if (!job.cleanupPath) return;
+      const target = job.cleanupPath;
+      job.cleanupPath = undefined;
+      try { unlinkSync(target); } catch { /* ignore */ }
+    };
 
     child.stdout?.on("data", (buf) => appendLines(String(buf)));
     child.stderr?.on("data", (buf) => appendLines(String(buf)));
@@ -572,11 +643,13 @@ export class RuntimeLifecycleService {
       record.error = "安装超时（超过 5 分钟），请检查网络连接或代理配置后重试。";
       record.finishedAt = Date.now();
       try { child.kill("SIGTERM"); } catch { /* ignore */ }
+      cleanupTempScript();
     }, INSTALL_TIMEOUT_MS);
     job.timer.unref();
 
     child.once("error", (err) => {
       if (job.timer) clearTimeout(job.timer);
+      cleanupTempScript();
       if (record.status !== "running") return;
       record.status = "failed";
       record.error = err.message || "无法启动安装进程。";
@@ -585,6 +658,7 @@ export class RuntimeLifecycleService {
 
     child.once("close", (code) => {
       if (job.timer) clearTimeout(job.timer);
+      cleanupTempScript();
       if (record.status !== "running") return;
       if (code !== 0) {
         record.status = "failed";
@@ -673,6 +747,10 @@ export class RuntimeLifecycleService {
       job.record.finishedAt = Date.now();
       job.record.logs.push("已取消安装。");
       try { job.child?.kill("SIGTERM"); } catch { /* ignore */ }
+      if (job.cleanupPath) {
+        try { unlinkSync(job.cleanupPath); } catch { /* ignore */ }
+        job.cleanupPath = undefined;
+      }
     }
     return { ...job.record, logs: [...job.record.logs] };
   }
@@ -828,6 +906,10 @@ export class RuntimeLifecycleService {
     for (const job of this.installJobs.values()) {
       if (job.timer) clearTimeout(job.timer);
       try { job.child?.kill("SIGTERM"); } catch { /* ignore */ }
+      if (job.cleanupPath) {
+        try { unlinkSync(job.cleanupPath); } catch { /* ignore */ }
+        job.cleanupPath = undefined;
+      }
     }
     for (const job of this.loginJobs.values()) {
       if (job.timer) clearTimeout(job.timer);
