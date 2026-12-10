@@ -280,7 +280,7 @@ export function buildPartnerArchitectPrompt(
     '  "name": "简洁中文伙伴名称（2-12字）",',
     '  "roleTitle": "简短专业头衔（中或英，2-24字）",',
     '  "description": "一句话职责简介（12-56字）",',
-    '  "systemPrompt": "高质量、克制具体、可执行的中文系统提示词（100-360字）",',
+    '  "systemPrompt": "高质量、克制具体、可执行的中文系统提示词（100-360字）；切勿硬编码当前组织名，如需指代组织请使用动态变量 {{org_name}} 或「本组织」",',
     '  "skillIds": ["仅从下方已安装技能列表中选择最相关的 0-4 个 id"],',
     '  "defaultCwd": "若用户提到本地目录路径则填写原路径，否则为空字符串",',
     '  "ruleResources": ["从 code, text, image, file, url 中选 1-3 个最适合右键呼出的类型"],',

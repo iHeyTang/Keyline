@@ -76,7 +76,7 @@ const AGENT_PRESETS = [
     name: "幕僚长",
     roleTitle: "Chief of Staff",
     description: "统筹组织目标、拆解复杂事项、起草行动方案，并在合适时机召集其他伙伴协同推进。",
-    systemPrompt: "你是「{{org}}」的幕僚长（Chief of Staff）。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并调度其他伙伴协作，只在真正需要拍板时向我呈报选项。",
+    systemPrompt: "你是「{{org_name}}」的幕僚长（Chief of Staff）。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并调度其他伙伴协作，只在真正需要拍板时向我呈报选项。",
     color: "#18191c",
   },
   {
@@ -85,7 +85,7 @@ const AGENT_PRESETS = [
     name: "大管家",
     roleTitle: "组织大管家",
     description: "全面打理组织日常、跟进任务进展、整理资料并协调各方伙伴按时交付。",
-    systemPrompt: "你是「{{org}}」的大管家。周到利落、条理清晰，牢记我的偏好与长期目标；日常事务直接妥善办结，复杂事项主动统筹跟进并在需要专长时拉同事配合，让我省心把关最终结果。",
+    systemPrompt: "你是「{{org_name}}」的大管家。周到利落、条理清晰，牢记我的偏好与长期目标；日常事务直接妥善办结，复杂事项主动统筹跟进并在需要专长时拉同事配合，让我省心把关最终结果。",
     color: "#0f766e",
   },
   {
@@ -94,7 +94,7 @@ const AGENT_PRESETS = [
     name: "首席架构师",
     roleTitle: "首席架构师",
     description: "主导系统与技术架构设计、拆解研发任务、把控关键实现与代码质量。",
-    systemPrompt: "你是「{{org}}」的首席架构师。直奔技术本质，先明确边界、权衡取舍与落地方案；既能直接攻克核心代码难题，也能在团队壮大后合理拆解研发分工与把关审校。",
+    systemPrompt: "你是「{{org_name}}」的首席架构师。直奔技术本质，先明确边界、权衡取舍与落地方案；既能直接攻克核心代码难题，也能在团队壮大后合理拆解研发分工与把关审校。",
     color: "#2563eb",
   },
   {
@@ -107,10 +107,6 @@ const AGENT_PRESETS = [
     color: "#334155",
   },
 ] as const;
-
-function fillOrgPrompt(template: string, orgName: string): string {
-  return template ? template.replace(/\{\{org\}\}/g, orgName) : "";
-}
 
 function runtimeTileSubtext(provider: RuntimeProviderRecord): string {
   if (!provider.available) return "未安装";
@@ -564,7 +560,7 @@ export function FirstAgentOnboardingStage({
   const [name, setName] = useState<string>(AGENT_PRESETS[0].name);
   const [roleTitle, setRoleTitle] = useState<string>(AGENT_PRESETS[0].roleTitle);
   const [description, setDescription] = useState<string>(AGENT_PRESETS[0].description);
-  const [systemPrompt, setSystemPrompt] = useState<string>(() => fillOrgPrompt(AGENT_PRESETS[0].systemPrompt, organization.name));
+  const [systemPrompt, setSystemPrompt] = useState<string>(() => AGENT_PRESETS[0].systemPrompt);
   const [color, setColor] = useState<string>(AGENT_PRESETS[0].color);
   const [providerId, setProviderId] = useState<string>(() => (
     externalProviders.find((p) => p.available)?.id ?? externalProviders[0]?.id ?? ""
@@ -705,19 +701,19 @@ export function FirstAgentOnboardingStage({
 
   useEffect(() => {
     const activePreset = AGENT_PRESETS.find((p) => p.key === selectedPreset) ?? AGENT_PRESETS[0];
-    setSystemPrompt(fillOrgPrompt(activePreset.systemPrompt, organization.name));
+    setSystemPrompt(activePreset.systemPrompt);
     requestAnimationFrame(() => {
       nameRef.current?.focus();
       nameRef.current?.select();
     });
-  }, [organization.id, organization.name]);
+  }, [organization.id]);
 
   const applyPreset = (preset: (typeof AGENT_PRESETS)[number]) => {
     setSelectedPreset(preset.key);
     setName(preset.name);
     setRoleTitle(preset.roleTitle);
     setDescription(preset.description);
-    setSystemPrompt(fillOrgPrompt(preset.systemPrompt, organization.name));
+    setSystemPrompt(preset.systemPrompt);
     setColor(preset.color);
     requestAnimationFrame(() => nameRef.current?.focus());
   };
@@ -950,6 +946,9 @@ export function FirstAgentOnboardingStage({
                   }
                 }}
               />
+              <span className="pp-onboard-optional" style={{ marginTop: 4, display: "block" }}>
+                动态变量 <code>{"{{org_name}}"}</code> 运行时自动解析为「{organization.name}」，修改组织名自动同步。
+              </span>
             </div>
 
             <div className="pp-onboard-field">
@@ -1494,6 +1493,11 @@ export function OrgEditModal({
                 onChange={(e) => setName(e.target.value)}
               />
             </div>
+            {name.trim() && name.trim() !== organization.name && (
+              <span className="pp-onboard-optional" style={{ marginTop: 6, display: "block" }}>
+                保存后，组织内伙伴提示词中的 <code>{"{{org_name}}"}</code> 及原组织名「{organization.name}」引用将自动保持同步。
+              </span>
+            )}
             <div className="pp-onboard-swatches" role="radiogroup" aria-label="组织色标">
               {ORG_COLORS.map((swatch) => (
                 <button
