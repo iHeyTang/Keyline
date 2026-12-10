@@ -17,7 +17,6 @@ import { getClipboardImage } from "../shared/clipboard-image";
 import { loadRegisteredExtensions, matchExtensionInput, openExtensionWithInput } from "../extensions/registry";
 import { ShortcutKeys } from "../shared/ShortcutKeys";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
-import { captureScreenRegionFile } from "../shared/screenshot-capture";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { AgentGlyph } from "./AgentGlyph";
 import "./launcher.css";
@@ -79,7 +78,6 @@ export function Launcher() {
   const [mentionIdx, setMentionIdx] = useState(0);
   const [toolIdx, setToolIdx] = useState(-1);
   const [busy, setBusy] = useState(false);
-  const [capturingShot, setCapturingShot] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const textRef = useRef(text);
@@ -100,26 +98,6 @@ export function Launcher() {
       setFeedback({ tone: "error", text: voice.error });
     }
   }, [voice.error]);
-
-  const handleCaptureScreenshot = async () => {
-    if (capturingShot || busy) return;
-    setCapturingShot(true);
-    setFeedback(null);
-    try {
-      const shot = await captureScreenRegionFile();
-      if (shot) {
-        setImage(shot.file);
-        requestAnimationFrame(() => inputRef.current?.focus());
-      }
-    } catch (failure) {
-      setFeedback({
-        tone: "error",
-        text: typeof failure === "string" ? failure : "截屏失败。",
-      });
-    } finally {
-      setCapturingShot(false);
-    }
-  };
 
   // Keep extension matcher bridge alive for Agent MCP/plugin capability queries
   useEffect(() => {
@@ -160,6 +138,22 @@ export function Launcher() {
     if (!isTauri()) return;
     let mounted = true;
     const listeners: UnlistenFn[] = [];
+    const decodeShotFile = (shot: { name: string; mimeType: string; base64: string }): File => {
+      const bin = atob(shot.base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return new File([bytes], shot.name || "screenshot.png", { type: shot.mimeType || "image/png" });
+    };
+    const consumePendingScreenshot = () => {
+      void invoke<{ name: string; mimeType: string; base64: string } | null>("take_pending_screenshot")
+        .then((shot) => {
+          if (!mounted || !shot?.base64) return;
+          setImage(decodeShotFile(shot));
+          setFeedback({ tone: "ok", text: "截图已复制，可直接提问或按 Esc 粘贴使用" });
+          requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+        })
+        .catch(() => {});
+    };
     const resetBar = () => {
       if (!mounted) return;
       setText("");
@@ -170,15 +164,25 @@ export function Launcher() {
       setFeedback(null);
       setBusy(false);
       void refreshOverview();
+      consumePendingScreenshot();
       requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     };
     const keep = (fn: UnlistenFn) => (mounted ? listeners.push(fn) : fn());
     void Promise.all([
       listen("panel-opened", resetBar).then(keep),
+      listen<{ name: string; mimeType: string; base64: string }>("launcher-screenshot-captured", ({ payload }) => {
+        if (!mounted || !payload?.base64) return;
+        // Clear pending buffer in Rust so subsequent panel opens don't re-apply it
+        void invoke("take_pending_screenshot").catch(() => {});
+        setImage(decodeShotFile(payload));
+        setFeedback({ tone: "ok", text: "截图已复制，可直接提问或按 Esc 粘贴使用" });
+        requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+      }).then(keep),
       listen("agent-event", () => { void refreshOverview(); }).then(keep),
     ]).then(() => {
       if (mounted) {
         void refreshOverview();
+        consumePendingScreenshot();
         inputRef.current?.focus({ preventScroll: true });
       }
     }).catch(() => {});
@@ -580,20 +584,6 @@ export function Launcher() {
             if (feedback) setFeedback(null);
           }}
         />
-        <button
-          type="button"
-          className="dispatch-quick-icon-btn"
-          title="框选截屏提问"
-          aria-label="框选截屏提问"
-          disabled={busy || capturingShot}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => { void handleCaptureScreenshot(); }}
-        >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M2.5 5.2V3.8A1.3 1.3 0 0 1 3.8 2.5h1.4M10.8 2.5h1.4a1.3 1.3 0 0 1 1.3 1.3v1.4M13.5 10.8v1.4a1.3 1.3 0 0 1-1.3 1.3h-1.4M5.2 13.5H3.8a1.3 1.3 0 0 1-1.3-1.3v-1.4" />
-            <circle cx="8" cy="8" r="2.1" />
-          </svg>
-        </button>
         <button
           type="button"
           className="dispatch-quick-icon-btn"

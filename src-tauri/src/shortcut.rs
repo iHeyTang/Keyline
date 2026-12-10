@@ -175,6 +175,264 @@ impl ActiveShortcut {
 #[derive(Default)]
 pub(crate) struct LauncherShortcut(Mutex<ActiveShortcut>);
 
+/* ============================================================================
+   Global Screenshot Shortcut (system-wide interactive region capture)
+   ============================================================================ */
+
+#[cfg(target_os = "macos")]
+const DEFAULT_SCREENSHOT_ACCEL: &str = "Shift+Alt+KeyA";
+#[cfg(not(target_os = "macos"))]
+const DEFAULT_SCREENSHOT_ACCEL: &str = "Ctrl+Shift+KeyA";
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredScreenshotShortcut {
+    enabled: bool,
+    accelerator: String,
+}
+
+impl Default for StoredScreenshotShortcut {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            accelerator: DEFAULT_SCREENSHOT_ACCEL.into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScreenshotPreset {
+    label: String,
+    accelerator: String,
+}
+
+fn screenshot_presets() -> Vec<ScreenshotPreset> {
+    let accelerators: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "Shift+Alt+KeyA",
+            "Shift+Alt+KeyS",
+            "Ctrl+Shift+KeyA",
+            "Shift+Super+KeyX",
+        ]
+    } else {
+        &[
+            "Ctrl+Shift+KeyA",
+            "Ctrl+Alt+KeyA",
+            "Shift+Alt+KeyS",
+            "Ctrl+Shift+KeyX",
+        ]
+    };
+    accelerators
+        .iter()
+        .map(|acc| ScreenshotPreset {
+            label: Binding::chord(acc).label(),
+            accelerator: (*acc).into(),
+        })
+        .collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScreenshotShortcutSettings {
+    enabled: bool,
+    accelerator: String,
+    presets: Vec<ScreenshotPreset>,
+    ready: bool,
+}
+
+struct ActiveScreenshotShortcut {
+    enabled: bool,
+    accelerator: String,
+    chord: Option<Shortcut>,
+}
+
+impl Default for ActiveScreenshotShortcut {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            accelerator: DEFAULT_SCREENSHOT_ACCEL.into(),
+            chord: None,
+        }
+    }
+}
+
+impl ActiveScreenshotShortcut {
+    fn settings(&self) -> ScreenshotShortcutSettings {
+        ScreenshotShortcutSettings {
+            enabled: self.enabled,
+            accelerator: self.accelerator.clone(),
+            presets: screenshot_presets(),
+            ready: !self.enabled || self.chord.is_some(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ScreenshotShortcut(Mutex<ActiveScreenshotShortcut>);
+
+fn screenshot_config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map(|dir| dir.join("screenshot-shortcut.json"))
+        .map_err(|error| error.to_string())
+}
+
+fn load_screenshot_binding(app: &AppHandle) -> Result<StoredScreenshotShortcut, String> {
+    match fs::read(screenshot_config_path(app)?) {
+        Ok(stored) => serde_json::from_slice(&stored).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(StoredScreenshotShortcut::default())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn store_screenshot_binding(
+    app: &AppHandle,
+    stored: &StoredScreenshotShortcut,
+) -> Result<(), String> {
+    let path = screenshot_config_path(app)?;
+    let directory = path.parent().ok_or("无法定位快捷键设置目录。")?;
+    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+    serde_json::to_writer(file.as_file(), stored).map_err(|error| error.to_string())?;
+    file.persist(path).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn matches_screenshot(app: &AppHandle, chord: &Shortcut) -> bool {
+    app.state::<ScreenshotShortcut>()
+        .0
+        .try_lock()
+        .is_ok_and(|active| active.enabled && active.chord.as_ref() == Some(chord))
+}
+
+#[tauri::command]
+pub(crate) fn screenshot_shortcut_settings(
+    state: State<'_, ScreenshotShortcut>,
+) -> ScreenshotShortcutSettings {
+    state.0.lock().unwrap().settings()
+}
+
+#[tauri::command]
+pub(crate) async fn set_screenshot_shortcut(
+    app: AppHandle,
+    enabled: bool,
+    accelerator: Option<String>,
+) -> Result<ScreenshotShortcutSettings, String> {
+    let raw_accel = accelerator
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            app.state::<ScreenshotShortcut>()
+                .0
+                .lock()
+                .unwrap()
+                .accelerator
+                .clone()
+        });
+    let (normalized_binding, parsed_chord) = Binding::chord(&raw_accel).parse()?;
+    let normalized_accel = match normalized_binding {
+        Binding::Chord { accelerator } => accelerator,
+        Binding::DoubleCommand => DEFAULT_SCREENSHOT_ACCEL.into(),
+    };
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = send.try_send(commit_screenshot_binding(
+            &handle,
+            enabled,
+            normalized_accel,
+            parsed_chord,
+        ));
+    })
+    .map_err(|error| error.to_string())?;
+    receive.recv().await.ok_or("无法更新截图快捷键设置。")?
+}
+
+fn commit_screenshot_binding(
+    app: &AppHandle,
+    enabled: bool,
+    accelerator: String,
+    parsed_chord: Option<Shortcut>,
+) -> Result<ScreenshotShortcutSettings, String> {
+    let desired = if enabled { parsed_chord } else { None };
+    if let Some(target) = desired {
+        if matches(app, &target) {
+            return Err("该快捷键已分配给闪派指令框，请更换其他组合键。".into());
+        }
+    }
+    let state = app.state::<ScreenshotShortcut>();
+    let mut active = state.0.lock().unwrap();
+    let previous = active.chord;
+    let new_registration = desired.filter(|shortcut| Some(*shortcut) != previous);
+    if let Some(shortcut) = new_registration {
+        app.global_shortcut().register(shortcut).map_err(|error| {
+            eprintln!("Could not register screenshot shortcut: {error}");
+            "无法注册这个截图快捷键，请检查是否被系统或其他应用占用。".to_string()
+        })?;
+    }
+    let stored = StoredScreenshotShortcut {
+        enabled,
+        accelerator: accelerator.clone(),
+    };
+    if let Err(error) = store_screenshot_binding(app, &stored) {
+        remove_chord(app, new_registration);
+        eprintln!("Could not save screenshot shortcut: {error}");
+        return Err("无法保存截图快捷键设置。".into());
+    }
+    active.enabled = enabled;
+    active.accelerator = accelerator;
+    active.chord = desired;
+    let settings = active.settings();
+    drop(active);
+    if previous != desired {
+        remove_chord(app, previous);
+    }
+    let _ = app.emit("screenshot-shortcut-changed", &settings);
+    Ok(settings)
+}
+
+fn setup_screenshot(app: &AppHandle) {
+    let stored = load_screenshot_binding(app).unwrap_or_else(|error| {
+        eprintln!("Could not read screenshot shortcut: {error}");
+        StoredScreenshotShortcut::default()
+    });
+    let (normalized_binding, parsed_chord) = Binding::chord(&stored.accelerator)
+        .parse()
+        .unwrap_or_else(|_| {
+            Binding::chord(DEFAULT_SCREENSHOT_ACCEL)
+                .parse()
+                .expect("default screenshot shortcut is valid")
+        });
+    let accelerator = match normalized_binding {
+        Binding::Chord { accelerator } => accelerator,
+        Binding::DoubleCommand => DEFAULT_SCREENSHOT_ACCEL.into(),
+    };
+    let desired = if stored.enabled { parsed_chord } else { None };
+    let registered = desired.filter(|shortcut| {
+        if matches(app, shortcut) {
+            return false;
+        }
+        match app.global_shortcut().register(*shortcut) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("Could not register screenshot shortcut: {error}");
+                false
+            }
+        }
+    });
+    let state = app.state::<ScreenshotShortcut>();
+    let mut active = state.0.lock().unwrap();
+    active.enabled = stored.enabled;
+    active.accelerator = accelerator;
+    active.chord = registered;
+    let settings = active.settings();
+    drop(active);
+    let _ = app.emit("screenshot-shortcut-changed", &settings);
+}
+
 fn fallback_chord() -> Shortcut {
     Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space)
 }
@@ -248,6 +506,11 @@ fn commit_binding(
     let mut active = state.0.lock().unwrap();
     let previous = active.chord;
     let desired = active.desired_chord(&binding, chord);
+    if let Some(target) = desired {
+        if matches_screenshot(app, &target) {
+            return Err("该快捷键已分配给全局框选截屏，请更换其他组合键。".into());
+        }
+    }
     let new_registration = desired.filter(|shortcut| Some(*shortcut) != previous);
     if let Some(shortcut) = new_registration {
         app.global_shortcut().register(shortcut).map_err(|error| {
@@ -333,6 +596,8 @@ pub(crate) fn setup(app: &AppHandle) {
     if let Err(error) = macos::start(app.clone()) {
         eprintln!("Could not start Command double-tap monitor: {error}");
     }
+
+    setup_screenshot(app);
 }
 
 #[cfg(target_os = "macos")]
@@ -405,5 +670,14 @@ mod tests {
         active.chord = None;
         assert!(active.fallback().is_none());
         assert!(active.ready());
+    }
+
+    #[test]
+    fn screenshot_presets_parse_and_normalize_cleanly() {
+        for preset in screenshot_presets() {
+            let (binding, chord) = Binding::chord(&preset.accelerator).parse().unwrap();
+            assert!(chord.is_some());
+            assert_eq!(binding, Binding::chord(&preset.accelerator));
+        }
     }
 }

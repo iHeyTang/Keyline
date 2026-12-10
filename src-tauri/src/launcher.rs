@@ -31,6 +31,12 @@ pub(crate) const DESKTOP_PET_WINDOW_LABEL: &str = "desktop-pet";
 #[derive(Default)]
 struct AgentWorkspaceTarget(Mutex<Option<Value>>);
 
+#[derive(Default)]
+struct PendingScreenshot(Mutex<Option<CapturedScreenshot>>);
+
+static SCREENSHOT_IN_PROGRESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DesktopPetResizeLayout {
@@ -910,41 +916,47 @@ struct CapturedScreenshot {
     base64: String,
 }
 
-async fn capture_region_png() -> Result<Option<CapturedScreenshot>, String> {
+async fn capture_region_png_with_bytes() -> Result<Option<(CapturedScreenshot, Vec<u8>)>, String> {
     #[cfg(target_os = "macos")]
     {
         use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-        tauri::async_runtime::spawn_blocking(move || -> Result<Option<CapturedScreenshot>, String> {
-            let id = uuid::Uuid::new_v4();
-            let tmp_path = std::env::temp_dir().join(format!("keyline-shot-{id}.png"));
-            let status = std::process::Command::new("/usr/sbin/screencapture")
-                .args(["-i", "-x"])
-                .arg(&tmp_path)
-                .status()
-                .map_err(|error| format!("无法启动系统截屏：{error}"))?;
-            if !status.success() || !tmp_path.exists() {
+        tauri::async_runtime::spawn_blocking(
+            move || -> Result<Option<(CapturedScreenshot, Vec<u8>)>, String> {
+                let id = uuid::Uuid::new_v4();
+                let tmp_path = std::env::temp_dir().join(format!("keyline-shot-{id}.png"));
+                let status = std::process::Command::new("/usr/sbin/screencapture")
+                    .args(["-i", "-x"])
+                    .arg(&tmp_path)
+                    .status()
+                    .map_err(|error| format!("无法启动系统截屏：{error}"))?;
+                if !status.success() || !tmp_path.exists() {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Ok(None);
+                }
+                let bytes = std::fs::read(&tmp_path)
+                    .map_err(|error| format!("读取截屏图片失败：{error}"))?;
                 let _ = std::fs::remove_file(&tmp_path);
-                return Ok(None);
-            }
-            let bytes = std::fs::read(&tmp_path)
-                .map_err(|error| format!("读取截屏图片失败：{error}"))?;
-            let _ = std::fs::remove_file(&tmp_path);
-            if bytes.is_empty() {
-                return Ok(None);
-            }
-            if bytes.len() > 16 * 1024 * 1024 {
-                return Err("截屏图片超过 16 MB 限制，请框选更小区域。".into());
-            }
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            Ok(Some(CapturedScreenshot {
-                name: format!("screenshot-{stamp}.png"),
-                mime_type: "image/png".to_owned(),
-                base64: BASE64_STANDARD.encode(&bytes),
-            }))
-        })
+                if bytes.is_empty() {
+                    return Ok(None);
+                }
+                if bytes.len() > 16 * 1024 * 1024 {
+                    return Err("截屏图片超过 16 MB 限制，请框选更小区域。".into());
+                }
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let base64 = BASE64_STANDARD.encode(&bytes);
+                Ok(Some((
+                    CapturedScreenshot {
+                        name: format!("screenshot-{stamp}.png"),
+                        mime_type: "image/png".to_owned(),
+                        base64,
+                    },
+                    bytes,
+                )))
+            },
+        )
         .await
         .map_err(|_| "截屏任务异常中断。".to_owned())?
     }
@@ -954,29 +966,75 @@ async fn capture_region_png() -> Result<Option<CapturedScreenshot>, String> {
     }
 }
 
+fn copy_png_bytes_to_clipboard(app: &AppHandle, bytes: &[u8]) {
+    if let Ok(decoded) = image::load_from_memory(bytes) {
+        let rgba = decoded.into_rgba8();
+        let img = tauri::image::Image::new(rgba.as_raw(), rgba.width(), rgba.height());
+        let _ = app.clipboard().write_image(&img);
+    }
+}
+
+pub(crate) fn request_global_screenshot(app: &AppHandle) {
+    use std::sync::atomic::Ordering;
+    if SCREENSHOT_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                SCREENSHOT_IN_PROGRESS.store(false, Ordering::SeqCst);
+            }
+        }
+        let _guard = ResetGuard;
+
+        if let Some(launcher) = handle.get_webview_window("launcher") {
+            if launcher.is_visible().unwrap_or(false) {
+                let _ = launcher.hide();
+                let _ = tauri::async_runtime::spawn_blocking(|| {
+                    std::thread::sleep(Duration::from_millis(80));
+                })
+                .await;
+            }
+        }
+
+        match capture_region_png_with_bytes().await {
+            Ok(Some((shot, bytes))) => {
+                copy_png_bytes_to_clipboard(&handle, &bytes);
+                *handle.state::<PendingScreenshot>().0.lock().unwrap() = Some(shot.clone());
+                let show_handle = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    if let Err(error) = show_launcher(&show_handle) {
+                        eprintln!("Could not show launcher after screenshot: {error}");
+                    }
+                    if let Some(launcher) = show_handle.get_webview_window("launcher") {
+                        let _ = launcher.emit_to("launcher", "launcher-screenshot-captured", shot);
+                    }
+                });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("Global screenshot failed: {error}");
+            }
+        }
+    });
+}
+
 #[tauri::command]
-async fn capture_screen_region(
-    window: WebviewWindow,
-) -> Result<Option<CapturedScreenshot>, String> {
-    if !matches!(
-        window.label(),
-        "launcher" | AGENT_WORKSPACE_WINDOW_LABEL | DESKTOP_PET_WINDOW_LABEL
-    ) {
-        return Err("当前窗口不支持发起区域截屏。".into());
+fn take_pending_screenshot(window: WebviewWindow) -> Option<CapturedScreenshot> {
+    if window.label() != "launcher" {
+        return None;
     }
-    let was_launcher = window.label() == "launcher" && window.is_visible().unwrap_or(false);
-    if was_launcher {
-        let _ = window.hide();
-        let _ = tauri::async_runtime::spawn_blocking(|| {
-            std::thread::sleep(Duration::from_millis(80));
-        })
-        .await;
-    }
-    let result = capture_region_png().await;
-    if was_launcher {
-        let _ = show_launcher(window.app_handle());
-    }
-    result
+    window
+        .state::<PendingScreenshot>()
+        .0
+        .lock()
+        .unwrap()
+        .take()
 }
 
 #[tauri::command]
@@ -2030,6 +2088,8 @@ pub fn run() {
         .manage(LauncherSuspended::default())
         .manage(geometry::LauncherGeometry::default())
         .manage(shortcut::LauncherShortcut::default())
+        .manage(shortcut::ScreenshotShortcut::default())
+        .manage(PendingScreenshot::default())
         .manage(ContextPanel::default())
         .manage(CommandPreferenceStore::default())
         .manage(LauncherContext::default())
@@ -2053,8 +2113,12 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    if event.state() == ShortcutState::Pressed && shortcut::matches(app, shortcut) {
-                        request_show(app);
+                    if event.state() == ShortcutState::Pressed {
+                        if shortcut::matches(app, shortcut) {
+                            request_show(app);
+                        } else if shortcut::matches_screenshot(app, shortcut) {
+                            request_global_screenshot(app);
+                        }
                     }
                 })
                 .build(),
@@ -2086,6 +2150,9 @@ pub fn run() {
             shortcut::shortcut_ready,
             shortcut::launcher_shortcut_settings,
             shortcut::set_launcher_shortcut,
+            shortcut::screenshot_shortcut_settings,
+            shortcut::set_screenshot_shortcut,
+            take_pending_screenshot,
             dismiss_launcher,
             resize_launcher,
             launch_app,
@@ -2105,7 +2172,6 @@ pub fn run() {
             pinned::set_pinned_always_on_top,
             dismiss_context,
             context_replace_selection,
-            capture_screen_region,
             voice_dictation_start,
             voice_dictation_stop,
             focus_context_detail,
@@ -2287,7 +2353,7 @@ pub fn run() {
                 None::<&str>,
             )?;
             let open = MenuItem::with_id(app, "open", "唤出闪派指令框", true, None::<&str>)?;
-            let capture_item = MenuItem::with_id(app, "capture-region", "框选截屏提问", true, None::<&str>)?;
+            let capture_item = MenuItem::with_id(app, "capture-region", "全局框选截屏", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Keyline 设置…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 Keyline", true, None::<&str>)?;
             let menu = Menu::with_items(
@@ -2318,25 +2384,7 @@ pub fn run() {
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => request_show(app),
-                    "capture-region" => {
-                        let handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Ok(Some(shot)) = capture_region_png().await {
-                                let target = serde_json::json!({
-                                    "section": "chat",
-                                    "attachments": [{
-                                        "id": format!("shot-{}", uuid::Uuid::new_v4()),
-                                        "name": shot.name,
-                                        "type": shot.mime_type,
-                                        "base64": shot.base64,
-                                    }]
-                                });
-                                if let Err(error) = agent_workspace_open(handle, Some(target)).await {
-                                    eprintln!("Could not open workspace with screenshot: {error}");
-                                }
-                            }
-                        });
-                    }
+                    "capture-region" => request_global_screenshot(app),
                     "tray-status" => {
                         let target = {
                             let state = app.state::<TrayLiveMenu>();
