@@ -1265,6 +1265,46 @@ pub(crate) async fn agent_pick_directory(
 }
 
 #[tauri::command]
+pub(crate) async fn agent_runtime_pick_executable(
+    window: WebviewWindow,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    if !matches!(
+        window.label(),
+        "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    ) {
+        return Err("请在设置中选择本地引擎路径。".into());
+    }
+    let app = window.app_handle().clone();
+    let dialog_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 120)
+        .unwrap_or("选择引擎可执行文件")
+        .to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _dialog = app.state::<files::FileSaveState>().begin(window.label())?;
+        let selected = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title(&dialog_title)
+            .blocking_pick_file();
+        let Some(file) = selected else {
+            return Ok(None);
+        };
+        let path = file.into_path().map_err(|_| "请选择本地可执行文件。")?;
+        let info = fs::metadata(&path).map_err(|_| "无法读取所选文件。")?;
+        if !info.is_file() {
+            return Err("请选择可执行文件而不是文件夹。".into());
+        }
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|_| "无法打开文件选择窗口。")?
+}
+
+#[tauri::command]
 pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> Reply {
     let app = launcher_only(&window)?;
     request.validate()?;
