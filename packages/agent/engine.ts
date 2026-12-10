@@ -64,6 +64,11 @@ import { capabilityEvidenceScope, extensionInventoryEvidence, extensionList, has
 import { BACKGROUND_TASK_LOOKUP, BACKGROUND_TASK_SCHEDULE, BACKGROUND_TASK_START, BUILTIN_NAMES, CAPABILITY_OVERVIEW, EXTENSION_LIST, EXTENSION_USE, HISTORY_SEARCH, MEMORY_MANAGE, MEMORY_READ, MEMORY_SEARCH, REFERENCE_READ, TOOL_CATALOG, WEB_READ, WEB_SEARCH_TOOL_NAME } from "./tool-names.ts";
 import { routeWork } from "./work-routing.ts";
 import { selectBestOwnerLocally, selectTaskOwnerWithModel, type TaskRoutingDecision } from "./task-router.ts";
+import {
+  MEMORY_UPDATES_FILENAME,
+  applyCliMemoryUpdatesFile,
+  buildUnifiedMemoryPrompt,
+} from "./unified-memory.ts";
 import { comparisonReferences, resolveTopic, type TopicReference } from "./topic-resolution.ts";
 
 type HostCall = (method: string, args: object) => Promise<unknown>;
@@ -2497,7 +2502,17 @@ export class AgentEngine {
       const capabilityGuidance = this.buildBoundCapabilitiesPrompt(agent, syncedSkills, extraMcpServers);
       const extMeta = this.externalRunMeta.get(runId);
       const externalLink = extMeta?.externalLink ?? this.store.connectors.findChannelLinkByChannelId(channel.id);
-      const connectorGuidance = this.connectorPromptLines(extMeta ?? (externalLink ? { trustScope: "owner", externalLink } : undefined));
+      const effectiveTrustScope: ConnectorTrustScope = extMeta?.trustScope ?? "owner";
+      const connectorGuidance = this.connectorPromptLines(extMeta ?? (externalLink ? { trustScope: effectiveTrustScope, externalLink } : undefined));
+      const memoryUpdatesPath = join(executionWorkspace.taskDir, MEMORY_UPDATES_FILENAME);
+      const unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
+        agent,
+        provider,
+        channelId: channel.id,
+        trustScope: effectiveTrustScope,
+        memories: this.store.listMemory(),
+        memoryUpdatesPath,
+      });
       const briefLines = [
         `# Keyline Task Brief`,
         `- Channel: ${channel.title} (${channel.id}, ${channel.kind})`,
@@ -2509,6 +2524,7 @@ export class AgentEngine {
         ...(sharedDir ? [`- Shared Matter Directory: ${sharedDir} (read/write files shared across all subtasks & sibling experts on this Matter; use artifact_materialize with scope="shared" or scope="cwd" to save any binary/ZIP attachments directly to disk)`] : []),
         ...(agent.systemPrompt.trim() ? [`\n## Role Instructions\n${agent.systemPrompt.trim()}`] : []),
         ...(capabilityGuidance.length ? [`\n## Bound Capabilities\n${capabilityGuidance.join("\n\n")}`] : []),
+        ...(unifiedMemoryGuidance.length ? [`\n## Unified Long-Term Memory\n${unifiedMemoryGuidance.join("\n")}`] : []),
         ...(connectorGuidance.length ? [`\n## External Platform Context\n${connectorGuidance.join("\n")}`] : []),
         ...(v2Guidance.length ? [`\n## Keyline Team Protocol\n${v2Guidance.join("\n")}`] : []),
         `\n## Request\n${request.text}`,
@@ -2591,7 +2607,13 @@ export class AgentEngine {
         cwd: executionWorkspace.cwd,
         ...(orgSharedDir ? { orgSharedDir } : {}),
         prompt: request.text,
-        systemContext: [agent.systemPrompt, ...capabilityGuidance, ...v2Guidance].filter(Boolean).join("\n\n"),
+        systemContext: [
+          agent.systemPrompt,
+          ...capabilityGuidance,
+          ...unifiedMemoryGuidance,
+          ...connectorGuidance,
+          ...v2Guidance,
+        ].filter(Boolean).join("\n\n"),
         attachments: submission.artifacts,
         resumeSessionId: resumeSession?.externalSessionId,
         mcpEndpoint,
@@ -2701,6 +2723,20 @@ export class AgentEngine {
       // Auto-collect any deliverable files placed in taskDir/outputs/
       collectOutputArtifacts(executionWorkspace.outputsDir, (name, mimeType, bytes) =>
         this.store.putArtifact(runId, name, mimeType, bytes));
+
+      // Sync optional file-based memory updates written by non-MCP CLI engines
+      if (status === "completed" && !active.stopRequested) {
+        const memSync = applyCliMemoryUpdatesFile({
+          filePath: memoryUpdatesPath,
+          agent,
+          channelId: channel.id,
+          trustScope: effectiveTrustScope,
+          store: this.store,
+        });
+        if (memSync.applied > 0 || memSync.forgotten > 0 || memSync.rejected > 0) {
+          this.store.event(runId, "memory_sync", { source: "cli_file", ...memSync });
+        }
+      }
     } catch (error) {
       if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
         status = "interrupted";

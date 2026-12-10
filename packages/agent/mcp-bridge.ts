@@ -17,6 +17,11 @@ import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
 import type { AgentStore } from "./store.ts";
 import { selectBestOwnerLocally } from "./task-router.ts";
 import {
+  resolveForgettableMemoryScopes,
+  resolveReadableMemoryScopes,
+  resolveWritableMemoryScope,
+} from "./unified-memory.ts";
+import {
   ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
   syncAgentSkillsToWorkspace,
 } from "./workspace-isolation.ts";
@@ -631,20 +636,35 @@ export class LocalMcpBridge {
 
     const trustScope = grant.externalTrustScope ?? "owner";
     if (policy.memoryWrite && trustScope === "owner") {
-      tools.push({
-        name: "memory_propose",
-        description: "Save or update a reusable preference or fact in this agent's private scope or channel scope.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            scope: { type: "string", enum: ["agent", "channel", "global"] },
-            key: { type: "string" },
-            value: { type: "string" },
+      tools.push(
+        {
+          name: "memory_propose",
+          description: "Save or update a reusable user preference, project path, workflow habit, or durable fact in Keyline's unified cross-engine / cross-channel memory (global, agent-private, or channel scope). Reusing an existing key updates it in place.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              scope: { type: "string", enum: ["agent", "channel", "global"] },
+              key: { type: "string" },
+              value: { type: "string" },
+            },
+            required: ["key", "value"],
+            additionalProperties: false,
           },
-          required: ["key", "value"],
-          additionalProperties: false,
         },
-      });
+        {
+          name: "memory_forget",
+          description: "Delete/forget an outdated or user-retracted entry from Keyline's unified long-term memory.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              scope: { type: "string", enum: ["agent", "channel", "global"] },
+              key: { type: "string" },
+            },
+            required: ["key"],
+            additionalProperties: false,
+          },
+        },
+      );
     }
 
     const hasExternalScope = Boolean(grant.externalLink)
@@ -1477,8 +1497,11 @@ export class LocalMcpBridge {
 
       case "memory_search": {
         const query = String(args.query ?? "").trim().toLowerCase();
-        const allowedScopes = new Set<string>([`agent:${grant.agentId}`, `channel:${grant.channelId}`]);
-        if (grant.agent.memoryMode !== "private_only") allowedScopes.add("global");
+        const allowedScopes = resolveReadableMemoryScopes(
+          grant.agent,
+          grant.channelId,
+          grant.externalTrustScope ?? "owner",
+        );
         const items = this.store.listMemory().filter((item) => {
           if (!allowedScopes.has(item.scope)) return false;
           if (!query) return true;
@@ -1488,18 +1511,42 @@ export class LocalMcpBridge {
       }
 
       case "memory_propose": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("外部非本人会话禁止自动写入长期记忆。");
-        }
         const key = String(args.key ?? "").trim();
         const value = String(args.value ?? "").trim();
         if (!key || !value) throw new Error("记忆名称和内容不能为空。");
         if (CREDENTIAL_IN_MEMORY.test(`${key}\n${value}`)) throw new Error("凭据不能保存到长期记忆。");
-        const scopeChoice = args.scope === "channel" ? `channel:${grant.channelId}`
-          : args.scope === "global" && grant.agent.memoryMode === "shared_global" ? "global"
-          : `agent:${grant.agentId}`;
-        const saved = this.store.memoryUpdate(scopeChoice, key, boundText(value, 900), `agent:${grant.agentId}`);
-        return saved.record;
+        const target = resolveWritableMemoryScope(
+          grant.agent,
+          grant.channelId,
+          args.scope,
+          grant.externalTrustScope ?? "owner",
+        );
+        if (!target.allowed) throw new Error(target.reason);
+        const saved = this.store.memoryUpdate(target.scope, key, boundText(value, 900), `agent:${grant.agentId}`);
+        return {
+          ...saved.record,
+          ...(target.downgradedFromGlobal
+            ? { note: "当前伙伴为读全局写私有模式，已自动保存到该伙伴的统一私有记忆。" }
+            : {}),
+        };
+      }
+
+      case "memory_forget": {
+        const key = String(args.key ?? "").trim();
+        if (!key) throw new Error("请提供要遗忘的记忆名称（key）。");
+        const target = resolveForgettableMemoryScopes(
+          grant.agent,
+          grant.channelId,
+          args.scope,
+          grant.externalTrustScope ?? "owner",
+        );
+        if (!target.allowed) throw new Error(target.reason);
+        for (const scope of target.scopes) {
+          if (this.store.memoryDelete(scope, key)) {
+            return { forgotten: true, scope, key };
+          }
+        }
+        return { forgotten: false, scopesChecked: target.scopes, key };
       }
 
       case "partner_list_channel_threads": {
