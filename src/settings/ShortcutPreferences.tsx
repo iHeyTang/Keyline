@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ShortcutKeys } from "../shared/ShortcutKeys";
+import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
+import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { Button, Switch } from "../../packages/ui/index.js";
 import { SettingsGroup, SettingsHeading, SettingsRow, SettingsSelect } from "./controls";
 
@@ -102,7 +104,8 @@ export function ShortcutPreferences() {
   shotEditingRef.current = shotEditing;
 
   const { settings, draft } = form ?? {};
-  const isMac = navigator.platform.toLowerCase().includes("mac");
+  const caps = usePlatformCapabilities();
+  const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
 
   useEffect(() => {
     let mounted = true;
@@ -385,11 +388,17 @@ export function ShortcutPreferences() {
             )}
           </SettingsRow>
 
-          {shotSettings && (
+          {isMac && settings.fallback && settings.binding.kind === "doubleCommand" && (
+            <div style={{ padding: "8px 14px 4px" }}>
+              <PermissionPromptBanner kind="input_monitoring" />
+            </div>
+          )}
+
+          {shotSettings && caps.screenshotOverlay && (
             <SettingsRow
               className="shortcut-settings-row"
               label="全局框选截屏"
-              tooltip="在任意应用中随时框选截屏，自动写入系统剪贴板并带入闪派框提问。"
+              tooltip="在任意应用中随时框选截屏，可即时悬浮提问、提取文字或一键复制到剪贴板。"
               description={shotSettings.enabled && !shotSettings.ready
                 ? "快捷键被其他应用占用，请点击编辑更换组合键。"
                 : undefined}

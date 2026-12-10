@@ -19,6 +19,7 @@ import {
 import { DocumentSidebar, formatRelativeDay, getVisibleDocStatusMeta } from "./DocumentSidebar";
 import { MATTER_PHASE_META } from "./PaperclipViews";
 import { PartnerMemoryPanel } from "./PartnerMemoryPanel";
+import { revealInFileManagerLabel } from "./runtime-provider-picker";
 
 export type WorkspaceSidebarTab = "files" | "tasks" | "memory";
 
@@ -1087,7 +1088,7 @@ export function WorkspaceSidebar({
             </p>
             <div className="pp-ws-empty-actions">
               <Button variant="glass" size="small" onClick={() => { void revealInFinder(subpath || undefined); }}>
-                在访达中打开
+                {revealInFileManagerLabel()}
               </Button>
               {!subpath && sharedEntries.length > 0 && (
                 <Button variant="text" size="small" onClick={() => selectFileFilter("all")}>
@@ -1129,12 +1130,12 @@ export function WorkspaceSidebar({
                     </span>
                   </button>
                   <div className="pp-ws-row-trail">
-                    <Tooltip content="在访达中显示" placement="down" renderAnchor={(props) => (
+                    <Tooltip content={revealInFileManagerLabel()} placement="down" renderAnchor={(props) => (
                       <button
                         {...props}
                         type="button"
                         className="pp-ws-row-action"
-                        aria-label={`在访达中显示 ${entry.name}`}
+                        aria-label={`${revealInFileManagerLabel()} ${entry.name}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           void revealInFinder(entry.relativePath);

@@ -8,6 +8,7 @@ import { MofliAvatarEditor } from "../panels/MofliAvatarEditor";
 import { SettingsInfoTip } from "./controls";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { fetchSystemPermissions } from "../shared/system-permissions";
+import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import {
   MOFLI_PRESET_OPTIONS,
   getMofliRegistry,
@@ -35,7 +36,8 @@ export function resolveDesktopPetMofli(mofli?: AgentMofliConfig | null): PetConf
   return defaultDesktopPetMofli();
 }
 
-export function DesktopPetSettings() {
+export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotifications?: () => void } = {}) {
+  const caps = usePlatformCapabilities();
   const [settings, setSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
     showOnStartup: false,
@@ -202,43 +204,54 @@ export function DesktopPetSettings() {
               <SettingsInfoTip content="任务交付完成、出现待拍板审批或收到紧急外部消息时，在后台发送系统横幅通知，点击可直达对应界面。" />
             </div>
             <div className="pp-set-control" style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-              <Button
-                variant="glass"
-                size="small"
-                disabled={!notificationsEnabled || testingNotify}
-                onClick={() => {
-                  setTestingNotify(true);
-                  void invoke("desktop_notification_test")
-                    .then(() => {
-                      setStatusNotice("已发送测试通知");
-                      window.setTimeout(() => {
-                        setStatusNotice((curr) => (curr === "已发送测试通知" ? "" : curr));
-                      }, 2200);
-                    })
-                    .catch((failure) => setError(typeof failure === "string" ? failure : "发送测试通知失败。"))
-                    .finally(() => setTestingNotify(false));
-                }}
-              >
-                {testingNotify ? "发送中…" : "测试通知"}
-              </Button>
-              <Switch
-                id="desktop-notifications-enabled"
-                checked={notificationsEnabled}
-                aria-label="系统通知提醒"
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  setNotificationsEnabled(next);
-                  void invoke<{ enabled: boolean }>("desktop_notification_set_enabled", { enabled: next })
-                    .then((saved) => {
-                      if (saved) setNotificationsEnabled(saved.enabled);
-                      setStatusNotice(next ? "已开启系统通知" : "已关闭系统通知");
-                      window.setTimeout(() => {
-                        setStatusNotice((curr) => (curr === (next ? "已开启系统通知" : "已关闭系统通知") ? "" : curr));
-                      }, 1800);
-                    })
-                    .catch((failure) => setError(typeof failure === "string" ? failure : "保存通知设置失败。"));
-                }}
-              />
+              {caps.nativeNotifications ? (
+                <>
+                  <Button
+                    variant="glass"
+                    size="small"
+                    disabled={!notificationsEnabled || testingNotify}
+                    onClick={() => {
+                      setTestingNotify(true);
+                      void invoke("desktop_notification_test")
+                        .then(() => {
+                          setStatusNotice("已发送测试通知");
+                          window.setTimeout(() => {
+                            setStatusNotice((curr) => (curr === "已发送测试通知" ? "" : curr));
+                          }, 2200);
+                        })
+                        .catch((failure) => setError(typeof failure === "string" ? failure : "发送测试通知失败。"))
+                        .finally(() => setTestingNotify(false));
+                    }}
+                  >
+                    {testingNotify ? "发送中…" : "测试通知"}
+                  </Button>
+                  <Switch
+                    id="desktop-notifications-enabled"
+                    checked={notificationsEnabled}
+                    aria-label="系统通知提醒"
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setNotificationsEnabled(next);
+                      void invoke<{ enabled: boolean }>("desktop_notification_set_enabled", { enabled: next })
+                        .then((saved) => {
+                          if (saved) setNotificationsEnabled(saved.enabled);
+                          setStatusNotice(next ? "已开启系统通知" : "已关闭系统通知");
+                          window.setTimeout(() => {
+                            setStatusNotice((curr) => (curr === (next ? "已开启系统通知" : "已关闭系统通知") ? "" : curr));
+                          }, 1800);
+                        })
+                        .catch((failure) => setError(typeof failure === "string" ? failure : "保存通知设置失败。"));
+                    }}
+                  />
+                </>
+              ) : (
+                <span className="pp-set-hint">当前平台暂未提供原生横幅通知</span>
+              )}
+              {onOpenNotifications && (
+                <Button variant="text" size="small" onClick={onOpenNotifications}>
+                  详细设置 →
+                </Button>
+              )}
             </div>
           </div>
 

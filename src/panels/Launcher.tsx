@@ -18,7 +18,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import type {
-  AgentProfile, ApprovalRequest, Channel, QuickAction, RuntimeProviderRecord, ToolRegistryRecord,
+  AgentProfile, ApprovalRequest, Channel, Organization, QuickAction, RuntimeProviderRecord, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import {
   findTrailingMentionQuery,
@@ -46,6 +46,8 @@ import "./launcher.css";
 type DispatchMode = "task" | "peek" | "chat";
 
 interface DispatchOverview {
+  organizations?: Organization[];
+  activeOrgId?: string | null;
   channels: Channel[];
   agents: AgentProfile[];
   secretaryAgentId?: string;
@@ -93,6 +95,8 @@ interface DroppedFilePayload {
 interface QuickStreamEvent {
   streamId: string;
   actionId?: string;
+  agentId?: string;
+  agentName?: string;
   type: "delta" | "done" | "error" | "aborted";
   delta?: string;
   text?: string;
@@ -103,6 +107,8 @@ interface QuickPeekState {
   streamId: string;
   title: string;
   actionId: string;
+  agentId?: string;
+  agentName?: string;
   prompt: string;
   displayPrompt: string;
   status: "running" | "streaming" | "done" | "error";
@@ -111,6 +117,8 @@ interface QuickPeekState {
   copied?: boolean;
   savedNote?: boolean;
 }
+
+const LAUNCHER_PEEK_TWEAK_CHIPS = ["更精简", "展开细节", "转成清单", "翻译成英文"] as const;
 
 interface QuickChipSpec {
   id: string;
@@ -489,9 +497,13 @@ export function Launcher() {
       listen("agent-event", scheduleOverviewRefresh).then(keep),
       listen<QuickStreamEvent>("quick-stream", ({ payload }) => {
         if (!mounted || !payload?.streamId || payload.streamId !== activeStreamIdRef.current) return;
+        const agentPatch = {
+          ...(payload.agentId ? { agentId: payload.agentId } : {}),
+          ...(payload.agentName ? { agentName: payload.agentName } : {}),
+        };
         if (payload.type === "delta" && typeof payload.text === "string") {
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, status: "streaming", output: payload.text!, copied: false, savedNote: false }
+            ? { ...prev, ...agentPatch, status: "streaming", output: payload.text!, copied: false, savedNote: false }
             : prev));
           requestAnimationFrame(() => {
             const el = peekBodyRef.current;
@@ -502,19 +514,19 @@ export function Launcher() {
         } else if (payload.type === "done" && typeof payload.text === "string") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, status: "done", output: payload.text!.trim() || prev.output || "未生成可用内容。" }
+            ? { ...prev, ...agentPatch, status: "done", output: payload.text!.trim() || prev.output || "未生成可用内容。" }
             : prev));
         } else if (payload.type === "aborted") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => {
             if (!prev || prev.streamId !== payload.streamId) return prev;
             const partial = payload.text?.trim() || prev.output;
-            return partial ? { ...prev, status: "done", output: partial } : null;
+            return partial ? { ...prev, ...agentPatch, status: "done", output: partial } : null;
           });
         } else if (payload.type === "error") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, status: "error", output: payload.error || "快答失败，请重试。" }
+            ? { ...prev, ...agentPatch, status: "error", output: payload.error || "快答失败，请重试。" }
             : prev));
         }
       }).then(keep),
@@ -1015,12 +1027,12 @@ export function Launcher() {
     setText("");
 
     try {
-      const res = await invoke<{ result: string; aborted?: boolean }>("agent_workspace_rpc", {
+      const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
         method: "context_quick_run",
         args: {
           streamId,
           actionId: opts.actionId,
-          ...(opts.agentId ? { agentId: opts.agentId } : {}),
+          ...(opts.agentId ?? prevPeek?.agentId ? { agentId: opts.agentId ?? prevPeek?.agentId } : {}),
           ...(prevPeek
             ? {
                 text: prevPeek.prompt || "请处理附带内容。",
@@ -1043,6 +1055,8 @@ export function Launcher() {
       setQuickPeek((prev) => (prev && prev.streamId === streamId
         ? {
             ...prev,
+            ...(res?.agentId ? { agentId: res.agentId } : {}),
+            ...(res?.agentName ? { agentName: res.agentName } : {}),
             status: "done",
             output: res?.result?.trim() || prev.output || "未生成可用内容。",
             history: opts.isFollowUp
@@ -1273,7 +1287,7 @@ export function Launcher() {
     const handoffText = `${promptLine}【闪派快答结果（${quickPeek.title}）】\n${quickPeek.output}\n\n请基于以上内容继续帮我深化或展开。`;
     await openDesk({
       section: "chat",
-      ...(selectedTarget.agentId ? { agentId: selectedTarget.agentId } : {}),
+      ...(selectedTarget.agentId ?? quickPeek.agentId ? { agentId: selectedTarget.agentId ?? quickPeek.agentId } : {}),
       draftText: handoffText,
       sendImmediately: false,
       ...(attachments.length > 0
@@ -1287,6 +1301,41 @@ export function Launcher() {
           }
         : {}),
     });
+  };
+
+  const handleDispatchPeekAsTask = async () => {
+    if (!quickPeek || busy) return;
+    const promptLine = quickPeek.prompt ? `原始需求：${quickPeek.prompt}\n\n` : "";
+    const body = `${promptLine}【闪派快答草稿】\n${quickPeek.output}\n\n请基于以上内容作为正式后台任务继续推进并交付完整结果。`;
+    const targetAgentId = selectedTarget.agentId ?? quickPeek.agentId;
+    await dispatchPayload({
+      body,
+      targetMode: "task",
+      agentId: targetAgentId,
+      channelId: selectedTarget.channelId,
+      label: selectedTarget.label ?? quickPeek.agentName ?? "伙伴",
+      explicit: Boolean(targetAgentId),
+      forceOpenDesk: false,
+    });
+  };
+
+  const handleCycleOrganization = async () => {
+    const orgs = overview?.organizations ?? [];
+    if (orgs.length < 2) return;
+    const currentIdx = orgs.findIndex((o) => o.id === overview?.activeOrgId);
+    const nextOrg = orgs[(currentIdx + 1) % orgs.length];
+    if (!nextOrg) return;
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "organization_set_active",
+        args: { orgId: nextOrg.id },
+      });
+      setSelectedTarget({});
+      setFeedback({ tone: "ok", text: `已切换组织：${nextOrg.name}` });
+      await refreshOverview();
+    } catch {
+      // ignore
+    }
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLInputElement>) => {
@@ -1400,6 +1449,20 @@ export function Launcher() {
     if (mod && event.key === ",") {
       event.preventDefault();
       void openDesk({ section: "settings" });
+      return;
+    }
+    if (
+      mod
+      && event.key.toLowerCase() === "c"
+      && quickPeek?.status === "done"
+      && quickPeek.output
+      && !text
+      && !window.getSelection()?.toString()
+    ) {
+      event.preventDefault();
+      void invoke("copy_text", { text: quickPeek.output })
+        .then(() => setQuickPeek((prev) => (prev ? { ...prev, copied: true } : prev)))
+        .catch(() => {});
       return;
     }
     if (pickerOpen) {
@@ -1799,8 +1862,10 @@ export function Launcher() {
       {quickPeek && !pendingPlaybookVars && (
         <section ref={peekBodyRef} className="dispatch-peek-canvas" aria-label={quickPeek.title}>
           <div ref={peekInnerRef} className="dispatch-peek-inner">
-            {quickPeek.displayPrompt && (
-              <div className="dispatch-peek-eyebrow">{quickPeek.displayPrompt}</div>
+            {(quickPeek.displayPrompt || quickPeek.agentName) && (
+              <div className="dispatch-peek-eyebrow">
+                {quickPeek.agentName ? `${quickPeek.agentName} · ` : ""}{quickPeek.displayPrompt}
+              </div>
             )}
             {quickPeek.status === "running" && !quickPeek.output ? (
               <div className="dispatch-peek-loading" role="status">
@@ -1810,12 +1875,38 @@ export function Launcher() {
             ) : quickPeek.status === "error" ? (
               <div className="dispatch-peek-error">{quickPeek.output}</div>
             ) : (
-              <div className="dispatch-peek-md" data-streaming={quickPeek.status === "streaming" || undefined}>
-                <Markdown remarkPlugins={[remarkGfm]}>
-                  {quickPeek.status === "streaming" ? remend(quickPeek.output) : quickPeek.output}
-                </Markdown>
-                {quickPeek.status === "streaming" && <span className="dispatch-peek-cursor" aria-hidden="true" />}
-              </div>
+              <>
+                <div className="dispatch-peek-md" data-streaming={quickPeek.status === "streaming" || undefined}>
+                  <Markdown remarkPlugins={[remarkGfm]}>
+                    {quickPeek.status === "streaming" ? remend(quickPeek.output) : quickPeek.output}
+                  </Markdown>
+                  {quickPeek.status === "streaming" && <span className="dispatch-peek-cursor" aria-hidden="true" />}
+                </div>
+                {quickPeek.status === "done" && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }} role="group" aria-label="快捷微调">
+                    {LAUNCHER_PEEK_TWEAK_CHIPS.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        className="dispatch-peek-ghost-btn"
+                        style={{ fontSize: 11.5, padding: "2px 9px" }}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          void runQuickPeek({
+                            title: quickPeek.title,
+                            actionId: quickPeek.actionId,
+                            agentId: quickPeek.agentId,
+                            prompt: chip,
+                            isFollowUp: true,
+                          });
+                        }}
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </div>
         </section>
@@ -2032,6 +2123,14 @@ export function Launcher() {
                         </svg>
                         <span>{quickPeek.savedNote ? "已存笔记" : "存入笔记"}</span>
                       </button>
+                      <button
+                        type="button"
+                        className="dispatch-peek-ghost-btn"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => { void handleDispatchPeekAsTask(); }}
+                      >
+                        <span>转后台任务</span>
+                      </button>
                     </>
                   )}
                   <button
@@ -2120,6 +2219,31 @@ export function Launcher() {
         </div>
 
         <div className="dispatch-footer-right">
+          {overview && overview.agents.length === 0 && (
+            <button
+              type="button"
+              className="dispatch-live-pill"
+              data-urgent="true"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { void openDesk({ section: "chat" }); }}
+            >
+              <span>尚未创建伙伴 · 点击前往引导 →</span>
+            </button>
+          )}
+          {(overview?.organizations?.length ?? 0) > 1 && (() => {
+            const activeOrg = overview?.organizations?.find((o) => o.id === overview?.activeOrgId) ?? overview?.organizations?.[0];
+            return activeOrg ? (
+              <button
+                type="button"
+                className="dispatch-peek-ghost-btn"
+                title={`当前组织：${activeOrg.name}（点击切换下一个组织）`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { void handleCycleOrganization(); }}
+              >
+                <span>{activeOrg.name}</span>
+              </button>
+            ) : null;
+          })()}
           {(activeRuns > 0 || pendingApprovals > 0) && (
             <button
               type="button"

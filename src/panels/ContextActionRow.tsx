@@ -31,8 +31,8 @@ export function ContextActionRow({ id, index, title, detail, source, feedback, i
     {onOpenInLauncher && <div className="context-action-trailing" data-active={active && launcherActive}>
       {caption}
       <Button variant="text" size="small" className="context-action-launcher" data-choice={id} data-part="launcher"
-        disabled={disabled} aria-label={`在主面板打开：${title}`} onFocus={() => onFocus(id, true)} onClick={onOpenInLauncher}>
-        <span>主面板</span><OpenInLauncherIcon size={14} />
+        disabled={disabled} aria-label={`进指挥台编辑：${title}`} onFocus={() => onFocus(id, true)} onClick={onOpenInLauncher}>
+        <span>进指挥台编辑</span><OpenInLauncherIcon size={14} />
       </Button>
     </div>}
   </div>;

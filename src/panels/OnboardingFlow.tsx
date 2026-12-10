@@ -1,6 +1,8 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
+import { RUNTIME_CATALOG_BY_PRESET, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RuntimeModelSelect } from "./RuntimeModelSelect";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -10,14 +12,22 @@ import {
   isExternalRuntimeProvider,
   isRuntimeProviderReady,
   providerDisplayLabel,
+  providerSupportsMcp,
+  revealInFileManagerLabel,
+  runtimeCapabilityBadges,
   selectVisibleRuntimeProviders,
   type RuntimePickerFilterMode,
 } from "./runtime-provider-picker";
 import type {
   AgentProfile,
   Organization,
+  RuntimeInstallJob,
+  RuntimeLoginJob,
+  RuntimePreset,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
+
+const STARTER_RECOMMENDED_PRESETS: readonly RuntimePreset[] = ["codex", "claude", "qwen", "doubao"];
 
 export const ORG_COLORS = [
   { hex: "#18191c", label: "墨黑" },
@@ -530,6 +540,7 @@ export function FirstAgentOnboardingStage({
   error,
   onSelectOrg,
   onEditCurrentOrg,
+  onOpenSettings,
   onDiscoverRuntimes,
   onCreateAgent,
 }: {
@@ -541,6 +552,7 @@ export function FirstAgentOnboardingStage({
   error?: string;
   onSelectOrg?: (orgId: string) => void;
   onEditCurrentOrg?: (org: Organization) => void;
+  onOpenSettings?: () => void;
   onDiscoverRuntimes: () => Promise<void> | void;
   onCreateAgent: (payload: FirstAgentPayload) => Promise<void> | void;
 }) {
@@ -560,8 +572,112 @@ export function FirstAgentOnboardingStage({
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
   const [enginePickerOpen, setEnginePickerOpen] = useState(false);
   const [modelByProvider, setModelByProvider] = useState<Record<string, string>>({});
+  const [installJob, setInstallJob] = useState<RuntimeInstallJob | null>(null);
+  const [loginJob, setLoginJob] = useState<RuntimeLoginJob | null>(null);
+  const [lifecycleError, setLifecycleError] = useState("");
+  const openedAuthUrlRef = useRef("");
   const orgMenuRef = useRef<HTMLDivElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
+
+  const recommendedStarters = useMemo(
+    () => STARTER_RECOMMENDED_PRESETS
+      .map((preset) => RUNTIME_CATALOG_BY_PRESET.get(preset))
+      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry)),
+    [],
+  );
+
+  useEffect(() => {
+    if (!installJob || installJob.status !== "running") return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void invoke<RuntimeInstallJob | null>("agent_workspace_rpc", {
+        method: "runtime_install_status",
+        args: { jobId: installJob.jobId },
+      }).then((next) => {
+        if (!active || !next) return;
+        setInstallJob(next);
+        if (next.status === "succeeded") {
+          setProviderId(next.providerId);
+          void onDiscoverRuntimes();
+        }
+      }).catch(() => {});
+    }, 900);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [installJob?.jobId, installJob?.status, onDiscoverRuntimes]);
+
+  useEffect(() => {
+    if (!loginJob || loginJob.status !== "running") return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void invoke<RuntimeLoginJob | null>("agent_workspace_rpc", {
+        method: "runtime_login_status",
+        args: { jobId: loginJob.jobId },
+      }).then((next) => {
+        if (!active || !next) return;
+        setLoginJob(next);
+        if (next.authUrl && openedAuthUrlRef.current !== next.authUrl) {
+          openedAuthUrlRef.current = next.authUrl;
+          void invoke("agent_runtime_open_url", { url: next.authUrl }).catch(() => {});
+        }
+        if (next.status === "succeeded") {
+          void onDiscoverRuntimes();
+        }
+      }).catch(() => {});
+    }, 900);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [loginJob?.jobId, loginJob?.status, onDiscoverRuntimes]);
+
+  const startQuickInstall = async (preset: RuntimePreset) => {
+    setLifecycleError("");
+    try {
+      const started = await invoke<RuntimeInstallJob>("agent_workspace_rpc", {
+        method: "runtime_install_start",
+        args: { preset },
+      });
+      setInstallJob(started);
+      if (started.status === "succeeded") {
+        setProviderId(started.providerId);
+        void onDiscoverRuntimes();
+      }
+    } catch (failure) {
+      setLifecycleError(failure instanceof Error ? failure.message : String(failure));
+    }
+  };
+
+  const startQuickLogin = async (provider: RuntimeProviderRecord) => {
+    const entry = findRuntimeCatalogEntry(provider);
+    if (!entry) return;
+    setLifecycleError("");
+    openedAuthUrlRef.current = "";
+    const mode = entry.authSpec?.mode;
+    if (mode !== "browser_oauth" && mode !== "device_or_qr") {
+      if (onOpenSettings) {
+        onOpenSettings();
+      } else {
+        setLifecycleError(entry.authSpec?.hint || "请前往设置 → 执行引擎完成账号或 API Key 配置。");
+      }
+      return;
+    }
+    try {
+      const started = await invoke<RuntimeLoginJob>("agent_workspace_rpc", {
+        method: "runtime_login_start",
+        args: { preset: entry.preset },
+      });
+      setLoginJob(started);
+      if (started.authUrl && openedAuthUrlRef.current !== started.authUrl) {
+        openedAuthUrlRef.current = started.authUrl;
+        void invoke("agent_runtime_open_url", { url: started.authUrl }).catch(() => {});
+      }
+    } catch (failure) {
+      setLifecycleError(failure instanceof Error ? failure.message : String(failure));
+    }
+  };
 
   useEffect(() => {
     if (providerId && externalProviders.some((p) => p.id === providerId)) return;
@@ -620,8 +736,18 @@ export function FirstAgentOnboardingStage({
     ? (modelByProvider[selectedProvider.id] ?? "").trim()
     : "";
 
+  const selectedCatalogEntry = useMemo(
+    () => (selectedProvider ? findRuntimeCatalogEntry(selectedProvider) : undefined),
+    [selectedProvider],
+  );
+  const selectedCapabilities = useMemo(
+    () => runtimeCapabilityBadges(selectedProvider),
+    [selectedProvider],
+  );
+  const selectedReady = Boolean(selectedProvider?.available);
+
   const submit = () => {
-    if (!name.trim() || !selectedProvider || submitting) return;
+    if (!name.trim() || !selectedProvider || !selectedReady || submitting) return;
     void onCreateAgent({
       name: name.trim(),
       roleTitle: roleTitle.trim(),
@@ -855,8 +981,43 @@ export function FirstAgentOnboardingStage({
                 </button>
               </div>
               {visibleProviders.length === 0 ? (
-                <div className="pp-runtime-caption-text">
-                  未检测到本地 CLI 执行引擎（如 Codex、Claude Code、Gemini CLI）。请安装并登录后点击「重新检测」。
+                <div className="pp-runtime-caption-text" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <span>尚未检测到本地 CLI / ACP 引擎。可直接点下方一键安装推荐引擎，装好后自动亮灯可用：</span>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
+                    {recommendedStarters.map((entry) => {
+                      const installingThis = installJob?.status === "running" && installJob.preset === entry.preset;
+                      return (
+                        <div
+                          key={entry.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            padding: "8px 10px",
+                            borderRadius: 10,
+                            border: "1px solid var(--border-subtle, rgba(127,127,127,0.18))",
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 12.5, fontWeight: 600 }}>{entry.shortName}</div>
+                            <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                              {entry.vendor} · {entry.supportsMcp ? "支持 MCP" : "基础模式"}
+                            </div>
+                          </div>
+                          <Button
+                            variant="glass"
+                            size="small"
+                            type="button"
+                            disabled={installJob?.status === "running"}
+                            onClick={() => { void startQuickInstall(entry.preset); }}
+                          >
+                            {installingThis ? "安装中…" : "一键安装"}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               ) : (
                 <div
@@ -922,16 +1083,90 @@ export function FirstAgentOnboardingStage({
                 </div>
               )}
               {selectedProvider && (
-                <RuntimeModelSelect
-                  provider={selectedProvider}
-                  value={activeModel}
-                  statusHint={!selectedProvider.available ? "未检测到 CLI" : undefined}
-                  statusTone={!selectedProvider.available ? "warn" : undefined}
-                  onChange={(nextModel) => {
-                    setModelByProvider((prev) => ({ ...prev, [selectedProvider.id]: nextModel }));
-                  }}
-                />
+                <>
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 8 }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {selectedCapabilities.map((badge) => (
+                        <span
+                          key={badge.id}
+                          title={badge.tooltip}
+                          style={{
+                            fontSize: 11,
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                            border: "1px solid var(--border-subtle, rgba(127,127,127,0.22))",
+                            color: badge.supported ? "var(--ink)" : "var(--muted)",
+                            opacity: badge.supported ? 0.92 : 0.72,
+                          }}
+                        >
+                          {badge.supported ? "✓ " : "· "}{badge.label}
+                        </span>
+                      ))}
+                    </div>
+                    <div style={{ display: "inline-flex", gap: 6 }}>
+                      {!selectedProvider.available && selectedCatalogEntry && (
+                        <Button
+                          variant="glass"
+                          size="small"
+                          type="button"
+                          disabled={installJob?.status === "running"}
+                          onClick={() => { void startQuickInstall(selectedCatalogEntry.preset); }}
+                        >
+                          {installJob?.status === "running" && installJob.preset === selectedCatalogEntry.preset
+                            ? "正在安装…"
+                            : `一键安装 ${selectedCatalogEntry.shortName}`}
+                        </Button>
+                      )}
+                      {selectedProvider.available && selectedCatalogEntry?.authSpec && (
+                        <Button
+                          variant="text"
+                          size="small"
+                          type="button"
+                          disabled={loginJob?.status === "running"}
+                          onClick={() => { void startQuickLogin(selectedProvider); }}
+                        >
+                          {loginJob?.status === "running" ? "登录中…" : "检查 / 登录账号"}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {!providerSupportsMcp(selectedProvider) && (
+                    <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                      提示：{providerDisplayLabel(selectedProvider)} 暂不支持 MCP 注入，团队多伙伴协作、外部 MCP 和扩展工具会受限；如需完整协同建议选 Codex / Claude Code / OpenCode / DeepSeek Harness。
+                    </div>
+                  )}
+                  <RuntimeModelSelect
+                    provider={selectedProvider}
+                    value={activeModel}
+                    statusHint={!selectedProvider.available ? "未安装 — 请先一键安装或切换已就绪引擎" : undefined}
+                    statusTone={!selectedProvider.available ? "warn" : undefined}
+                    onChange={(nextModel) => {
+                      setModelByProvider((prev) => ({ ...prev, [selectedProvider.id]: nextModel }));
+                    }}
+                  />
+                </>
               )}
+              {installJob && (
+                <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 10, fontSize: 12, background: "var(--surface-soft, rgba(127,127,127,0.08))" }}>
+                  <strong>{installJob.name}</strong>：
+                  {installJob.status === "running"
+                    ? `正在安装… ${installJob.logs.at(-1) ?? ""}`
+                    : installJob.status === "succeeded"
+                      ? `安装完成${installJob.detectedVersion ? ` (${installJob.detectedVersion})` : ""}，已可立即使用`
+                      : `安装失败：${installJob.error || "请检查网络或前往设置 → 执行引擎"}`}
+                </div>
+              )}
+              {loginJob && (
+                <div style={{ marginTop: 6, padding: "8px 10px", borderRadius: 10, fontSize: 12, background: "var(--surface-soft, rgba(127,127,127,0.08))" }}>
+                  <strong>{loginJob.name} 登录</strong>：
+                  {loginJob.status === "running"
+                    ? (loginJob.deviceCode ? `验证码 ${loginJob.deviceCode}，请在打开的浏览器中完成授权…` : "等待授权完成…")
+                    : loginJob.status === "succeeded"
+                      ? "账号授权已完成"
+                      : (loginJob.error || "请在终端执行登录命令后重试")}
+                </div>
+              )}
+              {lifecycleError && <div className="pp-onboard-error" role="alert">{lifecycleError}</div>}
             </div>
 
             {error && (
@@ -939,13 +1174,19 @@ export function FirstAgentOnboardingStage({
             )}
 
             <div className="pp-onboard-actions">
-              <span className="pp-onboard-footer-note">创建后可随时添加更多伙伴协作</span>
+              <span className="pp-onboard-footer-note">
+                {onOpenSettings ? (
+                  <button type="button" className="pp-onboard-link-btn" onClick={onOpenSettings}>
+                    管理引擎与系统权限
+                  </button>
+                ) : "创建后可随时添加更多伙伴协作"}
+              </span>
               <button
                 type="submit"
                 className="pp-onboard-primary-btn"
-                disabled={!name.trim() || !selectedProvider || submitting}
+                disabled={!name.trim() || !selectedReady || submitting}
               >
-                {submitting ? "正在创建…" : "创建并开始对话 →"}
+                {submitting ? "正在创建…" : !selectedReady ? "请先安装并选择可用引擎" : "创建并开始对话 →"}
               </button>
             </div>
           </form>
@@ -1303,7 +1544,7 @@ export function OrgEditModal({
                     className="pp-org-dir-open"
                     onClick={() => onOpenWorkspaceDir(organization.workspaceDir!)}
                   >
-                    访达打开 ›
+                    {revealInFileManagerLabel()} ›
                   </button>
                 )}
               </div>
@@ -1382,7 +1623,7 @@ export function OrgEditModal({
                   className="pp-org-dir-open"
                   onClick={() => onOpenWorkspaceDir(organization.workspaceDir!)}
                 >
-                  访达打开 ›
+                  {revealInFileManagerLabel()} ›
                 </button>
               )}
             </div>
