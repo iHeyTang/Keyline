@@ -3627,9 +3627,12 @@ export function AgentWorkspaceWindow({
         onNewPartner={() => openCreatePartner()}
         onNewSchedule={() => openNewScheduleModal()}
         onNewPlaybook={() => openSavePlaybookEditor("", "", primaryAgent?.id, "chat")}
-        onNavigate={(nextSection) => {
+        onNavigate={(nextSection, nextSettingsPage) => {
           setPartnerConfigMode(null);
           setXrayMatterId(null);
+          if (nextSection === "settings" && nextSettingsPage) {
+            setSettingsPage(nextSettingsPage);
+          }
           setSection(nextSection);
         }}
         onTogglePet={() => { void handleToggleDesktopPet(); }}

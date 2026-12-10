@@ -7,6 +7,7 @@ mod context;
 mod extensions;
 mod launcher;
 mod node_service;
+mod permissions;
 mod platform;
 mod raycast;
 mod shortcut;

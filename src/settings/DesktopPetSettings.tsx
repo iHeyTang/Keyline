@@ -6,6 +6,8 @@ import { Button, Switch } from "../../packages/ui/index.js";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
 import { MofliAvatarEditor } from "../panels/MofliAvatarEditor";
 import { SettingsInfoTip } from "./controls";
+import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
+import { fetchSystemPermissions } from "../shared/system-permissions";
 import {
   MOFLI_PRESET_OPTIONS,
   getMofliRegistry,
@@ -43,12 +45,24 @@ export function DesktopPetSettings() {
   const [visible, setVisible] = useState(false);
   const [busyToggle, setBusyToggle] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const [notificationPermDenied, setNotificationPermDenied] = useState(false);
   const [testingNotify, setTestingNotify] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string>("");
   const [error, setError] = useState<string>("");
 
   useEffect(() => {
     let mounted = true;
+    const refreshNotifyPerm = () => {
+      void fetchSystemPermissions()
+        .then((snap) => {
+          if (!mounted || !snap?.supported) return;
+          const item = snap.items.find((entry) => entry.kind === "notifications");
+          setNotificationPermDenied(item?.status === "denied");
+        })
+        .catch(() => {});
+    };
+    refreshNotifyPerm();
+    window.addEventListener("focus", refreshNotifyPerm);
     void invoke<DesktopPetSettingsRecord>("desktop_pet_settings")
       .then((loaded) => {
         if (!mounted || !loaded) return;
@@ -86,6 +100,7 @@ export function DesktopPetSettings() {
 
     return () => {
       mounted = false;
+      window.removeEventListener("focus", refreshNotifyPerm);
       unlisteners.forEach((fn) => fn());
     };
   }, []);
@@ -226,6 +241,15 @@ export function DesktopPetSettings() {
               />
             </div>
           </div>
+
+          {notificationsEnabled && notificationPermDenied && (
+            <div style={{ padding: "8px 12px 2px" }}>
+              <PermissionPromptBanner
+                kind="notifications"
+                onGranted={() => setNotificationPermDenied(false)}
+              />
+            </div>
+          )}
 
           <div className="pp-set-row">
             <label className="pp-set-label" htmlFor="desktop-pet-name">桌宠称呼</label>

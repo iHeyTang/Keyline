@@ -210,7 +210,11 @@ function ContextStatus({ active, children }: { active: boolean; children: string
   return <span className="context-settings-status" data-active={active}>{children}</span>;
 }
 
-export function ContextPreferences() {
+export function ContextPreferences({
+  onOpenPermissions,
+}: {
+  onOpenPermissions?: () => void;
+} = {}) {
   const [permissions, setPermissions] = useState<ContextPermissionStatus | null>(null);
   const [holdDraft, setHoldDraft] = useState<string>();
   const statusRevision = useRef(0);
@@ -286,23 +290,35 @@ export function ContextPreferences() {
             </SettingsRow>
           </SettingsGroup>
           {isMac && (
-            <>
-              <SettingsGroup title="系统权限">
-                <SettingsRow label="辅助功能" tooltip="用于读取其他应用中的选区。">
-                  <ContextStatus active={permissions.accessibility}>{permissions.accessibility ? "已授权" : "未授权"}</ContextStatus>
-                </SettingsRow>
-                <SettingsRow label="输入监控">
-                  <ContextStatus active={permissions.inputMonitoring}>{permissions.inputMonitoring ? "已授权" : "未授权"}</ContextStatus>
-                </SettingsRow>
-              </SettingsGroup>
-              {permissions.configured && (!permissions.accessibility || !permissions.inputMonitoring || !permissions.enabled) && (
-                <div className="settings-form-actions">
-                  <Button variant="capsule" onClick={() => {
-                    void invoke("open_context_permissions").catch((failure: unknown) => { setError(errorMessage(failure)); });
-                  }}>打开系统权限设置</Button>
+            <SettingsGroup title="所需系统权限">
+              <SettingsRow
+                label="辅助功能与输入监控"
+                tooltip="随境面板需要辅助功能（读取选区）和输入监控（右键长按手势）；所有权限可在「系统权限」中统一管理。"
+              >
+                <div className="settings-inline-controls">
+                  <ContextStatus active={permissions.accessibility && permissions.inputMonitoring}>
+                    {permissions.accessibility && permissions.inputMonitoring
+                      ? "已就绪"
+                      : !permissions.accessibility && !permissions.inputMonitoring
+                        ? "均未授权"
+                        : !permissions.accessibility
+                          ? "缺少辅助功能"
+                          : "缺少输入监控"}
+                  </ContextStatus>
+                  {onOpenPermissions ? (
+                    <Button variant="capsule" onClick={onOpenPermissions}>
+                      管理权限
+                    </Button>
+                  ) : (!permissions.accessibility || !permissions.inputMonitoring) ? (
+                    <Button variant="capsule" onClick={() => {
+                      void invoke("open_context_permissions").catch((failure: unknown) => { setError(errorMessage(failure)); });
+                    }}>
+                      前往设置 ↗
+                    </Button>
+                  ) : null}
                 </div>
-              )}
-            </>
+              </SettingsRow>
+            </SettingsGroup>
           )}
         </>
       ) : !error && <p className="settings-note" role="status">正在读取手势状态…</p>}

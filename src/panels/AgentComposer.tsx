@@ -35,6 +35,8 @@ import type { PartnerIdentityLike } from "./mofli-partner";
 import { addAgentDraftInput, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
+import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
@@ -993,6 +995,9 @@ export function AgentComposer({
   const effectivePlaceholder = draft.command?.placeholderHint || placeholder;
   const clampedActiveIdx = paletteItems.length > 0 ? activeIdx % paletteItems.length : 0;
 
+  const activeNoticeText = error || notice || "";
+  const activePermissionKind = voice.permissionKind ?? detectSystemPermissionFromMessage(activeNoticeText);
+
   return (
     <form
       className={className ? `agent-composer ${className}` : "agent-composer"}
@@ -1009,11 +1014,36 @@ export function AgentComposer({
         addFiles(Array.from(event.dataTransfer.files));
       }}
     >
-      {(error || notice) && (
-        <p className="agent-composer-notice keyline-error-text" role="alert">
-          {error || notice}
-        </p>
-      )}
+      {activePermissionKind ? (
+        <PermissionPromptBanner
+          kind={activePermissionKind}
+          onDismiss={() => {
+            setError("");
+            voice.clearError();
+          }}
+        />
+      ) : activeNoticeText ? (
+        <div className="agent-composer-notice-card" role="alert">
+          <span className="agent-composer-notice-dot" aria-hidden="true" />
+          <span className="agent-composer-notice-text">{activeNoticeText}</span>
+          {error && (
+            <button
+              type="button"
+              className="kl-perm-dismiss"
+              aria-label="关闭提示"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setError("");
+                voice.clearError();
+              }}
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+              </svg>
+            </button>
+          )}
+        </div>
+      ) : null}
       <div className="agent-composer-box keyline-editor-surface">
         {paletteOpen && paletteMode && (
           <div

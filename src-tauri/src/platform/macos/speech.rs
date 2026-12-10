@@ -25,6 +25,19 @@ struct VoiceDictationPayload {
     is_final: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permission_kind: Option<&'static str>,
+}
+
+fn infer_permission_kind(error: Option<&str>) -> Option<&'static str> {
+    let message = error?;
+    if message.contains("麦克风") && (message.contains("权限") || message.contains("允许") || message.contains("系统设置")) {
+        Some("microphone")
+    } else if message.contains("语音识别") && (message.contains("权限") || message.contains("允许") || message.contains("系统设置")) {
+        Some("speech_recognition")
+    } else {
+        None
+    }
 }
 
 extern "C" fn on_speech_event(
@@ -52,11 +65,13 @@ extern "C" fn on_speech_event(
         let s = unsafe { CStr::from_ptr(error_msg) }.to_string_lossy().into_owned();
         if s.trim().is_empty() { None } else { Some(s) }
     };
+    let permission_kind = infer_permission_kind(error_opt.as_deref());
     let payload = VoiceDictationPayload {
         state: state_str,
         text: text_str,
         is_final: is_final != 0,
         error: error_opt,
+        permission_kind,
     };
     let _ = app.emit("voice-dictation-event", payload);
 }

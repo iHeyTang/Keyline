@@ -511,6 +511,11 @@
   color: #dc2626;
 }
 
+.dp-mini-perm-wrap {
+  flex: none;
+  padding: 6px 10px 0;
+}
+
 @media (prefers-color-scheme: dark) {
   .dp-hover-dock,
   .dp-mini-card {
