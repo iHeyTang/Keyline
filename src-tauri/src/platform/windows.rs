@@ -217,3 +217,13 @@ pub(crate) fn deliver_native_notification(
     _target_json: Option<&str>,
 ) {
 }
+
+pub(crate) fn synthesize_paste() -> bool {
+    false
+}
+
+pub(crate) fn start_voice_dictation(_app: &tauri::AppHandle, _locale: Option<&str>) -> Result<(), String> {
+    Err("当前系统暂不支持原生语音识别。".into())
+}
+
+pub(crate) fn stop_voice_dictation() {}

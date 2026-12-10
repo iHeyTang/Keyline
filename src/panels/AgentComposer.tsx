@@ -33,6 +33,8 @@ import {
 import { PartnerAvatar } from "./PartnerAvatar";
 import type { PartnerIdentityLike } from "./mofli-partner";
 import { addAgentDraftInput, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import { captureScreenRegionFile } from "../shared/screenshot-capture";
+import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
@@ -234,7 +236,21 @@ export function AgentComposer({
   className?: string;
 }) {
   const [picking, setPicking] = useState(false);
+  const [capturingShot, setCapturingShot] = useState(false);
   const [error, setError] = useState("");
+  const draftTextRef = useRef(draft.text);
+  draftTextRef.current = draft.text;
+
+  const voice = useVoiceDictation({
+    getCurrentText: () => draftTextRef.current,
+    onTextChange: (nextText) => {
+      onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+    },
+  });
+
+  useEffect(() => {
+    if (voice.error) setError(voice.error);
+  }, [voice.error]);
   const [caret, setCaret] = useState<number | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
@@ -793,6 +809,7 @@ export function AgentComposer({
 
   function send() {
     if (!canSend) return;
+    if (voice.listening) voice.stop();
     setError("");
     void onSubmit(draft).catch((failure) => setError(displayError(failure)));
   }
@@ -1530,6 +1547,51 @@ export function AgentComposer({
             </Button>
           )}
           {leadingAction}
+          <Button
+            variant="text"
+            iconOnly
+            className="agent-composer-attach"
+            aria-label="框选截屏提问"
+            title="框选截屏提问"
+            disabled={pending || picking || capturingShot || draft.attachments.length >= MAX_ATTACHMENTS}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              if (capturingShot) return;
+              setCapturingShot(true);
+              setError("");
+              void captureScreenRegionFile()
+                .then((shot) => {
+                  if (shot) {
+                    addFiles([shot.file]);
+                    requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }));
+                  }
+                })
+                .catch((failure) => setError(displayError(failure)))
+                .finally(() => setCapturingShot(false));
+            }}
+          >
+            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2.5 5.2V3.8A1.3 1.3 0 0 1 3.8 2.5h1.4M10.8 2.5h1.4a1.3 1.3 0 0 1 1.3 1.3v1.4M13.5 10.8v1.4a1.3 1.3 0 0 1-1.3 1.3h-1.4M5.2 13.5H3.8a1.3 1.3 0 0 1-1.3-1.3v-1.4" />
+              <circle cx="8" cy="8" r="2.1" />
+            </svg>
+          </Button>
+          <Button
+            variant="text"
+            iconOnly
+            className="agent-composer-attach agent-composer-voice-btn"
+            data-listening={voice.listening || undefined}
+            aria-label={voice.listening ? "停止语音输入" : "语音输入"}
+            title={voice.listening ? "点击停止语音输入" : "语音输入"}
+            aria-pressed={voice.listening}
+            disabled={pending}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => voice.toggle()}
+          >
+            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
+              <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
+            </svg>
+          </Button>
           <div className="agent-composer-submit">
             {runActions}
             {!showStop && (

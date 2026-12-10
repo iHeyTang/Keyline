@@ -581,3 +581,30 @@
     border-color: rgba(245, 158, 11, 0.34);
   }
 }
+
+
+.dp-mini-mic-btn {
+  appearance: none;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #6b7280;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.dp-mini-mic-btn:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.06);
+  color: #17181c;
+}
+
+.dp-mini-mic-btn[data-listening] {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}

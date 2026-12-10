@@ -1683,6 +1683,8 @@ export class AgentEngine {
       }
       case "partner_architect_draft":
         return this.handlePartnerArchitectDraft(args);
+      case "context_quick_run":
+        return this.handleContextQuickRun(args);
       case "matter_workspace_diff": {
         const taskId = validation(args.taskId, "任务标识", 64);
         const { workspaceDir, targetDir } = this.resolveMatterDiffDirs(taskId);
@@ -5323,6 +5325,62 @@ export class AgentEngine {
       return { workspaceDir: rootTask.workspacePath, targetDir };
     }
     return { workspaceDir: "", targetDir };
+  }
+
+  private async handleContextQuickRun(args: Record<string, unknown>) {
+    const actionId = validation(args.actionId ?? "summarize", "快捷动作", 64);
+    const text = validation(args.text, "选中内容", 16_000, true);
+    const customPrompt = typeof args.customPrompt === "string" ? args.customPrompt.trim().slice(0, 4_000) : "";
+    const appName = typeof args.appName === "string" ? args.appName.trim().slice(0, 80) : "";
+    const rawConn = args.connection as Connection | undefined;
+    if (!rawConn || typeof rawConn.provider !== "string" || typeof rawConn.model !== "string") {
+      throw new Error("请先在设置 → AI 服务中配置模型连接，或直接点击下方伙伴用本地引擎处理。");
+    }
+
+    const promptMap: Record<string, string> = {
+      translate: "你是精通中英文互译的翻译助手。如果原文以中文为主则译为自然地道的英文，否则译为准确流畅的中文。只输出译文正文，不要解释、不要加前缀。",
+      polish: "你是精炼克制的文字润色专家。保留原意与语种，提升流畅度、清晰度与专业质感。只输出润色后的正文，不要解释、不要加引号或前缀。",
+      summarize: "你是信息提炼专家。用中文提炼 3-5 条最关键的要点或行动结论，每条简洁有力，直接输出要点列表。",
+      explain_error: "你是资深工程师。用中文直接点明下面代码或报错的根本原因，并给出最短可行的修复步骤或代码片段，克制精炼。",
+      improve_code: "你是资深工程师。指出下面代码最值得改进的 1-3 个点，并给出优化后的简洁代码片段。",
+      draft_reply: "你是高效沟通助手。根据下面消息内容，用相同语种拟定一条礼貌、自然、直接可用的简短回复。只输出回复正文，不要加前缀。",
+    };
+
+    const systemPrompt = customPrompt
+      ? `你是 Keyline 随境快办助手。严格按指令直接给出清晰可用的结果，避免多余寒暄。指令：${customPrompt}`
+      : (promptMap[actionId] ?? promptMap.summarize!);
+
+    const api = connect(rawConn);
+    const budget = tokenLimit(api.model);
+    const userContent = appName
+      ? `来源应用：${appName}\n\n---\n${text}`
+      : text;
+
+    const result = await api.models.completeSimple(api.model, {
+      systemPrompt,
+      messages: [{
+        role: "user",
+        timestamp: Date.now(),
+        content: userContent,
+      }],
+    }, {
+      apiKey: api.apiKey,
+      fetch: api.transport,
+      identity: { attribution: null },
+      signal: AbortSignal.timeout(22_000),
+      maxRetries: 0,
+      maxTokens: 1_200,
+      onPayload: (payload) => enforceProviderBudget(payload, budget.input),
+    });
+
+    const output = result.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("")
+      .trim();
+    if (!output) {
+      throw new Error("模型未返回可用内容，请重试。");
+    }
+    return { actionId, result: output };
   }
 
   private async handlePartnerArchitectDraft(args: Record<string, unknown>) {

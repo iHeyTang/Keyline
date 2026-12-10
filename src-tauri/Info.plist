@@ -4,5 +4,9 @@
 <dict>
 	<key>CFBundleIconName</key>
 	<string>Keyline</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Keyline 需要使用麦克风以支持语音输入指令和任务描述。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Keyline 需要使用系统语音识别将你的语音实时转为文字指令。</string>
 </dict>
 </plist>
