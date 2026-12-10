@@ -5548,48 +5548,19 @@ button.pp-list-row[aria-selected="true"],
   background: var(--pp-paper-bg);
 }
 
-.pp-task-composer-shell {
+.pp-task-thread-composer .pp-matter-composer {
   width: 100%;
   max-width: 700px;
   margin: 0 auto;
-  padding: 10px 13px 8px;
-  border-radius: 10px;
-  border: 1px solid var(--pp-hairline-strong);
-  background: var(--pp-paper-bg);
-  box-shadow: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  transition: border-color 110ms ease;
+  padding: 0;
 }
 
-.pp-task-composer-shell:focus-within {
-  border-color: var(--keyline-text-primary);
+.pp-xray-embedded .pp-task-thread-composer .pp-matter-composer {
+  max-width: 100%;
 }
 
-.pp-task-composer-input {
-  width: 100%;
-  box-sizing: border-box;
-  border: 0;
-  background: transparent;
-  color: var(--keyline-text-primary);
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.55;
-  resize: none;
-  outline: none;
-}
-
-.pp-task-composer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.pp-task-composer-hint {
-  font-size: 11px;
-  color: var(--pp-ink-faint);
+.pp-ws-split-preview .pp-xray-embedded .pp-task-thread-composer .pp-matter-composer {
+  max-width: 700px;
 }
 
 .pp-task-props-rail {

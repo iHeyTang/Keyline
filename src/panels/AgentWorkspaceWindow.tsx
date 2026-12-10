@@ -1509,13 +1509,23 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const handleInstructMatter = async (rootTaskId: string, instruction: string) => {
+  const handleInstructMatter = async (
+    rootTaskId: string,
+    instruction: string,
+    attachments: AgentDraftAttachment[] = [],
+  ) => {
     try {
-      const xray = await workspaceRpc<MatterXray>("matter_instruct", { taskId: rootTaskId, instruction });
+      const encoded = attachments.length > 0 ? await encodeDraftAttachments(attachments) : [];
+      const xray = await workspaceRpc<MatterXray>("matter_instruct", {
+        taskId: rootTaskId,
+        instruction,
+        ...(encoded.length > 0 ? { attachments: encoded } : {}),
+      });
       setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
       await loadBundle();
     } catch (failure) {
       setError(errorText(failure));
+      throw failure;
     }
   };
 
@@ -2263,6 +2273,8 @@ export function AgentWorkspaceWindow({
             onLoadLogs={(runId) => { void loadRunLogs(runId); }}
             onOpenLink={openExternalLink}
             onSaveAsPlaybook={(title, prompt, agentId) => openSavePlaybookEditor(title, prompt, agentId, "task")}
+            availableSkills={availableComposerSkills}
+            playbooks={agentPlaybooks}
           />
         )}
 
@@ -3295,6 +3307,8 @@ export function AgentWorkspaceWindow({
                       }}
                       onLoadLogs={(runId) => { void loadRunLogs(runId); }}
                       onOpenLink={openExternalLink}
+                      availableSkills={availableComposerSkills}
+                      playbooks={agentPlaybooks}
                     />
                   )}
                   width={chatPaneLayout.rightWidth}
