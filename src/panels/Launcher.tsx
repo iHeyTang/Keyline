@@ -232,6 +232,7 @@ export function Launcher() {
   } | null>(null);
   const [quickPeek, setQuickPeek] = useState<QuickPeekState | null>(null);
   const [footerRevealedByTab, setFooterRevealedByTab] = useState(false);
+  const [resumeSyncNonce, setResumeSyncNonce] = useState(0);
   const [pendingPlaybookVars, setPendingPlaybookVars] = useState<{
     playbook: QuickAction;
     vars: string[];
@@ -242,6 +243,7 @@ export function Launcher() {
   const [renderedDrawer, setRenderedDrawer] = useState<DrawerSnapshot | null>(null);
   const [highlight, setHighlight] = useState<HighlightMetrics>({ top: 0, height: 0, visible: false, animate: false });
 
+  const mainRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const peekBodyRef = useRef<HTMLDivElement>(null);
   const textRef = useRef(text);
@@ -418,6 +420,13 @@ export function Launcher() {
     const keep = (fn: UnlistenFn) => (mounted ? listeners.push(fn) : fn());
     void Promise.all([
       listen("panel-opened", resetBar).then(keep),
+      listen("panel-resumed", () => {
+        if (!mounted) return;
+        animateResizeReadyRef.current = false;
+        lastTargetHeightRef.current = null;
+        setResumeSyncNonce((n) => n + 1);
+        requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+      }).then(keep),
       listen<{ name: string; mimeType: string; base64: string }>("launcher-screenshot-captured", ({ payload }) => {
         if (!mounted || !payload?.base64) return;
         void invoke("take_pending_screenshot").catch(() => {});
@@ -683,12 +692,32 @@ export function Launcher() {
     const shouldAnimate = animateResizeReadyRef.current
       && lastTargetHeightRef.current !== null
       && lastTargetHeightRef.current !== targetHeight;
-    lastTargetHeightRef.current = targetHeight;
-    animateResizeReadyRef.current = true;
-    const width = Math.max(540, Math.min(820, window.innerWidth || 640));
-    void invoke("resize_launcher", { width, height: targetHeight, animate: shouldAnimate }).catch(() => {});
+    const applyHeight = (nextHeight: number, animate: boolean) => {
+      lastTargetHeightRef.current = nextHeight;
+      animateResizeReadyRef.current = true;
+      const width = Math.max(540, Math.min(820, window.innerWidth || 640));
+      void invoke("resize_launcher", { width, height: nextHeight, animate }).catch(() => {});
+    };
+    const frame = requestAnimationFrame(() => {
+      let resolvedHeight = targetHeight;
+      const isCompactLayout = !quickPeek && !pendingPlaybookVars && !pickerOpen && !playbooksDrawerOpen && !toolsStripOpen;
+      if (isCompactLayout && mainRef.current) {
+        let naturalHeight = 0;
+        for (const child of Array.from(mainRef.current.children)) {
+          if (child instanceof HTMLElement && !child.classList.contains("dispatch-drop-overlay")) {
+            naturalHeight += child.offsetHeight;
+          }
+        }
+        if (naturalHeight > 0) {
+          resolvedHeight = Math.max(COMPACT_HEIGHT, Math.min(MAX_EXPANDED_HEIGHT, Math.ceil(naturalHeight)));
+        }
+      }
+      applyHeight(resolvedHeight, shouldAnimate);
+    });
+    return () => cancelAnimationFrame(frame);
   }, [
     attachments.length,
+    feedback,
     isCleanScreenshotMode,
     mentionOptions.length,
     pendingPlaybookVars,
@@ -696,6 +725,7 @@ export function Launcher() {
     playbookMatches.length,
     playbooksDrawerOpen,
     quickPeek,
+    resumeSyncNonce,
     singleImageAttachment,
     toolMatches.length,
     toolsStripOpen,
@@ -1398,6 +1428,7 @@ export function Launcher() {
 
   return (
     <main
+      ref={mainRef}
       className="launcher dispatch-bar"
       data-drag-active={dragActive || undefined}
       onKeyDown={handleKeyDown}

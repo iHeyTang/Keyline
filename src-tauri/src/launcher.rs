@@ -811,7 +811,7 @@ fn handoff_context(
     let old_focus = (!inherits_launcher_focus)
         .then(|| std::mem::replace(&mut *previous_focus.0.lock().unwrap(), source_focus));
     if !visible {
-        if let Err(error) = geometry::restore(&launcher) {
+        if let Err(error) = geometry::restore(&launcher, false) {
             eprintln!("Could not restore launcher geometry: {error}");
         }
     }
@@ -1026,6 +1026,7 @@ pub(crate) fn request_global_screenshot(app: &AppHandle) {
                 *handle.state::<PendingScreenshot>().0.lock().unwrap() = Some(shot.clone());
                 let show_handle = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
+                    *show_handle.state::<LauncherSuspended>().0.lock().unwrap() = false;
                     if let Err(error) = show_launcher(&show_handle) {
                         eprintln!("Could not show launcher after screenshot: {error}");
                     }
@@ -2077,17 +2078,17 @@ fn show_launcher(app: &AppHandle) -> tauri::Result<()> {
     }
 
     *app.state::<PreviousFocus>().0.lock().unwrap() = platform::capture_focus();
+    let suspended = window.state::<LauncherSuspended>();
+    let resume = *suspended.0.lock().unwrap();
     if !window.is_visible()? {
-        if let Err(error) = geometry::restore(&window) {
+        if let Err(error) = geometry::restore(&window, resume) {
             eprintln!("Could not restore launcher geometry: {error}");
         }
     }
-    let suspended = window.state::<LauncherSuspended>();
-    let resume = *suspended.0.lock().unwrap();
     open_panel(&window, !resume)?;
     if resume {
         *suspended.0.lock().unwrap() = false;
-        Ok(())
+        window.emit("panel-resumed", ())
     } else {
         app.state::<LauncherContext>().0.lock().unwrap().take();
         window.emit("panel-opened", ())

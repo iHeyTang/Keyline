@@ -154,7 +154,7 @@ fn apply_with_animation(
     }
 }
 
-pub(super) fn restore(window: &WebviewWindow) -> tauri::Result<()> {
+pub(super) fn restore(window: &WebviewWindow, preserve_height: bool) -> tauri::Result<()> {
     let state = window.state::<LauncherGeometry>();
     let saved = state.0.lock().unwrap().geometry.clone();
     let remembered = saved
@@ -183,7 +183,14 @@ pub(super) fn restore(window: &WebviewWindow) -> tauri::Result<()> {
         MIN_HEIGHT.min(available.height),
     )))?;
     let size = saved
-        .map(|saved| LogicalSize::new(saved.placement.width.clamp(MIN_WIDTH, 820.0), DEFAULT_HEIGHT))
+        .map(|saved| {
+            let height = if preserve_height {
+                saved.placement.height.clamp(DEFAULT_HEIGHT, 520.0)
+            } else {
+                DEFAULT_HEIGHT
+            };
+            LogicalSize::new(saved.placement.width.clamp(MIN_WIDTH, 820.0), height)
+        })
         .unwrap_or(LogicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT));
     apply(window, &monitor, fit(available, size, offsets))?;
     let observed = current(window)?;
