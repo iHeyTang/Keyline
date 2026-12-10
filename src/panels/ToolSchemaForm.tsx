@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Button, CapsuleSelect, Modal, SegmentedCapsule, Switch, TextField } from "../../packages/ui/index.js";
+import { applyA2UIMessages, type A2UIResponse } from "../../packages/agent/a2ui.ts";
 import type { Artifact } from "../../packages/agent/protocol.ts";
+import { KeylineA2UIRenderer } from "../a2ui/KeylineA2UIRenderer";
 import {
   coerceFormValues, defaultFormValues, extractSchemaFields, formatToolOutput,
 } from "../shared/tool-schema-form";
@@ -10,6 +12,7 @@ import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview"
 export interface ToolExecutionDisplayResult {
   output: unknown;
   artifacts?: (Artifact & { previewLink?: string })[];
+  a2ui?: A2UIResponse;
   viewHtml?: string;
   durationMs?: number;
 }
@@ -101,6 +104,10 @@ export function ToolSchemaForm({
   const formattedOutput = useMemo(
     () => (result ? formatToolOutput(result.output) : null),
     [result],
+  );
+  const inlineA2UISurface = useMemo(
+    () => (result?.a2ui?.messages?.length ? applyA2UIMessages(null, result.a2ui.messages) : null),
+    [result?.a2ui],
   );
 
   const handleCopyOutput = async () => {
@@ -293,7 +300,15 @@ export function ToolSchemaForm({
             )}
           </div>
 
-          {result.viewHtml && (
+          {inlineA2UISurface ? (
+            <div style={{ marginBottom: 8 }}>
+              <KeylineA2UIRenderer
+                surface={inlineA2UISurface}
+                onDataChange={() => {}}
+                onUserAction={() => {}}
+              />
+            </div>
+          ) : result.viewHtml ? (
             <iframe
               sandbox=""
               srcDoc={result.viewHtml}
@@ -302,17 +317,17 @@ export function ToolSchemaForm({
                 width: "100%",
                 minHeight: 220,
                 maxHeight: 360,
-                border: "1px solid var(--keyline-border, rgba(128,128,128,0.22))",
+                border: "1px solid var(--keyline-surface-border)",
                 borderRadius: 10,
-                background: "#fff",
+                background: "var(--keyline-surface-canvas)",
                 marginBottom: 8,
               }}
             />
-          )}
+          ) : null}
 
-          {formattedOutput && formattedOutput.kind !== "empty" ? (
+          {!inlineA2UISurface && formattedOutput && formattedOutput.kind !== "empty" ? (
             <pre className="pp-tool-output-pre">{formattedOutput.text}</pre>
-          ) : !result.viewHtml ? (
+          ) : !inlineA2UISurface && !result.viewHtml ? (
             <div className="pp-empty-note" style={{ padding: "8px 0" }}>执行完成（无文本输出）。</div>
           ) : null}
 

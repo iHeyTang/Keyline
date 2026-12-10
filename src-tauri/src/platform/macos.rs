@@ -33,13 +33,12 @@ mod notifications;
 mod pinned_windows;
 mod speech;
 mod system_colors;
-pub(crate) use dialogs::{panel_confirm, run_panel_modal};
+pub(crate) use dialogs::run_panel_modal;
 pub(crate) use speech::{start_voice_dictation, stop_voice_dictation};
 pub(crate) use notifications::{
     deliver_native_notification, request_notification_permission, setup_notifications,
 };
 pub(crate) use pinned_windows::{install_pinned_window_shortcut, remove_pinned_window_shortcut, sync_pinned_window_levels};
-pub(crate) use system_colors::sample_screen_color;
 pub use system_colors::{observe_system_colors, read_system_colors, stop_observing_system_colors};
 
 pub type FocusAnchor = i32;
@@ -890,7 +889,7 @@ mod tests {
         assert_eq!(context.inset, CONTEXT_SHADOW_INSET);
         assert_eq!(context.radius, 20.0);
 
-        let pinned = PanelAppearance::new("pinned-extension-6359e39a-06bc-4ebc-9c58-7abaade7d901");
+        let pinned = PanelAppearance::new("pinned-tool-6359e39a-06bc-4ebc-9c58-7abaade7d901");
         assert_eq!(pinned.inset, 0.0);
         assert_eq!(pinned.radius, 28.0);
 

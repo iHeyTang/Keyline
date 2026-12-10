@@ -152,7 +152,6 @@ function verifyAgentRuntimes(bundle, work) {
   const resources = realpathSync(join(bundle, "Contents", "Resources", "raycast-runtime"));
   const data = realpathSync(mkdtempSync(join(work, "agent-check-")));
   const agent = join(resources, "agent-runner.mjs");
-  const commands = join(resources, "extension-command-runner.mjs");
   const check = (name, args, input) => {
     const result = spawnSync(node, ["--permission", ...args], {
       env: {}, input: input + "\n", encoding: "utf8", timeout: 5_000, maxBuffer: 256 * 1024,
@@ -169,12 +168,7 @@ function verifyAgentRuntimes(bundle, work) {
   if (snapshot.id !== 1 || !snapshot.ok || !Array.isArray(snapshot.result?.messages)) {
     throw new Error("Agent 运行时未返回对话。");
   }
-  for (const [legacyAgentEntry, entry] of [[false, "keylineCommand"], [true, "keylineAgentTool"]]) {
-    const result = check("扩展命令", ["--max-old-space-size=64", `--allow-fs-read=${commands}`, commands],
-      JSON.stringify({ source: `globalThis.${entry} = () => ({ output: "ready" });`, arguments: {}, legacyAgentEntry }));
-    if (result.result?.output !== "ready") throw new Error("扩展命令运行时未返回预期结果。");
-  }
-  console.log("签名后的 Agent 和扩展工具运行时均已通过启动检查。");
+  console.log("签名后的 Agent 运行时已通过启动检查。");
 }
 
 async function installBundle(bundle, identity, previous, source) {
@@ -191,7 +185,6 @@ async function installBundle(bundle, identity, previous, source) {
     checkPreview(incoming, source);
     const sign = ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime"];
     run("/usr/bin/codesign", [...sign, "--entitlements", nodeEntitlements, join(incoming, "Contents", "MacOS", "keyline-node")]);
-    run("/usr/bin/codesign", [...sign, "--identifier", "keyline-hosts-writer", join(incoming, "Contents", "MacOS", "keyline-hosts-writer")]);
     run("/usr/bin/codesign", [...sign, "--entitlements", appEntitlements, incoming]);
     run("/usr/bin/codesign", ["--verify", "--deep", "--strict", incoming]);
     if (previous) {

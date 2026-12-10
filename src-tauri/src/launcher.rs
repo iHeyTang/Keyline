@@ -16,12 +16,10 @@ use tauri::{
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::ShortcutState;
 
-use crate::command_preferences::{self, CommandPreferenceStore};
 use crate::context::{self, ContextFile, ContextImage, ContextSnapshot};
 use crate::platform::{self, AppEntry, FocusAnchor};
-use crate::{agent, ai, extensions, node_service::NodeService, raycast, shortcut};
+use crate::{agent, file_dialogs, qr_decode, records, shortcut};
 
-mod extension_agent;
 mod geometry;
 pub(crate) mod pinned;
 
@@ -433,8 +431,6 @@ const CONTEXT_MENU_HEIGHT: u32 = 52;
 const CONTEXT_DETAIL_HEIGHT: u32 = 272;
 const CONTEXT_HANDOFF_LIMIT: usize = 2 * 1024 * 1024;
 
-#[cfg(not(target_os = "macos"))]
-static EXTENSION_MANAGER_OPENING: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
 struct Catalog(Mutex<Option<Result<Vec<AppEntry>, String>>>, Condvar);
@@ -464,7 +460,6 @@ struct ActiveHandoff {
     id: String,
     snapshot: ContextSnapshot,
     target: Option<HandoffTarget>,
-    raycast_session: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -480,46 +475,11 @@ enum HandoffTarget {
         #[serde(default, skip_serializing_if = "Option::is_none", rename = "sendImmediately")]
         send_immediately: Option<bool>,
     },
-    Registered {
-        command: Value,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        state: Option<Value>,
-    },
-    Raycast {
-        view: Value,
-    },
 }
 
 impl HandoffTarget {
     fn byte_limit(&self) -> usize {
-        if matches!(self, Self::Raycast { .. }) {
-            raycast::CONTEXT_HANDOFF_LIMIT
-        } else {
-            CONTEXT_HANDOFF_LIMIT
-        }
-    }
-
-    fn live_view(&self) -> Result<Option<(&str, &str)>, String> {
-        let Self::Raycast { view } = self else {
-            return Ok(None);
-        };
-        let command = view
-            .get("command")
-            .and_then(|command| command.get("id"))
-            .and_then(Value::as_str)
-            .ok_or("扩展命令无效。")?;
-        let session = view
-            .get("session")
-            .and_then(Value::as_str)
-            .ok_or("扩展视图会话无效。")?;
-        if !view
-            .get("result")
-            .and_then(|result| result.get("view"))
-            .is_some_and(Value::is_object)
-        {
-            return Err("扩展没有可以移交的视图。".into());
-        }
-        Ok(Some((command, session)))
+        CONTEXT_HANDOFF_LIMIT
     }
 }
 
@@ -581,9 +541,7 @@ fn desktop_material(window: WebviewWindow) -> &'static str {
     match window.label() {
         "launcher" | "context" => platform::desktop_material(),
         #[cfg(target_os = "macos")]
-        "settings" | extensions::MANAGER_WINDOW_LABEL | AGENT_WORKSPACE_WINDOW_LABEL => {
-            platform::desktop_material()
-        }
+        "settings" | AGENT_WORKSPACE_WINDOW_LABEL => platform::desktop_material(),
         #[cfg(target_os = "macos")]
         label if pinned::is_pinned_label(label) => platform::desktop_material(),
         _ => "native",
@@ -733,21 +691,6 @@ pub(crate) fn active_context_for_id(
     snapshot
 }
 
-pub(crate) fn transferred_context(
-    window: &WebviewWindow,
-    session: &str,
-) -> Option<ContextSnapshot> {
-    if window.label() != "launcher" {
-        return None;
-    }
-    let state = window.state::<LauncherContext>();
-    let pending = state.0.lock().unwrap();
-    pending
-        .as_ref()
-        .filter(|context| context.raycast_session.as_deref() == Some(session))
-        .map(|context| context.snapshot.clone())
-}
-
 #[tauri::command]
 async fn open_context_in_launcher(
     window: WebviewWindow,
@@ -759,7 +702,7 @@ async fn open_context_in_launcher(
     }
     let data = serde_json::to_vec(&target).map_err(|error| error.to_string())?;
     if data.len() > target.byte_limit() {
-        return Err("扩展视图内容超出可移交的大小。".into());
+        return Err("移交内容超出大小限制。".into());
     }
     let (send, mut result) = tauri::async_runtime::channel(1);
     let context = window.clone();
@@ -778,7 +721,6 @@ fn handoff_context(
 ) -> Result<(), String> {
     let app = window.app_handle();
     let launcher = app.get_webview_window("launcher").ok_or("找不到主面板。")?;
-    let live_view = target.live_view()?;
     let visible = launcher.is_visible().map_err(|error| error.to_string())?;
     if app
         .state::<ClosingPanels>()
@@ -790,156 +732,70 @@ fn handoff_context(
         return Err("随境面板当前未打开。".into());
     }
     let state = app.state::<ContextPanel>();
-    if let HandoffTarget::Agent {
+    let HandoffTarget::Agent {
         agent_id,
         channel_id,
         prompt_text,
         send_immediately,
-    } = target
-    {
-        let snapshot = {
-            let mut active = state.0.lock().unwrap();
-            let context = active
-                .as_mut()
-                .filter(|context| context.id == context_id && !context.handing_off)
-                .ok_or("随境内容已更新，请重新打开。")?;
-            if prompt_text.as_deref().is_none_or(|t| t.trim().is_empty())
-                && context.snapshot.selected_image.is_none()
-                && context.snapshot.selected_files.is_empty()
-                && context
-                    .snapshot
-                    .selected_text
-                    .as_deref()
-                    .is_none_or(|text| text.trim().is_empty())
-            {
-                return Err("当前没有可交给 Agent 的选中内容。".into());
-            }
-            context.handing_off = true;
-            context.snapshot.clone()
-        };
-        app.state::<agent::AgentState>()
-            .remember_context(&context_id, &snapshot);
-        let mut attachments = Vec::new();
-        if !(snapshot.app_id == "com.apple.finder" && !snapshot.selected_files.is_empty()) {
-            if let Some(image) = &snapshot.selected_image {
-                attachments.push(serde_json::json!({
-                    "id": image.id,
-                    "name": image.name,
-                    "type": image.mime,
-                    "contextId": context_id,
-                }));
-            }
-        }
-        for file in &snapshot.selected_files {
-            attachments.push(serde_json::json!({
-                "id": file.id,
-                "name": file.name,
-                "type": file.mime,
-                "contextId": context_id,
-            }));
-        }
-        let draft_text = prompt_text
-            .filter(|t| !t.trim().is_empty())
-            .or_else(|| snapshot.selected_text.clone())
-            .unwrap_or_default();
-        let payload = serde_json::json!({
-            "section": "chat",
-            "agentId": agent_id,
-            "channelId": channel_id,
-            "draftText": draft_text,
-            "sendImmediately": send_immediately.unwrap_or(false),
-            "attachments": attachments,
-        });
-        if let Err(error) = close_panel(window, false) {
-            eprintln!("Could not close context after agent handoff: {error}");
-        }
-        return show_agent_workspace_window(app, Some(payload)).map_err(|error| error.to_string());
-    }
-    let (source_focus, inherits_launcher_focus) = {
+    } = target;
+    let snapshot = {
         let mut active = state.0.lock().unwrap();
         let context = active
             .as_mut()
             .filter(|context| context.id == context_id && !context.handing_off)
             .ok_or("随境内容已更新，请重新打开。")?;
-        // Showing the launcher can deliver a native focus-loss event synchronously.
-        context.handing_off = true;
-        (
-            context.previous_focus.take(),
-            context.inherits_launcher_focus,
-        )
-    };
-    let previous_focus = app.state::<PreviousFocus>();
-    // Install the focus anchor before showing the launcher, including clearing a stale anchor
-    // if the context originated in a different Keyline window.
-    let old_focus = (!inherits_launcher_focus)
-        .then(|| std::mem::replace(&mut *previous_focus.0.lock().unwrap(), source_focus));
-    if !visible {
-        if let Err(error) = geometry::restore(&launcher, false) {
-            eprintln!("Could not restore launcher geometry: {error}");
-        }
-    }
-    let result = open_panel(&launcher, false)
-        .map_err(|error| error.to_string())
-        .and_then(|()| {
-            if let Some((command, session)) = live_view {
-                raycast::transfer_context_view(app, command, session)
-            } else {
-                raycast::open_window_views(app, "launcher");
-                Ok(())
-            }
-        });
-    if let Err(error) = result {
-        let source_focus = old_focus
-            .and_then(|old| std::mem::replace(&mut *previous_focus.0.lock().unwrap(), old));
-        if let Some(context) = state
-            .0
-            .lock()
-            .unwrap()
-            .as_mut()
-            .filter(|context| context.id == context_id)
+        if prompt_text.as_deref().is_none_or(|t| t.trim().is_empty())
+            && context.snapshot.selected_image.is_none()
+            && context.snapshot.selected_files.is_empty()
+            && context
+                .snapshot
+                .selected_text
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty())
         {
-            context.handing_off = false;
-            context.previous_focus = source_focus;
+            return Err("当前没有可交给 Agent 的选中内容。".into());
         }
-        if !visible {
-            let _ = launcher.hide();
+        context.handing_off = true;
+        context.snapshot.clone()
+    };
+    app.state::<agent::AgentState>()
+        .remember_context(&context_id, &snapshot);
+    let mut attachments = Vec::new();
+    if !(snapshot.app_id == "com.apple.finder" && !snapshot.selected_files.is_empty()) {
+        if let Some(image) = &snapshot.selected_image {
+            attachments.push(serde_json::json!({
+                "id": image.id,
+                "name": image.name,
+                "type": image.mime,
+                "contextId": context_id,
+            }));
         }
-        #[cfg(target_os = "macos")]
-        if context::is_passive_menu() {
-            let _ = platform::show_context_menu(window);
-        } else {
-            let _ = window.set_focus();
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = window.set_focus();
-        return Err(error);
     }
-    let snapshot = state
-        .0
-        .lock()
-        .unwrap()
-        .as_ref()
-        .filter(|context| context.id == context_id)
-        .ok_or("随境面板当前未打开。")?
-        .snapshot
-        .clone();
-    if matches!(target, HandoffTarget::Agent { .. }) {
-        app.state::<agent::AgentState>()
-            .remember_context(&context_id, &snapshot);
+    for file in &snapshot.selected_files {
+        attachments.push(serde_json::json!({
+            "id": file.id,
+            "name": file.name,
+            "type": file.mime,
+            "contextId": context_id,
+        }));
     }
-    *app.state::<LauncherSuspended>().0.lock().unwrap() = false;
-    *app.state::<LauncherContext>().0.lock().unwrap() = Some(ActiveHandoff {
-        id: context_id,
-        snapshot,
-        raycast_session: live_view.map(|(_, session)| session.to_owned()),
-        target: Some(target),
+    let draft_text = prompt_text
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| snapshot.selected_text.clone())
+        .unwrap_or_default();
+    let payload = serde_json::json!({
+        "section": "chat",
+        "agentId": agent_id,
+        "channelId": channel_id,
+        "draftText": draft_text,
+        "sendImmediately": send_immediately.unwrap_or(false),
+        "attachments": attachments,
     });
     if let Err(error) = close_panel(window, false) {
-        eprintln!("Could not close context after handoff: {error}");
+        eprintln!("Could not close context after agent handoff: {error}");
     }
-    launcher
-        .emit_to("launcher", "context-handoff-ready", ())
-        .map_err(|error| error.to_string())
+    let _ = (launcher, visible);
+    show_agent_workspace_window(app, Some(payload)).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1495,7 +1351,7 @@ fn panel_needs_open(window: &WebviewWindow) -> tauri::Result<bool> {
     Ok(is_closing || !window.is_visible()? || !window.is_focused()?)
 }
 
-fn open_panel(window: &WebviewWindow, new_session: bool) -> tauri::Result<()> {
+fn open_panel(window: &WebviewWindow, _new_session: bool) -> tauri::Result<()> {
     window
         .state::<ClosingPanels>()
         .0
@@ -1510,9 +1366,6 @@ fn open_panel(window: &WebviewWindow, new_session: bool) -> tauri::Result<()> {
         platform::set_panel_opacity(window, 0.18)?;
     }
 
-    if new_session {
-        raycast::open_window_views(window.app_handle(), window.label());
-    }
     let _ = window.emit_to(window.label(), "panel-motion", "opening");
     #[cfg(target_os = "macos")]
     if window.label() == "launcher" {
@@ -1528,9 +1381,6 @@ fn open_panel(window: &WebviewWindow, new_session: bool) -> tauri::Result<()> {
     };
     #[cfg(not(target_os = "macos"))]
     let shown = window.show().and_then(|()| window.set_focus());
-    if new_session && shown.is_err() {
-        raycast::close_window_views(window.app_handle(), window.label());
-    }
     #[cfg(target_os = "macos")]
     if shown.is_err() && window.label() == "launcher" {
         pinned::sync_window_levels(window.app_handle());
@@ -1590,7 +1440,6 @@ pub(crate) fn close_panel(window: &WebviewWindow, restore: bool) -> tauri::Resul
     if window.label() == "context" {
         context::set_passive_menu(window, None);
     }
-    raycast::close_window_views(window.app_handle(), window.label());
 
     let animated = window.is_visible().unwrap_or(false) && !platform::reduce_panel_motion();
     if animated {
@@ -1834,45 +1683,6 @@ async fn show_settings(app: AppHandle, page: Option<String>) -> Result<(), Strin
     {
         tauri::async_runtime::spawn_blocking(move || {
             show_settings_window(&app, page.as_deref()).map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|error| error.to_string())?
-    }
-}
-
-fn show_extension_manager_window(app: &AppHandle) -> tauri::Result<()> {
-    let label = extensions::MANAGER_WINDOW_LABEL;
-    let window = match app.get_webview_window(label) {
-        Some(window) => window,
-        None => build_management_window(app, label, "扩展管理")?,
-    };
-    reveal_management_window(app, &window)
-}
-
-#[tauri::command]
-async fn show_extension_manager(app: AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let (send, mut result) = tauri::async_runtime::channel(1);
-        let handle = app.clone();
-        app.run_on_main_thread(move || {
-            let _ = send.try_send(show_extension_manager_window(&handle));
-        })
-        .map_err(|error| error.to_string())?;
-        result
-            .recv()
-            .await
-            .ok_or("扩展管理窗口未能打开。")?
-            .map_err(|error| error.to_string())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        // Creating WebView2 from a Windows UI callback can deadlock.
-        tauri::async_runtime::spawn_blocking(move || {
-            let _opening = EXTENSION_MANAGER_OPENING
-                .lock()
-                .map_err(|error| error.to_string())?;
-            show_extension_manager_window(&app).map_err(|error| error.to_string())
         })
         .await
         .map_err(|error| error.to_string())?
@@ -2308,10 +2118,7 @@ fn agent_workspace_set_always_on_top(
 
 #[tauri::command]
 fn dismiss_settings(window: WebviewWindow) -> Result<(), String> {
-    if !matches!(
-        window.label(),
-        "settings" | extensions::MANAGER_WINDOW_LABEL | AGENT_WORKSPACE_WINDOW_LABEL
-    ) {
+    if !matches!(window.label(), "settings" | AGENT_WORKSPACE_WINDOW_LABEL) {
         return Err("管理窗口当前未打开。".into());
     }
     window.hide().map_err(|error| error.to_string())
@@ -2406,23 +2213,17 @@ pub fn run() {
         .manage(PendingScreenshot::default())
         .manage(ScreenshotOverlayState::default())
         .manage(ContextPanel::default())
-        .manage(CommandPreferenceStore::default())
         .manage(LauncherContext::default())
         .manage(AgentWorkspaceTarget::default())
         .manage(DesktopPetAnchor::default())
         .manage(NotificationDedup::default())
         .manage(TrayLiveMenu::default())
-        .manage(extension_agent::PendingDraft::default())
         .manage(ClosingPanels::default())
-        .manage(pinned::PinnedExtensions::default())
-        .manage(NodeService::default())
+        .manage(pinned::PinnedTools::default())
         .manage(agent::AgentState::default())
-        .manage(extensions::ExtensionStore::default())
-        .manage(extensions::agent_plugins::PendingMatches::default())
-        .manage(extensions::web_commands::PendingCommands::default())
-        .manage(extensions::files::FileSaveState::default())
+        .manage(records::RecordStore::default())
+        .manage(file_dialogs::FileSaveState::default())
         .manage(crate::system_clipboard::SystemClipboard::default())
-        .manage(raycast::RaycastWorkers::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
@@ -2437,16 +2238,6 @@ pub fn run() {
                     }
                 })
                 .build(),
-        )
-        .register_asynchronous_uri_scheme_protocol(
-            extensions::custom_views::SCHEME,
-            |context, request, responder| {
-                let app = context.app_handle().clone();
-                let label = context.webview_label().to_owned();
-                tauri::async_runtime::spawn_blocking(move || {
-                    responder.respond(extensions::custom_views::serve(&app, &label, request));
-                });
-            },
         )
         .register_asynchronous_uri_scheme_protocol(
             agent::ARTIFACT_SCHEME,
@@ -2477,17 +2268,15 @@ pub fn run() {
             launch_app,
             copy_text,
             crate::system_clipboard::launcher_clipboard_preview,
+            crate::system_clipboard::clipboard_capture_status,
+            crate::system_clipboard::clipboard_set_capture,
             context_snapshot,
-            command_preferences::command_preferences_snapshot,
-            command_preferences::record_command_preference,
             context_image,
             open_context_in_launcher,
             take_context_handoff,
-            extension_agent::extension_open_agent,
-            extension_agent::take_extension_agent_draft,
-            pinned::open_pinned_extension,
-            pinned::take_pinned_extension,
-            pinned::close_pinned_extension,
+            pinned::open_pinned_tool,
+            pinned::take_pinned_tool,
+            pinned::close_pinned_tool,
             pinned::set_pinned_always_on_top,
             dismiss_context,
             context_replace_selection,
@@ -2496,7 +2285,6 @@ pub fn run() {
             focus_context_detail,
             set_context_panel_height,
             show_settings,
-            show_extension_manager,
             agent_workspace_open,
             agent_workspace_take_target,
             agent_workspace_set_always_on_top,
@@ -2521,9 +2309,6 @@ pub fn run() {
             crate::permissions::system_permission_open_settings,
             context::set_context_enabled,
             context::set_context_hold_duration,
-            ai::ai_settings,
-            ai::ai_primary_language,
-            ai::save_ai_settings,
             agent::agent_snapshot,
             agent::agent_history_anchor,
             agent::agent_restart,
@@ -2541,7 +2326,6 @@ pub fn run() {
             agent::agent_send,
             agent::agent_workspace_rpc,
             agent::read_dropped_files,
-            extensions::agent_plugins::agent_extension_match_reply,
             agent::agent_stop,
             agent::agent_task_list,
             agent::agent_task_detail,
@@ -2581,49 +2365,18 @@ pub fn run() {
             agent::agent_artifact_read,
             agent::agent_artifact_save,
             agent::agent_artifact_open,
-            extensions::extension_generate_text,
-            extensions::extension_ai_configuration_key,
-            extensions::extension_matcher_source,
-            extensions::extension_view_copy_text,
-            extensions::extension_view_copy_image,
-            extensions::commands::extension_list_commands,
-            extensions::commands::extension_run_command,
-            extensions::web_commands::extension_web_command_reply,
-            extensions::files::extension_view_save_file,
-            extensions::screen::extension_view_pick_color,
-            extensions::local_files::extension_choose_folder,
-            extensions::local_files::extension_local_files,
-            extensions::hosts::extension_hosts,
-            extensions::system_utilities::extension_mole,
-            extensions::system_utilities::extension_mole_monitor_start,
-            extensions::system_utilities::extension_mole_monitor_stop,
-            extensions::system_utilities::extension_homebrew,
-            extensions::records::extension_view_record_begin,
-            extensions::records::extension_view_record_write,
-            extensions::records::extension_view_record_commit,
-            extensions::records::extension_view_record_abort,
-            extensions::records::extension_view_record_list,
-            extensions::records::extension_view_record_read,
-            extensions::records::extension_view_record_delete,
-            extensions::records::quick_save_note,
-            extensions::records::quick_list_notes,
-            extensions::records::quick_list_clipboard,
-            extensions::records::quick_read_clipboard_image,
-            crate::system_clipboard::extension_clipboard_capture_status,
-            crate::system_clipboard::extension_clipboard_set_capture,
-            extensions::import_extension,
-            extensions::installed_keyline_extensions,
-            raycast::import_raycast_extension,
-            raycast::raycast_commands,
-            raycast::run_raycast_command,
-            raycast::close_raycast_view,
-            extensions::extension_inventory,
-            extensions::extension_data,
-            extensions::set_extension_enabled,
-            extensions::uninstall_extension,
-            raycast::delete_extension_data,
-            raycast::context_actions,
-            raycast::run_context_action
+            file_dialogs::tool_save_file,
+            file_dialogs::tool_pick_image,
+            qr_decode::decode_qr_image,
+            records::quick_save_note,
+            records::quick_list_notes,
+            records::quick_list_clipboard,
+            records::quick_read_clipboard_image,
+            records::clipboard_history_list,
+            records::clipboard_history_copy,
+            records::clipboard_history_delete,
+            records::clipboard_history_clear,
+            records::copy_image_base64
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -2771,14 +2524,6 @@ pub fn run() {
                             }
                         });
                     }
-                    extensions::MANAGER_WINDOW_LABEL => {
-                        let handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Err(error) = show_extension_manager(handle).await {
-                                eprintln!("Could not show extension manager: {error}");
-                            }
-                        });
-                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -2822,7 +2567,7 @@ pub fn run() {
                 }
             }
             (
-                "settings" | extensions::MANAGER_WINDOW_LABEL | AGENT_WORKSPACE_WINDOW_LABEL,
+                "settings" | AGENT_WORKSPACE_WINDOW_LABEL,
                 WindowEvent::CloseRequested { api, .. },
             ) => {
                 api.prevent_close();
@@ -2849,7 +2594,7 @@ pub fn run() {
                 }
             }
             (label @ ("launcher" | "context"), WindowEvent::Focused(false))
-                if extensions::files::has_open_dialog(window.app_handle(), label) => {}
+                if file_dialogs::has_open_dialog(window.app_handle(), label) => {}
             ("launcher", WindowEvent::Focused(false)) => {
                 let handle = window.app_handle().clone();
                 // Let the window manager complete the focus handoff before ordering
@@ -2897,13 +2642,6 @@ pub fn run() {
                     }
                 }
             }
-            (label @ ("launcher" | "context"), WindowEvent::Destroyed) => {
-                #[cfg(target_os = "macos")]
-                if label == "launcher" {
-                    extensions::system_utilities::stop_mole_monitor_window(label);
-                }
-                raycast::close_window_views(window.app_handle(), label);
-            }
             (label, WindowEvent::Destroyed) if pinned::is_pinned_label(label) => {
                 pinned::destroy(window.app_handle(), label);
             }
@@ -2919,7 +2657,6 @@ pub fn run() {
             RunEvent::Exit => {
                 #[cfg(target_os = "macos")]
                 {
-                    extensions::system_utilities::shutdown_mole_monitor();
                     platform::stop_observing_system_colors();
                     platform::remove_pinned_window_shortcut();
                 }
@@ -2928,17 +2665,12 @@ pub fn run() {
                 }
                 geometry::flush(app);
                 crate::system_clipboard::shutdown(app);
-                raycast::shutdown(app);
                 app.state::<agent::AgentState>().shutdown();
-                app.state::<NodeService>().shutdown();
             }
             RunEvent::Ready => {
                 if let Err(error) = crate::system_clipboard::start(app) {
                     eprintln!("Could not start system clipboard monitoring: {error}");
                 }
-                extensions::import_bundled_packages(app);
-                #[cfg(debug_assertions)]
-                extensions::import_development_packages(app);
                 if let Err(error) = app
                     .state::<agent::AgentState>()
                     .start_background_scheduler(app)

@@ -383,7 +383,7 @@ const SETTING_NAV_GROUPS: ReadonlyArray<{
     collapsible: true,
     items: [
       { id: "prompt", label: "专属提示词", subtitle: "定义伙伴的思考方式、沟通风格、专业视角与输出边界" },
-      { id: "tools", label: "工具与 MCP", subtitle: "配置 Keyline 本地扩展授权，以及为伙伴挂载共享的外部 MCP 服务" },
+      { id: "tools", label: "微工具与 MCP", subtitle: "配置 Keyline 0-Token 微工具授权，以及为伙伴挂载共享的外部 MCP 服务" },
       { id: "connectors", label: "外部平台连接", subtitle: "将该伙伴接入外部办公与社区平台，各渠道独立成对话并共享长期记忆" },
       { id: "permissions", label: "协作与权限", subtitle: "控制该伙伴参与团队协作、拆解任务与管理其他伙伴的能力边界" },
       { id: "context", label: "快捷呼出", subtitle: "配置在系统任意位置右键选中文本、代码或文件时快捷唤起此伙伴" },

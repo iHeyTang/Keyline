@@ -9,8 +9,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
-import { ExtensionIcon } from "../extensions/ExtensionIcon";
-import { AiPreferences, ContextPreferences } from "../settings/Preferences";
+import { ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { SystemPermissionsPreferences } from "../settings/SystemPermissionsPreferences";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
@@ -22,8 +21,8 @@ import { readAgentModelOverride } from "./runtime-provider-picker";
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
-const ExtensionManager = lazy(() =>
-  import("../settings/ExtensionManager").then(({ ExtensionManager }) => ({ default: ExtensionManager })),
+const MicroToolsManager = lazy(() =>
+  import("../settings/MicroToolsManager").then(({ MicroToolsManager }) => ({ default: MicroToolsManager })),
 );
 const DesktopPetSettings = lazy(() =>
   import("../settings/DesktopPetSettings").then(({ DesktopPetSettings }) => ({ default: DesktopPetSettings })),
@@ -32,8 +31,7 @@ const DesktopPetSettings = lazy(() =>
 export type SettingsPageId =
   | "runtimes"
   | "skills"
-  | "extensions"
-  | "ai"
+  | "tools"
   | "shortcuts"
   | "context"
   | "notifications"
@@ -1258,110 +1256,7 @@ export function TeamOrgView({
 }
 
 /* ============================================================================
-   3. Capabilities Connector View (Legacy Standalone Export Kept Compatible)
-   ============================================================================ */
-
-export function CapabilitiesView({
-  capabilities,
-  agents,
-  onToggleEnabled,
-  onToggleAgentAccess,
-  onImportCapability,
-}: {
-  capabilities: CapabilityItem[];
-  agents: AgentProfile[];
-  onToggleEnabled: (id: string, enabled: boolean) => void;
-  onToggleAgentAccess: (agent: AgentProfile, extensionId: string, grant: boolean) => void;
-  onImportCapability: () => void;
-}) {
-  const [selectedCapId, setSelectedCapId] = useState<string>("");
-  const selectedCap = capabilities.find((c) => c.id === selectedCapId) ?? capabilities[0] ?? null;
-
-  return (
-    <div className="pp-view-shell">
-      <DeskHeader
-        title="能力"
-        actions={<Button variant="glass" onClick={onImportCapability}>导入能力包…</Button>}
-      />
-      <div className="pp-master-detail">
-        <section className="pp-stage">
-          <div className="pp-scroll">
-            {capabilities.length === 0 ? (
-              <div className="pp-empty-note">未检测到已安装的桌面能力连接器。</div>
-            ) : (
-              <div className="pp-section-card">
-                {capabilities.map((cap) => {
-                  const risky = cap.requiresApproval || RISKY_EXTENSION_IDS.has(cap.id);
-                  const isSelected = selectedCap?.id === cap.id;
-                  return (
-                    <div key={cap.id} className="pp-list-row"
-                      style={{
-                        cursor: "pointer",
-                        background: isSelected ? "var(--pp-row-selected)" : undefined,
-                        opacity: cap.enabled ? 1 : 0.56,
-                      }}
-                      onClick={() => setSelectedCapId(cap.id)}>
-                      <div className="pp-row-lead">
-                        <span className="pp-cap-icon" aria-hidden="true">
-                          <ExtensionIcon dataUrl={cap.iconDataUrl} />
-                        </span>
-                        <div className="pp-row-copy">
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            <span className="pp-row-title">{cap.title}</span>
-                            {risky && <span className="pp-warn-mono">需审批</span>}
-                          </div>
-                          <span className="pp-row-sub pp-mono">{cap.id}</span>
-                        </div>
-                      </div>
-                      <div className="pp-row-trail" onClick={(e) => e.stopPropagation()}>
-                        <Switch checked={cap.enabled} aria-label={`启停 ${cap.title}`}
-                          onChange={(e) => onToggleEnabled(cap.id, e.target.checked)} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </section>
-
-        <aside className="pp-inspector-pane" aria-label="能力授权管理">
-          {!selectedCap ? (
-            <div className="pp-empty-note">选择左侧任意能力查看授权。</div>
-          ) : (
-            <>
-              <div className="pp-insp-top">
-                <h2 className="pp-insp-title">{selectedCap.title}</h2>
-                <Switch checked={selectedCap.enabled} aria-label={`启停 ${selectedCap.title}`}
-                  onChange={(e) => onToggleEnabled(selectedCap.id, e.target.checked)} />
-              </div>
-              <div className="pp-mono pp-insp-sub">{selectedCap.id}</div>
-
-              <div className="pp-insp-group">
-                <div className="pp-insp-heading">成员授权</div>
-                {agents.map((a) => {
-                  const wildcard = a.extensionIds.includes("*");
-                  const granted = wildcard || a.extensionIds.includes(selectedCap.id);
-                  return (
-                    <div key={a.id} className="pp-kv-row">
-                      <span style={{ color: "var(--keyline-text-primary)" }}>{a.name}</span>
-                      <Switch checked={granted} disabled={!selectedCap.enabled}
-                        aria-label={`授权 ${a.name} 调用 ${selectedCap.title}`}
-                        onChange={(e) => onToggleAgentAccess(a, selectedCap.id, e.target.checked)} />
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </aside>
-      </div>
-    </div>
-  );
-}
-
-/* ============================================================================
-   4. Integrated Settings View — Master-Detail Sidebar + Clean Paper Sheet
+   3. Integrated Settings View — Master-Detail Sidebar + Clean Paper Sheet
    ============================================================================ */
 
 interface SettingsNavItem {
@@ -1376,8 +1271,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     items: [
       { id: "runtimes", label: "执行引擎", summary: "安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。" },
       { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
-      { id: "extensions", label: "扩展管理", summary: "导入、启停与管理原生 Keyline 扩展及其本地数据。" },
-      { id: "ai", label: "扩展 AI 接口（可选）", summary: "仅用于翻译等独立扩展的辅助模型配置与界面主语言。" },
+      { id: "tools", label: "微工具", summary: "管理官方内置与自定义的 0-Token 微工具及 A2UI 交互面板。" },
     ],
   },
   {
@@ -1510,12 +1404,6 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
 
 function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
   switch (kind) {
-    case "ai":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6 8 2.2Z" />
-        </svg>
-      );
     case "runtimes":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1531,7 +1419,7 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <path d="M2.5 10.9 8 13.8l5.5-2.9" />
         </svg>
       );
-    case "extensions":
+    case "tools":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
@@ -1585,11 +1473,13 @@ export function SettingsView({
   onChangePage,
   backLabel,
   onBack,
+  onToolsChanged,
 }: {
   page: SettingsPageId;
   onChangePage: (next: SettingsPageId) => void;
   backLabel?: string;
   onBack?: () => void;
+  onToolsChanged?: () => void;
 }) {
   const activePage: SettingsPageId = ALL_SETTINGS_ITEMS.some((item) => item.id === page) ? page : "runtimes";
   const activeMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === activePage) ?? ALL_SETTINGS_ITEMS[0]!;
@@ -1633,7 +1523,6 @@ export function SettingsView({
               <header className="pp-settings-page-head">
                 <h2>{activeMeta.label}</h2>
               </header>
-              {activePage === "ai" && <AiPreferences />}
               {activePage === "runtimes" && (
                 <section className="settings-page">
                   <Suspense fallback={<p className="settings-note" role="status">正在读取执行引擎…</p>}>
@@ -1648,10 +1537,10 @@ export function SettingsView({
                   </Suspense>
                 </section>
               )}
-              {activePage === "extensions" && (
+              {activePage === "tools" && (
                 <section className="settings-page">
-                  <Suspense fallback={<p className="settings-note" role="status">正在读取扩展…</p>}>
-                    <ExtensionManager embedded />
+                  <Suspense fallback={<p className="settings-note" role="status">正在读取微工具…</p>}>
+                    <MicroToolsManager onToolsChanged={onToolsChanged} />
                   </Suspense>
                 </section>
               )}

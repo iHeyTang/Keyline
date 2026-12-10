@@ -1,11 +1,4 @@
 {
   "productName": "Keyline Dev",
-  "identifier": "dev.keyline.launcher.dev",
-  "bundle": {
-    "macOS": {
-      "files": {
-        "Library/LaunchDaemons/keyline-hosts-writer.plist": "binaries/hosts-dev/keyline-hosts-writer.plist"
-      }
-    }
-  }
+  "identifier": "dev.keyline.launcher.dev"
 }

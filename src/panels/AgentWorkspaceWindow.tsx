@@ -65,7 +65,7 @@ import { PartnerAvatar } from "./PartnerAvatar";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
-import { syncBuiltinExtensionsToToolRegistry } from "../shared/sync-builtin-tools";
+import { openPinnedToolWindow } from "../shared/tool-launcher";
 import {
   MicroToolRunnerModal,
   VibeMicroToolCreateModal,
@@ -644,20 +644,7 @@ export function AgentWorkspaceWindow({
     }
   }, [channelId]);
 
-  useEffect(() => {
-    let active = true;
-    const syncAndReload = () => {
-      void syncBuiltinExtensionsToToolRegistry().then((synced) => {
-        if (active && synced) void loadBundle();
-      });
-    };
-    syncAndReload();
-    window.addEventListener("keyline-extensions-changed", syncAndReload);
-    return () => {
-      active = false;
-      window.removeEventListener("keyline-extensions-changed", syncAndReload);
-    };
-  }, [loadBundle]);
+  // Built-in 0-Token A2UI tools are seeded natively by WorkspaceStore on boot.
 
   const handleConfirmDeleteMatter = useCallback(async () => {
     if (!pendingDeleteMatter || deletingMatter) return;
@@ -2789,6 +2776,7 @@ export function AgentWorkspaceWindow({
           <SettingsView
             page={settingsPage}
             onChangePage={setSettingsPage}
+            onToolsChanged={() => { void loadBundle(); }}
             backLabel={needsFirstOrg ? "返回创建组织" : needsFirstAgent ? "返回添加智能体" : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
           />
@@ -4755,6 +4743,9 @@ export function AgentWorkspaceWindow({
         tool={activeMicroToolId ? (bundle?.tools ?? []).find((t) => t.id === activeMicroToolId) ?? null : null}
         onClose={() => setActiveMicroToolId(null)}
         onChanged={() => { void loadBundle(); }}
+        onOpenTool={(nextToolId, initialInput) => {
+          void openPinnedToolWindow({ toolId: nextToolId, initialInput });
+        }}
         onOpenLink={openExternalLink}
       />
 

@@ -3,7 +3,7 @@ use std::{fs, io, path::PathBuf, sync::Mutex, thread, time::Duration};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewWindow};
 
-use crate::{extensions, platform};
+use crate::{platform, records};
 
 const DEFAULT_WIDTH: f64 = 640.0;
 const DEFAULT_HEIGHT: f64 = 110.0;
@@ -43,15 +43,15 @@ fn path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_config_dir()
         .map(|directory| directory.join("launcher-geometry.json"))
-        .map_err(extensions::friendly)
+        .map_err(records::friendly)
 }
 
 fn load(app: &AppHandle) -> Result<Option<Geometry>, String> {
     let file = path(app)?;
     match fs::symlink_metadata(&file) {
-        Ok(_) => extensions::read_json(&file, GEOMETRY_LIMIT).map(Some),
+        Ok(_) => records::read_json(&file, GEOMETRY_LIMIT).map(Some),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(extensions::friendly(error)),
+        Err(error) => Err(records::friendly(error)),
     }
 }
 
@@ -327,7 +327,7 @@ pub(super) fn flush(app: &AppHandle) {
     if !data.dirty {
         return;
     }
-    match path(app).and_then(|file| extensions::save_json(&file, &data.geometry, GEOMETRY_LIMIT)) {
+    match path(app).and_then(|file| records::save_json(&file, &data.geometry, GEOMETRY_LIMIT)) {
         Ok(()) => data.dirty = false,
         Err(error) => eprintln!("Could not save launcher geometry: {error}"),
     }

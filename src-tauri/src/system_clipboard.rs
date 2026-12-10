@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-use crate::extensions::{self, records, ExtensionStore, ToolCapability};
+use crate::launcher::pinned::is_pinned_label;
+use crate::records::{self, RecordStore};
 
 #[path = "system_clipboard/legacy.rs"]
 mod legacy;
@@ -267,16 +268,19 @@ impl Default for SystemClipboard {
 }
 
 fn load_preferences(app: &AppHandle) -> Result<BTreeMap<String, bool>, String> {
-    let path = extensions::data_path(app, "clipboard-capture.json")?;
+    let path = records::data_path(app, "clipboard-capture.json")?;
     match fs::symlink_metadata(&path) {
-        Ok(_) => extensions::read_json(&path, MAX_PREFERENCES_BYTES),
+        Ok(_) => records::read_json(&path, MAX_PREFERENCES_BYTES),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(error) => Err(extensions::friendly(error)),
+        Err(error) => Err(records::friendly(error)),
     }
 }
 
-fn authorized(app: &AppHandle, id: &str) -> Result<(), String> {
-    extensions::check_tool_capability(app, id, ToolCapability::ClipboardCapture)
+pub(crate) fn is_capture_enabled(app: &AppHandle) -> Result<bool, String> {
+    Ok(load_preferences(app)?
+        .get(records::CLIPBOARD_NAMESPACE)
+        .copied()
+        .unwrap_or(true))
 }
 
 pub(crate) fn start(app: &AppHandle) -> Result<(), String> {
@@ -285,7 +289,7 @@ pub(crate) fn start(app: &AppHandle) -> Result<(), String> {
         .name("system-clipboard".into())
         .spawn(move || monitor(&app))
         .map(|_| ())
-        .map_err(extensions::friendly)
+        .map_err(records::friendly)
 }
 
 pub(crate) fn shutdown(app: &AppHandle) {
@@ -294,44 +298,34 @@ pub(crate) fn shutdown(app: &AppHandle) {
     let _ = state.notify.try_send(());
 }
 
-// Installation changes and background record generation share the extension store lock.
-pub(crate) fn refresh_installations(app: &AppHandle) -> Result<(), String> {
-    let active_ids = extensions::clipboard_capture_ids(app)?;
+fn initialize(app: &AppHandle) -> Result<(), String> {
+    let access = app.state::<RecordStore>();
+    let _guard = access.0.lock().map_err(records::friendly)?;
     let mut preferences = load_preferences(app)?;
-    if active_ids.iter().any(|id| id == legacy::EXTENSION_ID) {
-        if let Err(error) = legacy::migrate(app, &mut preferences) {
-            eprintln!("Could not migrate clipboard history: {error}");
-        }
+    if let Err(error) = legacy::migrate(app, &mut preferences) {
+        eprintln!("Could not migrate clipboard history: {error}");
     }
+    let enabled = preferences
+        .get(records::CLIPBOARD_NAMESPACE)
+        .copied()
+        .unwrap_or(true);
     let state = app.state::<SystemClipboard>();
-    let mut recorders = state.recorders.lock().map_err(extensions::friendly)?;
-    for (id, recorder) in &mut *recorders {
-        if recorder.enabled && !active_ids.contains(id) {
-            recorder.reset(false, None);
-        }
-    }
-    for id in active_ids {
-        let enabled = preferences.get(&id).copied().unwrap_or(true);
-        let recorder = recorders.entry(id).or_default();
-        if recorder.enabled != enabled {
-            recorder.reset(enabled, native::sequence());
-        }
+    let mut recorders = state.recorders.lock().map_err(records::friendly)?;
+    let recorder = recorders
+        .entry(records::CLIPBOARD_NAMESPACE.to_owned())
+        .or_default();
+    if recorder.enabled != enabled {
+        recorder.reset(enabled, native::sequence());
     }
     let _ = state.notify.try_send(());
     Ok(())
-}
-
-fn initialize(app: &AppHandle) -> Result<(), String> {
-    let access = app.state::<ExtensionStore>();
-    let _guard = access.0.lock().map_err(extensions::friendly)?;
-    refresh_installations(app)
 }
 
 type CaptureTargets = Vec<(String, u64)>;
 
 fn capture_targets(app: &AppHandle) -> Result<(bool, Option<(u64, CaptureTargets)>), String> {
     let state = app.state::<SystemClipboard>();
-    let mut recorders = state.recorders.lock().map_err(extensions::friendly)?;
+    let mut recorders = state.recorders.lock().map_err(records::friendly)?;
     if !recorders.values().any(|recorder| recorder.enabled) {
         return Ok((false, None));
     }
@@ -361,22 +355,18 @@ fn commit_capture(
         ClipboardRead::Text(text) => Capture::text(text),
         ClipboardRead::Image(image) => Some(Capture::image(image)),
     };
-    let access = app.state::<ExtensionStore>();
-    let _guard = access.0.lock().map_err(extensions::friendly)?;
+    let access = app.state::<RecordStore>();
+    let _guard = access.0.lock().map_err(records::friendly)?;
     let state = app.state::<SystemClipboard>();
     if state.stopped.load(Ordering::Acquire) {
         return Ok(());
     }
-    let mut recorders = state.recorders.lock().map_err(extensions::friendly)?;
+    let mut recorders = state.recorders.lock().map_err(records::friendly)?;
     for (id, generation) in targets {
         let Some(recorder) = recorders.get_mut(&id) else {
             continue;
         };
         if !recorder.accepts(generation, sequence) {
-            continue;
-        }
-        if authorized(app, &id).is_err() {
-            recorder.reset(false, None);
             continue;
         }
         recorder.sequence = Some(sequence);
@@ -385,7 +375,7 @@ fn commit_capture(
             .filter(|capture| !recorder.ignores(sequence, capture))
         {
             if let Err(error) = store_capture(app, &id, capture) {
-                eprintln!("Could not store extension clipboard capture: {error}");
+                eprintln!("Could not store clipboard capture: {error}");
             }
         }
     }
@@ -435,8 +425,15 @@ pub(crate) fn ignore_image_write(app: &AppHandle, id: &str, pixels: &RgbaImage) 
     );
 }
 
-fn capture_window(window: &WebviewWindow, extension_id: &str) -> Result<(), String> {
-    if extensions::allows_extension(window, extension_id) {
+fn capture_window(window: &WebviewWindow) -> Result<(), String> {
+    if matches!(
+        window.label(),
+        "launcher"
+            | "context"
+            | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+            | "settings"
+    ) || is_pinned_label(window.label())
+    {
         Ok(())
     } else {
         Err("此窗口无法使用剪贴板记录能力。".into())
@@ -444,39 +441,25 @@ fn capture_window(window: &WebviewWindow, extension_id: &str) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub async fn extension_clipboard_capture_status(
-    window: WebviewWindow,
-    extension_id: String,
-) -> Result<bool, String> {
-    capture_window(&window, &extension_id)?;
-    extensions::extension_job(window.app_handle().clone(), move |app| {
-        authorized(app, &extension_id)?;
-        Ok(load_preferences(app)?
-            .get(&extension_id)
-            .copied()
-            .unwrap_or(true))
-    })
-    .await
+pub async fn clipboard_capture_status(window: WebviewWindow) -> Result<bool, String> {
+    capture_window(&window)?;
+    records::store_job(window.app_handle().clone(), |app| is_capture_enabled(app)).await
 }
 
 #[tauri::command]
-pub async fn extension_clipboard_set_capture(
-    window: WebviewWindow,
-    extension_id: String,
-    enabled: bool,
-) -> Result<(), String> {
-    capture_window(&window, &extension_id)?;
-    extensions::extension_job(window.app_handle().clone(), move |app| {
-        authorized(app, &extension_id)?;
+pub async fn clipboard_set_capture(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+    capture_window(&window)?;
+    records::store_job(window.app_handle().clone(), move |app| {
+        let key = records::CLIPBOARD_NAMESPACE.to_owned();
         let mut preferences = load_preferences(app)?;
         let state = app.state::<SystemClipboard>();
-        let mut recorders = state.recorders.lock().map_err(extensions::friendly)?;
-        if preferences.get(&extension_id).copied().unwrap_or(true) != enabled {
-            preferences.insert(extension_id.clone(), enabled);
-            let path = extensions::data_path(app, "clipboard-capture.json")?;
-            extensions::save_json(&path, &preferences, MAX_PREFERENCES_BYTES)?;
+        let mut recorders = state.recorders.lock().map_err(records::friendly)?;
+        if preferences.get(&key).copied().unwrap_or(true) != enabled {
+            preferences.insert(key.clone(), enabled);
+            let path = records::data_path(app, "clipboard-capture.json")?;
+            records::save_json(&path, &preferences, MAX_PREFERENCES_BYTES)?;
         }
-        let recorder = recorders.entry(extension_id).or_default();
+        let recorder = recorders.entry(key).or_default();
         if recorder.enabled != enabled {
             recorder.reset(enabled, native::sequence());
         }

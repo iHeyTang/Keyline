@@ -74,7 +74,7 @@ test("enforces Bearer auth, role/policy tool filtering, path containment, memory
     id: "agent:limited-worker",
     slug: "limited-worker",
     name: "受限执行员",
-    extensionIds: ["keyline.calculator"],
+    extensionIds: ["keyline.json-viewer"],
   });
 
   const run = store.begin({
@@ -103,7 +103,9 @@ test("enforces Bearer auth, role/policy tool filtering, path containment, memory
   const listRes = await mcpPost(issued.url, issued.token, { jsonrpc: "2.0", id: 2, method: "tools/list" });
   const toolNames = listRes.json.result.tools.map((tool) => tool.name);
   assert.ok(toolNames.includes("team_create_task"));
-  assert.ok(toolNames.includes("keyline_run_extension"));
+  assert.ok(toolNames.includes("keyline_list_tools"));
+  assert.ok(toolNames.includes("keyline_run_tool"));
+  assert.equal(toolNames.includes("keyline_run_extension"), false);
   assert.equal(toolNames.includes("team_submit_review"), false);
 
   // 3. artifact_publish inside taskDir works, traversal outside is rejected!
@@ -120,33 +122,32 @@ test("enforces Bearer auth, role/policy tool filtering, path containment, memory
   });
   assert.match(pubBad.json.error.message, /只能发布/);
 
-  // 4. keyline_list_extensions respects agent extensionIds whitelist
-  const extListRes = await mcpPost(issued.url, issued.token, {
+  // 4. keyline_list_tools respects agent extensionIds whitelist
+  const toolListRes = await mcpPost(issued.url, issued.token, {
     jsonrpc: "2.0", id: 5, method: "tools/call",
-    params: { name: "keyline_list_extensions", arguments: {} },
+    params: { name: "keyline_list_tools", arguments: {} },
   });
-  const exts = JSON.parse(extListRes.json.result.content[0].text).extensions;
-  assert.deepEqual(exts.map((e) => e.id), ["keyline.calculator"]);
+  const listedTools = JSON.parse(toolListRes.json.result.content[0].text).tools;
+  assert.deepEqual(listedTools.map((t) => t.id), ["keyline.json-viewer"]);
 
-  // 5. keyline_run_extension read-only succeeds; unauthorized extension blocked; write action gated by approval!
-  const calcRes = await mcpPost(issued.url, issued.token, {
+  // 5. keyline_run_tool executes 0-token builtin JSON tool; unauthorized builtin tool is blocked!
+  const jsonRes = await mcpPost(issued.url, issued.token, {
     jsonrpc: "2.0", id: 6, method: "tools/call",
-    params: { name: "keyline_run_extension", arguments: { extensionId: "keyline.calculator", command: "calculate", arguments: { expression: "6*7" } } },
+    params: {
+      name: "keyline_run_tool",
+      arguments: { toolId: "keyline.json-viewer", input: { text: "{\"b\":2,\"a\":1}", operation: "minify" } },
+    },
   });
-  assert.equal(JSON.parse(calcRes.json.result.content[0].text).output.answer, 42);
+  assert.equal(JSON.parse(jsonRes.json.result.content[0].text).output.formatted, "{\"b\":2,\"a\":1}");
 
-  const deniedExt = await mcpPost(issued.url, issued.token, {
+  const deniedTool = await mcpPost(issued.url, issued.token, {
     jsonrpc: "2.0", id: 7, method: "tools/call",
-    params: { name: "keyline_run_extension", arguments: { extensionId: "keyline.hosts", command: "apply_plan" } },
+    params: {
+      name: "keyline_run_tool",
+      arguments: { toolId: "keyline.diff", input: { before: "a", after: "b" } },
+    },
   });
-  assert.match(deniedExt.json.error.message, /未被授权/);
-
-  const writeBlocked = await mcpPost(issued.url, issued.token, {
-    jsonrpc: "2.0", id: 8, method: "tools/call",
-    params: { name: "keyline_run_extension", arguments: { extensionId: "keyline.calculator", command: "apply_plan" } },
-  });
-  assert.equal(approvals.length, 1);
-  assert.match(writeBlocked.json.error.message, /拒绝/);
+  assert.match(deniedTool.json.error.message, /未被授权/);
 
   // 6. Test stdio bridge forwarding (runtime/mcp-stdio-bridge.mjs)
   const bridgeScript = fileURLToPath(new URL("../../runtime/mcp-stdio-bridge.mjs", import.meta.url));

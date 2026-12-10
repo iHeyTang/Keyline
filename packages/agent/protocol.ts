@@ -156,6 +156,7 @@ export interface ToolRunResult {
   actor: "human" | "agent";
   output: unknown;
   artifacts: (Artifact & { previewLink?: string })[];
+  a2ui?: import("./a2ui.ts").A2UIResponse;
   viewHtml?: string;
   durationMs: number;
 }
@@ -1515,6 +1516,21 @@ export function errorMessage(error: unknown, secret?: string): string {
   if (secret) message = message.replaceAll(secret, "[已隐藏]");
   return boundText(message.replace(/\b(Bearer\s+)[^\s"'，。]+/gi, "$1[已隐藏]"), 1_200);
 }
+
+export type {
+  A2UIActionSpec,
+  A2UIComponent,
+  A2UIEffect,
+  A2UIKeyValueItem,
+  A2UIListItem,
+  A2UIMessage,
+  A2UIOption,
+  A2UIResponse,
+  A2UISurfaceState,
+  A2UITone,
+  A2UIUserAction,
+  A2UIValue,
+} from "./a2ui.ts";
 
 export type {
   ConnectorEndpointStatus,

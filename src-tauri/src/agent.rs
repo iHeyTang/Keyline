@@ -29,9 +29,9 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
-    ai,
     context::{ContextFile, ContextImage, ContextSnapshot, MAX_CONTEXT_FILE_BYTES},
-    extensions::{commands, files},
+    credentials,
+    file_dialogs as files,
 };
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -408,26 +408,10 @@ impl AgentState {
     fn background_tick(
         &self,
         app: &AppHandle,
-        connection_retry_at: &mut Instant,
+        _connection_retry_at: &mut Instant,
     ) -> Result<(), String> {
         let client = self.client(app)?;
-        let tick = self.call_client(&client, "background_tick", json!({}))?;
-        if tick["needsConnection"] == true && Instant::now() >= *connection_retry_at {
-            let needs_connection = match ai::agent_connection(app) {
-                Ok(connection) => {
-                    self.call_client(
-                        &client,
-                        "background_tick",
-                        json!({ "connection": connection }),
-                    )?["needsConnection"]
-                        == true
-                }
-                Err(_) => true,
-            };
-            if needs_connection {
-                *connection_retry_at = Instant::now() + BACKGROUND_RETRY_INTERVAL;
-            }
-        }
+        let _ = self.call_client(&client, "background_tick", json!({}))?;
         Ok(())
     }
 
@@ -730,23 +714,21 @@ impl Client {
                     let result: Reply = match method.as_str() {
                         "connector.secret_get" => {
                             let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
-                            ai::connector_secret_get(&client.app, key)
+                            credentials::connector_secret_get(&client.app, key)
                                 .map(|value| json!({ "value": value }))
                         }
                         "connector.secret_set" => {
                             let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
                             let value = args.get("value").and_then(Value::as_str).unwrap_or_default();
-                            ai::connector_secret_set(&client.app, key, value)
+                            credentials::connector_secret_set(&client.app, key, value)
                                 .map(|()| json!({ "ok": true }))
                         }
                         "connector.secret_delete" => {
                             let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
-                            ai::connector_secret_delete(&client.app, key)
+                            credentials::connector_secret_delete(&client.app, key)
                                 .map(|()| json!({ "ok": true }))
                         }
-                        "connector.ai_connection" => Ok(ai::agent_connection(&client.app)
-                            .map(|conn| json!(conn))
-                            .unwrap_or(Value::Null)),
+                        "connector.ai_connection" => Ok(Value::Null),
                         "connector.notify" => {
                             let _ = client
                                 .app
@@ -805,60 +787,9 @@ impl Client {
             }
             return;
         }
-        let extension_request = matches!(
-            method.as_str(),
-            "extension.list" | "extension.catalog" | "extension.use"
-        );
-        if !extension_request && !matches!(method.as_str(), "tool.call" | "tool.list") {
-            self.finish_host_call(id, Err("Agent 请求了未知的宿主操作。".into()));
-            return;
-        }
-        let Some(run_id) = args
-            .get("runId")
-            .and_then(Value::as_str)
-            .filter(|id| valid_id(id))
-        else {
-            self.finish_host_call(id, Err("Agent 工具调用缺少有效的任务 ID。".into()));
-            return;
-        };
-        let run_id = run_id.to_owned();
-        if self.tool_count.fetch_add(1, Ordering::AcqRel) >= MAX_TOOL_CALLS {
-            self.tool_count.fetch_sub(1, Ordering::AcqRel);
-            self.finish_host_call(id, Err("Agent 工具调用过多，请稍后再试。".into()));
-            return;
-        }
-        let client = self.clone();
-        let backup_id = id.clone();
-        if thread::Builder::new()
-            .name("keyline-agent-tool".into())
-            .spawn(move || {
-                let cancelled = || !client.is_live() || client.stopped(&run_id);
-                let result = if cancelled() {
-                    Err("Agent 已停止该任务。".into())
-                } else if extension_request {
-                    crate::extensions::agent_plugins::dispatch(
-                        &client.app,
-                        &method,
-                        args,
-                        cancelled,
-                    )
-                } else {
-                    commands::dispatch_with_effect(
-                        &client.app,
-                        &method,
-                        args,
-                        cancelled,
-                        |action| client.commit_effect(Some(&run_id), action),
-                    )
-                };
-                client.tool_count.fetch_sub(1, Ordering::AcqRel);
-                client.finish_host_call(id, result);
-            })
-            .is_err()
-        {
-            self.tool_count.fetch_sub(1, Ordering::AcqRel);
-            self.finish_host_call(backup_id, Err("无法启动 Agent 工具。".into()));
-        }
+        // Legacy native extension host RPCs have been retired; all tools now run in the unified 0-token micro-tool plane.
+        let _ = (args, method);
+        self.finish_host_call(id, Err("旧版原生扩展宿主接口已下线，请使用统一微工具接口。".into()));
     }
 
     fn finish_host_call(&self, id: Value, result: Reply) {
@@ -1074,6 +1005,9 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "tool_import_kltool",
     "tool_export_package",
     "tool_run",
+    "tool_a2ui_init",
+    "tool_a2ui_action",
+    "tool_a2ui_close",
     "tool_record_human_run",
     "doc_list",
     "doc_get",
@@ -1220,12 +1154,27 @@ pub(crate) async fn agent_workspace_rpc(
             method.as_str(),
             "channels_list"
                 | "agents_list"
+                | "organizations_list"
                 | "quick_actions_list"
                 | "quick_action_routing_get"
                 | "context_quick_run"
                 | "context_quick_abort"
                 | "matter_create"
-        ));
+                | "tools_list"
+                | "tool_run"
+        ))
+        || (crate::launcher::pinned::is_pinned_label(label)
+            && matches!(
+                method.as_str(),
+                "tools_list"
+                    | "tool_run"
+                    | "tool_a2ui_init"
+                    | "tool_a2ui_action"
+                    | "tool_a2ui_close"
+                    | "tool_record_human_run"
+                    | "tool_set_launcher"
+                    | "tool_export_package"
+            ));
     if !allowed_window {
         return Err("当前窗口无权调用工作台接口。".into());
     }
@@ -1277,21 +1226,6 @@ pub(crate) async fn agent_workspace_rpc(
                     payload["attachments"] = json!(uploads);
                 }
             }
-        }
-    }
-    if matches!(
-        static_method,
-        "matter_create"
-            | "matter_instruct"
-            | "approval_resolve"
-            | "schedule_run_now"
-            | "partner_architect_draft"
-            | "context_quick_run"
-            | "micro_tool_draft"
-            | "watcher_scan_now"
-    ) {
-        if let Ok(connection) = ai::agent_connection(&window.app_handle()) {
-            payload["connection"] = json!(connection);
         }
     }
     let result = invoke(window.app_handle().clone(), static_method, payload).await;
@@ -1790,15 +1724,11 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
             return Ok(previous);
         }
         let attachments = agent.uploads(&request.attachments)?;
-        let connection = ai::agent_connection(&app).ok();
         let mut args = json!({
             "requestId": request.request_id,
             "text": request.text,
             "attachments": attachments,
         });
-        if let Some(connection) = connection {
-            args["connection"] = json!(connection);
-        }
         if let Some(reply_to) = request.reply_to {
             args["replyTo"] = json!(reply_to);
         }
