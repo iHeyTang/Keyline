@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  RuntimeLifecycleService,
+  compareSemver,
+  extractSemver,
+  parseAuthStatusOutput,
+  parseLoginLineSignals,
+  stripAnsi,
+} from "./runtime-lifecycle.ts";
+
+function makeTempDir(t, prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("extractSemver and compareSemver handle real CLI version banners and prereleases", () => {
+  assert.equal(extractSemver("codex-cli 0.174.0"), "0.174.0");
+  assert.equal(extractSemver("2.190.0 (CodeBuddy Code)"), "2.190.0");
+  assert.equal(extractSemver("kimi, version v0.58.1-beta.2"), "0.58.1-beta.2");
+  assert.equal(extractSemver("\x1b[32mv2.40.2\x1b[0m"), "2.40.2");
+  assert.equal(extractSemver("unknown"), undefined);
+
+  assert.equal(compareSemver("2.190.0", "2.90.0"), 1);
+  assert.equal(compareSemver("0.174.0", "0.174.0"), 0);
+  assert.equal(compareSemver("1.0.0", "1.0.0-beta.1"), 1);
+  assert.equal(compareSemver("1.0.0-alpha.1", "1.0.0-beta.1"), -1);
+  assert.equal(stripAnsi("\x1b[36mhello\x1b[0m\r"), "hello");
+});
+
+test("parseAuthStatusOutput parses codex text, claude JSON, and unauthenticated outputs", () => {
+  assert.deepEqual(
+    parseAuthStatusOutput(0, "Logged in using ChatGPT\n", ""),
+    { status: "authenticated", detail: "Logged in using ChatGPT" },
+  );
+  assert.deepEqual(
+    parseAuthStatusOutput(1, '{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}', ""),
+    { status: "unauthenticated" },
+  );
+  assert.deepEqual(
+    parseAuthStatusOutput(0, '{"loggedIn":true,"authMethod":"claudeai"}', ""),
+    { status: "authenticated", detail: "claudeai" },
+  );
+  assert.equal(
+    parseAuthStatusOutput(0, "Authentication required. Please use /login command", "").status,
+    "unauthenticated",
+  );
+});
+
+test("parseLoginLineSignals extracts OAuth URL, device code, and QR PNG path", () => {
+  const urlSignal = parseLoginLineSignals("\x1b[34mOpen https://auth.openai.com/device?code=123.\x1b[0m");
+  assert.equal(urlSignal.authUrl, "https://auth.openai.com/device?code=123");
+
+  const codeSignal = parseLoginLineSignals("Please enter code: WXYZ-9876 to verify");
+  assert.equal(codeSignal.deviceCode, "WXYZ-9876");
+
+  const localIgnored = parseLoginLineSignals("Listening on http://127.0.0.1:1455/");
+  assert.equal(localIgnored.authUrl, undefined);
+
+  const qrSignal = parseLoginLineSignals("QR image saved to /tmp/doubao-qr.png");
+  assert.equal(qrSignal.qrPath, "/tmp/doubao-qr.png");
+});
+
+test("RuntimeLifecycleService checks npm, PyPI, and Homebrew versions with caching and force refresh", async (t) => {
+  const dir = makeTempDir(t, "keyline-rt-updates-");
+  const requestedUrls = [];
+  let codexRemote = "0.180.0";
+
+  const mockFetch = async (url) => {
+    const href = String(url);
+    requestedUrls.push(href);
+    if (href.includes("registry.npmjs.org") && href.includes("codex")) {
+      return new Response(JSON.stringify({ version: codexRemote }), { status: 200 });
+    }
+    if (href.includes("pypi.org/pypi/kimi-cli")) {
+      return new Response(JSON.stringify({ info: { version: "1.2.0" } }), { status: 200 });
+    }
+    if (href.includes("formulae.brew.sh/api/formula/opencode")) {
+      return new Response(JSON.stringify({ versions: { stable: "0.9.5" } }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  };
+
+  const svc = new RuntimeLifecycleService({
+    dataDir: dir,
+    fetchImpl: mockFetch,
+    onProviderUpsert: (input) => ({
+      ...input,
+      id: input.id ?? "rt:test",
+      config: input.config ?? {},
+      available: Boolean(input.available),
+      createdAt: 1,
+      updatedAt: 1,
+    }),
+  });
+  t.after(() => svc.shutdown());
+
+  const providers = [
+    { id: "rt:codex", name: "Codex CLI", kind: "cli_process", preset: "codex", command: "/bin/codex", config: {}, available: true, detectedVersion: "codex-cli 0.174.0", createdAt: 1, updatedAt: 1 },
+    { id: "rt:kimi", name: "Kimi Code CLI", kind: "acp_local", preset: "kimi", command: "/bin/kimi", config: {}, available: true, detectedVersion: "kimi 1.2.0", createdAt: 1, updatedAt: 1 },
+    { id: "rt:opencode", name: "OpenCode (ACP)", kind: "acp_local", preset: "opencode", command: "/bin/opencode", config: {}, available: true, detectedVersion: "0.9.0", createdAt: 1, updatedAt: 1 },
+    { id: "rt:dsh", name: "DeepSeek Harness", kind: "cli_process", preset: "dsh", command: "/bin/dsh", config: {}, available: true, detectedVersion: "1.0.0", createdAt: 1, updatedAt: 1 },
+  ];
+
+  const first = await svc.checkUpdates(providers);
+  const byId = new Map(first.map((r) => [r.providerId, r]));
+  assert.equal(byId.get("rt:codex")?.updateAvailable, true);
+  assert.equal(byId.get("rt:codex")?.latestVersion, "0.180.0");
+  assert.equal(byId.get("rt:kimi")?.updateAvailable, false);
+  assert.equal(byId.get("rt:opencode")?.updateAvailable, true);
+  assert.equal(byId.get("rt:dsh")?.canAutoUpgrade, false);
+  assert.equal(requestedUrls.length, 3);
+
+  // Cached second call makes zero extra HTTP requests
+  await svc.checkUpdates(providers);
+  assert.equal(requestedUrls.length, 3);
+
+  // force: true refreshes remote version
+  codexRemote = "0.181.0";
+  const forced = await svc.checkUpdates(providers, { force: true, providerId: "rt:codex" });
+  assert.equal(forced.length, 1);
+  assert.equal(forced[0].latestVersion, "0.181.0");
+  assert.equal(requestedUrls.length, 4);
+});
+
+test("RuntimeLifecycleService runs terminal-free login job, captures URL/deviceCode/QR PNG, and updates auth status", async (t) => {
+  const dir = makeTempDir(t, "keyline-rt-login-");
+  const qrPath = join(dir, "mock-qr.png");
+  // Minimal valid 1x1 PNG header + bytes
+  const minimalPng = Buffer.from(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
+    "hex",
+  );
+  writeFileSync(qrPath, minimalPng);
+
+  const fakeCli = join(dir, "fake-doubao");
+  writeFileSync(
+    fakeCli,
+    `#!/bin/sh
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  echo '{"loggedIn":false}'
+  exit 1
+fi
+echo "Open https://auth.example.com/verify"
+echo "Enter code: ABCD-5678"
+echo "QR saved to ${qrPath}"
+sleep 0.1
+exit 0
+`,
+  );
+  chmodSync(fakeCli, 0o755);
+
+  const svc = new RuntimeLifecycleService({
+    dataDir: dir,
+    onProviderUpsert: (input) => ({
+      ...input,
+      id: input.id ?? "rt:doubao",
+      config: input.config ?? {},
+      available: Boolean(input.available),
+      createdAt: 1,
+      updatedAt: 1,
+    }),
+  });
+  t.after(() => svc.shutdown());
+
+  const provider = {
+    id: "rt:doubao",
+    name: "Doubao CLI",
+    kind: "cli_process",
+    preset: "doubao",
+    command: fakeCli,
+    config: {},
+    available: true,
+    detectedVersion: "2.40.2",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  const preStatus = await svc.checkAuthStatus(provider, true);
+  assert.equal(preStatus.status, "unauthenticated");
+
+  const started = svc.startLogin("doubao", provider);
+  assert.equal(started.status, "running");
+
+  let latest = started;
+  for (let i = 0; i < 40 && latest.status === "running"; i += 1) {
+    await new Promise((r) => setTimeout(r, 50));
+    latest = svc.getLoginJob(started.jobId) ?? latest;
+  }
+
+  assert.equal(latest.status, "succeeded");
+  assert.equal(latest.authUrl, "https://auth.example.com/verify");
+  assert.equal(latest.deviceCode, "ABCD-5678");
+  assert.ok(latest.qrDataUrl?.startsWith("data:image/png;base64,"));
+
+  // Cached auth status immediately reflects authenticated after login succeeds
+  const postStatus = await svc.checkAuthStatus(provider, false);
+  assert.equal(postStatus.status, "authenticated");
+});

@@ -351,6 +351,83 @@ export interface RuntimeProviderInput {
   lastCheckedAt?: number;
 }
 
+export type RuntimePackageManager = "npm" | "pypi" | "homebrew" | "script" | "app";
+
+export interface RuntimePackageSpec {
+  manager: RuntimePackageManager;
+  packageName?: string;
+  installFlags?: readonly string[];
+  scriptUrl?: string;
+}
+
+export type RuntimeLoginMode = "browser_oauth" | "device_or_qr" | "tui_fallback";
+
+export interface RuntimeAuthSpec {
+  mode: RuntimeLoginMode;
+  statusArgs?: readonly string[];
+  loginArgs?: readonly string[];
+  qrLoginArgs?: readonly string[];
+  hint: string;
+  terminalCommand: string;
+}
+
+export type RuntimeAuthStatus = "authenticated" | "unauthenticated" | "unknown";
+
+export interface RuntimeAuthStateInfo {
+  providerId: string;
+  preset?: RuntimePreset;
+  status: RuntimeAuthStatus;
+  detail?: string;
+  checkedAt: number;
+}
+
+export interface RuntimeUpdateInfo {
+  providerId: string;
+  preset: RuntimePreset;
+  installedVersion?: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  canAutoUpgrade: boolean;
+  manager?: RuntimePackageManager;
+  checkedAt: number;
+  error?: string;
+}
+
+export interface RuntimeInstallJob {
+  jobId: string;
+  preset: RuntimePreset;
+  providerId: string;
+  name: string;
+  action: "install" | "upgrade";
+  manager: RuntimePackageManager;
+  installScope?: "global" | "managed";
+  commandLine: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  logs: string[];
+  startedAt: number;
+  finishedAt?: number;
+  installedPath?: string;
+  detectedVersion?: string;
+  error?: string;
+}
+
+export interface RuntimeLoginJob {
+  jobId: string;
+  preset: RuntimePreset;
+  providerId: string;
+  name: string;
+  mode: RuntimeLoginMode;
+  commandLine: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  authUrl?: string;
+  deviceCode?: string;
+  qrDataUrl?: string;
+  logs: string[];
+  startedAt: number;
+  finishedAt?: number;
+  error?: string;
+}
+
 export interface AgentMofliConfig {
   version: 1;
   skin: {

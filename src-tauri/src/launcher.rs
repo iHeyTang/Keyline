@@ -1772,6 +1772,8 @@ pub fn run() {
             agent::agent_pick_files,
             agent::agent_pick_directory,
             agent::agent_runtime_pick_executable,
+            agent::agent_runtime_open_url,
+            agent::agent_runtime_open_terminal_login,
             agent::agent_send,
             agent::agent_workspace_rpc,
             extensions::agent_plugins::agent_extension_match_reply,
