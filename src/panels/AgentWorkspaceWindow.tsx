@@ -70,7 +70,11 @@ import { ChatConversationStage } from "./CompanionStageTransition";
 import {
   formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
 } from "./DocumentSidebar";
-import { WorkspaceSidebar, type WorkspaceSidebarTab } from "./WorkspaceSidebar";
+import {
+  WorkspaceSidebar,
+  type SharedArtifactItem,
+  type WorkspaceSidebarTab,
+} from "./WorkspaceSidebar";
 import { InboxView } from "./InboxView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
@@ -407,6 +411,7 @@ export function AgentWorkspaceWindow({
   const [sidebarTaskId, setSidebarTaskId] = useState<string | null>(null);
   const [sidebarTaskOpenSeq, setSidebarTaskOpenSeq] = useState(0);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [sidebarDocOpenSeq, setSidebarDocOpenSeq] = useState(0);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [savedNoteMsgId, setSavedNoteMsgId] = useState<string | null>(null);
   const [creatingOrg, setCreatingOrg] = useState(false);
@@ -519,11 +524,15 @@ export function AgentWorkspaceWindow({
     if (section !== "chat" || partnerConfigMode) {
       setWorkspaceSidebarFullscreen(false);
     }
+    if (section !== "chat") {
+      setSidebarDocOpenSeq(0);
+    }
   }, [section, partnerConfigMode]);
 
   const openDocumentInSidebar = useCallback((doc: MatterDocument) => {
     setActiveDocId(doc.id);
-    setWorkspaceSidebarTab("docs");
+    setWorkspaceSidebarTab("files");
+    setSidebarDocOpenSeq((n) => n + 1);
     setDocSidebarVisible(true);
   }, [setDocSidebarVisible]);
 
@@ -2021,25 +2030,48 @@ export function AgentWorkspaceWindow({
     [inboxItems],
   );
   const channelDocs = bundle?.documents ?? [];
-  const channelArtifacts = useMemo(() => {
-    const seen = new Map<string, Artifact>();
-    const runs = bundle?.snapshot.runs ?? [];
-    for (let i = runs.length - 1; i >= 0; i -= 1) {
-      const run = runs[i]!;
-      for (const art of run.artifacts ?? []) {
-        if (!seen.has(art.id)) seen.set(art.id, art);
-      }
-    }
+  const channelSharedArtifacts = useMemo<SharedArtifactItem[]>(() => {
+    const seen = new Map<string, SharedArtifactItem>();
     const messages = bundle?.snapshot.messages ?? [];
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const msg = messages[i]!;
-      if (msg.role !== "assistant") continue;
+      const isUser = msg.role === "user";
+      const senderAgent = !isUser && msg.senderAgentId ? agentsById.get(msg.senderAgentId) : undefined;
+      const senderName = isUser ? "我" : (senderAgent?.name ?? primaryAgent?.name);
       for (const art of msg.attachments ?? []) {
-        if (!seen.has(art.id)) seen.set(art.id, art);
+        if (!seen.has(art.id)) {
+          seen.set(art.id, {
+            artifact: art,
+            origin: isUser ? "user" : "agent",
+            senderName,
+            timestamp: art.createdAt || msg.createdAt,
+          });
+        }
       }
     }
-    return [...seen.values()];
-  }, [bundle?.snapshot.runs, bundle?.snapshot.messages]);
+    const runs = bundle?.snapshot.runs ?? [];
+    for (let i = runs.length - 1; i >= 0; i -= 1) {
+      const run = runs[i]!;
+      const runAgent = run.agentId ? agentsById.get(run.agentId) : undefined;
+      for (const art of run.artifacts ?? []) {
+        if (!seen.has(art.id)) {
+          seen.set(art.id, {
+            artifact: art,
+            origin: "agent",
+            senderName: runAgent?.name ?? primaryAgent?.name,
+            timestamp: art.createdAt || run.updatedAt || run.createdAt,
+          });
+        }
+      }
+    }
+    return [...seen.values()].sort(
+      (a, b) => (b.timestamp ?? b.artifact.createdAt) - (a.timestamp ?? a.artifact.createdAt),
+    );
+  }, [bundle?.snapshot.messages, bundle?.snapshot.runs, agentsById, primaryAgent?.name]);
+  const channelArtifacts = useMemo(
+    () => channelSharedArtifacts.map((item) => item.artifact),
+    [channelSharedArtifacts],
+  );
   const workspaceRefreshToken = useMemo(() => {
     const runs = bundle?.snapshot.runs ?? [];
     const lastRun = runs[runs.length - 1];
@@ -3458,8 +3490,10 @@ export function AgentWorkspaceWindow({
                   agentId={primaryAgent?.id}
                   contextLabel={primaryAgent?.name ?? currentChannel?.title ?? "工作区"}
                   artifacts={channelArtifacts}
+                  sharedArtifacts={channelSharedArtifacts}
                   documents={channelDocs}
                   activeDocId={activeDocId}
+                  docOpenSeq={sidebarDocOpenSeq}
                   agentsById={agentsById}
                   defaultChannelId={currentChannel?.id ?? DEFAULT_SECRETARY_CHANNEL_ID}
                   refreshToken={workspaceRefreshToken}
@@ -3480,6 +3514,9 @@ export function AgentWorkspaceWindow({
                   onRefreshTasks={() => {
                     void loadBundle();
                     if (sidebarTaskId) void loadMatterXray(sidebarTaskId);
+                  }}
+                  onRefreshShared={() => {
+                    void loadBundle();
                   }}
                   onCreateTask={(assigneeId) => openNewTaskModal(assigneeId)}
                   renderTaskDetail={(taskId, { onBack, switcherTasks, onSelectSwitcherTask, onCreateTask }) => (
@@ -4050,7 +4087,8 @@ export function AgentWorkspaceWindow({
           setSection("chat");
           setPartnerConfigMode(null);
           setActiveDocId(doc.id);
-          setWorkspaceSidebarTab("docs");
+          setWorkspaceSidebarTab("files");
+          setSidebarDocOpenSeq((n) => n + 1);
           setDocSidebarVisible(true);
         }}
         onRunPlaybook={(playbook) => triggerPlaybook(playbook)}

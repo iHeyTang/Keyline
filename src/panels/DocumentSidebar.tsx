@@ -1,12 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button, CapsuleSelect, SegmentedCapsule, TextField } from "../../packages/ui/index.js";
 import type {
   AgentProfile, MatterDocument, MatterDocumentKind, MatterDocumentRevision, MatterDocumentStatus,
 } from "../../packages/agent/protocol.ts";
 import { AgentMarkdown } from "./AgentMarkdown";
 
-const DOC_STATUS_META: Record<MatterDocumentStatus, { label: string; tone: "ok" | "warn" | "busy" | "muted" }> = {
+export const DOC_STATUS_META: Record<MatterDocumentStatus, { label: string; tone: "ok" | "warn" | "busy" | "muted" }> = {
   draft: { label: "草稿", tone: "muted" },
   proposed: { label: "待批准", tone: "warn" },
   approved: { label: "已批准", tone: "ok" },
@@ -115,6 +115,23 @@ export function InlineDocAttachmentCard({
   );
 }
 
+function defaultNewDocDraft(documents: MatterDocument[]): {
+  key: string;
+  title: string;
+  kind: MatterDocumentKind;
+  content: string;
+  summary: string;
+} {
+  const hasPlan = documents.some((d) => d.docKey === "plan");
+  return {
+    key: hasPlan ? `doc-${documents.length + 1}.md` : "plan",
+    title: hasPlan ? "新文档.md" : "执行计划 (Plan)",
+    kind: hasPlan ? "doc" : "plan",
+    content: "# 目标与步骤\n\n1. \n",
+    summary: "初始版本",
+  };
+}
+
 export function DocumentSidebar({
   documents,
   activeDocId,
@@ -122,7 +139,12 @@ export function DocumentSidebar({
   defaultChannelId,
   defaultRootTaskId,
   embedded = false,
+  leadingAction,
+  initialMode = "read",
+  hideDocSelect = false,
+  hideNewButton = false,
   onSelectDoc,
+  onCancelCreate,
   onClose,
   onDocumentChanged,
   onOpenLink,
@@ -133,7 +155,12 @@ export function DocumentSidebar({
   defaultChannelId?: string;
   defaultRootTaskId?: string;
   embedded?: boolean;
+  leadingAction?: ReactNode;
+  initialMode?: "read" | "create";
+  hideDocSelect?: boolean;
+  hideNewButton?: boolean;
   onSelectDoc: (docId: string) => void;
+  onCancelCreate?: () => void;
   onClose?: () => void;
   onDocumentChanged: (doc: MatterDocument) => Promise<void> | void;
   onOpenLink: (url: string) => void;
@@ -143,12 +170,18 @@ export function DocumentSidebar({
     [documents, activeDocId],
   );
 
-  const [mode, setMode] = useState<"read" | "edit" | "history" | "create">("read");
-  const [editTitle, setEditTitle] = useState("");
-  const [editKind, setEditKind] = useState<MatterDocumentKind>("plan");
-  const [editKey, setEditKey] = useState("plan");
-  const [editContent, setEditContent] = useState("");
-  const [editSummary, setEditSummary] = useState("");
+  const initialDraft = useMemo(
+    () => (initialMode === "create" ? defaultNewDocDraft(documents) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const [mode, setMode] = useState<"read" | "edit" | "history" | "create">(initialMode);
+  const [editTitle, setEditTitle] = useState(initialDraft?.title ?? "");
+  const [editKind, setEditKind] = useState<MatterDocumentKind>(initialDraft?.kind ?? "plan");
+  const [editKey, setEditKey] = useState(initialDraft?.key ?? "plan");
+  const [editContent, setEditContent] = useState(initialDraft?.content ?? "");
+  const [editSummary, setEditSummary] = useState(initialDraft?.summary ?? "");
   const [reviewNote, setReviewNote] = useState("");
   const [revisions, setRevisions] = useState<MatterDocumentRevision[]>([]);
   const [loadingRevs, setLoadingRevs] = useState(false);
@@ -192,11 +225,12 @@ export function DocumentSidebar({
   }, [mode, activeDoc?.id, activeDoc?.currentRevision]);
 
   const startNewDoc = () => {
-    setEditKey(documents.some((d) => d.docKey === "plan") ? `doc-${documents.length + 1}.md` : "plan");
-    setEditTitle(documents.some((d) => d.docKey === "plan") ? "新文档.md" : "执行计划 (Plan)");
-    setEditKind(documents.some((d) => d.docKey === "plan") ? "doc" : "plan");
-    setEditContent("# 目标与步骤\n\n1. \n");
-    setEditSummary("初始版本");
+    const draft = defaultNewDocDraft(documents);
+    setEditKey(draft.key);
+    setEditTitle(draft.title);
+    setEditKind(draft.kind);
+    setEditContent(draft.content);
+    setEditSummary(draft.summary);
     setFeedback(null);
     setMode("create");
   };
@@ -300,36 +334,44 @@ export function DocumentSidebar({
     <aside className={`pp-doc-sidebar ${embedded ? "pp-doc-sidebar-embedded" : ""}`} aria-label="计划与文档侧栏">
       <header className="pp-doc-sidebar-head">
         <div className="pp-doc-sidebar-top">
-          {documents.length > 0 && mode !== "create" && activeDoc ? (
-            <CapsuleSelect
-              variant="compact"
-              aria-label="切换文档"
-              selectedLabel={`${DOC_KIND_LABEL[activeDoc.kind]} · ${activeDoc.title}`}
-              value={activeDoc.id}
-              onChange={(e) => {
-                onSelectDoc(e.target.value);
-                setMode("read");
-              }}
-            >
-              {documents.map((doc) => (
-                <option key={doc.id} value={doc.id}>
-                  {DOC_KIND_LABEL[doc.kind]} · {doc.title} (v{doc.currentRevision})
-                </option>
-              ))}
-            </CapsuleSelect>
-          ) : (
-            <strong className="pp-doc-sidebar-heading">
-              {mode === "create" ? "新建计划 / 文档" : "计划与文档"}
-            </strong>
-          )}
-          <div className="pp-doc-sidebar-head-btns">
-            {mode !== "create" && (
-              <Button variant="glass" size="small" onClick={startNewDoc}>+ 新建</Button>
-            )}
-            {onClose && (
-              <Button variant="text" size="small" aria-label="关闭文档侧栏" onClick={onClose}>×</Button>
+          <div className="pp-doc-sidebar-top-lead">
+            {leadingAction}
+            {!hideDocSelect && documents.length > 0 && mode !== "create" && activeDoc ? (
+              <CapsuleSelect
+                variant="compact"
+                aria-label="切换文档"
+                selectedLabel={`${DOC_KIND_LABEL[activeDoc.kind]} · ${activeDoc.title}`}
+                value={activeDoc.id}
+                onChange={(e) => {
+                  onSelectDoc(e.target.value);
+                  setMode("read");
+                }}
+              >
+                {documents.map((doc) => (
+                  <option key={doc.id} value={doc.id}>
+                    {DOC_KIND_LABEL[doc.kind]} · {doc.title} (v{doc.currentRevision})
+                  </option>
+                ))}
+              </CapsuleSelect>
+            ) : (
+              <strong
+                className="pp-doc-sidebar-heading"
+                title={mode === "create" ? "新建文档" : (activeDoc?.title || "计划与文档")}
+              >
+                {mode === "create" ? "新建文档" : (activeDoc?.title || "计划与文档")}
+              </strong>
             )}
           </div>
+          {((!hideNewButton && mode !== "create") || onClose) && (
+            <div className="pp-doc-sidebar-head-btns">
+              {!hideNewButton && mode !== "create" && (
+                <Button variant="glass" size="small" onClick={startNewDoc}>+ 新建</Button>
+              )}
+              {onClose && (
+                <Button variant="text" size="small" aria-label="关闭文档侧栏" onClick={onClose}>×</Button>
+              )}
+            </div>
+          )}
         </div>
 
         {activeDoc && mode !== "create" && (
@@ -398,7 +440,18 @@ export function DocumentSidebar({
                 onChange={(e) => setEditSummary(e.target.value)}
               />
               <div style={{ display: "flex", gap: 8 }}>
-                <Button variant="text" onClick={() => setMode("read")}>取消</Button>
+                <Button
+                  variant="text"
+                  onClick={() => {
+                    if (mode === "create" && onCancelCreate) {
+                      onCancelCreate();
+                    } else {
+                      setMode("read");
+                    }
+                  }}
+                >
+                  取消
+                </Button>
                 <button
                   type="button"
                   className="pp-btn-primary"
