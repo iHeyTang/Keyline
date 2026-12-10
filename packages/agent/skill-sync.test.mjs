@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { SkillSyncService, extractZipSafely, parseGitSkillLocation, parseSkillHubLocation } from "./skill-sync.ts";
 import { SkillStore, resolveDefaultCuratedSkillsDir } from "./skills.ts";
+import { AgentStore } from "./store.ts";
 
 /** Minimal valid ZIP builder (Deflate) for deterministic cross-platform offline tests. */
 function makeZip(entries) {
@@ -508,4 +509,55 @@ test("SkillSyncService integrates SkillHub search, ZIP install, _meta.json auto-
   assert.equal(attached?.upstream?.installedVersion, "1.0.0");
   const localCheck = await sync.checkForUpdates({ force: true });
   assert.deepEqual(localCheck.outdatedIds, ["demo-hub-skill"]);
+});
+
+test("AgentStore migrates legacy agent_skill_sources schema inside its startup transaction without nesting error", (t) => {
+  const dataDir = tempDir(t, "keyline-agent-store-mig-");
+  const dbPath = join(dataDir, "agent.sqlite");
+
+  // Simulate an existing pre-skillhub agent.sqlite containing a legacy agent_skill_sources table + row.
+  const seedDb = new DatabaseSync(dbPath);
+  seedDb.exec(`CREATE TABLE agent_skill_sources (
+    skill_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('github', 'git')),
+    repo_url TEXT NOT NULL, repo_slug TEXT, ref TEXT NOT NULL, subpath TEXT NOT NULL,
+    installed_tree_sha TEXT NOT NULL, installed_commit_sha TEXT NOT NULL,
+    installed_commit_message TEXT, installed_updated_at TEXT, installed_content_hash TEXT NOT NULL,
+    installed_at INTEGER NOT NULL, upstream_tree_sha TEXT, upstream_commit_sha TEXT,
+    upstream_commit_message TEXT, upstream_updated_at TEXT, last_checked_at INTEGER,
+    last_check_error TEXT, license TEXT,
+    bundled_preset INTEGER NOT NULL DEFAULT 0 CHECK(bundled_preset IN (0, 1))
+  ) STRICT`);
+  seedDb.prepare(`INSERT INTO agent_skill_sources (
+    skill_id, kind, repo_url, repo_slug, ref, subpath,
+    installed_tree_sha, installed_commit_sha, installed_content_hash, installed_at, bundled_preset
+  ) VALUES (?, 'github', ?, ?, 'main', 'skills/legacy', 'tree1', 'commit1', 'hash1', 1700000000000, 1)`)
+    .run("legacy-github-skill", "https://github.com/example/repo.git", "example/repo");
+  seedDb.close();
+
+  // Opening AgentStore runs SkillStore.initialize() inside AgentStore's BEGIN IMMEDIATE transaction.
+  const agentStore = new AgentStore(dataDir);
+  t.after(() => agentStore.close());
+
+  const migratedRow = agentStore.skills.getUpstreamSource("legacy-github-skill");
+  assert.equal(migratedRow?.kind, "github");
+  assert.equal(migratedRow?.repoSlug, "example/repo");
+  assert.equal(migratedRow?.installedTreeSha, "tree1");
+
+  // Confirm 'skillhub' kind is now accepted by the migrated CHECK constraint.
+  agentStore.skills.setUpstreamSource("new-hub-skill", {
+    kind: "skillhub",
+    repoUrl: "https://skillhub.cn/skills/new-hub-skill",
+    repoSlug: "new-hub-skill",
+    ref: "1.0.0",
+    subpath: ".",
+    installedTreeSha: "1.0.0",
+    installedCommitSha: "1.0.0",
+    installedContentHash: "hash2",
+    installedAt: 1700000001000,
+    bundledPreset: false,
+  });
+  const hubRow = agentStore.skills.getUpstreamSource("new-hub-skill");
+  assert.equal(hubRow?.kind, "skillhub");
+  assert.equal(hubRow?.repoSlug, "new-hub-skill");
 });
