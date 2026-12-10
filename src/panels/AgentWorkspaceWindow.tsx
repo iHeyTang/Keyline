@@ -63,6 +63,7 @@ import { MatterXrayView } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
+import { ApprovalPopupModal, isLivePopupApproval } from "./ApprovalPopupModal";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { syncBuiltinExtensionsToToolRegistry } from "../shared/sync-builtin-tools";
@@ -2258,6 +2259,50 @@ export function AgentWorkspaceWindow({
 
   const pendingApprovals = bundle?.approvals ?? [];
   const pendingCount = pendingApprovals.length;
+  const [deferredApprovalIds, setDeferredApprovalIds] = useState<string[]>([]);
+  const seenPopupApprovalIdsRef = useRef<Set<string>>(new Set());
+  const approvalsHydratedRef = useRef(false);
+
+  const livePopupApprovals = useMemo(
+    () => pendingApprovals.filter((ap) => isLivePopupApproval(ap) && !deferredApprovalIds.includes(ap.id)),
+    [pendingApprovals, deferredApprovalIds],
+  );
+
+  // Clean up deferred IDs once approvals are resolved, and notify on newly arrived live approval requests.
+  useEffect(() => {
+    const activeIds = new Set(pendingApprovals.map((ap) => ap.id));
+    setDeferredApprovalIds((prev) => {
+      const next = prev.filter((id) => activeIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    const seen = seenPopupApprovalIdsRef.current;
+    if (approvalsHydratedRef.current) {
+      for (const ap of pendingApprovals) {
+        if (!isLivePopupApproval(ap) || seen.has(ap.id)) continue;
+        const agent = agentsById.get(ap.agentId);
+        const engineLabel = typeof ap.detail?.engine === "string" && ap.detail.engine.trim()
+          ? ap.detail.engine.trim()
+          : (typeof ap.detail?.runtimeName === "string" ? ap.detail.runtimeName : "");
+        void invoke("desktop_notify", {
+          id: `live-approval:${ap.id}`,
+          title: "需要审批确认",
+          subtitle: [agent?.name, engineLabel].filter(Boolean).join(" · ") || "伙伴执行审批",
+          body: ap.title,
+          target: { section: "inbox" },
+        }).catch(() => {});
+      }
+    }
+    for (const ap of pendingApprovals) {
+      seen.add(ap.id);
+    }
+    if (bundle) {
+      approvalsHydratedRef.current = true;
+    }
+  }, [agentsById, bundle, pendingApprovals]);
+
+  const reopenDeferredApprovalPopup = useCallback((approvalId?: string) => {
+    setDeferredApprovalIds((prev) => (approvalId ? prev.filter((id) => id !== approvalId) : []));
+  }, []);
   const inboxItems = bundle?.inbox ?? [];
   const inboxPendingCount = inboxItems.length;
   const inboxUrgentCount = useMemo(
@@ -3479,13 +3524,22 @@ export function AgentWorkspaceWindow({
                         openMatterInSidebar(rootId);
                       }}
                     />
-                    {pendingApprovals.length > 1 && (
-                      <div className="pp-chat-decision-more">
+                    <div className="pp-chat-decision-more">
+                      {isLivePopupApproval(topApproval) && deferredApprovalIds.includes(topApproval.id) && (
+                        <button
+                          type="button"
+                          className="pp-text-link"
+                          onClick={() => reopenDeferredApprovalPopup(topApproval.id)}
+                        >
+                          打开审批弹窗
+                        </button>
+                      )}
+                      {pendingApprovals.length > 1 && (
                         <button type="button" className="pp-text-link" onClick={() => setSection("inbox")}>
                           还有 {pendingApprovals.length - 1} 项待处理，前往收件箱查看 →
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 );
               })()}
@@ -4814,6 +4868,28 @@ export function AgentWorkspaceWindow({
         onDelete={handleDeleteOrg}
         onOpenWorkspaceDir={(path) => {
           void invoke("agent_open_org_dir", { path }).catch((failure) => setError(errorText(failure)));
+        }}
+      />
+
+      <ApprovalPopupModal
+        open={
+          livePopupApprovals.length > 0
+          && modal === null
+          && !pendingDeleteMatter
+          && !editingOrg
+          && !vibeToolSeed
+          && !activeMicroToolId
+          && !playbookEditorDraft
+          && !pendingPlaybookRun
+        }
+        approvals={livePopupApprovals}
+        agentsById={agentsById}
+        onResolve={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
+        onDefer={(approvalId) => {
+          setDeferredApprovalIds((prev) => (prev.includes(approvalId) ? prev : [...prev, approvalId]));
+        }}
+        onOpenMatter={(rootId) => {
+          openMatterInSidebar(rootId);
         }}
       />
 

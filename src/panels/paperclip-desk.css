@@ -13410,3 +13410,135 @@ button.pp-list-row[aria-selected="true"],
   align-items: center;
   gap: 10px;
 }
+
+/* Global live runtime approval popup modal */
+.pp-approval-modal {
+  max-width: 560px;
+}
+
+.pp-approval-modal-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.pp-approval-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--surface-soft, rgba(127, 127, 127, 0.12));
+  color: var(--keyline-text-secondary);
+}
+
+.pp-approval-pill.is-warn {
+  background: color-mix(in srgb, var(--keyline-status-warning) 16%, transparent);
+  color: var(--keyline-status-warning);
+}
+
+.pp-approval-pill.is-mono {
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.pp-approval-queue-nav {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-approval-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pp-approval-modal-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-approval-detail-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-soft, rgba(127, 127, 127, 0.08));
+  font-size: 12px;
+}
+
+.pp-approval-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pp-approval-detail-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-approval-detail-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+
+.pp-approval-detail-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--pp-ink-faint, var(--keyline-text-secondary));
+}
+
+.pp-approval-code-block {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--keyline-ink, currentColor) 7%, transparent);
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.pp-approval-path-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-approval-path {
+  word-break: break-all;
+}
+
+.pp-approval-modal-footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pp-approval-modal-footer-left,
+.pp-approval-modal-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+

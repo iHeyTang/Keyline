@@ -330,8 +330,8 @@ export class AgentEngine {
   private readonly foregroundRunWaiters = new Map<string, Array<() => void>>();
   private readonly backgroundRuns = new Map<string, ActiveRun>();
   private readonly runtimeModelCache = new Map<string, { expiresAt: number; catalog: RuntimeModelCatalog }>();
-  private readonly cliAdapter = new CliProcessAdapter();
   private readonly acpAdapter = new AcpLocalAdapter();
+  private readonly cliAdapter = new CliProcessAdapter(this.acpAdapter);
   private readonly orchestrator: TeamOrchestrator;
   private readonly folderWatchers: FolderWatcherService;
   private readonly mcp: LocalMcpBridge;
@@ -1843,8 +1843,13 @@ export class AgentEngine {
           typeof args.note === "string" ? args.note : undefined,
           typeof args.chosenOptionId === "string" ? args.chosenOptionId : undefined,
         );
+        const isConnectorExternalSend = resolved.actionKind === "external_send"
+          && typeof resolved.detail?.endpointId === "string"
+          && Boolean(resolved.detail.endpointId.trim())
+          && typeof resolved.detail?.externalChatId === "string"
+          && Boolean(resolved.detail.externalChatId.trim());
         if (
-          resolved.actionKind === "external_send"
+          isConnectorExternalSend
           && resolved.status === "approved"
           && resolved.chosenOptionId !== "reject"
         ) {
@@ -3185,14 +3190,22 @@ export class AgentEngine {
         taskDir: executionWorkspace.taskDir,
         timeoutMs: channel.guardrails.taskTimeoutMs,
         signal: active.externalAbort!.signal,
-        onPermissionRequest: (perm) => this.orchestrator.requestApproval({
+        onPermissionRequest: (perm) => this.orchestrator.requestApprovalDecision({
           channelId: channel.id,
           taskId: backgroundTaskId,
           runId,
           agentId: agent.id,
           actionKind: perm.actionKind,
           title: perm.title,
-          detail: perm.detail,
+          ...(perm.summary ? { summary: perm.summary } : {}),
+          ...(perm.options?.length ? { options: perm.options } : {}),
+          detail: {
+            source: "runtime_permission",
+            runtimeProviderId: provider.id,
+            runtimeName: provider.name,
+            ...(provider.preset ? { runtimePreset: provider.preset } : {}),
+            ...perm.detail,
+          },
         }, active.externalAbort!.signal),
       }, (event) => {
         switch (event.type) {
@@ -4703,6 +4716,7 @@ export class AgentEngine {
     this.quickRunControllers.clear();
     this.folderWatchers.close();
     this.runtimeLifecycle.shutdown();
+    this.cliAdapter.dispose();
     this.acpAdapter.dispose();
     this.connectors.close();
     this.orchestrator.close();

@@ -1,0 +1,983 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync } from "node:fs";
+import { createInterface } from "node:readline";
+import {
+  boundText,
+  errorMessage,
+  type AgentMcpServerConfig,
+  type ApprovalActionKind,
+  type ExecutionSafetyMode,
+  type RuntimeQuotaWindow,
+  type RunUsage,
+} from "./protocol.ts";
+import { normalizeQuotaTimestampMs } from "./execution-trace.ts";
+import {
+  buildRuntimePermissionOptions,
+  isSessionApprovalChoice,
+  normalizePermissionDecision,
+  PauseableTimeout,
+  summarizeToolInputPreview,
+} from "./runtime-permissions.ts";
+import type {
+  CliProcessConfig,
+  RuntimeEvent,
+  RuntimeLaunchRequest,
+} from "./runtime-adapter.ts";
+
+const MAX_LOG_LINE_BYTES = 4_096;
+const MAX_OUTPUT_BYTES = 128 * 1024;
+
+export interface CodexAppServerLaunchOptions {
+  executable: string;
+  cfg: CliProcessConfig;
+  request: RuntimeLaunchRequest;
+  fullPrompt: string;
+  extraMcpServers: readonly AgentMcpServerConfig[];
+  extraWritableDirs: readonly string[];
+  env: NodeJS.ProcessEnv;
+  safetyMode: ExecutionSafetyMode;
+  signalProcessTree: (child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals) => void;
+  killGracefully: (child: ChildProcessWithoutNullStreams) => void;
+  appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
+  formatCliFailureMessage: (raw: unknown, exitCode?: number | null) => string;
+}
+
+export function buildCodexAppServerSpawnArgs(params: {
+  mcpEndpoint?: RuntimeLaunchRequest["mcpEndpoint"];
+  mcpInjectMode?: CliProcessConfig["mcpInjectMode"];
+  extraMcpServers?: readonly AgentMcpServerConfig[];
+  appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
+}): string[] {
+  const args = [
+    "app-server",
+    "--listen",
+    "stdio://",
+    "-c",
+    "sandbox_workspace_write.network_access=true",
+  ];
+  if (params.mcpEndpoint && params.mcpInjectMode === "codex_config") {
+    args.push(
+      "-c",
+      `mcp_servers.keyline.url=${JSON.stringify(params.mcpEndpoint.url)}`,
+      "-c",
+      'mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"',
+      "-c",
+      'mcp_servers.keyline.default_tools_approval_mode="approve"',
+    );
+  }
+  if (params.mcpInjectMode === "codex_config" && params.extraMcpServers?.length) {
+    params.appendCodexMcpServerFlags(args, params.extraMcpServers);
+  }
+  return args;
+}
+
+export function mapSafetyModeToCodexAppServerPolicy(
+  safetyMode: ExecutionSafetyMode,
+  extraWritableDirs: readonly string[],
+  hasApprovalCallback: boolean,
+): {
+  sandbox: "read-only" | "workspace-write" | "danger-full-access";
+  approvalPolicy: "never" | "on-request" | "untrusted";
+  approvalsReviewer?: "user";
+  sandboxPolicy: Record<string, unknown>;
+} {
+  if (safetyMode === "readonly") {
+    return {
+      sandbox: "read-only",
+      approvalPolicy: "never",
+      sandboxPolicy: {
+        type: "readOnly",
+        networkAccess: true,
+      },
+    };
+  }
+  if (safetyMode === "full_auto") {
+    return {
+      sandbox: "danger-full-access",
+      approvalPolicy: "never",
+      sandboxPolicy: {
+        type: "dangerFullAccess",
+      },
+    };
+  }
+  const approvalPolicy = !hasApprovalCallback
+    ? "never"
+    : safetyMode === "approve_high_risk"
+      ? "untrusted"
+      : "on-request";
+  return {
+    sandbox: "workspace-write",
+    approvalPolicy,
+    ...(approvalPolicy !== "never" ? { approvalsReviewer: "user" as const } : {}),
+    sandboxPolicy: {
+      type: "workspaceWrite",
+      writableRoots: [...extraWritableDirs],
+      networkAccess: true,
+      excludeTmpdirEnvVar: false,
+      excludeSlashTmp: false,
+    },
+  };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function extractCodexRateLimitEvent(
+  snapshot: Record<string, unknown>,
+): Extract<RuntimeEvent, { type: "rate_limit" }> | undefined {
+  const windows: RuntimeQuotaWindow[] = [];
+  const pushWindow = (raw: unknown, fallbackLabel: string, fallbackId: string) => {
+    const obj = asRecord(raw);
+    if (!obj) return;
+    const usedPercent = typeof obj.usedPercent === "number"
+      ? obj.usedPercent
+      : (typeof obj.used_percent === "number" ? obj.used_percent : undefined);
+    if (usedPercent === undefined || !Number.isFinite(usedPercent)) return;
+    const windowMins = typeof obj.windowDurationMins === "number"
+      ? obj.windowDurationMins
+      : (typeof obj.window_minutes === "number" ? obj.window_minutes : undefined);
+    const resetsAt = normalizeQuotaTimestampMs(obj.resetsAt ?? obj.resets_at);
+    const label = windowMins === 300
+      ? "5 小时窗口"
+      : windowMins === 10_080
+        ? "7 天窗口"
+        : (windowMins && windowMins > 0 ? `${Math.round(windowMins / 60)} 小时窗口` : fallbackLabel);
+    const clampedUsed = Math.max(0, Math.min(100, Math.round(usedPercent * 10) / 10));
+    windows.push({
+      id: fallbackId,
+      label,
+      usedPercent: clampedUsed,
+      remainingPercent: Math.max(0, Math.min(100, Math.round((100 - clampedUsed) * 10) / 10)),
+      ...(windowMins ? { windowMinutes: windowMins } : {}),
+      ...(resetsAt ? { resetsAt } : {}),
+    });
+  };
+  pushWindow(snapshot.primary, "主额度窗口", "primary");
+  pushWindow(snapshot.secondary, "周期额度窗口", "secondary");
+  const limitReached = snapshot.spendControlReached === true || Boolean(snapshot.rateLimitReachedType);
+  if (windows.length === 0 && !limitReached) return undefined;
+  const resetsAt = windows.find((w) => w.resetsAt)?.resetsAt;
+  return {
+    type: "rate_limit",
+    windows,
+    ...(limitReached ? { limitReached: true } : {}),
+    ...(resetsAt ? { resetsAt } : {}),
+  };
+}
+
+function extractCodexItemToolInfo(item: Record<string, unknown>): {
+  id: string;
+  name: string;
+  label?: string;
+  input?: string;
+  output?: string;
+  error?: string;
+  status: "completed" | "failed";
+} | undefined {
+  const type = String(item.type ?? "");
+  const id = String(item.id ?? `codex-item-${Date.now()}`);
+  if (type === "commandExecution") {
+    const command = typeof item.command === "string" ? item.command : "";
+    const statusRaw = String(item.status ?? "");
+    const exitCode = typeof item.exitCode === "number" ? item.exitCode : undefined;
+    const failed = statusRaw === "failed" || statusRaw === "declined" || (exitCode !== undefined && exitCode !== 0);
+    const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : undefined;
+    return {
+      id,
+      name: "command_execution",
+      label: command ? boundText(command.replace(/\s+/g, " ").trim(), 96) : "执行命令",
+      ...(command ? { input: boundText(command, 1_600) } : {}),
+      ...(output ? { output: boundText(output, 2_400) } : {}),
+      ...(failed && !output ? { error: statusRaw === "declined" ? "命令审批被拒绝" : `退出码 ${exitCode ?? "unknown"}` } : {}),
+      status: failed ? "failed" : "completed",
+    };
+  }
+  if (type === "fileChange") {
+    const changes = Array.isArray(item.changes) ? item.changes : [];
+    const paths = changes
+      .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "") : ""))
+      .filter(Boolean);
+    const statusRaw = String(item.status ?? "");
+    const failed = statusRaw === "failed" || statusRaw === "declined";
+    return {
+      id,
+      name: "file_change",
+      label: paths.length > 0 ? `修改 ${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ` 等 ${paths.length} 个文件` : ""}` : "修改文件",
+      ...(paths.length > 0 ? { input: boundText(paths.join("\n"), 1_600) } : {}),
+      ...(failed ? { error: statusRaw === "declined" ? "文件修改审批被拒绝" : "文件修改失败" } : {}),
+      status: failed ? "failed" : "completed",
+    };
+  }
+  if (type === "mcpToolCall") {
+    const server = typeof item.server === "string" ? item.server : "mcp";
+    const tool = typeof item.tool === "string" ? item.tool : "tool";
+    const statusRaw = String(item.status ?? "");
+    const failed = statusRaw === "failed" || Boolean(item.error);
+    const errObj = asRecord(item.error);
+    const errText = errObj && typeof errObj.message === "string" ? errObj.message : undefined;
+    const resultObj = asRecord(item.result);
+    const outText = resultObj ? summarizeToolInputPreview(resultObj, 2_400) : undefined;
+    return {
+      id,
+      name: `mcp__${server}__${tool}`,
+      label: `${server}.${tool}`,
+      ...(item.arguments !== undefined ? { input: summarizeToolInputPreview(item.arguments, 1_600) } : {}),
+      ...(outText ? { output: outText } : {}),
+      ...(errText ? { error: boundText(errText, 800) } : {}),
+      status: failed ? "failed" : "completed",
+    };
+  }
+  if (type === "webSearch") {
+    const query = typeof item.query === "string" ? item.query : "";
+    return {
+      id,
+      name: "web_search",
+      label: query ? `搜索：${boundText(query, 80)}` : "联网搜索",
+      ...(query ? { input: boundText(query, 1_600) } : {}),
+      status: "completed",
+    };
+  }
+  if (type === "dynamicToolCall") {
+    const tool = typeof item.tool === "string" ? item.tool : "tool";
+    const failed = item.success === false || String(item.status ?? "") === "failed";
+    return {
+      id,
+      name: tool,
+      label: tool,
+      ...(item.arguments !== undefined ? { input: summarizeToolInputPreview(item.arguments, 1_600) } : {}),
+      status: failed ? "failed" : "completed",
+    };
+  }
+  if (type === "imageView") {
+    const path = typeof item.path === "string" ? item.path : "";
+    return {
+      id,
+      name: "image_view",
+      label: path ? `查看图片 ${boundText(path, 80)}` : "查看图片",
+      ...(path ? { input: path } : {}),
+      status: "completed",
+    };
+  }
+  return undefined;
+}
+
+export async function runCodexViaAppServer(
+  options: CodexAppServerLaunchOptions,
+  emit: (event: RuntimeEvent) => void,
+): Promise<void> {
+  const {
+    executable,
+    cfg,
+    request,
+    fullPrompt,
+    extraMcpServers,
+    extraWritableDirs,
+    env,
+    safetyMode,
+    killGracefully,
+    appendCodexMcpServerFlags,
+    formatCliFailureMessage,
+  } = options;
+
+  if (request.signal.aborted) {
+    emit({ type: "failed", error: "运行已停止。" });
+    return;
+  }
+
+  const spawnArgs = buildCodexAppServerSpawnArgs({
+    mcpEndpoint: request.mcpEndpoint,
+    mcpInjectMode: cfg.mcpInjectMode,
+    extraMcpServers,
+    appendCodexMcpServerFlags,
+  });
+
+  const child = spawn(executable, spawnArgs, {
+    cwd: request.cwd,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+    detached: process.platform !== "win32",
+  });
+
+  const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
+
+  let nextRpcId = 1;
+  const pendingRpc = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
+  let alive = true;
+  let timedOut = false;
+  let activeThreadId = "";
+  let activeTurnId = "";
+  let collectedText = "";
+  let fallbackLastText = "";
+  let bufferedThought = "";
+  let stderrTail = "";
+  let lastTurnError = "";
+  let turnFinished = false;
+  let resolveTurn: ((outcome: { status: string; error?: string }) => void) | undefined;
+  let rejectTurn: ((err: Error) => void) | undefined;
+
+  const sendFrame = (payload: Record<string, unknown>) => {
+    if (alive && !child.killed && child.stdin.writable) {
+      child.stdin.write(`${JSON.stringify(payload)}\n`);
+    }
+  };
+
+  const rpc = (method: string, params: Record<string, unknown>): Promise<unknown> =>
+    new Promise((resolve, reject) => {
+      if (!alive || child.killed) {
+        reject(new Error("Codex App Server 进程未运行。"));
+        return;
+      }
+      const id = nextRpcId++;
+      pendingRpc.set(id, { resolve, reject });
+      sendFrame({ jsonrpc: "2.0", id, method, params });
+    });
+
+  const flushThought = () => {
+    const clean = bufferedThought.trim();
+    bufferedThought = "";
+    if (clean) emit({ type: "thinking", detail: boundText(clean, 1_600) });
+  };
+
+  const promotePreToolNarration = () => {
+    const preText = collectedText.trim();
+    if (!preText) return;
+    fallbackLastText = preText;
+    collectedText = "";
+    emit({ type: "thinking", detail: boundText(preText, 1_600) });
+  };
+
+  const pauseableTimeout = new PauseableTimeout(request.timeoutMs, () => {
+    timedOut = true;
+    if (activeThreadId && activeTurnId) {
+      sendFrame({
+        jsonrpc: "2.0",
+        id: nextRpcId++,
+        method: "turn/interrupt",
+        params: { threadId: activeThreadId, turnId: activeTurnId },
+      });
+    }
+    killGracefully(child);
+    rejectTurn?.(new Error("Codex 执行超时。"));
+  });
+
+  const onAbort = () => {
+    if (activeThreadId && activeTurnId) {
+      sendFrame({
+        jsonrpc: "2.0",
+        id: nextRpcId++,
+        method: "turn/interrupt",
+        params: { threadId: activeThreadId, turnId: activeTurnId },
+      });
+    }
+    killGracefully(child);
+    rejectTurn?.(new Error("运行已停止。"));
+  };
+  if (request.signal.aborted) {
+    onAbort();
+  } else {
+    request.signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  const handleServerRequest = async (rpcId: string | number, method: string, params: Record<string, unknown>) => {
+    const askUser = async (promptInput: {
+      actionKind: ApprovalActionKind;
+      title: string;
+      summary?: string;
+      allowSession?: boolean;
+      approveLabel?: string;
+      sessionLabel?: string;
+      detail: Record<string, unknown>;
+    }) => {
+      if (!request.onPermissionRequest) {
+        return normalizePermissionDecision(safetyMode === "full_auto" ? "approved" : "rejected");
+      }
+      pauseableTimeout.pause();
+      try {
+        const raw = await request.onPermissionRequest({
+          actionKind: promptInput.actionKind,
+          title: promptInput.title,
+          ...(promptInput.summary ? { summary: promptInput.summary } : {}),
+          options: buildRuntimePermissionOptions({
+            allowSession: promptInput.allowSession,
+            approveLabel: promptInput.approveLabel,
+            sessionLabel: promptInput.sessionLabel,
+          }),
+          detail: {
+            engine: "Codex",
+            ...promptInput.detail,
+          },
+        });
+        return normalizePermissionDecision(raw);
+      } finally {
+        pauseableTimeout.resume();
+      }
+    };
+
+    try {
+      if (method === "item/commandExecution/requestApproval") {
+        const command = typeof params.command === "string" ? params.command : "";
+        const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
+        const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
+        const netCtx = asRecord(params.networkApprovalContext);
+        const networkHost = netCtx && typeof netCtx.host === "string" ? netCtx.host : undefined;
+        const title = networkHost
+          ? `允许 Codex 访问网络主机 ${networkHost}`
+          : command
+            ? `允许 Codex 执行命令：${boundText(command.replace(/\s+/g, " ").trim(), 80)}`
+            : "允许 Codex 执行受限命令";
+        const summary = reason
+          ?? (networkHost
+            ? `Codex 请求访问外部主机 ${networkHost}（协议：${String(netCtx?.protocol ?? "tcp")}）。`
+            : "Codex 请求在沙箱外或以更高权限执行此命令。");
+        const decision = await askUser({
+          actionKind: "destructive_command",
+          title,
+          summary,
+          detail: {
+            requestType: "command_execution",
+            ...(command ? { command } : {}),
+            ...(cwd ? { cwd } : {}),
+            ...(reason ? { reason } : {}),
+            ...(networkHost ? { networkHost, networkProtocol: netCtx?.protocol } : {}),
+          },
+        });
+        let codexDecision: unknown = "decline";
+        if (decision.status === "approved") {
+          codexDecision = isSessionApprovalChoice(decision) ? "acceptForSession" : "accept";
+        }
+        sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+        return;
+      }
+
+      if (method === "item/fileChange/requestApproval") {
+        const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
+        const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
+        const title = grantRoot
+          ? `允许 Codex 修改目录 ${boundText(grantRoot, 72)}`
+          : "允许 Codex 修改工作区外文件";
+        const decision = await askUser({
+          actionKind: "outside_cwd_write",
+          title,
+          summary: reason ?? "Codex 请求修改当前隔离工作区之外的文件。",
+          detail: {
+            requestType: "file_change",
+            ...(grantRoot ? { cwd: grantRoot, grantRoot, paths: [grantRoot] } : {}),
+            ...(reason ? { reason } : {}),
+          },
+        });
+        const codexDecision = decision.status === "approved"
+          ? (isSessionApprovalChoice(decision) ? "acceptForSession" : "accept")
+          : "decline";
+        sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+        return;
+      }
+
+      if (method === "item/permissions/requestApproval") {
+        const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
+        const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
+        const requested = asRecord(params.permissions) ?? {};
+        const reqFs = asRecord(requested.fileSystem);
+        const reqNet = asRecord(requested.network);
+        const writePaths = Array.isArray(reqFs?.write) ? reqFs.write.filter((x): x is string => typeof x === "string") : [];
+        const readPaths = Array.isArray(reqFs?.read) ? reqFs.read.filter((x): x is string => typeof x === "string") : [];
+        const wantsNet = reqNet?.enabled === true;
+        const parts: string[] = [];
+        if (wantsNet) parts.push("联网权限");
+        if (writePaths.length > 0) parts.push(`写入 ${writePaths.slice(0, 2).join(", ")}`);
+        if (readPaths.length > 0) parts.push(`读取 ${readPaths.slice(0, 2).join(", ")}`);
+        const title = parts.length > 0
+          ? `允许 Codex 申请额外权限：${boundText(parts.join(" · "), 72)}`
+          : "允许 Codex 申请额外沙箱权限";
+        const decision = await askUser({
+          actionKind: writePaths.length > 0 ? "outside_cwd_write" : "system_change",
+          title,
+          summary: reason ?? "Codex 请求为当前任务临时扩展沙箱权限。",
+          approveLabel: "仅本轮授权",
+          sessionLabel: "本会话授权",
+          detail: {
+            requestType: "permissions",
+            cwd,
+            ...(reason ? { reason } : {}),
+            ...(writePaths.length > 0 ? { paths: writePaths } : {}),
+            ...(wantsNet ? { networkAccess: true } : {}),
+            permissions: requested,
+          },
+        });
+        if (decision.status === "approved") {
+          const granted: Record<string, unknown> = {};
+          if (reqNet) granted.network = reqNet;
+          if (reqFs) granted.fileSystem = reqFs;
+          sendFrame({
+            jsonrpc: "2.0",
+            id: rpcId,
+            result: {
+              permissions: granted,
+              scope: isSessionApprovalChoice(decision) ? "session" : "turn",
+            },
+          });
+        } else {
+          sendFrame({
+            jsonrpc: "2.0",
+            id: rpcId,
+            result: { permissions: {}, scope: "turn" },
+          });
+        }
+        return;
+      }
+
+      if (method === "execCommandApproval") {
+        const cmdArr = Array.isArray(params.command) ? params.command.map(String) : [];
+        const command = cmdArr.join(" ");
+        const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
+        const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
+        const decision = await askUser({
+          actionKind: "destructive_command",
+          title: command ? `允许 Codex 执行命令：${boundText(command, 80)}` : "允许 Codex 执行受限命令",
+          summary: reason ?? "Codex 请求批准执行此命令。",
+          detail: {
+            requestType: "command_execution",
+            ...(command ? { command } : {}),
+            ...(cwd ? { cwd } : {}),
+            ...(reason ? { reason } : {}),
+          },
+        });
+        const reviewDecision = decision.status === "approved"
+          ? (isSessionApprovalChoice(decision) ? "approved_for_session" : "approved")
+          : { denied: { rejection: decision.note || "用户在 Keyline 审批弹窗中拒绝了该命令。" } };
+        sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: reviewDecision } });
+        return;
+      }
+
+      if (method === "applyPatchApproval") {
+        const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
+        const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
+        const fileChanges = asRecord(params.fileChanges) ?? {};
+        const paths = Object.keys(fileChanges);
+        const decision = await askUser({
+          actionKind: "outside_cwd_write",
+          title: grantRoot
+            ? `允许 Codex 修改目录 ${boundText(grantRoot, 72)}`
+            : `允许 Codex 修改 ${paths.length || 1} 个文件`,
+          summary: reason ?? "Codex 请求批准写入这些文件变更。",
+          detail: {
+            requestType: "file_change",
+            ...(grantRoot ? { cwd: grantRoot, grantRoot } : {}),
+            ...(paths.length > 0 ? { paths } : {}),
+            ...(reason ? { reason } : {}),
+          },
+        });
+        const reviewDecision = decision.status === "approved"
+          ? (isSessionApprovalChoice(decision) ? "approved_for_session" : "approved")
+          : { denied: { rejection: decision.note || "用户在 Keyline 审批弹窗中拒绝了该文件修改。" } };
+        sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: reviewDecision } });
+        return;
+      }
+
+      if (method === "mcpServer/elicitation/request") {
+        const serverName = typeof params.serverName === "string" ? params.serverName : "MCP";
+        const message = typeof params.message === "string" ? params.message : "MCP 工具请求额外确认。";
+        const decision = await askUser({
+          actionKind: "system_change",
+          title: `允许 MCP 服务 ${serverName} 继续操作`,
+          summary: message,
+          allowSession: false,
+          detail: {
+            requestType: "mcp_elicitation",
+            toolName: serverName,
+            reason: message,
+          },
+        });
+        sendFrame({
+          jsonrpc: "2.0",
+          id: rpcId,
+          result: { action: decision.status === "approved" ? "accept" : "decline" },
+        });
+        return;
+      }
+
+      if (method === "item/tool/requestUserInput") {
+        const questions = Array.isArray(params.questions) ? params.questions : [];
+        const firstQ = asRecord(questions[0]);
+        const promptText = firstQ && typeof firstQ.question === "string" ? firstQ.question : "Codex 请求你的确认。";
+        const decision = await askUser({
+          actionKind: "system_change",
+          title: boundText(promptText, 120),
+          summary: promptText,
+          allowSession: false,
+          detail: {
+            requestType: "user_input",
+            questions,
+          },
+        });
+        const answers: Record<string, { answers: string[] }> = {};
+        for (const q of questions) {
+          const qObj = asRecord(q);
+          const qId = qObj && typeof qObj.id === "string" ? qObj.id : undefined;
+          if (!qId) continue;
+          const answerText = decision.note?.trim()
+            || (decision.status === "approved" ? "允许继续" : "拒绝");
+          answers[qId] = { answers: [answerText] };
+        }
+        sendFrame({ jsonrpc: "2.0", id: rpcId, result: { answers } });
+        return;
+      }
+
+      // Unknown server request: return JSON-RPC method not found so server never hangs.
+      sendFrame({
+        jsonrpc: "2.0",
+        id: rpcId,
+        error: { code: -32601, message: `Unsupported client request method: ${method}` },
+      });
+    } catch (error) {
+      sendFrame({
+        jsonrpc: "2.0",
+        id: rpcId,
+        error: { code: -32000, message: errorMessage(error) },
+      });
+    }
+  };
+
+  stdoutLines.on("line", (rawLine) => {
+    const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
+    if (!rawLine.trim()) return;
+    let frame: Record<string, unknown>;
+    try {
+      frame = JSON.parse(rawLine) as Record<string, unknown>;
+    } catch {
+      emit({ type: "cli_log", stream: "stdout", line });
+      return;
+    }
+
+    // 1. Response to one of our JSON-RPC requests
+    if (typeof frame.id === "number" && typeof frame.method !== "string") {
+      const waiter = pendingRpc.get(frame.id);
+      if (!waiter) return;
+      pendingRpc.delete(frame.id);
+      if (frame.error && typeof frame.error === "object") {
+        const errObj = frame.error as { message?: unknown };
+        waiter.reject(new Error(String(errObj.message ?? JSON.stringify(frame.error))));
+      } else {
+        waiter.resolve(frame.result);
+      }
+      return;
+    }
+
+    // 2. Server-initiated JSON-RPC request (approval prompt / elicitation / user input)
+    if ((typeof frame.id === "number" || typeof frame.id === "string") && typeof frame.method === "string") {
+      emit({ type: "cli_log", stream: "stdout", line });
+      const params = asRecord(frame.params) ?? {};
+      void handleServerRequest(frame.id, frame.method, params);
+      return;
+    }
+
+    // 3. Server-initiated JSON-RPC notification
+    const method = typeof frame.method === "string" ? frame.method : "";
+    const params = asRecord(frame.params) ?? {};
+    if (!method) return;
+
+    if (method === "item/agentMessage/delta") {
+      const delta = typeof params.delta === "string" ? params.delta : "";
+      if (delta) {
+        flushThought();
+        collectedText = boundText(collectedText + delta, MAX_OUTPUT_BYTES);
+        emit({ type: "text_delta", text: delta });
+      }
+      return;
+    }
+
+    if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
+      const delta = typeof params.delta === "string" ? params.delta : "";
+      if (delta) {
+        bufferedThought = boundText(bufferedThought + delta, 2_400);
+      }
+      return;
+    }
+
+    if (method === "item/started") {
+      emit({ type: "cli_log", stream: "stdout", line });
+      const item = asRecord(params.item);
+      if (!item) return;
+      const tool = extractCodexItemToolInfo(item);
+      if (tool) {
+        flushThought();
+        promotePreToolNarration();
+        emit({
+          type: "tool_start",
+          id: tool.id,
+          name: tool.name,
+          ...(tool.label ? { label: tool.label } : {}),
+          ...(tool.input ? { input: tool.input } : {}),
+        });
+      }
+      return;
+    }
+
+    if (method === "item/completed") {
+      emit({ type: "cli_log", stream: "stdout", line });
+      const item = asRecord(params.item);
+      if (!item) return;
+      const itemType = String(item.type ?? "");
+      if (itemType === "agentMessage") {
+        flushThought();
+        const text = typeof item.text === "string" ? item.text : "";
+        if (text) {
+          fallbackLastText = boundText(text, MAX_OUTPUT_BYTES);
+          if (!collectedText.trim()) {
+            collectedText = fallbackLastText;
+            emit({ type: "text_delta", text });
+          }
+        }
+        return;
+      }
+      if (itemType === "reasoning") {
+        const parts: string[] = [];
+        if (Array.isArray(item.summary)) {
+          for (const s of item.summary) {
+            if (typeof s === "string" && s.trim()) parts.push(s.trim());
+          }
+        }
+        if (parts.length === 0 && Array.isArray(item.content)) {
+          for (const c of item.content) {
+            if (typeof c === "string" && c.trim()) parts.push(c.trim());
+          }
+        }
+        bufferedThought = "";
+        if (parts.length > 0) {
+          emit({ type: "thinking", detail: boundText(parts.join("\n"), 1_600) });
+        }
+        return;
+      }
+      const tool = extractCodexItemToolInfo(item);
+      if (tool) {
+        flushThought();
+        promotePreToolNarration();
+        emit({
+          type: "tool_end",
+          id: tool.id,
+          name: tool.name,
+          ...(tool.label ? { label: tool.label } : {}),
+          ...(tool.input ? { input: tool.input } : {}),
+          status: tool.status,
+          ...(tool.output ? { output: tool.output } : {}),
+          ...(tool.error ? { error: tool.error } : {}),
+        });
+      }
+      return;
+    }
+
+    if (method === "thread/tokenUsage/updated") {
+      const tokenUsage = asRecord(params.tokenUsage);
+      const total = asRecord(tokenUsage?.total) ?? asRecord(tokenUsage?.last);
+      if (total) {
+        const usage: RunUsage = {
+          ...(typeof total.inputTokens === "number" ? { inputTokens: total.inputTokens } : {}),
+          ...(typeof total.outputTokens === "number" ? { outputTokens: total.outputTokens } : {}),
+          ...(typeof total.cachedInputTokens === "number" ? { cacheReadTokens: total.cachedInputTokens } : {}),
+          ...(typeof total.cacheWriteInputTokens === "number" ? { cacheWriteTokens: total.cacheWriteInputTokens } : {}),
+          ...(typeof total.totalTokens === "number" ? { totalTokens: total.totalTokens } : {}),
+        };
+        if (Object.keys(usage).length > 0) {
+          emit({ type: "usage", usage });
+        }
+      }
+      return;
+    }
+
+    if (method === "account/rateLimits/updated") {
+      const rl = asRecord(params.rateLimits);
+      const evt = rl ? extractCodexRateLimitEvent(rl) : undefined;
+      if (evt) emit(evt);
+      return;
+    }
+
+    if (method === "error") {
+      emit({ type: "cli_log", stream: "stdout", line });
+      const errObj = asRecord(params.error);
+      const msg = errObj && typeof errObj.message === "string" ? errObj.message : "";
+      if (msg && params.willRetry !== true) {
+        lastTurnError = msg;
+      }
+      return;
+    }
+
+    if (method === "turn/completed") {
+      emit({ type: "cli_log", stream: "stdout", line });
+      const turn = asRecord(params.turn);
+      const turnId = turn && typeof turn.id === "string" ? turn.id : "";
+      if (activeTurnId && turnId && turnId !== activeTurnId) return;
+      const status = String(turn?.status ?? "completed");
+      const errObj = asRecord(turn?.error);
+      const errMsg = errObj && typeof errObj.message === "string" ? errObj.message : lastTurnError;
+      turnFinished = true;
+      resolveTurn?.({ status, ...(errMsg ? { error: errMsg } : {}) });
+    }
+  });
+
+  stderrLines.on("line", (rawLine) => {
+    const line = boundText(rawLine, MAX_LOG_LINE_BYTES);
+    emit({ type: "cli_log", stream: "stderr", line });
+    stderrTail = boundText(stderrTail + (stderrTail ? "\n" : "") + line, 2_048);
+  });
+
+  child.once("error", (err) => {
+    alive = false;
+    for (const waiter of pendingRpc.values()) waiter.reject(err);
+    pendingRpc.clear();
+    if (!turnFinished) rejectTurn?.(err);
+  });
+
+  child.once("exit", (code) => {
+    alive = false;
+    const exitErr = new Error(stderrTail.trim() || `Codex App Server 提前退出（退出码 ${code ?? "unknown"}）`);
+    for (const waiter of pendingRpc.values()) waiter.reject(exitErr);
+    pendingRpc.clear();
+    if (!turnFinished) rejectTurn?.(exitErr);
+  });
+
+  try {
+    // 1. Handshake
+    await rpc("initialize", {
+      clientInfo: { name: "keyline", version: "0.4.0" },
+      capabilities: { experimentalApi: true },
+    });
+    sendFrame({ jsonrpc: "2.0", method: "initialized" });
+
+    // 2. Start or resume thread with network access ON and interactive approvals routed to user
+    const modelOverride = typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : undefined;
+    const policy = mapSafetyModeToCodexAppServerPolicy(
+      safetyMode,
+      extraWritableDirs,
+      Boolean(request.onPermissionRequest),
+    );
+    const threadConfig: Record<string, unknown> = {
+      "sandbox_workspace_write.network_access": true,
+    };
+
+    let threadResult: Record<string, unknown> | undefined;
+    if (request.resumeSessionId) {
+      try {
+        threadResult = asRecord(await rpc("thread/resume", {
+          threadId: request.resumeSessionId,
+          cwd: request.cwd,
+          ...(modelOverride ? { model: modelOverride } : {}),
+          sandbox: policy.sandbox,
+          approvalPolicy: policy.approvalPolicy,
+          ...(policy.approvalsReviewer ? { approvalsReviewer: policy.approvalsReviewer } : {}),
+          config: threadConfig,
+          excludeTurns: true,
+        }));
+      } catch {
+        // Fallback to starting a fresh thread if the saved session cannot be resumed.
+        threadResult = undefined;
+      }
+    }
+    if (!threadResult) {
+      threadResult = asRecord(await rpc("thread/start", {
+        cwd: request.cwd,
+        ...(modelOverride ? { model: modelOverride } : {}),
+        sandbox: policy.sandbox,
+        approvalPolicy: policy.approvalPolicy,
+        ...(policy.approvalsReviewer ? { approvalsReviewer: policy.approvalsReviewer } : {}),
+        config: threadConfig,
+      }));
+    }
+
+    const threadObj = asRecord(threadResult?.thread);
+    activeThreadId = typeof threadObj?.id === "string" ? threadObj.id.trim() : "";
+    const resolvedModel = typeof threadResult?.model === "string" && threadResult.model.trim()
+      ? threadResult.model.trim()
+      : modelOverride;
+    if (!activeThreadId) {
+      throw new Error("Codex App Server 未返回有效的 threadId。");
+    }
+    emit({
+      type: "session_bound",
+      externalSessionId: activeThreadId,
+      ...(resolvedModel ? { model: resolvedModel } : {}),
+    });
+    if (resolvedModel) {
+      emit({ type: "usage", usage: { model: resolvedModel } });
+    }
+
+    // 3. Start turn and wait for turn/completed notification
+    const turnInputs: Record<string, unknown>[] = [
+      { type: "text", text: fullPrompt, text_elements: [] },
+    ];
+    for (const img of request.inlineImages ?? []) {
+      if (img.filePath && existsSync(img.filePath)) {
+        turnInputs.push({ type: "localImage", path: img.filePath });
+      }
+    }
+
+    const turnDone = new Promise<{ status: string; error?: string }>((resolve, reject) => {
+      resolveTurn = resolve;
+      rejectTurn = reject;
+    });
+
+    const turnStartRes = asRecord(await rpc("turn/start", {
+      threadId: activeThreadId,
+      input: turnInputs,
+      cwd: request.cwd,
+      ...(modelOverride ? { model: modelOverride } : {}),
+      approvalPolicy: policy.approvalPolicy,
+      ...(policy.approvalsReviewer ? { approvalsReviewer: policy.approvalsReviewer } : {}),
+      sandboxPolicy: policy.sandboxPolicy,
+    }));
+    const startedTurn = asRecord(turnStartRes?.turn);
+    if (typeof startedTurn?.id === "string" && startedTurn.id.trim()) {
+      activeTurnId = startedTurn.id.trim();
+    }
+
+    const outcome = await turnDone;
+    flushThought();
+
+    if (request.signal.aborted) {
+      emit({ type: "failed", error: "运行已停止。" });
+      return;
+    }
+    if (timedOut) {
+      emit({ type: "failed", error: "本地 CLI 执行超时。", recoverable: true });
+      return;
+    }
+    if (outcome.status === "failed") {
+      emit({
+        type: "failed",
+        error: formatCliFailureMessage(outcome.error || lastTurnError || stderrTail.trim(), 1),
+        recoverable: true,
+      });
+      return;
+    }
+    if (outcome.status === "interrupted") {
+      emit({ type: "failed", error: "运行已中断。", recoverable: true });
+      return;
+    }
+
+    const finalText = collectedText.trim() || fallbackLastText.trim();
+    emit({ type: "completed", finalText: finalText || "Codex 已完成执行。" });
+  } catch (error) {
+    flushThought();
+    if (request.signal.aborted) {
+      emit({ type: "failed", error: "运行已停止。" });
+    } else if (timedOut) {
+      emit({ type: "failed", error: "本地 CLI 执行超时。", recoverable: true });
+    } else {
+      emit({
+        type: "failed",
+        error: formatCliFailureMessage(lastTurnError || errorMessage(error) || stderrTail.trim(), child.exitCode),
+        recoverable: true,
+      });
+    }
+  } finally {
+    pauseableTimeout.dispose();
+    request.signal.removeEventListener("abort", onAbort);
+    alive = false;
+    stdoutLines.close();
+    stderrLines.close();
+    try { child.stdin.end(); } catch { /* ignore */ }
+    killGracefully(child);
+  }
+}
