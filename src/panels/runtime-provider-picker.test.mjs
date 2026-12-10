@@ -5,6 +5,7 @@ import {
   filterRuntimeProviders,
   readAgentModelOverride,
   selectVisibleRuntimeProviders,
+  sortRuntimeProvidersByReadiness,
   withAgentModelOverride,
 } from "./runtime-provider-picker.ts";
 
@@ -95,4 +96,25 @@ test("manages per-agent CLI model overrides and provider suggestions cleanly", (
   assert.deepEqual(withAgentModelOverride({ env: { FOO: "1" } }, "gpt-5.4"), { env: { FOO: "1" }, model: "gpt-5.4" });
   assert.deepEqual(withAgentModelOverride({ env: { FOO: "1" }, model: "gpt-5.4" }, ""), { env: { FOO: "1" } });
   assert.equal(withAgentModelOverride({ model: "gpt-5.4" }, "  "), undefined);
+});
+
+test("sorts installed runtimes so ready engines appear above unauthenticated and unavailable ones", () => {
+  const providers = [
+    makeProvider("rt:missing", { name: "Missing CLI", available: false }),
+    makeProvider("rt:codex", { name: "Codex CLI", available: true }),
+    makeProvider("rt:claude", { name: "Claude Code CLI", available: true }),
+    makeProvider("rt:agy", { name: "Antigravity CLI", available: true }),
+    makeProvider("rt:dsh", { name: "dsh CLI", available: true }),
+  ];
+
+  const sorted = sortRuntimeProvidersByReadiness(providers, {
+    "rt:codex": { status: "authenticated" },
+    "rt:claude": { status: "unauthenticated" },
+    "rt:agy": { status: "unknown" },
+  });
+
+  assert.deepEqual(
+    sorted.map((p) => p.id),
+    ["rt:codex", "rt:agy", "rt:dsh", "rt:claude", "rt:missing"],
+  );
 });

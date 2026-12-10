@@ -24,7 +24,12 @@ import {
 } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
-import { isExternalRuntimeProvider, readAgentModelOverride, withAgentModelOverride } from "./runtime-provider-picker";
+import {
+  isExternalRuntimeProvider,
+  readAgentModelOverride,
+  sortRuntimeProvidersByReadiness,
+  withAgentModelOverride,
+} from "./runtime-provider-picker";
 import { RuntimeEngineModelField } from "./RuntimeModelSelect";
 import { type SkillPackageInfo } from "../shared/SkillPackageModal";
 import { SkillsManagerPanel } from "../shared/SkillsManagerPanel";
@@ -507,7 +512,7 @@ export function PartnerSettingsView({
   onViewPartnerTasks,
 }: PartnerSettingsViewProps) {
   const externalProviders = useMemo(
-    () => providers.filter(isExternalRuntimeProvider),
+    () => sortRuntimeProvidersByReadiness(providers.filter(isExternalRuntimeProvider)),
     [providers],
   );
   const providersById = useMemo(
