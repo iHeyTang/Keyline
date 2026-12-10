@@ -22,6 +22,10 @@ test("extractLocalPathFromBrief extracts tilde and absolute paths cleanly", () =
     extractLocalPathFromBrief("目录在 /Users/alice/projects/web-app。"),
     "/Users/alice/projects/web-app",
   );
+  assert.equal(
+    extractLocalPathFromBrief("请帮我查看 C:\\Users\\alice\\repos\\demo 项目代码。"),
+    "C:\\Users\\alice\\repos\\demo",
+  );
   assert.equal(extractLocalPathFromBrief("帮我写公众号文章"), "");
 });
 

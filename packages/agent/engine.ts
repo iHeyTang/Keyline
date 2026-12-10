@@ -2608,9 +2608,9 @@ export class AgentEngine {
       ?? (channel.primaryAgentId === agent.id ? "leader" : "worker");
     const policy = task?.workspaceMode ?? (channel.kind === "direct" && !backgroundTaskId ? "shared" : agent.workspacePolicy);
     const explicitBaseCwd = task?.workspacePath ?? channel.defaultCwd ?? agent.defaultCwd;
-    const resumeSession = !backgroundTaskId
-      ? this.store.workspace.getActiveSession(channel.id, agent.id)
-      : undefined;
+    const rootTaskIdEarly = task?.rootTaskId ?? (task?.taskKind === "matter" ? task.id : undefined);
+    const sessionTaskScope = backgroundTaskId ? (rootTaskIdEarly ?? backgroundTaskId) : undefined;
+    const candidateResumeSession = this.store.workspace.getActiveSession(channel.id, agent.id, sessionTaskScope);
 
     let status: Exclude<RunStatus, "running"> = "completed";
     let failure: string | undefined;
@@ -2768,6 +2768,33 @@ export class AgentEngine {
         return;
       }
 
+      // Materialize inline images for native multimodal CLI/ACP passthrough (Codex -i, Claude --add-dir, ACP image blocks)
+      const inlineImages: RuntimeInlineImage[] = [];
+      for (const artifact of submission.artifacts) {
+        if (inlineImages.length >= 4) break;
+        if (!/^image\//i.test(artifact.mimeType)) continue;
+        try {
+          const bytes = this.store.readArtifactBytes(artifact.id);
+          if (!bytes.length || bytes.length > 16 * 1024 * 1024) continue;
+          const safeName = artifact.name.replace(/[\\/:\u0000-\u001F\u007F]/g, "_").slice(0, 120) || artifact.id;
+          const filePath = join(executionWorkspace.inputsDir, `${artifact.id.slice(0, 8)}-${safeName}`);
+          inlineImages.push({
+            name: artifact.name,
+            mimeType: artifact.mimeType,
+            base64: bytes.toString("base64"),
+            filePath,
+          });
+        } catch {
+          // Ignore unreadable image artifacts
+        }
+      }
+
+      const resumeSession = candidateResumeSession
+        && candidateResumeSession.runtimeProviderId === provider.id
+        && (!backgroundTaskId || candidateResumeSession.cwd === executionWorkspace.cwd)
+        ? candidateResumeSession
+        : undefined;
+
       await adapter.run({
         runId,
         channelId: channel.id,
@@ -2785,6 +2812,7 @@ export class AgentEngine {
           ...v2Guidance,
         ].filter(Boolean).join("\n\n"),
         attachments: submission.artifacts,
+        ...(inlineImages.length > 0 ? { inlineImages } : {}),
         resumeSessionId: resumeSession?.externalSessionId,
         mcpEndpoint,
         ...(extraMcpServers.length > 0 ? { mcpServers: extraMcpServers } : {}),
@@ -2811,7 +2839,7 @@ export class AgentEngine {
             this.store.workspace.upsertSession({
               channelId: channel.id,
               agentId: agent.id,
-              taskId: backgroundTaskId,
+              taskId: sessionTaskScope,
               runtimeProviderId: provider.id,
               externalSessionId: event.externalSessionId,
               cwd: executionWorkspace.cwd,
@@ -3698,6 +3726,7 @@ export class AgentEngine {
     this.quickRunControllers.clear();
     this.folderWatchers.close();
     this.runtimeLifecycle.shutdown();
+    this.acpAdapter.dispose();
     this.connectors.close();
     this.orchestrator.close();
     for (const run of this.allActiveRuns()) this.interruptRunForShutdown(run);
