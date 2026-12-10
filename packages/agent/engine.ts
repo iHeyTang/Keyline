@@ -1779,6 +1779,14 @@ export class AgentEngine {
       }
       case "memory_list":
         return this.store.listMemory();
+      case "workspace_fulltext_search": {
+        const query = typeof args.query === "string" ? args.query.trim().slice(0, 120) : "";
+        const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 8;
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        return this.store.workspaceFulltextSearch(query, orgId, limit);
+      }
       case "memory_graph":
         return this.store.memory.graph();
       case "memory_graph_versions": {

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import type {
   AgentProfile,
   MatterDocument,
   MatterSummary,
   QuickAction,
   TaskSchedule,
+  ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { matchAgentMentionQuery } from "../../packages/agent/agent-mention.ts";
 import {
@@ -12,8 +14,33 @@ import {
   matchPlaybookQuery,
   playbookSlashLabel,
 } from "../../packages/agent/composer-commands.ts";
+import type { RegisteredExtension } from "../extensions/registry";
+import { getInstalledExtensionsCached, openRegisteredExtensionById } from "../shared/extension-handoff";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { describeScheduleRule } from "../shared/schedule-helpers";
+
+interface FulltextMessageHit {
+  messageId: string;
+  runId: string;
+  channelId: string;
+  agentId?: string;
+  channelTitle: string;
+  role: string;
+  snippet: string;
+  createdAt: number;
+}
+
+interface FulltextMemoryHit {
+  scope: string;
+  key: string;
+  value: string;
+  updatedAt: number;
+}
+
+interface FulltextSearchResult {
+  messages: FulltextMessageHit[];
+  memories: FulltextMemoryHit[];
+}
 
 export interface CommandPaletteActionItem {
   id: string;
@@ -35,12 +62,16 @@ export function CommandPaletteModal({
   documents,
   playbooks,
   schedules,
+  tools = [],
   petOpen,
   onSelectAgent,
   onSelectMatter,
   onSelectDocument,
   onRunPlaybook,
   onSelectSchedule,
+  onSelectMessage,
+  onSelectMemory,
+  onRunTool,
   onNewTask,
   onNewPartner,
   onNewSchedule,
@@ -55,12 +86,16 @@ export function CommandPaletteModal({
   documents: MatterDocument[];
   playbooks: QuickAction[];
   schedules: TaskSchedule[];
+  tools?: ToolRegistryRecord[];
   petOpen: boolean;
   onSelectAgent: (agentId: string) => void;
   onSelectMatter: (taskId: string) => void;
   onSelectDocument: (doc: MatterDocument) => void;
   onRunPlaybook: (playbook: QuickAction) => void;
   onSelectSchedule: (schedule: TaskSchedule) => void;
+  onSelectMessage?: (hit: { channelId: string; agentId?: string }) => void;
+  onSelectMemory?: (hit: { scope: string; key: string }) => void;
+  onRunTool?: (tool: ToolRegistryRecord) => void;
   onNewTask: () => void;
   onNewPartner: () => void;
   onNewSchedule: () => void;
@@ -70,6 +105,8 @@ export function CommandPaletteModal({
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
+  const [extensions, setExtensions] = useState<RegisteredExtension[]>([]);
+  const [fulltext, setFulltext] = useState<FulltextSearchResult>({ messages: [], memories: [] });
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -77,8 +114,45 @@ export function CommandPaletteModal({
     if (!open) return;
     setQuery("");
     setActiveIdx(0);
+    setFulltext({ messages: [], memories: [] });
     requestAnimationFrame(() => inputRef.current?.focus());
+    let active = true;
+    void getInstalledExtensionsCached().then((list) => {
+      if (active) setExtensions(list);
+    });
+    return () => { active = false; };
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const clean = query.trim();
+    if (clean.length < 2) {
+      setFulltext({ messages: [], memories: [] });
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void invoke<FulltextSearchResult>("agent_workspace_rpc", {
+        method: "workspace_fulltext_search",
+        args: { query: clean, limit: 6 },
+      })
+        .then((res) => {
+          if (active && res) {
+            setFulltext({
+              messages: Array.isArray(res.messages) ? res.messages : [],
+              memories: Array.isArray(res.memories) ? res.memories : [],
+            });
+          }
+        })
+        .catch(() => {
+          if (active) setFulltext({ messages: [], memories: [] });
+        });
+    }, 150);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [open, query]);
 
   const items = useMemo<CommandPaletteActionItem[]>(() => {
     const q = query.trim().toLowerCase();
@@ -149,6 +223,14 @@ export function CommandPaletteModal({
         shortcut: "⌘,",
         keywords: ["settings", "shezhi", "设置", "引擎", "通知"],
         onSelect: () => onNavigate("settings"),
+      },
+      {
+        id: "cmd:extensions",
+        group: "快捷操作",
+        title: "管理已安装扩展与数据",
+        subtitle: "导入、停用或查看本机原生扩展（笔记 / 剪贴板 / 图片等）",
+        keywords: ["extension", "plugin", "kuozhan", "扩展", "插件", "工具"],
+        onSelect: () => { void invoke("show_extension_manager").catch(() => {}); },
       },
     ];
 
@@ -247,6 +329,71 @@ export function CommandPaletteModal({
       });
     }
 
+    // 5.5 Installed Native Extensions & Custom Micro-Tools
+    const matchedExtensions = extensions
+      .filter((ext) => matchesSimple(ext.manifest.title, ext.manifest.id, ext.manifest.keywords))
+      .slice(0, q ? 6 : 4);
+    for (const ext of matchedExtensions) {
+      out.push({
+        id: `ext:${ext.manifest.id}`,
+        group: "扩展与小工具",
+        title: ext.manifest.title,
+        subtitle: ext.manifest.keywords.slice(0, 4).join(" · ") || ext.manifest.id,
+        badge: "扩展",
+        onSelect: () => { void openRegisteredExtensionById(ext.manifest.id).catch(() => {}); },
+      });
+    }
+
+    const customMicroTools = tools
+      .filter((t) => t.enabled && t.sourceKind !== "builtin")
+      .filter((t) => matchesSimple(t.title, t.description, [t.slug, t.id]))
+      .slice(0, q ? 6 : 3);
+    for (const tool of customMicroTools) {
+      out.push({
+        id: `tool:${tool.id}`,
+        group: "扩展与小工具",
+        title: tool.title,
+        subtitle: tool.description || tool.slug,
+        badge: tool.sourceKind === "agent_authored" ? "自产小工具" : "微工具",
+        onSelect: () => { onRunTool?.(tool); },
+      });
+    }
+
+    // 5.8 Fulltext History Messages & Memories (when searching >= 2 chars)
+    if (q.length >= 2) {
+      const agentsById = new Map(agents.map((a) => [a.id, a]));
+      for (const hit of fulltext.messages.slice(0, 5)) {
+        const hitAgent = hit.agentId ? agentsById.get(hit.agentId) : undefined;
+        out.push({
+          id: `msg:${hit.messageId}`,
+          group: "历史对话",
+          title: hit.snippet,
+          subtitle: `${hitAgent?.name || hit.channelTitle || "对话"} · ${hit.role === "user" ? "我的消息" : "伙伴回复"}`,
+          agent: hitAgent,
+          onSelect: () => {
+            onSelectMessage?.({ channelId: hit.channelId, agentId: hit.agentId });
+          },
+        });
+      }
+      for (const mem of fulltext.memories.slice(0, 5)) {
+        const scopeLabel = mem.scope === "global"
+          ? "全局记忆"
+          : mem.scope.startsWith("agent:")
+            ? (agentsById.get(mem.scope.slice(6))?.name ?? "伙伴记忆")
+            : mem.scope;
+        out.push({
+          id: `mem:${mem.scope}:${mem.key}`,
+          group: "长期记忆",
+          title: mem.value,
+          subtitle: `${scopeLabel} · ${mem.key}`,
+          badge: "记忆",
+          onSelect: () => {
+            onSelectMemory?.({ scope: mem.scope, key: mem.key });
+          },
+        });
+      }
+    }
+
     // 6. Quick Actions
     const matchedActions = quickCommands.filter((cmd) => matchesSimple(cmd.title, cmd.subtitle, cmd.keywords));
     if (q) {
@@ -264,12 +411,18 @@ export function CommandPaletteModal({
     documents,
     playbooks,
     schedules,
+    extensions,
+    tools,
+    fulltext,
     petOpen,
     onSelectAgent,
     onSelectMatter,
     onSelectDocument,
     onRunPlaybook,
     onSelectSchedule,
+    onSelectMessage,
+    onSelectMemory,
+    onRunTool,
     onNewTask,
     onNewPartner,
     onNewSchedule,
@@ -339,7 +492,7 @@ export function CommandPaletteModal({
             type="text"
             className="pp-cmd-palette-input"
             value={query}
-            placeholder="搜索伙伴、任务、文档、/流程，或输入操作名称…"
+            placeholder="搜索伙伴、任务、扩展小工具、/流程、历史对话或记忆…"
             aria-label="全局搜索与命令"
             onChange={(e) => setQuery(e.target.value)}
           />

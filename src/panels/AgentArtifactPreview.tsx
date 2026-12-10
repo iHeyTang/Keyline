@@ -31,6 +31,12 @@ import {
   type ArtifactPreviewKind,
   type ZipEntryInfo,
 } from "./artifact-preview-model";
+import {
+  findArtifactExtensionHandoff,
+  getInstalledExtensionsCached,
+  openArtifactInExtension,
+  type ArtifactExtensionHandoff,
+} from "../shared/extension-handoff";
 import "../../packages/ui/tooltip.css";
 import "../../packages/ui/card.css";
 import "./agent-artifact.css";
@@ -1225,10 +1231,51 @@ function InlineMediaArtifactCard({
           </span>
         </button>
         <div className="agent-media-bar-actions">
+          <ArtifactExtensionButton artifact={artifact} />
           <SaveArtifact file={artifact} compact />
         </div>
       </div>
     </Card>
+  );
+}
+
+function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) {
+  const [handoff, setHandoff] = useState<ArtifactExtensionHandoff | null>(null);
+  const [opening, setOpening] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getInstalledExtensionsCached().then((exts) => {
+      if (!active) return;
+      setHandoff(findArtifactExtensionHandoff(artifact, exts));
+    });
+    return () => { active = false; };
+  }, [artifact.id, artifact.name, artifact.mimeType]);
+
+  if (!handoff) return null;
+
+  return (
+    <Tooltip
+      content={`在「${handoff.label}」中打开`}
+      renderAnchor={(anchorProps) => (
+        <Button
+          {...anchorProps}
+          variant="text"
+          size="small"
+          disabled={opening}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (opening) return;
+            setOpening(true);
+            void openArtifactInExtension(artifact, handoff)
+              .catch(() => {})
+              .finally(() => setOpening(false));
+          }}
+        >
+          {opening ? "打开中…" : handoff.label}
+        </Button>
+      )}
+    />
   );
 }
 
@@ -1255,6 +1302,7 @@ export function AgentArtifactCard({
           <small>{formatArtifactDetails(artifact)}</small>
         </span>
       </button>
+      <ArtifactExtensionButton artifact={artifact} />
       <SaveArtifact file={artifact} compact />
     </Card>
   );

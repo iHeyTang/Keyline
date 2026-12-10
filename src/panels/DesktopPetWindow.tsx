@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import type {
   AgentProfile,
   ApprovalRequest,
+  DecisionOption,
   InboxItem,
   LiveRunSummary,
   MatterSummary,
@@ -52,8 +53,22 @@ interface RecentCompletion {
   at: number;
 }
 
+interface DroppedFeedFile {
+  name: string;
+  mime: string;
+  size: number;
+  base64: string;
+  isImage: boolean;
+  textExcerpt?: string;
+}
+
+interface DroppedFeedState {
+  files: DroppedFeedFile[];
+  text?: string;
+}
+
 const IDLE_SIZE = { width: 108, height: 126 };
-const EXPANDED_SIZE = { width: 356, height: 438 };
+const EXPANDED_SIZE = { width: 372, height: 468 };
 
 type PetWindowMode = "idle" | "expanded";
 
@@ -125,6 +140,10 @@ export function DesktopPetWindow() {
   const [taskInput, setTaskInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [dispatchError, setDispatchError] = useState("");
+  const [statusNotice, setStatusNotice] = useState("");
+  const [resolvingApprovalId, setResolvingApprovalId] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [droppedFeed, setDroppedFeed] = useState<DroppedFeedState | null>(null);
   const [celebrating, setCelebrating] = useState(false);
   const [failedAlert, setFailedAlert] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -614,8 +633,174 @@ export function DesktopPetWindow() {
     void getCurrentWindow().startDragging().catch(() => {});
   }, []);
 
+  // Native Tauri drag-and-drop files straight onto the Desktop Pet
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void getCurrentWindow()
+      .onDragDropEvent((event) => {
+        if (!active) return;
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          setDragOver(true);
+        } else if (payload.type === "leave") {
+          setDragOver(false);
+        } else if (payload.type === "drop") {
+          setDragOver(false);
+          const paths = payload.paths ?? [];
+          if (!paths.length) return;
+          void invoke<DroppedFeedFile[]>("read_dropped_files", { paths })
+            .then((files) => {
+              if (!active || !Array.isArray(files) || files.length === 0) return;
+              setDroppedFeed({ files });
+              setDispatchError("");
+              setStatusNotice("");
+              setExpanded(true);
+            })
+            .catch((err: unknown) => {
+              if (!active) return;
+              setDispatchError(typeof err === "string" ? err : "无法读取拖入的文件。");
+              setExpanded(true);
+            });
+        }
+      })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const showTransientNotice = useCallback((msg: string) => {
+    setStatusNotice(msg);
+    window.setTimeout(() => {
+      setStatusNotice((curr) => (curr === msg ? "" : curr));
+    }, 2600);
+  }, []);
+
+  const handleResolveApprovalInline = useCallback(async (
+    approval: ApprovalRequest,
+    status: "approved" | "rejected",
+    chosenOptionId?: string,
+  ) => {
+    if (resolvingApprovalId) return;
+    setResolvingApprovalId(approval.id);
+    setDispatchError("");
+    try {
+      await workspaceRpc("approval_resolve", {
+        approvalId: approval.id,
+        status,
+        ...(chosenOptionId ? { chosenOptionId } : {}),
+      });
+      await loadBundle();
+      if (status === "approved") {
+        triggerCelebration(3000);
+        showTransientNotice(`已批准：${approval.title.slice(0, 20)}`);
+      } else {
+        showTransientNotice(`已拒绝：${approval.title.slice(0, 20)}`);
+      }
+    } catch (failure) {
+      setDispatchError(typeof failure === "string" ? failure : "处理审批失败，请前往收件箱操作。");
+      triggerFailureAlert(3800);
+    } finally {
+      setResolvingApprovalId(null);
+    }
+  }, [loadBundle, resolvingApprovalId, showTransientNotice, triggerCelebration, triggerFailureAlert]);
+
+  const handlePetDropTextOrLink = useCallback((event: DragEvent<HTMLDivElement>) => {
+    const dt = event.dataTransfer;
+    if (!dt) return;
+    // Let Tauri native handler deal with OS files
+    if (dt.types.includes("Files")) return;
+    const droppedText = (dt.getData("text/uri-list") || dt.getData("text/plain") || "").trim();
+    if (!droppedText) return;
+    event.preventDefault();
+    setDragOver(false);
+    setDroppedFeed({ files: [], text: droppedText.slice(0, 12_000) });
+    setDispatchError("");
+    setStatusNotice("");
+    setExpanded(true);
+  }, []);
+
+  const handleDroppedFeedAction = useCallback(async (
+    kind: "smart" | "summarize" | "translate" | "save_note",
+    customInstruction?: string,
+  ) => {
+    if (!droppedFeed || submitting) return;
+    setSubmitting(true);
+    setDispatchError("");
+    try {
+      if (kind === "save_note") {
+        const firstImg = droppedFeed.files.find((f) => f.isImage);
+        const filesBody = droppedFeed.files
+          .filter((f) => !f.isImage)
+          .map((f) => (f.textExcerpt ? `## ${f.name}\n\n${f.textExcerpt}` : `文件：${f.name}`))
+          .join("\n\n");
+        const combined = [customInstruction?.trim(), droppedFeed.text, filesBody].filter(Boolean).join("\n\n")
+          || (firstImg ? `桌宠投喂图片：${firstImg.name}` : "桌宠投喂内容");
+        await invoke("quick_save_note", {
+          title: (customInstruction?.trim() || droppedFeed.text || firstImg?.name || droppedFeed.files[0]?.name || "桌宠速记").slice(0, 48),
+          text: combined,
+          tags: ["Keyline", "桌宠"],
+          image: firstImg
+            ? { name: firstImg.name, mime: firstImg.mime, base64: firstImg.base64 }
+            : null,
+        });
+        setDroppedFeed(null);
+        setTaskInput("");
+        triggerCelebration(3000);
+        showTransientNotice("已存入「笔记」");
+        return;
+      }
+
+      const attachments = droppedFeed.files.map((f) => ({
+        name: f.name,
+        mime: f.mime,
+        base64: f.base64,
+      }));
+      const prefix = customInstruction?.trim()
+        ? customInstruction.trim()
+        : kind === "summarize"
+          ? "请提炼以下内容的核心要点、关键信息与可行动结论："
+          : kind === "translate"
+            ? "请将以下内容进行自然地道的中英互译（中文译英文，外语译中文）："
+            : "请分析处理以下内容并交付清晰结论：";
+      const body = droppedFeed.text ? `${prefix}\n\n${droppedFeed.text}` : prefix;
+      const titleSource = customInstruction?.trim()
+        || droppedFeed.text
+        || droppedFeed.files.map((f) => f.name).slice(0, 2).join("、")
+        || "桌宠投喂任务";
+
+      await workspaceRpc<MatterSummary>("matter_create", {
+        ...(bundle?.activeOrgId ? { orgId: bundle.activeOrgId } : {}),
+        requestId: crypto.randomUUID(),
+        title: deriveQuickTaskTitle(titleSource),
+        text: body,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      });
+      setDroppedFeed(null);
+      setTaskInput("");
+      await loadBundle();
+      triggerCelebration(3200);
+      showTransientNotice("已自动指派伙伴在后台处理");
+    } catch (failure) {
+      setDispatchError(typeof failure === "string" ? failure : "处理投喂内容失败，请重试。");
+      triggerFailureAlert(3800);
+    } finally {
+      setSubmitting(false);
+    }
+  }, [bundle?.activeOrgId, droppedFeed, loadBundle, showTransientNotice, submitting, triggerCelebration, triggerFailureAlert]);
+
   const handlePetTap = useCallback(() => {
-    if (pendingApprovals.length > 0 || urgentInboxItems.length > 0 || pendingInboxItems.length > 0) {
+    if (pendingApprovals.length > 0 || urgentInboxItems.length > 0) {
+      setExpanded(true);
+      return;
+    }
+    if (pendingInboxItems.length > 0) {
       openWorkspace({ section: "inbox" });
       return;
     }
@@ -632,7 +817,6 @@ export function DesktopPetWindow() {
     if (activeMatters.length > 0) {
       openWorkspace({ taskId: activeMatters[0]!.task.id });
     }
-    // When idle, Mofli plays its own native tap squash & expression reaction with zero floating bubble.
   }, [
     activeMatters,
     expanded,
@@ -648,6 +832,10 @@ export function DesktopPetWindow() {
     if (petIme.isComposing()) return;
     if (petVoice.listening) petVoice.stop();
     const text = taskInput.trim();
+    if (droppedFeed) {
+      await handleDroppedFeedAction("smart", text || undefined);
+      return;
+    }
     if (!text || submitting) return;
     setSubmitting(true);
     setDispatchError("");
@@ -730,7 +918,8 @@ export function DesktopPetWindow() {
   }, [recentCompletedMatters, recentCompletions]);
 
   const hasHubItems =
-    pendingApprovals.length > 0
+    Boolean(droppedFeed)
+    || pendingApprovals.length > 0
     || urgentInboxItems.length > 0
     || liveChatRuns.length > 0
     || activeMatters.length > 0
@@ -744,6 +933,17 @@ export function DesktopPetWindow() {
       data-align-x={petLayout.alignX}
       data-align-y={petLayout.alignY}
       data-expanded={expanded || undefined}
+      data-drag-over={dragOver || undefined}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.length) {
+          e.preventDefault();
+          if (!dragOver) setDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+      }}
+      onDrop={handlePetDropTextOrLink}
     >
       {/* Expanded App-Level Keyline Mini Hub (Global Live Progress + Quick Dispatch) */}
       {expanded && (
@@ -807,15 +1007,176 @@ export function DesktopPetWindow() {
           </header>
 
           <div className="dp-mini-feed">
+            {statusNotice && (
+              <div className="dp-mini-notice" role="status">{statusNotice}</div>
+            )}
+
+            {droppedFeed && (
+              <div className="dp-drop-card" aria-label="桌宠快捷投喂">
+                <div className="dp-drop-card-head">
+                  <span className="dp-drop-card-title">
+                    {droppedFeed.files.length > 0
+                      ? `已接收 ${droppedFeed.files.length} 个文件`
+                      : "已接收拖入内容"}
+                  </span>
+                  <button
+                    type="button"
+                    className="dp-drop-clear-btn"
+                    aria-label="清除投喂内容"
+                    onClick={() => setDroppedFeed(null)}
+                  >
+                    ×
+                  </button>
+                </div>
+                <div className="dp-drop-card-preview">
+                  {droppedFeed.files.length > 0 ? (
+                    <div className="dp-drop-files">
+                      {droppedFeed.files.map((f, i) => (
+                        <span key={`${f.name}-${i}`} className="dp-drop-file-pill" title={f.name}>
+                          {f.isImage ? "🖼" : "📄"} {f.name}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="dp-drop-text-excerpt">{cleanPlainExcerpt(droppedFeed.text, 120)}</p>
+                  )}
+                </div>
+                <div className="dp-drop-actions">
+                  <button
+                    type="button"
+                    className="dp-inline-btn is-primary"
+                    disabled={submitting}
+                    onClick={() => { void handleDroppedFeedAction("smart", taskInput); }}
+                  >
+                    智能派单
+                  </button>
+                  <button
+                    type="button"
+                    className="dp-inline-btn"
+                    disabled={submitting}
+                    onClick={() => { void handleDroppedFeedAction("summarize"); }}
+                  >
+                    {droppedFeed.files.some((f) => f.isImage) ? "解析图片" : "提炼要点"}
+                  </button>
+                  <button
+                    type="button"
+                    className="dp-inline-btn"
+                    disabled={submitting}
+                    onClick={() => { void handleDroppedFeedAction("translate"); }}
+                  >
+                    翻译
+                  </button>
+                  <button
+                    type="button"
+                    className="dp-inline-btn"
+                    disabled={submitting}
+                    onClick={() => { void handleDroppedFeedAction("save_note", taskInput); }}
+                  >
+                    存笔记
+                  </button>
+                </div>
+              </div>
+            )}
+
             {!hasHubItems ? (
               <div className="dp-mini-empty">
-                当前没有进行中的对话或任务。直接在下方输入想推进的事情，Keyline 会自动分派处理。
+                当前没有进行中的对话或任务。直接在下方输入，或把文件/图片/文字拖给我就地处理。
               </div>
             ) : (
               <>
-                {(pendingApprovals.length > 0 || urgentInboxItems.length > 0) && (
+                {pendingApprovals.length > 0 && (
                   <div className="dp-hub-group">
-                    <div className="dp-hub-group-label">待你拍板</div>
+                    <div className="dp-hub-group-label">
+                      待你拍板 ({pendingApprovals.length})
+                    </div>
+                    {pendingApprovals.slice(0, 2).map((ap) => {
+                      const requester = ap.agentId ? agentsById.get(ap.agentId) : undefined;
+                      const busyAp = resolvingApprovalId === ap.id;
+                      const opts: DecisionOption[] = Array.isArray(ap.options) && ap.options.length > 0
+                        ? ap.options.slice(0, 3)
+                        : [];
+                      return (
+                        <div key={ap.id} className="dp-approval-card">
+                          <div className="dp-approval-head">
+                            <span className="dp-status-dot" data-tone="warn" />
+                            <div className="dp-approval-copy">
+                              <strong>{ap.title}</strong>
+                              <span>
+                                {requester ? `${requester.name} · ` : ""}
+                                {cleanPlainExcerpt(ap.summary, 68) || "等待你的确认"}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="dp-approval-actions">
+                            {opts.length > 0 ? (
+                              opts.map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  className={`dp-inline-btn${opt.tone === "primary" ? " is-primary" : opt.tone === "destructive" ? " is-danger" : ""}`}
+                                  disabled={busyAp}
+                                  onClick={() => {
+                                    void handleResolveApprovalInline(
+                                      ap,
+                                      opt.tone === "destructive" ? "rejected" : "approved",
+                                      opt.id,
+                                    );
+                                  }}
+                                >
+                                  {busyAp ? "处理中…" : opt.label}
+                                </button>
+                              ))
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  className="dp-inline-btn is-primary"
+                                  disabled={busyAp}
+                                  onClick={() => { void handleResolveApprovalInline(ap, "approved"); }}
+                                >
+                                  {busyAp ? "处理中…" : "批准"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="dp-inline-btn is-danger"
+                                  disabled={busyAp}
+                                  onClick={() => { void handleResolveApprovalInline(ap, "rejected"); }}
+                                >
+                                  拒绝
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              className="dp-inline-link"
+                              onClick={() => openWorkspace({ section: "inbox" })}
+                            >
+                              详情 →
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {pendingApprovals.length > 2 && (
+                      <button
+                        type="button"
+                        className="dp-hub-item"
+                        data-tone="warn"
+                        onClick={() => openWorkspace({ section: "inbox" })}
+                      >
+                        <span className="dp-status-dot" data-tone="warn" />
+                        <div className="dp-hub-item-copy">
+                          <strong>还有 {pendingApprovals.length - 2} 项待拍板审批</strong>
+                          <span>点击打开收件箱集中处理 →</span>
+                        </div>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {pendingApprovals.length === 0 && urgentInboxItems.length > 0 && (
+                  <div className="dp-hub-group">
+                    <div className="dp-hub-group-label">待你审阅</div>
                     <button
                       type="button"
                       className="dp-hub-item"
@@ -824,12 +1185,8 @@ export function DesktopPetWindow() {
                     >
                       <span className="dp-status-dot" data-tone="warn" />
                       <div className="dp-hub-item-copy">
-                        <strong>
-                          {pendingApprovals[0]?.title
-                            || urgentInboxItems[0]?.title
-                            || `有 ${Math.max(pendingApprovals.length, urgentInboxItems.length)} 项审批待确认`}
-                        </strong>
-                        <span>点击前往收件箱确认 →</span>
+                        <strong>{urgentInboxItems[0]?.title || `有 ${urgentInboxItems.length} 份方案待审阅`}</strong>
+                        <span>点击前往收件箱审阅 →</span>
                       </div>
                     </button>
                   </div>
@@ -947,7 +1304,7 @@ export function DesktopPetWindow() {
               className="dp-mini-input"
               value={taskInput}
               disabled={submitting}
-              placeholder="快速交代一件新任务，回车派发…"
+              placeholder={droppedFeed ? "针对投喂内容补充说明，回车派发…" : "快速交代一件新任务，回车派发…"}
               onChange={(e) => {
                 setTaskInput(e.target.value);
                 if (dispatchError) setDispatchError("");
@@ -976,7 +1333,7 @@ export function DesktopPetWindow() {
             <button
               type="submit"
               className="dp-mini-send-btn"
-              disabled={submitting || !taskInput.trim()}
+              disabled={submitting || (!taskInput.trim() && !droppedFeed)}
               aria-label="派发任务"
               title="派发后台任务 (Enter)"
             >
@@ -990,10 +1347,14 @@ export function DesktopPetWindow() {
 
       {/* Independent Keyline Mofli Pet (Pure Native States & Cues) + Hover Dock */}
       <div className="dp-pet-anchor">
+        {dragOver && (
+          <div className="dp-drag-badge" aria-hidden="true">松手交给我</div>
+        )}
         <div
           className="dp-pet-stage"
           data-scene={liveScene}
           data-celebrating={celebrating || undefined}
+          data-drag-over={dragOver || undefined}
         >
           <PartnerAvatar
             agent={petIdentity}
