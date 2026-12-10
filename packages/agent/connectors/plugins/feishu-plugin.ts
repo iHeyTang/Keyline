@@ -112,10 +112,39 @@ function extractFeishuText(messageType: string, rawContent: string, mentions: Ex
   return text.trim();
 }
 
+function extractFeishuPostAtMentions(rawContent: string): Array<{ openId?: string; name?: string; isAll: boolean }> {
+  try {
+    const parsed = JSON.parse(rawContent) as Record<string, unknown>;
+    const langBlock = (parsed.zh_cn ?? parsed.en_us ?? parsed) as {
+      content?: Array<Array<{ tag?: string; user_id?: string; user_name?: string }>>;
+    };
+    if (!Array.isArray(langBlock?.content)) return [];
+    const found: Array<{ openId?: string; name?: string; isAll: boolean }> = [];
+    for (const para of langBlock.content) {
+      if (!Array.isArray(para)) continue;
+      for (const el of para) {
+        if (!el || el.tag !== "at") continue;
+        const rawId = typeof el.user_id === "string" && el.user_id.trim() ? el.user_id.trim() : undefined;
+        const name = typeof el.user_name === "string" && el.user_name.trim() ? el.user_name.trim() : undefined;
+        const isAll = rawId === "all";
+        found.push({
+          ...(rawId && !isAll ? { openId: rawId } : {}),
+          ...(name ? { name } : {}),
+          isAll,
+        });
+      }
+    }
+    return found;
+  } catch {
+    return [];
+  }
+}
+
 export function parseFeishuReceiveEvent(
   endpointId: string,
   botOpenId: string | undefined,
   envelope: Record<string, unknown>,
+  botName?: string,
 ): NormalizedInboundEvent | null {
   const header = (envelope.header ?? {}) as Record<string, unknown>;
   const eventType = String(header.event_type ?? "");
@@ -129,6 +158,12 @@ export function parseFeishuReceiveEvent(
   const messageId = String(message.message_id ?? "").trim();
   if (!chatId || !messageId) return null;
 
+  const normalizedBotName = botName?.trim().toLowerCase();
+  const matchesSelf = (openId?: string, name?: string) => Boolean(
+    (botOpenId && openId && openId === botOpenId)
+    || (!botOpenId && normalizedBotName && name && name.trim().toLowerCase() === normalizedBotName),
+  );
+
   const chatType = String(message.chat_type ?? "group");
   const rawMentions = Array.isArray(message.mentions) ? message.mentions as Record<string, unknown>[] : [];
   const mentions: ExternalMention[] = rawMentions.map((m) => {
@@ -137,7 +172,7 @@ export function parseFeishuReceiveEvent(
     const key = typeof m.key === "string" ? m.key : undefined;
     const name = typeof m.name === "string" ? m.name : undefined;
     const isAll = key === "@_all" || openId === "all";
-    const isBotSelf = Boolean(botOpenId && openId && openId === botOpenId);
+    const isBotSelf = !isAll && matchesSelf(openId, name);
     return {
       ...(openId ? { openId } : {}),
       ...(typeof id.union_id === "string" ? { unionId: id.union_id } : {}),
@@ -149,12 +184,29 @@ export function parseFeishuReceiveEvent(
     };
   });
 
+  const rawContent = typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? {});
+  const messageType = String(message.message_type ?? "text");
+
+  // Feishu rich-text ("post") messages may put @mentions only inside content[].tag="at" without populating message.mentions
+  if (messageType === "post") {
+    const seenOpenIds = new Set(mentions.map((m) => m.openId).filter((v): v is string => Boolean(v)));
+    for (const postAt of extractFeishuPostAtMentions(rawContent)) {
+      if (postAt.openId && seenOpenIds.has(postAt.openId)) continue;
+      if (postAt.openId) seenOpenIds.add(postAt.openId);
+      const isBotSelf = !postAt.isAll && matchesSelf(postAt.openId, postAt.name);
+      mentions.push({
+        ...(postAt.openId ? { openId: postAt.openId } : {}),
+        ...(postAt.name ? { name: postAt.name } : {}),
+        isBotSelf,
+        isAll: postAt.isAll,
+      });
+    }
+  }
+
   const mentionsBotSelf = mentions.some((m) => m.isBotSelf)
     || (chatType === "p2p");
   const mentionsAll = mentions.some((m) => m.isAll);
 
-  const rawContent = typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? {});
-  const messageType = String(message.message_type ?? "text");
   const text = extractFeishuText(messageType, rawContent, mentions);
 
   const senderOpenId = typeof senderIds.open_id === "string" ? senderIds.open_id : undefined;
@@ -279,6 +331,7 @@ export const feishuPlugin: ConnectorPlugin = {
       let pingTimer: NodeJS.Timeout | undefined;
       let seqCounter = 1n;
       let settled = false;
+      let lastActivityAt = Date.now();
 
       const cleanup = () => {
         if (pingTimer) {
@@ -304,6 +357,12 @@ export const feishuPlugin: ConnectorPlugin = {
 
       const sendPing = () => {
         if (ws.readyState !== WebSocket.OPEN) return;
+        const staleLimitMs = Math.max(45_000, pingIntervalMs * 2.5);
+        if (Date.now() - lastActivityAt > staleLimitMs) {
+          try { ws.close(4000, "heartbeat timeout"); } catch { /* ignore */ }
+          finish(new Error("飞书长连接心跳超时，正在重连。"));
+          return;
+        }
         const frame: Pbbp2Frame = {
           seqId: seqCounter++,
           logId: 0n,
@@ -322,6 +381,7 @@ export const feishuPlugin: ConnectorPlugin = {
       };
 
       ws.addEventListener("open", () => {
+        lastActivityAt = Date.now();
         ctx.onStatus?.("connected");
         sendPing();
         resetPingLoop();
@@ -329,6 +389,7 @@ export const feishuPlugin: ConnectorPlugin = {
 
       ws.addEventListener("message", async (msgEvent) => {
         const receivedAt = Date.now();
+        lastActivityAt = receivedAt;
         try {
           const bytes = msgEvent.data instanceof ArrayBuffer
             ? new Uint8Array(msgEvent.data)
@@ -374,14 +435,21 @@ export const feishuPlugin: ConnectorPlugin = {
 
             if (assembled && msgType === "event") {
               const envelope = JSON.parse(Buffer.from(assembled).toString("utf8")) as Record<string, unknown>;
-              const normalized = parseFeishuReceiveEvent(ctx.endpoint.id, ctx.endpoint.externalActorId, envelope);
+              const normalized = parseFeishuReceiveEvent(
+                ctx.endpoint.id,
+                ctx.endpoint.externalActorId,
+                envelope,
+                ctx.endpoint.externalActorName,
+              );
               if (normalized) {
-                void Promise.resolve(emit(normalized)).catch(() => { /* logged in manager */ });
+                void Promise.resolve(emit(normalized)).catch((err) => {
+                  console.error("[feishu-plugin] handleInboundEvent failed:", err);
+                });
               }
             }
           }
-        } catch {
-          // Ignore malformed frame and keep socket alive
+        } catch (err) {
+          console.error("[feishu-plugin] websocket frame error:", err);
         }
       });
 
@@ -410,29 +478,59 @@ export const feishuPlugin: ConnectorPlugin = {
     for (let i = 0; i < payloads.length; i += 1) {
       const payload = payloads[i]!;
       const useReply = i === 0 && Boolean(target.replyToMessageId);
-      const url = useReply
-        ? `${domain}/open-apis/im/v1/messages/${encodeURIComponent(target.replyToMessageId!)}/reply`
-        : `${domain}/open-apis/im/v1/messages?receive_id_type=chat_id`;
-      const body = useReply
-        ? { msg_type: payload.msg_type, content: payload.content }
-        : { receive_id: target.externalChatId, msg_type: payload.msg_type, content: payload.content };
+      const postPayload = async (asReply: boolean) => {
+        const url = asReply
+          ? `${domain}/open-apis/im/v1/messages/${encodeURIComponent(target.replyToMessageId!)}/reply`
+          : `${domain}/open-apis/im/v1/messages?receive_id_type=chat_id`;
+        const body = asReply
+          ? { msg_type: payload.msg_type, content: payload.content }
+          : { receive_id: target.externalChatId, msg_type: payload.msg_type, content: payload.content };
+        const res = await fetch(url, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json; charset=utf-8",
+          },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({})) as { code?: number; msg?: string; data?: { message_id?: string } };
+        return { ok: res.ok && (data.code === undefined || data.code === 0), statusText: res.statusText, data };
+      };
 
-      const res = await fetch(url, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json; charset=utf-8",
-        },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json() as { code?: number; msg?: string; data?: { message_id?: string } };
-      if (!res.ok || (data.code !== undefined && data.code !== 0)) {
-        throw new Error(`飞书发送消息失败：${data.msg || res.statusText}`);
+      let sent = await postPayload(useReply);
+      // If replying to a specific message fails (e.g. recalled/deleted while generating), fall back once to sending to the chat directly
+      const isAuthOrPermissionError = typeof sent.data.code === "number"
+        && (sent.data.code >= 99991400 && sent.data.code <= 99991700);
+      if (!sent.ok && useReply && target.externalChatId && !isAuthOrPermissionError) {
+        sent = await postPayload(false);
       }
-      if (data.data?.message_id) lastMessageId = data.data.message_id;
+      if (!sent.ok) {
+        throw new Error(`飞书发送消息失败：${sent.data.msg || sent.statusText}`);
+      }
+      if (sent.data.data?.message_id) lastMessageId = sent.data.data.message_id;
     }
 
     return { externalMessageId: lastMessageId || `feishu-${Date.now()}`, chunksSent: payloads.length };
+  },
+
+  async getChatTitle(ctx, externalChatId: string) {
+    try {
+      const { domain } = getAppCredentials(ctx);
+      const token = await fetchTenantAccessToken(ctx);
+      const res = await fetch(
+        `${domain}/open-apis/im/v1/chats/${encodeURIComponent(externalChatId)}`,
+        { headers: { authorization: `Bearer ${token}` } },
+      );
+      const data = await res.json().catch(() => ({})) as {
+        code?: number;
+        data?: { name?: string };
+      };
+      if (!res.ok || (data.code !== undefined && data.code !== 0)) return undefined;
+      const name = typeof data.data?.name === "string" ? data.data.name.trim() : "";
+      return name || undefined;
+    } catch {
+      return undefined;
+    }
   },
 
   async syncChatMembers(ctx, externalChatId: string) {

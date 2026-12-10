@@ -379,6 +379,7 @@ export class AgentEngine {
   private readonly emitCustomEvent?: (event: string, payload: unknown) => void;
   private readonly quickRunControllers = new Map<string, AbortController>();
   private readonly foregroundRuns = new Map<string, ActiveRun>();
+  private readonly foregroundRunWaiters = new Map<string, Array<() => void>>();
   private readonly backgroundRuns = new Map<string, ActiveRun>();
   private readonly runtimeModelCache = new Map<string, { expiresAt: number; catalog: RuntimeModelCatalog }>();
   private readonly cliAdapter = new CliProcessAdapter();
@@ -426,7 +427,12 @@ export class AgentEngine {
       },
       ensureChannelRecord: (input) => {
         try {
-          store.workspace.getChannel(input.id);
+          const existing = store.workspace.getChannel(input.id);
+          const existingIsPlaceholder = /^\[(?:飞书|钉钉|Reddit|Lark)\]\s+群聊\s+/.test(existing.title);
+          const nextIsPlaceholder = /^\[(?:飞书|钉钉|Reddit|Lark)\]\s+群聊\s+/.test(input.title);
+          if (existingIsPlaceholder && !nextIsPlaceholder && input.title.trim() && existing.title !== input.title) {
+            store.workspace.updateChannel(input.id, { title: input.title });
+          }
         } catch {
           store.workspace.createChannel({
             id: input.id,
@@ -1017,7 +1023,7 @@ export class AgentEngine {
             active.review?.abort();
             active.agent?.abort();
             active.externalAbort?.abort();
-            if (this.foregroundRuns.get(active.channelId) === active) this.foregroundRuns.delete(active.channelId);
+            this.releaseForegroundRun(active.channelId, active);
             this.backgroundRuns.delete(active.id);
           }
         }
@@ -2406,7 +2412,7 @@ export class AgentEngine {
     active.route?.abort();
     active.backgroundTaskId = task.id;
     this.backgroundRuns.set(active.id, active);
-    this.foregroundRuns.delete(active.channelId);
+    this.releaseForegroundRun(active.channelId);
     this.publish(this.snapshot(undefined, active.channelId));
     return task;
   }
@@ -2516,6 +2522,43 @@ export class AgentEngine {
     );
   }
 
+  private releaseForegroundRun(channelId: string, expected?: ActiveRun) {
+    if (expected && this.foregroundRuns.get(channelId) !== expected) return;
+    if (!this.foregroundRuns.delete(channelId)) return;
+    const waiters = this.foregroundRunWaiters.get(channelId);
+    if (waiters?.length) {
+      this.foregroundRunWaiters.delete(channelId);
+      for (const wake of waiters) wake();
+    }
+  }
+
+  private async waitForForegroundIdle(channelId: string, timeoutMs = 120_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (!this.closed && this.foregroundRuns.has(channelId)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      await new Promise<void>((resolve) => {
+        const list = this.foregroundRunWaiters.get(channelId) ?? [];
+        const onWake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          const cur = this.foregroundRunWaiters.get(channelId);
+          if (cur) {
+            const idx = cur.indexOf(onWake);
+            if (idx >= 0) cur.splice(idx, 1);
+            if (cur.length === 0) this.foregroundRunWaiters.delete(channelId);
+          }
+          resolve();
+        }, remaining);
+        list.push(onWake);
+        this.foregroundRunWaiters.set(channelId, list);
+      });
+    }
+    return !this.closed && !this.foregroundRuns.has(channelId);
+  }
+
   private async runConnectorTrigger(payload: ConnectorTriggerPayload): Promise<{ replyText?: string; alreadySentExternally?: boolean }> {
     const agent = this.store.workspace.getAgent(payload.agentId);
     const provider = this.store.workspace.getProvider(agent.runtimeProviderId);
@@ -2535,7 +2578,8 @@ export class AgentEngine {
       return { replyText: undefined };
     }
     if (this.foregroundRuns.has(payload.channelId)) {
-      return { replyText: undefined };
+      const becameIdle = await this.waitForForegroundIdle(payload.channelId);
+      if (!becameIdle) return { replyText: undefined };
     }
 
     const platName = platformDisplayName(payload.event.platform);
@@ -3173,7 +3217,7 @@ export class AgentEngine {
         submission, request.text, finalText, failure ? [failure] : [],
         [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${provider.kind}: ${status}`]));
       this.store.finish(runId, status, failure);
-      if (this.foregroundRuns.get(active.channelId) === active) this.foregroundRuns.delete(active.channelId);
+      this.releaseForegroundRun(active.channelId, active);
       this.backgroundRuns.delete(active.id);
       const extMetaDone = this.externalRunMeta.get(runId);
       if (extMetaDone) {
@@ -4252,7 +4296,7 @@ export class AgentEngine {
         [...submission.artifacts, ...this.store.runArtifacts(runId)], toolSummaries));
       this.store.finish(runId, status, failure);
       this.scheduleMemoryJobs();
-      if (this.foregroundRuns.get(active.channelId) === active) this.foregroundRuns.delete(active.channelId);
+      this.releaseForegroundRun(active.channelId, active);
       this.backgroundRuns.delete(active.id);
       const extMetaDone = this.externalRunMeta.get(runId);
       if (extMetaDone) {
@@ -6292,6 +6336,10 @@ export class AgentEngine {
     this.connectors.close();
     this.orchestrator.close();
     for (const run of this.allActiveRuns()) this.interruptRunForShutdown(run);
+    for (const waiters of this.foregroundRunWaiters.values()) {
+      for (const wake of waiters) wake();
+    }
+    this.foregroundRunWaiters.clear();
     void this.mcp.close();
   }
 }

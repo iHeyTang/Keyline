@@ -312,6 +312,10 @@ export interface ConnectorPlugin {
     ctx: ConnectorPluginContext,
     externalChatId: string,
   ): Promise<Array<{ openId: string; unionId?: string; userId?: string; name?: string; memberType?: string }>>;
+  getChatTitle?(
+    ctx: ConnectorPluginContext,
+    externalChatId: string,
+  ): Promise<string | undefined>;
 }
 
 export const DEFAULT_SCOPE_POLICY: ConnectorScopePolicy = {
