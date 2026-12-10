@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { deriveInternalAgentSlug, resolveMentionToken } from "./agent-mention.ts";
+import { normalizeQuickActionRouting, type QuickActionRoutingConfig } from "./quick-action-routing.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_RUNTIME_PROVIDER_ID,
@@ -2092,6 +2093,16 @@ export class WorkspaceStore {
     if (saved.orgId && !existingRow) {
       this.ensureAgentDirectChannel(saved, at);
     }
+    // Auto-bind the first created agent in an organization as the default quick-action handler.
+    if (!existingRow) {
+      const currentRouting = this.getQuickActionRouting(saved.orgId);
+      const existingDefault = currentRouting.defaultAgentId
+        ? this.findAgentOptional(currentRouting.defaultAgentId)
+        : undefined;
+      if (!existingDefault || existingDefault.archived || (saved.orgId && existingDefault.orgId !== saved.orgId)) {
+        this.setQuickActionRouting({ defaultAgentId: saved.id }, saved.orgId, at);
+      }
+    }
     return saved;
   }
 
@@ -2190,8 +2201,149 @@ export class WorkspaceStore {
         this.db.prepare(`UPDATE channels SET archived = 1, updated_at = ?
           WHERE primary_agent_id = ? AND org_id = ?`).run(at, agentId, current.orgId);
       }
+      // Rebind or clean up quick-action routing references to the archived agent.
+      const routing = this.readStoredQuickActionRouting(current.orgId ?? null);
+      let routingChanged = false;
+      const nextActions: Record<string, string | null> = {};
+      for (const [actionId, targetId] of Object.entries(routing.actionAgents)) {
+        if (targetId === agentId) {
+          nextActions[actionId] = null;
+          routingChanged = true;
+        }
+      }
+      const nextDefault = routing.defaultAgentId === agentId ? (nextPrimary?.id ?? null) : undefined;
+      if (nextDefault !== undefined) routingChanged = true;
+      if (routingChanged) {
+        this.setQuickActionRouting({
+          ...(nextDefault !== undefined ? { defaultAgentId: nextDefault } : {}),
+          actionAgents: nextActions,
+        }, current.orgId ?? null, at);
+      }
     }
     return this.getAgent(agentId);
+  }
+
+  private quickActionRoutingKey(orgId?: string | null): string {
+    const clean = orgId?.trim();
+    return clean ? `quick_action_routing:${clean}` : "quick_action_routing:default";
+  }
+
+  private readStoredQuickActionRouting(scope: string | null): QuickActionRoutingConfig {
+    const key = this.quickActionRoutingKey(scope);
+    const row = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = ?")
+      .get(key) as { value_json: string } | undefined;
+    return row ? normalizeQuickActionRouting(parseJson<unknown>(row.value_json, {})) : { actionAgents: {} };
+  }
+
+  getQuickActionRouting(orgId?: string | null): QuickActionRoutingConfig {
+    const scope = orgId === undefined ? this.getActiveOrganizationId() : orgId;
+    const stored = this.readStoredQuickActionRouting(scope);
+
+    const activeAgents = this.listAgents(false, scope ?? undefined);
+    const activeIds = new Set(activeAgents.map((a) => a.id));
+    const defaultAgentId = stored.defaultAgentId && activeIds.has(stored.defaultAgentId)
+      ? stored.defaultAgentId
+      : undefined;
+    const actionAgents: Record<string, string> = {};
+    for (const [actionId, agentId] of Object.entries(stored.actionAgents)) {
+      if (activeIds.has(agentId)) actionAgents[actionId] = agentId;
+    }
+    return {
+      ...(defaultAgentId ? { defaultAgentId } : {}),
+      actionAgents,
+    };
+  }
+
+  setQuickActionRouting(
+    input: {
+      defaultAgentId?: string | null;
+      actionAgents?: Record<string, string | null>;
+      resetActionOverrides?: boolean;
+    },
+    orgId?: string | null,
+    at = Date.now(),
+  ): QuickActionRoutingConfig {
+    const scope = orgId === undefined ? this.getActiveOrganizationId() : orgId;
+    const activeAgents = this.listAgents(false, scope ?? undefined);
+    const activeIds = new Set(activeAgents.map((a) => a.id));
+    const current = this.getQuickActionRouting(scope);
+
+    let nextDefault = current.defaultAgentId;
+    if (input.defaultAgentId === null || input.defaultAgentId === "") {
+      nextDefault = undefined;
+    } else if (typeof input.defaultAgentId === "string" && input.defaultAgentId.trim()) {
+      const candidate = assertId(input.defaultAgentId, "默认承接智能体标识");
+      if (!activeIds.has(candidate)) {
+        throw new Error("所选默认承接智能体不存在或不属于当前组织。");
+      }
+      nextDefault = candidate;
+    }
+
+    const nextActions: Record<string, string> = input.resetActionOverrides ? {} : { ...current.actionAgents };
+    if (input.actionAgents && typeof input.actionAgents === "object") {
+      for (const [rawAction, rawAgent] of Object.entries(input.actionAgents)) {
+        const actionId = rawAction.trim();
+        if (!/^[a-zA-Z0-9:_-]{1,64}$/.test(actionId)) continue;
+        if (rawAgent === null || rawAgent === "") {
+          delete nextActions[actionId];
+        } else if (typeof rawAgent === "string" && rawAgent.trim()) {
+          const candidate = assertId(rawAgent, "操作承接智能体标识");
+          if (!activeIds.has(candidate)) {
+            throw new Error(`快捷操作「${actionId}」指定的智能体不存在或不属于当前组织。`);
+          }
+          nextActions[actionId] = candidate;
+        }
+      }
+    }
+
+    const saved: QuickActionRoutingConfig = {
+      ...(nextDefault ? { defaultAgentId: nextDefault } : {}),
+      actionAgents: nextActions,
+    };
+    const key = this.quickActionRoutingKey(scope);
+    this.db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+      .run(key, JSON.stringify(saved), at);
+    return saved;
+  }
+
+  private findAgentOptional(id: string): AgentProfile | undefined {
+    try {
+      return this.getAgent(id);
+    } catch {
+      return undefined;
+    }
+  }
+
+  resolveQuickActionAgent(
+    actionId?: string,
+    opts?: { explicitAgentId?: string; orgId?: string | null },
+  ): AgentProfile | undefined {
+    const scope = opts?.orgId === undefined ? this.getActiveOrganizationId() : opts.orgId;
+    const activeAgents = this.listAgents(false, scope ?? undefined);
+    if (activeAgents.length === 0) return undefined;
+    const byId = new Map(activeAgents.map((a) => [a.id, a]));
+
+    const explicit = opts?.explicitAgentId?.trim();
+    if (explicit) {
+      const found = byId.get(explicit) ?? this.findAgentOptional(explicit);
+      if (found && !found.archived) return found;
+    }
+
+    const routing = this.getQuickActionRouting(scope);
+    const cleanAction = actionId?.trim();
+    if (cleanAction && routing.actionAgents[cleanAction]) {
+      const routed = byId.get(routing.actionAgents[cleanAction]!);
+      if (routed) return routed;
+    }
+    if (routing.defaultAgentId) {
+      const def = byId.get(routing.defaultAgentId);
+      if (def) return def;
+    }
+    const secretary = this.findSecretaryAgent(scope ?? undefined);
+    if (secretary && !secretary.archived) return secretary;
+    return activeAgents[0];
   }
 
   // --- Channels & Members ---

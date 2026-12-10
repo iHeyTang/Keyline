@@ -948,6 +948,7 @@ export function Launcher() {
     actionId: string;
     prompt: string;
     customPrompt?: string;
+    agentId?: string;
     isFollowUp?: boolean;
   }) => {
     abortQuickPeekStream();
@@ -991,6 +992,7 @@ export function Launcher() {
         args: {
           streamId,
           actionId: opts.actionId,
+          ...(opts.agentId ? { agentId: opts.agentId } : {}),
           ...(prevPeek
             ? {
                 text: prevPeek.prompt || "请处理附带内容。",
@@ -1094,6 +1096,7 @@ export function Launcher() {
         title: isFollowUp ? quickPeek!.title : "原地快答",
         actionId: isFollowUp ? quickPeek!.actionId : "quick_peek",
         prompt: opts.body,
+        ...(opts.explicit && opts.agentId ? { agentId: opts.agentId } : {}),
         isFollowUp,
       });
       return;

@@ -29,6 +29,13 @@ export interface RuntimeMcpEndpoint {
   configFilePath: string;
 }
 
+export interface RuntimeInlineImage {
+  name: string;
+  mimeType: string;
+  base64: string;
+  filePath: string;
+}
+
 export interface RuntimeLaunchRequest {
   runId: string;
   channelId: string;
@@ -40,6 +47,8 @@ export interface RuntimeLaunchRequest {
   prompt: string;
   systemContext: string;
   attachments: Artifact[];
+  inlineImages?: RuntimeInlineImage[];
+  quickMode?: boolean;
   resumeSessionId?: string;
   mcpEndpoint?: RuntimeMcpEndpoint;
   mcpServers?: AgentMcpServerConfig[];
@@ -1283,8 +1292,12 @@ export function buildCliProcessArgs(params: {
   extraMcpServers?: readonly AgentMcpServerConfig[];
   dshPatchPath?: string;
   extraWritableDirs?: readonly string[];
+  inlineImages?: readonly RuntimeInlineImage[];
 }): string[] {
-  const { executable, provider, cfg, vars, useResume, mcpEndpoint, extraMcpServers, dshPatchPath, extraWritableDirs } = params;
+  const {
+    executable, provider, cfg, vars, useResume, mcpEndpoint, extraMcpServers,
+    dshPatchPath, extraWritableDirs, inlineImages,
+  } = params;
   const template = useResume ? (cfg.resumeArgsTemplate ?? []) : (cfg.argsTemplate ?? []);
   const templateUsesModel = template.some((arg) => arg.includes("{{model}}"));
   const args = interpolateArgs(template, vars);
@@ -1352,6 +1365,13 @@ export function buildCliProcessArgs(params: {
     }
     if (cfg.mcpInjectMode === "codex_config" && extraMcpServers?.length) {
       appendCodexMcpServerFlags(codexOptions, extraMcpServers);
+    }
+    if (inlineImages?.length) {
+      for (const img of inlineImages) {
+        if (img.filePath && existsSync(img.filePath)) {
+          codexOptions.push("-i", img.filePath);
+        }
+      }
     }
     if (codexOptions.length > 0) {
       args.splice(optionInsertIndex, 0, ...codexOptions);
@@ -1432,10 +1452,41 @@ export function buildCliProcessArgs(params: {
     }
   }
 
+  const isClaudeCli = provider.preset === "claude" || exeName === "claude";
+  if (isClaudeCli && inlineImages?.length) {
+    for (const dir of extraWritableDirs ?? []) {
+      const clean = dir.trim();
+      if (clean && !args.includes(clean)) {
+        args.push("--add-dir", clean);
+      }
+    }
+    const hasPermissionOverride = args.some((a) => (
+      a === "--allowedTools"
+      || a === "--allowed-tools"
+      || a === "--dangerously-skip-permissions"
+    ));
+    if (!hasPermissionOverride && !mcpEndpoint) {
+      args.push("--allowedTools", "Read");
+    }
+  }
+
   return args;
 }
 
 function composeCliPrompt(request: RuntimeLaunchRequest): string {
+  const imageLines = request.inlineImages?.length
+    ? [
+        "附带图片文件（请直接读取并查看以下图片视觉内容后再回答）：",
+        ...request.inlineImages.map((img) => `- ${img.filePath} (${img.name})`),
+      ].join("\n")
+    : "";
+  if (request.quickMode) {
+    const parts: string[] = [];
+    if (request.systemContext.trim()) parts.push(request.systemContext.trim());
+    if (imageLines) parts.push(imageLines);
+    parts.push(request.prompt);
+    return parts.join("\n\n");
+  }
   const parts: string[] = [];
   if (request.systemContext.trim()) parts.push(request.systemContext.trim());
   parts.push(`Agent workspace (current working directory): ${request.cwd}`);
@@ -1443,6 +1494,7 @@ function composeCliPrompt(request: RuntimeLaunchRequest): string {
     parts.push(`Organization shared directory (cross-agent shared files & docs): ${request.orgSharedDir}`);
   }
   parts.push(`Deliverable output directory (files written here are automatically published to Keyline): ${join(request.taskDir, "outputs")}`);
+  if (imageLines) parts.push(imageLines);
   parts.push(`User request:\n${request.prompt}`);
   return parts.join("\n\n");
 }
@@ -1535,6 +1587,12 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         extraWritableDirs.push(request.orgSharedDir);
       }
     }
+    if (request.inlineImages?.length) {
+      const inputsDir = join(request.taskDir, "inputs");
+      if (isAbsolute(inputsDir) && !extraWritableDirs.includes(inputsDir)) {
+        extraWritableDirs.push(inputsDir);
+      }
+    }
 
     const fullPrompt = composeCliPrompt(request);
     const briefFile = join(request.taskDir, "brief.md");
@@ -1561,6 +1619,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       ...(extraMcpServers.length > 0 ? { extraMcpServers } : {}),
       ...(dshPatchPath ? { dshPatchPath } : {}),
       ...(extraWritableDirs.length > 0 ? { extraWritableDirs } : {}),
+      ...(request.inlineImages?.length ? { inlineImages: request.inlineImages } : {}),
     });
 
     const envExtra: Record<string, string> = {
@@ -2095,9 +2154,21 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       emit({ type: "session_bound", externalSessionId: activeSessionId, ...(acpModelOverride ? { model: acpModelOverride } : {}) });
 
+      const promptBlocks: Record<string, unknown>[] = [
+        { type: "text", text: composeCliPrompt(request) },
+      ];
+      if (request.inlineImages?.length) {
+        for (const img of request.inlineImages) {
+          promptBlocks.push({
+            type: "image",
+            data: img.base64,
+            mimeType: img.mimeType,
+          });
+        }
+      }
       const result = await rpc("session/prompt", {
         sessionId: activeSessionId,
-        prompt: [{ type: "text", text: composeCliPrompt(request) }],
+        prompt: promptBlocks,
       }) as { text?: string; stopReason?: string } | undefined;
       flushAcpThought();
 

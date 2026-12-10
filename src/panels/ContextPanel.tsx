@@ -24,6 +24,8 @@ type MenuPointer = { contextId: string; position: { x: number; y: number } | nul
 interface QuickStreamEvent {
   streamId: string;
   actionId?: string;
+  agentId?: string;
+  agentName?: string;
   type: "delta" | "done" | "error" | "aborted";
   delta?: string;
   text?: string;
@@ -38,6 +40,8 @@ interface InlineRunHistoryTurn {
 interface InlineRunState {
   action: InlineContextQuickAction;
   streamId: string;
+  agentId?: string;
+  agentName?: string;
   status: "running" | "streaming" | "done" | "error";
   output: string;
   customPrompt?: string;
@@ -128,6 +132,8 @@ export function ContextPanel() {
         if (!prev || prev.streamId !== payload.streamId) return prev;
         return {
           ...prev,
+          ...(payload.agentId ? { agentId: payload.agentId } : {}),
+          ...(payload.agentName ? { agentName: payload.agentName } : {}),
           status: "streaming",
           output: payload.text!,
           copied: false,
@@ -146,6 +152,8 @@ export function ContextPanel() {
         if (!prev || prev.streamId !== payload.streamId) return prev;
         return {
           ...prev,
+          ...(payload.agentId ? { agentId: payload.agentId } : {}),
+          ...(payload.agentName ? { agentName: payload.agentName } : {}),
           status: "done",
           output: payload.text!.trim() || prev.output || "未生成可用内容。",
         };
@@ -156,7 +164,14 @@ export function ContextPanel() {
         if (!prev || prev.streamId !== payload.streamId) return prev;
         const partial = payload.text?.trim() || prev.output;
         return partial
-          ? { ...prev, status: "done", output: partial, notice: "已停止生成" }
+          ? {
+              ...prev,
+              ...(payload.agentId ? { agentId: payload.agentId } : {}),
+              ...(payload.agentName ? { agentName: payload.agentName } : {}),
+              status: "done",
+              output: partial,
+              notice: "已停止生成",
+            }
           : null;
       });
     } else if (payload.type === "error") {
@@ -165,6 +180,8 @@ export function ContextPanel() {
         if (!prev || prev.streamId !== payload.streamId) return prev;
         return {
           ...prev,
+          ...(payload.agentId ? { agentId: payload.agentId } : {}),
+          ...(payload.agentName ? { agentName: payload.agentName } : {}),
           status: "error",
           output: payload.error || "操作失败，请重试。",
         };
@@ -509,12 +526,14 @@ export function ContextPanel() {
     });
 
     try {
-      const res = await invoke<{ result: string; aborted?: boolean }>("agent_workspace_rpc", {
+      const playbookAgentId = action.kind === "playbook_ai" ? action.playbook?.agentId : undefined;
+      const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
         method: "context_quick_run",
         args: {
           streamId,
           contextId: snapshot.contextId,
           actionId: action.kind === "playbook_ai" ? "playbook" : action.id,
+          ...(playbookAgentId ? { agentId: playbookAgentId } : {}),
           ...(selectedText ? { text: selectedText } : {}),
           ...(customPrompt ? { customPrompt } : {}),
           ...(snapshot.appName ? { appName: snapshot.appName } : {}),
@@ -527,6 +546,8 @@ export function ContextPanel() {
         if (!prev || prev.streamId !== streamId) return prev;
         return {
           ...prev,
+          ...(res?.agentId ? { agentId: res.agentId } : {}),
+          ...(res?.agentName ? { agentName: res.agentName } : {}),
           status: "done",
           output: res?.result?.trim() || prev.output || "未生成可用内容。",
         };
@@ -577,12 +598,13 @@ export function ContextPanel() {
     });
 
     try {
-      const res = await invoke<{ result: string; aborted?: boolean }>("agent_workspace_rpc", {
+      const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
         method: "context_quick_run",
         args: {
           streamId,
           contextId: snapshot.contextId,
           actionId: inlineRun.action.kind === "playbook_ai" ? "playbook" : inlineRun.action.id,
+          ...(inlineRun.agentId ? { agentId: inlineRun.agentId } : {}),
           ...(selectedText ? { text: selectedText } : {}),
           ...(inlineRun.customPrompt ? { customPrompt: inlineRun.customPrompt } : {}),
           ...(snapshot.appName ? { appName: snapshot.appName } : {}),
@@ -600,6 +622,8 @@ export function ContextPanel() {
         if (!prev || prev.streamId !== streamId) return prev;
         return {
           ...prev,
+          ...(res?.agentId ? { agentId: res.agentId } : {}),
+          ...(res?.agentName ? { agentName: res.agentName } : {}),
           status: "done",
           output: res?.result?.trim() || prev.output || "未生成可用内容。",
           history: [...nextHistory, { role: "user", content: instruction }],
@@ -751,7 +775,9 @@ export function ContextPanel() {
             >
               ← 返回
             </button>
-            <span className="context-inline-title">{inlineRun.action.label}</span>
+            <span className="context-inline-title">
+              {inlineRun.action.label}{inlineRun.agentName ? ` · ${inlineRun.agentName}` : ""}
+            </span>
             {inlineRun.notice && detectSystemPermissionFromMessage(inlineRun.notice) ? (
               <PermissionPromptBanner
                 variant="compact"

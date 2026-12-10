@@ -64,6 +64,84 @@
   font-variant-numeric: tabular-nums;
 }
 
+.context-routing-org-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--keyline-surface-control, rgba(127, 127, 127, 0.1));
+  color: var(--settings-muted);
+  font-size: var(--keyline-font-size-caption, 11.5px);
+  font-weight: 500;
+}
+
+.context-routing-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--settings-separator);
+}
+
+.context-routing-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--settings-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.context-routing-tab:hover {
+  background: var(--keyline-state-hover, rgba(127, 127, 127, 0.08));
+  color: var(--keyline-text-primary);
+}
+
+.context-routing-tab[aria-selected="true"] {
+  background: var(--keyline-text-primary);
+  color: var(--keyline-surface-canvas, #ffffff);
+}
+
+.context-routing-tab-count {
+  font-size: 11px;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-routing-tab-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--keyline-accent, #2e7dff);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-routing-tab[aria-selected="true"] .context-routing-tab-dot {
+  background: rgba(255, 255, 255, 0.22);
+  color: inherit;
+}
+
+.context-routing-action-row .settings-select {
+  max-width: 220px;
+}
+
 .shortcut-settings-page .keyline-ui-shortcut-keys {
   --keyline-keycap-height: 22px;
   --keyline-keycap-font-size: var(--keyline-font-size-label);
