@@ -685,6 +685,11 @@ impl Client {
                 .app
                 .emit_to("launcher", "quick-stream", payload.clone());
             let _ = self.app.emit_to(
+                crate::launcher::SCREENSHOT_WINDOW_LABEL,
+                "quick-stream",
+                payload.clone(),
+            );
+            let _ = self.app.emit_to(
                 crate::launcher::DESKTOP_PET_WINDOW_LABEL,
                 "quick-stream",
                 payload.clone(),
@@ -1193,6 +1198,7 @@ pub(crate) async fn agent_workspace_rpc(
         label,
         "launcher"
             | "settings"
+            | crate::launcher::SCREENSHOT_WINDOW_LABEL
             | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             | crate::launcher::DESKTOP_PET_WINDOW_LABEL
     ) || (label == "context"

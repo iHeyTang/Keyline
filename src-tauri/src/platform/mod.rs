@@ -21,6 +21,17 @@ pub struct AppEntry {
     pub target: PathBuf,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ScreenRect {
+    pub quartz_x: f64,
+    pub quartz_y: f64,
+    pub cocoa_x: f64,
+    pub cocoa_y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemColors {

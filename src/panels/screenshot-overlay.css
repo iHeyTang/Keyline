@@ -1,0 +1,614 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   Keyline — Feishu-Style Frozen Screenshot Overlay
+   Full-screen frozen display, persistent illuminated selection cutout + dim
+   mask, 8 resize handles, and Keyline's sleek monochrome 2-row floating bar.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+:root[data-window="screenshot"],
+:root[data-window="screenshot"] body,
+:root[data-window="screenshot"] #root {
+  background: transparent !important;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.shot-stage {
+  --shot-accent: #2e7dff;
+  --shot-surface: rgba(255, 255, 255, 0.975);
+  --shot-surface-subtle: rgba(246, 246, 248, 0.95);
+  --shot-surface-hover: rgba(15, 23, 42, 0.06);
+  --shot-surface-active: rgba(15, 23, 42, 0.095);
+  --shot-ink: #141518;
+  --shot-ink-secondary: rgba(20, 21, 24, 0.64);
+  --shot-ink-faint: rgba(20, 21, 24, 0.42);
+  --shot-hairline: rgba(15, 23, 42, 0.085);
+  --shot-hairline-strong: rgba(15, 23, 42, 0.14);
+  --shot-primary-bg: #141518;
+  --shot-primary-ink: #ffffff;
+  --shot-ok: #16a34a;
+  --shot-err: #dc2626;
+  --shot-shadow:
+    0 20px 46px -10px rgba(0, 0, 0, 0.34),
+    0 6px 16px -4px rgba(0, 0, 0, 0.18),
+    0 0 0 1px rgba(15, 23, 42, 0.08);
+  --shot-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  cursor: crosshair;
+  font-family: var(--keyline-font-sans);
+}
+
+@media (prefers-color-scheme: dark) {
+  .shot-stage {
+    --shot-surface: rgba(28, 29, 32, 0.97);
+    --shot-surface-subtle: rgba(37, 38, 42, 0.96);
+    --shot-surface-hover: rgba(255, 255, 255, 0.08);
+    --shot-surface-active: rgba(255, 255, 255, 0.13);
+    --shot-ink: #f4f4f6;
+    --shot-ink-secondary: rgba(244, 244, 246, 0.68);
+    --shot-ink-faint: rgba(244, 244, 246, 0.44);
+    --shot-hairline: rgba(255, 255, 255, 0.09);
+    --shot-hairline-strong: rgba(255, 255, 255, 0.16);
+    --shot-primary-bg: #f4f4f6;
+    --shot-primary-ink: #141518;
+    --shot-ok: #22c55e;
+    --shot-err: #f87171;
+    --shot-shadow:
+      0 22px 50px -10px rgba(0, 0, 0, 0.6),
+      0 6px 18px -4px rgba(0, 0, 0, 0.36),
+      0 0 0 1px rgba(255, 255, 255, 0.1);
+  }
+}
+
+.shot-bg-image {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+  display: block;
+}
+
+.shot-initial-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.34);
+  pointer-events: none;
+}
+
+.shot-guide-pill {
+  position: fixed;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(18, 19, 22, 0.74);
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  pointer-events: none;
+  white-space: nowrap;
+  animation: shot-fade-in 140ms var(--shot-ease);
+}
+
+/* ── Illuminated Selection Cutout (Stays Visible After Mouse Up) ─────────── */
+
+.shot-selection {
+  position: fixed;
+  border: 1.5px solid var(--shot-accent);
+  box-shadow:
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.38),
+    0 0 0 99999px rgba(0, 0, 0, 0.38);
+  cursor: move;
+  box-sizing: border-box;
+  z-index: 2;
+}
+
+.shot-selection[data-dragging] {
+  cursor: crosshair;
+}
+
+.shot-size-badge {
+  position: fixed;
+  z-index: 3;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.95);
+  color: #141518;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+@media (prefers-color-scheme: dark) {
+  .shot-size-badge {
+    background: rgba(28, 29, 32, 0.92);
+    color: rgba(244, 244, 246, 0.94);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  }
+}
+
+/* ── 8 Feishu-Style Resize Handles ───────────────────────────────────────── */
+
+.shot-handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  z-index: 4;
+}
+
+.shot-handle::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--shot-accent);
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  transition: transform 90ms ease;
+}
+
+.shot-handle:hover::after {
+  transform: scale(1.22);
+}
+
+.shot-handle[data-dir="nw"] { left: 0; top: 0; cursor: nwse-resize; }
+.shot-handle[data-dir="n"]  { left: 50%; top: 0; cursor: ns-resize; }
+.shot-handle[data-dir="ne"] { left: 100%; top: 0; cursor: nesw-resize; }
+.shot-handle[data-dir="e"]  { left: 100%; top: 50%; cursor: ew-resize; }
+.shot-handle[data-dir="se"] { left: 100%; top: 100%; cursor: nwse-resize; }
+.shot-handle[data-dir="s"]  { left: 50%; top: 100%; cursor: ns-resize; }
+.shot-handle[data-dir="sw"] { left: 0; top: 100%; cursor: nesw-resize; }
+.shot-handle[data-dir="w"]  { left: 0; top: 50%; cursor: ew-resize; }
+
+/* ── Anchored Keyline Floating Bar ───────────────────────────────────────── */
+
+.shot-bar {
+  position: fixed;
+  z-index: 10;
+  border-radius: 16px;
+  background: var(--shot-surface);
+  color: var(--shot-ink);
+  backdrop-filter: blur(22px) saturate(1.15);
+  -webkit-backdrop-filter: blur(22px) saturate(1.15);
+  box-shadow: var(--shot-shadow);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  cursor: default;
+  transition:
+    opacity 110ms ease,
+    transform 150ms var(--shot-ease);
+  animation: shot-bar-in 150ms var(--shot-ease);
+}
+
+.shot-bar[data-muted] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@keyframes shot-bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes shot-fade-in {
+  from { opacity: 0; transform: translate(-50%, -4px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+/* Row 1: Input Bar */
+
+.shot-input-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  padding: 0 10px 0 12px;
+}
+
+.shot-avatar {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--shot-surface-subtle);
+  border: 1px solid var(--shot-hairline);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.shot-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--shot-ink);
+  font-size: 14.5px;
+  line-height: 1.4;
+  letter-spacing: -0.005em;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.shot-input::placeholder {
+  color: var(--shot-ink-faint);
+}
+
+.shot-mic-btn {
+  flex: none;
+  appearance: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--shot-ink-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.shot-mic-btn:hover {
+  background: var(--shot-surface-hover);
+  color: var(--shot-ink);
+}
+
+.shot-mic-btn[data-active] {
+  background: rgba(220, 38, 38, 0.12);
+  color: var(--shot-err);
+}
+
+.shot-send-btn {
+  flex: none;
+  appearance: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--shot-primary-bg);
+  color: var(--shot-primary-ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: opacity 110ms ease, transform 110ms ease;
+}
+
+.shot-send-btn:disabled {
+  opacity: 0.24;
+  cursor: default;
+}
+
+.shot-send-btn:not(:disabled):hover {
+  opacity: 0.86;
+}
+
+.shot-send-btn:not(:disabled):active {
+  transform: scale(0.95);
+}
+
+/* Row 2: Sleek Action Strip (Matches Simplified Launcher + Feishu ✓ / ✕) */
+
+.shot-actions-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 44px;
+  padding: 0 10px 0 12px;
+  border-top: 1px solid var(--shot-hairline);
+  background: var(--shot-surface-subtle);
+}
+
+.shot-chips {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.shot-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.shot-chip {
+  appearance: none;
+  flex: none;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--shot-ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, transform 100ms ease;
+}
+
+.shot-chip:hover:not(:disabled) {
+  background: var(--shot-surface-hover);
+  color: var(--shot-ink);
+}
+
+.shot-chip:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.shot-right-group {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.shot-status-pill {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--shot-ok);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.shot-status-pill[data-tone="error"] {
+  color: var(--shot-err);
+}
+
+.shot-sep {
+  flex: none;
+  width: 1px;
+  height: 15px;
+  margin: 0 4px;
+  background: var(--shot-hairline-strong);
+}
+
+.shot-icon-btn {
+  appearance: none;
+  flex: none;
+  width: 30px;
+  height: 28px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--shot-ink-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, transform 100ms ease;
+}
+
+.shot-icon-btn:hover {
+  background: var(--shot-surface-hover);
+  color: var(--shot-ink);
+}
+
+.shot-icon-btn[data-kind="cancel"]:hover {
+  background: rgba(220, 38, 38, 0.1);
+  color: var(--shot-err);
+}
+
+.shot-icon-btn[data-kind="confirm"] {
+  color: var(--shot-ok);
+}
+
+.shot-icon-btn[data-kind="confirm"]:hover {
+  background: rgba(22, 163, 74, 0.13);
+  color: var(--shot-ok);
+}
+
+.shot-icon-btn:active {
+  transform: scale(0.94);
+}
+
+/* ── Seamless Inline Quick Peek Canvas ───────────────────────────────────── */
+
+.shot-peek-canvas {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  border-top: 1px solid var(--shot-hairline);
+  background: var(--shot-surface);
+  scrollbar-width: thin;
+  scrollbar-color: var(--shot-hairline-strong) transparent;
+}
+
+.shot-peek-inner {
+  padding: 12px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shot-peek-eyebrow {
+  font-size: 11.5px;
+  color: var(--shot-ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shot-peek-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--shot-ink-secondary);
+  padding: 2px 0;
+}
+
+.shot-peek-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--shot-accent);
+  animation: shot-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes shot-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+.shot-peek-error {
+  font-size: 13px;
+  color: var(--shot-err);
+  line-height: 1.55;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.shot-peek-md {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--shot-ink);
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.shot-peek-md > :first-child { margin-top: 0; }
+.shot-peek-md > :last-child { margin-bottom: 0; }
+.shot-peek-md p { margin: 0 0 8px; }
+.shot-peek-md ul,
+.shot-peek-md ol { margin: 4px 0 8px; padding-left: 18px; }
+.shot-peek-md li + li { margin-top: 3px; }
+.shot-peek-md h1,
+.shot-peek-md h2,
+.shot-peek-md h3 {
+  margin: 10px 0 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--shot-ink);
+}
+.shot-peek-md code {
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--shot-surface-hover);
+}
+.shot-peek-md pre {
+  margin: 6px 0 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--shot-surface-subtle);
+  border: 1px solid var(--shot-hairline);
+  overflow-x: auto;
+}
+.shot-peek-md pre code {
+  padding: 0;
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.shot-peek-md blockquote {
+  margin: 6px 0 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--shot-hairline-strong);
+  color: var(--shot-ink-secondary);
+}
+
+.shot-peek-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 13px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: var(--shot-ink);
+  animation: shot-blink 0.9s steps(2, start) infinite;
+}
+
+@keyframes shot-blink {
+  to { opacity: 0; }
+}
+
+.shot-peek-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 44px;
+  padding: 0 10px 0 12px;
+  border-top: 1px solid var(--shot-hairline);
+  background: var(--shot-surface-subtle);
+}
+
+.shot-footer-btn {
+  appearance: none;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--shot-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.shot-footer-btn:hover:not(:disabled) {
+  background: var(--shot-surface-hover);
+  color: var(--shot-ink);
+}
+
+.shot-footer-btn[data-done] {
+  color: var(--shot-ok);
+}
+
+.shot-footer-primary {
+  appearance: none;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--shot-primary-bg);
+  color: var(--shot-primary-ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 110ms ease, transform 100ms ease;
+}
+
+.shot-footer-primary:hover {
+  opacity: 0.88;
+}
+
+.shot-footer-primary:active {
+  transform: scale(0.97);
+}

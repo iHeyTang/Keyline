@@ -21,6 +21,9 @@ const AgentWorkspaceWindow = lazy(() =>
 const DesktopPetWindow = lazy(() =>
   import("../panels/DesktopPetWindow").then(({ DesktopPetWindow }) => ({ default: DesktopPetWindow })),
 );
+const ScreenshotOverlay = lazy(() =>
+  import("../panels/ScreenshotOverlay").then(({ ScreenshotOverlay }) => ({ default: ScreenshotOverlay })),
+);
 
 type PanelPhase = "opening" | "closing";
 
@@ -122,7 +125,7 @@ if (isTauri()) {
   }).catch(() => {});
 }
 createRoot(root).render(
-  pinned ? <PinnedExtensionView /> : label === "context" ? <ContextPanel /> : label === "settings" ? <Settings /> :
+  pinned ? <PinnedExtensionView /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <Suspense fallback={null}><ScreenshotOverlay /></Suspense> : label === "settings" ? <Settings /> :
     label === "extensions" ? <ExtensionManager /> :
     label === "agent-workspace" ? <Suspense fallback={null}><AgentWorkspaceWindow /></Suspense> :
     label === "desktop-pet" ? <Suspense fallback={null}><DesktopPetWindow /></Suspense> :

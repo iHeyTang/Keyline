@@ -26,7 +26,7 @@ use objc2_foundation::{
 use objc2_core_graphics::{CGBlendMode, CGContext, CGPath};
 use objc2_quartz_core::CAMediaTimingFunction;
 
-use super::{AppEntry, CONTEXT_SHADOW_INSET, LAUNCHER_SHADOW_INSET};
+use super::{AppEntry, ScreenRect, CONTEXT_SHADOW_INSET, LAUNCHER_SHADOW_INSET};
 
 mod dialogs;
 mod notifications;
@@ -358,6 +358,108 @@ pub fn configure_desktop_pet_window(window: &tauri::WebviewWindow) -> tauri::Res
         window.setHidesOnDeactivate(false);
         window.setExcludedFromWindowsMenu(true);
     }
+    Ok(())
+}
+
+pub fn configure_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let _marker = MainThreadMarker::new().expect("window setup must run on the main thread");
+    let pointer = window.ns_window()?;
+    unsafe {
+        let native = &*pointer.cast::<NSWindow>();
+        let mut behavior = native.collectionBehavior()
+            | NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle;
+        behavior.remove(
+            NSWindowCollectionBehavior::Managed | NSWindowCollectionBehavior::Transient,
+        );
+        native.setCollectionBehavior(behavior);
+        // NSScreenSaverWindowLevel (1000) covers the menu bar, Dock, and popups cleanly.
+        native.setLevel(1000);
+        native.setOpaque(false);
+        native.setBackgroundColor(Some(&NSColor::clearColor()));
+        native.setHasShadow(false);
+        native.setHidesOnDeactivate(false);
+        native.setExcludedFromWindowsMenu(true);
+        native.setAcceptsMouseMovedEvents(true);
+    }
+    Ok(())
+}
+
+pub fn cursor_screen_rect() -> Option<ScreenRect> {
+    let marker = MainThreadMarker::new()?;
+    let screens = NSScreen::screens(marker);
+    let primary = screens.firstObject()?;
+    let primary_frame = primary.frame();
+    let primary_top = primary_frame.origin.y + primary_frame.size.height;
+    let cursor = NSEvent::mouseLocation();
+
+    let mut chosen = None;
+    for screen in screens.iter() {
+        let f = screen.frame();
+        if cursor.x >= f.origin.x
+            && cursor.x <= f.origin.x + f.size.width
+            && cursor.y >= f.origin.y
+            && cursor.y <= f.origin.y + f.size.height
+        {
+            chosen = Some(screen);
+            break;
+        }
+    }
+    let screen = chosen.or_else(|| NSScreen::mainScreen(marker)).unwrap_or(primary);
+    let f = screen.frame();
+    let scale = screen.backingScaleFactor().max(1.0);
+    Some(ScreenRect {
+        quartz_x: f.origin.x,
+        quartz_y: primary_top - f.origin.y - f.size.height,
+        cocoa_x: f.origin.x,
+        cocoa_y: f.origin.y,
+        width: f.size.width,
+        height: f.size.height,
+        scale,
+    })
+}
+
+pub fn position_screenshot_overlay(
+    window: &tauri::WebviewWindow,
+    rect: ScreenRect,
+) -> tauri::Result<()> {
+    let _marker = MainThreadMarker::new()
+        .ok_or_else(|| std::io::Error::other("screenshot overlay must be positioned on the main thread"))?;
+    let pointer = window.ns_window()?;
+    unsafe {
+        let native = &*pointer.cast::<NSWindow>();
+        native.setLevel(1000);
+        let frame = NSRect::new(
+            NSPoint::new(rect.cocoa_x, rect.cocoa_y),
+            NSSize::new(rect.width, rect.height),
+        );
+        native.setFrame_display(frame, true);
+    }
+    Ok(())
+}
+
+pub fn reveal_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let marker = MainThreadMarker::new()
+        .ok_or_else(|| std::io::Error::other("screenshot overlay must be revealed on the main thread"))?;
+    let pointer = window.ns_window()?;
+    let native = unsafe { &*pointer.cast::<NSWindow>() };
+    native.setLevel(1000);
+    native.setAcceptsMouseMovedEvents(true);
+    native.orderFrontRegardless();
+    native.makeMainWindow();
+    native.makeKeyAndOrderFront(None);
+    #[allow(deprecated)]
+    let activated = NSRunningApplication::currentApplication()
+        .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+    if !activated {
+        let app = NSApplication::sharedApplication(marker);
+        if app.respondsToSelector(sel!(activate)) {
+            app.activate();
+        }
+    }
+    native.makeKeyAndOrderFront(None);
     Ok(())
 }
 

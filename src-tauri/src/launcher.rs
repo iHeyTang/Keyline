@@ -27,12 +27,35 @@ pub(crate) mod pinned;
 
 pub(crate) const AGENT_WORKSPACE_WINDOW_LABEL: &str = "agent-workspace";
 pub(crate) const DESKTOP_PET_WINDOW_LABEL: &str = "desktop-pet";
+pub(crate) const SCREENSHOT_WINDOW_LABEL: &str = "screenshot";
 
 #[derive(Default)]
 struct AgentWorkspaceTarget(Mutex<Option<Value>>);
 
 #[derive(Default)]
 struct PendingScreenshot(Mutex<Option<CapturedScreenshot>>);
+
+struct ScreenshotOverlaySession {
+    id: String,
+    png_bytes: Vec<u8>,
+    width: f64,
+    height: f64,
+    scale: f64,
+    previous_focus: Option<FocusAnchor>,
+    revealed_at: Option<Instant>,
+}
+
+#[derive(Default)]
+struct ScreenshotOverlayState(Mutex<Option<ScreenshotOverlaySession>>);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScreenshotOverlayMeta {
+    id: String,
+    width: f64,
+    height: f64,
+    scale: f64,
+}
 
 static SCREENSHOT_IN_PROGRESS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -992,8 +1015,69 @@ fn copy_png_bytes_to_clipboard(app: &AppHandle, bytes: &[u8]) {
     }
 }
 
+#[cfg(target_os = "macos")]
+async fn capture_display_rect_png(rect: platform::ScreenRect) -> Result<Vec<u8>, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let id = uuid::Uuid::new_v4();
+        let tmp_path = std::env::temp_dir().join(format!("keyline-screen-{id}.png"));
+        let region_arg = format!(
+            "-R{},{},{},{}",
+            rect.quartz_x.round() as i32,
+            rect.quartz_y.round() as i32,
+            rect.width.round().max(1.0) as i32,
+            rect.height.round().max(1.0) as i32,
+        );
+        let status = std::process::Command::new("/usr/sbin/screencapture")
+            .args(["-x", &region_arg])
+            .arg(&tmp_path)
+            .status()
+            .map_err(|error| format!("无法捕获屏幕画面：{error}"))?;
+        if !status.success() || !tmp_path.exists() {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err("屏幕捕获未成功。".into());
+        }
+        let bytes = std::fs::read(&tmp_path)
+            .map_err(|error| format!("读取屏幕画面失败：{error}"))?;
+        let _ = std::fs::remove_file(&tmp_path);
+        if bytes.is_empty() {
+            return Err("屏幕画面为空。".into());
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| "屏幕捕获任务异常中断。".to_owned())?
+}
+
+fn dismiss_screenshot_overlay_inner(app: &AppHandle, restore_focus: bool) {
+    let previous_focus = app
+        .state::<ScreenshotOverlayState>()
+        .0
+        .lock()
+        .unwrap()
+        .take()
+        .and_then(|session| session.previous_focus);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window(SCREENSHOT_WINDOW_LABEL) {
+            let _ = window.hide();
+            let _ = window.emit_to(SCREENSHOT_WINDOW_LABEL, "screenshot-session-cleared", ());
+        }
+        if restore_focus {
+            if let Some(anchor) = previous_focus {
+                platform::restore_focus(anchor);
+            }
+        }
+    });
+}
+
 pub(crate) fn request_global_screenshot(app: &AppHandle) {
     use std::sync::atomic::Ordering;
+    if let Some(shot_window) = app.get_webview_window(SCREENSHOT_WINDOW_LABEL) {
+        if shot_window.is_visible().unwrap_or(false) {
+            dismiss_screenshot_overlay_inner(app, true);
+            return;
+        }
+    }
     if SCREENSHOT_IN_PROGRESS
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -1010,13 +1094,74 @@ pub(crate) fn request_global_screenshot(app: &AppHandle) {
         }
         let _guard = ResetGuard;
 
+        let mut hid_any = false;
         if let Some(launcher) = handle.get_webview_window("launcher") {
             if launcher.is_visible().unwrap_or(false) {
                 let _ = launcher.hide();
-                let _ = tauri::async_runtime::spawn_blocking(|| {
-                    std::thread::sleep(Duration::from_millis(80));
-                })
-                .await;
+                hid_any = true;
+            }
+        }
+        if let Some(context_win) = handle.get_webview_window("context") {
+            if context_win.is_visible().unwrap_or(false) {
+                let _ = context_win.hide();
+                hid_any = true;
+            }
+        }
+        if hid_any {
+            let _ = tauri::async_runtime::spawn_blocking(|| {
+                std::thread::sleep(Duration::from_millis(75));
+            })
+            .await;
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            if crate::permissions::has_screen_recording_permission() {
+                let (tx, mut rx) = tauri::async_runtime::channel(1);
+                let _ = handle.run_on_main_thread(move || {
+                    let _ = tx.try_send((platform::cursor_screen_rect(), platform::capture_focus()));
+                });
+                if let Some((Some(rect), previous_focus)) = rx.recv().await {
+                    if let Ok(png_bytes) = capture_display_rect_png(rect).await {
+                        let id = uuid::Uuid::new_v4().to_string();
+                        let meta = ScreenshotOverlayMeta {
+                            id: id.clone(),
+                            width: rect.width,
+                            height: rect.height,
+                            scale: rect.scale,
+                        };
+                        *handle.state::<ScreenshotOverlayState>().0.lock().unwrap() =
+                            Some(ScreenshotOverlaySession {
+                                id,
+                                png_bytes,
+                                width: rect.width,
+                                height: rect.height,
+                                scale: rect.scale,
+                                previous_focus,
+                                revealed_at: None,
+                            });
+                        let show_handle = handle.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            if let Some(shot_win) =
+                                show_handle.get_webview_window(SCREENSHOT_WINDOW_LABEL)
+                            {
+                                if let Err(error) =
+                                    platform::position_screenshot_overlay(&shot_win, rect)
+                                {
+                                    eprintln!("Could not position screenshot overlay: {error}");
+                                }
+                                let _ = shot_win.emit_to(
+                                    SCREENSHOT_WINDOW_LABEL,
+                                    "screenshot-session-ready",
+                                    meta,
+                                );
+                            }
+                        });
+                        return;
+                    }
+                }
+            } else {
+                crate::permissions::request_screen_recording_prompt_once();
             }
         }
 
@@ -1044,6 +1189,106 @@ pub(crate) fn request_global_screenshot(app: &AppHandle) {
 }
 
 #[tauri::command]
+fn screenshot_overlay_session(window: WebviewWindow) -> Option<ScreenshotOverlayMeta> {
+    if window.label() != SCREENSHOT_WINDOW_LABEL {
+        return None;
+    }
+    let state = window.state::<ScreenshotOverlayState>();
+    let guard = state.0.lock().unwrap();
+    guard.as_ref().map(|session| ScreenshotOverlayMeta {
+        id: session.id.clone(),
+        width: session.width,
+        height: session.height,
+        scale: session.scale,
+    })
+}
+
+#[tauri::command]
+fn screenshot_overlay_image(
+    window: WebviewWindow,
+    session_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    if window.label() != SCREENSHOT_WINDOW_LABEL {
+        return Err("当前窗口无权读取截屏画面。".into());
+    }
+    let state = window.state::<ScreenshotOverlayState>();
+    let guard = state.0.lock().unwrap();
+    let Some(session) = guard.as_ref() else {
+        return Err("当前没有进行中的截屏会话。".into());
+    };
+    if session.id != session_id {
+        return Err("截屏会话已过期。".into());
+    }
+    Ok(tauri::ipc::Response::new(session.png_bytes.clone()))
+}
+
+#[tauri::command]
+async fn screenshot_overlay_reveal(
+    window: WebviewWindow,
+    session_id: String,
+) -> Result<(), String> {
+    if window.label() != SCREENSHOT_WINDOW_LABEL {
+        return Err("当前窗口无权显示截屏蒙层。".into());
+    }
+    {
+        let state = window.state::<ScreenshotOverlayState>();
+        let mut guard = state.0.lock().unwrap();
+        let Some(session) = guard.as_mut() else {
+            return Ok(());
+        };
+        if session.id != session_id {
+            return Ok(());
+        }
+        session.revealed_at = Some(Instant::now());
+    }
+    let reveal_win = window.clone();
+    window
+        .run_on_main_thread(move || {
+            if let Err(error) = platform::reveal_screenshot_overlay(&reveal_win) {
+                eprintln!("Could not reveal screenshot overlay: {error}");
+            }
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn screenshot_overlay_copy_png(
+    app: AppHandle,
+    window: WebviewWindow,
+    base64: String,
+) -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+    if window.label() != SCREENSHOT_WINDOW_LABEL {
+        return Err("当前窗口无权写入截屏剪贴板。".into());
+    }
+    let bytes = BASE64_STANDARD
+        .decode(base64.trim())
+        .map_err(|_| "截屏图片编码无效。".to_owned())?;
+    if bytes.is_empty() || bytes.len() > 24 * 1024 * 1024 {
+        return Err("截屏图片大小超出限制。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        copy_png_bytes_to_clipboard(&app, &bytes);
+    })
+    .await
+    .map_err(|_| "写入剪贴板失败。".to_owned())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn screenshot_overlay_dismiss(
+    app: AppHandle,
+    window: WebviewWindow,
+    restore_focus: Option<bool>,
+) -> Result<(), String> {
+    if window.label() != SCREENSHOT_WINDOW_LABEL {
+        return Err("当前窗口无权关闭截屏蒙层。".into());
+    }
+    dismiss_screenshot_overlay_inner(&app, restore_focus.unwrap_or(true));
+    Ok(())
+}
+
+#[tauri::command]
 fn take_pending_screenshot(window: WebviewWindow) -> Option<CapturedScreenshot> {
     if window.label() != "launcher" {
         return None;
@@ -1064,7 +1309,10 @@ fn voice_dictation_start(
 ) -> Result<(), String> {
     if !matches!(
         window.label(),
-        "launcher" | AGENT_WORKSPACE_WINDOW_LABEL | DESKTOP_PET_WINDOW_LABEL
+        "launcher"
+            | SCREENSHOT_WINDOW_LABEL
+            | AGENT_WORKSPACE_WINDOW_LABEL
+            | DESKTOP_PET_WINDOW_LABEL
     ) {
         return Err("当前窗口不支持语音输入。".into());
     }
@@ -1075,7 +1323,10 @@ fn voice_dictation_start(
 fn voice_dictation_stop(window: WebviewWindow) -> Result<(), String> {
     if !matches!(
         window.label(),
-        "launcher" | AGENT_WORKSPACE_WINDOW_LABEL | DESKTOP_PET_WINDOW_LABEL
+        "launcher"
+            | SCREENSHOT_WINDOW_LABEL
+            | AGENT_WORKSPACE_WINDOW_LABEL
+            | DESKTOP_PET_WINDOW_LABEL
     ) {
         return Err("当前窗口不支持语音输入。".into());
     }
@@ -2115,6 +2366,7 @@ pub fn run() {
         .manage(shortcut::LauncherShortcut::default())
         .manage(shortcut::ScreenshotShortcut::default())
         .manage(PendingScreenshot::default())
+        .manage(ScreenshotOverlayState::default())
         .manage(ContextPanel::default())
         .manage(CommandPreferenceStore::default())
         .manage(LauncherContext::default())
@@ -2178,6 +2430,11 @@ pub fn run() {
             shortcut::screenshot_shortcut_settings,
             shortcut::set_screenshot_shortcut,
             take_pending_screenshot,
+            screenshot_overlay_session,
+            screenshot_overlay_image,
+            screenshot_overlay_reveal,
+            screenshot_overlay_copy_png,
+            screenshot_overlay_dismiss,
             dismiss_launcher,
             resize_launcher,
             launch_app,
@@ -2363,6 +2620,23 @@ pub fn run() {
                 .build()?;
             platform::configure_window(&context_window)?;
 
+            let screenshot_window =
+                WebviewWindowBuilder::new(app, SCREENSHOT_WINDOW_LABEL, WebviewUrl::default())
+                    .title("截屏")
+                    .inner_size(800.0, 600.0)
+                    .visible(false)
+                    .focused(false)
+                    .accept_first_mouse(cfg!(target_os = "macos"))
+                    .decorations(false)
+                    .resizable(false)
+                    .always_on_top(true)
+                    .visible_on_all_workspaces(true)
+                    .skip_taskbar(true)
+                    .shadow(false)
+                    .transparent(true)
+                    .build()?;
+            platform::configure_screenshot_overlay(&screenshot_window)?;
+
             let tray_status_item = MenuItem::with_id(
                 app,
                 "tray-status",
@@ -2519,6 +2793,24 @@ pub fn run() {
             (DESKTOP_PET_WINDOW_LABEL, WindowEvent::CloseRequested { api, .. }) => {
                 api.prevent_close();
                 let _ = hide_desktop_pet_window(window.app_handle());
+            }
+            (SCREENSHOT_WINDOW_LABEL, WindowEvent::CloseRequested { api, .. }) => {
+                api.prevent_close();
+                dismiss_screenshot_overlay_inner(window.app_handle(), true);
+            }
+            (SCREENSHOT_WINDOW_LABEL, WindowEvent::Focused(false)) => {
+                let should_dismiss = {
+                    let state = window.app_handle().state::<ScreenshotOverlayState>();
+                    let guard = state.0.lock().unwrap();
+                    guard.as_ref().is_some_and(|session| {
+                        session
+                            .revealed_at
+                            .is_some_and(|t| t.elapsed() >= Duration::from_millis(350))
+                    })
+                };
+                if should_dismiss && window.is_visible().unwrap_or(false) {
+                    dismiss_screenshot_overlay_inner(window.app_handle(), false);
+                }
             }
             (label @ ("launcher" | "context"), WindowEvent::Focused(false))
                 if extensions::files::has_open_dialog(window.app_handle(), label) => {}
