@@ -639,7 +639,7 @@
 }
 
 .pp-subnav-select {
-  margin-inline-end: -6px;
+  flex: none;
 }
 
 .pp-subnav-select > :is(.keyline-select, .keyline-capsule-select-measure) {

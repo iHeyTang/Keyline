@@ -1,8 +1,31 @@
 @import "./button.css";
 
-select.keyline-select, .keyline-capsule-select-measure {
+select.keyline-select {
   display: block;
   padding-inline-end: 23px;
+}
+
+.keyline-capsule-select-measure {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding-inline-end: 23px;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.keyline-capsule-select-label {
+  display: block;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: inherit;
 }
 
 select.keyline-select {
@@ -22,17 +45,25 @@ select.keyline-select:dir(rtl) { background-position: left 8px center; }
   max-inline-size: 100%;
 }
 
-.keyline-capsule-select-measure {
-  overflow: hidden;
-  visibility: hidden;
-  pointer-events: none;
-}
-
 .keyline-capsule-select > select.keyline-select {
   position: absolute;
   inset: 0;
+  z-index: 0;
   inline-size: 100%;
   block-size: 100%;
+  /* WebKit's native <select> reserves hidden internal menulist padding even with appearance: none,
+     which prematurely truncates compact labels; render the crisp label via .keyline-capsule-select-measure instead. */
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+}
+
+.keyline-capsule-select > select.keyline-select option {
+  color: var(--keyline-text-primary);
+  -webkit-text-fill-color: initial;
+}
+
+.keyline-capsule-select:has(> select:disabled) > .keyline-capsule-select-measure {
+  opacity: .4;
 }
 
 .keyline-capsule-select[data-variant="compact"] {
@@ -66,6 +97,7 @@ select.keyline-select:dir(rtl) { background-position: left 8px center; }
 
 .keyline-capsule-select-indicator {
   position: absolute;
+  z-index: 1;
   inset-block: 0;
   inset-inline-end: var(--keyline-capsule-select-indicator-inset);
   display: grid;
