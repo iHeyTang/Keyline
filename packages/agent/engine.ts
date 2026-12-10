@@ -1,7 +1,7 @@
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Message, TextContent, UserMessage } from "@earendil-works/pi-ai";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, tokenLimit, type TopicComparisonItem } from "./context.ts";
 import { summarizeContext } from "./context-summary.ts";
@@ -44,10 +44,12 @@ import { importMicroToolPackage, runMicroToolSandbox } from "./micro-tool-runner
 import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
+import { QUICK_ACTION_ROUTE_SPECS } from "./quick-action-routing.ts";
 import {
   AcpLocalAdapter,
   CliProcessAdapter,
   KNOWN_LOCAL_PROVIDER_IDS,
+  type RuntimeInlineImage,
   clearLoginShellPathCache,
   discoverKnownLocalProviders,
   discoverRuntimeModels,
@@ -1242,6 +1244,7 @@ export class AgentEngine {
           approvals: this.store.workspace.listApprovals({ ...(orgScope ? { orgId: orgScope } : {}), status: "pending", limit: 50 }),
           mailbox: hasActiveChannel ? this.store.workspace.listMail({ channelId: activeChannel, limit: 50 }) : [],
           quickActions: this.store.workspace.listQuickActions(),
+          quickActionRouting: this.store.workspace.getQuickActionRouting(orgScope),
           launcherPins: this.store.workspace.getLauncherPins(),
           matters: this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 }),
           allTasks: this.store.listAllBackgroundTasks(80, orgScope),
@@ -1891,6 +1894,24 @@ export class AgentEngine {
         return this.handlePartnerArchitectDraft(args);
       case "context_quick_run":
         return this.handleContextQuickRun(args);
+      case "quick_action_routing_get":
+        return this.buildQuickActionRoutingSnapshot(
+          typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined,
+        );
+      case "quick_action_routing_update": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
+        this.store.workspace.setQuickActionRouting({
+          ...(args.defaultAgentId !== undefined
+            ? { defaultAgentId: typeof args.defaultAgentId === "string" ? args.defaultAgentId : null }
+            : {}),
+          ...(args.actionAgents && typeof args.actionAgents === "object"
+            ? { actionAgents: args.actionAgents as Record<string, string | null> }
+            : {}),
+          ...(args.resetActionOverrides === true ? { resetActionOverrides: true } : {}),
+        }, orgId);
+        this.publish(this.snapshot());
+        return this.buildQuickActionRoutingSnapshot(orgId);
+      }
       case "context_quick_abort": {
         const streamId = typeof args.streamId === "string" ? args.streamId.trim() : "";
         const controller = streamId ? this.quickRunControllers.get(streamId) : undefined;
@@ -5564,6 +5585,30 @@ export class AgentEngine {
     return { workspaceDir: "", targetDir };
   }
 
+  private buildQuickActionRoutingSnapshot(requestedOrgId?: string) {
+    const activeOrgId = requestedOrgId ?? this.store.workspace.getActiveOrganizationId();
+    const org = activeOrgId ? this.store.workspace.findOrganization(activeOrgId) : undefined;
+    const scope = org?.id ?? activeOrgId ?? undefined;
+    const agents = this.store.workspace.listAgents(false, scope);
+    const providers = this.store.workspace.listProviders();
+    const routing = this.store.workspace.getQuickActionRouting(scope);
+    const resolvedDefault = this.store.workspace.resolveQuickActionAgent(undefined, { orgId: scope });
+    const resolvedActionAgents: Record<string, string | null> = {};
+    for (const spec of QUICK_ACTION_ROUTE_SPECS) {
+      const resolved = this.store.workspace.resolveQuickActionAgent(spec.id, { orgId: scope });
+      resolvedActionAgents[spec.id] = resolved?.id ?? null;
+    }
+    return {
+      orgId: org?.id ?? null,
+      orgName: org?.name ?? "默认工作区",
+      routing,
+      resolvedDefaultAgentId: resolvedDefault?.id ?? null,
+      resolvedActionAgents,
+      agents,
+      providers,
+    };
+  }
+
   private async handleContextQuickRun(args: Record<string, unknown>) {
     const actionId = validation(args.actionId ?? "summarize", "快捷动作", 64);
     const streamId = typeof args.streamId === "string" && args.streamId.trim()
@@ -5572,10 +5617,22 @@ export class AgentEngine {
     const text = typeof args.text === "string" ? args.text.trim().slice(0, 16_000) : "";
     const customPrompt = typeof args.customPrompt === "string" ? args.customPrompt.trim().slice(0, 4_000) : "";
     const appName = typeof args.appName === "string" ? args.appName.trim().slice(0, 80) : "";
+    const explicitAgentId = typeof args.agentId === "string" && args.agentId.trim()
+      ? args.agentId.trim().slice(0, 64)
+      : undefined;
+    const requestedOrgId = typeof args.orgId === "string" && args.orgId.trim()
+      ? args.orgId.trim().slice(0, 64)
+      : undefined;
     const rawConn = args.connection as Connection | undefined;
-    if (!rawConn || typeof rawConn.provider !== "string" || typeof rawConn.model !== "string") {
-      throw new Error("请先在设置 → AI 服务中配置模型连接，再使用原地快办。");
+
+    const agent = this.store.workspace.resolveQuickActionAgent(actionId, {
+      ...(explicitAgentId ? { explicitAgentId } : {}),
+      ...(requestedOrgId !== undefined ? { orgId: requestedOrgId } : {}),
+    });
+    if (!agent) {
+      throw new Error("当前组织尚未创建智能体，请先在指挥台创建第一个智能体后再使用随境与截屏快办。");
     }
+    const provider = this.store.workspace.getProvider(agent.runtimeProviderId);
 
     const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
     const rawImages = Array.isArray(args.images) ? args.images : [];
@@ -5631,9 +5688,13 @@ export class AgentEngine {
       quick_peek: "你是 Keyline 闪派快答助手。用户正在其他工作中快速提问，请直接给出准确、简洁、立即可用的回答（必要时附带精简代码或步骤），避免寒暄与长篇铺垫。",
     };
 
-    const systemPrompt = customPrompt
+    const taskSystemPrompt = customPrompt
       ? `你是 Keyline 随境快办助手。严格按指令直接给出清晰可用的结果，避免多余寒暄。指令：${customPrompt}`
       : (promptMap[actionId] ?? promptMap.summarize!);
+    const agentPersona = agent.systemPrompt.trim();
+    const systemPrompt = agentPersona
+      ? `${taskSystemPrompt}\n\n（当前由智能体「${agent.name}」承接处理；请优先严格遵守上述快捷任务的输出要求，同时保持以下角色专长：）\n${agentPersona.slice(0, 1_400)}`
+      : taskSystemPrompt;
 
     const textBlocks: string[] = [];
     if (appName) textBlocks.push(`来源应用：${appName}`);
@@ -5648,22 +5709,6 @@ export class AgentEngine {
     }
 
     const combinedText = textBlocks.join("\n\n---\n");
-    const firstUserContent: string | (TextContent | ImageContent)[] = imageParts.length > 0
-      ? [{ type: "text", text: combinedText }, ...imageParts]
-      : combinedText;
-
-    const api = connect(rawConn);
-    if (imageParts.length > 0 && Array.isArray(api.model.input) && !api.model.input.includes("image")) {
-      throw new Error(`当前 AI 服务模型（${api.model.id}）不支持图片理解，请在设置 → AI 服务切换支持视觉的模型，或点下方交给伙伴处理。`);
-    }
-
-    const now = Date.now();
-    const messages: Message[] = [{
-      role: "user",
-      timestamp: now,
-      content: firstUserContent,
-    }];
-
     const followUp = args.followUp && typeof args.followUp === "object"
       ? args.followUp as {
           previousOutput?: unknown;
@@ -5672,47 +5717,206 @@ export class AgentEngine {
         }
       : null;
 
-    if (followUp && typeof followUp.instruction === "string" && followUp.instruction.trim()) {
-      const historyItems = Array.isArray(followUp.history) ? followUp.history : [];
-      if (historyItems.length > 0) {
-        let offset = 1;
-        for (const item of historyItems.slice(-8)) {
-          if (!item || typeof item !== "object") continue;
-          const entry = item as { role?: unknown; content?: unknown };
-          if (typeof entry.content !== "string" || !entry.content.trim()) continue;
-          if (entry.role === "assistant") {
-            const assistantMsg = assistantTemplate(api.model);
-            assistantMsg.timestamp = now + offset++;
-            assistantMsg.content = [{ type: "text", text: entry.content.slice(0, 12_000) }];
-            messages.push(assistantMsg);
-          } else if (entry.role === "user") {
-            messages.push({
-              role: "user",
-              timestamp: now + offset++,
-              content: entry.content.slice(0, 4_000),
-            });
-          }
-        }
-      } else if (typeof followUp.previousOutput === "string" && followUp.previousOutput.trim()) {
-        const assistantMsg = assistantTemplate(api.model);
-        assistantMsg.timestamp = now + 1;
-        assistantMsg.content = [{ type: "text", text: followUp.previousOutput.slice(0, 12_000) }];
-        messages.push(assistantMsg);
-      }
-      messages.push({
-        role: "user",
-        timestamp: now + 20,
-        content: `请基于上面的结果按以下要求继续调整并直接输出最新结果（不要多余解释）：${followUp.instruction.trim().slice(0, 2_000)}`,
-      });
-    }
-
-    const budget = tokenLimit(api.model);
     const controller = new AbortController();
     this.quickRunControllers.set(streamId, controller);
-    const timeout = setTimeout(() => controller.abort(new Error("请求超时，请重试。")), 40_000);
+    let timedOut = false;
+    const timeoutMs = provider.kind === "builtin_api" ? 45_000 : 95_000;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error("请求超时，请重试。"));
+    }, timeoutMs);
+
+    const streamMeta = {
+      streamId,
+      actionId,
+      agentId: agent.id,
+      agentName: agent.name,
+      providerName: provider.name,
+    };
 
     let output = "";
+    let quickTempDir: string | undefined;
+
     try {
+      if (provider.kind !== "builtin_api") {
+        // Execute directly through the routed Agent's bound CLI / ACP runtime engine!
+        const orgStateDir = this.store.orgStateRoot(agent.orgId);
+        const orgWorkspaceDir = this.store.orgWorkspaceRoot(agent.orgId);
+        const org = agent.orgId ? this.store.workspace.findOrganization(agent.orgId) : undefined;
+        const agentDirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
+        quickTempDir = join(orgStateDir, "quick-runs", streamId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64));
+        const inputsDir = join(quickTempDir, "inputs");
+        const outputsDir = join(quickTempDir, "outputs");
+        mkdirSync(inputsDir, { recursive: true, mode: 0o700 });
+        mkdirSync(outputsDir, { recursive: true, mode: 0o700 });
+
+        const extByMime: Record<string, string> = {
+          "image/png": ".png",
+          "image/jpeg": ".jpg",
+          "image/webp": ".webp",
+          "image/gif": ".gif",
+        };
+        const inlineImages: RuntimeInlineImage[] = [];
+        for (let i = 0; i < imageParts.length; i++) {
+          const part = imageParts[i]!;
+          const ext = extByMime[part.mimeType] ?? ".png";
+          const rawName = (imageNames[i] ?? `image-${i + 1}${ext}`).replace(/[^a-zA-Z0-9._-]/g, "_");
+          const fileName = rawName.includes(".") ? rawName : `${rawName}${ext}`;
+          const filePath = join(inputsDir, `${i + 1}-${fileName}`);
+          writeFileSync(filePath, Buffer.from(part.data, "base64"), { mode: 0o600 });
+          inlineImages.push({
+            name: imageNames[i] ?? fileName,
+            mimeType: part.mimeType,
+            base64: part.data,
+            filePath,
+          });
+        }
+
+        const promptParts: string[] = [combinedText];
+        if (followUp && typeof followUp.instruction === "string" && followUp.instruction.trim()) {
+          const historyItems = Array.isArray(followUp.history) ? followUp.history : [];
+          if (historyItems.length > 0) {
+            const historyLines = historyItems.slice(-8)
+              .filter((item): item is { role: string; content: string } => (
+                Boolean(item) && typeof item === "object"
+                && typeof (item as { content?: unknown }).content === "string"
+                && Boolean((item as { content: string }).content.trim())
+              ))
+              .map((item) => `${item.role === "assistant" ? "上一轮回复" : "用户追问"}：\n${item.content.trim().slice(0, 6_000)}`);
+            if (historyLines.length > 0) {
+              promptParts.push(`历史对话参考：\n${historyLines.join("\n\n")}`);
+            }
+          } else if (typeof followUp.previousOutput === "string" && followUp.previousOutput.trim()) {
+            promptParts.push(`上一轮回复：\n${followUp.previousOutput.trim().slice(0, 8_000)}`);
+          }
+          promptParts.push(`请基于上面的结果按以下要求继续调整并直接输出最新结果（不要多余解释）：\n${followUp.instruction.trim().slice(0, 2_000)}`);
+        }
+
+        const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+        const cwd = agent.defaultCwd && existsSync(agent.defaultCwd)
+          ? agent.defaultCwd
+          : (agentDirs?.workspaceDir && existsSync(agentDirs.workspaceDir)
+            ? agentDirs.workspaceDir
+            : (existsSync(orgWorkspaceDir) ? orgWorkspaceDir : quickTempDir));
+
+        let finalText = "";
+        let runtimeFailure: string | undefined;
+        await adapter.run({
+          runId: `quick:${streamId}`,
+          channelId: DEFAULT_CHANNEL_ID,
+          agent,
+          provider,
+          cwd,
+          prompt: promptParts.join("\n\n"),
+          systemContext: systemPrompt,
+          attachments: [],
+          ...(inlineImages.length > 0 ? { inlineImages } : {}),
+          quickMode: true,
+          taskDir: quickTempDir,
+          timeoutMs,
+          signal: controller.signal,
+        }, (event) => {
+          if (controller.signal.aborted) return;
+          if (event.type === "text_delta" && event.text) {
+            output += event.text;
+            this.emitCustomEvent?.("quick-stream", {
+              ...streamMeta,
+              type: "delta",
+              delta: event.text,
+              text: output,
+            });
+          } else if (event.type === "completed") {
+            finalText = event.finalText;
+          } else if (event.type === "failed") {
+            runtimeFailure = event.error;
+          }
+        });
+
+        if (timedOut) {
+          throw new Error("请求超时，请重试。");
+        }
+        if (controller.signal.aborted) {
+          const partial = output.trim();
+          this.emitCustomEvent?.("quick-stream", {
+            ...streamMeta,
+            type: "aborted",
+            text: partial,
+          });
+          return { ...streamMeta, result: partial, aborted: true };
+        }
+        if (runtimeFailure) {
+          throw new Error(runtimeFailure);
+        }
+        const finalOutput = (output.trim() || finalText.trim());
+        if (!finalOutput) {
+          throw new Error(`智能体「${agent.name}」未返回可用内容，请重试。`);
+        }
+        this.emitCustomEvent?.("quick-stream", {
+          ...streamMeta,
+          type: "done",
+          text: finalOutput,
+        });
+        return { ...streamMeta, result: finalOutput };
+      }
+
+      // Built-in API provider path (only if the routed Agent explicitly binds builtin_api)
+      if (!rawConn || typeof rawConn.provider !== "string" || typeof rawConn.model !== "string") {
+        throw new Error(`智能体「${agent.name}」当前绑定内置 AI 服务，请为该智能体切换本地执行引擎，或在设置 → AI 服务中完成配置。`);
+      }
+      const overrideModel = typeof agent.runtimeOverride?.model === "string" ? agent.runtimeOverride.model.trim() : "";
+      const effectiveConn = overrideModel ? { ...rawConn, model: overrideModel } : rawConn;
+
+      const firstUserContent: string | (TextContent | ImageContent)[] = imageParts.length > 0
+        ? [{ type: "text", text: combinedText }, ...imageParts]
+        : combinedText;
+
+      const api = connect(effectiveConn);
+      if (imageParts.length > 0 && Array.isArray(api.model.input) && !api.model.input.includes("image")) {
+        throw new Error(`智能体「${agent.name}」当前模型（${api.model.id}）不支持图片理解，请为该智能体切换支持视觉的模型或本地执行引擎。`);
+      }
+
+      const now = Date.now();
+      const messages: Message[] = [{
+        role: "user",
+        timestamp: now,
+        content: firstUserContent,
+      }];
+
+      if (followUp && typeof followUp.instruction === "string" && followUp.instruction.trim()) {
+        const historyItems = Array.isArray(followUp.history) ? followUp.history : [];
+        if (historyItems.length > 0) {
+          let offset = 1;
+          for (const item of historyItems.slice(-8)) {
+            if (!item || typeof item !== "object") continue;
+            const entry = item as { role?: unknown; content?: unknown };
+            if (typeof entry.content !== "string" || !entry.content.trim()) continue;
+            if (entry.role === "assistant") {
+              const assistantMsg = assistantTemplate(api.model);
+              assistantMsg.timestamp = now + offset++;
+              assistantMsg.content = [{ type: "text", text: entry.content.slice(0, 12_000) }];
+              messages.push(assistantMsg);
+            } else if (entry.role === "user") {
+              messages.push({
+                role: "user",
+                timestamp: now + offset++,
+                content: entry.content.slice(0, 4_000),
+              });
+            }
+          }
+        } else if (typeof followUp.previousOutput === "string" && followUp.previousOutput.trim()) {
+          const assistantMsg = assistantTemplate(api.model);
+          assistantMsg.timestamp = now + 1;
+          assistantMsg.content = [{ type: "text", text: followUp.previousOutput.slice(0, 12_000) }];
+          messages.push(assistantMsg);
+        }
+        messages.push({
+          role: "user",
+          timestamp: now + 20,
+          content: `请基于上面的结果按以下要求继续调整并直接输出最新结果（不要多余解释）：${followUp.instruction.trim().slice(0, 2_000)}`,
+        });
+      }
+
+      const budget = tokenLimit(api.model);
       const stream = api.models.streamSimple(api.model, {
         systemPrompt,
         messages,
@@ -5731,8 +5935,7 @@ export class AgentEngine {
         if (event.type === "text_delta" && typeof event.delta === "string" && event.delta.length > 0) {
           output += event.delta;
           this.emitCustomEvent?.("quick-stream", {
-            streamId,
-            actionId,
+            ...streamMeta,
             type: "delta",
             delta: event.delta,
             text: output,
@@ -5749,15 +5952,17 @@ export class AgentEngine {
         }
       }
 
+      if (timedOut) {
+        throw new Error("请求超时，请重试。");
+      }
       if (controller.signal.aborted) {
         const partial = output.trim();
         this.emitCustomEvent?.("quick-stream", {
-          streamId,
-          actionId,
+          ...streamMeta,
           type: "aborted",
           text: partial,
         });
-        return { actionId, streamId, result: partial, aborted: true };
+        return { ...streamMeta, result: partial, aborted: true };
       }
 
       const finalOutput = output.trim();
@@ -5765,27 +5970,24 @@ export class AgentEngine {
         throw new Error("模型未返回可用内容，请重试。");
       }
       this.emitCustomEvent?.("quick-stream", {
-        streamId,
-        actionId,
+        ...streamMeta,
         type: "done",
         text: finalOutput,
       });
-      return { actionId, streamId, result: finalOutput };
+      return { ...streamMeta, result: finalOutput };
     } catch (err) {
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted && !timedOut) {
         const partial = output.trim();
         this.emitCustomEvent?.("quick-stream", {
-          streamId,
-          actionId,
+          ...streamMeta,
           type: "aborted",
           text: partial,
         });
-        return { actionId, streamId, result: partial, aborted: true };
+        return { ...streamMeta, result: partial, aborted: true };
       }
-      const message = errorMessage(err, rawConn.apiKey ?? undefined);
+      const message = errorMessage(err, rawConn?.apiKey ?? undefined);
       this.emitCustomEvent?.("quick-stream", {
-        streamId,
-        actionId,
+        ...streamMeta,
         type: "error",
         error: message,
       });
@@ -5793,6 +5995,9 @@ export class AgentEngine {
     } finally {
       clearTimeout(timeout);
       this.quickRunControllers.delete(streamId);
+      if (quickTempDir) {
+        try { rmSync(quickTempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
     }
   }
 

@@ -43,6 +43,8 @@ type DragInteraction =
 
 interface QuickStreamEvent {
   streamId: string;
+  agentId?: string;
+  agentName?: string;
   type: "delta" | "done" | "aborted" | "error";
   text?: string;
   error?: string;
@@ -52,6 +54,8 @@ interface QuickPeekState {
   streamId: string;
   title: string;
   actionId: string;
+  agentId?: string;
+  agentName?: string;
   prompt: string;
   displayPrompt: string;
   status: "running" | "streaming" | "done" | "error";
@@ -196,14 +200,16 @@ export function ScreenshotOverlay() {
 
   const refreshDefaultAgent = useCallback(() => {
     if (!isTauri()) return;
-    void invoke<AgentProfile[]>("agent_workspace_rpc", { method: "agents_list", args: {} })
-      .then((agents) => {
-        if (!Array.isArray(agents) || agents.length === 0) {
-          setDefaultAgent(null);
-          return;
-        }
-        const primary = agents.find((a) => a.isSecretary) ?? agents[0] ?? null;
-        setDefaultAgent(primary);
+    void invoke<{
+      resolvedDefaultAgentId?: string | null;
+      agents?: AgentProfile[];
+    }>("agent_workspace_rpc", { method: "quick_action_routing_get", args: {} })
+      .then((snap) => {
+        const list = Array.isArray(snap?.agents) ? snap.agents : [];
+        const resolved = snap?.resolvedDefaultAgentId
+          ? list.find((a) => a.id === snap.resolvedDefaultAgentId)
+          : undefined;
+        setDefaultAgent(resolved ?? list[0] ?? null);
       })
       .catch(() => {});
   }, []);
@@ -249,9 +255,13 @@ export function ScreenshotOverlay() {
       }),
       listen<QuickStreamEvent>("quick-stream", ({ payload }) => {
         if (!mounted || !payload?.streamId || payload.streamId !== activeStreamIdRef.current) return;
+        const agentPatch = {
+          ...(payload.agentId ? { agentId: payload.agentId } : {}),
+          ...(payload.agentName ? { agentName: payload.agentName } : {}),
+        };
         if (payload.type === "delta" && typeof payload.text === "string") {
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, status: "streaming", output: payload.text!, copied: false, savedNote: false }
+            ? { ...prev, ...agentPatch, status: "streaming", output: payload.text!, copied: false, savedNote: false }
             : prev));
           requestAnimationFrame(() => {
             const el = peekBodyRef.current;
@@ -262,17 +272,17 @@ export function ScreenshotOverlay() {
         } else if (payload.type === "done" && typeof payload.text === "string") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, status: "done", output: payload.text!.trim() || prev.output || "未生成可用内容。" }
+            ? { ...prev, ...agentPatch, status: "done", output: payload.text!.trim() || prev.output || "未生成可用内容。" }
             : prev));
         } else if (payload.type === "aborted") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, status: "done", output: prev.output || "已停止生成。" }
+            ? { ...prev, ...agentPatch, status: "done", output: prev.output || "已停止生成。" }
             : prev));
         } else if (payload.type === "error") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, status: "error", output: payload.error || "处理失败，请检查 AI 服务连接。" }
+            ? { ...prev, ...agentPatch, status: "error", output: payload.error || "处理失败，请检查承接智能体的执行引擎。" }
             : prev));
         }
       }),
@@ -414,11 +424,12 @@ export function ScreenshotOverlay() {
     setText("");
 
     try {
-      const res = await invoke<{ result: string; aborted?: boolean }>("agent_workspace_rpc", {
+      const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
         method: "context_quick_run",
         args: {
           streamId,
           actionId: opts.actionId,
+          ...(prevPeek?.agentId ? { agentId: prevPeek.agentId } : {}),
           ...(prevPeek
             ? {
                 text: prevPeek.prompt || "请处理这张截图。",
@@ -439,6 +450,8 @@ export function ScreenshotOverlay() {
       setQuickPeek((prev) => (prev && prev.streamId === streamId
         ? {
             ...prev,
+            ...(res?.agentId ? { agentId: res.agentId } : {}),
+            ...(res?.agentName ? { agentName: res.agentName } : {}),
             status: "done",
             output: res?.result?.trim() || prev.output || "未生成可用内容。",
             history: opts.isFollowUp
@@ -452,7 +465,7 @@ export function ScreenshotOverlay() {
         ? {
             ...prev,
             status: "error",
-            output: typeof failure === "string" ? failure : "快答失败，请检查设置 → AI 服务连接。",
+            output: typeof failure === "string" ? failure : "快答失败，请检查承接智能体的执行引擎配置。",
           }
         : prev));
     }
@@ -971,8 +984,10 @@ export function ScreenshotOverlay() {
                 aria-label={quickPeek.title}
               >
                 <div className="shot-peek-inner">
-                  {quickPeek.displayPrompt && (
-                    <div className="shot-peek-eyebrow">{quickPeek.displayPrompt}</div>
+                  {(quickPeek.displayPrompt || quickPeek.agentName) && (
+                    <div className="shot-peek-eyebrow">
+                      {quickPeek.agentName ? `${quickPeek.agentName} · ` : ""}{quickPeek.displayPrompt}
+                    </div>
                   )}
                   {quickPeek.status === "running" && !quickPeek.output ? (
                     <div className="shot-peek-loading" role="status">

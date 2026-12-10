@@ -1092,6 +1092,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_workspace_discard",
     "context_quick_run",
     "context_quick_abort",
+    "quick_action_routing_get",
+    "quick_action_routing_update",
     "workspace_fulltext_search",
     "micro_tool_draft",
     "micro_tool_publish",
@@ -1207,6 +1209,7 @@ pub(crate) async fn agent_workspace_rpc(
             "channels_list"
                 | "agents_list"
                 | "quick_actions_list"
+                | "quick_action_routing_get"
                 | "context_quick_run"
                 | "context_quick_abort"
                 | "matter_create"
