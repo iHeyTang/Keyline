@@ -67,12 +67,15 @@ export function PlaybookEditorModal({
     setTitle(initial?.title ?? "");
     setSlashSlug(initial?.slashSlug ?? (initial?.title ? suggestSlug(initial.title) : ""));
     setDescription(initial?.description ?? "");
-    setAgentId(initial?.agentId ?? "");
+    const initialAgentValid = Boolean(
+      initial?.agentId && agents.some((a) => !a.archived && a.id === initial.agentId),
+    );
+    setAgentId(initialAgentValid ? (initial?.agentId ?? "") : "");
     setDefaultMode(initial?.defaultMode ?? "chat");
     setPromptTemplate(initial?.promptTemplate ?? "");
     setShowInContext(initial?.showInContext ?? true);
     setError("");
-  }, [open, initial]);
+  }, [open, initial, agents]);
 
   const detectedVars = useMemo(
     () => extractPlaybookVariables(promptTemplate),

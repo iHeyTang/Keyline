@@ -370,7 +370,7 @@ export function AgentWorkspaceWindow({
   const [schedTitle, setSchedTitle] = useState("");
   const [schedText, setSchedText] = useState("");
   const [schedTiming, setSchedTiming] = useState<ScheduleDraftTiming>(() => defaultScheduleDraftTiming());
-  const [schedAgentId, setSchedAgentId] = useState("agent:general");
+  const [schedAgentId, setSchedAgentId] = useState("");
   const [schedPlaybookId, setSchedPlaybookId] = useState("");
   const [schedNotifyBindingId, setSchedNotifyBindingId] = useState("");
   const [schedNotifyChatId, setSchedNotifyChatId] = useState("");
@@ -384,7 +384,7 @@ export function AgentWorkspaceWindow({
   const [watchExtensionsText, setWatchExtensionsText] = useState("");
   const [watchPrompt, setWatchPrompt] = useState("");
   const [watchPlaybookId, setWatchPlaybookId] = useState("");
-  const [watchAgentId, setWatchAgentId] = useState("agent:general");
+  const [watchAgentId, setWatchAgentId] = useState("");
   const [watchNotifyBindingId, setWatchNotifyBindingId] = useState("");
   const [watchNotifyChatId, setWatchNotifyChatId] = useState("");
   const [submittingWatcher, setSubmittingWatcher] = useState(false);
@@ -1560,7 +1560,7 @@ export function AgentWorkspaceWindow({
           ...(internal.time ? { timeOfDay: internal.time } : {}),
           ...(internal.weekday !== undefined ? { weekday: internal.weekday } : {}),
         });
-        setSchedAgentId(matchedAgent?.id ?? primaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "agent:general");
+        setSchedAgentId(matchedAgent?.id ?? primaryAgent?.id ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
         setModal("schedule");
         return;
       }
@@ -1690,7 +1690,7 @@ export function AgentWorkspaceWindow({
     setSchedTitle("");
     setSchedText(initialText);
     setSchedTiming(defaultScheduleDraftTiming());
-    setSchedAgentId(agentId ?? bundle?.agents?.[0]?.id ?? "agent:general");
+    setSchedAgentId(agentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setSchedPlaybookId("");
     setSchedNotifyBindingId("");
     setSchedNotifyChatId("");
@@ -1703,7 +1703,10 @@ export function AgentWorkspaceWindow({
     setSchedTitle(schedule.title);
     setSchedText(schedule.text);
     setSchedTiming(scheduleToDraftTiming(schedule));
-    setSchedAgentId(schedule.targetAgentId ?? bundle?.agents?.[0]?.id ?? "agent:general");
+    const validTarget = schedule.targetAgentId && agentsById.has(schedule.targetAgentId)
+      ? schedule.targetAgentId
+      : undefined;
+    setSchedAgentId(validTarget ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setSchedPlaybookId(schedule.playbookId ?? "");
     setSchedNotifyBindingId(schedule.notifyConnectorBindingId ?? "");
     setSchedNotifyChatId(schedule.notifyExternalChatId ?? "");
@@ -1718,7 +1721,7 @@ export function AgentWorkspaceWindow({
     setWatchExtensionsText("");
     setWatchPrompt("");
     setWatchPlaybookId("");
-    setWatchAgentId(secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "agent:general");
+    setWatchAgentId(secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setWatchNotifyBindingId("");
     setWatchNotifyChatId("");
     setModal("watcher");
@@ -1731,7 +1734,10 @@ export function AgentWorkspaceWindow({
     setWatchExtensionsText(watcher.extensions.join(", "));
     setWatchPrompt(watcher.promptTemplate);
     setWatchPlaybookId(watcher.playbookId ?? "");
-    setWatchAgentId(watcher.targetAgentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "agent:general");
+    const validTarget = watcher.targetAgentId && agentsById.has(watcher.targetAgentId)
+      ? watcher.targetAgentId
+      : undefined;
+    setWatchAgentId(validTarget ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setWatchNotifyBindingId(watcher.notifyConnectorBindingId ?? "");
     setWatchNotifyChatId(watcher.notifyExternalChatId ?? "");
     setModal("watcher");
@@ -3736,7 +3742,7 @@ export function AgentWorkspaceWindow({
                     if (pb) {
                       if (!schedTitle.trim()) setSchedTitle(pb.title);
                       if (pb.promptTemplate?.trim()) setSchedText(pb.promptTemplate.trim());
-                      if (pb.agentId) setSchedAgentId(pb.agentId);
+                      if (pb.agentId && agentsById.has(pb.agentId)) setSchedAgentId(pb.agentId);
                     }
                   }}
                 >
@@ -4024,7 +4030,7 @@ export function AgentWorkspaceWindow({
                       const nextId = e.target.value;
                       setWatchPlaybookId(nextId);
                       const pb = agentPlaybooks.find((p) => p.id === nextId);
-                      if (pb?.agentId) setWatchAgentId(pb.agentId);
+                      if (pb?.agentId && agentsById.has(pb.agentId)) setWatchAgentId(pb.agentId);
                     }}
                   >
                     <option value="">不绑定，使用下方处理指令</option>

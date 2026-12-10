@@ -43,9 +43,6 @@ import {
 import { PartnerAvatar } from "./PartnerAvatar";
 import "./launcher.css";
 
-const DEFAULT_AGENT_ID = "agent:general";
-const DEFAULT_CHANNEL_ID = "channel:general";
-
 type DispatchMode = "task" | "peek" | "chat";
 
 interface DispatchOverview {
@@ -939,8 +936,8 @@ export function Launcher() {
       }
     }
     if (!agentId && !channelId) {
-      agentId = defaultAgent?.id ?? DEFAULT_AGENT_ID;
-      channelId = DEFAULT_CHANNEL_ID;
+      agentId = defaultAgent?.id;
+      channelId = undefined;
       label = defaultAgent?.name ?? "伙伴";
     }
     return { body, agentId, channelId, label: label ?? "伙伴", explicit };
@@ -1194,8 +1191,8 @@ export function Launcher() {
     void dispatchPayload({
       body: rendered,
       targetMode,
-      agentId: pbAgent?.id ?? selectedTarget.agentId ?? defaultAgent?.id ?? DEFAULT_AGENT_ID,
-      channelId: pbAgent ? undefined : selectedTarget.channelId ?? DEFAULT_CHANNEL_ID,
+      agentId: pbAgent?.id ?? selectedTarget.agentId ?? defaultAgent?.id,
+      channelId: pbAgent ? undefined : selectedTarget.channelId,
       label: pbAgent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? "伙伴",
       explicit: Boolean(pbAgent || selectedTarget.agentId),
       forceOpenDesk,
@@ -1318,8 +1315,8 @@ export function Launcher() {
     void dispatchPayload({
       body: rendered,
       targetMode,
-      agentId: pbAgent?.id ?? selectedTarget.agentId ?? defaultAgent?.id ?? DEFAULT_AGENT_ID,
-      channelId: pbAgent ? undefined : selectedTarget.channelId ?? DEFAULT_CHANNEL_ID,
+      agentId: pbAgent?.id ?? selectedTarget.agentId ?? defaultAgent?.id,
+      channelId: pbAgent ? undefined : selectedTarget.channelId,
       label: pbAgent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? "伙伴",
       explicit: Boolean(pbAgent || selectedTarget.agentId),
       forceOpenDesk: false,

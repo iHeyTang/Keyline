@@ -194,6 +194,20 @@ export function ScreenshotOverlay() {
     }
   }, [clearSessionState]);
 
+  const refreshDefaultAgent = useCallback(() => {
+    if (!isTauri()) return;
+    void invoke<AgentProfile[]>("agent_workspace_rpc", { method: "agents_list", args: {} })
+      .then((agents) => {
+        if (!Array.isArray(agents) || agents.length === 0) {
+          setDefaultAgent(null);
+          return;
+        }
+        const primary = agents.find((a) => a.isSecretary) ?? agents[0] ?? null;
+        setDefaultAgent(primary);
+      })
+      .catch(() => {});
+  }, []);
+
   const loadSession = useCallback((meta: ScreenshotSessionMeta) => {
     abortQuickPeekStream();
     stopVoiceRef.current();
@@ -209,7 +223,8 @@ export function ScreenshotOverlay() {
     setQuickPeek(null);
     setStatusMsg(null);
     setBusy(false);
-  }, [abortQuickPeekStream]);
+    refreshDefaultAgent();
+  }, [abortQuickPeekStream, refreshDefaultAgent]);
 
   useEffect(() => {
     const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
@@ -220,13 +235,7 @@ export function ScreenshotOverlay() {
   useEffect(() => {
     if (!isTauri()) return;
     let mounted = true;
-    void invoke<AgentProfile[]>("agent_workspace_rpc", { method: "agents_list", args: {} })
-      .then((agents) => {
-        if (!mounted || !Array.isArray(agents) || agents.length === 0) return;
-        const primary = agents.find((a) => a.id === "agent:general") ?? agents[0] ?? null;
-        setDefaultAgent(primary);
-      })
-      .catch(() => {});
+    refreshDefaultAgent();
 
     const cleanups: Array<() => void> = [];
     void Promise.all([
@@ -288,7 +297,7 @@ export function ScreenshotOverlay() {
       mounted = false;
       cleanups.forEach((fn) => fn());
     };
-  }, [clearSessionState, loadSession]);
+  }, [clearSessionState, loadSession, refreshDefaultAgent]);
 
   // Measure floating bar height so anchoring stays pixel-exact even as Quick Peek streams.
   useLayoutEffect(() => {

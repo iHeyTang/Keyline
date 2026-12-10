@@ -173,6 +173,7 @@ export function matchContextAgents(
     }
 
     // 3) Resource type match
+    const isGeneralist = Boolean(agent.isSecretary || agent.id === "agent:general");
     const declaredResources = rules?.resources ?? ["text", "image", "file", "url"];
     const specificResources = detected.resources.filter((r) => r !== "text");
     const matchedSpecific = specificResources.filter((r) => declaredResources.includes(r));
@@ -182,12 +183,12 @@ export function matchContextAgents(
         reasons.push(`响应${matchedSpecific.map((r) => RESOURCE_LABELS[r]).join("/")}`);
       }
     } else if (specificResources.length === 0 && detected.resources.includes("text") && declaredResources.includes("text")) {
-      score += agent.id === "agent:general" ? 26 : 16;
+      score += isGeneralist ? 26 : 16;
       if (reasons.length === 0) {
         reasons.push("响应文本");
       }
-    } else if (agent.id === "agent:general" && declaredResources.includes("text") && detected.resources.includes("text")) {
-      // Keep general assistant available as a low-priority fallback for text/code resources
+    } else if (isGeneralist && declaredResources.includes("text") && detected.resources.includes("text")) {
+      // Keep coordinator/generalist available as a low-priority fallback for text/code resources
       score += 12;
       if (reasons.length === 0) {
         reasons.push("通用处理");
@@ -197,7 +198,7 @@ export function matchContextAgents(
     if (score <= 0) continue;
 
     // Slight specificity bonus so specialists outrank generalist when specialized resources match
-    if (agent.id !== "agent:general" && (extHits.length > 0 || kwHits.length > 0 || matchedSpecific.includes("code"))) {
+    if (!isGeneralist && (extHits.length > 0 || kwHits.length > 0 || matchedSpecific.includes("code"))) {
       score += 12;
     }
 
