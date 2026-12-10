@@ -55,6 +55,12 @@ import {
 import { GEMINI_CLI_FALLBACK_MODELS } from "./runtime-catalog.ts";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
 import {
+  detectRateLimitFromErrorText,
+  RUNTIME_QUOTA_CACHE_SETTING_KEY,
+  RuntimeQuotaService,
+  type PersistedRuntimeQuotaState,
+} from "./runtime-quota.ts";
+import {
   collectOutputArtifacts, ensureMatterSharedDir, materializeArtifactToDir,
   prepareExecutionWorkspace, syncAgentSkillsToWorkspace, writeWorkspaceMcpConfig,
 } from "./workspace-isolation.ts";
@@ -318,6 +324,7 @@ export class AgentEngine {
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
   private readonly runtimeLifecycle: RuntimeLifecycleService;
+  private readonly runtimeQuota: RuntimeQuotaService;
   private readonly qrOnboarding = new QrOnboardingService();
   private readonly pendingExternalMeta = new Map<string, ExternalRunMeta>();
   private readonly externalRunMeta = new Map<string, ExternalRunMeta>();
@@ -338,7 +345,16 @@ export class AgentEngine {
     this.runtimeLifecycle = new RuntimeLifecycleService({
       dataDir: store.dataDir,
       onProviderUpsert: (input) => store.workspace.upsertProvider(input),
-      onProviderUpdated: () => this.publish(this.snapshot()),
+      onProviderUpdated: () => {
+        this.runtimeQuota.invalidate();
+        this.publish(this.snapshot());
+      },
+    });
+    this.runtimeQuota = new RuntimeQuotaService({
+      getLocalUsageByProvider: (now) => store.workspace.listUsageSummaryByProvider(now),
+      getAuthState: (provider) => this.runtimeLifecycle.checkAuthStatus(provider, false),
+      loadPersistedState: () => store.workspace.getWorkspaceSettingJson<PersistedRuntimeQuotaState>(RUNTIME_QUOTA_CACHE_SETTING_KEY),
+      savePersistedState: (state) => store.workspace.setWorkspaceSettingJson(RUNTIME_QUOTA_CACHE_SETTING_KEY, state),
     });
     this.orchestrator = new TeamOrchestrator(store, {
       onStateChange: (channelId) => this.publish(this.snapshot(undefined, channelId)),
@@ -1272,6 +1288,11 @@ export class AgentEngine {
           this.listExternalProviders(),
           Boolean(args.force),
         );
+      case "runtime_quota_status":
+        return this.runtimeQuota.getQuotaStatuses(this.listExternalProviders(), {
+          force: Boolean(args.force),
+          providerId: typeof args.providerId === "string" ? args.providerId : undefined,
+        });
       case "runtime_install_start": {
         const preset = validation(args.preset, "引擎预设", 48).trim() as RuntimePreset;
         const existing = this.listExternalProviders().find((p) => p.preset === preset || p.id === `rt:${preset}`);
@@ -3183,6 +3204,9 @@ export class AgentEngine {
             externalUsage = mergeUsage(externalUsage, event.usage);
             if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
             break;
+          case "rate_limit":
+            this.runtimeQuota.recordStreamQuota(provider.id, event);
+            break;
           case "completed":
             closeOpenThinking();
             answer = boundText(event.finalText, MAX_ANSWER_BYTES);
@@ -3267,6 +3291,15 @@ export class AgentEngine {
         });
       } catch {
         // Non-fatal usage ledger accounting
+      }
+      if (status === "completed") {
+        this.runtimeQuota.clearRateLimitAlert(provider.id);
+        this.runtimeQuota.invalidate(provider.id);
+      } else if (status === "failed" && failure) {
+        const rateLimitAlert = detectRateLimitFromErrorText(failure);
+        if (rateLimitAlert) {
+          this.runtimeQuota.recordRateLimitAlert(provider.id, rateLimitAlert);
+        }
       }
       this.releaseForegroundRun(active.channelId, active);
       this.backgroundRuns.delete(active.id);
@@ -3760,6 +3793,8 @@ export class AgentEngine {
 
       let finalText = "";
       let runtimeFailure: string | undefined;
+      let quickUsage: RunUsage | undefined;
+      const quickStartedAt = Date.now();
       await adapter.run({
         runId: `quick:${streamId}`,
         channelId: DEFAULT_CHANNEL_ID,
@@ -3784,6 +3819,10 @@ export class AgentEngine {
             delta: event.text,
             text: output,
           });
+        } else if (event.type === "usage") {
+          quickUsage = mergeUsage(quickUsage, event.usage);
+        } else if (event.type === "rate_limit") {
+          this.runtimeQuota.recordStreamQuota(provider.id, event);
         } else if (event.type === "completed") {
           finalText = event.finalText;
         } else if (event.type === "failed") {
@@ -3804,12 +3843,31 @@ export class AgentEngine {
         return { ...streamMeta, result: partial, aborted: true };
       }
       if (runtimeFailure) {
+        const rateLimitAlert = detectRateLimitFromErrorText(runtimeFailure);
+        if (rateLimitAlert) {
+          this.runtimeQuota.recordRateLimitAlert(provider.id, rateLimitAlert);
+        }
         throw new Error(runtimeFailure);
       }
       const finalOutput = (output.trim() || finalText.trim());
       if (!finalOutput) {
         throw new Error(`智能体「${agent.name}」未返回可用内容，请重试。`);
       }
+      try {
+        this.store.workspace.recordUsageLedger({
+          runId: `quick:${streamId}`,
+          agentId: agent.id,
+          providerId: provider.id,
+          inputTokens: quickUsage?.inputTokens ?? 0,
+          outputTokens: quickUsage?.outputTokens ?? 0,
+          estimatedCostUsd: quickUsage?.costUsd ?? 0,
+          durationMs: Math.max(0, Date.now() - quickStartedAt),
+        });
+      } catch {
+        // Non-fatal usage ledger accounting
+      }
+      this.runtimeQuota.clearRateLimitAlert(provider.id);
+      this.runtimeQuota.invalidate(provider.id);
       this.emitCustomEvent?.("quick-stream", {
         ...streamMeta,
         type: "done",

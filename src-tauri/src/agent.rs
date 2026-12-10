@@ -352,6 +352,7 @@ impl AgentState {
             | "skills_sync_all_upstream"
             | "runtime_check_updates"
             | "runtime_auth_status"
+            | "runtime_quota_status"
             | "runtime_discover" => NETWORK_SKILL_TIMEOUT,
             _ => ACK_TIMEOUT,
         };
@@ -968,6 +969,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "runtime_discover",
     "runtime_check_updates",
     "runtime_auth_status",
+    "runtime_quota_status",
     "runtime_install_start",
     "runtime_install_status",
     "runtime_install_cancel",

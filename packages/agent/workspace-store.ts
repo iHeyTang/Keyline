@@ -3915,6 +3915,102 @@ export class WorkspaceStore {
     }
     return out;
   }
+
+  listUsageSummaryByProvider(now = Date.now()): Record<string, {
+    providerId: string;
+    todayRuns: number;
+    todayInputTokens: number;
+    todayOutputTokens: number;
+    todayEstimatedCostUsd: number;
+    monthRuns: number;
+    monthInputTokens: number;
+    monthOutputTokens: number;
+    monthEstimatedCostUsd: number;
+    lastUsedAt?: number;
+  }> {
+    const d = new Date(now);
+    const todayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    const rows = this.db.prepare(`SELECT
+      provider_id AS providerId,
+      SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS todayRuns,
+      COALESCE(SUM(CASE WHEN created_at >= ? THEN input_tokens ELSE 0 END), 0) AS todayInputTokens,
+      COALESCE(SUM(CASE WHEN created_at >= ? THEN output_tokens ELSE 0 END), 0) AS todayOutputTokens,
+      COALESCE(SUM(CASE WHEN created_at >= ? THEN estimated_cost_usd ELSE 0 END), 0) AS todayEstimatedCostUsd,
+      SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS monthRuns,
+      COALESCE(SUM(CASE WHEN created_at >= ? THEN input_tokens ELSE 0 END), 0) AS monthInputTokens,
+      COALESCE(SUM(CASE WHEN created_at >= ? THEN output_tokens ELSE 0 END), 0) AS monthOutputTokens,
+      COALESCE(SUM(CASE WHEN created_at >= ? THEN estimated_cost_usd ELSE 0 END), 0) AS monthEstimatedCostUsd,
+      MAX(created_at) AS lastUsedAt
+      FROM usage_ledger
+      WHERE provider_id IS NOT NULL AND TRIM(provider_id) != ''
+      GROUP BY provider_id`).all(
+      todayStart,
+      todayStart,
+      todayStart,
+      todayStart,
+      monthStart,
+      monthStart,
+      monthStart,
+      monthStart,
+    ) as {
+      providerId: string;
+      todayRuns: number;
+      todayInputTokens: number;
+      todayOutputTokens: number;
+      todayEstimatedCostUsd: number;
+      monthRuns: number;
+      monthInputTokens: number;
+      monthOutputTokens: number;
+      monthEstimatedCostUsd: number;
+      lastUsedAt: number | null;
+    }[];
+    const out: Record<string, {
+      providerId: string;
+      todayRuns: number;
+      todayInputTokens: number;
+      todayOutputTokens: number;
+      todayEstimatedCostUsd: number;
+      monthRuns: number;
+      monthInputTokens: number;
+      monthOutputTokens: number;
+      monthEstimatedCostUsd: number;
+      lastUsedAt?: number;
+    }> = {};
+    for (const row of rows) {
+      out[row.providerId] = {
+        providerId: row.providerId,
+        todayRuns: Number(row.todayRuns ?? 0),
+        todayInputTokens: Number(row.todayInputTokens ?? 0),
+        todayOutputTokens: Number(row.todayOutputTokens ?? 0),
+        todayEstimatedCostUsd: Number(row.todayEstimatedCostUsd ?? 0),
+        monthRuns: Number(row.monthRuns ?? 0),
+        monthInputTokens: Number(row.monthInputTokens ?? 0),
+        monthOutputTokens: Number(row.monthOutputTokens ?? 0),
+        monthEstimatedCostUsd: Number(row.monthEstimatedCostUsd ?? 0),
+        ...(typeof row.lastUsedAt === "number" && row.lastUsedAt > 0 ? { lastUsedAt: row.lastUsedAt } : {}),
+      };
+    }
+    return out;
+  }
+
+  getWorkspaceSettingJson<T>(key: string): T | null {
+    const row = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = ?")
+      .get(key) as { value_json: string } | undefined;
+    if (!row?.value_json) return null;
+    try {
+      return JSON.parse(row.value_json) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  setWorkspaceSettingJson(key: string, value: unknown, at = Date.now()): void {
+    this.db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+      .run(key, JSON.stringify(value), at);
+  }
 }
 
 interface McpServerRow {
