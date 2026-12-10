@@ -100,7 +100,7 @@ export function CommandPaletteModal({
   onNewPartner: () => void;
   onNewSchedule: () => void;
   onNewPlaybook: () => void;
-  onNavigate: (section: "chat" | "inbox" | "tasks" | "settings") => void;
+  onNavigate: (section: "chat" | "inbox" | "tasks" | "settings", settingsPage?: "permissions") => void;
   onTogglePet: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -223,6 +223,14 @@ export function CommandPaletteModal({
         shortcut: "⌘,",
         keywords: ["settings", "shezhi", "设置", "引擎", "通知"],
         onSelect: () => onNavigate("settings"),
+      },
+      {
+        id: "cmd:permissions",
+        group: "快捷操作",
+        title: "管理系统权限",
+        subtitle: "统一查看麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权",
+        keywords: ["permission", "permissions", "privacy", "quanxian", "权限", "麦克风", "语音", "截屏", "辅助功能", "隐私"],
+        onSelect: () => onNavigate("settings", "permissions"),
       },
       {
         id: "cmd:extensions",

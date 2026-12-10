@@ -1,0 +1,155 @@
+/* ============================================================================
+   Unified System Permissions Settings Page
+   ============================================================================ */
+
+.perm-settings-page > .settings-group + .settings-section,
+.perm-settings-page > .settings-section + .settings-section {
+  margin-top: 16px;
+}
+
+.perm-summary-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.perm-summary-badge {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: color-mix(in srgb, #f59e0b 13%, transparent);
+  color: #b45309;
+}
+
+.perm-summary-badge[data-ready] {
+  background: color-mix(in srgb, var(--settings-positive, #237348) 13%, transparent);
+  color: var(--settings-positive, #237348);
+}
+
+.perm-summary-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.perm-summary-title {
+  font-size: 13.5px;
+  font-weight: 560;
+  color: var(--settings-ink, var(--keyline-text-primary));
+}
+
+.perm-summary-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--settings-muted, var(--keyline-text-secondary));
+}
+
+.perm-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 52px;
+  margin: 0 12px;
+  padding: 9px 0;
+}
+
+.perm-row + .perm-row {
+  border-top: 1px solid var(--settings-separator, var(--pp-hairline));
+}
+
+.perm-row-icon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--pp-surface-control, rgb(0 0 0 / 5%));
+  color: var(--settings-muted, var(--keyline-text-secondary));
+}
+
+.perm-row-icon[data-tone="granted"] {
+  background: color-mix(in srgb, var(--settings-positive, #237348) 11%, transparent);
+  color: var(--settings-positive, #237348);
+}
+
+.perm-row-icon[data-tone="denied"] {
+  background: color-mix(in srgb, #f59e0b 12%, transparent);
+  color: #b45309;
+}
+
+.perm-row-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.perm-row-title {
+  font-size: 13px;
+  font-weight: 540;
+  color: var(--settings-ink, var(--keyline-text-primary));
+}
+
+.perm-row-desc {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--settings-muted, var(--keyline-text-secondary));
+}
+
+.perm-row-control {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.perm-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--settings-muted, var(--keyline-text-secondary));
+  white-space: nowrap;
+}
+
+.perm-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.perm-status-pill[data-tone="granted"] {
+  color: var(--settings-positive, #237348);
+}
+
+.perm-status-pill[data-tone="denied"] {
+  color: #b45309;
+}
+
+.perm-status-pill[data-tone="pending"] {
+  color: var(--settings-muted, var(--keyline-text-secondary));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .perm-summary-badge:not([data-ready]),
+  :root:not([data-keyline-appearance="light"]) .perm-row-icon[data-tone="denied"],
+  :root:not([data-keyline-appearance="light"]) .perm-status-pill[data-tone="denied"] {
+    color: #fbbf24;
+  }
+}
+
+:root[data-keyline-appearance="dark"] .perm-summary-badge:not([data-ready]),
+:root[data-keyline-appearance="dark"] .perm-row-icon[data-tone="denied"],
+:root[data-keyline-appearance="dark"] .perm-status-pill[data-tone="denied"] {
+  color: #fbbf24;
+}

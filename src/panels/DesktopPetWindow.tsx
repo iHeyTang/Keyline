@@ -21,6 +21,8 @@ import { MATTER_PHASE_META } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
+import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
+import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import "./desktop-pet.css";
 
 interface GlobalPetBundle {
@@ -1294,9 +1296,27 @@ export function DesktopPetWindow() {
             )}
           </div>
 
-          {dispatchError && (
-            <div className="dp-mini-error" role="alert">{dispatchError}</div>
-          )}
+          {(() => {
+            const petPermKind = petVoice.permissionKind ?? detectSystemPermissionFromMessage(dispatchError);
+            if (petPermKind) {
+              return (
+                <div className="dp-mini-perm-wrap">
+                  <PermissionPromptBanner
+                    variant="compact"
+                    kind={petPermKind}
+                    onDismiss={() => {
+                      setDispatchError("");
+                      petVoice.clearError();
+                    }}
+                  />
+                </div>
+              );
+            }
+            if (dispatchError) {
+              return <div className="dp-mini-error" role="alert">{dispatchError}</div>;
+            }
+            return null;
+          })()}
           <form className="dp-mini-composer" onSubmit={(e) => { void handleDispatchTask(e); }}>
             <input
               ref={inputRef}

@@ -32,6 +32,11 @@ import { getClipboardImage } from "../shared/clipboard-image";
 import { loadRegisteredExtensions, matchExtensionInput, openExtensionWithInput } from "../extensions/registry";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
+import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
+import {
+  detectSystemPermissionFromMessage,
+  type SystemPermissionKind,
+} from "../shared/system-permissions";
 import { PartnerAvatar } from "./PartnerAvatar";
 import "./launcher.css";
 
@@ -220,7 +225,11 @@ export function Launcher() {
   const [toolIdx, setToolIdx] = useState(-1);
   const [busy, setBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
-  const [feedback, setFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    tone: "ok" | "error";
+    text: string;
+    permissionKind?: SystemPermissionKind;
+  } | null>(null);
   const [quickPeek, setQuickPeek] = useState<QuickPeekState | null>(null);
   const [pendingPlaybookVars, setPendingPlaybookVars] = useState<{
     playbook: QuickAction;
@@ -266,9 +275,13 @@ export function Launcher() {
 
   useEffect(() => {
     if (voice.error) {
-      setFeedback({ tone: "error", text: voice.error });
+      setFeedback({
+        tone: "error",
+        text: voice.error,
+        permissionKind: voice.permissionKind ?? detectSystemPermissionFromMessage(voice.error) ?? undefined,
+      });
     }
-  }, [voice.error]);
+  }, [voice.error, voice.permissionKind]);
 
   // Keep extension matcher bridge alive for Agent MCP/plugin capability queries
   useEffect(() => {
@@ -1869,12 +1882,21 @@ export function Launcher() {
             </button>
           </div>
           <kbd className="dispatch-kbd" aria-hidden="true">Tab</kbd>
-          {feedback && (
+          {feedback && (feedback.permissionKind || detectSystemPermissionFromMessage(feedback.text)) ? (
+            <PermissionPromptBanner
+              variant="compact"
+              kind={(feedback.permissionKind ?? detectSystemPermissionFromMessage(feedback.text))!}
+              onDismiss={() => {
+                setFeedback(null);
+                voice.clearError();
+              }}
+            />
+          ) : feedback ? (
             <span key={feedback.text} className="dispatch-feedback" data-tone={feedback.tone} role="status">
               <span className="dispatch-feedback-dot" aria-hidden="true" />
               {feedback.text}
             </span>
-          )}
+          ) : null}
         </div>
 
         <div className="dispatch-footer-right">

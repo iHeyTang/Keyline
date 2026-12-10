@@ -8,6 +8,8 @@ import {
   type InlineContextQuickAction,
 } from "../shared/context-quick-actions";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
+import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
 import agentIcon from "./agent-icon.svg";
 import { ContextActionRow } from "./ContextActionRow";
@@ -661,7 +663,16 @@ export function ContextPanel() {
               ← 返回
             </button>
             <span className="context-inline-title">{inlineRun.action.label}</span>
-            {inlineRun.notice && <span className="context-inline-notice">{inlineRun.notice}</span>}
+            {inlineRun.notice && detectSystemPermissionFromMessage(inlineRun.notice) ? (
+              <PermissionPromptBanner
+                variant="compact"
+                kind={detectSystemPermissionFromMessage(inlineRun.notice)!}
+                title="已复制 · 开启辅助功能可自动替换"
+                onDismiss={() => setInlineRun((prev) => (prev ? { ...prev, notice: undefined } : prev))}
+              />
+            ) : inlineRun.notice ? (
+              <span className="context-inline-notice">{inlineRun.notice}</span>
+            ) : null}
             {isInlineStreaming && (
               <button
                 type="button"

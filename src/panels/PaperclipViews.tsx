@@ -11,6 +11,7 @@ import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-hel
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
 import { AiPreferences, ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
+import { SystemPermissionsPreferences } from "../settings/SystemPermissionsPreferences";
 import { DeskHeader } from "./DeskHeader";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { readAgentModelOverride } from "./runtime-provider-picker";
@@ -21,7 +22,7 @@ const DesktopPetSettings = lazy(() =>
   import("../settings/DesktopPetSettings").then(({ DesktopPetSettings }) => ({ default: DesktopPetSettings })),
 );
 
-export type SettingsPageId = "ai" | "runtimes" | "skills" | "shortcuts" | "context" | "desktop-pet";
+export type SettingsPageId = "ai" | "runtimes" | "skills" | "shortcuts" | "context" | "desktop-pet" | "permissions";
 
 export interface CapabilityItem {
   id: string;
@@ -1100,9 +1101,10 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
   {
     title: "系统交互",
     items: [
-      { id: "shortcuts", label: "快捷键", summary: "自定义快速唤起面板与随境面板的全局系统快捷键。" },
+      { id: "shortcuts", label: "快捷键", summary: "自定义快速唤起面板与全局截屏的系统快捷键。" },
       { id: "context", label: "随境面板", summary: "控制选中文本、文件或网页时随境菜单的触发与展示行为。" },
       { id: "desktop-pet", label: "桌面宠物", summary: "管理 Keyline 独立悬浮桌宠的常驻开关、专属形象以及全局任务提醒。" },
+      { id: "permissions", label: "系统权限", summary: "统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。" },
     ],
   },
 ];
@@ -1153,6 +1155,13 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <circle cx="6.2" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
           <circle cx="9.8" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
           <path d="M6.3 10.1c.5.5 1.1.8 1.7.8s1.2-.3 1.7-.8" />
+        </svg>
+      );
+    case "permissions":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2 12.8 4v3.8c0 2.9-2 5.1-4.8 5.9-2.8-.8-4.8-3-4.8-5.9V4L8 2.2Z" />
+          <path d="m5.8 8.1 1.5 1.5 3-3.1" />
         </svg>
       );
   }
@@ -1227,7 +1236,10 @@ export function SettingsView({
                 </section>
               )}
               {activePage === "shortcuts" && <ShortcutPreferences />}
-              {activePage === "context" && <ContextPreferences />}
+              {activePage === "context" && (
+                <ContextPreferences onOpenPermissions={() => onChangePage("permissions")} />
+              )}
+              {activePage === "permissions" && <SystemPermissionsPreferences />}
               {activePage === "desktop-pet" && (
                 <section className="settings-page">
                   <Suspense fallback={<p className="settings-note" role="status">正在加载桌面宠物设定…</p>}>

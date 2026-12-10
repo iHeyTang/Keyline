@@ -1,12 +1,17 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  detectSystemPermissionFromMessage,
+  type SystemPermissionKind,
+} from "./system-permissions";
 
 interface NativeVoiceEvent {
   state: "listening" | "stopped" | "error";
   text: string;
   isFinal: boolean;
   error?: string;
+  permissionKind?: SystemPermissionKind;
 }
 
 interface WebSpeechRecognitionLike {
@@ -31,6 +36,7 @@ export function useVoiceDictation({
 }) {
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [permissionKind, setPermissionKind] = useState<SystemPermissionKind | null>(null);
   const activeSessionRef = useRef(false);
   const basePrefixRef = useRef("");
   const webRecRef = useRef<WebSpeechRecognitionLike | null>(null);
@@ -60,10 +66,13 @@ export function useVoiceDictation({
       if (payload.state === "listening") {
         setListening(true);
         setError(null);
+        setPermissionKind(null);
       } else if (payload.state === "error") {
         activeSessionRef.current = false;
         setListening(false);
-        setError(payload.error || "语音输入失败。");
+        const msg = payload.error || "语音输入失败。";
+        setError(msg);
+        setPermissionKind(payload.permissionKind ?? detectSystemPermissionFromMessage(msg));
       } else {
         activeSessionRef.current = false;
         setListening(false);
@@ -94,8 +103,14 @@ export function useVoiceDictation({
     }
   }, []);
 
+  const clearError = useCallback(() => {
+    setError(null);
+    setPermissionKind(null);
+  }, []);
+
   const start = useCallback(async () => {
     setError(null);
+    setPermissionKind(null);
     basePrefixRef.current = getCurrentTextRef.current().trimEnd();
     activeSessionRef.current = true;
 
@@ -106,7 +121,9 @@ export function useVoiceDictation({
       } catch (failure) {
         activeSessionRef.current = false;
         setListening(false);
-        setError(typeof failure === "string" ? failure : "无法启动语音输入。");
+        const msg = typeof failure === "string" ? failure : "无法启动语音输入。";
+        setError(msg);
+        setPermissionKind(detectSystemPermissionFromMessage(msg));
       }
       return;
     }
@@ -164,5 +181,5 @@ export function useVoiceDictation({
     }
   }, [listening, start, stop]);
 
-  return { listening, error, start, stop, toggle, clearError: () => setError(null) };
+  return { listening, error, permissionKind, start, stop, toggle, clearError };
 }
