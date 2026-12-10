@@ -1,8 +1,8 @@
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Message, TextContent, UserMessage } from "@earendil-works/pi-ai";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { extname, join } from "node:path";
 import { attachmentText, buildContext, enforceProviderBudget, makeCheckpoint, tokenLimit, type TopicComparisonItem } from "./context.ts";
 import { summarizeContext } from "./context-summary.ts";
 import { applyRollup, rollupRecords, type ContextInput, type ContextRollup } from "./context-rollup.ts";
@@ -23,7 +23,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
   type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterPhase, type McpServerInput, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
-  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type ToolDefinition,
+  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
   type WorkspaceFileScope, type WorkspaceRootInfo,
@@ -41,6 +41,8 @@ import type {
 } from "./connectors/types.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { importMicroToolPackage, runMicroToolSandbox } from "./micro-tool-runner.ts";
+import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
+import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
 import {
   AcpLocalAdapter,
@@ -293,6 +295,9 @@ function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
   const requireApprovalOnWrite = args.requireApprovalOnWrite === undefined ? undefined
     : typeof args.requireApprovalOnWrite === "boolean" ? args.requireApprovalOnWrite
     : (() => { throw new Error("定时任务审批选项无效。"); })();
+  const onlyNotifyOnChange = args.onlyNotifyOnChange === undefined ? undefined
+    : typeof args.onlyNotifyOnChange === "boolean" ? args.onlyNotifyOnChange
+    : (() => { throw new Error("定时任务变化提醒选项无效。"); })();
   return {
     ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
     title, text, startsAt, timeZone, cadence,
@@ -300,7 +305,68 @@ function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
     ...(typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? { targetAgentId: args.targetAgentId.trim() } : {}),
     ...(workflowMode ? { workflowMode } : {}),
     ...(requireApprovalOnWrite !== undefined ? { requireApprovalOnWrite } : {}),
+    ...(typeof args.playbookId === "string" && args.playbookId.trim() ? { playbookId: args.playbookId.trim() } : {}),
+    ...(typeof args.notifyConnectorBindingId === "string" && args.notifyConnectorBindingId.trim()
+      ? { notifyConnectorBindingId: args.notifyConnectorBindingId.trim() } : {}),
+    ...(typeof args.notifyExternalChatId === "string" && args.notifyExternalChatId.trim()
+      ? { notifyExternalChatId: args.notifyExternalChatId.trim() } : {}),
+    ...(onlyNotifyOnChange !== undefined ? { onlyNotifyOnChange } : {}),
   };
+}
+
+function watcherInput(args: Record<string, unknown>): FolderWatcherInput {
+  const title = validation(args.title, "监听规则名称", 160).trim();
+  const folderPath = validation(args.folderPath, "监听目录", 1024).trim();
+  const rawPrompt = typeof args.promptTemplate === "string"
+    ? args.promptTemplate
+    : typeof args.prompt === "string" ? args.prompt : "";
+  const promptTemplate = boundText(rawPrompt.trim(), MAX_TEXT_BYTES);
+  const extensions = Array.isArray(args.extensions)
+    ? args.extensions
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim().toLowerCase())
+        .slice(0, 24)
+    : typeof args.extensions === "string"
+      ? args.extensions.split(/[,，\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean).slice(0, 24)
+      : [];
+  return {
+    ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
+    title,
+    folderPath,
+    extensions,
+    promptTemplate,
+    ...(typeof args.playbookId === "string" && args.playbookId.trim() ? { playbookId: args.playbookId.trim() } : {}),
+    ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
+    ...(typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? { targetAgentId: args.targetAgentId.trim() } : {}),
+    ...(typeof args.notifyConnectorBindingId === "string" && args.notifyConnectorBindingId.trim()
+      ? { notifyConnectorBindingId: args.notifyConnectorBindingId.trim() } : {}),
+    ...(typeof args.notifyExternalChatId === "string" && args.notifyExternalChatId.trim()
+      ? { notifyExternalChatId: args.notifyExternalChatId.trim() } : {}),
+  };
+}
+
+function inferWatchFileMime(fileName: string): string {
+  const ext = extname(fileName).toLowerCase();
+  const map: Record<string, string> = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".pdf": "application/pdf",
+    ".md": "text/markdown",
+    ".txt": "text/plain",
+    ".csv": "text/csv",
+    ".json": "application/json",
+    ".xml": "application/xml",
+    ".html": "text/html",
+    ".log": "text/plain",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xls": "application/vnd.ms-excel",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  };
+  return map[ext] ?? "application/octet-stream";
 }
 
 export class AgentEngine {
@@ -315,6 +381,7 @@ export class AgentEngine {
   private readonly cliAdapter = new CliProcessAdapter();
   private readonly acpAdapter = new AcpLocalAdapter();
   private readonly orchestrator: TeamOrchestrator;
+  private readonly folderWatchers: FolderWatcherService;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
   private readonly runtimeLifecycle: RuntimeLifecycleService;
@@ -433,9 +500,22 @@ export class AgentEngine {
         return result;
       },
     });
+    this.folderWatchers = new FolderWatcherService({
+      listEnabled: () => this.store.background.listWatchers().filter((w) => w.enabled),
+      isProcessed: (watcherId, signature) => this.store.background.isWatcherFileProcessed(watcherId, signature),
+      markProcessed: (watcherId, signature, fileName, countIncrement) => {
+        this.store.background.markWatcherFileProcessed(watcherId, signature, fileName, countIncrement, Date.now());
+      },
+      onNewFile: (event) => {
+        this.handleWatcherNewFile(event);
+      },
+    });
     this.scheduleMemoryJobs();
     setImmediate(() => {
-      if (!this.closed) this.connectors.startAllEnabled();
+      if (!this.closed) {
+        this.connectors.startAllEnabled();
+        this.folderWatchers.start();
+      }
     });
   }
 
@@ -1162,6 +1242,8 @@ export class AgentEngine {
           matters: this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 }),
           allTasks: this.store.listAllBackgroundTasks(80, orgScope),
           schedules: this.store.listTaskSchedules(undefined, orgScope),
+          watchers: this.store.background.listWatchers(orgScope),
+          connectors: this.store.connectors.listPartnerConnectors(),
           activity: this.store.workspace.listActivityFeed(40, orgScope),
           tools: this.store.workspace.listTools(),
           documents: hasActiveChannel
@@ -1291,6 +1373,46 @@ export class AgentEngine {
         const sourceDir = validation(args.sourceDir, "微工具文件夹路径", 1024).trim();
         const rootToolsDir = join(this.store.dataDir, "micro-tools");
         const input = importMicroToolPackage(sourceDir, rootToolsDir, "community_package");
+        const saved = this.store.workspace.upsertTool(input);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "micro_tool_draft": {
+        const brief = validation(args.brief, "小工具描述", 4_000).trim();
+        const titleHint = typeof args.titleHint === "string" && args.titleHint.trim() ? args.titleHint.trim() : undefined;
+        const sourceContext = typeof args.sourceContext === "string" && args.sourceContext.trim()
+          ? args.sourceContext.trim().slice(0, 6_000) : undefined;
+        const rawConn = args.connection as Connection | undefined;
+        const connection = rawConn && typeof rawConn.provider === "string" && typeof rawConn.model === "string"
+          ? rawConn : this.lastConnection;
+        return draftVibeMicroTool({ brief, titleHint, sourceContext, connection });
+      }
+      case "micro_tool_publish": {
+        const slug = validation(args.slug, "小工具标识", 80).trim();
+        const title = validation(args.title, "小工具名称", 120).trim();
+        const description = typeof args.description === "string" ? args.description.trim() : "";
+        const code = validation(args.code, "小工具脚本", 120_000);
+        const inputSchema = args.inputSchema && typeof args.inputSchema === "object" && !Array.isArray(args.inputSchema)
+          ? args.inputSchema as Record<string, unknown>
+          : { type: "object", properties: {} };
+        const permissions = Array.isArray(args.permissions)
+          ? args.permissions.filter((p): p is string => typeof p === "string")
+          : [];
+        const authorAgentId = typeof args.authorAgentId === "string" && args.authorAgentId.trim()
+          ? args.authorAgentId.trim() : undefined;
+        const showInLauncher = args.showInLauncher !== false;
+        const rootToolsDir = join(this.store.dataDir, "micro-tools");
+        const input = publishVibeMicroTool({
+          rootToolsDir,
+          slug,
+          title,
+          description,
+          inputSchema,
+          permissions,
+          code,
+          authorAgentId,
+          showInLauncher,
+        });
         const saved = this.store.workspace.upsertTool(input);
         this.publish(this.snapshot());
         return saved;
@@ -1669,12 +1791,14 @@ export class AgentEngine {
         const requestId = typeof args.requestId === "string" && args.requestId.trim()
           ? validation(args.requestId, "发送标识", 128)
           : randomUUID();
-        const schedule = this.store.createSchedule({ requestId, ...scheduleInput(args) });
+        const hydrated = this.hydrateSchedulePlaybookArgs(args);
+        const schedule = this.store.createSchedule({ requestId, ...scheduleInput(hydrated) });
         this.publish(this.snapshot());
         return schedule;
       }
       case "schedule_update": {
-        const updated = this.store.updateSchedule(validation(args.scheduleId, "计划标识", 64), scheduleInput(args));
+        const hydrated = this.hydrateSchedulePlaybookArgs(args);
+        const updated = this.store.updateSchedule(validation(args.scheduleId, "计划标识", 64), scheduleInput(hydrated));
         this.publish(this.snapshot());
         return updated;
       }
@@ -1698,6 +1822,52 @@ export class AgentEngine {
         const scheduleId = validation(args.scheduleId, "计划标识", 64);
         const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 16;
         return this.store.scheduleHistory(scheduleId, limit);
+      }
+      case "watcher_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        return this.store.background.listWatchers(orgId);
+      }
+      case "watcher_create": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const created = this.store.background.createWatcher({ ...watcherInput(args), ...(orgId ? { orgId } : {}) }, Date.now());
+        this.folderWatchers.sync();
+        this.publish(this.snapshot());
+        return created;
+      }
+      case "watcher_update": {
+        const id = validation(args.watcherId, "监听规则标识", 80);
+        const updated = this.store.background.updateWatcher(id, watcherInput(args), Date.now());
+        this.folderWatchers.sync();
+        this.publish(this.snapshot());
+        return updated;
+      }
+      case "watcher_set_enabled": {
+        const id = validation(args.watcherId, "监听规则标识", 80);
+        if (typeof args.enabled !== "boolean") throw new Error("监听启停状态无效。");
+        const updated = this.store.background.setWatcherEnabled(id, args.enabled, Date.now());
+        this.folderWatchers.sync();
+        this.publish(this.snapshot());
+        return updated;
+      }
+      case "watcher_delete": {
+        const id = validation(args.watcherId, "监听规则标识", 80);
+        this.store.background.deleteWatcher(id);
+        this.folderWatchers.sync();
+        this.publish(this.snapshot());
+        return { deleted: true };
+      }
+      case "watcher_scan_now": {
+        const id = validation(args.watcherId, "监听规则标识", 80);
+        const conn = args.connection as Connection | undefined;
+        if (conn?.provider && conn?.model) this.lastConnection = conn;
+        const triggered = this.folderWatchers.scanWatcherNow(id);
+        this.publish(this.snapshot());
+        if (triggered > 0) this.tickBackground(conn ?? this.lastConnection);
+        return { triggered };
       }
       case "partner_architect_draft":
         return this.handlePartnerArchitectDraft(args);
@@ -2921,7 +3091,10 @@ export class AgentEngine {
         });
       }
       this.publish(this.snapshot(undefined, active.channelId));
-      if (backgroundTaskId) this.orchestrator.onTaskRunFinished(backgroundTaskId, status, finalText);
+      if (backgroundTaskId) {
+        this.orchestrator.onTaskRunFinished(backgroundTaskId, status, finalText);
+        this.handleAutomationTaskFinished(backgroundTaskId, status, finalText);
+      }
     }
   }
 
@@ -3997,7 +4170,10 @@ export class AgentEngine {
         });
       }
       this.publish(this.snapshot(undefined, active.channelId));
-      if (active.backgroundTaskId) this.orchestrator.onTaskRunFinished(active.backgroundTaskId, status, finalText);
+      if (active.backgroundTaskId) {
+        this.orchestrator.onTaskRunFinished(active.backgroundTaskId, status, finalText);
+        this.handleAutomationTaskFinished(active.backgroundTaskId, status, finalText);
+      }
     }
   }
 
@@ -5640,6 +5816,189 @@ export class AgentEngine {
     return fallback;
   }
 
+  private hydrateSchedulePlaybookArgs(args: Record<string, unknown>): Record<string, unknown> {
+    const playbookId = typeof args.playbookId === "string" && args.playbookId.trim() ? args.playbookId.trim() : undefined;
+    if (!playbookId) return args;
+    const pb = this.store.workspace.listQuickActions().find((q) => q.id === playbookId);
+    if (!pb) return args;
+    const currentText = typeof args.text === "string" ? args.text.trim() : "";
+    const currentTitle = typeof args.title === "string" ? args.title.trim() : "";
+    const currentTarget = typeof args.targetAgentId === "string" && args.targetAgentId.trim()
+      ? args.targetAgentId.trim()
+      : undefined;
+    return {
+      ...args,
+      title: currentTitle || pb.title,
+      text: currentText || pb.promptTemplate || pb.title,
+      ...(!currentTarget && pb.agentId ? { targetAgentId: pb.agentId } : {}),
+    };
+  }
+
+  private handleWatcherNewFile(event: DetectedWatcherFile) {
+    if (this.closed) return;
+    const { watcher, filePath, fileName } = event;
+    const playbook = watcher.playbookId
+      ? this.store.workspace.listQuickActions().find((q) => q.id === watcher.playbookId)
+      : undefined;
+
+    const instructionParts: string[] = [];
+    if (playbook?.promptTemplate?.trim()) {
+      instructionParts.push(playbook.promptTemplate.trim());
+    }
+    if (watcher.promptTemplate.trim()) {
+      instructionParts.push(watcher.promptTemplate.trim());
+    }
+    if (instructionParts.length === 0) {
+      instructionParts.push("请阅读并整理这份新落地文件，提炼核心要点、关键数据和待办事项，给出简洁清晰的中文汇报。");
+    }
+
+    const promptText = [
+      `【文件夹自动监听 · ${watcher.title}】`,
+      `监测到新文件落地：${fileName}`,
+      `文件路径：${filePath}`,
+      "",
+      ...instructionParts,
+    ].join("\n");
+
+    const attachments: NonNullable<Send["attachments"]> = [];
+    try {
+      const st = lstatSync(filePath);
+      if (!st.isSymbolicLink() && st.isFile() && st.size > 0 && st.size <= 10 * 1024 * 1024) {
+        const buf = readFileSync(filePath);
+        attachments.push({
+          name: fileName,
+          mimeType: inferWatchFileMime(fileName),
+          base64: buf.toString("base64"),
+        });
+      }
+    } catch {
+      // If file cannot be attached directly, the agent still has the exact file path
+    }
+
+    const targetAgentId = watcher.targetAgentId ?? playbook?.agentId ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
+    const channelId = watcher.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID;
+    try {
+      const task = this.store.createBackgroundTask({
+        orgId: watcher.orgId,
+        requestId: `watcher:${watcher.id}:${Date.now()}:${randomUUID().slice(0, 6)}`,
+        title: `${watcher.title} · ${fileName}`.slice(0, 120),
+        text: promptText,
+        channelId,
+        assigneeAgentId: targetAgentId,
+        ownerAgentId: targetAgentId,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      });
+      this.publish(this.snapshot(undefined, task.channelId ?? channelId));
+      setImmediate(() => {
+        if (!this.closed) this.tickBackground(this.lastConnection);
+      });
+    } catch {
+      // Ignore queue overflow or transient watcher errors
+    }
+  }
+
+  private handleAutomationTaskFinished(taskId: string, status: RunStatus, finalText: string) {
+    let task: ReturnType<AgentStore["background"]["task"]> | undefined;
+    try {
+      task = this.store.background.task(taskId);
+    } catch {
+      return;
+    }
+    if (!task) return;
+
+    // 1. Scheduled task: change detection + optional Feishu/DingTalk push
+    if (task.scheduleId) {
+      let schedule;
+      try {
+        schedule = this.store.background.schedule(task.scheduleId);
+      } catch {
+        schedule = undefined;
+      }
+      if (schedule) {
+        if (status === "completed") {
+          const normalized = finalText.replace(/\s+/g, " ").trim();
+          const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 24);
+          const isUnchanged = Boolean(schedule.onlyNotifyOnChange && schedule.lastResultHash && schedule.lastResultHash === hash);
+          this.store.background.recordScheduleResultFingerprint(schedule.id, hash, isUnchanged, Date.now());
+          if (isUnchanged) {
+            try {
+              this.store.workspace.dismissInboxItem(`inbox:matter:${task.id}`);
+            } catch { /* ignore */ }
+            this.publish(this.snapshot(undefined, task.channelId));
+            return;
+          }
+          if (schedule.notifyConnectorBindingId) {
+            this.pushAutomationSummaryToConnector({
+              bindingId: schedule.notifyConnectorBindingId,
+              explicitChatId: schedule.notifyExternalChatId,
+              header: `【定时任务汇报】${schedule.title}`,
+              body: finalText,
+            });
+          }
+        } else if (status === "failed" && schedule.notifyConnectorBindingId) {
+          this.pushAutomationSummaryToConnector({
+            bindingId: schedule.notifyConnectorBindingId,
+            explicitChatId: schedule.notifyExternalChatId,
+            header: `【定时任务异常】${schedule.title}`,
+            body: task.error || finalText || "执行失败，请在 Keyline 工作台查看详情。",
+          });
+        }
+      }
+      return;
+    }
+
+    // 2. Folder Watcher task: optional Feishu/DingTalk push
+    const reqId = this.store.background.taskRequestId(task.id);
+    const watcherMatch = reqId?.match(/^watcher:(watch:[^:]+):/);
+    if (watcherMatch && status === "completed") {
+      const watcherId = watcherMatch[1];
+      let watcher;
+      try {
+        watcher = this.store.background.watcher(watcherId);
+      } catch {
+        watcher = undefined;
+      }
+      if (watcher?.notifyConnectorBindingId) {
+        this.pushAutomationSummaryToConnector({
+          bindingId: watcher.notifyConnectorBindingId,
+          explicitChatId: watcher.notifyExternalChatId,
+          header: `【文件夹监听完成】${task.title}`,
+          body: finalText,
+        });
+      }
+    }
+  }
+
+  private pushAutomationSummaryToConnector(params: {
+    bindingId: string;
+    explicitChatId?: string;
+    header: string;
+    body: string;
+  }) {
+    const record = this.store.connectors.listPartnerConnectors().find((item) => item.binding.id === params.bindingId);
+    if (!record || !record.binding.enabled) return;
+    const links = this.store.connectors.listChannelLinksForAgent(record.binding.agentId, record.endpoint.platform);
+    const matchedLink = links.find((l) => l.endpointId === record.endpoint.id);
+    const externalChatId = params.explicitChatId?.trim()
+      || matchedLink?.externalChatId
+      || record.endpoint.config.ownerOpenIds?.[0]
+      || record.endpoint.config.ownerCanonicalIds?.[0];
+    if (!externalChatId) return;
+
+    const cleanBody = params.body.trim().slice(0, 3_600) || "已完成处理，可在 Keyline 工作台查看完整详情。";
+    const text = `${params.header}\n\n${cleanBody}`;
+    void this.connectors.sendViaEndpoint(
+      record.endpoint.id,
+      {
+        externalChatId,
+        ...(matchedLink?.sourceKind ? { sourceKind: matchedLink.sourceKind } : {}),
+      },
+      { text, format: "markdown" },
+    ).catch(() => {
+      // Best-effort external push; never crashes background runner
+    });
+  }
+
   close() {
     this.closed = true;
     clearImmediate(this.memoryJob);
@@ -5647,6 +6006,7 @@ export class AgentEngine {
       controller.abort();
     }
     this.quickRunControllers.clear();
+    this.folderWatchers.close();
     this.runtimeLifecycle.shutdown();
     this.connectors.close();
     this.orchestrator.close();

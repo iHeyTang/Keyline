@@ -1321,14 +1321,54 @@ export interface TaskScheduleInput {
   targetAgentId?: string;
   workflowMode?: ScheduleWorkflowMode;
   requireApprovalOnWrite?: boolean;
+  playbookId?: string;
+  notifyConnectorBindingId?: string;
+  notifyExternalChatId?: string;
+  onlyNotifyOnChange?: boolean;
 }
 
 export interface TaskSchedule extends TaskScheduleInput {
   id: string;
   enabled: boolean;
   nextAt?: number;
+  lastResultHash?: string;
+  lastSkippedUnchangedAt?: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface FolderWatcherInput {
+  orgId?: string;
+  title: string;
+  folderPath: string;
+  extensions?: string[];
+  promptTemplate: string;
+  playbookId?: string;
+  targetAgentId?: string;
+  channelId?: string;
+  notifyConnectorBindingId?: string;
+  notifyExternalChatId?: string;
+}
+
+export interface FolderWatcher extends FolderWatcherInput {
+  id: string;
+  enabled: boolean;
+  extensions: string[];
+  triggerCount: number;
+  lastTriggeredAt?: number;
+  lastFileName?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface VibeMicroToolDraft {
+  slug: string;
+  title: string;
+  description: string;
+  permissions: string[];
+  inputSchema: Record<string, unknown>;
+  code: string;
+  usedAi: boolean;
 }
 
 export interface ToolDefinition {

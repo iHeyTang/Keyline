@@ -1074,6 +1074,14 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "context_quick_run",
     "context_quick_abort",
     "workspace_fulltext_search",
+    "micro_tool_draft",
+    "micro_tool_publish",
+    "watcher_list",
+    "watcher_create",
+    "watcher_update",
+    "watcher_set_enabled",
+    "watcher_delete",
+    "watcher_scan_now",
 ];
 
 fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>) {
@@ -1244,6 +1252,8 @@ pub(crate) async fn agent_workspace_rpc(
             | "schedule_run_now"
             | "partner_architect_draft"
             | "context_quick_run"
+            | "micro_tool_draft"
+            | "watcher_scan_now"
     ) {
         if let Ok(connection) = ai::agent_connection(&window.app_handle()) {
             payload["connection"] = json!(connection);
