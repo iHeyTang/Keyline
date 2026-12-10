@@ -2260,18 +2260,37 @@ button.pp-list-row[aria-selected="true"],
   cursor: pointer;
 }
 
-/* Unified Quick Task Modal (Reuses AgentComposer with downward resource popover) */
-.pp-quick-task-modal {
-  width: min(580px, calc(100vw - 48px));
+/* Frameless Quick Task Composer Overlay (Floating AgentComposer directly over backdrop) */
+.pp-quick-task-modal.keyline-modal {
+  --keyline-modal-width: 580px;
+  inline-size: min(580px, calc(100vw - 48px));
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  background: transparent;
+  box-shadow: none;
   overflow: visible;
+  gap: 0;
+}
+
+.pp-quick-task-modal.keyline-modal[open] {
+  display: block;
 }
 
 .pp-quick-task-modal .keyline-modal-heading {
-  padding: 18px 20px 6px;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .pp-quick-task-modal .keyline-modal-body {
-  padding: 0 18px 18px;
+  padding: 0;
   overflow: visible;
 }
 
@@ -2281,21 +2300,31 @@ button.pp-list-row[aria-selected="true"],
   padding: 0;
 }
 
+.pp-quick-task-modal .pp-task-composer .agent-composer-notice {
+  margin: 0 0 8px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: var(--pp-surface-strong);
+  border: 1px solid var(--pp-hairline-strong);
+  box-shadow: var(--keyline-shadow-popover);
+}
+
 .pp-quick-task-modal .pp-task-composer .agent-composer-box {
-  border-radius: 11px;
-  border-color: var(--pp-hairline-strong);
-  background: var(--pp-paper-bg);
-  box-shadow: none;
-  transition: border-color 110ms ease;
+  padding: 10px 12px 10px;
+  border-radius: 16px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-surface-strong);
+  box-shadow: var(--keyline-shadow-popover), 0 18px 44px rgb(0 0 0 / 14%);
+  transition: border-color 110ms ease, box-shadow 140ms ease;
 }
 
 .pp-quick-task-modal .pp-task-composer .agent-composer-box:focus-within {
-  border-color: var(--keyline-text-primary);
+  border-color: color-mix(in srgb, var(--keyline-text-primary) 22%, var(--pp-hairline-strong));
 }
 
 .pp-quick-task-modal .pp-task-composer textarea {
-  min-height: 98px;
-  max-height: min(240px, 40vh);
+  min-height: 104px;
+  max-height: min(260px, 42vh);
 }
 
 .pp-quick-task-modal .pp-task-composer .agent-composer-attach {
