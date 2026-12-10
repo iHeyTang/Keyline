@@ -14,7 +14,12 @@ import type {
   QuickAction, QuickActionRunMode, Run, RuntimeProviderRecord, Snapshot, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
-import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
+import type { ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
+import {
+  formatExternalChannelBadge,
+  resolveExternalMessageDisplay,
+  type ExternalOriginScopeKind,
+} from "../shared/external-message-origin";
 import {
   computeStartsAtFromDraft,
   defaultScheduleDraftTiming,
@@ -128,6 +133,7 @@ interface WorkspaceBundle {
   schedules?: TaskSchedule[];
   watchers?: FolderWatcher[];
   connectors?: PartnerConnectorRecord[];
+  externalChannelLinks?: ExternalChannelLink[];
   tools?: ToolRegistryRecord[];
   activity?: ActivityFeedItem[];
   documents?: MatterDocument[];
@@ -261,6 +267,38 @@ function starterPromptsFor(agent?: AgentProfile): string[] {
         "介绍一下你可以帮我处理哪些日常任务",
       ];
   }
+}
+
+function ExternalOriginGlyph({ scopeKind }: { scopeKind: ExternalOriginScopeKind }) {
+  if (scopeKind === "group") {
+    return (
+      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="6" cy="5.5" r="2.2" />
+        <path d="M2.2 13c.4-2.1 1.9-3.3 3.8-3.3s3.4 1.2 3.8 3.3" />
+        <circle cx="11.2" cy="6.2" r="1.7" />
+        <path d="M10.8 10c1.4.2 2.5 1.1 2.9 2.7" />
+      </svg>
+    );
+  }
+  if (scopeKind === "relay") {
+    return (
+      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2.5 8h9.5M8.8 4.8 12 8l-3.2 3.2" />
+      </svg>
+    );
+  }
+  if (scopeKind === "forum") {
+    return (
+      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M6.2 2.8 4.8 13.2M11.2 2.8 9.8 13.2M3 6.2h10.2M2.4 10h10.2" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 4.2a1.7 1.7 0 0 1 1.7-1.7h6.6A1.7 1.7 0 0 1 13 4.2v4.9a1.7 1.7 0 0 1-1.7 1.7H7.2L4.2 13.3v-2.5H4.7A1.7 1.7 0 0 1 3 9.1V4.2Z" />
+    </svg>
+  );
 }
 
 function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
@@ -2066,6 +2104,17 @@ export function AgentWorkspaceWindow({
     () => topicChannels.filter((ch) => ch.id.startsWith("ext:")),
     [topicChannels],
   );
+  const externalChannelLinksById = useMemo(
+    () => new Map((bundle?.externalChannelLinks ?? []).map((link) => [link.channelId, link])),
+    [bundle?.externalChannelLinks],
+  );
+  const currentExternalLink = currentChannel ? externalChannelLinksById.get(currentChannel.id) : undefined;
+  const currentExternalHeaderBadge = useMemo(
+    () => (currentChannel && currentChannel.id.startsWith("ext:")
+      ? formatExternalChannelBadge(currentChannel, currentExternalLink)
+      : null),
+    [currentChannel, currentExternalLink],
+  );
   const localTopicChannels = useMemo(
     () => topicChannels.filter((ch) => !ch.id.startsWith("ext:")),
     [topicChannels],
@@ -2708,10 +2757,24 @@ export function AgentWorkspaceWindow({
                   label="伙伴列表"
                 />
               )}
-              title={currentChannel && isTopicChannel(currentChannel)
-                ? currentChannel.title
-                : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
-              badge={currentChannel && isTopicChannel(currentChannel) && primaryAgent ? (
+              title={currentExternalHeaderBadge
+                ? currentExternalHeaderBadge.cleanTitle
+                : currentChannel && isTopicChannel(currentChannel)
+                  ? currentChannel.title
+                  : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
+              badge={currentExternalHeaderBadge ? (
+                <span className="pp-header-badge-group">
+                  <span
+                    className="pp-origin-pill"
+                    data-platform={currentExternalHeaderBadge.platformKey}
+                    data-scope={currentExternalHeaderBadge.scopeKind}
+                  >
+                    <ExternalOriginGlyph scopeKind={currentExternalHeaderBadge.scopeKind} />
+                    <span>{`${currentExternalHeaderBadge.platformLabel}${currentExternalHeaderBadge.scopeTag}`}</span>
+                  </span>
+                  {primaryAgent && <span className="pp-phase-pill">{primaryAgent.name}</span>}
+                </span>
+              ) : currentChannel && isTopicChannel(currentChannel) && primaryAgent ? (
                 <span className="pp-phase-pill">{primaryAgent.name}</span>
               ) : undefined}
               actions={(
@@ -2998,13 +3061,7 @@ export function AgentWorkspaceWindow({
                       {externalChannels.map((ch) => {
                         const isSelected = !isConfigOpen && isTopicSelected(currentChannel, ch.id);
                         const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
-                        const platTag = ch.id.startsWith("ext:feishu:")
-                          ? "飞书"
-                          : ch.id.startsWith("ext:dingtalk:")
-                            ? "钉钉"
-                            : ch.id.startsWith("ext:reddit:")
-                              ? "Reddit"
-                              : "外部";
+                        const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
                         return (
                           <div key={ch.id} className="pp-conv-row-wrap">
                             <button
@@ -3017,14 +3074,21 @@ export function AgentWorkspaceWindow({
                               }}
                             >
                               <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                                <span>{platTag.slice(0, 2)}</span>
+                                <span>{extInfo.platformLabel.slice(0, 2)}</span>
                               </span>
                               <span className="pp-conv-copy">
                                 <span className="pp-conv-top">
-                                  <span className="pp-conv-name">{ch.title}</span>
+                                  <span className="pp-conv-name">{extInfo.cleanTitle}</span>
+                                  <span
+                                    className="pp-conv-scope-tag"
+                                    data-platform={extInfo.platformKey}
+                                    data-scope={extInfo.scopeKind}
+                                  >
+                                    {extInfo.scopeTag}
+                                  </span>
                                 </span>
                                 <span className="pp-conv-sub">
-                                  {chAgent ? `${platTag} · ${chAgent.name}` : `${platTag} 独立对话`}
+                                  {chAgent ? `${extInfo.platformLabel} · ${chAgent.name}` : `${extInfo.platformLabel} 独立对话`}
                                 </span>
                               </span>
                             </button>
@@ -3219,51 +3283,86 @@ export function AgentWorkspaceWindow({
                           || (run.cliLogCount ?? 0) > 0;
                         return (
                           <div key={run.id} className="agent-turn pp-paperclip-turn">
-                            {prompts.map((msg) => (
-                              <article key={msg.id} className="pp-user-msg-wrap" aria-label="你">
-                                <div className="pp-chat-user-bubble">
-                                  {msg.text && <p className="pp-user-bubble-text">{msg.text}</p>}
-                                  {Boolean(msg.attachments?.length) && (
-                                    <div className="pp-user-bubble-atts">
-                                      {msg.attachments.map((att) => <span key={att.id}>{att.name}</span>)}
-                                    </div>
-                                  )}
-                                </div>
-                                <div className="pp-user-foot">
-                                  {msg.text.trim() && (
-                                    <div className="pp-user-actions">
-                                      <button
-                                        type="button"
-                                        className="pp-msg-action-btn pp-msg-icon-btn"
-                                        data-copied={copiedMsgId === msg.id || undefined}
-                                        aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
-                                        title={copiedMsgId === msg.id ? "已复制" : "复制"}
-                                        onClick={() => { void handleCopyMessage(msg.id, msg.text); }}
+                            {prompts.map((msg) => {
+                              const display = resolveExternalMessageDisplay(msg, currentExternalLink);
+                              const originBadge = display.badge;
+                              const cleanBody = display.bodyText;
+                              return (
+                                <article
+                                  key={msg.id}
+                                  className="pp-user-msg-wrap"
+                                  aria-label={originBadge ? `${originBadge.scopeLabel}${originBadge.senderLabel ? ` · ${originBadge.senderLabel}` : ""}` : "你"}
+                                >
+                                  {originBadge && (
+                                    <div className="pp-user-origin-row" title={originBadge.tooltip}>
+                                      <span
+                                        className="pp-origin-pill"
+                                        data-platform={originBadge.platformKey}
+                                        data-scope={originBadge.scopeKind}
                                       >
-                                        <CopyActionIcon copied={copiedMsgId === msg.id} />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="pp-msg-action-btn pp-msg-icon-btn"
-                                        aria-label="存为常用流程"
-                                        title="存为常用流程（/指令）"
-                                        onClick={() => openSavePlaybookEditor(
-                                          msg.text.trim().split(/\r?\n/)[0]?.slice(0, 24) || "常用流程",
-                                          msg.text.trim(),
-                                          primaryAgent?.id,
-                                          "chat",
+                                        <ExternalOriginGlyph scopeKind={originBadge.scopeKind} />
+                                        <span>{originBadge.scopeLabel}</span>
+                                        {originBadge.chatName && (
+                                          <>
+                                            <span className="pp-origin-sep" aria-hidden="true">·</span>
+                                            <span className="pp-origin-chat">{originBadge.chatName}</span>
+                                          </>
                                         )}
-                                      >
-                                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                          <path d="M8.8 2.2 4.3 8.6h3.5l-.6 5.2 4.5-6.4H8.2l.6-5.2Z" />
-                                        </svg>
-                                      </button>
+                                      </span>
+                                      {originBadge.senderLabel && (
+                                        <span className="pp-origin-sender">{originBadge.senderLabel}</span>
+                                      )}
                                     </div>
                                   )}
-                                  <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
-                                </div>
-                              </article>
-                            ))}
+                                  {originBadge?.handoffSummary && (
+                                    <div className="pp-origin-handoff">
+                                      交接摘要：{originBadge.handoffSummary}
+                                    </div>
+                                  )}
+                                  <div className="pp-chat-user-bubble">
+                                    {cleanBody && <p className="pp-user-bubble-text">{cleanBody}</p>}
+                                    {Boolean(msg.attachments?.length) && (
+                                      <div className="pp-user-bubble-atts">
+                                        {msg.attachments.map((att) => <span key={att.id}>{att.name}</span>)}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="pp-user-foot">
+                                    {cleanBody.trim() && (
+                                      <div className="pp-user-actions">
+                                        <button
+                                          type="button"
+                                          className="pp-msg-action-btn pp-msg-icon-btn"
+                                          data-copied={copiedMsgId === msg.id || undefined}
+                                          aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
+                                          title={copiedMsgId === msg.id ? "已复制" : "复制"}
+                                          onClick={() => { void handleCopyMessage(msg.id, cleanBody); }}
+                                        >
+                                          <CopyActionIcon copied={copiedMsgId === msg.id} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="pp-msg-action-btn pp-msg-icon-btn"
+                                          aria-label="存为常用流程"
+                                          title="存为常用流程（/指令）"
+                                          onClick={() => openSavePlaybookEditor(
+                                            cleanBody.trim().split(/\r?\n/)[0]?.slice(0, 24) || "常用流程",
+                                            cleanBody.trim(),
+                                            primaryAgent?.id,
+                                            "chat",
+                                          )}
+                                        >
+                                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="M8.8 2.2 4.3 8.6h3.5l-.6 5.2 4.5-6.4H8.2l.6-5.2Z" />
+                                          </svg>
+                                        </button>
+                                      </div>
+                                    )}
+                                    <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
+                                  </div>
+                                </article>
+                              );
+                            })}
 
                             {hasAssistantTurn && (
                               <div className="agent-reply pp-assistant-turn" aria-label={runAgent?.name ?? "智能体"}>

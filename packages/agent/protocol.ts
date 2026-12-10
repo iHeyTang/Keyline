@@ -1,3 +1,5 @@
+import type { ConnectorPlatform, ConnectorSourceKind } from "./connectors/types.ts";
+
 export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 32 * 1024;
 export const MAX_ARTIFACT_READ_BYTES = 1024 * 1024;
@@ -934,6 +936,20 @@ export interface ExtensionHandoff {
   image?: Artifact;
 }
 
+export interface MessageExternalOrigin {
+  platform: ConnectorPlatform;
+  platformLabel: string;
+  sourceKind: ConnectorSourceKind;
+  chatTitle?: string;
+  senderName?: string;
+  senderId?: string;
+  isOwner?: boolean;
+  relayFromAgentName?: string;
+  relayHop?: number;
+  relayMaxHops?: number;
+  handoffSummary?: string;
+}
+
 export interface ConversationMessage {
   id: string;
   runId: string;
@@ -946,6 +962,7 @@ export interface ConversationMessage {
   senderType?: "user" | "agent" | "system";
   senderAgentId?: string;
   mentions?: string[];
+  externalOrigin?: MessageExternalOrigin;
 }
 
 export interface MessageReference {
@@ -1399,6 +1416,7 @@ export interface Send {
   channelId?: string;
   agentId?: string;
   mentions?: string[];
+  externalOrigin?: MessageExternalOrigin;
 }
 
 export interface SendReceipt {

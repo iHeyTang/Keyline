@@ -22,7 +22,7 @@ import { CAPABILITY_FOCUSES, CAPABILITY_REPLY_GUIDANCE, KEYLINE_PRODUCT_CONTEXT,
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterPhase, type McpServerInput, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterPhase, type McpServerInput, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
@@ -114,6 +114,7 @@ interface ExternalRunMeta {
   externalLink?: ExternalChannelLink;
   relayContext?: RelayRuntimeContext;
   sameGroupPeers?: SameGroupPeerInfo[];
+  senderLabel?: string;
   rootHumanMessageId?: string;
   alreadySentExternally?: boolean;
   resolveDone?: (outcome: { replyText?: string; alreadySentExternally?: boolean }) => void;
@@ -1252,6 +1253,7 @@ export class AgentEngine {
           schedules: this.store.listTaskSchedules(undefined, orgScope),
           watchers: this.store.background.listWatchers(orgScope),
           connectors: this.store.connectors.listPartnerConnectors(),
+          externalChannelLinks: this.store.connectors.listChannelLinksByChannelIds(channels.map((c) => c.id)),
           activity: this.store.workspace.listActivityFeed(40, orgScope),
           tools: this.store.workspace.listTools(),
           documents: hasActiveChannel
@@ -2538,12 +2540,31 @@ export class AgentEngine {
 
     const platName = platformDisplayName(payload.event.platform);
     const senderLabel = payload.event.senderName || payload.event.senderOpenId || "外部用户";
-    const prefix = payload.relayContext
-      ? `[${platName} 群内接力 · 来自伙伴「${payload.relayContext.fromAgentName}」· 第 ${payload.relayContext.hopCount}/${payload.relayContext.maxHops} 跳]`
-      : `[${platName} · ${payload.channelLink.externalTitle} · 发送者: ${senderLabel}]`;
-    const body = payload.relayContext?.handoffSummary
-      ? `${prefix}\n交接摘要：${payload.relayContext.handoffSummary}\n\n${payload.event.text}`
-      : `${prefix}\n${payload.event.text}`;
+    const cleanChatTitle = payload.channelLink.externalTitle
+      .replace(/^\[(?:飞书|钉钉|Reddit|Lark|Feishu|DingTalk)\]\s*/i, "")
+      .trim();
+    const externalOrigin: MessageExternalOrigin = {
+      platform: payload.event.platform,
+      platformLabel: platName,
+      sourceKind: payload.channelLink.sourceKind,
+      ...(cleanChatTitle ? { chatTitle: cleanChatTitle } : {}),
+      ...(payload.event.senderName?.trim() ? { senderName: payload.event.senderName.trim() } : {}),
+      ...(payload.event.senderOpenId || payload.event.senderCanonicalId
+        ? { senderId: payload.event.senderOpenId || payload.event.senderCanonicalId }
+        : {}),
+      isOwner: payload.channelLink.trustScope === "owner" || payload.channelLink.sourceKind === "owner_dm",
+      ...(payload.relayContext
+        ? {
+            relayFromAgentName: payload.relayContext.fromAgentName,
+            relayHop: payload.relayContext.hopCount,
+            relayMaxHops: payload.relayContext.maxHops,
+            ...(payload.relayContext.handoffSummary ? { handoffSummary: payload.relayContext.handoffSummary } : {}),
+          }
+        : {}),
+    };
+    const body = payload.event.text.trim()
+      ? payload.event.text
+      : (payload.relayContext?.handoffSummary ?? "");
 
     return new Promise<{ replyText?: string; alreadySentExternally?: boolean }>((resolveDone) => {
       const meta: ExternalRunMeta = {
@@ -2551,6 +2572,7 @@ export class AgentEngine {
         externalLink: payload.channelLink,
         relayContext: payload.relayContext,
         sameGroupPeers: payload.sameGroupPeers,
+        senderLabel,
         rootHumanMessageId: payload.relayContext?.rootHumanMessageId ?? payload.event.externalMessageId ?? payload.event.externalEventId,
         resolveDone,
       };
@@ -2561,6 +2583,7 @@ export class AgentEngine {
           text: boundText(body, MAX_TEXT_BYTES),
           channelId: payload.channelId,
           agentId: payload.agentId,
+          externalOrigin,
           connection: connection ?? {
             provider: "openai",
             model: "external-runtime",
@@ -2583,6 +2606,8 @@ export class AgentEngine {
     const platName = platformDisplayName(link.platform);
     const lines: string[] = [
       `【当前外部平台对话上下文】你正在通过「${platName}」外部连接在独立对话「${link.externalTitle}」(${link.sourceKind}, trustScope=${extMeta.trustScope}) 中响应消息。`,
+      ...(extMeta.senderLabel ? [`- 本条消息发送者：${extMeta.senderLabel}`] : []),
+      ...(extMeta.relayContext?.handoffSummary ? [`- 伙伴交接摘要：${extMeta.relayContext.handoffSummary}`] : []),
       "- 本渠道与你的 Keyline 桌面端及其他平台对话上下文相互独立，但共享长期记忆；如需查询其他渠道的历史聊天记录，请调用 `partner_list_channel_threads` / `partner_search_channel_history`。",
     ];
     if (extMeta.trustScope !== "owner") {

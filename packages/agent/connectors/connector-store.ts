@@ -565,6 +565,18 @@ export class ConnectorStore {
     return rows.map((r) => this.rowToChannelLink(r));
   }
 
+  listChannelLinksByChannelIds(channelIds: string[]): ExternalChannelLink[] {
+    const clean = [...new Set(channelIds.map((id) => id.trim()).filter(Boolean))];
+    if (clean.length === 0) return [];
+    const placeholders = clean.map(() => "?").join(",");
+    const rows = this.db.prepare(`
+      SELECT * FROM external_channel_links
+      WHERE channel_id IN (${placeholders})
+      ORDER BY last_message_at DESC
+    `).all(...clean) as Record<string, unknown>[];
+    return rows.map((r) => this.rowToChannelLink(r));
+  }
+
   upsertChannelLink(input: {
     channelId: string;
     agentId: string;
