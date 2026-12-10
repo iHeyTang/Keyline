@@ -6,19 +6,28 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
-  AgentProfile, ApprovalRequest, Channel, RuntimeProviderRecord, ToolRegistryRecord,
+  AgentProfile, ApprovalRequest, Channel, QuickAction, RuntimeProviderRecord, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import {
   findTrailingMentionQuery,
   matchAgentMentionQuery,
   resolveMentionToken,
 } from "../../packages/agent/agent-mention.ts";
+import {
+  applyPlaybookVariables,
+  extractPlaybookVariables,
+  matchPlaybookQuery,
+  playbookSlashLabel,
+} from "../../packages/agent/composer-commands.ts";
 import { getClipboardImage } from "../shared/clipboard-image";
 import { loadRegisteredExtensions, matchExtensionInput, openExtensionWithInput } from "../extensions/registry";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -29,12 +38,15 @@ import "./launcher.css";
 const DEFAULT_AGENT_ID = "agent:general";
 const DEFAULT_CHANNEL_ID = "channel:general";
 
+type DispatchMode = "task" | "peek" | "chat";
+
 interface DispatchOverview {
   channels: Channel[];
   agents: AgentProfile[];
   secretaryAgentId?: string;
   providers: RuntimeProviderRecord[];
   approvals: ApprovalRequest[];
+  quickActions?: QuickAction[];
   tools?: ToolRegistryRecord[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
 }
@@ -50,16 +62,64 @@ interface MentionOption {
   channelId?: string;
 }
 
-interface DrawerSnapshot {
-  kind: "partners" | "tools";
-  mentions: MentionOption[];
-  tools: ToolRegistryRecord[];
-  state: "open" | "closing";
+interface LauncherAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  base64: string;
+  isImage: boolean;
+  textExcerpt?: string;
+  truncated?: boolean;
+  previewUrl?: string;
+  source: "screenshot" | "paste" | "drop";
 }
 
-interface AttachmentSnapshot {
-  image: File;
-  source: "screenshot" | "paste" | null;
+interface DroppedFilePayload {
+  name: string;
+  mime: string;
+  size: number;
+  base64: string;
+  isImage: boolean;
+  textExcerpt?: string;
+  truncated?: boolean;
+}
+
+interface QuickStreamEvent {
+  streamId: string;
+  actionId?: string;
+  type: "delta" | "done" | "error" | "aborted";
+  delta?: string;
+  text?: string;
+  error?: string;
+}
+
+interface QuickPeekState {
+  streamId: string;
+  title: string;
+  actionId: string;
+  prompt: string;
+  status: "running" | "streaming" | "done" | "error";
+  output: string;
+  history: Array<{ role: "user" | "assistant"; content: string }>;
+  copied?: boolean;
+  savedNote?: boolean;
+}
+
+interface QuickChipSpec {
+  id: string;
+  label: string;
+  actionId: string;
+  kind: "peek" | "save_note";
+}
+
+type DrawerKind = "partners" | "playbooks" | "tools";
+
+interface DrawerSnapshot {
+  kind: DrawerKind;
+  mentions: MentionOption[];
+  playbooks: QuickAction[];
+  tools: ToolRegistryRecord[];
   state: "open" | "closing";
 }
 
@@ -70,10 +130,14 @@ interface HighlightMetrics {
   animate: boolean;
 }
 
+const MAX_ATTACHMENTS = 6;
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 const COMPACT_HEIGHT = 110;
-const ATTACHMENT_EXTRA_HEIGHT = 54;
-const MAX_EXPANDED_HEIGHT = 356;
+const SINGLE_IMAGE_EXTRA_HEIGHT = 92;
+const MULTI_FILES_EXTRA_HEIGHT = 86;
+const QUICK_PEEK_EXTRA_HEIGHT = 276;
+const PLAYBOOK_VARS_EXTRA_HEIGHT = 188;
+const MAX_EXPANDED_HEIGHT = 472;
 const DRAWER_CLOSE_MS = 200;
 
 function toBase64(buffer: ArrayBuffer) {
@@ -85,81 +149,112 @@ function toBase64(buffer: ArrayBuffer) {
   return btoa(text);
 }
 
-function ImageAttachmentBar({
-  image,
-  source,
-  state,
-  onRemove,
-}: {
-  image: File;
-  source: "screenshot" | "paste" | null;
-  state: "open" | "closing";
-  onRemove: () => void;
-}) {
-  const [url, setUrl] = useState("");
-  useEffect(() => {
-    const next = URL.createObjectURL(image);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [image]);
+function formatBytesCompact(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
-  const hint = source === "screenshot"
-    ? "已写入剪贴板 · 可直接提问，或按 Esc 去别处粘贴"
-    : "已附带图片 · 回车即可发送给伙伴";
+async function fileToAttachment(file: File, source: "paste" | "drop"): Promise<LauncherAttachment> {
+  const buf = await file.arrayBuffer();
+  const base64 = toBase64(buf);
+  const mime = file.type || (/\.(png|jpe?g|gif|webp)$/i.test(file.name) ? "image/png" : "application/octet-stream");
+  const isImage = /^image\/(png|jpeg|gif|webp)$/i.test(mime);
+  let textExcerpt: string | undefined;
+  let truncated = false;
+  if (!isImage && buf.byteLength <= 256 * 1024) {
+    const view = new Uint8Array(buf);
+    let hasNul = false;
+    for (let i = 0; i < Math.min(view.length, 4096); i += 1) {
+      if (view[i] === 0) {
+        hasNul = true;
+        break;
+      }
+    }
+    if (!hasNul) {
+      try {
+        const decoded = new TextDecoder("utf-8", { fatal: true }).decode(view);
+        textExcerpt = decoded.slice(0, 14_000);
+        truncated = decoded.length > 14_000;
+      } catch { /* binary */ }
+    }
+  }
+  return {
+    id: crypto.randomUUID(),
+    name: file.name || (isImage ? "image.png" : "file"),
+    mime,
+    size: buf.byteLength,
+    base64,
+    isImage,
+    textExcerpt,
+    truncated,
+    previewUrl: isImage ? `data:${mime};base64,${base64}` : undefined,
+    source,
+  };
+}
 
-  return (
-    <div className="dispatch-attachment-bar" data-state={state}>
-      <div className="dispatch-attachment-thumb">
-        {url ? <img src={url} alt="" draggable={false} /> : <span>图</span>}
-      </div>
-      <div className="dispatch-attachment-meta">
-        <span className="dispatch-attachment-name">{image.name || "screenshot.png"}</span>
-        <span className="dispatch-attachment-hint">{hint}</span>
-      </div>
-      <button
-        type="button"
-        className="dispatch-attachment-remove"
-        title="移除图片 (Backspace)"
-        aria-label="移除图片"
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={onRemove}
-      >
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-          <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
-        </svg>
-      </button>
-    </div>
-  );
+function droppedToAttachment(item: DroppedFilePayload): LauncherAttachment {
+  return {
+    id: crypto.randomUUID(),
+    name: item.name,
+    mime: item.mime,
+    size: item.size,
+    base64: item.base64,
+    isImage: item.isImage,
+    textExcerpt: item.textExcerpt,
+    truncated: item.truncated,
+    previewUrl: item.isImage ? `data:${item.mime};base64,${item.base64}` : undefined,
+    source: "drop",
+  };
 }
 
 export function Launcher() {
   const [text, setText] = useState("");
-  const [image, setImage] = useState<File>();
-  const [imageSource, setImageSource] = useState<"screenshot" | "paste" | null>(null);
-  const [mode, setMode] = useState<"task" | "chat">("task");
+  const [attachments, setAttachments] = useState<LauncherAttachment[]>([]);
+  const [mode, setMode] = useState<DispatchMode>("task");
   const [overview, setOverview] = useState<DispatchOverview | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<{ agentId?: string; channelId?: string; label?: string }>({});
   const [manualPickerOpen, setManualPickerOpen] = useState(false);
   const [mentionIdx, setMentionIdx] = useState(0);
+  const [playbookIdx, setPlaybookIdx] = useState(0);
   const [toolIdx, setToolIdx] = useState(-1);
   const [busy, setBusy] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [quickPeek, setQuickPeek] = useState<QuickPeekState | null>(null);
+  const [pendingPlaybookVars, setPendingPlaybookVars] = useState<{
+    playbook: QuickAction;
+    vars: string[];
+    values: Record<string, string>;
+    trailingBody: string;
+  } | null>(null);
 
   const [renderedDrawer, setRenderedDrawer] = useState<DrawerSnapshot | null>(null);
-  const [renderedAttachment, setRenderedAttachment] = useState<AttachmentSnapshot | null>(null);
   const [highlight, setHighlight] = useState<HighlightMetrics>({ top: 0, height: 0, visible: false, animate: false });
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const peekBodyRef = useRef<HTMLDivElement>(null);
   const textRef = useRef(text);
   textRef.current = text;
+  const activeStreamIdRef = useRef<string | null>(null);
   const rowRefs = useRef<(HTMLElement | null)[]>([]);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const keyboardNavRef = useRef(false);
-  const prevHighlightDrawerKindRef = useRef<"partners" | "tools" | null>(null);
+  const prevHighlightDrawerKindRef = useRef<DrawerKind | null>(null);
   const lastTargetHeightRef = useRef<number | null>(null);
   const animateResizeReadyRef = useRef(false);
   const launcherIme = useImeCompositionGuard();
   const mac = navigator.platform.startsWith("Mac");
+
+  const abortQuickPeekStream = useCallback(() => {
+    const sid = activeStreamIdRef.current;
+    if (!sid) return;
+    activeStreamIdRef.current = null;
+    void invoke("agent_workspace_rpc", {
+      method: "context_quick_abort",
+      args: { streamId: sid },
+    }).catch(() => {});
+  }, []);
 
   const voice = useVoiceDictation({
     getCurrentText: () => textRef.current,
@@ -210,22 +305,71 @@ export function Launcher() {
     } catch { /* non-fatal */ }
   }, []);
 
+  // Native Tauri file drag-and-drop into Launcher
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    let unlisten: UnlistenFn | undefined;
+    void getCurrentWindow()
+      .onDragDropEvent((event) => {
+        if (!active) return;
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          setDragActive(true);
+        } else if (payload.type === "leave") {
+          setDragActive(false);
+        } else if (payload.type === "drop") {
+          setDragActive(false);
+          const paths = payload.paths ?? [];
+          if (!paths.length) return;
+          void invoke<DroppedFilePayload[]>("read_dropped_files", { paths })
+            .then((loaded) => {
+              if (!active || !Array.isArray(loaded) || loaded.length === 0) return;
+              const items = loaded.map(droppedToAttachment);
+              setAttachments((prev) => [...prev, ...items].slice(0, MAX_ATTACHMENTS));
+              setFeedback(null);
+              requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+            })
+            .catch((err: unknown) => {
+              if (!active) return;
+              setFeedback({ tone: "error", text: typeof err === "string" ? err : "无法读取拖入的文件。" });
+            });
+        }
+      })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (!isTauri()) return;
     let mounted = true;
     const listeners: UnlistenFn[] = [];
-    const decodeShotFile = (shot: { name: string; mimeType: string; base64: string }): File => {
-      const bin = atob(shot.base64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-      return new File([bytes], shot.name || "screenshot.png", { type: shot.mimeType || "image/png" });
+    const shotToAttachment = (shot: { name: string; mimeType: string; base64: string }): LauncherAttachment => {
+      const mime = shot.mimeType || "image/png";
+      return {
+        id: crypto.randomUUID(),
+        name: shot.name || "screenshot.png",
+        mime,
+        size: Math.floor((shot.base64.length * 3) / 4),
+        base64: shot.base64,
+        isImage: true,
+        previewUrl: `data:${mime};base64,${shot.base64}`,
+        source: "screenshot",
+      };
     };
     const consumePendingScreenshot = () => {
       void invoke<{ name: string; mimeType: string; base64: string } | null>("take_pending_screenshot")
         .then((shot) => {
           if (!mounted || !shot?.base64) return;
-          setImage(decodeShotFile(shot));
-          setImageSource("screenshot");
+          setAttachments([shotToAttachment(shot)]);
+          setQuickPeek(null);
           setFeedback(null);
           requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
         })
@@ -233,18 +377,21 @@ export function Launcher() {
     };
     const resetBar = () => {
       if (!mounted) return;
+      abortQuickPeekStream();
       animateResizeReadyRef.current = false;
       lastTargetHeightRef.current = null;
       lastPointerRef.current = null;
       keyboardNavRef.current = false;
       setText("");
-      setImage(undefined);
-      setImageSource(null);
-      setRenderedAttachment(null);
+      setAttachments([]);
       setRenderedDrawer(null);
       setSelectedTarget({});
       setManualPickerOpen(false);
+      setPendingPlaybookVars(null);
+      setQuickPeek(null);
+      setDragActive(false);
       setMentionIdx(0);
+      setPlaybookIdx(0);
       setToolIdx(-1);
       setFeedback(null);
       setBusy(false);
@@ -258,12 +405,44 @@ export function Launcher() {
       listen<{ name: string; mimeType: string; base64: string }>("launcher-screenshot-captured", ({ payload }) => {
         if (!mounted || !payload?.base64) return;
         void invoke("take_pending_screenshot").catch(() => {});
-        setImage(decodeShotFile(payload));
-        setImageSource("screenshot");
+        abortQuickPeekStream();
+        setAttachments([shotToAttachment(payload)]);
+        setQuickPeek(null);
         setFeedback(null);
         requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
       }).then(keep),
       listen("agent-event", () => { void refreshOverview(); }).then(keep),
+      listen<QuickStreamEvent>("quick-stream", ({ payload }) => {
+        if (!mounted || !payload?.streamId || payload.streamId !== activeStreamIdRef.current) return;
+        if (payload.type === "delta" && typeof payload.text === "string") {
+          setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
+            ? { ...prev, status: "streaming", output: payload.text!, copied: false, savedNote: false }
+            : prev));
+          requestAnimationFrame(() => {
+            const el = peekBodyRef.current;
+            if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 96) {
+              el.scrollTop = el.scrollHeight;
+            }
+          });
+        } else if (payload.type === "done" && typeof payload.text === "string") {
+          activeStreamIdRef.current = null;
+          setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
+            ? { ...prev, status: "done", output: payload.text!.trim() || prev.output || "未生成可用内容。" }
+            : prev));
+        } else if (payload.type === "aborted") {
+          activeStreamIdRef.current = null;
+          setQuickPeek((prev) => {
+            if (!prev || prev.streamId !== payload.streamId) return prev;
+            const partial = payload.text?.trim() || prev.output;
+            return partial ? { ...prev, status: "done", output: partial } : null;
+          });
+        } else if (payload.type === "error") {
+          activeStreamIdRef.current = null;
+          setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
+            ? { ...prev, status: "error", output: payload.error || "快答失败，请重试。" }
+            : prev));
+        }
+      }).then(keep),
     ]).then(() => {
       if (mounted) {
         void refreshOverview();
@@ -273,9 +452,10 @@ export function Launcher() {
     }).catch(() => {});
     return () => {
       mounted = false;
+      abortQuickPeekStream();
       listeners.forEach((fn) => fn());
     };
-  }, [refreshOverview]);
+  }, [abortQuickPeekStream, refreshOverview]);
 
   const activeAgents = useMemo(
     () => (overview?.agents ?? []).filter((a) => !a.archived),
@@ -341,11 +521,36 @@ export function Launcher() {
 
   const pickerOpen = (mentionQuery !== null || manualPickerOpen) && mentionOptions.length > 0;
 
+  // Match /Playbooks when user types leading "/"
+  const slashMatch = useMemo(() => {
+    if (pickerOpen || pendingPlaybookVars) return null;
+    const m = text.match(/^\/([^\s]*)(?:\s+([\s\S]*))?$/u);
+    if (!m) return null;
+    return { query: m[1] ?? "", trailing: (m[2] ?? "").trim() };
+  }, [pickerOpen, pendingPlaybookVars, text]);
+
+  const playbookMatches = useMemo<QuickAction[]>(() => {
+    if (!slashMatch) return [];
+    const candidates = (overview?.quickActions ?? []).filter(
+      (qa) => qa.kind === "agent_prompt" && qa.showInLauncher !== false && Boolean(qa.promptTemplate?.trim()),
+    );
+    return candidates
+      .map((pb) => ({ pb, rank: matchPlaybookQuery(pb, slashMatch.query) }))
+      .filter((item) => item.rank < Infinity)
+      .sort((a, b) => a.rank - b.rank || a.pb.sortOrder - b.pb.sortOrder)
+      .slice(0, 6)
+      .map((item) => item.pb);
+  }, [overview?.quickActions, slashMatch]);
+
+  const playbooksDrawerOpen = Boolean(slashMatch && playbookMatches.length > 0 && !slashMatch.trailing);
+
   // Match Dual-Use Micro-Tools when user types a short tool keyword
   const toolMatches = useMemo<ToolRegistryRecord[]>(() => {
-    if (pickerOpen || selectedTarget.agentId || selectedTarget.channelId || image) return [];
+    if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || quickPeek || selectedTarget.agentId || selectedTarget.channelId || attachments.length > 0) {
+      return [];
+    }
     const q = text.trim().toLowerCase();
-    if (!q || q.startsWith("@") || q.length > 36) return [];
+    if (!q || q.startsWith("@") || q.startsWith("/") || q.length > 36) return [];
     const candidates = (overview?.tools ?? []).filter((tool) => tool.enabled && tool.showInLauncher);
     const scored: { tool: ToolRegistryRecord; rank: number }[] = [];
     for (const tool of candidates) {
@@ -362,14 +567,38 @@ export function Launcher() {
     }
     scored.sort((a, b) => a.rank - b.rank || (b.tool.humanRunCount + b.tool.agentRunCount) - (a.tool.humanRunCount + a.tool.agentRunCount));
     return scored.slice(0, 4).map((item) => item.tool);
-  }, [pickerOpen, selectedTarget.agentId, selectedTarget.channelId, image, text, overview?.tools]);
+  }, [pickerOpen, playbooksDrawerOpen, pendingPlaybookVars, quickPeek, selectedTarget.agentId, selectedTarget.channelId, attachments.length, text, overview?.tools]);
 
-  const toolsStripOpen = !pickerOpen && toolMatches.length > 0;
+  const toolsStripOpen = !pickerOpen && !playbooksDrawerOpen && toolMatches.length > 0;
+
+  // Zero-typing chips for screenshot / image / dropped files
+  const attachmentChips = useMemo<QuickChipSpec[]>(() => {
+    if (attachments.length === 0 || quickPeek || pendingPlaybookVars) return [];
+    const hasOnlyImages = attachments.every((a) => a.isImage);
+    if (hasOnlyImages) {
+      return [
+        { id: "ocr", label: "提取文字", actionId: "ocr_image", kind: "peek" },
+        { id: "translate-img", label: "翻译图文", actionId: "translate_image", kind: "peek" },
+        { id: "explain-img", label: "解释报错/界面", actionId: "explain_image", kind: "peek" },
+        { id: "save-note", label: "存入笔记", actionId: "save_note", kind: "save_note" },
+      ];
+    }
+    return [
+      { id: "sum-file", label: "总结文件", actionId: "summarize_file", kind: "peek" },
+      { id: "explain-file", label: "解释问题", actionId: "explain_error", kind: "peek" },
+      { id: "save-note", label: "存入笔记", actionId: "save_note", kind: "save_note" },
+    ];
+  }, [attachments, pendingPlaybookVars, quickPeek]);
 
   useEffect(() => {
     setMentionIdx(0);
     keyboardNavRef.current = false;
   }, [mentionQuery, manualPickerOpen]);
+
+  useEffect(() => {
+    setPlaybookIdx(0);
+    keyboardNavRef.current = false;
+  }, [slashMatch?.query, playbooksDrawerOpen]);
 
   useEffect(() => {
     setToolIdx(-1);
@@ -379,11 +608,15 @@ export function Launcher() {
   // Keep drawer mounted with fade-out during animated native window collapse
   useEffect(() => {
     if (pickerOpen) {
-      setRenderedDrawer({ kind: "partners", mentions: mentionOptions, tools: [], state: "open" });
+      setRenderedDrawer({ kind: "partners", mentions: mentionOptions, playbooks: [], tools: [], state: "open" });
+      return;
+    }
+    if (playbooksDrawerOpen) {
+      setRenderedDrawer({ kind: "playbooks", mentions: [], playbooks: playbookMatches, tools: [], state: "open" });
       return;
     }
     if (toolsStripOpen) {
-      setRenderedDrawer({ kind: "tools", mentions: [], tools: toolMatches, state: "open" });
+      setRenderedDrawer({ kind: "tools", mentions: [], playbooks: [], tools: toolMatches, state: "open" });
       return;
     }
     setRenderedDrawer((prev) => (prev ? { ...prev, state: "closing" } : null));
@@ -391,30 +624,33 @@ export function Launcher() {
       setRenderedDrawer((prev) => (prev?.state === "closing" ? null : prev));
     }, DRAWER_CLOSE_MS);
     return () => window.clearTimeout(timer);
-  }, [mentionOptions, pickerOpen, toolMatches, toolsStripOpen]);
-
-  // Keep attachment bar mounted briefly while fading out on removal
-  useEffect(() => {
-    if (image) {
-      setRenderedAttachment({ image, source: imageSource, state: "open" });
-      return;
-    }
-    setRenderedAttachment((prev) => (prev ? { ...prev, state: "closing" } : null));
-    const timer = window.setTimeout(() => {
-      setRenderedAttachment((prev) => (prev?.state === "closing" ? null : prev));
-    }, DRAWER_CLOSE_MS);
-    return () => window.clearTimeout(timer);
-  }, [image, imageSource]);
+  }, [mentionOptions, pickerOpen, playbookMatches, playbooksDrawerOpen, toolMatches, toolsStripOpen]);
 
   // Animate native macOS window height smoothly on expand/collapse
+  const singleImageAttachment = attachments.length === 1 && attachments[0]!.isImage ? attachments[0]! : null;
   useEffect(() => {
     if (!isTauri()) return;
-    const baseHeight = COMPACT_HEIGHT + (image ? ATTACHMENT_EXTRA_HEIGHT : 0);
-    const targetHeight = pickerOpen
-      ? Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + mentionOptions.length * 46)
-      : toolsStripOpen
-        ? Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + toolMatches.length * 46)
-        : baseHeight;
+    const attachExtra = attachments.length === 0
+      ? 0
+      : singleImageAttachment
+        ? (quickPeek ? 56 : SINGLE_IMAGE_EXTRA_HEIGHT)
+        : (quickPeek ? 48 : MULTI_FILES_EXTRA_HEIGHT);
+    const baseHeight = COMPACT_HEIGHT + attachExtra;
+    let targetHeight = baseHeight;
+    if (pendingPlaybookVars) {
+      targetHeight = Math.min(
+        MAX_EXPANDED_HEIGHT,
+        baseHeight + Math.max(PLAYBOOK_VARS_EXTRA_HEIGHT, 96 + pendingPlaybookVars.vars.length * 58),
+      );
+    } else if (quickPeek) {
+      targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + QUICK_PEEK_EXTRA_HEIGHT);
+    } else if (pickerOpen) {
+      targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + mentionOptions.length * 46);
+    } else if (playbooksDrawerOpen) {
+      targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + playbookMatches.length * 46);
+    } else if (toolsStripOpen) {
+      targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + toolMatches.length * 46);
+    }
     const shouldAnimate = animateResizeReadyRef.current
       && lastTargetHeightRef.current !== null
       && lastTargetHeightRef.current !== targetHeight;
@@ -422,20 +658,35 @@ export function Launcher() {
     animateResizeReadyRef.current = true;
     const width = Math.max(540, Math.min(820, window.innerWidth || 640));
     void invoke("resize_launcher", { width, height: targetHeight, animate: shouldAnimate }).catch(() => {});
-  }, [image, mentionOptions.length, pickerOpen, toolMatches.length, toolsStripOpen]);
+  }, [
+    attachments.length,
+    mentionOptions.length,
+    pendingPlaybookVars,
+    pickerOpen,
+    playbookMatches.length,
+    playbooksDrawerOpen,
+    quickPeek,
+    singleImageAttachment,
+    toolMatches.length,
+    toolsStripOpen,
+  ]);
 
   // Measure active row for single smooth sliding highlight indicator
   const activeDrawerKind = renderedDrawer?.state === "open" ? renderedDrawer.kind : null;
   const activeHighlightIdx = activeDrawerKind === "partners"
     ? mentionIdx
-    : activeDrawerKind === "tools"
-      ? toolIdx
-      : -1;
+    : activeDrawerKind === "playbooks"
+      ? playbookIdx
+      : activeDrawerKind === "tools"
+        ? toolIdx
+        : -1;
   const activeItemCount = activeDrawerKind === "partners"
     ? (renderedDrawer?.mentions.length ?? 0)
-    : activeDrawerKind === "tools"
-      ? (renderedDrawer?.tools.length ?? 0)
-      : 0;
+    : activeDrawerKind === "playbooks"
+      ? (renderedDrawer?.playbooks.length ?? 0)
+      : activeDrawerKind === "tools"
+        ? (renderedDrawer?.tools.length ?? 0)
+        : 0;
 
   useLayoutEffect(() => {
     if (!activeDrawerKind || activeHighlightIdx < 0 || activeHighlightIdx >= activeItemCount) {
@@ -458,14 +709,12 @@ export function Launcher() {
     if (keyboardNavRef.current) {
       el.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
-  }, [activeDrawerKind, activeHighlightIdx, activeItemCount, renderedDrawer?.mentions, renderedDrawer?.tools]);
+  }, [activeDrawerKind, activeHighlightIdx, activeItemCount, renderedDrawer?.mentions, renderedDrawer?.playbooks, renderedDrawer?.tools]);
 
   const handleRowPointerMove = useCallback(
-    (event: MouseEvent<HTMLElement>, idx: number, kind: "partners" | "tools") => {
+    (event: MouseEvent<HTMLElement>, idx: number, kind: DrawerKind) => {
       const prev = lastPointerRef.current;
       if (!prev) {
-        // Seed pointer position on the first event so a stationary cursor under
-        // a newly expanded drawer never steals keyboard selection.
         lastPointerRef.current = { x: event.clientX, y: event.clientY };
         return;
       }
@@ -476,6 +725,8 @@ export function Launcher() {
       keyboardNavRef.current = false;
       if (kind === "partners") {
         setMentionIdx((current) => (current === idx ? current : idx));
+      } else if (kind === "playbooks") {
+        setPlaybookIdx((current) => (current === idx ? current : idx));
       } else {
         setToolIdx((current) => (current === idx ? current : idx));
       }
@@ -484,16 +735,18 @@ export function Launcher() {
   );
 
   const openDesk = useCallback(async (target: Record<string, unknown> = {}) => {
+    abortQuickPeekStream();
     try {
       await invoke("agent_workspace_open", { target });
     } catch (failure) {
       setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开指挥台。" });
     }
-  }, []);
+  }, [abortQuickPeekStream]);
 
   const dismiss = useCallback(() => {
+    abortQuickPeekStream();
     void invoke("dismiss_launcher").catch(() => {});
-  }, []);
+  }, [abortQuickPeekStream]);
 
   const launchToolInCenter = useCallback(async (tool: ToolRegistryRecord) => {
     try {
@@ -575,29 +828,177 @@ export function Launcher() {
     return { body, agentId, channelId, label: label ?? "伙伴", explicit };
   };
 
-  const dispatch = async (forceOpenDesk = false) => {
-    if (busy) return;
-    const { body, agentId, channelId, label, explicit } = resolveRecipient(text);
-    if (!body && !image) {
-      await openDesk({ section: "tasks" });
+  const runQuickPeek = useCallback(async (opts: {
+    title: string;
+    actionId: string;
+    prompt: string;
+    customPrompt?: string;
+    isFollowUp?: boolean;
+  }) => {
+    abortQuickPeekStream();
+    const streamId = crypto.randomUUID();
+    const images = attachments
+      .filter((a) => a.isImage)
+      .slice(0, 4)
+      .map((a) => ({ name: a.name, mime: a.mime, base64: a.base64 }));
+    const files = attachments
+      .filter((a) => !a.isImage)
+      .slice(0, 4)
+      .map((a) => ({
+        name: a.name,
+        mime: a.mime,
+        sizeBytes: a.size,
+        ...(a.textExcerpt ? { textExcerpt: a.textExcerpt, truncated: a.truncated } : { binary: true }),
+      }));
+
+    const prevPeek = opts.isFollowUp ? quickPeek : null;
+    const nextHistory = prevPeek && prevPeek.output.trim()
+      ? [...prevPeek.history, { role: "assistant" as const, content: prevPeek.output.trim() }]
+      : [];
+
+    activeStreamIdRef.current = streamId;
+    setFeedback(null);
+    setQuickPeek({
+      streamId,
+      title: opts.title,
+      actionId: opts.actionId,
+      prompt: prevPeek ? prevPeek.prompt : opts.prompt,
+      status: "running",
+      output: "",
+      history: nextHistory,
+    });
+    if (opts.isFollowUp) setText("");
+
+    try {
+      const res = await invoke<{ result: string; aborted?: boolean }>("agent_workspace_rpc", {
+        method: "context_quick_run",
+        args: {
+          streamId,
+          actionId: opts.actionId,
+          ...(prevPeek
+            ? {
+                text: prevPeek.prompt || "请处理附带内容。",
+                followUp: {
+                  previousOutput: prevPeek.output,
+                  instruction: opts.prompt,
+                  history: nextHistory,
+                },
+              }
+            : {
+                ...(opts.prompt ? { text: opts.prompt } : {}),
+              }),
+          ...(opts.customPrompt ? { customPrompt: opts.customPrompt } : {}),
+          ...(images.length > 0 ? { images } : {}),
+          ...(files.length > 0 ? { files } : {}),
+        },
+      });
+      if (activeStreamIdRef.current === streamId) activeStreamIdRef.current = null;
+      if (res?.aborted) return;
+      setQuickPeek((prev) => (prev && prev.streamId === streamId
+        ? {
+            ...prev,
+            status: "done",
+            output: res?.result?.trim() || prev.output || "未生成可用内容。",
+            history: opts.isFollowUp
+              ? [...nextHistory, { role: "user", content: opts.prompt }]
+              : prev.history,
+          }
+        : prev));
+    } catch (failure) {
+      if (activeStreamIdRef.current === streamId) activeStreamIdRef.current = null;
+      setQuickPeek((prev) => (prev && prev.streamId === streamId
+        ? {
+            ...prev,
+            status: "error",
+            output: typeof failure === "string" ? failure : "快答失败，请检查设置 → AI 服务连接。",
+          }
+        : prev));
+    }
+  }, [abortQuickPeekStream, attachments, quickPeek]);
+
+  const saveContentToNote = useCallback(async (opts: { title?: string; text: string; image?: LauncherAttachment }) => {
+    try {
+      await invoke("quick_save_note", {
+        title: opts.title ?? null,
+        text: opts.text,
+        tags: ["Keyline"],
+        image: opts.image
+          ? { name: opts.image.name, mime: opts.image.mime, base64: opts.image.base64 }
+          : null,
+      });
+      setFeedback({ tone: "ok", text: "已存入「笔记」" });
+      return true;
+    } catch (failure) {
+      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "存入笔记失败。" });
+      return false;
+    }
+  }, []);
+
+  const triggerAttachmentChip = useCallback(async (chip: QuickChipSpec) => {
+    if (busy || attachments.length === 0) return;
+    if (chip.kind === "save_note") {
+      const firstImg = attachments.find((a) => a.isImage);
+      const fileSummary = attachments
+        .filter((a) => !a.isImage)
+        .map((f) => (f.textExcerpt ? `## ${f.name}\n\n${f.textExcerpt}` : `文件：${f.name}`))
+        .join("\n\n");
+      const noteText = [text.trim(), fileSummary].filter(Boolean).join("\n\n")
+        || (firstImg ? `截图记录：${firstImg.name}` : "快捷记录");
+      const ok = await saveContentToNote({
+        title: text.trim().slice(0, 48) || firstImg?.name || attachments[0]?.name,
+        text: noteText,
+        image: firstImg,
+      });
+      if (ok) {
+        setText("");
+        setAttachments([]);
+        window.setTimeout(() => dismiss(), 700);
+      }
       return;
     }
+    await runQuickPeek({
+      title: chip.label,
+      actionId: chip.actionId,
+      prompt: text.trim(),
+    });
+  }, [attachments, busy, dismiss, runQuickPeek, saveContentToNote, text]);
+
+  const dispatchPayload = useCallback(async (opts: {
+    body: string;
+    targetMode: DispatchMode;
+    agentId?: string;
+    channelId?: string;
+    label: string;
+    explicit: boolean;
+    forceOpenDesk: boolean;
+  }) => {
+    if (opts.targetMode === "peek" && !opts.forceOpenDesk) {
+      const isFollowUp = Boolean(quickPeek && quickPeek.status === "done" && opts.body);
+      await runQuickPeek({
+        title: isFollowUp ? quickPeek!.title : "原地快答",
+        actionId: isFollowUp ? quickPeek!.actionId : "quick_peek",
+        prompt: opts.body,
+        isFollowUp,
+      });
+      return;
+    }
+
     setBusy(true);
     setFeedback(null);
     setManualPickerOpen(false);
     try {
-      const encodedAttachments = image ? [{
-        name: image.name,
-        mime: image.type || "image/png",
-        base64: toBase64(await image.arrayBuffer()),
-      }] : [];
+      const encodedAttachments = attachments.map((att) => ({
+        name: att.name,
+        mime: att.mime,
+        base64: att.base64,
+      }));
 
-      if (mode === "chat" || (forceOpenDesk && mode !== "task")) {
+      if (opts.targetMode === "chat" || (opts.forceOpenDesk && opts.targetMode !== "task")) {
         await openDesk({
           section: "chat",
-          ...(agentId ? { agentId } : {}),
-          ...(channelId ? { channelId } : {}),
-          draftText: body,
+          ...(opts.agentId ? { agentId: opts.agentId } : {}),
+          ...(opts.channelId ? { channelId: opts.channelId } : {}),
+          draftText: opts.body,
           sendImmediately: true,
           ...(encodedAttachments.length > 0
             ? {
@@ -613,55 +1014,30 @@ export function Launcher() {
         return;
       }
 
-      // Text task dispatch -> uses matter_create so unspecified recipient triggers automatic smart owner routing
-      if (encodedAttachments.length === 0) {
-        const created = await invoke<{ task: { id: string }; ownerAgentId: string }>("agent_workspace_rpc", {
-          method: "matter_create",
-          args: {
-            requestId: crypto.randomUUID(),
-            title: body.slice(0, 48) || "快捷任务",
-            text: body,
-            ...(channelId ? { channelId } : {}),
-            ...(explicit && agentId ? { ownerAgentId: agentId } : {}),
-          },
-        });
-        if (forceOpenDesk) {
-          await openDesk({ section: "tasks", taskId: created.task.id });
-          return;
-        }
-        const assignedName = overview?.agents.find((a) => a.id === created.ownerAgentId)?.name ?? label;
-        setFeedback({
-          tone: "ok",
-          text: explicit
-            ? `已交由「${assignedName}」执行`
-            : `已自动指派「${assignedName}」执行`,
-        });
-        setText("");
-        window.setTimeout(() => {
-          dismiss();
-        }, 650);
-        return;
-      }
-
-      // Attachment-backed task dispatch
-      const created = await invoke<{ id: string }>("agent_task_submit", {
-        request: {
+      const created = await invoke<{ task: { id: string }; ownerAgentId: string }>("agent_workspace_rpc", {
+        method: "matter_create",
+        args: {
           requestId: crypto.randomUUID(),
-          title: body.slice(0, 48) || (image ? `图片任务 (${image.name})` : "快捷派单"),
-          text: body || "请处理附带的图片内容。",
-          attachments: encodedAttachments,
-          ...(channelId ? { channelId } : {}),
-          ...(agentId ? { assigneeAgentId: agentId } : {}),
+          title: opts.body.slice(0, 48) || (attachments[0] ? `处理：${attachments[0].name}` : "快捷任务"),
+          text: opts.body || "请处理附带的文件或图片内容并交付结论。",
+          ...(opts.channelId ? { channelId: opts.channelId } : {}),
+          ...(opts.explicit && opts.agentId ? { ownerAgentId: opts.agentId } : {}),
+          ...(encodedAttachments.length > 0 ? { attachments: encodedAttachments } : {}),
         },
       });
-      if (forceOpenDesk) {
-        await openDesk({ section: "tasks", taskId: created.id });
+      if (opts.forceOpenDesk) {
+        await openDesk({ section: "tasks", taskId: created.task.id });
         return;
       }
-      setFeedback({ tone: "ok", text: `已派发给「${label}」后台执行` });
+      const assignedName = overview?.agents.find((a) => a.id === created.ownerAgentId)?.name ?? opts.label;
+      setFeedback({
+        tone: "ok",
+        text: opts.explicit
+          ? `已交由「${assignedName}」执行`
+          : `已自动指派「${assignedName}」执行`,
+      });
       setText("");
-      setImage(undefined);
-      setImageSource(null);
+      setAttachments([]);
       window.setTimeout(() => {
         dismiss();
       }, 650);
@@ -670,6 +1046,98 @@ export function Launcher() {
     } finally {
       setBusy(false);
     }
+  }, [attachments, dismiss, openDesk, overview?.agents, quickPeek, runQuickPeek]);
+
+  const executePlaybook = useCallback((playbook: QuickAction, trailingBody = "", forceOpenDesk = false) => {
+    const template = playbook.promptTemplate ?? "";
+    const vars = extractPlaybookVariables(template);
+    const trimmed = trailingBody.trim();
+    if (vars.length > 1 || (vars.length === 1 && !trimmed)) {
+      const init: Record<string, string> = {};
+      if (vars.length === 1 && trimmed) init[vars[0]!] = trimmed;
+      setPendingPlaybookVars({ playbook, vars, values: init, trailingBody: trimmed });
+      setText("");
+      return;
+    }
+    const rendered = applyPlaybookVariables(
+      template,
+      vars.length === 1 ? { [vars[0]!]: trimmed } : {},
+      vars.length === 1 ? "" : trimmed,
+    );
+    const pbAgent = playbook.agentId ? activeAgents.find((a) => a.id === playbook.agentId) : undefined;
+    const targetMode: DispatchMode = mode === "peek"
+      ? "peek"
+      : playbook.defaultMode === "task"
+        ? "task"
+        : "chat";
+    setText("");
+    setPendingPlaybookVars(null);
+    void dispatchPayload({
+      body: rendered,
+      targetMode,
+      agentId: pbAgent?.id ?? selectedTarget.agentId ?? defaultAgent?.id ?? DEFAULT_AGENT_ID,
+      channelId: pbAgent ? undefined : selectedTarget.channelId ?? DEFAULT_CHANNEL_ID,
+      label: pbAgent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? "伙伴",
+      explicit: Boolean(pbAgent || selectedTarget.agentId),
+      forceOpenDesk,
+    });
+  }, [activeAgents, defaultAgent, dispatchPayload, mode, selectedTarget]);
+
+  const dispatch = async (forceOpenDesk = false) => {
+    if (busy) return;
+    if (quickPeek && !text.trim() && forceOpenDesk) {
+      await handleContinuePeekInDesk();
+      return;
+    }
+    // Check if user typed `/slug arg` directly and pressed Enter
+    if (slashMatch) {
+      const exact = (overview?.quickActions ?? []).find(
+        (qa) => qa.kind === "agent_prompt" && qa.showInLauncher !== false
+          && ((qa.slashSlug ?? "").toLowerCase() === slashMatch.query.toLowerCase() || qa.title.toLowerCase() === slashMatch.query.toLowerCase()),
+      ) ?? playbookMatches[0];
+      if (exact && (slashMatch.trailing || playbooksDrawerOpen)) {
+        executePlaybook(exact, slashMatch.trailing, forceOpenDesk);
+        return;
+      }
+    }
+    const { body, agentId, channelId, label, explicit } = resolveRecipient(text);
+    if (!body && attachments.length === 0) {
+      await openDesk({ section: "tasks" });
+      return;
+    }
+    await dispatchPayload({
+      body,
+      targetMode: mode,
+      agentId,
+      channelId,
+      label,
+      explicit,
+      forceOpenDesk,
+    });
+  };
+
+  const handleContinuePeekInDesk = async () => {
+    if (!quickPeek) return;
+    const promptLine = quickPeek.prompt
+      ? `【我的提问】\n${quickPeek.prompt}\n\n`
+      : "";
+    const handoffText = `${promptLine}【闪派快答结果（${quickPeek.title}）】\n${quickPeek.output}\n\n请基于以上内容继续帮我深化或展开。`;
+    await openDesk({
+      section: "chat",
+      ...(selectedTarget.agentId ? { agentId: selectedTarget.agentId } : {}),
+      draftText: handoffText,
+      sendImmediately: false,
+      ...(attachments.length > 0
+        ? {
+            attachments: attachments.map((att, idx) => ({
+              id: `peek-${Date.now()}-${idx}`,
+              name: att.name,
+              type: att.mime,
+              base64: att.base64,
+            })),
+          }
+        : {}),
+    });
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLInputElement>) => {
@@ -680,15 +1148,85 @@ export function Launcher() {
       setFeedback({ tone: "error", text: "请粘贴不超过 16 MB 的图片。" });
       return;
     }
-    setImage(pastedImg);
-    setImageSource("paste");
-    setFeedback(null);
+    void fileToAttachment(pastedImg, "paste").then((att) => {
+      setAttachments((prev) => [...prev, att].slice(0, MAX_ATTACHMENTS));
+      setFeedback(null);
+    }).catch(() => {
+      setFeedback({ tone: "error", text: "无法读取粘贴的图片。" });
+    });
+  };
+
+  const handleHtmlDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    setDragActive(true);
+  };
+
+  const handleHtmlDragLeave = (event: DragEvent<HTMLElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setDragActive(false);
+  };
+
+  const handleHtmlDrop = (event: DragEvent<HTMLElement>) => {
+    if (isTauri()) return; // Tauri native onDragDropEvent handles OS file paths cleanly
+    event.preventDefault();
+    setDragActive(false);
+    const files = Array.from(event.dataTransfer?.files ?? []).slice(0, MAX_ATTACHMENTS);
+    if (!files.length) return;
+    void Promise.all(files.map((f) => fileToAttachment(f, "drop")))
+      .then((loaded) => {
+        setAttachments((prev) => [...prev, ...loaded].slice(0, MAX_ATTACHMENTS));
+        setFeedback(null);
+      })
+      .catch(() => {
+        setFeedback({ tone: "error", text: "无法读取拖入的文件。" });
+      });
+  };
+
+  const handlePlaybookVarsSubmit = (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!pendingPlaybookVars) return;
+    const { playbook, values, trailingBody } = pendingPlaybookVars;
+    const rendered = applyPlaybookVariables(playbook.promptTemplate ?? "", values, trailingBody);
+    if (!rendered.trim()) return;
+    const pbAgent = playbook.agentId ? activeAgents.find((a) => a.id === playbook.agentId) : undefined;
+    const targetMode: DispatchMode = mode === "peek"
+      ? "peek"
+      : playbook.defaultMode === "task"
+        ? "task"
+        : "chat";
+    setPendingPlaybookVars(null);
+    void dispatchPayload({
+      body: rendered,
+      targetMode,
+      agentId: pbAgent?.id ?? selectedTarget.agentId ?? defaultAgent?.id ?? DEFAULT_AGENT_ID,
+      channelId: pbAgent ? undefined : selectedTarget.channelId ?? DEFAULT_CHANNEL_ID,
+      label: pbAgent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? "伙伴",
+      explicit: Boolean(pbAgent || selectedTarget.agentId),
+      forceOpenDesk: false,
+    });
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (launcherIme.shouldIgnoreKeyDown(event)) return;
+    const mod = mac ? event.metaKey : event.ctrlKey;
+
     if (event.key === "Escape") {
       event.preventDefault();
+      if (pendingPlaybookVars) {
+        setPendingPlaybookVars(null);
+        requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+        return;
+      }
+      if (quickPeek) {
+        if (quickPeek.status === "running" || quickPeek.status === "streaming") {
+          abortQuickPeekStream();
+        } else {
+          setQuickPeek(null);
+          requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+        }
+        return;
+      }
       if (manualPickerOpen) {
         setManualPickerOpen(false);
         return;
@@ -696,7 +1234,21 @@ export function Launcher() {
       dismiss();
       return;
     }
-    if ((mac ? event.metaKey : event.ctrlKey) && event.key === ",") {
+
+    if (pendingPlaybookVars) return;
+
+    // ⌘1~4 triggers zero-typing attachment quick chips when visible
+    if (mod && attachmentChips.length > 0 && ["1", "2", "3", "4"].includes(event.key)) {
+      const idx = Number(event.key) - 1;
+      const chip = attachmentChips[idx];
+      if (chip) {
+        event.preventDefault();
+        void triggerAttachmentChip(chip);
+        return;
+      }
+    }
+
+    if (mod && event.key === ",") {
       event.preventDefault();
       void openDesk({ section: "settings" });
       return;
@@ -721,6 +1273,26 @@ export function Launcher() {
         return;
       }
     }
+    if (playbooksDrawerOpen) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        keyboardNavRef.current = true;
+        setPlaybookIdx((i) => (i + 1) % playbookMatches.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        keyboardNavRef.current = true;
+        setPlaybookIdx((i) => (i - 1 + playbookMatches.length) % playbookMatches.length);
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        const chosen = playbookMatches[playbookIdx];
+        if (chosen) executePlaybook(chosen, slashMatch?.trailing ?? "", mod);
+        return;
+      }
+    }
     if (toolsStripOpen) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -738,7 +1310,7 @@ export function Launcher() {
         const chosen = toolMatches[toolIdx];
         if (chosen) {
           event.preventDefault();
-          if ((mac ? event.metaKey : event.ctrlKey) && chosen.hasCustomView && chosen.sourceKind === "builtin") {
+          if (mod && chosen.hasCustomView && chosen.sourceKind === "builtin") {
             void popOutToolWindow(chosen);
           } else {
             void launchToolInCenter(chosen);
@@ -749,13 +1321,12 @@ export function Launcher() {
     }
     if (event.key === "Tab") {
       event.preventDefault();
-      setMode((m) => (m === "task" ? "chat" : "task"));
+      setMode((m) => (m === "task" ? "peek" : m === "peek" ? "chat" : "task"));
       return;
     }
-    if (event.key === "Backspace" && !text && image) {
+    if (event.key === "Backspace" && !text && attachments.length > 0) {
       event.preventDefault();
-      setImage(undefined);
-      setImageSource(null);
+      setAttachments((prev) => prev.slice(0, -1));
       return;
     }
     if (event.key === "Backspace" && !text && (selectedTarget.agentId || selectedTarget.channelId)) {
@@ -765,26 +1336,43 @@ export function Launcher() {
     }
     if (event.key === "Enter" && !event.repeat) {
       event.preventDefault();
-      const openAfter = mac ? event.metaKey : event.ctrlKey;
       if (voice.listening) voice.stop();
-      void dispatch(openAfter);
+      void dispatch(mod);
     }
   };
 
   const activeRuns = overview?.activeRunCounts.total ?? 0;
   const pendingApprovals = overview?.approvals.length ?? 0;
-  const isEmptyInput = !text.trim() && !image;
+  const isEmptyInput = !text.trim() && attachments.length === 0;
+  const isPeekStreaming = quickPeek?.status === "running" || quickPeek?.status === "streaming";
 
-  const placeholder = image
-    ? "针对这张图片提问或交代任务…"
-    : selectedTarget.label
-      ? `给 ${selectedTarget.label} ${mode === "task" ? "交代任务" : "发消息"}…`
-      : mode === "task"
-        ? "交代任务，输入 @ 指定伙伴，或搜索小工具…"
-        : `给 ${displayAgent?.name ?? "伙伴"} 发消息，输入 @ 切换伙伴…`;
+  const placeholder = quickPeek
+    ? "继续追问一句，或按 Esc 收起快答…"
+    : attachments.length > 0
+      ? "补充说明，或直接点下方快捷芯片一键处理…"
+      : selectedTarget.label
+        ? `给 ${selectedTarget.label} ${mode === "task" ? "交代任务" : mode === "peek" ? "原地快问" : "发消息"}…`
+        : mode === "peek"
+          ? "快速提问（不切窗秒答），输入 / 用常用流程…"
+          : mode === "task"
+            ? "交代任务，输入 @ 选伙伴、/ 用流程，或拖入文件…"
+            : `给 ${displayAgent?.name ?? "伙伴"} 发消息，输入 @ 选伙伴或 / 用流程…`;
 
   return (
-    <main className="launcher dispatch-bar" onKeyDown={handleKeyDown}>
+    <main
+      className="launcher dispatch-bar"
+      data-drag-active={dragActive || undefined}
+      onKeyDown={handleKeyDown}
+      onDragOver={handleHtmlDragOver}
+      onDragLeave={handleHtmlDragLeave}
+      onDrop={handleHtmlDrop}
+    >
+      {dragActive && (
+        <div className="dispatch-drop-overlay" aria-hidden="true">
+          <span>松手添加到当前指令（支持图片与文件）</span>
+        </div>
+      )}
+
       <div className="dispatch-input-row search-field">
         {selectedTarget.label ? (
           <div key={`chip:${selectedTarget.agentId ?? selectedTarget.label}`} className="dispatch-target-chip">
@@ -835,7 +1423,7 @@ export function Launcher() {
           ref={inputRef}
           className="dispatch-input"
           value={text}
-          aria-label="向伙伴交代任务或发消息"
+          aria-label="向伙伴交代任务、原地快问或发消息"
           placeholder={placeholder}
           autoComplete="off"
           autoCapitalize="off"
@@ -873,12 +1461,14 @@ export function Launcher() {
             className="dispatch-send-btn"
             data-ready={!isEmptyInput || undefined}
             disabled={busy}
-            aria-label={isEmptyInput ? "打开指挥台" : mode === "task" ? "派发后台任务" : "发送消息"}
+            aria-label={isEmptyInput ? "打开指挥台" : mode === "task" ? "派发后台任务" : mode === "peek" ? "原地快答" : "发送消息"}
             title={isEmptyInput
               ? "回车打开指挥台"
-              : mode === "task"
-                ? `回车后台派单 · ${mac ? "⌘↵" : "Ctrl+↵"} 派单并打开`
-                : "回车立即进入对话"}
+              : mode === "peek"
+                ? "回车原地快答（不切窗）"
+                : mode === "task"
+                  ? `回车后台派单 · ${mac ? "⌘↵" : "Ctrl+↵"} 派单并打开`
+                  : "回车立即进入对话"}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               if (voice.listening) voice.stop();
@@ -892,32 +1482,246 @@ export function Launcher() {
         </div>
       </div>
 
-      {renderedAttachment && (
-        <ImageAttachmentBar
-          image={renderedAttachment.image}
-          source={renderedAttachment.source}
-          state={renderedAttachment.state}
-          onRemove={() => {
-            setImage(undefined);
-            setImageSource(null);
-            requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
-          }}
-        />
+      {/* Attachment bar (Single Image or Multi-file Strip) + Zero-Typing Quick Chips */}
+      {attachments.length > 0 && (
+        <div className="dispatch-attach-region">
+          {singleImageAttachment ? (
+            <div className="dispatch-attachment-bar" data-state="open">
+              <div className="dispatch-attachment-thumb">
+                {singleImageAttachment.previewUrl
+                  ? <img src={singleImageAttachment.previewUrl} alt="" draggable={false} />
+                  : <span>图</span>}
+              </div>
+              <div className="dispatch-attachment-meta">
+                <span className="dispatch-attachment-name">{singleImageAttachment.name}</span>
+                <span className="dispatch-attachment-hint">
+                  {singleImageAttachment.source === "screenshot"
+                    ? "已写入剪贴板 · 点下方芯片零打字直办，或按 Esc 粘贴"
+                    : "已附带图片 · 可点下方芯片快办，或直接回车发送"}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="dispatch-attachment-remove"
+                title="移除图片 (Backspace)"
+                aria-label="移除图片"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setAttachments([]);
+                  requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                  <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+                </svg>
+              </button>
+            </div>
+          ) : (
+            <div className="dispatch-files-strip" role="list" aria-label="已附带文件">
+              {attachments.map((att) => (
+                <div key={att.id} className="dispatch-file-chip" role="listitem">
+                  {att.previewUrl ? (
+                    <img className="dispatch-file-chip-thumb" src={att.previewUrl} alt="" draggable={false} />
+                  ) : (
+                    <span className="dispatch-file-chip-glyph" aria-hidden="true">📄</span>
+                  )}
+                  <span className="dispatch-file-chip-name" title={att.name}>{att.name}</span>
+                  <span className="dispatch-file-chip-size">{formatBytesCompact(att.size)}</span>
+                  <button
+                    type="button"
+                    className="dispatch-file-chip-rm"
+                    aria-label={`移除 ${att.name}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {attachmentChips.length > 0 && (
+            <div className="dispatch-zero-chips" role="toolbar" aria-label="快捷直办">
+              {attachmentChips.map((chip, idx) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  className="dispatch-zero-chip"
+                  disabled={busy}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { void triggerAttachmentChip(chip); }}
+                >
+                  <span>{chip.label}</span>
+                  <kbd className="dispatch-zero-kbd">{mac ? `⌘${idx + 1}` : `^${idx + 1}`}</kbd>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       )}
 
-      {renderedDrawer && (
+      {/* Inline Playbook Variable Fill Drawer */}
+      {pendingPlaybookVars && (
+        <form className="dispatch-playbook-vars" onSubmit={handlePlaybookVarsSubmit}>
+          <div className="dispatch-playbook-vars-head">
+            <span className="dispatch-playbook-vars-title">
+              {playbookSlashLabel(pendingPlaybookVars.playbook)} · {pendingPlaybookVars.playbook.title}
+            </span>
+            <button
+              type="button"
+              className="dispatch-peek-link"
+              onClick={() => {
+                setPendingPlaybookVars(null);
+                requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+              }}
+            >
+              取消 (Esc)
+            </button>
+          </div>
+          <div className="dispatch-playbook-vars-fields">
+            {pendingPlaybookVars.vars.map((v, idx) => (
+              <label key={v} className="dispatch-playbook-var-row">
+                <span>{v}</span>
+                <input
+                  type="text"
+                  autoFocus={idx === 0}
+                  value={pendingPlaybookVars.values[v] ?? ""}
+                  placeholder={`输入 ${v}…`}
+                  onCompositionStart={launcherIme.onCompositionStart}
+                  onCompositionEnd={launcherIme.onCompositionEnd}
+                  onBlur={launcherIme.onBlur}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setPendingPlaybookVars(null);
+                      requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+                    }
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPendingPlaybookVars((prev) => (prev
+                      ? { ...prev, values: { ...prev.values, [v]: val } }
+                      : null));
+                  }}
+                />
+              </label>
+            ))}
+          </div>
+          <div className="dispatch-playbook-vars-foot">
+            <button type="submit" className="dispatch-peek-primary-btn">
+              立即执行 ↵
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Quick Peek Inline Streaming Answer Panel */}
+      {quickPeek && !pendingPlaybookVars && (
+        <section className="dispatch-peek-panel" aria-label={quickPeek.title}>
+          <header className="dispatch-peek-head">
+            <span className="dispatch-peek-title">{quickPeek.title}</span>
+            <div className="dispatch-peek-head-actions">
+              {isPeekStreaming ? (
+                <button type="button" className="dispatch-peek-stop" onClick={abortQuickPeekStream}>
+                  停止
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="dispatch-peek-link"
+                  onClick={() => {
+                    setQuickPeek(null);
+                    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+                  }}
+                >
+                  收起
+                </button>
+              )}
+            </div>
+          </header>
+
+          <div ref={peekBodyRef} className="dispatch-peek-body">
+            {quickPeek.status === "running" && !quickPeek.output ? (
+              <div className="dispatch-peek-loading">正在快速思考…</div>
+            ) : quickPeek.status === "error" ? (
+              <div className="dispatch-peek-error">{quickPeek.output}</div>
+            ) : (
+              <div className="dispatch-peek-output">
+                {quickPeek.output}
+                {quickPeek.status === "streaming" && <span className="dispatch-peek-cursor" aria-hidden="true" />}
+              </div>
+            )}
+          </div>
+
+          {quickPeek.status === "done" && (
+            <footer className="dispatch-peek-foot">
+              <button
+                type="button"
+                className="dispatch-peek-btn"
+                onClick={() => {
+                  void invoke("copy_text", { text: quickPeek.output })
+                    .then(() => setQuickPeek((prev) => (prev ? { ...prev, copied: true } : prev)))
+                    .catch(() => {});
+                }}
+              >
+                {quickPeek.copied ? "已复制" : "复制"}
+              </button>
+              <button
+                type="button"
+                className="dispatch-peek-btn"
+                onClick={() => {
+                  void saveContentToNote({
+                    title: quickPeek.prompt.slice(0, 48) || quickPeek.title,
+                    text: quickPeek.output,
+                    image: attachments.find((a) => a.isImage),
+                  }).then((ok) => {
+                    if (ok) setQuickPeek((prev) => (prev ? { ...prev, savedNote: true } : prev));
+                  });
+                }}
+              >
+                {quickPeek.savedNote ? "已存笔记" : "存入笔记"}
+              </button>
+              <button
+                type="button"
+                className="dispatch-peek-primary-btn"
+                onClick={() => { void handleContinuePeekInDesk(); }}
+              >
+                转入指挥台深聊 {mac ? "⌘↵" : "Ctrl↵"}
+              </button>
+            </footer>
+          )}
+        </section>
+      )}
+
+      {/* Animated Popover Drawer: Partners / Playbooks / Tools */}
+      {renderedDrawer && !quickPeek && !pendingPlaybookVars && (
         <div
           className="dispatch-popover-list"
           data-state={renderedDrawer.state}
           role="listbox"
-          aria-label={renderedDrawer.kind === "partners" ? "选择伙伴" : "匹配的小工具"}
+          aria-label={
+            renderedDrawer.kind === "partners"
+              ? "选择伙伴"
+              : renderedDrawer.kind === "playbooks"
+                ? "常用流程"
+                : "匹配的小工具"
+          }
         >
           <div className="dispatch-list-heading">
-            <span>{renderedDrawer.kind === "partners" ? "选择伙伴" : "小工具直达"}</span>
+            <span>
+              {renderedDrawer.kind === "partners"
+                ? "选择伙伴"
+                : renderedDrawer.kind === "playbooks"
+                  ? "常用流程 · Playbooks"
+                  : "小工具直达"}
+            </span>
             <span className="dispatch-list-hint">
               {renderedDrawer.kind === "partners"
                 ? "↑↓ 选择 · ↵ 确认"
-                : "↓ 选择 · ↵ 打开 · 默认 ↵ 派发任务"}
+                : renderedDrawer.kind === "playbooks"
+                  ? "↑↓ 选择 · ↵ 执行"
+                  : "↓ 选择 · ↵ 打开 · 默认 ↵ 派发任务"}
             </span>
           </div>
 
@@ -962,44 +1766,67 @@ export function Launcher() {
                     <span className="dispatch-list-badge">{opt.badge}</span>
                   </button>
                 ))
-              : renderedDrawer.tools.map((tool, idx) => (
-                  <div
-                    key={tool.id}
-                    ref={(el) => { rowRefs.current[idx] = el; }}
-                    role="option"
-                    aria-selected={renderedDrawer.state === "open" && idx === toolIdx}
-                    className="dispatch-list-row"
-                    onMouseMove={(e) => handleRowPointerMove(e, idx, "tools")}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => { void launchToolInCenter(tool); }}
-                  >
-                    <span className="dispatch-tool-icon" aria-hidden="true">
-                      {tool.sourceKind === "agent_authored" ? "✦" : tool.sourceKind === "community_package" ? "◈" : "⌘"}
-                    </span>
-                    <span className="dispatch-list-copy">
-                      <span className="dispatch-list-title">{tool.title}</span>
-                      <span className="dispatch-list-sub">
-                        {tool.description || tool.slug}
+              : renderedDrawer.kind === "playbooks"
+                ? renderedDrawer.playbooks.map((pb, idx) => (
+                    <button
+                      key={pb.id}
+                      ref={(el) => { rowRefs.current[idx] = el; }}
+                      type="button"
+                      role="option"
+                      aria-selected={renderedDrawer.state === "open" && idx === playbookIdx}
+                      className="dispatch-list-row"
+                      onMouseMove={(e) => handleRowPointerMove(e, idx, "playbooks")}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => executePlaybook(pb, slashMatch?.trailing ?? "", false)}
+                    >
+                      <span className="dispatch-tool-icon" aria-hidden="true">/</span>
+                      <span className="dispatch-list-copy">
+                        <span className="dispatch-list-title">{pb.title}</span>
+                        <span className="dispatch-list-sub">
+                          {pb.description || pb.promptTemplate?.slice(0, 64)}
+                        </span>
                       </span>
-                    </span>
-                    {tool.hasCustomView && tool.sourceKind === "builtin" && (
-                      <button
-                        type="button"
-                        className="dispatch-tool-pin-btn"
-                        title={`弹出置顶独立窗 (${mac ? "⌘↵" : "Ctrl+↵"})`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void popOutToolWindow(tool);
-                        }}
-                      >
-                        独立窗
-                      </button>
-                    )}
-                    <span className="dispatch-list-badge">
-                      {tool.sourceKind === "builtin" ? "内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具"}
-                    </span>
-                  </div>
-                ))}
+                      <span className="dispatch-list-badge">{playbookSlashLabel(pb)}</span>
+                    </button>
+                  ))
+                : renderedDrawer.tools.map((tool, idx) => (
+                    <div
+                      key={tool.id}
+                      ref={(el) => { rowRefs.current[idx] = el; }}
+                      role="option"
+                      aria-selected={renderedDrawer.state === "open" && idx === toolIdx}
+                      className="dispatch-list-row"
+                      onMouseMove={(e) => handleRowPointerMove(e, idx, "tools")}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { void launchToolInCenter(tool); }}
+                    >
+                      <span className="dispatch-tool-icon" aria-hidden="true">
+                        {tool.sourceKind === "agent_authored" ? "✦" : tool.sourceKind === "community_package" ? "◈" : "⌘"}
+                      </span>
+                      <span className="dispatch-list-copy">
+                        <span className="dispatch-list-title">{tool.title}</span>
+                        <span className="dispatch-list-sub">
+                          {tool.description || tool.slug}
+                        </span>
+                      </span>
+                      {tool.hasCustomView && tool.sourceKind === "builtin" && (
+                        <button
+                          type="button"
+                          className="dispatch-tool-pin-btn"
+                          title={`弹出置顶独立窗 (${mac ? "⌘↵" : "Ctrl+↵"})`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void popOutToolWindow(tool);
+                          }}
+                        >
+                          独立窗
+                        </button>
+                      )}
+                      <span className="dispatch-list-badge">
+                        {tool.sourceKind === "builtin" ? "内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具"}
+                      </span>
+                    </div>
+                  ))}
           </div>
         </div>
       )}
@@ -1021,6 +1848,15 @@ export function Launcher() {
               onClick={() => setMode("task")}
             >
               后台任务
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "peek"}
+              className="dispatch-mode-tab"
+              onClick={() => setMode("peek")}
+            >
+              原地快答
             </button>
             <button
               type="button"
