@@ -120,7 +120,6 @@ function resizeRect(
 
 export function ScreenshotOverlay() {
   const [session, setSession] = useState<ScreenshotSessionMeta | null>(null);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [selection, setSelection] = useState<SelectionRect | null>(null);
   const [drag, setDrag] = useState<DragInteraction | null>(null);
   const [text, setText] = useState("");
@@ -134,13 +133,10 @@ export function ScreenshotOverlay() {
     h: typeof window !== "undefined" ? window.innerHeight : 900,
   }));
 
-  const imgRef = useRef<HTMLImageElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const peekBodyRef = useRef<HTMLDivElement>(null);
   const activeSessionIdRef = useRef<string | null>(null);
-  const revealedSessionIdRef = useRef<string | null>(null);
-  const imageUrlRef = useRef<string | null>(null);
   const activeStreamIdRef = useRef<string | null>(null);
   const textRef = useRef(text);
   textRef.current = text;
@@ -181,14 +177,8 @@ export function ScreenshotOverlay() {
     abortQuickPeekStream();
     stopVoiceRef.current();
     activeSessionIdRef.current = null;
-    revealedSessionIdRef.current = null;
     cachedCropRef.current = null;
-    if (imageUrlRef.current) {
-      URL.revokeObjectURL(imageUrlRef.current);
-      imageUrlRef.current = null;
-    }
     setSession(null);
-    setImageUrl(null);
     setSelection(null);
     setDrag(null);
     setText("");
@@ -204,19 +194,10 @@ export function ScreenshotOverlay() {
     }
   }, [clearSessionState]);
 
-  const triggerReveal = useCallback((sid: string) => {
-    if (!sid || activeSessionIdRef.current !== sid || revealedSessionIdRef.current === sid) return;
-    revealedSessionIdRef.current = sid;
-    if (isTauri()) {
-      void invoke("screenshot_overlay_reveal", { sessionId: sid }).catch(() => {});
-    }
-  }, []);
-
-  const loadSession = useCallback(async (meta: ScreenshotSessionMeta) => {
+  const loadSession = useCallback((meta: ScreenshotSessionMeta) => {
     abortQuickPeekStream();
     stopVoiceRef.current();
     activeSessionIdRef.current = meta.id;
-    revealedSessionIdRef.current = null;
     cachedCropRef.current = null;
     setSession(meta);
     if (meta.width > 0 && meta.height > 0) {
@@ -228,47 +209,7 @@ export function ScreenshotOverlay() {
     setQuickPeek(null);
     setStatusMsg(null);
     setBusy(false);
-
-    try {
-      const bytes = await invoke<ArrayBuffer>("screenshot_overlay_image", { sessionId: meta.id });
-      if (activeSessionIdRef.current !== meta.id) return;
-      const blob = new Blob([bytes], { type: "image/png" });
-      const url = URL.createObjectURL(blob);
-
-      // Pre-decode offscreen without relying on requestAnimationFrame, because macOS
-      // pauses WKWebView display-link callbacks while the NSWindow is still hidden.
-      await Promise.race([
-        new Promise<void>((resolve) => {
-          const probe = new Image();
-          probe.onload = () => {
-            if (typeof probe.decode === "function") {
-              probe.decode().then(resolve, resolve);
-            } else {
-              resolve();
-            }
-          };
-          probe.onerror = () => resolve();
-          probe.src = url;
-        }),
-        new Promise<void>((resolve) => window.setTimeout(resolve, 120)),
-      ]);
-
-      if (activeSessionIdRef.current !== meta.id) {
-        URL.revokeObjectURL(url);
-        return;
-      }
-      if (imageUrlRef.current) {
-        URL.revokeObjectURL(imageUrlRef.current);
-      }
-      imageUrlRef.current = url;
-      setImageUrl(url);
-      window.setTimeout(() => triggerReveal(meta.id), 16);
-    } catch {
-      if (activeSessionIdRef.current === meta.id) {
-        dismissOverlay(true);
-      }
-    }
-  }, [abortQuickPeekStream, dismissOverlay, triggerReveal]);
+  }, [abortQuickPeekStream]);
 
   useEffect(() => {
     const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
@@ -346,10 +287,6 @@ export function ScreenshotOverlay() {
     return () => {
       mounted = false;
       cleanups.forEach((fn) => fn());
-      if (imageUrlRef.current) {
-        URL.revokeObjectURL(imageUrlRef.current);
-        imageUrlRef.current = null;
-      }
     };
   }, [clearSessionState, loadSession]);
 
@@ -367,56 +304,50 @@ export function ScreenshotOverlay() {
     return () => observer.disconnect();
   }, [selection !== null, quickPeek !== null]);
 
-  const handleImageLoad = useCallback(() => {
-    const sid = activeSessionIdRef.current;
-    if (!sid) return;
-    // Do NOT use requestAnimationFrame here: macOS suspends rAF on hidden windows.
-    triggerReveal(sid);
-  }, [triggerReveal]);
-
-  const cropSelectionPng = useCallback((): { base64: string; name: string } | null => {
-    const img = imgRef.current;
-    if (!img || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) {
+  const cropSelectionPng = useCallback(async (copyToClipboard = false): Promise<{ base64: string; name: string } | null> => {
+    if (!session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) {
       return null;
     }
-    const vw = window.innerWidth || session?.width || img.naturalWidth;
-    const vh = window.innerHeight || session?.height || img.naturalHeight;
-    if (vw <= 0 || vh <= 0 || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
-      return null;
-    }
-    const key = `${session?.id ?? ""}:${selection.x.toFixed(1)},${selection.y.toFixed(1)},${selection.w.toFixed(1)},${selection.h.toFixed(1)}`;
+    const key = `${session.id}:${selection.x.toFixed(1)},${selection.y.toFixed(1)},${selection.w.toFixed(1)},${selection.h.toFixed(1)}`;
     if (cachedCropRef.current?.key === key) {
+      if (copyToClipboard) {
+        void invoke("screenshot_overlay_copy_region", {
+          sessionId: session.id,
+          x: selection.x,
+          y: selection.y,
+          width: selection.w,
+          height: selection.h,
+        }).catch(() => {});
+      }
       return { base64: cachedCropRef.current.base64, name: cachedCropRef.current.name };
     }
-    const scaleX = img.naturalWidth / vw;
-    const scaleY = img.naturalHeight / vh;
-    const sx = Math.max(0, Math.round(selection.x * scaleX));
-    const sy = Math.max(0, Math.round(selection.y * scaleY));
-    const sw = Math.max(1, Math.min(img.naturalWidth - sx, Math.round(selection.w * scaleX)));
-    const sh = Math.max(1, Math.min(img.naturalHeight - sy, Math.round(selection.h * scaleY)));
-
-    const canvas = document.createElement("canvas");
-    canvas.width = sw;
-    canvas.height = sh;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-    const dataUrl = canvas.toDataURL("image/png");
-    const comma = dataUrl.indexOf(",");
-    if (comma < 0) return null;
-    const base64 = dataUrl.slice(comma + 1);
-    const name = `screenshot-${Math.floor(Date.now() / 1000)}.png`;
-    cachedCropRef.current = { key, base64, name };
-    return { base64, name };
+    try {
+      const result = await invoke<{ base64: string; name: string }>("screenshot_overlay_crop", {
+        sessionId: session.id,
+        x: selection.x,
+        y: selection.y,
+        width: selection.w,
+        height: selection.h,
+        copyToClipboard,
+      });
+      cachedCropRef.current = { key, base64: result.base64, name: result.name };
+      return result;
+    } catch {
+      return null;
+    }
   }, [selection, session]);
 
   const copySelectionAndClose = useCallback(async () => {
-    if (busy) return;
-    const cropped = cropSelectionPng();
-    if (!cropped) return;
+    if (busy || !session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) return;
     setBusy(true);
     try {
-      await invoke("screenshot_overlay_copy_png", { base64: cropped.base64 });
+      await invoke("screenshot_overlay_copy_region", {
+        sessionId: session.id,
+        x: selection.x,
+        y: selection.y,
+        width: selection.w,
+        height: selection.h,
+      });
       dismissOverlay(true);
     } catch (failure) {
       setBusy(false);
@@ -425,18 +356,23 @@ export function ScreenshotOverlay() {
         text: typeof failure === "string" ? failure : "复制截图失败。",
       });
     }
-  }, [busy, cropSelectionPng, dismissOverlay]);
+  }, [busy, dismissOverlay, selection, session]);
 
   const copySelectionSilently = useCallback(async () => {
-    const cropped = cropSelectionPng();
-    if (!cropped) return false;
+    if (!session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) return false;
     try {
-      await invoke("screenshot_overlay_copy_png", { base64: cropped.base64 });
+      await invoke("screenshot_overlay_copy_region", {
+        sessionId: session.id,
+        x: selection.x,
+        y: selection.y,
+        width: selection.w,
+        height: selection.h,
+      });
       return true;
     } catch {
       return false;
     }
-  }, [cropSelectionPng]);
+  }, [selection, session]);
 
   const runQuickPeek = useCallback(async (opts: {
     title: string;
@@ -444,11 +380,9 @@ export function ScreenshotOverlay() {
     prompt: string;
     isFollowUp?: boolean;
   }) => {
-    const cropped = cropSelectionPng();
+    const cropped = await cropSelectionPng(true);
     if (!cropped) return;
     abortQuickPeekStream();
-    // Mirror the cropped screenshot to clipboard immediately so user can also paste it right away.
-    void invoke("screenshot_overlay_copy_png", { base64: cropped.base64 }).catch(() => {});
 
     const streamId = crypto.randomUUID();
     const prevPeek = opts.isFollowUp ? quickPeek : null;
@@ -516,7 +450,7 @@ export function ScreenshotOverlay() {
   }, [abortQuickPeekStream, cropSelectionPng, quickPeek]);
 
   const saveToNote = useCallback(async (opts?: { noteText?: string; title?: string; closeAfter?: boolean }) => {
-    const cropped = cropSelectionPng();
+    const cropped = await cropSelectionPng(false);
     if (!cropped) return false;
     setBusy(true);
     try {
@@ -544,7 +478,7 @@ export function ScreenshotOverlay() {
   }, [cropSelectionPng, dismissOverlay, text]);
 
   const handoffToDesk = useCallback(async () => {
-    const cropped = cropSelectionPng();
+    const cropped = await cropSelectionPng(false);
     if (!cropped) return;
     abortQuickPeekStream();
     const typed = text.trim();
@@ -834,6 +768,10 @@ export function ScreenshotOverlay() {
     return { left: Math.round(left), top: Math.round(top) };
   }, [selection, viewport.w]);
 
+  if (!session) {
+    return null;
+  }
+
   return (
     <div
       className="shot-stage"
@@ -843,18 +781,6 @@ export function ScreenshotOverlay() {
         dismissOverlay(true);
       }}
     >
-      {imageUrl && (
-        <img
-          ref={imgRef}
-          className="shot-bg-image"
-          src={imageUrl}
-          alt=""
-          draggable={false}
-          onLoad={handleImageLoad}
-          onError={() => dismissOverlay(true)}
-        />
-      )}
-
       {!selection && (
         <>
           <div className="shot-initial-mask" aria-hidden="true" />

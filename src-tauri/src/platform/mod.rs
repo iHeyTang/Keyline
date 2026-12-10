@@ -23,6 +23,7 @@ pub struct AppEntry {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ScreenRect {
+    pub display_id: u32,
     pub quartz_x: f64,
     pub quartz_y: f64,
     pub cocoa_x: f64,
