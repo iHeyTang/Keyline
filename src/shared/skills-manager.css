@@ -30,7 +30,7 @@
 .skm-search {
   box-sizing: border-box;
   inline-size: min(240px, 100%);
-  block-size: 30px;
+  block-size: var(--keyline-control-height, 32px);
   padding: 0 10px;
   border: 0.5px solid var(--keyline-surface-border);
   border-radius: 8px;
@@ -454,9 +454,11 @@
 
 .skm-input {
   box-sizing: border-box;
-  flex: 1;
+  flex: none;
+  inline-size: 100%;
   min-inline-size: 0;
-  block-size: 32px;
+  block-size: var(--keyline-control-height, 32px);
+  min-block-size: var(--keyline-control-height, 32px);
   padding: 0 10px;
   border: 0.5px solid var(--keyline-surface-border);
   border-radius: 8px;
@@ -464,6 +466,11 @@
   color: var(--keyline-text-primary);
   font-size: 12.5px;
   outline: none;
+}
+
+.skm-url-row > .skm-input {
+  flex: 1;
+  inline-size: auto;
 }
 
 .skm-input:focus {

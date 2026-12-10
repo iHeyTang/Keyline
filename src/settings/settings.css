@@ -18,7 +18,7 @@
   --settings-positive: var(--keyline-status-success);
   --settings-radius: var(--keyline-radius-surface);
   --settings-control-radius: var(--keyline-radius-control);
-  --settings-control-height: 26px;
+  --settings-control-height: 30px;
 
   background: var(--settings-canvas);
   color: var(--settings-ink);
@@ -269,9 +269,10 @@
 .settings-control-wide { width: 100%; min-width: 0; }
 
 .settings-control {
+  box-sizing: border-box;
   min-height: var(--settings-control-height);
   width: 100%;
-  padding: 3px 8px;
+  padding: 4px 10px;
 }
 
 .settings-select {
