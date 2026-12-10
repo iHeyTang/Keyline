@@ -12,6 +12,7 @@ import { ScreenshotOverlay } from "../panels/ScreenshotOverlay";
 import { ExtensionManager } from "../settings/ExtensionManager";
 import { Settings } from "../settings/Settings";
 import { LauncherFrame } from "./LauncherFrame";
+import { WindowErrorBoundary } from "./WindowErrorBoundary";
 import { startWebCommands } from "../extensions/custom/web-commands";
 import { PinnedExtensionView } from "../extensions/PinnedExtensionView";
 import { PINNED_EXTENSION_PREFIX } from "../extensions/pinned-extension";
@@ -123,9 +124,11 @@ if (isTauri()) {
   }).catch(() => {});
 }
 createRoot(root).render(
-  pinned ? <PinnedExtensionView /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
-    label === "extensions" ? <ExtensionManager /> :
-    label === "agent-workspace" ? <Suspense fallback={null}><AgentWorkspaceWindow /></Suspense> :
-    label === "desktop-pet" ? <Suspense fallback={null}><DesktopPetWindow /></Suspense> :
-    isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />,
+  <WindowErrorBoundary windowLabel={pinned ? "pinned-extension" : label}>
+    {pinned ? <PinnedExtensionView /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
+      label === "extensions" ? <ExtensionManager /> :
+      label === "agent-workspace" ? <Suspense fallback={null}><AgentWorkspaceWindow /></Suspense> :
+      label === "desktop-pet" ? <Suspense fallback={null}><DesktopPetWindow /></Suspense> :
+      isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />}
+  </WindowErrorBoundary>,
 );
