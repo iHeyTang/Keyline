@@ -1439,6 +1439,81 @@ export class AgentStore {
     });
   }
 
+  deleteBackgroundTask(id: string): { deleted: boolean; deletedIds: string[]; channelId?: string } {
+    const target = this.background.findTask(id);
+    if (!target) return { deleted: false, deletedIds: [] };
+
+    const collected = new Set<string>([target.id]);
+    const queue = [target.id];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      const rows = this.db.prepare(
+        "SELECT id FROM background_tasks WHERE root_task_id = ? OR parent_task_id = ?",
+      ).all(current, current) as { id: string }[];
+      for (const row of rows) {
+        if (!collected.has(row.id)) {
+          collected.add(row.id);
+          queue.push(row.id);
+        }
+      }
+    }
+
+    const deletedIds = [...collected];
+    const placeholders = deletedIds.map(() => "?").join(", ");
+    const at = Date.now();
+
+    this.transaction(() => {
+      const runRows = this.db.prepare(
+        `SELECT DISTINCT run_id AS runId FROM background_tasks WHERE id IN (${placeholders}) AND run_id IS NOT NULL`,
+      ).all(...deletedIds) as { runId: string }[];
+      for (const row of runRows) {
+        this.db.prepare("UPDATE runs SET status = 'stopped', updated_at = ? WHERE id = ? AND status = 'running'")
+          .run(at, row.runId);
+      }
+
+      this.db.prepare(`UPDATE runs SET topic_id = NULL WHERE topic_id IN (${placeholders})`).run(...deletedIds);
+      this.db.prepare(`UPDATE runs SET foreground_task_id = NULL WHERE foreground_task_id IN (${placeholders})`).run(...deletedIds);
+      this.db.prepare(`DELETE FROM channel_sessions WHERE task_id IN (${placeholders})`).run(...deletedIds);
+      this.db.prepare(`DELETE FROM agent_mailbox WHERE task_id IN (${placeholders}) OR root_task_id IN (${placeholders})`)
+        .run(...deletedIds, ...deletedIds);
+      this.db.prepare(`DELETE FROM approval_requests WHERE task_id IN (${placeholders}) OR root_task_id IN (${placeholders})`)
+        .run(...deletedIds, ...deletedIds);
+      this.db.prepare(`UPDATE tool_drafts SET root_task_id = NULL WHERE root_task_id IN (${placeholders})`).run(...deletedIds);
+      this.db.prepare(`UPDATE usage_ledger SET root_task_id = NULL WHERE root_task_id IN (${placeholders})`).run(...deletedIds);
+
+      const docRows = this.db.prepare(
+        `SELECT id FROM matter_documents WHERE root_task_id IN (${placeholders})`,
+      ).all(...deletedIds) as { id: string }[];
+      this.db.prepare(`DELETE FROM matter_documents WHERE root_task_id IN (${placeholders})`).run(...deletedIds);
+
+      for (const taskId of deletedIds) {
+        this.db.prepare("DELETE FROM inbox_dismissals WHERE item_id = ?").run(`inbox:matter:${taskId}`);
+      }
+      for (const docRow of docRows) {
+        this.db.prepare("DELETE FROM inbox_dismissals WHERE item_id LIKE ?").run(`inbox:plan:${docRow.id}:%`);
+      }
+
+      const childIds = deletedIds.filter((tid) => tid !== target.id);
+      if (childIds.length > 0) {
+        const childPlaceholders = childIds.map(() => "?").join(", ");
+        this.db.prepare(`DELETE FROM background_tasks WHERE id IN (${childPlaceholders})`).run(...childIds);
+      }
+      this.db.prepare("DELETE FROM background_tasks WHERE id = ?").run(target.id);
+    });
+
+    // Clean up Keyline's internal matter shared directory only (never external user paths).
+    try {
+      const safeId = target.id.replace(/[^a-zA-Z0-9._-]/g, "-");
+      const mattersBase = resolve(join(this.orgWorkspaceRoot(target.orgId), "matters"));
+      const matterDir = resolve(join(mattersBase, safeId));
+      if (matterDir.startsWith(mattersBase + sep) && existsSync(matterDir)) {
+        rmSync(matterDir, { recursive: true, force: true });
+      }
+    } catch { /* non-fatal directory cleanup */ }
+
+    return { deleted: true, deletedIds, channelId: target.channelId };
+  }
+
   failQueuedBackgroundTask(id: string, error: string) {
     this.transaction(() => this.background.finishQueued(id, "failed", Date.now(), error));
   }

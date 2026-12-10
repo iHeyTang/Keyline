@@ -494,6 +494,7 @@ export class TeamOrchestrator {
    * - On completion -> rollup parent Matter progress and wake downstream DAG dependents!
    */
   onTaskRunFinished(taskId: string, status: "completed" | "failed" | "stopped" | "interrupted", resultText: string) {
+    if (!this.store.background.findTask(taskId)) return;
     const task = this.store.backgroundDetail(taskId, false).task;
     const channelId = task.channelId ?? "channel:general";
     const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);

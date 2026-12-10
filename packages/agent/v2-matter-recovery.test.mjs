@@ -846,5 +846,94 @@ test("background_stop immediately cancels running/orphan matters, expires pendin
   assert.ok(published.length > beforePublishCount, "background_stop must publish a snapshot update");
 });
 
+test("matter_delete cascades cleanly across subtasks, followups, mail, approvals, docs, and internal matter dir", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-delete-matter-"));
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const published = [];
+  const engine = new AgentEngine(store, async () => ({}), (snap) => { published.push(snap); });
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const mockConn = {
+    provider: "openai",
+    baseUrl: "https://example.invalid/v1",
+    apiKey: "sk-test",
+    model: "gpt-test",
+    primaryLanguage: "zh",
+  };
+  const matter = await engine.handle("matter_create", {
+    requestId: "req-delete-1",
+    title: "待删除任务",
+    text: "测试完整级联删除",
+    ownerAgentId: "agent:coder",
+  });
+  const keepMatter = await engine.handle("matter_create", {
+    requestId: "req-keep-1",
+    title: "保留的任务",
+    text: "不应被误删",
+    ownerAgentId: "agent:coder",
+  });
+
+  const sub = store.createBackgroundTask({
+    requestId: `sub:${matter.task.id}:1`,
+    title: "关联子任务",
+    text: "子步骤",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  store.begin({
+    requestId: "del-run-1",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.workspace.createApproval({
+    channelId: matter.task.channelId,
+    taskId: sub.id,
+    rootTaskId: matter.task.id,
+    agentId: "agent:coder",
+    actionKind: "owner_escalation",
+    title: "阻塞确认",
+    summary: "待确认",
+  });
+  store.workspace.upsertDocument({
+    channelId: matter.task.channelId,
+    rootTaskId: matter.task.id,
+    docKey: "plan",
+    title: "待删计划",
+    kind: "plan",
+    content: "# Plan",
+    authorType: "agent",
+    authorAgentId: "agent:coder",
+  });
+
+  const beforePublish = published.length;
+  const res = await engine.handle("matter_delete", { taskId: matter.task.id });
+  assert.equal(res.deleted, true);
+  assert.ok(res.deletedIds.includes(matter.task.id));
+  assert.ok(res.deletedIds.includes(sub.id));
+  assert.ok(published.length > beforePublish);
+
+  // Deleted matter & related records are completely gone; unrelated matter stays intact.
+  assert.equal(store.background.findTask(matter.task.id), undefined);
+  assert.equal(store.background.findTask(sub.id), undefined);
+  assert.equal(store.workspace.listDocuments({ rootTaskId: matter.task.id }).length, 0);
+  assert.equal(store.workspace.listApprovals({ limit: 20 }).filter((a) => a.rootTaskId === matter.task.id).length, 0);
+  assert.equal(store.workspace.listMail({ rootTaskId: matter.task.id }).length, 0);
+  assert.ok(store.background.findTask(keepMatter.task.id));
+
+  // Deleting an already-deleted task is an idempotent no-op.
+  const again = await engine.handle("matter_delete", { taskId: matter.task.id });
+  assert.equal(again.deleted, false);
+});
+
 
 

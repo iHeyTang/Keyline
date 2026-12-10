@@ -1599,6 +1599,26 @@ export class AgentEngine {
           attachments,
         );
       }
+      case "matter_delete": {
+        const id = validation(args.taskId, "任务标识", 64);
+        const existing = this.store.background.findTask(id);
+        if (!existing) return { deleted: false, deletedIds: [] };
+        const subtreeIds = new Set<string>([id]);
+        for (const child of this.store.background.listSubtasksForMatter(id, true)) {
+          subtreeIds.add(child.id);
+        }
+        for (const run of this.backgroundRuns.values()) {
+          if (run.backgroundTaskId && subtreeIds.has(run.backgroundTaskId)) {
+            this.stopRun(run);
+          }
+        }
+        this.orchestrator.cancelPendingApprovalsForMatter(id);
+        const result = this.store.deleteBackgroundTask(id);
+        if (result.deleted) {
+          this.publish(this.snapshot(undefined, result.channelId));
+        }
+        return { deleted: result.deleted, deletedIds: result.deletedIds };
+      }
       case "activity_feed": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()

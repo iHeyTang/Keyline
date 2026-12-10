@@ -1055,6 +1055,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_xray",
     "matter_create",
     "matter_instruct",
+    "matter_delete",
     "all_tasks_list",
     "tools_list",
     "tool_upsert",

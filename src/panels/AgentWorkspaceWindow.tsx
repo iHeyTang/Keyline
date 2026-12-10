@@ -36,6 +36,7 @@ import {
   type ComposerSlashCommand,
 } from "../../packages/agent/composer-commands.ts";
 import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
+import { isActiveMatterPhase } from "../shared/matter-thread-order";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentComposer, MAX_ATTACHMENT_BYTES, type DraftUpdate } from "./AgentComposer";
@@ -391,6 +392,8 @@ export function AgentWorkspaceWindow({
   const [pickingWatchDir, setPickingWatchDir] = useState(false);
 
   const [pendingTarget, setPendingTarget] = useState<WorkspaceOpenTarget | null>(null);
+  const [pendingDeleteMatter, setPendingDeleteMatter] = useState<MatterSummary | null>(null);
+  const [deletingMatter, setDeletingMatter] = useState(false);
   const partnerListRail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.partnerRailOpen",
   });
@@ -551,6 +554,30 @@ export function AgentWorkspaceWindow({
       return null;
     }
   }, [channelId]);
+
+  const handleConfirmDeleteMatter = useCallback(async () => {
+    if (!pendingDeleteMatter || deletingMatter) return;
+    const targetId = pendingDeleteMatter.task.id;
+    setDeletingMatter(true);
+    try {
+      await workspaceRpc("matter_delete", { taskId: targetId });
+      setPendingDeleteMatter(null);
+      setXrayMatterId((curr) => (curr === targetId ? null : curr));
+      setSidebarTaskId((curr) => (curr === targetId ? null : curr));
+      setSelectedTaskId((curr) => (curr === targetId ? null : curr));
+      setXrayByMatter((prev) => {
+        if (!(targetId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+      await loadBundle();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setDeletingMatter(false);
+    }
+  }, [pendingDeleteMatter, deletingMatter, loadBundle]);
 
   useEffect(() => {
     void loadBundle(channelId);
@@ -2494,6 +2521,7 @@ export function AgentWorkspaceWindow({
                 .then(() => Promise.all([loadBundle(), loadMatterXray(xrayMatterId)]))
                 .catch((f) => setError(errorText(f)));
             }}
+            onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
             onLoadLogs={(runId) => { void loadRunLogs(runId); }}
             onOpenLink={openExternalLink}
             onSaveAsPlaybook={(title, prompt, agentId) => openSavePlaybookEditor(title, prompt, agentId, "task")}
@@ -2514,6 +2542,7 @@ export function AgentWorkspaceWindow({
             agentFilter={taskAgentFilter}
             onAgentFilterChange={setTaskAgentFilter}
             onOpenMatterXray={openMatterXray}
+            onDeleteMatter={(matter) => setPendingDeleteMatter(matter)}
             onResolveApproval={(id, status, chosenOptionId, note) => {
               void resolveApproval(id, status, chosenOptionId, note);
             }}
@@ -3550,6 +3579,7 @@ export function AgentWorkspaceWindow({
                     void loadBundle();
                   }}
                   onCreateTask={(assigneeId) => openNewTaskModal(assigneeId)}
+                  onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
                   renderTaskDetail={(taskId, { onBack, switcherTasks, onSelectSwitcherTask, onCreateTask }) => (
                     <MatterXrayView
                       embedded
@@ -3586,6 +3616,7 @@ export function AgentWorkspaceWindow({
                           .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))
                           .catch((f) => setError(errorText(f)));
                       }}
+                      onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
                       onLoadLogs={(runId) => { void loadRunLogs(runId); }}
                       onOpenLink={openExternalLink}
                       availableSkills={availableComposerSkills}
@@ -4235,6 +4266,42 @@ export function AgentWorkspaceWindow({
           void invoke("agent_open_org_dir", { path }).catch((failure) => setError(errorText(failure)));
         }}
       />
+
+      {pendingDeleteMatter && (
+        <Modal
+          open
+          title="删除任务"
+          onCancel={() => { if (!deletingMatter) setPendingDeleteMatter(null); }}
+        >
+          <div className="pp-confirm-modal-body">
+            <p className="pp-confirm-modal-title">
+              确定要删除任务「{pendingDeleteMatter.task.title}」吗？
+            </p>
+            <p className="pp-confirm-modal-desc">
+              {isActiveMatterPhase(pendingDeleteMatter.matterPhase)
+                ? "该任务正在进行中，删除将自动停止运行，并一并移除关联子任务、审批记录与任务内文档。此操作不可恢复。"
+                : "关联的子任务、审批记录与任务内文档将一并移除，不会删除你本机外部目录中的文件。此操作不可恢复。"}
+            </p>
+            <div className="pp-confirm-modal-actions">
+              <Button
+                variant="glass"
+                disabled={deletingMatter}
+                onClick={() => setPendingDeleteMatter(null)}
+              >
+                取消
+              </Button>
+              <Button
+                variant="glass"
+                data-destructive=""
+                disabled={deletingMatter}
+                onClick={() => { void handleConfirmDeleteMatter(); }}
+              >
+                {deletingMatter ? "删除中…" : "确认删除"}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
     </KeylineMarkdownWorkspaceProvider>
   );
