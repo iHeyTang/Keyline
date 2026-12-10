@@ -37,6 +37,7 @@ import {
 } from "./micro-tool-runner.ts";
 import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
+import { resolveOrgPromptVariables } from "./org-prompt.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
 import { QUICK_ACTION_ROUTE_SPECS } from "./quick-action-routing.ts";
 import {
@@ -397,7 +398,7 @@ export class AgentEngine {
               slug: agent.slug,
               roleTitle: agent.roleTitle,
               description: agent.description,
-              systemPrompt: agent.systemPrompt,
+              systemPrompt: this.resolveAgentSystemPrompt(agent),
             },
             event: request.event,
             triageLevel: request.triageLevel,
@@ -2945,6 +2946,7 @@ export class AgentEngine {
         memoryUpdatesPath,
         query: request.text,
       });
+      const resolvedAgentSystemPrompt = this.resolveAgentSystemPrompt(agent, channel.orgId);
       const briefLines = [
         `# Keyline Task Brief`,
         `- Channel: ${channel.title} (${channel.id}, ${channel.kind})`,
@@ -2954,7 +2956,7 @@ export class AgentEngine {
         ...(task ? [`- Task: ${task.title} (${task.id})`] : []),
         ...(rootTaskId ? [`- Root Matter ID: ${rootTaskId}`] : []),
         ...(sharedDir ? [`- Shared Matter Directory: ${sharedDir} (read/write files shared across all subtasks & sibling experts on this Matter; use artifact_materialize with scope="shared" or scope="cwd" to save any binary/ZIP attachments directly to disk)`] : []),
-        ...(agent.systemPrompt.trim() ? [`\n## Role Instructions\n${agent.systemPrompt.trim()}`] : []),
+        ...(resolvedAgentSystemPrompt.trim() ? [`\n## Role Instructions\n${resolvedAgentSystemPrompt.trim()}`] : []),
         ...(capabilityGuidance.length ? [`\n## Bound Capabilities\n${capabilityGuidance.join("\n\n")}`] : []),
         ...(unifiedMemoryGuidance.length ? [`\n## Unified Long-Term Memory\n${unifiedMemoryGuidance.join("\n")}`] : []),
         ...(connectorGuidance.length ? [`\n## External Platform Context\n${connectorGuidance.join("\n")}`] : []),
@@ -3094,7 +3096,7 @@ export class AgentEngine {
         ...(orgSharedDir ? { orgSharedDir } : {}),
         prompt: request.text,
         systemContext: [
-          agent.systemPrompt,
+          resolvedAgentSystemPrompt,
           ...capabilityGuidance,
           ...unifiedMemoryGuidance,
           ...connectorGuidance,
@@ -3299,6 +3301,15 @@ export class AgentEngine {
     );
   }
 
+  private resolveAgentSystemPrompt(
+    agent: Pick<AgentProfile, "orgId" | "systemPrompt">,
+    fallbackOrgId?: string,
+  ): string {
+    const targetOrgId = agent.orgId ?? fallbackOrgId ?? this.store.workspace.getActiveOrganizationId() ?? undefined;
+    const org = targetOrgId ? this.store.workspace.findOrganization(targetOrgId) : undefined;
+    return resolveOrgPromptVariables(agent.systemPrompt, org);
+  }
+
   private v2PromptLines(
     agentProfile: AgentProfile,
     startedInBackground: boolean,
@@ -3333,7 +3344,7 @@ export class AgentEngine {
         "【创建与装配伙伴协议】你拥有伙伴、共享技能库与外部 MCP 目录的管理权限。当用户要求创建、招募或升级专业伙伴时，不要只写一段空泛提示词，而应通过共享能力目录完整装配：",
         "1. 调用 skill_list 查看已有共享技能（可传 includeLocal=true 发现本机 ~/.agents/skills 等目录技能）与 mcp_server_list / keyline_list_tools 查看已注册的通用工具和外部 MCP 服务；",
         "2. 若缺少所需领域规范或外部 MCP，调用 skill_upsert 沉淀可复用的共享 SKILL.md（含标准工作流 SOP、技术栈/命令选型、代码模板与验收标准），调用 mcp_server_upsert 注册通用外部 MCP 服务（stdio/http）；",
-        "3. 调用 team_upsert_agent 创建或更新伙伴，从共享目录按需勾选 skillIds、extensionIds（Keyline 工具白名单）与 mcpServerIds（外部 MCP 服务 ID 列表），并可通过 seedFiles 在该伙伴的持久化工作区预置脚手架、模板或脚本；",
+        "3. 调用 team_upsert_agent 创建或更新伙伴，从共享目录按需勾选 skillIds、extensionIds（Keyline 工具白名单）与 mcpServerIds（外部 MCP 服务 ID 列表），并可通过 seedFiles 在该伙伴的持久化工作区预置脚手架、模板或脚本；编写伙伴 systemPrompt 时切勿硬编码当前组织名称（组织可随时改名，运行时已自动注入【所属组织】并支持动态变量 {{org_name}} / {{org_mission}}），如需指代所属组织请统一写 {{org_name}} 或「本组织」；",
         "4. 检查本机运行所需 CLI 依赖（如 ffmpeg / node 等），最后向用户清楚列出该伙伴已绑定的技能、工具、MCP 与预置工作区内容，并在回复末尾附上 `team_upsert_agent` 返回的 `keyline-card`（`type: \"partner\"`）交互卡片，让用户点击即可直接跳转到新伙伴对话。",
         "5. 当需要为伙伴接入飞书 / 钉钉等外部平台，或调整私聊/群聊范围与自动回复策略时，务必直接调用原生连接器工具（`connector_list`、`connector_qr_begin`、`connector_qr_poll`、`connector_update_binding`、`connector_list_chats`），严禁去翻找 Keyline 源码、直接查 `agent.sqlite` 或调用桌面操控工具（如 `cua_repl`）点击 Keyline 界面；若需用户手机扫码授权，直接发 1 张决策卡（`team_escalate_to_boss`）附扫码链接或 `keyline://agent/<agentId>/config` 直达链接，然后立即结束本轮等待用户拍板。",
       ]
@@ -3641,7 +3652,7 @@ export class AgentEngine {
     const taskSystemPrompt = customPrompt
       ? `你是 Keyline 随境快办助手。严格按指令直接给出清晰可用的结果，避免多余寒暄。指令：${customPrompt}`
       : (promptMap[actionId] ?? promptMap.summarize!);
-    const agentPersona = agent.systemPrompt.trim();
+    const agentPersona = this.resolveAgentSystemPrompt(agent).trim();
     const systemPrompt = agentPersona
       ? `${taskSystemPrompt}\n\n（当前由智能体「${agent.name}」承接处理；请优先严格遵守上述快捷任务的输出要求，同时保持以下角色专长：）\n${agentPersona.slice(0, 1_400)}`
       : taskSystemPrompt;
@@ -3986,9 +3997,12 @@ export class AgentEngine {
     const roleTitle = typeof args.roleTitle === "string" && args.roleTitle.trim()
       ? args.roleTitle.trim().slice(0, 64)
       : (existingAgent?.roleTitle ?? "");
-    const systemPrompt = typeof args.systemPrompt === "string"
+    const rawSystemPrompt = typeof args.systemPrompt === "string"
       ? args.systemPrompt.trim()
       : (existingAgent?.systemPrompt ?? "");
+    const targetOrgId = existingAgent?.orgId ?? this.store.workspace.getActiveOrganizationId() ?? undefined;
+    const org = targetOrgId ? this.store.workspace.findOrganization(targetOrgId) : undefined;
+    const systemPrompt = resolveOrgPromptVariables(rawSystemPrompt, org);
     const runtimeModel = typeof args.runtimeModel === "string" && args.runtimeModel.trim()
       ? args.runtimeModel.trim()
       : (typeof existingAgent?.runtimeOverride?.model === "string" && existingAgent.runtimeOverride.model.trim()

@@ -3135,6 +3135,7 @@ export function AgentWorkspaceWindow({
                 <PartnerSettingsView
                   key={partnerConfigMode.mode === "create" ? "create" : `edit:${editingPartner?.id ?? ""}`}
                   embedded
+                  organization={activeOrg ?? null}
                   agents={activeAgents}
                   providers={bundle?.providers ?? []}
                   activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}

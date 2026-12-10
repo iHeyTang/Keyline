@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
+import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { runMicroToolSandbox } from "./micro-tool-runner.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
@@ -946,7 +947,10 @@ export class LocalMcpBridge {
               name: { type: "string" },
               roleTitle: { type: "string" },
               description: { type: "string" },
-              systemPrompt: { type: "string" },
+              systemPrompt: {
+                type: "string",
+                description: "Role instructions for this partner. NEVER hardcode the organization's literal name (organizations can be renamed); use the dynamic {{org_name}} / {{org_mission}} placeholders or neutral phrasing like '本组织'.",
+              },
               runtimeProviderId: { type: "string", description: "Optional runtime provider ID; defaults to a ready local CLI." },
               model: { type: "string", description: "Optional model override for the chosen runtime provider." },
               skillIds: { type: "array", items: { type: "string" }, description: "Shared skill IDs to bind and sync into the partner workspace." },
@@ -2338,10 +2342,12 @@ export class LocalMcpBridge {
         }
         const name = String(args.name ?? "").trim();
         const description = String(args.description ?? "").trim();
-        const systemPrompt = String(args.systemPrompt ?? "").trim();
-        if (!name || !description || !systemPrompt) {
+        const rawSystemPrompt = String(args.systemPrompt ?? "").trim();
+        if (!name || !description || !rawSystemPrompt) {
           throw new Error("伙伴名称（name）、简介（description）与角色说明（systemPrompt）不能为空。");
         }
+        const targetOrg = grant.agent.orgId ? ws.findOrganization(grant.agent.orgId) : undefined;
+        const systemPrompt = normalizeOrgNameMentionsToVariable(rawSystemPrompt, targetOrg?.name).text;
 
         // Validate skillIds & mcpServerIds against the shared catalogs so typos fail clearly
         const allSkillsById = new Map(this.store.skills.list().map((s) => [s.id, s]));

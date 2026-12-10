@@ -10,10 +10,15 @@ import type {
   ExecutionSafetyMode,
   McpServerRecord,
   McpServerTransport,
+  Organization,
   RuntimeProviderRecord,
   ToolRegistryRecord,
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
+import {
+  hasHardcodedOrgName,
+  normalizeOrgNameMentionsToVariable,
+} from "../../packages/agent/org-prompt.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
 import { SettingsInfoTip } from "../settings/controls";
 import { DeskHeader } from "./DeskHeader";
@@ -494,6 +499,7 @@ export interface PartnerSavePayload {
 }
 
 export interface PartnerSettingsViewProps {
+  organization?: Organization | null;
   agents: AgentProfile[];
   providers: RuntimeProviderRecord[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
@@ -517,6 +523,7 @@ export interface PartnerSettingsViewProps {
 }
 
 export function PartnerSettingsView({
+  organization,
   agents,
   providers,
   activeRunCounts,
@@ -1733,9 +1740,45 @@ export function PartnerSettingsView({
               )}
 
               {/* Section 3: 专属角色提示词 */}
-              {activeSection === "prompt" && (
+              {activeSection === "prompt" && (() => {
+                const orgName = organization?.name?.trim() || "";
+                const hardcodedOrgDetected = Boolean(orgName && hasHardcodedOrgName(draft.systemPrompt, orgName));
+                const usesOrgVar = /\{\{\s*(?:org_name|org)\s*\}\}/i.test(draft.systemPrompt);
+                return (
                 <>
                   <div className="pp-set-section">
+                    {hardcodedOrgDetected && (
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 12,
+                          padding: "9px 12px",
+                          marginBottom: 10,
+                          borderRadius: 10,
+                          border: "1px solid rgba(217, 119, 6, 0.3)",
+                          background: "rgba(245, 158, 11, 0.08)",
+                          fontSize: 12.5,
+                        }}
+                      >
+                        <span>
+                          提示词中写死了当前组织名「<strong>{orgName}</strong>」，修改组织名后将无法自动同步。
+                        </span>
+                        <Button
+                          variant="glass"
+                          size="small"
+                          onClick={() => {
+                            setDraft((prev) => ({
+                              ...prev,
+                              systemPrompt: normalizeOrgNameMentionsToVariable(prev.systemPrompt, orgName).text,
+                            }));
+                          }}
+                        >
+                          改为 {"{{org_name}}"}
+                        </Button>
+                      </div>
+                    )}
                     <div className="pp-set-card pp-set-card-editor">
                       <textarea
                         id="partner-prompt"
@@ -1745,6 +1788,39 @@ export function PartnerSettingsView({
                         placeholder="定义这位伙伴的身份、沟通风格与执行原则…"
                         onChange={(e) => setDraft((prev) => ({ ...prev, systemPrompt: e.target.value }))}
                       />
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        marginTop: 8,
+                        fontSize: 12,
+                        color: "var(--keyline-text-secondary)",
+                      }}
+                    >
+                      <span>
+                        支持动态变量 <code>{"{{org_name}}"}</code>
+                        {orgName ? `（当前解析为「${orgName}」）` : ""}、<code>{"{{org_mission}}"}</code>
+                        {usesOrgVar ? " · 修改组织名时自动同步" : "，无需在提示词中写死组织名称"}
+                      </span>
+                      <button
+                        type="button"
+                        className="pp-text-link"
+                        onClick={() => {
+                          setDraft((prev) => {
+                            const cur = prev.systemPrompt;
+                            const next = cur.trim()
+                              ? `${cur}${cur.endsWith("\n") || cur.endsWith(" ") ? "" : " "}{{org_name}}`
+                              : "你是「{{org_name}}」的专属伙伴，";
+                            return { ...prev, systemPrompt: next };
+                          });
+                        }}
+                      >
+                        + 插入 {"{{org_name}}"}
+                      </button>
                     </div>
                   </div>
 
@@ -1809,7 +1885,8 @@ export function PartnerSettingsView({
                     </div>
                   </div>
                 </>
-              )}
+                );
+              })()}
 
               {/* Section 4: 技能（Skills） */}
               {activeSection === "skills" && (

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { deriveInternalAgentSlug, resolveMentionToken } from "./agent-mention.ts";
+import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { normalizeQuickActionRouting, type QuickActionRoutingConfig } from "./quick-action-routing.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
 import {
@@ -1948,6 +1949,23 @@ export class WorkspaceStore {
         state_dir = COALESCE(organizations.state_dir, excluded.state_dir),
         archived = 0, updated_at = excluded.updated_at`)
       .run(id, slug, name, mission, icon, color, workspaceDir, stateDir, existing?.createdAt ?? at, at);
+
+    // When an organization is renamed, upgrade any hardcoded old org-name mentions
+    // in this organization's partner system prompts to the dynamic `{{org_name}}` variable
+    // so prompts stay automatically synced across all future renames.
+    const previousName = existing?.name?.trim();
+    if (existing && previousName && previousName !== name) {
+      const orgAgents = this.db.prepare(
+        "SELECT id, system_prompt AS systemPrompt FROM agents WHERE org_id = ?",
+      ).all(id) as Array<{ id: string; systemPrompt: string }>;
+      const updateStmt = this.db.prepare("UPDATE agents SET system_prompt = ?, updated_at = ? WHERE id = ?");
+      for (const row of orgAgents) {
+        const normalized = normalizeOrgNameMentionsToVariable(row.systemPrompt, previousName);
+        if (normalized.changed) {
+          updateStmt.run(normalized.text, at, row.id);
+        }
+      }
+    }
 
     const shouldActivate = input.activate !== undefined ? input.activate : !existing;
     if (shouldActivate) {
