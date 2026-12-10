@@ -564,6 +564,25 @@ export function AgentWorkspaceWindow({
     };
     void invoke<WorkspaceOpenTarget | null>("agent_workspace_take_target").then(receive).catch(() => {});
     const unlisteners: (() => void)[] = [];
+    let eventBundleTimer: number | null = null;
+    let lastEventBundleSyncAt = 0;
+    const scheduleEventBundleSync = () => {
+      const now = Date.now();
+      const elapsed = now - lastEventBundleSyncAt;
+      if (elapsed >= 320 && eventBundleTimer === null) {
+        lastEventBundleSyncAt = now;
+        void loadBundle(channelId);
+        return;
+      }
+      if (eventBundleTimer === null) {
+        eventBundleTimer = window.setTimeout(() => {
+          eventBundleTimer = null;
+          if (!mounted) return;
+          lastEventBundleSyncAt = Date.now();
+          void loadBundle(channelId);
+        }, Math.max(120, 320 - elapsed));
+      }
+    };
     void Promise.all([
       listen<Snapshot>("agent-event", (event) => {
         if (!mounted) return;
@@ -573,7 +592,7 @@ export function AgentWorkspaceWindow({
           if (incoming.channelId && incoming.channelId !== channelId) return current;
           return { ...current, snapshot: incoming };
         });
-        void loadBundle(channelId);
+        scheduleEventBundleSync();
       }),
       listen<WorkspaceOpenTarget>("agent-workspace-open", (event) => receive(event.payload)),
       listen<string>("agent-runtime-error", (event) => {
@@ -585,6 +604,10 @@ export function AgentWorkspaceWindow({
     });
     return () => {
       mounted = false;
+      if (eventBundleTimer !== null) {
+        window.clearTimeout(eventBundleTimer);
+        eventBundleTimer = null;
+      }
       unlisteners.forEach((fn) => fn());
     };
   }, [channelId, loadBundle]);
@@ -2075,7 +2098,8 @@ export function AgentWorkspaceWindow({
   const workspaceRefreshToken = useMemo(() => {
     const runs = bundle?.snapshot.runs ?? [];
     const lastRun = runs[runs.length - 1];
-    return `${channelId}:${runs.length}:${lastRun?.status ?? ""}:${lastRun?.updatedAt ?? 0}:${channelDocs.length}`;
+    const settledAt = lastRun?.status === "running" ? 0 : (lastRun?.updatedAt ?? 0);
+    return `${channelId}:${runs.length}:${lastRun?.status ?? ""}:${settledAt}:${channelDocs.length}`;
   }, [channelId, bundle?.snapshot.runs, channelDocs.length]);
   const docsBySourceRun = useMemo(() => {
     const map = new Map<string, MatterDocument[]>();

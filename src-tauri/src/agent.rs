@@ -16,7 +16,9 @@ use std::{
 use std::os::windows::process::CommandExt;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use crossbeam_channel::{bounded, select_biased, RecvTimeoutError, Sender, TryRecvError};
+use crossbeam_channel::{
+    bounded, select_biased, RecvTimeoutError, SendTimeoutError, Sender, TryRecvError,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{
@@ -34,6 +36,9 @@ use crate::{
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(15);
 const NETWORK_SKILL_TIMEOUT: Duration = Duration::from_secs(90);
+const MAX_PENDING_RPC_REQUESTS: usize = 64;
+const RPC_WRITE_QUEUE_CAPACITY: usize = 64;
+const RPC_WRITE_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_RPC_LINE: usize = 24 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 6;
 const MAX_CONTEXT_GRANTS: usize = 12;
@@ -334,7 +339,7 @@ impl AgentState {
             if !client.is_live() {
                 return Err(WORKER_ERROR.into());
             }
-            if pending.len() >= 8 {
+            if pending.len() >= MAX_PENDING_RPC_REQUESTS {
                 return Err("Agent 正在处理其他操作，请稍后再试。".into());
             }
             pending.insert(id, reply);
@@ -512,7 +517,7 @@ impl Worker {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| START_ERROR)?;
-        let (input, frames) = bounded::<Vec<u8>>(2);
+        let (input, frames) = bounded::<Vec<u8>>(RPC_WRITE_QUEUE_CAPACITY);
         let (stop, stopped) = bounded::<()>(1);
         let mut worker = Self {
             child,
@@ -583,6 +588,17 @@ impl Drop for Worker {
     }
 }
 
+fn enqueue_rpc_frame(
+    input: &Sender<Vec<u8>>,
+    line: Vec<u8>,
+    timeout: Duration,
+) -> Result<(), String> {
+    input.send_timeout(line, timeout).map_err(|error| match error {
+        SendTimeoutError::Timeout(_) => "Agent 正在处理其他操作，请稍后再试。".into(),
+        SendTimeoutError::Disconnected(_) => WORKER_ERROR.into(),
+    })
+}
+
 impl Client {
     fn is_live(&self) -> bool {
         self.live.load(Ordering::Acquire)
@@ -594,9 +610,7 @@ impl Client {
             return Err("Agent 请求内容过大。".into());
         }
         line.push(b'\n');
-        self.input
-            .try_send(line)
-            .map_err(|_| "Agent 正在处理其他操作，请稍后再试。".into())
+        enqueue_rpc_frame(&self.input, line, RPC_WRITE_ENQUEUE_TIMEOUT)
     }
 
     fn disconnect(&self, notify: bool) {
@@ -3321,5 +3335,49 @@ mod tests {
         let file = ContextFile::open(&original).unwrap();
         assert!(file.read(2).is_err());
         assert_eq!(file.read(3).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn rpc_write_queue_handles_concurrent_bursts_and_reports_disconnect() {
+        let (tx, rx) = bounded::<Vec<u8>>(RPC_WRITE_QUEUE_CAPACITY);
+        for i in 0..32u32 {
+            enqueue_rpc_frame(
+                &tx,
+                format!("{i}\n").into_bytes(),
+                RPC_WRITE_ENQUEUE_TIMEOUT,
+            )
+            .expect("burst well within queue capacity should succeed");
+        }
+        for _ in 0..32 {
+            assert!(rx.try_recv().is_ok());
+        }
+
+        // Verify backpressure waits briefly instead of failing immediately on transient saturation.
+        let (tight_tx, tight_rx) = bounded::<Vec<u8>>(1);
+        enqueue_rpc_frame(&tight_tx, b"first\n".to_vec(), Duration::from_millis(50)).unwrap();
+        let drain = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            let first = tight_rx.recv().unwrap();
+            let second = tight_rx.recv().unwrap();
+            (first, second)
+        });
+        enqueue_rpc_frame(&tight_tx, b"second\n".to_vec(), Duration::from_millis(200))
+            .expect("should wait for consumer instead of failing immediately");
+        let (first, second) = drain.join().unwrap();
+        assert_eq!(first, b"first\n");
+        assert_eq!(second, b"second\n");
+
+        // Verify timeout vs disconnect distinction.
+        let (full_tx, _full_rx) = bounded::<Vec<u8>>(1);
+        enqueue_rpc_frame(&full_tx, b"one\n".to_vec(), Duration::from_millis(50)).unwrap();
+        let timeout_err =
+            enqueue_rpc_frame(&full_tx, b"two\n".to_vec(), Duration::from_millis(15)).unwrap_err();
+        assert!(timeout_err.contains("正在处理其他操作"));
+
+        drop(_full_rx);
+        let disc_err =
+            enqueue_rpc_frame(&full_tx, b"three\n".to_vec(), Duration::from_millis(50))
+                .unwrap_err();
+        assert_eq!(disc_err, WORKER_ERROR);
     }
 }
