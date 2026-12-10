@@ -458,6 +458,7 @@ export class AgentEngine {
           summary: input.summary,
           options: [
             { id: "approve_send", label: "批准发送", description: "确认按当前内容发送到外部平台", tone: "primary" },
+            { id: "approve_and_auto_send", label: "批准并以后自动发送", description: "发送本次回复，并将该连接改为自动发送（后续不再审批）", tone: "default" },
             { id: "reject", label: "取消发送", description: "仅保留在 Keyline 内，不发送到外部平台", tone: "destructive" },
           ],
           detail: input.detail,
@@ -1689,7 +1690,12 @@ export class AgentEngine {
           && resolved.chosenOptionId !== "reject"
         ) {
           const overrideText = typeof args.note === "string" && args.note.trim() ? args.note.trim() : undefined;
-          return this.connectors.handleApprovedExternalSend(resolved.detail, overrideText).then((delivery) => {
+          const enableAutoSend = resolved.chosenOptionId === "approve_and_auto_send";
+          return this.connectors.handleApprovedExternalSend(
+            resolved.detail,
+            overrideText,
+            { enableAutoSend, agentId: resolved.agentId },
+          ).then((delivery) => {
             this.publish(this.snapshot(undefined, resolved.channelId));
             return { ...resolved, delivery };
           });

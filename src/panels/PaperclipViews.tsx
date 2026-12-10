@@ -190,12 +190,29 @@ export function DecisionCard({
   onOpenMatter?: (rootTaskId: string) => void;
 }) {
   const [note, setNote] = useState("");
-  const options: DecisionOption[] = approval.options?.length
+  const isExternalSend = approval.actionKind === "external_send";
+  const baseOptions: DecisionOption[] = approval.options?.length
     ? approval.options
     : [
         { id: "approve", label: "批准执行", tone: "primary" },
         { id: "reject", label: "驳回", tone: "destructive" },
       ];
+  const options: DecisionOption[] = isExternalSend && !baseOptions.some((opt) => opt.id === "approve_and_auto_send")
+    ? [
+        ...baseOptions.filter((opt) => opt.tone !== "destructive" && opt.id !== "reject"),
+        {
+          id: "approve_and_auto_send",
+          label: "批准并以后自动发送",
+          description: "发送本次回复，并将该连接改为自动发送（后续不再审批）",
+          tone: "default",
+        },
+        ...baseOptions.filter((opt) => opt.tone === "destructive" || opt.id === "reject"),
+      ]
+    : baseOptions;
+  const externalDraftText = isExternalSend && !compact && typeof approval.detail?.text === "string" && approval.detail.text.trim()
+    ? approval.detail.text.trim()
+    : undefined;
+  const summaryText = externalDraftText ?? approval.summary;
 
   const triggerOption = (opt: DecisionOption) => {
     const isReject = opt.id === "cancel" || opt.id === "reject" || opt.tone === "destructive";
@@ -222,8 +239,8 @@ export function DecisionCard({
         </div>
       </div>
 
-      {approval.summary && (
-        <p className="pp-decision-summary">{approval.summary}</p>
+      {summaryText && (
+        <p className="pp-decision-summary">{summaryText}</p>
       )}
 
       {!compact && approval.attempted && approval.attempted.length > 0 && (
@@ -242,7 +259,9 @@ export function DecisionCard({
           type="text"
           className="pp-decision-note-input"
           value={note}
-          placeholder="可选：附一句补充要求…"
+          placeholder={isExternalSend
+            ? "可选：填写将直接替换发送正文（留空按上方草稿发送）…"
+            : "可选：附一句补充要求…"}
           onChange={(e) => setNote(e.target.value)}
         />
       )}

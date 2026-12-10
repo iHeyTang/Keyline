@@ -181,10 +181,19 @@ const GROUP_POLICY_LABELS: Record<ConnectorGroupPolicy, string> = {
 };
 
 const OUTBOUND_POLICY_LABELS: Record<ConnectorOutboundPolicy, string> = {
-  require_approval: "外发前经我审批（推荐）",
-  auto_in_allowlist: "允许策略内自动发送",
+  require_approval: "对外发送需审批（本人单聊直发）",
+  auto_in_allowlist: "允许自动发送（免审批）",
   read_only: "仅观察只读（禁止外发）",
 };
+
+const CONFIGURABLE_MODES: readonly ConnectorMode[] = ["interactive", "observe_and_digest"];
+
+function normalizeConnectorModes(modes: readonly ConnectorMode[]): ConnectorMode[] {
+  const normalized = [...new Set(
+    modes.map((m) => (m === "draft_and_approve" ? "interactive" : m)),
+  )] as ConnectorMode[];
+  return normalized.length ? normalized : ["interactive"];
+}
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -264,7 +273,7 @@ function formFromRecord(record: PartnerConnectorRecord): ConnectorFormState {
     keywords: (binding.scope.keywords ?? endpoint.config.keywords ?? []).join(", "),
     pollIntervalSec: binding.scope.pollIntervalSec ?? endpoint.config.pollIntervalSec ?? 120,
     ownerCanonicalIds: (binding.scope.ownerCanonicalIds ?? endpoint.config.ownerCanonicalIds ?? []).join(", "),
-    modes: binding.modes.length ? binding.modes : ["interactive"],
+    modes: normalizeConnectorModes(binding.modes),
     allowDm: binding.scope.allowDm,
     dmPolicy: binding.scope.dmPolicy,
     groupPolicy: binding.scope.groupPolicy,
@@ -736,7 +745,7 @@ export function PartnerConnectorsSection({
                         )}
                       </div>
                       <span className="pp-set-desc">
-                        {record.binding.modes.map((m) => MODE_LABELS[m]).join(" / ")}
+                        {normalizeConnectorModes(record.binding.modes).map((m) => MODE_LABELS[m]).join(" / ")}
                         {" · "}{OUTBOUND_POLICY_LABELS[record.binding.outboundPolicy]}
                         {record.endpoint.platform !== "reddit" && record.binding.relayPolicy.allowInGroupRelay
                           ? ` · 同群接力 ≤ ${record.binding.relayPolicy.maxGroupRelayHops} 跳`
@@ -1223,7 +1232,7 @@ export function PartnerConnectorsSection({
                     <div className="pp-set-row">
                       <span className="pp-set-label">工作模式</span>
                       <div className="pp-set-pills">
-                        {(["interactive", "observe_and_digest", "draft_and_approve"] as ConnectorMode[]).map((mode) => (
+                        {CONFIGURABLE_MODES.map((mode) => (
                           <button
                             key={mode}
                             type="button"
@@ -1255,7 +1264,10 @@ export function PartnerConnectorsSection({
                       </div>
                     )}
                     <div className="pp-set-row">
-                      <label className="pp-set-label" htmlFor="conn-outbound-policy">外发审批</label>
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="conn-outbound-policy">外发审批</label>
+                        <span className="pp-set-desc">本人单聊默认直接回复；群聊与对外私聊按此处策略执行</span>
+                      </div>
                       <CapsuleSelect
                         id="conn-outbound-policy"
                         className="pp-set-select"
@@ -1364,7 +1376,7 @@ export function PartnerConnectorsSection({
                         <div className="pp-set-row">
                           <span className="pp-set-label">工作模式</span>
                           <div className="pp-set-pills">
-                            {(["interactive", "observe_and_digest", "draft_and_approve"] as ConnectorMode[]).map((mode) => (
+                            {CONFIGURABLE_MODES.map((mode) => (
                               <button
                                 key={mode}
                                 type="button"
@@ -1396,7 +1408,10 @@ export function PartnerConnectorsSection({
                           </div>
                         )}
                         <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-outbound-policy-adv">外发审批</label>
+                          <div className="pp-set-copy">
+                            <label className="pp-set-label" htmlFor="conn-outbound-policy-adv">外发审批</label>
+                            <span className="pp-set-desc">本人单聊默认直接回复；群聊与对外私聊按此处策略执行</span>
+                          </div>
                           <CapsuleSelect
                             id="conn-outbound-policy-adv"
                             className="pp-set-select"

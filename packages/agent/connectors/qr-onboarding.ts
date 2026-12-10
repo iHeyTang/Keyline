@@ -326,7 +326,7 @@ export class QrOnboardingService {
         externalAppId: clientId,
         config: {
           domain: openDomain,
-          ...(ownerOpenId ? { ownerCanonicalIds: [ownerOpenId] } : {}),
+          ...(ownerOpenId ? { ownerCanonicalIds: [ownerOpenId], ownerOpenIds: [ownerOpenId] } : {}),
         },
         secrets: { appSecret: clientSecret },
         modes: ["interactive", "observe_and_digest"],
