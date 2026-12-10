@@ -1246,6 +1246,9 @@ export class WorkspaceStore {
       CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
       CREATE INDEX IF NOT EXISTS channels_org_idx ON channels(org_id, archived, pinned DESC, last_activity_at DESC);
       CREATE INDEX IF NOT EXISTS matter_docs_org_idx ON matter_documents(org_id, updated_at DESC);
+      UPDATE matter_documents
+      SET status = 'draft'
+      WHERE kind != 'plan' AND status IN ('proposed', 'approved', 'changes_requested');
     `);
   }
 
@@ -3195,7 +3198,7 @@ export class WorkspaceStore {
       if (typeof input.baseRevision === "number" && input.baseRevision !== existing.currentRevision) {
         throw new Error(`文档「${existing.title}」已更新至 v${existing.currentRevision}（期望 v${input.baseRevision}），请重新读取后再保存。`);
       }
-      const nextStatus: MatterDocumentStatus = input.status ?? existing.status;
+      const nextStatus: MatterDocumentStatus = normalizeDocumentStatusForKind(kind, input.status ?? existing.status);
       const contentChanged = content !== existing.content;
       const nextRevision = contentChanged ? existing.currentRevision + 1 : existing.currentRevision;
       this.db.prepare(`
@@ -3233,7 +3236,10 @@ export class WorkspaceStore {
     }
 
     const id = input.id?.trim() || `doc:${randomUUID()}`;
-    const initialStatus: MatterDocumentStatus = input.status ?? (kind === "plan" ? "proposed" : "draft");
+    const initialStatus: MatterDocumentStatus = normalizeDocumentStatusForKind(
+      kind,
+      input.status ?? (kind === "plan" ? "proposed" : "draft"),
+    );
     this.db.prepare(`
       INSERT INTO matter_documents (
         id, org_id, scope_key, channel_id, root_task_id, doc_key, title, kind, format, content,
@@ -3290,6 +3296,9 @@ export class WorkspaceStore {
       throw new Error("文档状态无效。");
     }
     const existing = this.getDocument(documentId);
+    if (existing.kind !== "plan" && status !== "draft" && status !== "archived") {
+      throw new Error("仅执行计划（Plan）支持审批状态流转。");
+    }
     this.db.prepare("UPDATE matter_documents SET status = ?, updated_at = ? WHERE id = ?")
       .run(status, at, existing.id);
     return this.getDocument(existing.id);
@@ -3649,6 +3658,14 @@ interface MatterDocumentRevisionRow {
   created_at: number;
 }
 
+function normalizeDocumentStatusForKind(
+  kind: MatterDocumentKind,
+  status: MatterDocumentStatus,
+): MatterDocumentStatus {
+  if (kind === "plan") return status;
+  return status === "archived" ? "archived" : "draft";
+}
+
 function matterDocumentFromRow(row: MatterDocumentRow): MatterDocument {
   return {
     id: row.id,
@@ -3660,7 +3677,7 @@ function matterDocumentFromRow(row: MatterDocumentRow): MatterDocument {
     kind: row.kind,
     format: row.format,
     content: row.content,
-    status: row.status,
+    status: normalizeDocumentStatusForKind(row.kind, row.status),
     authorType: row.author_type,
     ...(row.author_agent_id ? { authorAgentId: row.author_agent_id } : {}),
     ...(row.source_run_id ? { sourceRunId: row.source_run_id } : {}),

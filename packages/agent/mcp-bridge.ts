@@ -610,7 +610,11 @@ export class LocalMcpBridge {
               kind: { type: "string", enum: ["plan", "review", "spec", "doc"] },
               format: { type: "string", enum: ["markdown", "text", "json"] },
               content: { type: "string" },
-              status: { type: "string", enum: ["draft", "proposed", "approved", "changes_requested", "archived"] },
+              status: {
+                type: "string",
+                enum: ["draft", "proposed", "approved", "changes_requested", "archived"],
+                description: "Approval statuses ('proposed', 'approved', 'changes_requested') apply only to kind='plan'; omit status for review/spec/doc documents.",
+              },
               summary: { type: "string", description: "Short revision change note." },
               baseRevision: { type: "integer", description: "Optional optimistic concurrency revision check." },
               rootTaskId: { type: "string" },

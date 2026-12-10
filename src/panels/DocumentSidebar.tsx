@@ -14,6 +14,17 @@ export const DOC_STATUS_META: Record<MatterDocumentStatus, { label: string; tone
   archived: { label: "已归档", tone: "muted" },
 };
 
+/** Approval status badges only apply to Plan documents; reading docs (review/spec/doc) never show "待批准". */
+export function getVisibleDocStatusMeta(
+  doc: Pick<MatterDocument, "kind" | "status">,
+  opts?: { includeDraftForPlan?: boolean },
+): { label: string; tone: "ok" | "warn" | "busy" | "muted" } | null {
+  if (doc.status === "archived") return DOC_STATUS_META.archived;
+  if (doc.kind !== "plan") return null;
+  if (doc.status === "draft" && !opts?.includeDraftForPlan) return null;
+  return DOC_STATUS_META[doc.status] ?? null;
+}
+
 const DOC_KIND_LABEL: Record<MatterDocumentKind, string> = {
   plan: "Plan",
   review: "Review",
@@ -57,7 +68,7 @@ export function InlinePlanSidebarButton({
   active?: boolean;
   onOpen: (doc: MatterDocument) => void;
 }) {
-  const statusMeta = DOC_STATUS_META[doc.status] ?? DOC_STATUS_META.draft;
+  const statusMeta = getVisibleDocStatusMeta(doc);
   return (
     <button
       type="button"
@@ -73,7 +84,7 @@ export function InlinePlanSidebarButton({
         在侧栏打开 <strong className="pp-inline-plan-name">{doc.title || "Plan"}</strong>
       </span>
       <span className="pp-mono pp-inline-plan-rev">v{doc.currentRevision}</span>
-      {doc.status !== "draft" && (
+      {statusMeta && (
         <span className="pp-doc-status-chip" data-tone={statusMeta.tone}>{statusMeta.label}</span>
       )}
     </button>
@@ -90,7 +101,7 @@ export function InlineDocAttachmentCard({
   active?: boolean;
   onOpen: (doc: MatterDocument) => void;
 }) {
-  const statusMeta = DOC_STATUS_META[doc.status] ?? DOC_STATUS_META.draft;
+  const statusMeta = getVisibleDocStatusMeta(doc);
   const badge = doc.kind === "plan" ? "PLAN" : "DOC";
   return (
     <button
@@ -107,7 +118,7 @@ export function InlineDocAttachmentCard({
         <span className="pp-inline-doc-title">{doc.title}</span>
         <span className="pp-inline-doc-sub">
           {formatRelativeDay(doc.updatedAt)} · v{doc.currentRevision}
-          {doc.status !== "draft" ? ` · ${statusMeta.label}` : ""}
+          {statusMeta ? ` · ${statusMeta.label}` : ""}
         </span>
       </span>
       <span className="pp-inline-doc-arrow" aria-hidden="true">打开侧栏 →</span>
@@ -328,7 +339,7 @@ export function DocumentSidebar({
   };
 
   const authorAgent = activeDoc?.authorAgentId ? agentsById.get(activeDoc.authorAgentId) : undefined;
-  const statusMeta = activeDoc ? (DOC_STATUS_META[activeDoc.status] ?? DOC_STATUS_META.draft) : null;
+  const statusMeta = activeDoc ? getVisibleDocStatusMeta(activeDoc, { includeDraftForPlan: true }) : null;
 
   return (
     <aside className={`pp-doc-sidebar ${embedded ? "pp-doc-sidebar-embedded" : ""}`} aria-label="计划与文档侧栏">
