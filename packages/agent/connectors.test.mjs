@@ -1814,4 +1814,294 @@ describe("Partner Multi-Platform Connectors", () => {
       await mockServer.close();
     }
   });
+
+  it("supports agent-controlled group reply modes (reply_message, reply_in_thread, new_topic), thread defaults, approval preservation, and endpointId on threads", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const secrets = new Map();
+    const sentRequests = [];
+    const approvals = [];
+    let failThreadOnce = false;
+    let nextReplyDecision = undefined;
+
+    const mockServer = await startMockServer(async (req, res, bodyText) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, tenant_access_token: "t-reply-mode", expire: 7200 }));
+        return;
+      }
+      if (req.method === "POST" && (/^\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/.test(url.pathname) || url.pathname === "/open-apis/im/v1/messages")) {
+        const parsed = JSON.parse(bodyText);
+        if (failThreadOnce && parsed.reply_in_thread === true) {
+          failThreadOnce = false;
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ code: 230001, msg: "thread unsupported in test" }));
+          return;
+        }
+        sentRequests.push({ pathname: url.pathname, search: url.search, body: parsed });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, data: { message_id: `om_out_${sentRequests.length}` } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ code: 0, data: {} }));
+    });
+
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: (id) => store.workspace.getAgent(id).name,
+      getAgentOrgId: (id) => store.workspace.getAgent(id).orgId,
+      ensureChannelRecord: (input) => {
+        try {
+          store.workspace.getChannel(input.id);
+        } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            orgId: input.orgId,
+            kind: "direct",
+            title: input.title,
+            description: input.description,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      hostSecretGet: async (k) => secrets.get(k) ?? null,
+      hostSecretSet: async (k, v) => { secrets.set(k, v); },
+      hostSecretDelete: async (k) => { secrets.delete(k); },
+      onTriggerPartnerTurn: async (payload) => {
+        const decision = nextReplyDecision;
+        nextReplyDecision = undefined;
+        return {
+          replyText: decision?.text ?? `答复：${payload.event.text}`,
+          ...(decision?.replyMode ? { replyMode: decision.replyMode } : {}),
+          ...(decision?.replyModeReason ? { replyModeReason: decision.replyModeReason } : {}),
+        };
+      },
+      onRequestExternalSendApproval: async (input) => {
+        approvals.push(input);
+      },
+    });
+
+    try {
+      const org = store.workspace.upsertOrganization({ name: "ReplyMode Org" });
+      const agent = store.workspace.upsertAgent({
+        orgId: org.id,
+        name: "群聊助理",
+        description: "测试群聊回复模式",
+      });
+      const conn = await manager.upsertPartnerConnector({
+        agentId: agent.id,
+        platform: "feishu",
+        identityKind: "bot",
+        label: "飞书测试号",
+        enabled: false,
+        externalAppId: "cli_rm",
+        config: { domain: mockServer.baseUrl, ownerOpenIds: ["ou_owner_rm"] },
+        secrets: { appId: "cli_rm", appSecret: "sec_rm" },
+        modes: ["interactive"],
+        scope: { allowDm: true, dmPolicy: "open", groupPolicy: "mention_only", typingReaction: false },
+        outboundPolicy: "auto_in_allowlist",
+      });
+      store.connectors.setBindingEnabled(conn.binding.id, true);
+      store.connectors.updateEndpointIdentity(conn.endpoint.id, { externalActorId: "ou_bot_rm" });
+
+      const makeGroupEvent = (id, text, extraMsg = {}) => parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_rm", {
+        header: { event_id: `ev_${id}`, event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_owner_rm" }, sender_type: "user" },
+          message: {
+            message_id: `om_${id}`,
+            chat_id: "oc_group_rm",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: `@_user_1 ${text}` }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_rm" }, name: "群聊助理" }],
+            ...extraMsg,
+          },
+        },
+      });
+
+      // Verify parseFeishuReceiveEvent distinguishes real thread_id vs quote-reply root_id
+      const quotedEvent = makeGroupEvent("quoted", "引用回复测试", { root_id: "om_prev", parent_id: "om_prev" });
+      assert.equal(quotedEvent.replyContext.inThread, undefined, "quote-reply root_id must not be marked inThread");
+      const threadEventParsed = makeGroupEvent("inthread_check", "话题内消息", { thread_id: "omt_999", root_id: "om_root" });
+      assert.equal(threadEventParsed.replyContext.inThread, true);
+      assert.equal(threadEventParsed.replyContext.feishuThreadId, "omt_999");
+
+      // 1. Default on main timeline -> flat reply_message (no reply_in_thread)
+      await manager.handleInboundEvent({ ...quotedEvent, externalTitle: "测试群" });
+      assert.equal(sentRequests.length, 1);
+      assert.equal(sentRequests[0].pathname, "/open-apis/im/v1/messages/om_quoted/reply");
+      assert.equal(sentRequests[0].body.reply_in_thread, undefined);
+
+      // Verify listPartnerChannelThreads includes endpointId for per-connection modal filtering
+      const threads = store.listPartnerChannelThreads(agent.id);
+      assert.ok(threads.some((t) => t.externalChatId === "oc_group_rm" && t.endpointId === conn.endpoint.id));
+
+      // 2. Agent chooses reply_in_thread with multi-chunk long text -> ALL chunks stay in thread
+      const longReply = `${"第一段分析内容。".repeat(320)}\n\n${"第二段排查方案。".repeat(320)}`;
+      nextReplyDecision = { replyMode: "reply_in_thread", text: longReply };
+      await manager.handleInboundEvent({ ...makeGroupEvent("thread_start", "帮我做个长篇分析"), externalTitle: "测试群" });
+      const threadReqs = sentRequests.slice(1);
+      assert.ok(threadReqs.length >= 2, `Expected multi-chunk reply, got ${threadReqs.length}`);
+      for (const r of threadReqs) {
+        assert.equal(r.pathname, "/open-apis/im/v1/messages/om_thread_start/reply");
+        assert.equal(r.body.reply_in_thread, true, "All chunks in reply_in_thread must carry reply_in_thread=true");
+      }
+
+      // 3. Agent chooses new_topic -> posts directly to /im/v1/messages?receive_id_type=chat_id (NO /reply)
+      const beforeNewTopic = sentRequests.length;
+      nextReplyDecision = { replyMode: "new_topic", text: "【群公告】下周迭代计划如下" };
+      await manager.handleInboundEvent({ ...makeGroupEvent("announce", "帮我在群里发一条公告"), externalTitle: "测试群" });
+      assert.equal(sentRequests.length, beforeNewTopic + 1);
+      assert.equal(sentRequests[beforeNewTopic].pathname, "/open-apis/im/v1/messages");
+      assert.equal(sentRequests[beforeNewTopic].search, "?receive_id_type=chat_id");
+      assert.equal(sentRequests[beforeNewTopic].body.receive_id, "oc_group_rm");
+
+      // 4. Inbound message ALREADY inside a Feishu thread (omt_...) -> defaults to reply_in_thread without explicit override
+      const beforeInThread = sentRequests.length;
+      await manager.handleInboundEvent({ ...makeGroupEvent("in_omt", "话题内追问", { thread_id: "omt_abc123" }), externalTitle: "测试群" });
+      assert.equal(sentRequests.length, beforeInThread + 1);
+      assert.equal(sentRequests[beforeInThread].pathname, "/open-apis/im/v1/messages/om_in_omt/reply");
+      assert.equal(sentRequests[beforeInThread].body.reply_in_thread, true);
+
+      // 5. Fallback when reply_in_thread fails -> degrades gracefully to flat reply without failing turn
+      const beforeFallback = sentRequests.length;
+      failThreadOnce = true;
+      nextReplyDecision = { replyMode: "reply_in_thread", text: "尝试话题回复失败后自动回退" };
+      await manager.handleInboundEvent({ ...makeGroupEvent("thread_fb", "测试回退"), externalTitle: "测试群" });
+      assert.equal(sentRequests.length, beforeFallback + 1);
+      assert.equal(sentRequests[beforeFallback].pathname, "/open-apis/im/v1/messages/om_thread_fb/reply");
+      assert.equal(sentRequests[beforeFallback].body.reply_in_thread, undefined);
+
+      // 6. require_approval preserves agent-chosen replyMode (new_topic & reply_in_thread) across approval resolution
+      store.connectors.setBindingOutboundPolicy(conn.binding.id, "require_approval");
+      nextReplyDecision = { replyMode: "new_topic", replyModeReason: "独立新话题公告", text: "审批后新开话题内容" };
+      await manager.handleInboundEvent({ ...makeGroupEvent("approval_nt", "发个需审批的新话题"), externalTitle: "测试群" });
+      assert.equal(approvals.length, 1);
+      assert.match(approvals[0].title, /群内新话题/);
+      assert.equal(approvals[0].detail.replyMode, "new_topic");
+      assert.equal(approvals[0].detail.replyToMessageId, undefined);
+      const beforeApprovedSend = sentRequests.length;
+      await manager.handleApprovedExternalSend(approvals[0].detail);
+      assert.equal(sentRequests.length, beforeApprovedSend + 1);
+      assert.equal(sentRequests[beforeApprovedSend].pathname, "/open-apis/im/v1/messages");
+      assert.equal(sentRequests[beforeApprovedSend].body.receive_id, "oc_group_rm");
+    } finally {
+      manager.close();
+      store.close();
+      await mockServer.close();
+    }
+  });
+
+  it("exposes external_group_set_reply_mode MCP tool on inbound group runs only and classifies it safe in ACP", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const recordedCalls = [];
+    const { LocalMcpBridge } = await import("./mcp-bridge.ts");
+    const { classifyAcpPermissionRequest } = await import("./runtime-adapter.ts");
+
+    const bridge = new LocalMcpBridge(store, {
+      hostCall: async () => ({}),
+      onTaskCreated: () => {},
+      onMailSent: () => {},
+      onSubmitReview: () => ({}),
+      requestApproval: async () => "approved",
+      listRunningAgentCounts: () => ({}),
+      onSetExternalReplyMode: (params) => { recordedCalls.push(params); },
+    });
+
+    try {
+      const org = store.workspace.upsertOrganization({ name: "MCP ReplyMode Org" });
+      const agent = store.workspace.upsertAgent({ orgId: org.id, name: "飞书助手", description: "test" });
+
+      const groupLink = {
+        id: "link-1",
+        channelId: "ch-group-1",
+        agentId: agent.id,
+        endpointId: "ep-1",
+        platform: "feishu",
+        externalChatId: "oc_group_1",
+        sourceKind: "group",
+        trustScope: "trusted_external",
+        externalTitle: "[飞书] 测试群",
+        metadata: {},
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      const groupGrant = await bridge.issueToken({
+        runId: "run-grp-1",
+        channelId: "ch-group-1",
+        agentId: agent.id,
+        role: "leader",
+        agent,
+        taskDir: dir,
+        cwd: dir,
+        externalTrustScope: "trusted_external",
+        externalLink: groupLink,
+        externalInboundMessageId: "om_123",
+        externalInboundInThread: false,
+        externalSupportsThreads: true,
+      });
+
+      const mcpRpc = async (url, token, method, params = {}) => {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        });
+        return res.json();
+      };
+
+      const toolsRes = await mcpRpc(groupGrant.url, groupGrant.token, "tools/list");
+      const toolNames = toolsRes.result.tools.map((t) => t.name);
+      assert.ok(toolNames.includes("external_group_set_reply_mode"));
+
+      const callRes = await mcpRpc(groupGrant.url, groupGrant.token, "tools/call", {
+        name: "external_group_set_reply_mode",
+        arguments: { mode: "reply_in_thread", reason: "长篇方案避免刷屏" },
+      });
+      const payload = JSON.parse(callRes.result.content[0].text);
+      assert.equal(payload.ok, true);
+      assert.equal(payload.mode, "reply_in_thread");
+      assert.deepEqual(recordedCalls, [{
+        runId: "run-grp-1",
+        channelId: "ch-group-1",
+        mode: "reply_in_thread",
+        reason: "长篇方案避免刷屏",
+      }]);
+
+      // DM run must NOT expose external_group_set_reply_mode
+      const dmGrant = await bridge.issueToken({
+        runId: "run-dm-1",
+        channelId: "ch-dm-1",
+        agentId: agent.id,
+        role: "leader",
+        agent,
+        taskDir: dir,
+        cwd: dir,
+        externalTrustScope: "owner",
+        externalLink: { ...groupLink, id: "link-2", channelId: "ch-dm-1", sourceKind: "owner_dm" },
+        externalInboundMessageId: "om_dm_1",
+        externalSupportsThreads: true,
+      });
+      const dmToolsRes = await mcpRpc(dmGrant.url, dmGrant.token, "tools/list");
+      assert.ok(!dmToolsRes.result.tools.some((t) => t.name === "external_group_set_reply_mode"));
+
+      // ACP permission classifier allows external_group_set_reply_mode even in readonly mode
+      const acpDecision = classifyAcpPermissionRequest(
+        "mcp__keyline__external_group_set_reply_mode",
+        { input: { mode: "new_topic", reason: "feishu new topic" } },
+        "readonly",
+      );
+      assert.equal(acpDecision.decision, "allow");
+    } finally {
+      await bridge.close();
+      store.close();
+    }
+  });
 });

@@ -18,13 +18,15 @@ import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo 
 import { judgeGroupReplyWithCompleter } from "./connectors/group-reply-judge.ts";
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
 import { platformDisplayName } from "./connectors/outbound-renderer.ts";
-import type {
-  ConnectorPlatform,
-  ConnectorTrustScope,
-  ExternalChannelLink,
-  ExternalEventRecord,
-  PartnerConnectorUpsertInput,
-  RelayRuntimeContext,
+import {
+  isExternalMessageInThread,
+  type ConnectorPlatform,
+  type ConnectorReplyMode,
+  type ConnectorTrustScope,
+  type ExternalChannelLink,
+  type ExternalEventRecord,
+  type PartnerConnectorUpsertInput,
+  type RelayRuntimeContext,
 } from "./connectors/types.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import {
@@ -103,6 +105,10 @@ const SHUTDOWN_INTERRUPTED_MESSAGE = "应用关闭或重启，本次运行被中
 interface ExternalRunMeta {
   trustScope: ConnectorTrustScope;
   externalLink?: ExternalChannelLink;
+  inboundMessageId?: string;
+  inboundThreadId?: string;
+  inboundInThread?: boolean;
+  supportsThreads?: boolean;
   relayContext?: RelayRuntimeContext;
   sameGroupPeers?: SameGroupPeerInfo[];
   recentGroupEvents?: ExternalEventRecord[];
@@ -110,7 +116,14 @@ interface ExternalRunMeta {
   senderLabel?: string;
   rootHumanMessageId?: string;
   alreadySentExternally?: boolean;
-  resolveDone?: (outcome: { replyText?: string; alreadySentExternally?: boolean }) => void;
+  replyMode?: ConnectorReplyMode;
+  replyModeReason?: string;
+  resolveDone?: (outcome: {
+    replyText?: string;
+    alreadySentExternally?: boolean;
+    replyMode?: ConnectorReplyMode;
+    replyModeReason?: string;
+  }) => void;
 }
 
 const MAX_ANSWER_BYTES = 32 * 1024;
@@ -462,6 +475,14 @@ export class AgentEngine {
           }
         }
         return result;
+      },
+      onSetExternalReplyMode: ({ runId, mode, reason }) => {
+        const meta = this.externalRunMeta.get(runId);
+        if (meta) {
+          meta.replyMode = mode;
+          if (reason) meta.replyModeReason = reason;
+          else delete meta.replyModeReason;
+        }
       },
       onConnectorQrBegin: async ({ platform, feishuRegion }) => this.qrOnboarding.begin({
         platform,
@@ -2696,7 +2717,12 @@ export class AgentEngine {
     return !this.closed && !this.foregroundRuns.has(channelId);
   }
 
-  private async runConnectorTrigger(payload: ConnectorTriggerPayload): Promise<{ replyText?: string; alreadySentExternally?: boolean }> {
+  private async runConnectorTrigger(payload: ConnectorTriggerPayload): Promise<{
+    replyText?: string;
+    alreadySentExternally?: boolean;
+    replyMode?: ConnectorReplyMode;
+    replyModeReason?: string;
+  }> {
     const agent = this.store.workspace.getAgent(payload.agentId);
     if (!this.store.workspace.findProvider(agent.runtimeProviderId)) {
       return { replyText: undefined };
@@ -2734,10 +2760,21 @@ export class AgentEngine {
       ? payload.event.text
       : (payload.relayContext?.handoffSummary ?? "");
 
-    return new Promise<{ replyText?: string; alreadySentExternally?: boolean }>((resolveDone) => {
+    return new Promise<{
+      replyText?: string;
+      alreadySentExternally?: boolean;
+      replyMode?: ConnectorReplyMode;
+      replyModeReason?: string;
+    }>((resolveDone) => {
+      const inboundInThread = isExternalMessageInThread(payload.event);
+      const supportsThreads = this.connectors.platformSupportsThreads(payload.event.platform);
       const meta: ExternalRunMeta = {
         trustScope: payload.channelLink.trustScope,
         externalLink: payload.channelLink,
+        ...(payload.event.externalMessageId ? { inboundMessageId: payload.event.externalMessageId } : {}),
+        ...(payload.event.externalThreadId ? { inboundThreadId: payload.event.externalThreadId } : {}),
+        inboundInThread,
+        supportsThreads,
         relayContext: payload.relayContext,
         sameGroupPeers: payload.sameGroupPeers,
         ...(payload.recentGroupEvents?.length ? { recentGroupEvents: payload.recentGroupEvents } : {}),
@@ -2786,6 +2823,20 @@ export class AgentEngine {
       );
     }
     if (link.sourceKind === "group") {
+      if (extMeta.inboundMessageId) {
+        const supportsThreads = Boolean(extMeta.supportsThreads);
+        const defaultReplyMode: ConnectorReplyMode = extMeta.inboundInThread && supportsThreads
+          ? "reply_in_thread"
+          : "reply_message";
+        lines.push(
+          supportsThreads
+            ? `- 【群聊回复方式自主选择】当前在「${platName}」群聊中响应消息${extMeta.inboundInThread && extMeta.inboundThreadId ? `（触发消息位于群内话题 ${extMeta.inboundThreadId} 中）` : ""}，默认发送方式为 \`${defaultReplyMode}\`。请结合回复长度与语境自行判断，并在输出最终答复前调用 \`external_group_set_reply_mode\` 指定最合适的方式：\n`
+              + "  · `reply_message`：在群主消息流中直接引用回复原消息（适合简短确认、快速问答、需要全群直接看到的简洁回复）；\n"
+              + "  · `reply_in_thread`：在原消息下开启话题回复 / 在当前话题内继续回复（适合长篇分析、方案拆解、代码/报告、多轮排查，避免刷屏主群）；\n"
+              + "  · `new_topic`：不引用原消息，直接在群里发送独立新消息 / 另起全新话题（适合群公告、独立汇报、开启新议题，或在话题群中另开新话题）。"
+            : "- 【群聊回复方式自主选择】当前在「" + platName + "」群聊中回复，默认直接回复原消息（`reply_message`）；如需作为独立新消息/新话题直接发送到群里（不绑定原消息），可在输出最终答复前调用 `external_group_set_reply_mode(mode=\"new_topic\")`。",
+        );
+      }
       const peers = extMeta.sameGroupPeers ?? [];
       if (peers.length > 0) {
         const peerSummary = peers.map((p) =>
@@ -2981,6 +3032,9 @@ export class AgentEngine {
         sharedDir: executionWorkspace.sharedDir,
         externalTrustScope: extMeta?.trustScope ?? "owner",
         externalLink,
+        externalInboundMessageId: extMeta?.inboundMessageId,
+        externalInboundInThread: extMeta?.inboundInThread,
+        externalSupportsThreads: extMeta?.supportsThreads,
         relayContext: extMeta?.relayContext,
         sameGroupPeers: extMeta?.sameGroupPeers,
         rootHumanMessageId: extMeta?.rootHumanMessageId,
@@ -3276,6 +3330,8 @@ export class AgentEngine {
         extMetaDone.resolveDone?.({
           replyText: status === "completed" ? finalText : undefined,
           alreadySentExternally: extMetaDone.alreadySentExternally,
+          ...(extMetaDone.replyMode ? { replyMode: extMetaDone.replyMode } : {}),
+          ...(extMetaDone.replyModeReason ? { replyModeReason: extMetaDone.replyModeReason } : {}),
         });
       }
       if (backgroundTaskId) {

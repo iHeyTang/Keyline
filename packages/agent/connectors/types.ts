@@ -265,10 +265,28 @@ export interface OutboundMention {
   name: string;
 }
 
+export type ConnectorReplyMode = "reply_message" | "reply_in_thread" | "new_topic";
+
+export function isExternalMessageInThread(params: {
+  externalThreadId?: string;
+  replyContext?: Record<string, unknown>;
+}): boolean {
+  if (params.replyContext?.inThread === true) return true;
+  if (typeof params.replyContext?.feishuThreadId === "string" && params.replyContext.feishuThreadId.trim()) return true;
+  return typeof params.externalThreadId === "string" && params.externalThreadId.startsWith("omt_");
+}
+
 export interface OutboundTarget {
   externalChatId: string;
   externalThreadId?: string;
   replyToMessageId?: string;
+  /**
+   * Controls how a group reply is delivered:
+   * - `reply_message`: quote-reply to `replyToMessageId` on the main group timeline
+   * - `reply_in_thread`: reply inside a topic/thread attached to `replyToMessageId` (opens a thread if needed)
+   * - `new_topic`: send a standalone top-level message / new topic directly to `externalChatId` without quoting
+   */
+  replyMode?: ConnectorReplyMode;
   sourceKind?: ConnectorSourceKind;
   replyContext?: Record<string, unknown>;
 }

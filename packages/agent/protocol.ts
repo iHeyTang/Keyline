@@ -1473,6 +1473,7 @@ export type {
   ConnectorOutboundPolicy,
   ConnectorPlatform,
   ConnectorRelayPolicy,
+  ConnectorReplyMode,
   ConnectorScopePolicy,
   ConnectorSecretPayload,
   ConnectorSourceKind,

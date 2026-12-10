@@ -8,11 +8,13 @@ import { webhookPlugin } from "./plugins/webhook-plugin.ts";
 import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts";
 import {
   MAX_HARD_GROUP_RELAY_HOPS,
+  isExternalMessageInThread,
   resolveGroupReplyMode,
   type ConnectorEndpointStatus,
   type ConnectorPlatform,
   type ConnectorPlugin,
   type ConnectorPluginContext,
+  type ConnectorReplyMode,
   type ConnectorSecretPayload,
   type ConnectorSourceKind,
   type ConnectorTrustScope,
@@ -79,7 +81,12 @@ export interface ConnectorManagerDeps {
   hostSecretGet?: (key: string) => Promise<string | null>;
   hostSecretSet?: (key: string, value: string) => Promise<void>;
   hostSecretDelete?: (key: string) => Promise<void>;
-  onTriggerPartnerTurn: (payload: ConnectorTriggerPayload) => Promise<{ replyText?: string; alreadySentExternally?: boolean } | void>;
+  onTriggerPartnerTurn: (payload: ConnectorTriggerPayload) => Promise<{
+    replyText?: string;
+    alreadySentExternally?: boolean;
+    replyMode?: ConnectorReplyMode;
+    replyModeReason?: string;
+  } | void>;
   /**
    * Called in `smart_judge` group reply mode for non-@ group messages to decide
    * whether the partner should jump in and reply or stay silent.
@@ -109,6 +116,18 @@ interface RunningEndpoint {
   endpointId: string;
   abort: AbortController;
   timer?: NodeJS.Timeout;
+}
+
+function formatReplyModeApprovalTag(mode?: ConnectorReplyMode): string {
+  if (mode === "reply_in_thread") return "（话题回复）";
+  if (mode === "new_topic") return "（群内新话题）";
+  return "";
+}
+
+function normalizeReplyMode(value: unknown): ConnectorReplyMode | undefined {
+  return value === "reply_message" || value === "reply_in_thread" || value === "new_topic"
+    ? value
+    : undefined;
 }
 
 function stableChannelId(platform: ConnectorPlatform, endpointId: string, externalChatId: string, externalThreadId?: string): string {
@@ -1001,12 +1020,23 @@ export class ConnectorManager {
 
           const isOwnerDm = effectiveSourceKind === "owner_dm";
           const needsApproval = !isOwnerDm && latestBinding.outboundPolicy === "require_approval";
+          const supportsThreads = this.platformSupportsThreads(event.platform);
+          const defaultReplyMode: ConnectorReplyMode = effectiveSourceKind === "group"
+            && supportsThreads
+            && isExternalMessageInThread(event)
+            ? "reply_in_thread"
+            : "reply_message";
+          const requestedReplyMode = normalizeReplyMode(outcome?.replyMode);
+          const resolvedReplyMode: ConnectorReplyMode = effectiveSourceKind === "group" && requestedReplyMode
+            ? (requestedReplyMode === "reply_in_thread" && !supportsThreads ? "reply_message" : requestedReplyMode)
+            : defaultReplyMode;
+          const outboundReplyToMessageId = resolvedReplyMode === "new_topic" ? undefined : event.externalMessageId;
 
           if (needsApproval) {
             await this.deps.onRequestExternalSendApproval({
               channelId: channelLink.channelId,
               agentId: latestBinding.agentId,
-              title: `确认发送${platformDisplayName(event.platform)}回复：${channelLink.externalTitle}`,
+              title: `确认发送${platformDisplayName(event.platform)}回复${effectiveSourceKind === "group" ? formatReplyModeApprovalTag(resolvedReplyMode) : ""}：${channelLink.externalTitle}`,
               summary: replyText.slice(0, 500),
               detail: {
                 endpointId: activeEndpoint.id,
@@ -1015,7 +1045,9 @@ export class ConnectorManager {
                 platform: event.platform,
                 externalChatId: event.externalChatId,
                 externalThreadId: event.externalThreadId,
-                replyToMessageId: event.externalMessageId,
+                ...(outboundReplyToMessageId ? { replyToMessageId: outboundReplyToMessageId } : {}),
+                replyMode: resolvedReplyMode,
+                ...(outcome?.replyModeReason ? { replyModeReason: outcome.replyModeReason } : {}),
                 sourceKind: effectiveSourceKind,
                 replyContext: event.replyContext ?? {},
                 text: replyText,
@@ -1029,7 +1061,8 @@ export class ConnectorManager {
                 {
                   externalChatId: event.externalChatId,
                   externalThreadId: event.externalThreadId,
-                  replyToMessageId: event.externalMessageId,
+                  ...(outboundReplyToMessageId ? { replyToMessageId: outboundReplyToMessageId } : {}),
+                  replyMode: resolvedReplyMode,
                   sourceKind: effectiveSourceKind,
                   replyContext: event.replyContext,
                 },
@@ -1256,6 +1289,10 @@ export class ConnectorManager {
     }
   }
 
+  platformSupportsThreads(platform: ConnectorPlatform): boolean {
+    return Boolean(this.plugins.get(platform)?.capabilities.outbound.supportsThreads);
+  }
+
   async sendViaEndpoint(
     endpointId: string,
     target: OutboundTarget,
@@ -1280,12 +1317,16 @@ export class ConnectorManager {
     if (!endpointId || !externalChatId || !text) {
       throw new Error("审批单缺少目标连接或发送内容。");
     }
+    const replyMode = normalizeReplyMode(detail.replyMode);
     const result = await this.sendViaEndpoint(
       endpointId,
       {
         externalChatId,
         ...(typeof detail.externalThreadId === "string" ? { externalThreadId: detail.externalThreadId } : {}),
-        ...(typeof detail.replyToMessageId === "string" ? { replyToMessageId: detail.replyToMessageId } : {}),
+        ...(replyMode !== "new_topic" && typeof detail.replyToMessageId === "string"
+          ? { replyToMessageId: detail.replyToMessageId }
+          : {}),
+        ...(replyMode ? { replyMode } : {}),
         ...(typeof detail.sourceKind === "string" ? { sourceKind: detail.sourceKind as ConnectorSourceKind } : {}),
         ...(detail.replyContext && typeof detail.replyContext === "object"
           ? { replyContext: detail.replyContext as Record<string, unknown> }

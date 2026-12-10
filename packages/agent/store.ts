@@ -2836,6 +2836,7 @@ export class AgentStore {
       platform: "desktop" | "feishu" | "dingtalk" | "reddit" | "webhook";
       sourceKind: string;
       trustScope: string;
+      endpointId?: string;
       externalChatId?: string;
       turnCount: number;
       lastActivityAt: number;
@@ -2851,7 +2852,7 @@ export class AgentStore {
         platform: itemPlatform,
         sourceKind: link?.sourceKind ?? "desktop",
         trustScope: link?.trustScope ?? "owner",
-        ...(link ? { externalChatId: link.externalChatId } : {}),
+        ...(link ? { endpointId: link.endpointId, externalChatId: link.externalChatId } : {}),
         turnCount: Number(row.turnCount ?? 0),
         lastActivityAt: Number(link?.lastMessageAt ?? row.lastActivityAt ?? 0),
       });
