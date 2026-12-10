@@ -361,106 +361,184 @@ pub fn configure_desktop_pet_window(window: &tauri::WebviewWindow) -> tauri::Res
     Ok(())
 }
 
+extern "C" {
+    fn keyline_screenshot_attach_backdrop(ns_window_ptr: *mut std::ffi::c_void);
+    fn keyline_screenshot_cursor_screen(
+        cocoa_x: *mut f64,
+        cocoa_y: *mut f64,
+        quartz_x: *mut f64,
+        quartz_y: *mut f64,
+        width: *mut f64,
+        height: *mut f64,
+        scale: *mut f64,
+        display_id: *mut u32,
+    ) -> std::os::raw::c_int;
+    fn keyline_screenshot_capture_display(
+        display_id: u32,
+        quartz_x: f64,
+        quartz_y: f64,
+        width: f64,
+        height: f64,
+        scale: f64,
+    ) -> std::os::raw::c_int;
+    fn keyline_screenshot_present(
+        ns_window_ptr: *mut std::ffi::c_void,
+        cocoa_x: f64,
+        cocoa_y: f64,
+        width: f64,
+        height: f64,
+        scale: f64,
+    ) -> std::os::raw::c_int;
+    fn keyline_screenshot_dismiss(ns_window_ptr: *mut std::ffi::c_void);
+    fn keyline_screenshot_crop_png(
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        copy_to_clipboard: std::os::raw::c_int,
+        out_bytes: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> std::os::raw::c_int;
+    fn keyline_screenshot_free_bytes(ptr: *mut u8);
+}
+
 pub fn configure_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     let _marker = MainThreadMarker::new().expect("window setup must run on the main thread");
     let pointer = window.ns_window()?;
     unsafe {
-        let native = &*pointer.cast::<NSWindow>();
-        let mut behavior = native.collectionBehavior()
-            | NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::FullScreenAuxiliary
-            | NSWindowCollectionBehavior::Stationary
-            | NSWindowCollectionBehavior::IgnoresCycle;
-        behavior.remove(
-            NSWindowCollectionBehavior::Managed | NSWindowCollectionBehavior::Transient,
-        );
-        native.setCollectionBehavior(behavior);
-        // NSScreenSaverWindowLevel (1000) covers the menu bar, Dock, and popups cleanly.
-        native.setLevel(1000);
-        native.setOpaque(false);
-        native.setBackgroundColor(Some(&NSColor::clearColor()));
-        native.setHasShadow(false);
-        native.setHidesOnDeactivate(false);
-        native.setExcludedFromWindowsMenu(true);
-        native.setAcceptsMouseMovedEvents(true);
+        keyline_screenshot_attach_backdrop(pointer);
     }
     Ok(())
 }
 
 pub fn cursor_screen_rect() -> Option<ScreenRect> {
-    let marker = MainThreadMarker::new()?;
-    let screens = NSScreen::screens(marker);
-    let primary = screens.firstObject()?;
-    let primary_frame = primary.frame();
-    let primary_top = primary_frame.origin.y + primary_frame.size.height;
-    let cursor = NSEvent::mouseLocation();
-
-    let mut chosen = None;
-    for screen in screens.iter() {
-        let f = screen.frame();
-        if cursor.x >= f.origin.x
-            && cursor.x <= f.origin.x + f.size.width
-            && cursor.y >= f.origin.y
-            && cursor.y <= f.origin.y + f.size.height
-        {
-            chosen = Some(screen);
-            break;
-        }
+    let _marker = MainThreadMarker::new()?;
+    let mut cocoa_x = 0.0;
+    let mut cocoa_y = 0.0;
+    let mut quartz_x = 0.0;
+    let mut quartz_y = 0.0;
+    let mut width = 0.0;
+    let mut height = 0.0;
+    let mut scale = 1.0;
+    let mut display_id = 0u32;
+    let ok = unsafe {
+        keyline_screenshot_cursor_screen(
+            &mut cocoa_x,
+            &mut cocoa_y,
+            &mut quartz_x,
+            &mut quartz_y,
+            &mut width,
+            &mut height,
+            &mut scale,
+            &mut display_id,
+        )
+    };
+    if ok == 0 || width <= 0.0 || height <= 0.0 {
+        return None;
     }
-    let screen = chosen.or_else(|| NSScreen::mainScreen(marker)).unwrap_or(primary);
-    let f = screen.frame();
-    let scale = screen.backingScaleFactor().max(1.0);
     Some(ScreenRect {
-        quartz_x: f.origin.x,
-        quartz_y: primary_top - f.origin.y - f.size.height,
-        cocoa_x: f.origin.x,
-        cocoa_y: f.origin.y,
-        width: f.size.width,
-        height: f.size.height,
+        display_id,
+        quartz_x,
+        quartz_y,
+        cocoa_x,
+        cocoa_y,
+        width,
+        height,
         scale,
     })
 }
 
-pub fn position_screenshot_overlay(
+pub fn capture_screenshot_display(rect: ScreenRect) -> bool {
+    unsafe {
+        keyline_screenshot_capture_display(
+            rect.display_id,
+            rect.quartz_x,
+            rect.quartz_y,
+            rect.width,
+            rect.height,
+            rect.scale,
+        ) != 0
+    }
+}
+
+pub fn present_screenshot_overlay(
     window: &tauri::WebviewWindow,
     rect: ScreenRect,
-) -> tauri::Result<()> {
+) -> tauri::Result<bool> {
     let _marker = MainThreadMarker::new()
-        .ok_or_else(|| std::io::Error::other("screenshot overlay must be positioned on the main thread"))?;
+        .ok_or_else(|| std::io::Error::other("screenshot overlay must be presented on the main thread"))?;
+    let pointer = window.ns_window()?;
+    let ok = unsafe {
+        keyline_screenshot_present(
+            pointer,
+            rect.cocoa_x,
+            rect.cocoa_y,
+            rect.width,
+            rect.height,
+            rect.scale,
+        )
+    };
+    Ok(ok != 0)
+}
+
+pub fn dismiss_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let _marker = MainThreadMarker::new()
+        .ok_or_else(|| std::io::Error::other("screenshot overlay must be dismissed on the main thread"))?;
     let pointer = window.ns_window()?;
     unsafe {
-        let native = &*pointer.cast::<NSWindow>();
-        native.setLevel(1000);
-        let frame = NSRect::new(
-            NSPoint::new(rect.cocoa_x, rect.cocoa_y),
-            NSSize::new(rect.width, rect.height),
-        );
-        native.setFrame_display(frame, true);
+        keyline_screenshot_dismiss(pointer);
     }
     Ok(())
 }
 
-pub fn reveal_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    let marker = MainThreadMarker::new()
-        .ok_or_else(|| std::io::Error::other("screenshot overlay must be revealed on the main thread"))?;
-    let pointer = window.ns_window()?;
-    let native = unsafe { &*pointer.cast::<NSWindow>() };
-    native.setLevel(1000);
-    native.setAcceptsMouseMovedEvents(true);
-    native.orderFrontRegardless();
-    native.makeMainWindow();
-    native.makeKeyAndOrderFront(None);
-    #[allow(deprecated)]
-    let activated = NSRunningApplication::currentApplication()
-        .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
-    if !activated {
-        let app = NSApplication::sharedApplication(marker);
-        if app.respondsToSelector(sel!(activate)) {
-            app.activate();
+pub fn crop_screenshot_png(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    copy_to_clipboard: bool,
+    need_bytes: bool,
+) -> Result<Vec<u8>, String> {
+    let mut ptr: *mut u8 = std::ptr::null_mut();
+    let mut len: usize = 0;
+    let ok = unsafe {
+        if need_bytes {
+            keyline_screenshot_crop_png(
+                x,
+                y,
+                w,
+                h,
+                if copy_to_clipboard { 1 } else { 0 },
+                &mut ptr,
+                &mut len,
+            )
+        } else {
+            keyline_screenshot_crop_png(
+                x,
+                y,
+                w,
+                h,
+                if copy_to_clipboard { 1 } else { 0 },
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
         }
+    };
+    if ok == 0 {
+        if !ptr.is_null() {
+            unsafe { keyline_screenshot_free_bytes(ptr) };
+        }
+        return Err("裁切截屏区域失败。".into());
     }
-    native.makeKeyAndOrderFront(None);
-    Ok(())
+    if !need_bytes {
+        return Ok(Vec::new());
+    }
+    if ptr.is_null() || len == 0 {
+        return Err("裁切后的图片为空。".into());
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len).to_vec() };
+    unsafe { keyline_screenshot_free_bytes(ptr) };
+    Ok(bytes)
 }
 
 pub fn reduce_panel_motion() -> bool {

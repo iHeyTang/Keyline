@@ -236,17 +236,31 @@ pub fn cursor_screen_rect() -> Option<super::ScreenRect> {
     None
 }
 
-pub fn position_screenshot_overlay(
+pub fn capture_screenshot_display(_rect: super::ScreenRect) -> bool {
+    false
+}
+
+pub fn present_screenshot_overlay(
     _window: &tauri::WebviewWindow,
     _rect: super::ScreenRect,
-) -> tauri::Result<()> {
+) -> tauri::Result<bool> {
+    Ok(false)
+}
+
+pub fn dismiss_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let _ = window.hide();
     Ok(())
 }
 
-pub fn reveal_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    let _ = window.show();
-    let _ = window.set_focus();
-    Ok(())
+pub fn crop_screenshot_png(
+    _x: f64,
+    _y: f64,
+    _w: f64,
+    _h: f64,
+    _copy_to_clipboard: bool,
+    _need_bytes: bool,
+) -> Result<Vec<u8>, String> {
+    Err("当前系统暂不支持原位截屏裁切。".into())
 }
 
 pub(crate) fn synthesize_paste() -> bool {

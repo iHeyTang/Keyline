@@ -65,21 +65,17 @@
   }
 }
 
-.shot-bg-image {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: fill;
-  pointer-events: none;
-  display: block;
-}
-
 .shot-initial-mask {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.34);
   pointer-events: none;
+  animation: shot-mask-in 110ms var(--shot-ease);
+}
+
+@keyframes shot-mask-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .shot-guide-pill {
