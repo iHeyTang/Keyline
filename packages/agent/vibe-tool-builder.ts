@@ -214,7 +214,7 @@ export async function draftVibeMicroTool(options: {
       "规则：",
       "1. permissions 只能从 [\"fs:read\", \"fs:write\", \"net:read\", \"clipboard:write\", \"env:read\"] 选择最小必要权限；纯文本/计算留空数组 []。",
       "2. code 必须是标准 ESM，导出 `export default async function run(input)`，仅可使用 Node 内置模块（如 node:fs、node:path、node:os、node:crypto），禁止任何第三方 npm 包或 shell exec。",
-      "3. 返回 `{ output: ... }`（可选 `artifacts: [{ name, mimeType, text }]`）。",
+      "3. 返回 `{ output: ... }`（可选 `artifacts: [{ name, mimeType, text }]`）。若需要定制交互展示，可在 `output.__a2ui` 返回 Keyline A2UI 声明 `{ rootId, components, dataModel }`（组件类型支持 Column/Row/SplitPane/Card/Toolbar/Tabs/Text/Badge/KeyValue/CodeBlock/JsonTree/DiffView/ImageView/List/Callout/EmptyState/TextField/TextArea/Select/Switch/Button），禁止返回原始 HTML。",
       "4. inputSchema 的 properties 每项都提供清晰的中文 title 和 description，便于自动生成易用表单。",
     ].join("\n");
 

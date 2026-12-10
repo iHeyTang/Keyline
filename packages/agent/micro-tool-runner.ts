@@ -1,8 +1,11 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { normalizeA2UIResponse, type A2UIResponse, type A2UIUserAction } from "./a2ui.ts";
 import { boundText, MAX_UPLOAD_BYTES, type ToolRegistryInput, type ToolRegistryRecord } from "./protocol.ts";
 
 export const MICRO_TOOL_MANIFEST_FILE = "manifest.json";
@@ -29,6 +32,7 @@ export interface MicroToolManifest {
   description: string;
   version: string;
   entry: string;
+  ui?: "a2ui" | "schema";
   view?: string;
   inputSchema: Record<string, unknown>;
   outputSchema: Record<string, unknown>;
@@ -88,6 +92,7 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
   if (!safeRelativePath(entry) || !/\.(?:mjs|js|cjs)$/i.test(entry)) {
     throw new Error("微工具 entry 必须是包内相对 .mjs/.js 路径。");
   }
+  const ui = raw.ui === "a2ui" || raw.ui === "schema" ? raw.ui : undefined;
   const view = typeof raw.view === "string" && raw.view.trim() ? raw.view.trim() : undefined;
   if (view && (!safeRelativePath(view) || !/\.html$/i.test(view))) {
     throw new Error("微工具 view 必须是包内相对 .html 路径。");
@@ -117,6 +122,7 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
     description,
     version,
     entry,
+    ...(ui ? { ui } : {}),
     ...(view ? { view } : {}),
     inputSchema,
     outputSchema,
@@ -231,7 +237,7 @@ export function importMicroToolPackage(
     ...(authorAgentId ? { authorAgentId } : {}),
     sourceRef: resolvedSource,
     packageDir: destDir,
-    hasCustomView: Boolean(manifest.view),
+    hasCustomView: Boolean(manifest.ui === "a2ui" || manifest.view),
     inputSchema: manifest.inputSchema,
     outputSchema: manifest.outputSchema,
     permissions: manifest.permissions,
@@ -744,5 +750,351 @@ export function importMicroToolBundleJson(
     return importMicroToolPackage(stagingDir, rootToolsDir, sourceKind, authorAgentId);
   } finally {
     try { rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+const A2UI_SESSION_HARNESS = `
+import { pathToFileURL } from "node:url";
+import { createInterface } from "node:readline";
+
+const initLine = await new Promise((resolve) => {
+  const rl0 = createInterface({ input: process.stdin });
+  rl0.once("line", (line) => {
+    rl0.close();
+    resolve(line);
+  });
+});
+
+let boot;
+try {
+  boot = JSON.parse(String(initLine || "{}"));
+} catch (err) {
+  process.stdout.write(JSON.stringify({ id: "__boot__", ok: false, error: "Invalid boot payload" }) + "\\n");
+  process.exit(1);
+}
+
+const perms = new Set(Array.isArray(boot.permissions) ? boot.permissions : []);
+if (!perms.has("net:read")) {
+  const blocked = async () => { throw new Error("该微工具未声明 net:read 权限，已拦截网络请求。"); };
+  try { globalThis.fetch = blocked; } catch {}
+} else {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const method = String((init && init.method) || "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+      throw new Error("net:read 权限仅允许 GET/HEAD 只读请求。");
+    }
+    return realFetch(input, init);
+  };
+}
+
+let mod;
+try {
+  mod = await import(pathToFileURL(boot.entryPath).href);
+} catch (err) {
+  process.stdout.write(JSON.stringify({ id: "__boot__", ok: false, error: err && err.message ? err.message : String(err) }) + "\\n");
+  process.exit(1);
+}
+
+const renderFn = typeof mod.render === "function"
+  ? mod.render
+  : (typeof mod.onInit === "function" ? mod.onInit : (typeof mod.default === "function" ? mod.default : null));
+const actionFn = typeof mod.onAction === "function" ? mod.onAction : null;
+if (!renderFn) {
+  process.stdout.write(JSON.stringify({ id: "__boot__", ok: false, error: "A2UI 微工具必须导出 render / default 函数。" }) + "\\n");
+  process.exit(1);
+}
+
+const ctx = Object.freeze({
+  toolId: boot.toolId,
+  slug: boot.slug,
+  actor: "human",
+  permissions: [...perms],
+});
+
+let sessionState = {};
+process.stdout.write(JSON.stringify({ id: "__boot__", ok: true }) + "\\n");
+
+const rl = createInterface({ input: process.stdin });
+rl.on("line", async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try {
+    req = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+  const reqId = req.id;
+  try {
+    let raw;
+    if (req.type === "init") {
+      raw = await renderFn(req.input ?? {}, ctx);
+    } else if (req.type === "action") {
+      const action = req.action ?? {};
+      sessionState = { ...sessionState, ...(action.dataModel ?? {}) };
+      if (actionFn) {
+        raw = await actionFn(action, sessionState, ctx);
+      } else {
+        raw = await renderFn(sessionState, ctx);
+      }
+    } else if (req.type === "close") {
+      process.stdout.write(JSON.stringify({ id: reqId, ok: true }) + "\\n");
+      process.exit(0);
+    } else {
+      throw new Error("Unsupported A2UI session command");
+    }
+    let response = raw;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      if ("__a2ui" in raw) response = raw.__a2ui;
+      else if (raw.output && typeof raw.output === "object" && "__a2ui" in raw.output) response = raw.output.__a2ui;
+    }
+    process.stdout.write(JSON.stringify({ id: reqId, ok: true, response }) + "\\n");
+  } catch (err) {
+    process.stdout.write(JSON.stringify({
+      id: reqId,
+      ok: false,
+      error: err && err.message ? String(err.message) : String(err),
+    }) + "\\n");
+  }
+});
+`;
+
+interface LiveA2UISession {
+  id: string;
+  toolId: string;
+  child: ChildProcessWithoutNullStreams;
+  pending: Map<string, { resolve: (val: unknown) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>;
+  lastUsedAt: number;
+  closed: boolean;
+}
+
+const MAX_A2UI_SESSIONS = 12;
+const A2UI_SESSION_IDLE_MS = 10 * 60 * 1000;
+const A2UI_ACTION_TIMEOUT_MS = 12_000;
+
+export class MicroToolA2UISessionManager {
+  private readonly sessions = new Map<string, LiveA2UISession>();
+  private readonly nodePath: string;
+  private reqCounter = 0;
+
+  constructor(nodePath = process.execPath) {
+    this.nodePath = nodePath;
+  }
+
+  private pruneIdle() {
+    const now = Date.now();
+    for (const [id, session] of this.sessions) {
+      if (session.closed || now - session.lastUsedAt > A2UI_SESSION_IDLE_MS) {
+        this.closeSession(id);
+      }
+    }
+    if (this.sessions.size >= MAX_A2UI_SESSIONS) {
+      const oldest = [...this.sessions.values()].sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
+      if (oldest) this.closeSession(oldest.id);
+    }
+  }
+
+  private sendRequest(session: LiveA2UISession, payload: Record<string, unknown>, timeoutMs = A2UI_ACTION_TIMEOUT_MS): Promise<unknown> {
+    if (session.closed) {
+      return Promise.reject(new Error("微工具交互会话已关闭，请重新打开。"));
+    }
+    const id = `r-${++this.reqCounter}`;
+    session.lastUsedAt = Date.now();
+    return new Promise((resolveReq, rejectReq) => {
+      const timer = setTimeout(() => {
+        session.pending.delete(id);
+        rejectReq(new Error("微工具交互响应超时。"));
+      }, timeoutMs);
+      session.pending.set(id, { resolve: resolveReq, reject: rejectReq, timer });
+      try {
+        session.child.stdin.write(`${JSON.stringify({ id, ...payload })}\n`);
+      } catch (err) {
+        clearTimeout(timer);
+        session.pending.delete(id);
+        rejectReq(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  async initSession(
+    tool: ToolRegistryRecord,
+    initialInput: Record<string, unknown> = {},
+    options: { allowReadDirs?: string[]; allowWriteDirs?: string[] } = {},
+  ): Promise<A2UIResponse> {
+    this.pruneIdle();
+    if (!tool.packageDir || !existsSync(tool.packageDir)) {
+      throw new Error(`微工具「${tool.title}」缺少有效的本地包目录。`);
+    }
+    const resolvedDir = realpathSync(tool.packageDir);
+    const manifest = readMicroToolManifest(resolvedDir);
+    const entryPath = realpathSync(join(resolvedDir, manifest.entry));
+    if (!entryPath.startsWith(resolvedDir + sep)) {
+      throw new Error("微工具入口脚本越界。");
+    }
+    const usePermission = await supportsNodePermission(this.nodePath);
+    if (!usePermission) {
+      throw new Error("当前 Node 运行时不支持 --permission 权限沙盒，已拒绝启动微工具会话。");
+    }
+    const declaredPermissions = new Set<string>(manifest.permissions.filter((p) => MICRO_TOOL_ALLOWED_PERMISSIONS.has(p)));
+    const readPaths = new Set<string>([resolvedDir]);
+    if (declaredPermissions.has("fs:read")) {
+      collectInputPaths(initialInput, readPaths);
+      for (const dir of options.allowReadDirs ?? []) {
+        const resolved = resolve(dir);
+        if (!isSensitiveHostPath(resolved) && existsSync(resolved)) {
+          try { readPaths.add(realpathSync(resolved)); } catch { readPaths.add(resolved); }
+        }
+      }
+    }
+    const writePaths = new Set<string>();
+    if (declaredPermissions.has("fs:write")) {
+      collectInputPaths(initialInput, writePaths);
+      for (const dir of options.allowWriteDirs ?? []) {
+        const resolved = resolve(dir);
+        if (!isSensitiveHostPath(resolved) && existsSync(resolved)) {
+          try { writePaths.add(realpathSync(resolved)); } catch { writePaths.add(resolved); }
+        }
+      }
+    }
+
+    const nodeArgs: string[] = ["--max-old-space-size=64", "--permission"];
+    for (const dir of readPaths) nodeArgs.push(`--allow-fs-read=${dir}`);
+    for (const dir of writePaths) nodeArgs.push(`--allow-fs-write=${dir}`);
+    nodeArgs.push("--input-type=module", "-e", A2UI_SESSION_HARNESS);
+
+    const childEnv: Record<string, string> = { NODE_NO_WARNINGS: "1" };
+    if (declaredPermissions.has("env:read")) {
+      for (const [k, v] of Object.entries(process.env)) {
+        if (v !== undefined && !SECRET_ENV_KEY_RE.test(k)) childEnv[k] = v;
+      }
+    } else {
+      if (process.env.HOME) childEnv.HOME = process.env.HOME;
+      if (process.env.LANG) childEnv.LANG = process.env.LANG;
+      if (process.env.TZ) childEnv.TZ = process.env.TZ;
+    }
+
+    const startedAt = Date.now();
+    const child = spawn(this.nodePath, nodeArgs, {
+      cwd: resolvedDir,
+      env: childEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const sessionId = randomUUID();
+    const session: LiveA2UISession = {
+      id: sessionId,
+      toolId: tool.id,
+      child,
+      pending: new Map(),
+      lastUsedAt: Date.now(),
+      closed: false,
+    };
+
+    const failAll = (reason: string) => {
+      if (session.closed) return;
+      session.closed = true;
+      this.sessions.delete(sessionId);
+      for (const entry of session.pending.values()) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error(reason));
+      }
+      session.pending.clear();
+    };
+
+    const bootPromise = new Promise<void>((resolveBoot, rejectBoot) => {
+      const timer = setTimeout(() => {
+        failAll("微工具交互沙盒启动超时。");
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+      }, 8_000);
+      session.pending.set("__boot__", {
+        resolve: () => resolveBoot(),
+        reject: rejectBoot,
+        timer,
+      });
+    });
+
+    const rl = createInterface({ input: child.stdout });
+    rl.on("line", (line) => {
+      if (line.length > MAX_STDOUT_BYTES) return;
+      let msg: { id?: string; ok?: boolean; response?: unknown; error?: string };
+      try {
+        msg = JSON.parse(line) as { id?: string; ok?: boolean; response?: unknown; error?: string };
+      } catch {
+        return;
+      }
+      if (!msg.id) return;
+      const waiter = session.pending.get(msg.id);
+      if (!waiter) return;
+      session.pending.delete(msg.id);
+      clearTimeout(waiter.timer);
+      if (msg.ok) waiter.resolve(msg.response);
+      else waiter.reject(new Error(msg.error || "微工具执行失败。"));
+    });
+
+    child.on("error", (err) => failAll(`无法启动微工具沙盒：${err.message}`));
+    child.on("exit", (code) => failAll(`微工具交互沙盒已退出（code=${code ?? "null"}）。`));
+
+    this.sessions.set(sessionId, session);
+    child.stdin.write(`${JSON.stringify({
+      entryPath,
+      toolId: tool.id,
+      slug: tool.slug,
+      permissions: [...declaredPermissions],
+    })}\n`);
+
+    await bootPromise;
+    const raw = await this.sendRequest(session, { type: "init", input: initialInput });
+    const normalized = normalizeA2UIResponse(raw, tool.slug);
+    if (!normalized) {
+      this.closeSession(sessionId);
+      throw new Error(`微工具「${tool.title}」未返回有效的 A2UI 界面描述。`);
+    }
+    return {
+      ...normalized,
+      sessionId,
+      durationMs: Math.max(1, Date.now() - startedAt),
+    };
+  }
+
+  async dispatchAction(sessionId: string, action: A2UIUserAction): Promise<A2UIResponse> {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.closed) {
+      throw new Error("微工具交互会话已过期，请重新打开。");
+    }
+    const startedAt = Date.now();
+    const raw = await this.sendRequest(session, { type: "action", action });
+    const normalized = normalizeA2UIResponse(raw, action.surfaceId || "main");
+    if (!normalized) {
+      throw new Error("微工具未返回有效的 A2UI 更新消息。");
+    }
+    return {
+      ...normalized,
+      sessionId,
+      durationMs: Math.max(1, Date.now() - startedAt),
+    };
+  }
+
+  closeSession(sessionId: string) {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    session.closed = true;
+    this.sessions.delete(sessionId);
+    for (const entry of session.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error("微工具交互会话已关闭。"));
+    }
+    session.pending.clear();
+    try {
+      session.child.kill("SIGKILL");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  closeAll() {
+    for (const id of [...this.sessions.keys()]) {
+      this.closeSession(id);
+    }
   }
 }

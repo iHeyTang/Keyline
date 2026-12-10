@@ -6,6 +6,8 @@ import type {
   ToolRunResult,
   VibeMicroToolDraft,
 } from "../../packages/agent/protocol.ts";
+import { ToolPanelHost } from "../a2ui/ToolPanelHost";
+import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { extractSchemaFields } from "../shared/tool-schema-form";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
 
@@ -400,13 +402,17 @@ export function VibeMicroToolCreateModal({
 
 export function MicroToolRunnerModal({
   tool,
+  initialInput,
   onClose,
   onChanged,
+  onOpenTool,
   onOpenLink,
 }: {
   tool: ToolRegistryRecord | null;
+  initialInput?: Record<string, unknown>;
   onClose: () => void;
   onChanged?: () => void;
+  onOpenTool?: (toolId: string, initialInput?: Record<string, unknown>) => void;
   onOpenLink?: (url: string) => void;
 }) {
   const [running, setRunning] = useState(false);
@@ -427,6 +433,8 @@ export function MicroToolRunnerModal({
 
   if (!tool) return null;
 
+  const isA2UIPanel = toolSupportsA2UIPanel(tool);
+
   const handleRun = async (args: Record<string, unknown>) => {
     if (running) return;
     setRunning(true);
@@ -443,6 +451,7 @@ export function MicroToolRunnerModal({
       setResult({
         output: res.output,
         artifacts: res.artifacts,
+        ...(res.a2ui ? { a2ui: res.a2ui } : {}),
         ...(res.viewHtml ? { viewHtml: res.viewHtml } : {}),
         durationMs: res.durationMs,
       });
@@ -521,13 +530,26 @@ export function MicroToolRunnerModal({
   return (
     <Modal
       open
-      className="agent-form-modal pp-vibe-tool-modal"
+      className={isA2UIPanel ? "agent-form-modal a2ui-tool-modal" : "agent-form-modal pp-vibe-tool-modal"}
       title={tool.title}
-      description={tool.description || "本地微工具 · 零 Token 即点即用"}
+      description={isA2UIPanel ? (tool.description || "0-Token A2UI 交互面板") : (tool.description || "本地微工具 · 零 Token 即点即用")}
       onCancel={onClose}
       actions={(
         <div className="pp-vibe-runner-footer">
           <div className="pp-vibe-runner-footer-left" style={{ display: "inline-flex", alignItems: "center", gap: 12 }}>
+            {isA2UIPanel && (
+              <Button
+                variant="glass"
+                size="small"
+                onClick={() => {
+                  void openPinnedToolWindow({ toolId: tool.id, title: tool.title, initialInput })
+                    .then(() => onClose())
+                    .catch(() => {});
+                }}
+              >
+                弹出置顶独立窗 ↗
+              </Button>
+            )}
             {tool.sourceKind !== "builtin" && (
               <>
                 <button
@@ -574,36 +596,50 @@ export function MicroToolRunnerModal({
         </div>
       )}
     >
-      <div className="pp-vibe-runner-head-meta">
-        <div className="pp-vibe-perm-list">
-          {permBadges.map((label) => (
-            <span key={label} className="pp-vibe-badge">{label}</span>
-          ))}
-          {tool.humanRunCount > 0 && (
-            <span className="pp-vibe-meta-muted">已使用 {tool.humanRunCount} 次</span>
-          )}
-        </div>
-        <label className="pp-vibe-launcher-toggle">
-          <span>闪派可见</span>
-          <Switch
-            checked={tool.showInLauncher}
-            disabled={busyMeta}
-            aria-label="在闪派中显示"
-            onChange={(e) => { void handleToggleLauncher(e.target.checked); }}
+      {isA2UIPanel ? (
+        <div className="a2ui-tool-modal-stage">
+          <ToolPanelHost
+            toolId={tool.id}
+            title={tool.title}
+            initialInput={initialInput}
+            onOpenTool={onOpenTool}
+            onUsageChanged={onChanged}
           />
-        </label>
-      </div>
+        </div>
+      ) : (
+        <>
+          <div className="pp-vibe-runner-head-meta">
+            <div className="pp-vibe-perm-list">
+              {permBadges.map((label) => (
+                <span key={label} className="pp-vibe-badge">{label}</span>
+              ))}
+              {tool.humanRunCount > 0 && (
+                <span className="pp-vibe-meta-muted">已使用 {tool.humanRunCount} 次</span>
+              )}
+            </div>
+            <label className="pp-vibe-launcher-toggle">
+              <span>闪派可见</span>
+              <Switch
+                checked={tool.showInLauncher}
+                disabled={busyMeta}
+                aria-label="在闪派中显示"
+                onChange={(e) => { void handleToggleLauncher(e.target.checked); }}
+              />
+            </label>
+          </div>
 
-      <ToolSchemaForm
-        schema={tool.inputSchema}
-        submitLabel="立即运行（0 Token）"
-        running={running}
-        disabled={!tool.enabled}
-        result={result}
-        error={error}
-        onRun={handleRun}
-        onOpenLink={onOpenLink}
-      />
+          <ToolSchemaForm
+            schema={tool.inputSchema}
+            submitLabel="立即运行（0 Token）"
+            running={running}
+            disabled={!tool.enabled}
+            result={result}
+            error={error}
+            onRun={handleRun}
+            onOpenLink={onOpenLink}
+          />
+        </>
+      )}
     </Modal>
   );
 }

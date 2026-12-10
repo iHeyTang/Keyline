@@ -3,8 +3,6 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::{extensions, raycast};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ContextField {
@@ -62,13 +60,8 @@ pub(super) fn capture_plan(
     snapshot
 }
 
-pub(super) fn for_gesture(app: &AppHandle) -> ContextDemand {
-    let mut fields: ContextDemand = AGENT_HANDOFF.iter().chain(MENU_RANKING).copied().collect();
-    if let Ok(enabled) = extensions::read_enablement(app) {
-        extensions::add_context_demand(app, &enabled, &mut fields);
-        raycast::add_context_demand(app, &enabled, &mut fields);
-    }
-    fields
+pub(super) fn for_gesture(_app: &AppHandle) -> ContextDemand {
+    AGENT_HANDOFF.iter().chain(MENU_RANKING).copied().collect()
 }
 
 #[cfg(test)]

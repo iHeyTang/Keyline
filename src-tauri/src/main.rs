@@ -1,15 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
-mod ai;
-mod command_preferences;
 mod context;
-mod extensions;
+mod credentials;
+mod file_dialogs;
 mod launcher;
-mod node_service;
 mod permissions;
 mod platform;
-mod raycast;
+mod qr_decode;
+mod records;
 mod shortcut;
 mod system_clipboard;
 

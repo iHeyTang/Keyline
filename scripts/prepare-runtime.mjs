@@ -80,15 +80,8 @@ const runtimeBuildOptions = {
 const compiled = await Promise.all([
   build({
     ...runtimeBuildOptions,
-    entryPoints: { runner: "runtime/runner.cjs", "ai-runner": "runtime/ai-runner.mjs" },
-    format: "cjs",
-    outExtension: { ".js": ".cjs" },
-  }),
-  build({
-    ...runtimeBuildOptions,
     entryPoints: {
       "agent-runner": "packages/agent/index.ts",
-      "extension-command-runner": "runtime/extension-command-runner.mjs",
       "mcp-stdio-bridge": "runtime/mcp-stdio-bridge.mjs",
     },
     define: {
@@ -106,7 +99,9 @@ for (const output of compiled.flatMap((result) => result.outputFiles)) {
   writeFileSync(temporary, output.contents);
   renameSync(temporary, output.path);
 }
-rmSync(path.join(resources, "agent-tool-runner.mjs"), { force: true });
+for (const obsolete of ["agent-tool-runner.mjs", "extension-command-runner.mjs", "runner.cjs", "ai-runner.cjs"]) {
+  rmSync(path.join(resources, obsolete), { force: true });
+}
 const curatedSkillsSrc = path.join("packages", "agent", "curated-skills");
 const curatedSkillsDest = path.join(resources, "curated-skills");
 rmSync(curatedSkillsDest, { recursive: true, force: true });
@@ -126,4 +121,4 @@ for (const base of packages) {
 }
 copyFileSync("runtime/licenses/pi.txt", path.join(licenses, "pi.txt"));
 copyFileSync("node_modules/@earendil-works/pi-schema/THIRD_PARTY_NOTICES/typebox-LICENSE", path.join(licenses, "pi-typebox.txt"));
-console.log("Prepared Raycast, AI, and Agent runtimes");
+console.log("Prepared Agent and MCP runtimes");

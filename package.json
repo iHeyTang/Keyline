@@ -9,10 +9,6 @@
     "build": "tsc --noEmit && tsc -p packages/agent/tsconfig.json && vite build",
     "tauri": "tauri",
     "prepare:runtime": "node scripts/prepare-runtime.mjs",
-    "prepare:hosts": "node scripts/prepare-hosts.mjs",
-    "stage:extensions": "node scripts/stage-extensions.mjs",
-    "test:compat": "node --test runtime/runner.test.cjs",
-    "test:ai": "npm run prepare:runtime -- --runner-only && node --test runtime/ai-runner.test.mjs",
     "test:agent": "npm run prepare:runtime -- --runner-only && node --experimental-transform-types --test packages/agent/*.test.mjs"
   },
   "dependencies": {

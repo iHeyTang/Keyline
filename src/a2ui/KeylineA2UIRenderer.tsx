@@ -1,0 +1,1215 @@
+import { invoke } from "@tauri-apps/api/core";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import {
+  Button,
+  CapsuleSelect,
+  SegmentedCapsule,
+  Switch,
+  TextField,
+} from "../../packages/ui/index.js";
+import {
+  isPathBinding,
+  resolveA2UIValue,
+  resolveActionContext,
+  setDataAtPath,
+  type A2UIActionSpec,
+  type A2UIComponent,
+  type A2UIKeyValueItem,
+  type A2UIListItem,
+  type A2UISurfaceState,
+  type A2UIUserAction,
+} from "../../packages/agent/a2ui.ts";
+import { computeTextDiff } from "../../packages/agent/text-diff.ts";
+import "./a2ui.css";
+
+export interface KeylineA2UIRendererProps {
+  surface: A2UISurfaceState;
+  onDataChange: (nextDataModel: Record<string, unknown>) => void;
+  onUserAction: (action: A2UIUserAction) => void;
+  busy?: boolean;
+}
+
+function renderGlyph(kind?: string): ReactNode {
+  switch (kind) {
+    case "clipboard":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3.2" y="3" width="9.6" height="11" rx="2" />
+          <path d="M5.8 3V2.4a1 1 0 0 1 1-1h2.4a1 1 0 0 1 1 1V3" />
+          <path d="M5.8 7h4.4M5.8 10h3" />
+        </svg>
+      );
+    case "json":
+    case "code":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5.5 3.2c-1.2 0-1.6.6-1.6 1.6v1.6c0 .8-.4 1.3-1.1 1.6.7.3 1.1.8 1.1 1.6v1.6c0 1 .4 1.6 1.6 1.6" />
+          <path d="M10.5 3.2c1.2 0 1.6.6 1.6 1.6v1.6c0 .8.4 1.3 1.1 1.6-.7.3-1.1.8-1.1 1.6v1.6c0 1-.4 1.6-1.6 1.6" />
+        </svg>
+      );
+    case "qr":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.3" y="2.3" width="4.2" height="4.2" rx="0.8" />
+          <rect x="9.5" y="2.3" width="4.2" height="4.2" rx="0.8" />
+          <rect x="2.3" y="9.5" width="4.2" height="4.2" rx="0.8" />
+          <path d="M9.6 9.6h1.6v1.6H9.6zM12.4 12.4h1.3v1.3h-1.3zM12.4 9.6h1.3M9.6 12.6h1.5" />
+        </svg>
+      );
+    case "diff":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.2" y="2.5" width="11.6" height="11" rx="2" />
+          <path d="M8 2.5v11M4.4 6.5h1.8M5.3 5.6v1.8M9.8 9.5h2" />
+        </svg>
+      );
+    case "image":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" />
+          <circle cx="5.8" cy="6.2" r="1.1" />
+          <path d="M3.2 11.4 6.4 8.5l2.3 2 1.8-1.6 2.3 2.5" />
+        </svg>
+      );
+    case "search":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="7.2" cy="7.2" r="4.5" />
+          <path d="m10.8 10.8 2.8 2.8" />
+        </svg>
+      );
+    case "text":
+    default:
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 4.2h10M3 8h7.6M3 11.8h5.5" />
+        </svg>
+      );
+  }
+}
+
+/** Lightweight, zero-dependency syntax tokenizer for JSON code blocks. */
+function renderHighlightedJson(code: string): ReactNode {
+  if (code.length > 80_000) return code;
+  const parts: ReactNode[] = [];
+  const regex = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+  while ((match = regex.exec(code)) !== null) {
+    if (match.index > last) {
+      parts.push(code.slice(last, match.index));
+    }
+    const [full, strTok, colon, kw] = match;
+    if (strTok !== undefined) {
+      parts.push(
+        <span key={keyIdx++} className={colon ? "a2ui-tok-key" : "a2ui-tok-str"}>
+          {strTok}
+        </span>,
+      );
+      if (colon) parts.push(colon);
+    } else if (kw !== undefined) {
+      parts.push(
+        <span key={keyIdx++} className={kw === "null" ? "a2ui-tok-null" : "a2ui-tok-bool"}>
+          {kw}
+        </span>,
+      );
+    } else {
+      parts.push(
+        <span key={keyIdx++} className="a2ui-tok-num">
+          {full}
+        </span>,
+      );
+    }
+    last = match.index + full.length;
+  }
+  if (last < code.length) parts.push(code.slice(last));
+  return parts;
+}
+
+function A2UICodeBlockView({
+  code,
+  language,
+  title,
+  meta,
+  copyable,
+  maxHeight,
+  grow,
+  emptyText,
+}: {
+  code: string;
+  language?: "json" | "text" | "diff" | "plain";
+  title?: string;
+  meta?: string;
+  copyable?: boolean;
+  maxHeight?: number;
+  grow?: boolean;
+  emptyText?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    if (!code) return;
+    try {
+      await invoke("copy_text", { text: code });
+    } catch {
+      try { await navigator.clipboard.writeText(code); } catch { /* ignore */ }
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1400);
+  };
+
+  return (
+    <div className="a2ui-codeblock" data-grow={grow ? "true" : undefined}>
+      {(title || meta || copyable) && (
+        <div className="a2ui-codeblock-head">
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            {title && <span className="a2ui-codeblock-title">{title}</span>}
+            {meta && <span className="a2ui-field-meta">{meta}</span>}
+          </div>
+          {copyable && (
+            <Button variant="glass" size="small" disabled={!code} onClick={() => { void handleCopy(); }}>
+              {copied ? "已复制" : "复制"}
+            </Button>
+          )}
+        </div>
+      )}
+      {code ? (
+        <pre
+          className="a2ui-codeblock-pre"
+          style={maxHeight ? { maxHeight } : undefined}
+        >
+          {language === "json" ? renderHighlightedJson(code) : code}
+        </pre>
+      ) : (
+        <div className="a2ui-empty" style={{ padding: "24px 16px" }}>
+          <span className="a2ui-empty-desc">{emptyText || "暂无内容"}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function JsonTreeNode({
+  name,
+  value,
+  path,
+  depth,
+}: {
+  name: string;
+  value: unknown;
+  path: string;
+  depth: number;
+}) {
+  const isArr = Array.isArray(value);
+  const isObj = value !== null && typeof value === "object";
+  const entries = useMemo(() => {
+    if (!isObj) return [];
+    if (isArr) return (value as unknown[]).map((v, i) => [String(i), v] as const);
+    return Object.entries(value as Record<string, unknown>);
+  }, [isArr, isObj, value]);
+  const [expanded, setExpanded] = useState(depth < 2 && entries.length <= 40);
+  const [copiedPath, setCopiedPath] = useState(false);
+
+  const copyPath = async () => {
+    try {
+      await invoke("copy_text", { text: path });
+    } catch {
+      try { await navigator.clipboard.writeText(path); } catch { /* ignore */ }
+    }
+    setCopiedPath(true);
+    window.setTimeout(() => setCopiedPath(false), 1200);
+  };
+
+  const renderPrimitive = (v: unknown) => {
+    if (v === null) return <span className="a2ui-tok-null">null</span>;
+    if (typeof v === "boolean") return <span className="a2ui-tok-bool">{String(v)}</span>;
+    if (typeof v === "number") return <span className="a2ui-tok-num">{String(v)}</span>;
+    if (typeof v === "string") {
+      const display = v.length > 160 ? `${v.slice(0, 160)}…` : v;
+      return <span className="a2ui-tok-str">{JSON.stringify(display)}</span>;
+    }
+    return <span>{String(v)}</span>;
+  };
+
+  if (!isObj) {
+    return (
+      <div className="a2ui-json-node-row" style={{ paddingLeft: depth * 16 + 4 }}>
+        <span style={{ width: 16, flexShrink: 0 }} />
+        <span className="a2ui-tok-key">{name}</span>
+        <span style={{ opacity: 0.55 }}>:</span>
+        {renderPrimitive(value)}
+        <button type="button" className="a2ui-json-path-copy" onClick={() => { void copyPath(); }}>
+          {copiedPath ? "已复制路径" : "复制路径"}
+        </button>
+      </div>
+    );
+  }
+
+  const summary = isArr ? `Array(${entries.length})` : `Object(${entries.length})`;
+  return (
+    <div>
+      <div className="a2ui-json-node-row" style={{ paddingLeft: depth * 16 + 4 }}>
+        <button
+          type="button"
+          className="a2ui-json-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((e) => !e)}
+        >
+          {expanded ? "▾" : "▸"}
+        </button>
+        <span className="a2ui-tok-key">{name}</span>
+        <span style={{ opacity: 0.55 }}>:</span>
+        <span style={{ color: "var(--keyline-text-secondary)" }}>{summary}</span>
+        <button type="button" className="a2ui-json-path-copy" onClick={() => { void copyPath(); }}>
+          {copiedPath ? "已复制路径" : "复制路径"}
+        </button>
+      </div>
+      {expanded && entries.slice(0, 200).map(([k, v]) => (
+        <JsonTreeNode
+          key={k}
+          name={k}
+          value={v}
+          path={isArr ? `${path}[${k}]` : `${path}.${k}`}
+          depth={depth + 1}
+        />
+      ))}
+      {expanded && entries.length > 200 && (
+        <div style={{ paddingLeft: (depth + 1) * 16 + 24, color: "var(--keyline-text-secondary)", fontSize: 11 }}>
+          … 其余 {entries.length - 200} 项已折叠
+        </div>
+      )}
+    </div>
+  );
+}
+
+function A2UIDiffView({
+  before,
+  after,
+  mode,
+  ignoreWhitespace,
+  changesOnly,
+  beforeLabel,
+  afterLabel,
+}: {
+  before: string;
+  after: string;
+  mode: "side-by-side" | "unified";
+  ignoreWhitespace: boolean;
+  changesOnly: boolean;
+  beforeLabel?: string;
+  afterLabel?: string;
+}) {
+  const diff = useMemo(
+    () => computeTextDiff(before, after, { ignoreWhitespace, beforeLabel, afterLabel }),
+    [before, after, ignoreWhitespace, beforeLabel, afterLabel],
+  );
+
+  if (!before && !after) {
+    return (
+      <div className="a2ui-diff">
+        <div className="a2ui-empty">
+          <div className="a2ui-empty-icon">{renderGlyph("diff")}</div>
+          <div className="a2ui-empty-title">输入两段文本即可实时对比</div>
+          <div className="a2ui-empty-desc">支持并排差异、统一补丁与忽略空白，全程本地 0 Token 计算。</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (diff.stats.identical) {
+    return (
+      <div className="a2ui-diff">
+        <div className="a2ui-empty">
+          <div className="a2ui-empty-title">两段文本完全一致</div>
+          <div className="a2ui-empty-desc">共 {diff.stats.totalBeforeLines} 行，未检测到差异。</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (mode === "unified") {
+    const lines = diff.unified.split("\n");
+    return (
+      <div className="a2ui-diff">
+        <div className="a2ui-diff-scroll">
+          {lines.map((line, idx) => {
+            let kind: "add" | "del" | "hunk" | "meta" | "ctx" = "ctx";
+            if (line.startsWith("+++") || line.startsWith("---")) kind = "meta";
+            else if (line.startsWith("@@")) kind = "hunk";
+            else if (line.startsWith("+")) kind = "add";
+            else if (line.startsWith("-")) kind = "del";
+            return (
+              <div key={idx} className="a2ui-diff-uni-line" data-kind={kind}>
+                {line || " "}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  const visibleRows = changesOnly ? diff.rows.filter((r) => r.kind !== "equal") : diff.rows;
+
+  return (
+    <div className="a2ui-diff">
+      <div className="a2ui-diff-scroll">
+        <table className="a2ui-diff-side-table">
+          <thead>
+            <tr>
+              <th style={{ width: 42 }}>#</th>
+              <th>{beforeLabel || "原文本"}</th>
+              <th style={{ width: 42 }}>#</th>
+              <th>{afterLabel || "新文本"}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visibleRows.slice(0, 1500).map((row, idx) => {
+              const leftKind = row.kind === "del" || row.kind === "mod"
+                ? "del"
+                : row.leftLine === undefined ? "empty" : "equal";
+              const rightKind = row.kind === "add" || row.kind === "mod"
+                ? "add"
+                : row.rightLine === undefined ? "empty" : "equal";
+              return (
+                <tr key={idx}>
+                  <td className="a2ui-diff-ln">{row.leftLine ?? ""}</td>
+                  <td className="a2ui-diff-cell a2ui-diff-mid" data-kind={leftKind}>
+                    {row.leftText ?? ""}
+                  </td>
+                  <td className="a2ui-diff-ln">{row.rightLine ?? ""}</td>
+                  <td className="a2ui-diff-cell" data-kind={rightKind}>
+                    {row.rightText ?? ""}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function A2UIFileDropView({
+  accept,
+  label,
+  hint,
+  previewSrc,
+  pickNativeImage,
+  onFileData,
+}: {
+  accept?: "image" | "text" | "any";
+  label?: string;
+  hint?: string;
+  previewSrc?: string;
+  pickNativeImage?: boolean;
+  onFileData: (payload: { name: string; mime: string; base64?: string; text?: string }) => void;
+}) {
+  const [dragging, setDragging] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const readBrowserFile = useCallback((file: File) => {
+    const reader = new FileReader();
+    if (accept === "text") {
+      reader.onload = () => {
+        onFileData({ name: file.name, mime: file.type || "text/plain", text: String(reader.result ?? "") });
+      };
+      reader.readAsText(file);
+    } else {
+      reader.onload = () => {
+        const result = String(reader.result ?? "");
+        const base64 = result.includes(",") ? result.split(",")[1] ?? "" : result;
+        onFileData({ name: file.name, mime: file.type || "image/png", base64 });
+      };
+      reader.readAsDataURL(file);
+    }
+  }, [accept, onFileData]);
+
+  // Listen for Cmd+V / Ctrl+V clipboard image paste anywhere inside this window when image drop zone is active
+  useEffect(() => {
+    if (accept !== "image") return;
+    const onPaste = (event: ClipboardEvent) => {
+      const items = event.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            event.preventDefault();
+            readBrowserFile(file);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [accept, readBrowserFile]);
+
+  const handleClick = async () => {
+    if (pickNativeImage) {
+      try {
+        const picked = await invoke<{ name: string; mime: string; base64: string } | null>("tool_pick_image");
+        if (picked) {
+          onFileData(picked);
+          return;
+        }
+        return;
+      } catch {
+        // Fallback to standard file input when running outside Tauri
+      }
+    }
+    inputRef.current?.click();
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) readBrowserFile(file);
+  };
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className="a2ui-filedrop"
+      data-dragging={dragging ? "true" : undefined}
+      onClick={() => { void handleClick(); }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          void handleClick();
+        }
+      }}
+      onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={handleDrop}
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        accept={accept === "image" ? "image/*" : accept === "text" ? ".txt,.json,.md,.csv,.log,.xml,.yaml,.yml" : undefined}
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) readBrowserFile(file);
+        }}
+      />
+      {previewSrc ? (
+        <img className="a2ui-filedrop-preview" src={previewSrc} alt="已选择图片" />
+      ) : (
+        <div className="a2ui-empty-icon">{renderGlyph(accept === "image" ? "image" : "text")}</div>
+      )}
+      <div className="a2ui-empty-title">{label || "拖入或点击选择文件"}</div>
+      {hint && <div className="a2ui-empty-desc">{hint}</div>}
+    </div>
+  );
+}
+
+export function KeylineA2UIRenderer({
+  surface,
+  onDataChange,
+  onUserAction,
+  busy = false,
+}: KeylineA2UIRendererProps) {
+  const debounceTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const latestDataRef = useRef(surface.dataModel);
+  latestDataRef.current = surface.dataModel;
+
+  useEffect(() => {
+    const timers = debounceTimers.current;
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  const triggerAction = useCallback((
+    sourceComponentId: string,
+    spec: A2UIActionSpec,
+    nextDataModel?: Record<string, unknown>,
+    extraContext?: Record<string, unknown>,
+  ) => {
+    const dm = nextDataModel ?? latestDataRef.current;
+    const context = {
+      ...resolveActionContext(spec.context, dm),
+      ...(extraContext ?? {}),
+    };
+    onUserAction({
+      surfaceId: surface.surfaceId,
+      actionName: spec.name,
+      sourceComponentId,
+      context,
+      dataModel: dm,
+    });
+  }, [onUserAction, surface.surfaceId]);
+
+  const scheduleAction = useCallback((
+    sourceComponentId: string,
+    spec: A2UIActionSpec,
+    nextDataModel: Record<string, unknown>,
+    debounceMs?: number,
+    extraContext?: Record<string, unknown>,
+  ) => {
+    const prev = debounceTimers.current.get(sourceComponentId);
+    if (prev) clearTimeout(prev);
+    if (!debounceMs || debounceMs <= 0) {
+      triggerAction(sourceComponentId, spec, nextDataModel, extraContext);
+      return;
+    }
+    const timer = setTimeout(() => {
+      debounceTimers.current.delete(sourceComponentId);
+      triggerAction(sourceComponentId, spec, latestDataRef.current, extraContext);
+    }, debounceMs);
+    debounceTimers.current.set(sourceComponentId, timer);
+  }, [triggerAction]);
+
+  const dm = surface.dataModel;
+
+  const renderNode = (nodeId: string, visited: Set<string>): ReactNode => {
+    if (visited.has(nodeId)) return null;
+    const comp: A2UIComponent | undefined = surface.components[nodeId];
+    if (!comp) return null;
+    if (comp.visible !== undefined) {
+      const vis = resolveA2UIValue<boolean>(comp.visible, dm);
+      if (!vis) return null;
+    }
+    const nextVisited = new Set(visited);
+    nextVisited.add(nodeId);
+
+    switch (comp.type) {
+      case "Column": {
+        const cls = [
+          "a2ui-col",
+          `a2ui-gap-${comp.gap ?? "sm"}`,
+          `a2ui-pad-${comp.padding ?? "none"}`,
+          comp.align ? `a2ui-align-${comp.align}` : "",
+          comp.justify ? `a2ui-justify-${comp.justify}` : "",
+          comp.grow ? "a2ui-grow" : "",
+          comp.scroll ? "a2ui-scroll" : "",
+        ].filter(Boolean).join(" ");
+        return (
+          <div key={comp.id} className={cls}>
+            {comp.children.map((cid) => renderNode(cid, nextVisited))}
+          </div>
+        );
+      }
+
+      case "Row": {
+        const cls = [
+          "a2ui-row",
+          `a2ui-gap-${comp.gap ?? "sm"}`,
+          `a2ui-pad-${comp.padding ?? "none"}`,
+          comp.align ? `a2ui-align-${comp.align}` : "",
+          comp.justify ? `a2ui-justify-${comp.justify}` : "",
+          comp.grow ? "a2ui-grow" : "",
+        ].filter(Boolean).join(" ");
+        return (
+          <div key={comp.id} className={cls} data-wrap={comp.wrap ? "true" : undefined}>
+            {comp.children.map((cid) => renderNode(cid, nextVisited))}
+          </div>
+        );
+      }
+
+      case "SplitPane": {
+        const ratio = Math.max(0.2, Math.min(0.8, comp.ratio ?? 0.5));
+        const style = {
+          "--a2ui-split-left": `${ratio}fr`,
+          "--a2ui-split-right": `${1 - ratio}fr`,
+        } as React.CSSProperties;
+        return (
+          <div
+            key={comp.id}
+            className="a2ui-split"
+            data-dir={comp.direction ?? "horizontal"}
+            style={style}
+          >
+            <div className="a2ui-split-pane">{renderNode(comp.leftId, nextVisited)}</div>
+            <div className="a2ui-split-divider" aria-hidden="true" />
+            <div className="a2ui-split-pane">{renderNode(comp.rightId, nextVisited)}</div>
+          </div>
+        );
+      }
+
+      case "Card": {
+        const title = resolveA2UIValue<string>(comp.title, dm);
+        const subtitle = resolveA2UIValue<string>(comp.subtitle, dm);
+        return (
+          <section
+            key={comp.id}
+            className={`a2ui-card${comp.grow ? " a2ui-grow" : ""}`}
+            data-layer={comp.layer ?? "base"}
+          >
+            {(title || subtitle) && (
+              <header className="a2ui-card-head">
+                {title && <div className="a2ui-card-title">{title}</div>}
+                {subtitle && <div className="a2ui-card-sub">{subtitle}</div>}
+              </header>
+            )}
+            <div
+              className={`a2ui-card-body${comp.scroll ? " a2ui-scroll" : ""}`}
+              data-pad={comp.padding ?? "md"}
+            >
+              {comp.children.map((cid) => renderNode(cid, nextVisited))}
+            </div>
+          </section>
+        );
+      }
+
+      case "Toolbar": {
+        return (
+          <div key={comp.id} className="a2ui-toolbar" data-border={comp.border ?? "bottom"}>
+            {comp.leftIds && comp.leftIds.length > 0 && (
+              <div className="a2ui-toolbar-slot" data-slot="left">
+                {comp.leftIds.map((cid) => renderNode(cid, nextVisited))}
+              </div>
+            )}
+            {comp.centerIds && comp.centerIds.length > 0 && (
+              <div className="a2ui-toolbar-slot" data-slot="center">
+                {comp.centerIds.map((cid) => renderNode(cid, nextVisited))}
+              </div>
+            )}
+            {comp.rightIds && comp.rightIds.length > 0 && (
+              <div className="a2ui-toolbar-slot" data-slot="right">
+                {comp.rightIds.map((cid) => renderNode(cid, nextVisited))}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      case "Tabs": {
+        const activeVal = String(resolveA2UIValue<string>(comp.value, dm) ?? "");
+        const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
+        return (
+          <SegmentedCapsule key={comp.id}>
+            {comp.options.map((opt) => (
+              <Button
+                key={opt.value}
+                variant="capsule"
+                size="small"
+                aria-pressed={activeVal === opt.value}
+                onClick={() => {
+                  const nextDm = boundPath ? setDataAtPath(dm, boundPath, opt.value) : dm;
+                  if (boundPath) {
+                    latestDataRef.current = nextDm;
+                    onDataChange(nextDm);
+                  }
+                  if (comp.action) {
+                    triggerAction(comp.id, comp.action, nextDm, { value: opt.value });
+                  }
+                }}
+              >
+                {opt.label}
+                {typeof opt.count === "number" && (
+                  <span className="a2ui-tab-count">{opt.count}</span>
+                )}
+              </Button>
+            ))}
+          </SegmentedCapsule>
+        );
+      }
+
+      case "Divider":
+        return (
+          <div
+            key={comp.id}
+            className={comp.orientation === "vertical" ? "a2ui-divider-v" : "a2ui-divider-h"}
+            aria-hidden="true"
+          />
+        );
+
+      case "Text": {
+        const text = String(resolveA2UIValue<string>(comp.text, dm) ?? "");
+        const style = comp.clamp
+          ? {
+              display: "-webkit-box",
+              WebkitLineClamp: comp.clamp,
+              WebkitBoxOrient: "vertical" as const,
+              overflow: "hidden",
+            }
+          : undefined;
+        return (
+          <p
+            key={comp.id}
+            className="a2ui-text"
+            data-variant={comp.variant ?? "body"}
+            data-selectable={comp.selectable ? "true" : undefined}
+            style={style}
+          >
+            {text}
+          </p>
+        );
+      }
+
+      case "Badge": {
+        const label = String(resolveA2UIValue<string>(comp.label, dm) ?? "");
+        const tone = resolveA2UIValue(comp.tone, dm) ?? "neutral";
+        if (!label) return null;
+        return (
+          <span key={comp.id} className="a2ui-badge" data-tone={tone}>
+            {label}
+          </span>
+        );
+      }
+
+      case "KeyValue": {
+        const items = resolveA2UIValue<A2UIKeyValueItem[]>(comp.items, dm) ?? [];
+        if (!Array.isArray(items) || items.length === 0) return null;
+        return (
+          <div key={comp.id} className="a2ui-kv" data-layout={comp.layout ?? "inline"}>
+            {items.map((item, idx) => (
+              <div key={`${item.label}-${idx}`} className="a2ui-kv-item">
+                <span className="a2ui-kv-label">{item.label}</span>
+                <span className="a2ui-kv-value" data-mono={item.mono ? "true" : undefined}>
+                  {item.value}
+                </span>
+              </div>
+            ))}
+          </div>
+        );
+      }
+
+      case "CodeBlock": {
+        const code = String(resolveA2UIValue<string>(comp.code, dm) ?? "");
+        const title = resolveA2UIValue<string>(comp.title, dm);
+        const meta = resolveA2UIValue<string>(comp.meta, dm);
+        return (
+          <A2UICodeBlockView
+            key={comp.id}
+            code={code}
+            language={comp.language}
+            title={title}
+            meta={meta}
+            copyable={comp.copyable}
+            maxHeight={comp.maxHeight}
+            grow={comp.grow}
+            emptyText={comp.emptyText}
+          />
+        );
+      }
+
+      case "JsonTree": {
+        const data = resolveA2UIValue<unknown>(comp.data, dm);
+        if (data === undefined) {
+          return (
+            <div key={comp.id} className="a2ui-json-tree">
+              <div className="a2ui-empty">
+                <span className="a2ui-empty-desc">{comp.emptyText || "输入合法 JSON 后在此展开树形结构"}</span>
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div key={comp.id} className="a2ui-json-tree">
+            <JsonTreeNode name={comp.rootLabel || "$"} value={data} path="$" depth={0} />
+          </div>
+        );
+      }
+
+      case "DiffView": {
+        const before = String(resolveA2UIValue<string>(comp.before, dm) ?? "");
+        const after = String(resolveA2UIValue<string>(comp.after, dm) ?? "");
+        const mode = (resolveA2UIValue(comp.mode, dm) ?? "side-by-side") as "side-by-side" | "unified";
+        const ignoreWhitespace = Boolean(resolveA2UIValue<boolean>(comp.ignoreWhitespace, dm));
+        const changesOnly = Boolean(resolveA2UIValue<boolean>(comp.changesOnly, dm));
+        return (
+          <A2UIDiffView
+            key={comp.id}
+            before={before}
+            after={after}
+            mode={mode}
+            ignoreWhitespace={ignoreWhitespace}
+            changesOnly={changesOnly}
+            beforeLabel={comp.beforeLabel}
+            afterLabel={comp.afterLabel}
+          />
+        );
+      }
+
+      case "ImageView": {
+        const src = String(resolveA2UIValue<string>(comp.src, dm) ?? "");
+        const caption = resolveA2UIValue<string>(comp.caption, dm);
+        const frame = comp.frame ?? "default";
+        return (
+          <div key={comp.id} className="a2ui-image-stage" data-frame={frame}>
+            {src ? (
+              frame === "qr" ? (
+                <div className="a2ui-image-qr-card">
+                  <img
+                    className="a2ui-image-img"
+                    src={src}
+                    alt={comp.alt || "二维码"}
+                    style={{ width: 224, height: 224 }}
+                  />
+                </div>
+              ) : (
+                <img
+                  className="a2ui-image-img"
+                  src={src}
+                  alt={comp.alt || "预览图片"}
+                  style={comp.maxHeight ? { maxHeight: comp.maxHeight } : { maxHeight: 340 }}
+                />
+              )
+            ) : (
+              <div className="a2ui-empty">
+                <div className="a2ui-empty-icon">{renderGlyph(frame === "qr" ? "qr" : "image")}</div>
+                <div className="a2ui-empty-desc">{comp.emptyText || "暂无预览图片"}</div>
+              </div>
+            )}
+            {caption && <div className="a2ui-image-caption">{caption}</div>}
+          </div>
+        );
+      }
+
+      case "List": {
+        const items = resolveA2UIValue<A2UIListItem[]>(comp.items, dm) ?? [];
+        const selectedId = String(resolveA2UIValue<string>(comp.selectedId, dm) ?? "");
+        const boundSelected = isPathBinding(comp.selectedId) ? comp.selectedId.path : undefined;
+
+        const selectItem = (item: A2UIListItem) => {
+          const nextDm = boundSelected ? setDataAtPath(dm, boundSelected, item.id) : dm;
+          if (boundSelected) {
+            latestDataRef.current = nextDm;
+            onDataChange(nextDm);
+          }
+          if (comp.selectAction) {
+            triggerAction(comp.id, comp.selectAction, nextDm, { id: item.id, item });
+          }
+        };
+
+        const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+          if (!comp.keyboardNav || items.length === 0) return;
+          const curIdx = Math.max(0, items.findIndex((it) => it.id === selectedId));
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            const next = items[(curIdx + 1) % items.length];
+            if (next) selectItem(next);
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            const prev = items[(curIdx - 1 + items.length) % items.length];
+            if (prev) selectItem(prev);
+          } else if (e.key === "Enter" && comp.activateAction) {
+            e.preventDefault();
+            const current = items[curIdx];
+            if (current) {
+              triggerAction(comp.id, comp.activateAction, dm, { id: current.id, item: current });
+            }
+          }
+        };
+
+        if (!Array.isArray(items) || items.length === 0) {
+          return (
+            <div key={comp.id} className="a2ui-empty">
+              <div className="a2ui-empty-icon">{renderGlyph("clipboard")}</div>
+              <div className="a2ui-empty-title">{comp.emptyTitle || "暂无记录"}</div>
+              {comp.emptyDescription && <div className="a2ui-empty-desc">{comp.emptyDescription}</div>}
+            </div>
+          );
+        }
+
+        return (
+          <div
+            key={comp.id}
+            className="a2ui-list"
+            role="listbox"
+            tabIndex={comp.keyboardNav ? 0 : undefined}
+            onKeyDown={handleKeyDown}
+          >
+            {items.map((item) => {
+              const selected = item.id === selectedId || Boolean(item.active);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className="a2ui-list-row"
+                  data-selected={selected ? "true" : undefined}
+                  onClick={() => selectItem(item)}
+                  onDoubleClick={() => {
+                    if (comp.activateAction) {
+                      triggerAction(comp.id, comp.activateAction, dm, { id: item.id, item });
+                    }
+                  }}
+                >
+                  <span className="a2ui-list-icon" aria-hidden="true">
+                    {item.thumbnailSrc ? (
+                      <img src={item.thumbnailSrc} alt="" />
+                    ) : (
+                      renderGlyph(item.icon)
+                    )}
+                  </span>
+                  <span className="a2ui-list-copy">
+                    <span className="a2ui-list-title">{item.title}</span>
+                    <span className="a2ui-list-sub">
+                      {item.subtitle && <span>{item.subtitle}</span>}
+                      {item.meta && <span style={{ marginLeft: "auto", fontVariantNumeric: "tabular-nums" }}>{item.meta}</span>}
+                    </span>
+                  </span>
+                  {item.badge && (
+                    <span className="a2ui-badge" data-tone={item.badgeTone ?? "neutral"}>
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        );
+      }
+
+      case "Callout": {
+        const tone = resolveA2UIValue(comp.tone, dm) ?? "info";
+        const title = resolveA2UIValue<string>(comp.title, dm);
+        const message = String(resolveA2UIValue<string>(comp.message, dm) ?? "");
+        const actionLabel = resolveA2UIValue<string>(comp.actionLabel, dm);
+        return (
+          <div key={comp.id} className="a2ui-callout" data-tone={tone} role={tone === "danger" ? "alert" : "status"}>
+            <div className="a2ui-callout-copy">
+              {title && <div className="a2ui-callout-title">{title}</div>}
+              <div>{message}</div>
+            </div>
+            {actionLabel && comp.action && (
+              <Button
+                variant="capsule"
+                size="small"
+                disabled={busy}
+                onClick={() => triggerAction(comp.id, comp.action!)}
+              >
+                {actionLabel}
+              </Button>
+            )}
+          </div>
+        );
+      }
+
+      case "EmptyState": {
+        const title = String(resolveA2UIValue<string>(comp.title, dm) ?? "");
+        const desc = resolveA2UIValue<string>(comp.description, dm);
+        const actionLabel = resolveA2UIValue<string>(comp.actionLabel, dm);
+        return (
+          <div key={comp.id} className="a2ui-empty">
+            <div className="a2ui-empty-icon">{renderGlyph(comp.icon)}</div>
+            <div className="a2ui-empty-title">{title}</div>
+            {desc && <div className="a2ui-empty-desc">{desc}</div>}
+            {actionLabel && comp.action && (
+              <Button variant="capsule" size="small" onClick={() => triggerAction(comp.id, comp.action!)}>
+                {actionLabel}
+              </Button>
+            )}
+          </div>
+        );
+      }
+
+      case "TextField": {
+        const val = String(resolveA2UIValue<string>(comp.value, dm) ?? "");
+        const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
+        const isSearch = comp.inputType === "search";
+
+        const updateVal = (nextVal: string) => {
+          const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
+          if (boundPath) {
+            latestDataRef.current = nextDm;
+            onDataChange(nextDm);
+          }
+          if (comp.changeAction) {
+            scheduleAction(comp.id, comp.changeAction, nextDm, comp.debounceMs ?? 80, { value: nextVal });
+          }
+        };
+
+        const inputNode = (
+          <TextField
+            type={isSearch ? "text" : (comp.inputType ?? "text")}
+            value={val}
+            autoFocus={comp.autoFocus}
+            placeholder={comp.placeholder}
+            spellCheck={false}
+            style={comp.mono ? { fontFamily: "var(--keyline-font-mono)" } : undefined}
+            onChange={(e) => updateVal(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && comp.submitAction) {
+                e.preventDefault();
+                triggerAction(comp.id, comp.submitAction, latestDataRef.current, { value: val });
+              }
+            }}
+          />
+        );
+
+        if (isSearch) {
+          return (
+            <div key={comp.id} className="a2ui-search-box">
+              <span className="a2ui-search-icon" aria-hidden="true">{renderGlyph("search")}</span>
+              {inputNode}
+              {comp.clearable && val && (
+                <button
+                  type="button"
+                  className="a2ui-search-clear"
+                  aria-label="清空搜索"
+                  onClick={() => updateVal("")}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          );
+        }
+
+        return (
+          <div key={comp.id} className={`a2ui-field-wrap${comp.grow ? " a2ui-grow" : ""}`}>
+            {comp.label && <label className="a2ui-field-label">{comp.label}</label>}
+            {inputNode}
+          </div>
+        );
+      }
+
+      case "TextArea": {
+        const val = String(resolveA2UIValue<string>(comp.value, dm) ?? "");
+        const label = resolveA2UIValue<string>(comp.label, dm);
+        const meta = resolveA2UIValue<string>(comp.meta, dm);
+        const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
+
+        return (
+          <div key={comp.id} className={`a2ui-field-wrap${comp.grow ? " a2ui-grow" : ""}`}>
+            {(label || meta) && (
+              <div className="a2ui-field-header">
+                {label && <label className="a2ui-field-label">{label}</label>}
+                {meta && <span className="a2ui-field-meta">{meta}</span>}
+              </div>
+            )}
+            <textarea
+              className="a2ui-textarea"
+              rows={comp.rows ?? 5}
+              readOnly={comp.readOnly}
+              spellCheck={false}
+              data-mono={comp.mono ? "true" : undefined}
+              data-grow={comp.grow ? "true" : undefined}
+              value={val}
+              placeholder={comp.placeholder}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
+                if (boundPath) {
+                  latestDataRef.current = nextDm;
+                  onDataChange(nextDm);
+                }
+                if (comp.changeAction) {
+                  scheduleAction(comp.id, comp.changeAction, nextDm, comp.debounceMs ?? 90, { value: nextVal });
+                }
+              }}
+            />
+          </div>
+        );
+      }
+
+      case "Select": {
+        const val = String(resolveA2UIValue<string>(comp.value, dm) ?? "");
+        const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
+        const selectedLabel = comp.options.find((o) => o.value === val)?.label ?? val;
+        return (
+          <CapsuleSelect
+            key={comp.id}
+            variant="compact"
+            value={val}
+            selectedLabel={selectedLabel}
+            aria-label={comp.label || "选择"}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
+              if (boundPath) {
+                latestDataRef.current = nextDm;
+                onDataChange(nextDm);
+              }
+              if (comp.changeAction) {
+                triggerAction(comp.id, comp.changeAction, nextDm, { value: nextVal });
+              }
+            }}
+          >
+            {comp.options.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </CapsuleSelect>
+        );
+      }
+
+      case "Switch": {
+        const checked = Boolean(resolveA2UIValue<boolean>(comp.checked, dm));
+        const label = resolveA2UIValue<string>(comp.label, dm);
+        const boundPath = isPathBinding(comp.checked) ? comp.checked.path : undefined;
+        return (
+          <label key={comp.id} className="a2ui-switch-label">
+            <Switch
+              checked={checked}
+              aria-label={label || "开关"}
+              onChange={(e) => {
+                const nextVal = e.target.checked;
+                const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
+                if (boundPath) {
+                  latestDataRef.current = nextDm;
+                  onDataChange(nextDm);
+                }
+                if (comp.changeAction) {
+                  triggerAction(comp.id, comp.changeAction, nextDm, { checked: nextVal });
+                }
+              }}
+            />
+            {label && <span>{label}</span>}
+          </label>
+        );
+      }
+
+      case "Button": {
+        const label = String(resolveA2UIValue<string>(comp.label, dm) ?? "");
+        const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm)) || busy;
+        return (
+          <Button
+            key={comp.id}
+            variant={comp.variant ?? "capsule"}
+            size={comp.size ?? "small"}
+            disabled={disabled}
+            className={comp.tone === "danger" ? "a2ui-btn-danger" : undefined}
+            onClick={() => triggerAction(comp.id, comp.action)}
+          >
+            {label}
+          </Button>
+        );
+      }
+
+      case "FileDrop": {
+        const label = resolveA2UIValue<string>(comp.label, dm);
+        const hint = resolveA2UIValue<string>(comp.hint, dm);
+        const previewSrc = resolveA2UIValue<string>(comp.previewSrc, dm);
+        return (
+          <A2UIFileDropView
+            key={comp.id}
+            accept={comp.accept}
+            label={label}
+            hint={hint}
+            previewSrc={previewSrc}
+            pickNativeImage={comp.pickNativeImage}
+            onFileData={(payload) => triggerAction(comp.id, comp.action, dm, payload)}
+          />
+        );
+      }
+    }
+  };
+
+  return (
+    <div className="a2ui-surface" data-surface-id={surface.surfaceId}>
+      {renderNode(surface.rootId, new Set())}
+    </div>
+  );
+}

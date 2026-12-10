@@ -4,9 +4,9 @@
   "version": "0.4.0",
   "identifier": "dev.keyline.launcher",
   "build": {
-    "beforeDevCommand": "npm run prepare:runtime && npm run prepare:hosts && npm run dev",
+    "beforeDevCommand": "npm run prepare:runtime && npm run dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run prepare:runtime && npm run prepare:hosts && npm run build",
+    "beforeBuildCommand": "npm run prepare:runtime && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -33,7 +33,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data: blob: keyline-artifact: http://keyline-artifact.localhost https://keyline-artifact.localhost; media-src 'self' data: blob: keyline-artifact: http://keyline-artifact.localhost https://keyline-artifact.localhost; frame-src 'self' blob: keyline-view: http://keyline-view.localhost https://keyline-view.localhost keyline-artifact: http://keyline-artifact.localhost https://keyline-artifact.localhost; object-src 'none'; base-uri 'none'"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data: blob: keyline-artifact: http://keyline-artifact.localhost https://keyline-artifact.localhost; media-src 'self' data: blob: keyline-artifact: http://keyline-artifact.localhost https://keyline-artifact.localhost; frame-src 'self' blob: keyline-artifact: http://keyline-artifact.localhost https://keyline-artifact.localhost; object-src 'none'; base-uri 'none'"
     }
   },
   "bundle": {

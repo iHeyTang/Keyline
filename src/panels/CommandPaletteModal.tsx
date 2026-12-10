@@ -15,8 +15,8 @@ import {
   matchPlaybookQuery,
   playbookSlashLabel,
 } from "../../packages/agent/composer-commands.ts";
-import type { RegisteredExtension } from "../extensions/registry";
-import { getInstalledExtensionsCached, openRegisteredExtensionById } from "../shared/extension-handoff";
+import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
+import { toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import type { SettingsPageId } from "./PaperclipViews";
@@ -119,7 +119,6 @@ export function CommandPaletteModal({
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
-  const [extensions, setExtensions] = useState<RegisteredExtension[]>([]);
   const [fulltext, setFulltext] = useState<FulltextSearchResult>({ messages: [], memories: [] });
   const [fulltextLoading, setFulltextLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -136,11 +135,6 @@ export function CommandPaletteModal({
     setFulltext({ messages: [], memories: [] });
     setFulltextLoading(false);
     requestAnimationFrame(() => inputRef.current?.focus());
-    let active = true;
-    void getInstalledExtensionsCached().then((list) => {
-      if (active) setExtensions(list);
-    });
-    return () => { active = false; };
   }, [open]);
 
   const canFulltext = useMemo(() => {
@@ -295,12 +289,12 @@ export function CommandPaletteModal({
         onSelect: () => onNavigate("settings", "runtimes"),
       },
       {
-        id: "cmd:extensions",
+        id: "cmd:tools",
         group: "快捷操作",
-        title: "管理已安装扩展与数据",
-        subtitle: "导入、停用或查看本机原生扩展（笔记 / 剪贴板 / 图片等）",
-        keywords: ["extension", "plugin", "kuozhan", "扩展", "插件", "工具"],
-        onSelect: () => onNavigate("settings", "extensions"),
+        title: "管理 0-Token 微工具",
+        subtitle: "查看官方内置 A2UI 工具、导入 .kltool 或管理自建微工具",
+        keywords: ["tool", "micro", "a2ui", "微工具", "小工具", "工具", "剪贴板", "json", "二维码", "diff"],
+        onSelect: () => onNavigate("settings", "tools"),
       },
       {
         id: "cmd:notifications",
@@ -423,32 +417,27 @@ export function CommandPaletteModal({
       });
     }
 
-    // 5.5 Installed Native Extensions & Custom Micro-Tools
-    const matchedExtensions = extensions
-      .filter((ext) => matchesSimple(ext.manifest.title, ext.manifest.id, ext.manifest.keywords))
-      .slice(0, q ? 6 : 4);
-    for (const ext of matchedExtensions) {
-      out.push({
-        id: `ext:${ext.manifest.id}`,
-        group: "扩展与小工具",
-        title: ext.manifest.title,
-        subtitle: ext.manifest.keywords.slice(0, 4).join(" · ") || ext.manifest.id,
-        badge: "扩展",
-        onSelect: () => { void openRegisteredExtensionById(ext.manifest.id).catch(() => {}); },
-      });
-    }
-
-    const customMicroTools = tools
-      .filter((t) => t.enabled && t.sourceKind !== "builtin")
-      .filter((t) => matchesSimple(t.title, t.description, [t.slug, t.id]))
-      .slice(0, q ? 6 : 3);
-    for (const tool of customMicroTools) {
+    // 5.5 Builtin A2UI Tools & Custom 0-Token Micro-Tools
+    const matchedTools = tools
+      .filter((t) => t.enabled)
+      .filter((t) => {
+        const builtin = findBuiltinTool(t.id);
+        return matchesSimple(t.title, t.description, [t.slug, t.id, ...(builtin?.keywords ?? [])]);
+      })
+      .slice(0, q ? 8 : 5);
+    for (const tool of matchedTools) {
       out.push({
         id: `tool:${tool.id}`,
-        group: "扩展与小工具",
+        group: "0-Token 微工具",
         title: tool.title,
         subtitle: tool.description || tool.slug,
-        badge: tool.sourceKind === "agent_authored" ? "自产小工具" : "微工具",
+        badge: tool.sourceKind === "builtin"
+          ? "A2UI 内置"
+          : toolSupportsA2UIPanel(tool)
+            ? "A2UI"
+            : tool.sourceKind === "agent_authored"
+              ? "伙伴自产"
+              : "微工具",
         onSelect: () => { onRunTool?.(tool); },
       });
     }
@@ -527,7 +516,6 @@ export function CommandPaletteModal({
     documents,
     playbooks,
     schedules,
-    extensions,
     tools,
     fulltext,
     petOpen,

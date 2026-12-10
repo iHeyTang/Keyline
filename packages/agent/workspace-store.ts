@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { deriveInternalAgentSlug, resolveMentionToken } from "./agent-mention.ts";
+import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { normalizeQuickActionRouting, type QuickActionRoutingConfig } from "./quick-action-routing.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
@@ -1621,6 +1622,7 @@ export class WorkspaceStore {
       VALUES ('light_brain', ?, ?)`).run(JSON.stringify(DEFAULT_LIGHT_BRAIN_CONFIG), at);
 
     this.seedQuickActions(at);
+    this.syncBuiltinTools(BUILTIN_TOOL_SYNC_ITEMS, at);
     this.backfillPaperclipFields();
   }
 
@@ -3411,7 +3413,7 @@ export class WorkspaceStore {
         inputSchema: item.inputSchema ?? existing?.inputSchema ?? {},
         permissions: item.permissions ?? existing?.permissions ?? [],
         showInLauncher: existing?.showInLauncher ?? true,
-        enabled: item.enabled ?? existing?.enabled ?? true,
+        enabled: existing ? existing.enabled : (item.enabled ?? true),
       }, at);
     }
     if (seen.size > 0) {

@@ -32,11 +32,9 @@ import {
   type ZipEntryInfo,
 } from "./artifact-preview-model";
 import {
-  findArtifactExtensionHandoff,
-  getInstalledExtensionsCached,
-  openArtifactInExtension,
-  type ArtifactExtensionHandoff,
-} from "../shared/extension-handoff";
+  findArtifactToolHandoff,
+  openArtifactInTool,
+} from "../shared/tool-launcher";
 import "../../packages/ui/tooltip.css";
 import "../../packages/ui/card.css";
 import "./agent-artifact.css";
@@ -1240,23 +1238,14 @@ function InlineMediaArtifactCard({
 }
 
 function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) {
-  const [handoff, setHandoff] = useState<ArtifactExtensionHandoff | null>(null);
+  const handoff = useMemo(() => findArtifactToolHandoff(artifact), [artifact.name, artifact.mimeType]);
   const [opening, setOpening] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void getInstalledExtensionsCached().then((exts) => {
-      if (!active) return;
-      setHandoff(findArtifactExtensionHandoff(artifact, exts));
-    });
-    return () => { active = false; };
-  }, [artifact.id, artifact.name, artifact.mimeType]);
 
   if (!handoff) return null;
 
   return (
     <Tooltip
-      content={`在「${handoff.label}」中打开`}
+      content={`使用 0-Token 微工具「${handoff.label}」打开`}
       renderAnchor={(anchorProps) => (
         <Button
           {...anchorProps}
@@ -1267,7 +1256,7 @@ function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) 
             event.stopPropagation();
             if (opening) return;
             setOpening(true);
-            void openArtifactInExtension(artifact, handoff)
+            void openArtifactInTool(artifact, handoff)
               .catch(() => {})
               .finally(() => setOpening(false));
           }}

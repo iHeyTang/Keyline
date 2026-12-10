@@ -13,9 +13,9 @@ use super::{
     decode_png, image_fingerprint, Capture, ClipboardImage, ImageMetadata, MAX_ENTRIES,
     MAX_IMAGE_BYTES, MAX_PREFERENCES_BYTES,
 };
-use crate::extensions::{self, records};
+use crate::records;
 
-pub(super) const EXTENSION_ID: &str = "keyline.clipboard-history";
+pub(super) const EXTENSION_ID: &str = records::CLIPBOARD_NAMESPACE;
 const SOURCE: &str = "extension-keyline.clipboard-history.json";
 const IMAGES: &str = "extension-keyline.clipboard-history.images";
 const COMPLETE: &str = ".records-v2-migrated";
@@ -63,14 +63,14 @@ fn image_capture(directory: &Path, id: &str, expected: LegacyImage) -> Result<Ca
     if !valid_id || expected.bytes > MAX_IMAGE_BYTES {
         return Err(malformed.into());
     }
-    let folder = fs::symlink_metadata(directory).map_err(extensions::friendly)?;
-    if !folder.is_dir() || extensions::is_link(&folder) {
+    let folder = fs::symlink_metadata(directory).map_err(records::friendly)?;
+    if !folder.is_dir() || records::is_link(&folder) {
         return Err(malformed.into());
     }
     let path = directory.join(format!("{id}.png"));
-    let metadata = fs::symlink_metadata(&path).map_err(extensions::friendly)?;
+    let metadata = fs::symlink_metadata(&path).map_err(records::friendly)?;
     if !metadata.is_file()
-        || extensions::is_link(&metadata)
+        || records::is_link(&metadata)
         || metadata.len() != expected.bytes as u64
     {
         return Err(malformed.into());
@@ -78,7 +78,7 @@ fn image_capture(directory: &Path, id: &str, expected: LegacyImage) -> Result<Ca
     let mut png = Vec::with_capacity(expected.bytes);
     File::open(path)
         .and_then(|file| file.take(expected.bytes as u64 + 1).read_to_end(&mut png))
-        .map_err(extensions::friendly)?;
+        .map_err(records::friendly)?;
     let pixels = decode_png(&png).ok_or(malformed)?;
     let (width, height) = pixels.dimensions();
     if png.len() != expected.bytes || (width, height) != (expected.width, expected.height) {
@@ -115,23 +115,23 @@ pub(super) fn migrate(
     app: &tauri::AppHandle,
     preferences: &mut BTreeMap<String, bool>,
 ) -> Result<(), String> {
-    let root = extensions::data_path(app, "clipboard-history")?;
+    let root = records::data_path(app, "clipboard-history")?;
     match fs::symlink_metadata(&root) {
-        Ok(info) if info.is_dir() && !extensions::is_link(&info) => {}
+        Ok(info) if info.is_dir() && !records::is_link(&info) => {}
         Ok(_) => return Err("旧版剪贴板目录无效。".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(extensions::friendly(error)),
+        Err(error) => return Err(records::friendly(error)),
     }
     let marker = root.join(COMPLETE);
-    if marker.try_exists().map_err(extensions::friendly)? {
+    if marker.try_exists().map_err(records::friendly)? {
         return Ok(());
     }
     let source = root.join(SOURCE);
-    if !source.try_exists().map_err(extensions::friendly)? {
+    if !source.try_exists().map_err(records::friendly)? {
         return Ok(());
     }
     let history: History =
-        extensions::read_json(&source, MAX_LEGACY_BYTES).map_err(|_| "无法读取旧版剪贴板索引。")?;
+        records::read_json(&source, MAX_LEGACY_BYTES).map_err(|_| "无法读取旧版剪贴板索引。")?;
     if history.entries.len() > MAX_ENTRIES {
         return Err("旧版剪贴板记录数量超出支持范围。".into());
     }
@@ -149,14 +149,14 @@ pub(super) fn migrate(
     if !history.recording && !preferences.contains_key(EXTENSION_ID) {
         let mut migrated = preferences.clone();
         migrated.insert(EXTENSION_ID.to_owned(), false);
-        extensions::save_json(
-            &extensions::data_path(app, "clipboard-capture.json")?,
+        records::save_json(
+            &records::data_path(app, "clipboard-capture.json")?,
             &migrated,
             MAX_PREFERENCES_BYTES,
         )?;
         *preferences = migrated;
     }
-    extensions::save_json(&marker, &true, 16)
+    records::save_json(&marker, &true, 16)
 }
 
 #[cfg(test)]

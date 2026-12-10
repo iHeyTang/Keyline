@@ -28,11 +28,14 @@ import {
   type PartnerConnectorUpsertInput,
   type RelayRuntimeContext,
 } from "./connectors/types.ts";
+import { normalizeA2UIResponse, type A2UIUserAction } from "./a2ui.ts";
+import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import {
   exportMicroToolPackage,
   importMicroToolBundleJson,
   importMicroToolPackage,
+  MicroToolA2UISessionManager,
   readMicroToolViewHtml,
   runMicroToolSandbox,
   testMicroToolDraft,
@@ -334,6 +337,7 @@ export class AgentEngine {
   private readonly acpAdapter = new AcpLocalAdapter();
   private readonly orchestrator: TeamOrchestrator;
   private readonly folderWatchers: FolderWatcherService;
+  private readonly a2uiSessions = new MicroToolA2UISessionManager();
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
   private readonly runtimeLifecycle: RuntimeLifecycleService;
@@ -655,7 +659,7 @@ export class AgentEngine {
         const allowAll = agent.extensionIds.includes("*");
         toolLines.push(
           allowAll
-            ? "- Keyline 工具与扩展：已授权全部可用工具（可通过 MCP 工具 keyline_list_tools / keyline_run_tool / keyline_list_extensions / keyline_run_extension 查看并调用）。"
+            ? "- Keyline 0-Token 微工具：已授权全部可用微工具（可通过 MCP 工具 keyline_list_tools / keyline_run_tool 查看并调用）。"
             : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用）。`,
         );
       }
@@ -1613,6 +1617,31 @@ export class AgentEngine {
           this.publish(this.snapshot());
           return result;
         });
+      }
+      case "tool_a2ui_init": {
+        const toolId = validation(args.toolId, "工具标识", 120).trim();
+        const tool = this.store.workspace.getTool(toolId);
+        if (!tool.enabled) throw new Error(`小工具「${tool.title}」当前已停用，请先启用。`);
+        const initialInput = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
+          ? args.input : {}) as Record<string, unknown>;
+        return this.a2uiSessions.initSession(tool, initialInput).then((res) => {
+          this.store.workspace.recordToolRun(tool.id, "human", null);
+          this.publish(this.snapshot());
+          return res;
+        });
+      }
+      case "tool_a2ui_action": {
+        const sessionId = validation(args.sessionId, "会话标识", 120).trim();
+        const action = args.action as A2UIUserAction | undefined;
+        if (!action || typeof action !== "object" || typeof action.actionName !== "string") {
+          throw new Error("缺少有效的 A2UI 交互事件。");
+        }
+        return this.a2uiSessions.dispatchAction(sessionId, action);
+      }
+      case "tool_a2ui_close": {
+        const sessionId = validation(args.sessionId, "会话标识", 120).trim();
+        this.a2uiSessions.closeSession(sessionId);
+        return { ok: true };
       }
       case "tool_record_human_run": {
         const toolId = validation(args.toolId, "工具标识", 120).trim();
@@ -3547,14 +3576,19 @@ export class AgentEngine {
           return { ...saved, previewLink: `keyline://artifact/${saved.id}` };
         });
         this.store.workspace.recordToolRun(tool.id, params.actor, null);
+        let a2ui = undefined;
         let viewHtml: string | undefined;
         if (ran.output && typeof ran.output === "object" && !Array.isArray(ran.output)) {
-          const inlineHtml = (ran.output as Record<string, unknown>).__html;
-          if (typeof inlineHtml === "string" && inlineHtml.trim()) {
+          const outObj = ran.output as Record<string, unknown>;
+          if ("__a2ui" in outObj) {
+            a2ui = normalizeA2UIResponse(outObj.__a2ui, tool.slug) ?? undefined;
+          }
+          const inlineHtml = outObj.__html;
+          if (!a2ui && typeof inlineHtml === "string" && inlineHtml.trim()) {
             viewHtml = inlineHtml.slice(0, 512 * 1024);
           }
         }
-        if (!viewHtml && tool.hasCustomView) {
+        if (!a2ui && !viewHtml && tool.hasCustomView) {
           const template = readMicroToolViewHtml(tool);
           if (template) {
             const outText = formatMicroToolOutputText(ran.output);
@@ -3571,6 +3605,7 @@ export class AgentEngine {
           actor: params.actor,
           output: ran.output,
           artifacts,
+          ...(a2ui ? { a2ui } : {}),
           ...(viewHtml ? { viewHtml } : {}),
           durationMs: ran.durationMs,
         };
@@ -3580,23 +3615,16 @@ export class AgentEngine {
       }
     }
     if (tool.sourceKind === "builtin") {
-      if (!params.command) {
-        throw new Error(`内置扩展「${tool.title}」需要指定命令名称或直接在交互界面中运行。`);
-      }
-      const startedAt = Date.now();
       try {
-        const reply = await this.host("tool.call", {
-          name: params.command,
-          extensionId: tool.id,
-          arguments: params.input,
-          runId: params.runId ?? `human-tool:${Date.now()}`,
-        }) as HostToolResult;
-        const artifacts = (reply?.artifacts ?? []).map((artifact) => {
+        const ran = runBuiltinToolHeadless(tool.id, params.input);
+        const artifacts = ran.artifacts.map((artifact) => {
           const saved = this.store.putArtifact(
             params.runId ?? null,
             artifact.name,
             artifact.mimeType,
-            "text" in artifact ? Buffer.from(artifact.text, "utf8") : decodeUpload(artifact.base64, MAX_COMMAND_IMAGE_BYTES),
+            artifact.text !== undefined
+              ? Buffer.from(artifact.text, "utf8")
+              : decodeUpload(artifact.base64 ?? "", MAX_COMMAND_IMAGE_BYTES),
           );
           return { ...saved, previewLink: `keyline://artifact/${saved.id}` };
         });
@@ -3605,9 +3633,9 @@ export class AgentEngine {
           toolId: tool.id,
           slug: tool.slug,
           actor: params.actor,
-          output: reply?.output ?? null,
+          output: ran.output,
           artifacts,
-          durationMs: Math.max(1, Date.now() - startedAt),
+          durationMs: ran.durationMs,
         };
       } catch (err) {
         this.store.workspace.recordToolRun(tool.id, params.actor, errorMessage(err));
@@ -4718,6 +4746,7 @@ export class AgentEngine {
     }
     this.quickRunControllers.clear();
     this.folderWatchers.close();
+    this.a2uiSessions.closeAll();
     this.runtimeLifecycle.shutdown();
     this.acpAdapter.dispose();
     this.connectors.close();

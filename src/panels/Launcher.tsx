@@ -37,8 +37,8 @@ import {
   type ClipboardPreview,
   type ClipboardQuickSuggestion,
 } from "../shared/quick-tools";
-import { syncBuiltinExtensionsToToolRegistry } from "../shared/sync-builtin-tools";
-import { loadRegisteredExtensions, matchExtensionInput, openExtensionWithInput } from "../extensions/registry";
+import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
+import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
@@ -328,30 +328,6 @@ export function Launcher() {
     }
   }, [voice.error, voice.permissionKind]);
 
-  // Keep extension matcher bridge alive for Agent MCP/plugin capability queries
-  useEffect(() => {
-    if (!isTauri()) return;
-    const requests = new Set<AbortController>();
-    const listening = listen<{ id: string; extensionId: string; input: string }>("agent-extension-match", ({ payload }) => {
-      const controller = new AbortController();
-      requests.add(controller);
-      const timeout = setTimeout(() => controller.abort(), 6500);
-      void matchExtensionInput(payload.extensionId, payload.input, controller.signal).then(
-        (result) => invoke("agent_extension_match_reply", { id: payload.id, result }),
-        (error: unknown) => invoke("agent_extension_match_reply", {
-          id: payload.id, error: error instanceof Error ? error.message.slice(0, 240) : "无法匹配此能力。",
-        }),
-      ).catch(console.error).finally(() => {
-        requests.delete(controller);
-        clearTimeout(timeout);
-      });
-    });
-    return () => {
-      for (const req of requests) req.abort();
-      void listening.then((unlisten) => unlisten());
-    };
-  }, []);
-
   const refreshOverview = useCallback(async () => {
     if (!isTauri()) return;
     try {
@@ -360,13 +336,6 @@ export function Launcher() {
         args: {},
       });
       setOverview(next);
-      if (!(next.tools ?? []).some((t) => t.sourceKind === "builtin")) {
-        void syncBuiltinExtensionsToToolRegistry().then((synced) => {
-          if (synced?.length) {
-            setOverview((prev) => (prev ? { ...prev, tools: synced } : prev));
-          }
-        });
-      }
     } catch { /* non-fatal */ }
   }, []);
 
@@ -673,10 +642,11 @@ export function Launcher() {
       const slug = tool.slug.toLowerCase();
       const id = tool.id.toLowerCase();
       const desc = tool.description.toLowerCase();
+      const keywords = (findBuiltinTool(tool.id)?.keywords ?? []).map((k) => k.toLowerCase());
       let rank = Infinity;
-      if (title === q || slug === q) rank = 0;
-      else if (title.startsWith(q) || slug.startsWith(q)) rank = 1;
-      else if (title.includes(q) || slug.includes(q) || id.includes(q)) rank = 2;
+      if (title === q || slug === q || keywords.includes(q)) rank = 0;
+      else if (title.startsWith(q) || slug.startsWith(q) || keywords.some((k) => k.startsWith(q))) rank = 1;
+      else if (title.includes(q) || slug.includes(q) || id.includes(q) || keywords.some((k) => k.includes(q))) rank = 2;
       else if (q.length >= 2 && desc.includes(q)) rank = 3;
       if (rank < Infinity) scored.push({ tool, rank });
     }
@@ -971,42 +941,25 @@ export function Launcher() {
 
   const launchToolInCenter = useCallback(async (tool: ToolRegistryRecord) => {
     try {
-      if (tool.sourceKind !== "builtin") {
-        await openDesk({ toolId: tool.id });
+      if (toolSupportsA2UIPanel(tool)) {
+        await openPinnedToolWindow({ toolId: tool.id, title: tool.title });
         dismiss();
         return;
       }
-      const [ext] = await loadRegisteredExtensions(tool.id);
-      if (ext) {
-        const launch = await openExtensionWithInput(ext, { query: "" }).pinnedLaunch();
-        await invoke("open_pinned_extension", { launch });
-        void invoke("agent_workspace_rpc", {
-          method: "tool_record_human_run",
-          args: { toolId: tool.id },
-        }).catch(() => {});
-        dismiss();
-        return;
-      }
-      await invoke("show_extension_manager");
+      await openDesk({ toolId: tool.id });
       dismiss();
     } catch (failure) {
-      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开扩展工具。" });
+      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开微工具。" });
     }
   }, [dismiss, openDesk]);
 
   const popOutToolWindow = useCallback(async (tool: ToolRegistryRecord) => {
     try {
-      const [ext] = await loadRegisteredExtensions(tool.id);
-      if (!ext) {
+      if (!toolSupportsA2UIPanel(tool)) {
         await launchToolInCenter(tool);
         return;
       }
-      const launch = await openExtensionWithInput(ext, { query: "" }).pinnedLaunch();
-      await invoke("open_pinned_extension", { launch });
-      void invoke("agent_workspace_rpc", {
-        method: "tool_record_human_run",
-        args: { toolId: tool.id },
-      }).catch(() => {});
+      await openPinnedToolWindow({ toolId: tool.id, title: tool.title });
       dismiss();
     } catch (failure) {
       setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开独立工具窗口。" });
@@ -2175,7 +2128,7 @@ export function Launcher() {
                           {tool.description || tool.slug}
                         </span>
                       </span>
-                      {tool.hasCustomView && tool.sourceKind === "builtin" && (
+                      {toolSupportsA2UIPanel(tool) && (
                         <button
                           type="button"
                           className="dispatch-tool-pin-btn"
@@ -2189,7 +2142,7 @@ export function Launcher() {
                         </button>
                       )}
                       <span className="dispatch-list-badge">
-                        {tool.sourceKind === "builtin" ? "内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具"}
+                        {tool.sourceKind === "builtin" ? "A2UI 内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具"}
                       </span>
                     </div>
                   ))}
