@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ShortcutKeys } from "../shared/ShortcutKeys";
-import { Button } from "../../packages/ui/index.js";
+import { Button, Switch } from "../../packages/ui/index.js";
 import { SettingsGroup, SettingsHeading, SettingsRow, SettingsSelect } from "./controls";
 
 type Binding = { kind: "doubleCommand" } | { kind: "chord"; accelerator: string };
@@ -12,6 +12,13 @@ interface ShortcutSettings {
   presets: { label: string; binding: Binding }[];
   ready: boolean;
   fallback?: string | null;
+}
+
+interface ScreenshotShortcutSettings {
+  enabled: boolean;
+  accelerator: string;
+  presets: { label: string; accelerator: string }[];
+  ready: boolean;
 }
 
 const keyLabels: Record<string, string> = {
@@ -84,8 +91,39 @@ export function ShortcutPreferences() {
   const [error, setError] = useState("");
   const editButton = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
+
+  const [shotSettings, setShotSettings] = useState<ScreenshotShortcutSettings | null>(null);
+  const [shotDraftAccel, setShotDraftAccel] = useState("");
+  const [shotEditing, setShotEditing] = useState(false);
+  const [shotRecording, setShotRecording] = useState(false);
+  const [shotSaving, setShotSaving] = useState(false);
+  const [shotError, setShotError] = useState("");
+  const shotEditingRef = useRef(false);
+  shotEditingRef.current = shotEditing;
+
   const { settings, draft } = form ?? {};
   const isMac = navigator.platform.toLowerCase().includes("mac");
+
+  useEffect(() => {
+    let mounted = true;
+    const sub = listen<ScreenshotShortcutSettings>("screenshot-shortcut-changed", ({ payload }) => {
+      if (!mounted) return;
+      setShotSettings(payload);
+      if (!shotEditingRef.current) setShotDraftAccel(payload.accelerator);
+    });
+    void sub.catch(() => {});
+    void invoke<ScreenshotShortcutSettings>("screenshot_shortcut_settings")
+      .then((loaded) => {
+        if (!mounted) return;
+        setShotSettings(loaded);
+        setShotDraftAccel(loaded.accelerator);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+      void sub.then((cleanup) => cleanup()).catch(() => {});
+    };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -197,70 +235,262 @@ export function ShortcutPreferences() {
   }
 
   const preset = settings && draft ? settings.presets.findIndex(({ binding }) => sameBinding(binding, draft)) : -1;
+  const shotPreset = shotSettings
+    ? shotSettings.presets.findIndex(({ accelerator }) => accelerator === shotDraftAccel)
+    : -1;
+
+  function recordShot(event: KeyboardEvent<HTMLButtonElement>) {
+    if (!shotRecording) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.code === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const modifiers = [];
+    if (event.ctrlKey) modifiers.push("Ctrl");
+    if (event.shiftKey) modifiers.push("Shift");
+    if (event.altKey) modifiers.push("Alt");
+    if (event.metaKey) modifiers.push("Super");
+    if (event.code === "Escape" && !modifiers.length) {
+      setShotRecording(false);
+      setShotError("");
+      return;
+    }
+    if (event.repeat || /^(Alt|Control|Meta|Shift)(Left|Right)$/.test(event.code)) return;
+    if (!event.code || event.code === "Unidentified") {
+      setShotError("未识别到按键，请重新录入。");
+      return;
+    }
+    if (!modifiers.length && !/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(event.code)) {
+      setShotError("请按住修饰键再按其他按键，或直接按功能键。");
+      return;
+    }
+    setShotDraftAccel([...modifiers, event.code].join("+"));
+    setShotRecording(false);
+    setShotError("");
+  }
+
+  async function toggleScreenshotShortcut(nextEnabled: boolean) {
+    if (!shotSettings || shotSaving) return;
+    setShotSaving(true);
+    setShotError("");
+    try {
+      const saved = await invoke<ScreenshotShortcutSettings>("set_screenshot_shortcut", {
+        enabled: nextEnabled,
+        accelerator: shotSettings.accelerator,
+      });
+      setShotSettings(saved);
+      setShotDraftAccel(saved.accelerator);
+    } catch (failure) {
+      setShotError(reason(failure, "无法切换截图快捷键。"));
+    } finally {
+      setShotSaving(false);
+    }
+  }
+
+  async function saveShot(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!shotSettings || !shotEditing || !shotDraftAccel || shotRecording || shotSaving) return;
+    setShotSaving(true);
+    setShotError("");
+    try {
+      const saved = await invoke<ScreenshotShortcutSettings>("set_screenshot_shortcut", {
+        enabled: true,
+        accelerator: shotDraftAccel,
+      });
+      setShotSettings(saved);
+      setShotDraftAccel(saved.accelerator);
+      setShotEditing(false);
+    } catch (failure) {
+      setShotError(reason(failure, "无法保存截图快捷键，请重试。"));
+    } finally {
+      setShotSaving(false);
+    }
+  }
+
+  function cancelShotEditing() {
+    if (shotSettings) setShotDraftAccel(shotSettings.accelerator);
+    setShotRecording(false);
+    setShotError("");
+    setShotEditing(false);
+  }
+
+  function handleShotEditorKeys(event: KeyboardEvent<HTMLFormElement>) {
+    if (!shotEditing || event.key !== "Escape" || event.defaultPrevented
+      || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat && !shotSaving) cancelShotEditing();
+  }
 
   return (
     <section className="settings-page shortcut-settings-page" aria-labelledby="shortcut-settings-heading">
       <SettingsHeading id="shortcut-settings-heading" title="快捷键" />
       {settings && draft ? (
-        <form onSubmit={(event) => { void save(event); }} onKeyDown={handleEditorKeys}>
-          <SettingsGroup>
-            <SettingsRow className="shortcut-settings-row" label="闪派指令框快捷键"
-              description={settings.fallback ? "当前使用备用快捷键。"
-                : !settings.ready ? "快捷键当前不可用，可从菜单栏或系统托盘唤出。"
-                  : "在任意应用中随时唤出附带的闪派指令框；指挥台可直接从程序坞打开。"}>
-              {editing ? (
-                <div className="shortcut-settings-editor">
-                  <SettingsSelect autoFocus id="launcher-shortcut-preset" aria-label="快捷键预设" disabled={saving}
-                    selectedLabel={compactBindingLabel(draft, isMac)}
-                    title={draft.kind === "chord" ? acceleratorKeys(draft.accelerator, isMac).join(" + ") : "双击 Command"}
-                    value={preset < 0 ? "custom" : String(preset)} onChange={(event) => {
-                      const option = settings.presets[Number(event.target.value)];
-                      if (option) {
-                        stopRecording();
-                        setDraft(option.binding);
+        <SettingsGroup>
+          <SettingsRow
+            className="shortcut-settings-row"
+            label="闪派指令框"
+            tooltip="在任意应用中随时唤出闪派指令框；指挥台可直接从程序坞打开。"
+            description={settings.fallback ? "当前使用备用快捷键。"
+              : !settings.ready ? "快捷键当前不可用，可从菜单栏或系统托盘唤出。" : undefined}
+          >
+            {editing ? (
+              <form className="shortcut-settings-editor" onSubmit={(event) => { void save(event); }} onKeyDown={handleEditorKeys}>
+                <SettingsSelect autoFocus id="launcher-shortcut-preset" aria-label="快捷键预设" disabled={saving}
+                  selectedLabel={compactBindingLabel(draft, isMac)}
+                  title={draft.kind === "chord" ? acceleratorKeys(draft.accelerator, isMac).join(" + ") : "双击 Command"}
+                  value={preset < 0 ? "custom" : String(preset)} onChange={(event) => {
+                    const option = settings.presets[Number(event.target.value)];
+                    if (option) {
+                      stopRecording();
+                      setDraft(option.binding);
+                    }
+                  }}>
+                  {preset < 0 && (
+                    <option value="custom" disabled>{compactBindingLabel(draft, isMac)}</option>
+                  )}
+                  {settings.presets.map((option, index) => (
+                    <option value={index} key={index} aria-label={option.label}>{compactBindingLabel(option.binding, isMac)}</option>
+                  ))}
+                </SettingsSelect>
+                <Button variant="capsule" id="launcher-shortcut-recorder" aria-pressed={recording}
+                  title={recording ? "按下组合键，Esc 取消录入" : "录入自定义组合键"} disabled={saving}
+                  onKeyDown={record} onBlur={() => { if (recording) stopRecording(); }}
+                  onClick={(event) => {
+                    if (recording) stopRecording();
+                    else {
+                      event.currentTarget.focus();
+                      setError("");
+                      setRecording(true);
+                    }
+                  }}>{recording ? "录入中…" : "录入"}</Button>
+                <Button variant="capsule" type="submit" disabled={!canSave || recording || saving}>
+                  {saving ? "保存中…" : "保存"}
+                </Button>
+                <Button variant="text" onClick={cancelEditing} disabled={saving}>取消</Button>
+              </form>
+            ) : (
+              <div className="shortcut-settings-current">
+                <output aria-label="当前快捷键">
+                  {settings.fallback
+                    ? <ShortcutKeys keys={acceleratorKeys(settings.fallback, isMac)} />
+                    : <BindingKeys binding={settings.binding} isMac={isMac} />}
+                </output>
+                <Button variant="capsule" ref={editButton}
+                  onClick={() => { setError(""); setEditing(true); }}>编辑</Button>
+              </div>
+            )}
+          </SettingsRow>
+
+          {shotSettings && (
+            <SettingsRow
+              className="shortcut-settings-row"
+              label="全局框选截屏"
+              tooltip="在任意应用中随时框选截屏，自动写入系统剪贴板并带入闪派框提问。"
+              description={shotSettings.enabled && !shotSettings.ready
+                ? "快捷键被其他应用占用，请点击编辑更换组合键。"
+                : undefined}
+            >
+              {shotEditing ? (
+                <form
+                  className="shortcut-settings-editor"
+                  onSubmit={(event) => { void saveShot(event); }}
+                  onKeyDown={handleShotEditorKeys}
+                >
+                  <SettingsSelect
+                    autoFocus
+                    id="screenshot-shortcut-preset"
+                    aria-label="截图快捷键预设"
+                    disabled={shotSaving}
+                    selectedLabel={compactBindingLabel({ kind: "chord", accelerator: shotDraftAccel }, isMac)}
+                    value={shotPreset < 0 ? "custom" : String(shotPreset)}
+                    onChange={(event) => {
+                      const opt = shotSettings.presets[Number(event.target.value)];
+                      if (opt) {
+                        setShotRecording(false);
+                        setShotError("");
+                        setShotDraftAccel(opt.accelerator);
                       }
-                    }}>
-                    {preset < 0 && (
-                      <option value="custom" disabled>{compactBindingLabel(draft, isMac)}</option>
+                    }}
+                  >
+                    {shotPreset < 0 && (
+                      <option value="custom" disabled>
+                        {compactBindingLabel({ kind: "chord", accelerator: shotDraftAccel }, isMac)}
+                      </option>
                     )}
-                    {settings.presets.map((option, index) => (
-                      <option value={index} key={index} aria-label={option.label}>{compactBindingLabel(option.binding, isMac)}</option>
+                    {shotSettings.presets.map((option, index) => (
+                      <option value={index} key={option.accelerator} aria-label={option.label}>
+                        {compactBindingLabel({ kind: "chord", accelerator: option.accelerator }, isMac)}
+                      </option>
                     ))}
                   </SettingsSelect>
-                  <Button variant="capsule" id="launcher-shortcut-recorder" aria-pressed={recording}
-                    title={recording ? "按下组合键，Esc 取消录入" : "录入自定义组合键"} disabled={saving}
-                    onKeyDown={record} onBlur={() => { if (recording) stopRecording(); }}
+                  <Button
+                    variant="capsule"
+                    aria-pressed={shotRecording}
+                    title={shotRecording ? "按下组合键，Esc 取消录入" : "录入自定义组合键"}
+                    disabled={shotSaving}
+                    onKeyDown={recordShot}
+                    onBlur={() => { if (shotRecording) setShotRecording(false); }}
                     onClick={(event) => {
-                      if (recording) stopRecording();
+                      if (shotRecording) setShotRecording(false);
                       else {
                         event.currentTarget.focus();
-                        setError("");
-                        setRecording(true);
+                        setShotError("");
+                        setShotRecording(true);
                       }
-                    }}>{recording ? "录入中…" : "录入"}</Button>
-                  <Button variant="capsule" type="submit" disabled={!canSave || recording || saving}>
-                    {saving ? "保存中…" : "保存"}
+                    }}
+                  >
+                    {shotRecording ? "录入中…" : "录入"}
                   </Button>
-                  <Button variant="text" onClick={cancelEditing} disabled={saving}>取消</Button>
-                </div>
+                  <Button
+                    variant="capsule"
+                    type="submit"
+                    disabled={shotRecording || shotSaving || (shotDraftAccel === shotSettings.accelerator && shotSettings.enabled && shotSettings.ready)}
+                  >
+                    {shotSaving ? "保存中…" : "保存"}
+                  </Button>
+                  <Button variant="text" disabled={shotSaving} onClick={cancelShotEditing}>
+                    取消
+                  </Button>
+                </form>
               ) : (
                 <div className="shortcut-settings-current">
-                  <output aria-label="当前快捷键">
-                    {settings.fallback
-                      ? <ShortcutKeys keys={acceleratorKeys(settings.fallback, isMac)} />
-                      : <BindingKeys binding={settings.binding} isMac={isMac} />}
-                  </output>
-                  <Button variant="capsule" ref={editButton}
-                    onClick={() => { setError(""); setEditing(true); }}>编辑</Button>
+                  {shotSettings.enabled && (
+                    <output aria-label="当前截图快捷键">
+                      <ShortcutKeys keys={acceleratorKeys(shotSettings.accelerator, isMac)} />
+                    </output>
+                  )}
+                  <Button
+                    variant="capsule"
+                    disabled={shotSaving}
+                    onClick={() => {
+                      setShotDraftAccel(shotSettings.accelerator);
+                      setShotError("");
+                      setShotEditing(true);
+                    }}
+                  >
+                    编辑
+                  </Button>
+                  <Switch
+                    checked={shotSettings.enabled}
+                    disabled={shotSaving}
+                    aria-label="启用全局截图快捷键"
+                    onChange={(event) => { void toggleScreenshotShortcut(event.target.checked); }}
+                  />
                 </div>
               )}
             </SettingsRow>
-          </SettingsGroup>
-        </form>
+          )}
+        </SettingsGroup>
       ) : loadError ? (
         <Button variant="text" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>重新读取</Button>
       ) : <p className="settings-note" role="status">正在读取快捷键…</p>}
-      {(loadError || error) && <p className="settings-error keyline-error-text" role="alert">{loadError || error}</p>}
+      {(loadError || error || shotError) && (
+        <p className="settings-error keyline-error-text" role="alert">{loadError || error || shotError}</p>
+      )}
     </section>
   );
 }

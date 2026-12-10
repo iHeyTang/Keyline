@@ -19,7 +19,6 @@ import type { PartnerCompanionScene } from "./mofli-partner";
 import { MATTER_PHASE_META } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
-import { captureScreenRegionFile } from "../shared/screenshot-capture";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import "./desktop-pet.css";
 
@@ -156,26 +155,6 @@ export function DesktopPetWindow() {
   useEffect(() => {
     if (petVoice.error) setDispatchError(petVoice.error);
   }, [petVoice.error]);
-
-  const handlePetCaptureScreenshot = useCallback(async () => {
-    try {
-      const shot = await captureScreenRegionFile();
-      if (!shot) return;
-      void invoke("agent_workspace_open", {
-        target: {
-          section: "chat",
-          attachments: [{
-            id: `shot-${crypto.randomUUID()}`,
-            name: shot.name,
-            type: shot.mimeType,
-            base64: shot.base64,
-          }],
-        },
-      }).catch(() => {});
-    } catch (failure) {
-      setDispatchError(typeof failure === "string" ? failure : "截屏失败。");
-    }
-  }, []);
 
   const triggerCelebration = useCallback((durationMs = 6500) => {
     setFailedAlert(false);
@@ -1041,18 +1020,6 @@ export function DesktopPetWindow() {
           >
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M8.7 2.2 4.2 8.7h3.6l-.5 5.1 4.5-6.5H8.2l.5-5.1Z" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="dp-dock-btn"
-            title="框选截屏提问"
-            aria-label="框选截屏提问"
-            onClick={() => { void handlePetCaptureScreenshot(); }}
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M2.5 5.2V3.8A1.3 1.3 0 0 1 3.8 2.5h1.4M10.8 2.5h1.4a1.3 1.3 0 0 1 1.3 1.3v1.4M13.5 10.8v1.4a1.3 1.3 0 0 1-1.3 1.3h-1.4M5.2 13.5H3.8a1.3 1.3 0 0 1-1.3-1.3v-1.4" />
-              <circle cx="8" cy="8" r="2.1" />
             </svg>
           </button>
           <button
