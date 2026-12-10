@@ -8,8 +8,11 @@ import type {
   RuntimeLoginJob,
   RuntimePreset,
   RuntimeProviderRecord,
+  RuntimeQuotaSnapshot,
+  RuntimeQuotaWindow,
   RuntimeUpdateInfo,
 } from "../../packages/agent/protocol.ts";
+import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
 import { RUNTIME_ENGINE_CATALOG, type RuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { providerDisplayLabel, sortRuntimeProvidersByReadiness } from "../panels/runtime-provider-picker";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
@@ -77,6 +80,50 @@ function formatShortVersion(raw?: string): string | undefined {
   return match?.[1] ?? trimmed;
 }
 
+function formatQuotaPercent(value: number): string {
+  const safe = Math.max(0, Math.min(100, value));
+  return Number.isInteger(safe) ? `${safe}%` : `${safe.toFixed(1).replace(/\.0$/, "")}%`;
+}
+
+function formatQuotaResetTime(resetsAt?: number): string {
+  if (!resetsAt || !Number.isFinite(resetsAt)) return "";
+  const now = Date.now();
+  const diffMs = resetsAt - now;
+  if (diffMs <= 60_000) return "即将重置";
+  if (diffMs < 6 * 3600_000) {
+    const hours = Math.floor(diffMs / 3600_000);
+    const mins = Math.ceil((diffMs % 3600_000) / 60_000);
+    if (hours > 0 && mins > 0 && mins < 60) return `${hours}h${mins}m 后重置`;
+    if (hours > 0) return `${hours + (mins >= 60 ? 1 : 0)}h 后重置`;
+    return `${mins}m 后重置`;
+  }
+  const target = new Date(resetsAt);
+  const current = new Date(now);
+  const hh = String(target.getHours()).padStart(2, "0");
+  const mm = String(target.getMinutes()).padStart(2, "0");
+  const sameDay = target.getFullYear() === current.getFullYear()
+    && target.getMonth() === current.getMonth()
+    && target.getDate() === current.getDate();
+  if (sameDay) return `${hh}:${mm} 重置`;
+  if (diffMs < 6 * 24 * 3600_000) {
+    const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+    return `周${weekdays[target.getDay()]} ${hh}:${mm} 重置`;
+  }
+  return `${target.getMonth() + 1}/${target.getDate()} ${hh}:${mm} 重置`;
+}
+
+function formatUsdCompact(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return "";
+  if (usd < 0.01) return "<$0.01";
+  return `$${usd.toFixed(2)}`;
+}
+
+function quotaWindowTone(win: RuntimeQuotaWindow): "ok" | "warn" | "danger" {
+  if (win.status === "limit_reached" || win.remainingPercent <= 0) return "danger";
+  if (win.status === "warning" || win.remainingPercent <= 20) return "warn";
+  return "ok";
+}
+
 function MoreDotsIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -91,6 +138,9 @@ export default function AgentRuntimeSettings() {
   const [providers, setProviders] = useState<RuntimeProviderRecord[]>([]);
   const [updatesById, setUpdatesById] = useState<Record<string, RuntimeUpdateInfo>>({});
   const [authById, setAuthById] = useState<Record<string, RuntimeAuthStateInfo>>({});
+  const [quotaById, setQuotaById] = useState<Record<string, RuntimeQuotaSnapshot>>({});
+  const [quotaLoading, setQuotaLoading] = useState(false);
+  const [refreshingQuotaId, setRefreshingQuotaId] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
@@ -149,18 +199,61 @@ export default function AgentRuntimeSettings() {
   }, [openMenuKey]);
 
   const refreshMetadata = useCallback(async (force = false) => {
-    const [updates, auths] = await Promise.all([
-      workspaceRpc<RuntimeUpdateInfo[]>("runtime_check_updates", { force }).catch(() => [] as RuntimeUpdateInfo[]),
-      workspaceRpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { force }).catch(() => [] as RuntimeAuthStateInfo[]),
-    ]);
-    const nextUpdates: Record<string, RuntimeUpdateInfo> = {};
-    for (const item of updates) nextUpdates[item.providerId] = item;
-    setUpdatesById(nextUpdates);
+    setQuotaLoading(true);
+    const updatesTask = workspaceRpc<RuntimeUpdateInfo[]>("runtime_check_updates", { force })
+      .then((updates) => {
+        const nextUpdates: Record<string, RuntimeUpdateInfo> = {};
+        for (const item of updates) nextUpdates[item.providerId] = item;
+        setUpdatesById(nextUpdates);
+        return updates;
+      })
+      .catch(() => [] as RuntimeUpdateInfo[]);
 
-    const nextAuth: Record<string, RuntimeAuthStateInfo> = {};
-    for (const item of auths) nextAuth[item.providerId] = item;
-    setAuthById(nextAuth);
-    return { updates, auths };
+    const authTask = workspaceRpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { force })
+      .then((auths) => {
+        const nextAuth: Record<string, RuntimeAuthStateInfo> = {};
+        for (const item of auths) nextAuth[item.providerId] = item;
+        setAuthById(nextAuth);
+        return auths;
+      })
+      .catch(() => [] as RuntimeAuthStateInfo[]);
+
+    const quotaTask = workspaceRpc<RuntimeQuotaSnapshot[]>("runtime_quota_status", { force })
+      .then((quotas) => {
+        const nextQuota: Record<string, RuntimeQuotaSnapshot> = {};
+        for (const item of quotas) nextQuota[item.providerId] = item;
+        setQuotaById(nextQuota);
+        return quotas;
+      })
+      .catch(() => [] as RuntimeQuotaSnapshot[])
+      .finally(() => {
+        setQuotaLoading(false);
+      });
+
+    const [updates, auths, quotas] = await Promise.all([updatesTask, authTask, quotaTask]);
+    return { updates, auths, quotas };
+  }, []);
+
+  const refreshProviderQuota = useCallback(async (providerId: string) => {
+    setOpenMenuKey(null);
+    setRefreshingQuotaId(providerId);
+    try {
+      const list = await workspaceRpc<RuntimeQuotaSnapshot[]>("runtime_quota_status", {
+        force: true,
+        providerId,
+      });
+      if (list.length > 0) {
+        setQuotaById((prev) => {
+          const next = { ...prev };
+          for (const item of list) next[item.providerId] = item;
+          return next;
+        });
+      }
+    } catch {
+      // Non-fatal quota refresh error
+    } finally {
+      setRefreshingQuotaId((prev) => (prev === providerId ? null : prev));
+    }
   }, []);
 
   const load = useCallback(async (refreshMeta = false, forceMeta = false) => {
@@ -708,10 +801,14 @@ export default function AgentRuntimeSettings() {
           const displayTitle = catalogEntry?.shortName ?? providerDisplayLabel(provider);
           const updateInfo = updatesById[provider.id];
           const authInfo = authById[provider.id];
+          const quota = quotaById[provider.id];
           const shortVer = formatShortVersion(provider.detectedVersion);
           const kindLabel = provider.kind === "acp_local" ? "ACP" : "CLI";
           const isUnauthenticated = provider.available && authInfo?.status === "unauthenticated";
           const hasUpdate = Boolean(provider.available && updateInfo?.updateAvailable && updateInfo.canAutoUpgrade);
+          const isLimitAlert = Boolean(quota?.limitReached || quota?.rateLimitAlert);
+          const isRefreshingQuota = refreshingQuotaId === provider.id;
+          const usagePageUrl = quota?.usagePageUrl ?? catalogEntry?.usagePageUrl;
           const menuKey = `installed:${provider.id}`;
           const menuOpen = openMenuKey === menuKey;
 
@@ -723,134 +820,281 @@ export default function AgentRuntimeSettings() {
           } else if (!provider.available && provider.command) {
             subtitleParts.push(provider.command);
           }
+          if (provider.available && quota?.accountLabel) {
+            subtitleParts.push(quota.accountLabel);
+          }
+
+          const local = quota?.localUsage;
+          const monthTokens = (local?.monthInputTokens ?? 0) + (local?.monthOutputTokens ?? 0);
+          const monthCostText = local && local.monthEstimatedCostUsd > 0 ? formatUsdCompact(local.monthEstimatedCostUsd) : "";
+          const localSummaryParts: string[] = [];
+          if (quota?.creditsBalance) {
+            localSummaryParts.push(`积分 ${quota.creditsBalance}`);
+          }
+          if (local && local.monthRuns > 0) {
+            const detailPieces = [`Keyline 本月 ${local.monthRuns} 次`];
+            if (monthTokens > 0) detailPieces.push(`${formatCompactTokens(monthTokens)} tokens`);
+            if (monthCostText) detailPieces.push(`~${monthCostText}`);
+            localSummaryParts.push(detailPieces.join(" · "));
+            if (local.todayRuns > 0) {
+              localSummaryParts.push(`今日 ${local.todayRuns} 次`);
+            }
+          } else if (quota) {
+            localSummaryParts.push("Keyline 本月暂无调用");
+          }
 
           return (
             <div key={provider.id} className="rt-installed-row">
-              <div className="rt-installed-icon" data-muted={!provider.available || undefined}>
-                <RuntimeEngineIcon provider={provider} size={18} monochrome={!provider.available} />
-              </div>
-
-              <div className="rt-installed-copy" title={provider.command || undefined}>
-                <div className="rt-installed-title-line">
-                  <span className="rt-installed-name">{displayTitle}</span>
-                  {!provider.available && (
-                    <span className="rt-badge" data-tone="muted">未检测到</span>
-                  )}
-                  {isUnauthenticated && (
-                    <span className="rt-badge" data-tone="warn">待登录</span>
-                  )}
-                  {hasUpdate && updateInfo?.latestVersion && (
-                    <span className="rt-badge" data-tone="update">新版 {updateInfo.latestVersion}</span>
-                  )}
+              <div className="rt-installed-main">
+                <div className="rt-installed-icon" data-muted={!provider.available || undefined}>
+                  <RuntimeEngineIcon provider={provider} size={18} monochrome={!provider.available} />
                 </div>
-                <div className="rt-installed-meta">
-                  {subtitleParts.join(" · ")}
-                </div>
-              </div>
 
-              <div className="rt-installed-actions">
-                {!provider.available ? (
-                  <button
-                    type="button"
-                    className="rt-pill-btn"
-                    onClick={() => openProviderPathModal(provider)}
-                  >
-                    修改路径
-                  </button>
-                ) : (
-                  <>
-                    {isUnauthenticated && catalogEntry && (
-                      <button
-                        type="button"
-                        className="rt-pill-btn"
-                        data-tone="warn"
-                        disabled={busy}
-                        onClick={() => { void openLoginModal(catalogEntry, provider); }}
+                <div className="rt-installed-copy" title={provider.command || undefined}>
+                  <div className="rt-installed-title-line">
+                    <span className="rt-installed-name">{displayTitle}</span>
+                    {provider.available && quota?.planLabel && (
+                      <span
+                        className="rt-badge"
+                        data-tone="plan"
+                        title={`来源：${quota.source}`}
                       >
-                        登录
-                      </button>
-                    )}
-                    {hasUpdate && catalogEntry && (
-                      <button
-                        type="button"
-                        className="rt-pill-btn"
-                        data-tone="primary"
-                        disabled={busy || installJob?.status === "running"}
-                        onClick={() => { void startInstallOrUpgrade(catalogEntry); }}
-                      >
-                        更新
-                      </button>
-                    )}
-                    {!isUnauthenticated && !hasUpdate && (
-                      <span className="rt-ready-indicator">
-                        <span className="rt-ready-dot" aria-hidden="true" />
-                        已就绪
+                        {quota.planLabel}
                       </span>
                     )}
-                  </>
-                )}
+                    {provider.available && isLimitAlert && (
+                      <span className="rt-badge" data-tone="danger">额度受限</span>
+                    )}
+                    {!provider.available && (
+                      <span className="rt-badge" data-tone="muted">未检测到</span>
+                    )}
+                    {isUnauthenticated && (
+                      <span className="rt-badge" data-tone="warn">待登录</span>
+                    )}
+                    {hasUpdate && updateInfo?.latestVersion && (
+                      <span className="rt-badge" data-tone="update">新版 {updateInfo.latestVersion}</span>
+                    )}
+                  </div>
+                  <div className="rt-installed-meta">
+                    {subtitleParts.join(" · ")}
+                  </div>
+                </div>
 
-                <div className="rt-menu-anchor" data-rt-menu-root>
-                  <button
-                    type="button"
-                    className="rt-icon-btn"
-                    aria-label={`${displayTitle} 更多操作`}
-                    aria-expanded={menuOpen}
-                    onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
-                  >
-                    <MoreDotsIcon />
-                  </button>
-                  {menuOpen && (
-                    <div className="rt-menu-popover" role="menu">
-                      {provider.available && catalogEntry?.authSpec && !isUnauthenticated && (
+                <div className="rt-installed-actions">
+                  {!provider.available ? (
+                    <button
+                      type="button"
+                      className="rt-pill-btn"
+                      onClick={() => openProviderPathModal(provider)}
+                    >
+                      修改路径
+                    </button>
+                  ) : (
+                    <>
+                      {isUnauthenticated && catalogEntry && (
                         <button
                           type="button"
-                          className="rt-menu-item"
-                          role="menuitem"
+                          className="rt-pill-btn"
+                          data-tone="warn"
+                          disabled={busy}
                           onClick={() => { void openLoginModal(catalogEntry, provider); }}
                         >
-                          登录 / 重新授权
+                          登录
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="rt-menu-item"
-                        role="menuitem"
-                        onClick={() => openProviderPathModal(provider)}
-                      >
-                        修改路径…
-                      </button>
-                      {provider.command && (
+                      {hasUpdate && catalogEntry && (
                         <button
                           type="button"
-                          className="rt-menu-item"
-                          role="menuitem"
-                          onClick={() => {
-                            setOpenMenuKey(null);
-                            copyText(`path:${provider.id}`, provider.command!, `已复制 ${displayTitle} 路径。`);
-                          }}
+                          className="rt-pill-btn"
+                          data-tone="primary"
+                          disabled={busy || installJob?.status === "running"}
+                          onClick={() => { void startInstallOrUpgrade(catalogEntry); }}
                         >
-                          复制路径
+                          更新
                         </button>
                       )}
-                      {!provider.available && (
-                        <>
-                          <div className="rt-menu-sep" role="separator" />
+                      {!isUnauthenticated && !hasUpdate && (
+                        <span className="rt-ready-indicator">
+                          <span className="rt-ready-dot" aria-hidden="true" />
+                          已就绪
+                        </span>
+                      )}
+                    </>
+                  )}
+
+                  <div className="rt-menu-anchor" data-rt-menu-root>
+                    <button
+                      type="button"
+                      className="rt-icon-btn"
+                      aria-label={`${displayTitle} 更多操作`}
+                      aria-expanded={menuOpen}
+                      onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
+                    >
+                      <MoreDotsIcon />
+                    </button>
+                    {menuOpen && (
+                      <div className="rt-menu-popover" role="menu">
+                        {provider.available && (
                           <button
                             type="button"
                             className="rt-menu-item"
-                            data-tone="danger"
                             role="menuitem"
-                            onClick={() => { void removeProvider(provider.id); }}
+                            disabled={isRefreshingQuota}
+                            onClick={() => { void refreshProviderQuota(provider.id); }}
                           >
-                            移除失效记录
+                            {isRefreshingQuota ? "正在刷新额度…" : "刷新套餐与额度"}
                           </button>
-                        </>
-                      )}
-                    </div>
-                  )}
+                        )}
+                        {usagePageUrl && (
+                          <button
+                            type="button"
+                            className="rt-menu-item"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuKey(null);
+                              void invoke("agent_runtime_open_url", { url: usagePageUrl }).catch(() => {});
+                            }}
+                          >
+                            打开官方用量页 ↗
+                          </button>
+                        )}
+                        {provider.available && catalogEntry?.authSpec && !isUnauthenticated && (
+                          <button
+                            type="button"
+                            className="rt-menu-item"
+                            role="menuitem"
+                            onClick={() => { void openLoginModal(catalogEntry, provider); }}
+                          >
+                            登录 / 重新授权
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="rt-menu-item"
+                          role="menuitem"
+                          onClick={() => openProviderPathModal(provider)}
+                        >
+                          修改路径…
+                        </button>
+                        {provider.command && (
+                          <button
+                            type="button"
+                            className="rt-menu-item"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuKey(null);
+                              copyText(`path:${provider.id}`, provider.command!, `已复制 ${displayTitle} 路径。`);
+                            }}
+                          >
+                            复制路径
+                          </button>
+                        )}
+                        {!provider.available && (
+                          <>
+                            <div className="rt-menu-sep" role="separator" />
+                            <button
+                              type="button"
+                              className="rt-menu-item"
+                              data-tone="danger"
+                              role="menuitem"
+                              onClick={() => { void removeProvider(provider.id); }}
+                            >
+                              移除失效记录
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
+
+              {provider.available && (quota || quotaLoading) && (
+                <div className="rt-quota-strip">
+                  {!quota && quotaLoading ? (
+                    <div className="rt-quota-loading">正在读取套餐与用量状态…</div>
+                  ) : quota && (
+                    <>
+                      {quota.windows.length > 0 && (
+                        <div className="rt-quota-windows">
+                          {quota.windows.map((win) => {
+                            const tone = quotaWindowTone(win);
+                            const resetText = formatQuotaResetTime(win.resetsAt);
+                            return (
+                              <div
+                                key={win.id}
+                                className="rt-quota-window"
+                                title={`${win.label}：已用 ${formatQuotaPercent(win.usedPercent)} · 剩余 ${formatQuotaPercent(win.remainingPercent)}`}
+                              >
+                                <div className="rt-quota-window-head">
+                                  <span className="rt-quota-window-label">{win.label}</span>
+                                  <span className="rt-quota-window-right">
+                                    <span className="rt-quota-window-pct" data-tone={tone}>
+                                      剩余 {formatQuotaPercent(win.remainingPercent)}
+                                    </span>
+                                    {resetText && (
+                                      <span className="rt-quota-window-reset">{resetText}</span>
+                                    )}
+                                  </span>
+                                </div>
+                                <div className="rt-quota-bar-track" aria-hidden="true">
+                                  <div
+                                    className="rt-quota-bar-fill"
+                                    data-tone={tone}
+                                    style={{ width: `${Math.max(0, Math.min(100, win.remainingPercent))}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {quota.rateLimitAlert && (
+                        <div className="rt-quota-alert">
+                          <span className="rt-quota-alert-text">{quota.rateLimitAlert.message}</span>
+                          {quota.rateLimitAlert.resetsAt && (
+                            <span className="rt-quota-alert-reset">
+                              {formatQuotaResetTime(quota.rateLimitAlert.resetsAt)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="rt-quota-footer">
+                        <span className="rt-quota-stats">
+                          {localSummaryParts.join(" · ")}
+                        </span>
+                        <span className="rt-quota-links">
+                          <button
+                            type="button"
+                            className="rt-quota-link-btn"
+                            disabled={isRefreshingQuota}
+                            onClick={() => { void refreshProviderQuota(provider.id); }}
+                          >
+                            {isRefreshingQuota ? "刷新中…" : "刷新额度"}
+                          </button>
+                          {usagePageUrl && (
+                            <button
+                              type="button"
+                              className="rt-quota-link-btn"
+                              onClick={() => {
+                                void invoke("agent_runtime_open_url", { url: usagePageUrl }).catch(() => {});
+                              }}
+                            >
+                              官方用量 ↗
+                            </button>
+                          )}
+                        </span>
+                      </div>
+
+                      {quota.note && quota.windows.length === 0 && (
+                        <div className="rt-quota-note">{quota.note}</div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}

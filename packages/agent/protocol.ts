@@ -385,6 +385,58 @@ export interface RuntimeAuthStateInfo {
   checkedAt: number;
 }
 
+export type RuntimeQuotaCoverage = "live_quota" | "stream_quota" | "official_plan" | "local_only";
+
+export type RuntimeBillingMode = "subscription" | "api_key" | "enterprise" | "free" | "mixed" | "unknown";
+
+export interface RuntimeQuotaWindow {
+  id: string;
+  label: string;
+  usedPercent: number;
+  remainingPercent: number;
+  windowMinutes?: number;
+  resetsAt?: number;
+  status?: "ok" | "warning" | "limit_reached";
+}
+
+export interface RuntimeLocalUsageSummary {
+  providerId: string;
+  todayRuns: number;
+  todayInputTokens: number;
+  todayOutputTokens: number;
+  todayEstimatedCostUsd: number;
+  monthRuns: number;
+  monthInputTokens: number;
+  monthOutputTokens: number;
+  monthEstimatedCostUsd: number;
+  lastUsedAt?: number;
+}
+
+export interface RuntimeRateLimitAlert {
+  message: string;
+  detectedAt: number;
+  resetsAt?: number;
+}
+
+export interface RuntimeQuotaSnapshot {
+  providerId: string;
+  preset?: RuntimePreset;
+  coverage: RuntimeQuotaCoverage;
+  source: string;
+  billingMode: RuntimeBillingMode;
+  planLabel?: string;
+  accountLabel?: string;
+  windows: RuntimeQuotaWindow[];
+  creditsBalance?: string;
+  limitReached?: boolean;
+  rateLimitAlert?: RuntimeRateLimitAlert;
+  usagePageUrl?: string;
+  note?: string;
+  localUsage: RuntimeLocalUsageSummary;
+  checkedAt: number;
+  error?: string;
+}
+
 export interface RuntimeUpdateInfo {
   providerId: string;
   preset: RuntimePreset;

@@ -9,7 +9,7 @@ import {
   type ExecutionSafetyMode, type RuntimeKind,
   type RuntimeModelCatalog, type RuntimeModelOption,
   type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
-  type RunUsage,
+  type RuntimeQuotaWindow, type RunUsage,
 } from "./protocol.ts";
 import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
@@ -80,6 +80,13 @@ export type RuntimeEvent =
     error?: string;
   }
   | { type: "usage"; usage: RunUsage }
+  | {
+    type: "rate_limit";
+    windows: RuntimeQuotaWindow[];
+    limitReached?: boolean;
+    resetsAt?: number;
+    message?: string;
+  }
   | { type: "artifact_produced"; path: string; name: string; mimeType?: string }
   | { type: "completed"; finalText: string }
   | { type: "failed"; error: string; recoverable?: boolean };
@@ -1908,6 +1915,15 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           case "usage":
             emit({ type: "usage", usage: action.usage });
             break;
+          case "rate_limit":
+            emit({
+              type: "rate_limit",
+              windows: action.windows,
+              ...(action.limitReached ? { limitReached: true } : {}),
+              ...(action.resetsAt ? { resetsAt: action.resetsAt } : {}),
+              ...(action.message ? { message: action.message } : {}),
+            });
+            break;
           case "error":
             flushThought();
             if (!isTransientRetryMessage(action.message)) {
@@ -2096,7 +2112,20 @@ export function extractAcpUsage(payload: unknown): RunUsage | undefined {
   const cacheReadTokens = num("cacheReadTokens", "cache_read_tokens", "cachedInputTokens", "cached_input_tokens");
   const cacheWriteTokens = num("cacheWriteTokens", "cache_write_tokens");
   const totalTokens = num("totalTokens", "total_tokens");
-  const costUsd = num("costUsd", "cost_usd", "totalCostUsd", "total_cost_usd");
+  let costUsd = num("costUsd", "cost_usd", "totalCostUsd", "total_cost_usd");
+  if (costUsd === undefined) {
+    const costObj = (root.cost && typeof root.cost === "object"
+      ? root.cost
+      : u.cost && typeof u.cost === "object"
+        ? u.cost
+        : undefined) as Record<string, unknown> | undefined;
+    if (costObj && typeof costObj.amount === "number" && Number.isFinite(costObj.amount) && costObj.amount >= 0) {
+      const currency = typeof costObj.currency === "string" ? costObj.currency.trim().toUpperCase() : "USD";
+      if (!currency || currency === "USD") {
+        costUsd = costObj.amount;
+      }
+    }
+  }
   const model = typeof u.model === "string" && u.model.trim()
     ? u.model.trim()
     : (typeof root.model === "string" && root.model.trim() ? root.model.trim() : undefined);
@@ -2362,6 +2391,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               break;
             case "usage":
               turn.emit({ type: "usage", usage: action.usage });
+              break;
+            case "rate_limit":
+              turn.emit({
+                type: "rate_limit",
+                windows: action.windows,
+                ...(action.limitReached ? { limitReached: true } : {}),
+                ...(action.resetsAt ? { resetsAt: action.resetsAt } : {}),
+                ...(action.message ? { message: action.message } : {}),
+              });
               break;
           }
         }

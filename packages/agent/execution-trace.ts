@@ -1,4 +1,4 @@
-import type { Run, RunUsage, ThinkingStep, ToolExecution } from "./protocol.ts";
+import type { Run, RuntimeQuotaWindow, RunUsage, ThinkingStep, ToolExecution } from "./protocol.ts";
 
 export type ExecutionStepKind =
   | "thinking"
@@ -83,6 +83,13 @@ export type ParsedStreamAction =
   | { type: "text_delta"; text: string; isAgentMessage?: boolean }
   | { type: "final_result"; text: string }
   | { type: "usage"; usage: RunUsage }
+  | {
+    type: "rate_limit";
+    windows: RuntimeQuotaWindow[];
+    limitReached?: boolean;
+    resetsAt?: number;
+    message?: string;
+  }
   | { type: "error"; message: string; raw?: string };
 
 const ANSI_ESCAPE_RE = /\u001B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001B]*(?:\u0007|\u001B\\))/g;
@@ -141,6 +148,173 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+export function normalizeQuotaTimestampMs(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value < 1e12 ? Math.round(value * 1000) : Math.round(value);
+  }
+  if (typeof value === "string" && value.trim()) {
+    const trimmed = value.trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n > 0) {
+        return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
+      }
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return undefined;
+}
+
+export function formatQuotaWindowLabel(windowMinutes?: number, id?: string): string {
+  const key = (id ?? "").trim().toLowerCase();
+  if (key === "five_hour" || key === "5h") return "5 小时窗口";
+  if (key === "seven_day" || key === "7d") return "7 天窗口";
+  if (key === "seven_day_opus") return "7 天 Opus";
+  if (key === "seven_day_sonnet") return "7 天 Sonnet";
+  if (key === "overage") return "超额配额";
+  if (typeof windowMinutes === "number" && Number.isFinite(windowMinutes) && windowMinutes > 0) {
+    if (windowMinutes >= 270 && windowMinutes <= 330) return "5 小时窗口";
+    if (windowMinutes >= 9_900 && windowMinutes <= 10_260) return "7 天窗口";
+    if (windowMinutes % 1440 === 0) return `${windowMinutes / 1440} 天窗口`;
+    if (windowMinutes % 60 === 0) return `${windowMinutes / 60} 小时窗口`;
+    return `${Math.round(windowMinutes)} 分钟窗口`;
+  }
+  if (key === "primary") return "主限额窗口";
+  if (key === "secondary") return "周期限额窗口";
+  return "限额窗口";
+}
+
+function buildQuotaWindowFromRecord(
+  id: string,
+  rec: Record<string, unknown>,
+  defaultWindowMinutes?: number,
+): RuntimeQuotaWindow | undefined {
+  const rawUsedPercent = asNumber(rec.usedPercent ?? rec.used_percent ?? rec.percentUsed ?? rec.percent_used);
+  const rawUtilization = asNumber(rec.utilization ?? rec.usageRatio ?? rec.usage_ratio);
+  const rawRemainingPercent = asNumber(rec.remainingPercent ?? rec.remaining_percent);
+  const statusStr = typeof rec.status === "string" ? rec.status.trim().toLowerCase() : "";
+
+  let usedPercent: number | undefined;
+  if (rawUsedPercent !== undefined) {
+    usedPercent = rawUsedPercent;
+  } else if (rawUtilization !== undefined) {
+    usedPercent = rawUtilization <= 1 ? rawUtilization * 100 : rawUtilization;
+  } else if (rawRemainingPercent !== undefined) {
+    usedPercent = 100 - rawRemainingPercent;
+  } else if (statusStr === "rejected" || statusStr === "limit_reached" || statusStr === "exhausted") {
+    usedPercent = 100;
+  }
+  if (usedPercent === undefined || !Number.isFinite(usedPercent)) return undefined;
+
+  const clampedUsed = Math.max(0, Math.min(100, Math.round(usedPercent * 10) / 10));
+  const remainingPercent = Math.max(0, Math.min(100, Math.round((100 - clampedUsed) * 10) / 10));
+  const windowMinutes = asNumber(rec.windowDurationMins ?? rec.window_duration_mins ?? rec.windowMinutes ?? rec.window_minutes)
+    ?? defaultWindowMinutes;
+  const resetsAt = normalizeQuotaTimestampMs(rec.resetsAt ?? rec.resets_at ?? rec.resetAt ?? rec.reset_at);
+  const status: RuntimeQuotaWindow["status"] = statusStr === "rejected" || statusStr === "limit_reached" || clampedUsed >= 100
+    ? "limit_reached"
+    : statusStr === "allowed_warning" || statusStr === "warning" || clampedUsed >= 80
+      ? "warning"
+      : "ok";
+
+  return {
+    id,
+    label: formatQuotaWindowLabel(windowMinutes, id),
+    usedPercent: clampedUsed,
+    remainingPercent,
+    ...(windowMinutes !== undefined && windowMinutes > 0 ? { windowMinutes } : {}),
+    ...(resetsAt !== undefined ? { resetsAt } : {}),
+    status,
+  };
+}
+
+export function parseStreamRateLimitObject(obj: Record<string, unknown>): {
+  windows: RuntimeQuotaWindow[];
+  limitReached?: boolean;
+  resetsAt?: number;
+  message?: string;
+} | undefined {
+  const type = typeof obj.type === "string" ? obj.type : "";
+  const windows: RuntimeQuotaWindow[] = [];
+  let limitReached = false;
+  let resetsAt: number | undefined;
+  let message: string | undefined;
+
+  const pushWindow = (win: RuntimeQuotaWindow | undefined) => {
+    if (!win) return;
+    const existingIdx = windows.findIndex((item) => item.id === win.id);
+    if (existingIdx >= 0) windows[existingIdx] = win;
+    else windows.push(win);
+    if (win.status === "limit_reached") limitReached = true;
+    if (win.resetsAt && (!resetsAt || win.resetsAt < resetsAt)) resetsAt = win.resetsAt;
+  };
+
+  // Claude Code stream-json: { type: "rate_limit_event", rate_limit_info: { ... } }
+  const info = asRecord(obj.rate_limit_info ?? obj.rateLimitInfo);
+  if (info) {
+    const rawType = typeof info.rateLimitType === "string" ? info.rateLimitType
+      : typeof info.rate_limit_type === "string" ? info.rate_limit_type : "primary";
+    const defaultMins = rawType === "five_hour" ? 300 : rawType.startsWith("seven_day") ? 10080 : undefined;
+    const win = buildQuotaWindowFromRecord(rawType, info, defaultMins);
+    pushWindow(win);
+    const infoReset = normalizeQuotaTimestampMs(info.resetsAt ?? info.resets_at);
+    if (infoReset && (!resetsAt || infoReset < resetsAt)) resetsAt = infoReset;
+    const statusStr = typeof info.status === "string" ? info.status.trim().toLowerCase() : "";
+    if (statusStr === "rejected" || statusStr === "limit_reached") {
+      limitReached = true;
+      message = typeof info.message === "string" && info.message.trim()
+        ? info.message.trim()
+        : "已触发官方周期限额";
+    }
+  }
+
+  // Multi-window rate_limits map (Claude or Codex token_count/rate_limits)
+  const payloadRec = asRecord(obj.payload);
+  const infoNested = asRecord(obj.info);
+  const rateLimitsMap = asRecord(
+    obj.rate_limits
+    ?? obj.rateLimits
+    ?? infoNested?.rate_limits
+    ?? infoNested?.rateLimits
+    ?? payloadRec?.rate_limits
+    ?? payloadRec?.rateLimits,
+  );
+  if (rateLimitsMap) {
+    const knownKeys: Array<[string, number | undefined]> = [
+      ["five_hour", 300],
+      ["seven_day", 10080],
+      ["seven_day_opus", 10080],
+      ["seven_day_sonnet", 10080],
+      ["primary", undefined],
+      ["secondary", undefined],
+    ];
+    for (const [key, defaultMins] of knownKeys) {
+      const sub = asRecord(rateLimitsMap[key]);
+      if (!sub) continue;
+      pushWindow(buildQuotaWindowFromRecord(key, sub, defaultMins));
+    }
+  }
+
+  if (type === "rate_limit_event" && !windows.length && !limitReached) {
+    const fallbackReset = normalizeQuotaTimestampMs(obj.resetsAt ?? obj.resets_at);
+    if (fallbackReset) resetsAt = fallbackReset;
+    const statusStr = typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "";
+    if (statusStr === "rejected" || statusStr === "limit_reached") {
+      limitReached = true;
+      message = "已触发官方周期限额";
+    }
+  }
+
+  if (!windows.length && !limitReached && !resetsAt) return undefined;
+  return {
+    windows,
+    ...(limitReached ? { limitReached: true } : {}),
+    ...(resetsAt ? { resetsAt } : {}),
+    ...(message ? { message } : {}),
+  };
 }
 
 function stringifyMaybe(value: unknown, maxChars = 2_000): string | undefined {
@@ -497,6 +671,25 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
   // Claude Code --include-partial-messages wrapper: { type: "stream_event", event: { ... } }
   if (type === "stream_event" && asRecord(obj.event)) {
     return parseStructuredCliLine(JSON.stringify(obj.event));
+  }
+
+  // Passive rate-limit / quota stream events (Claude rate_limit_event, Codex token_count / rate_limits)
+  if (
+    type === "rate_limit_event"
+    || type === "token_count"
+    || obj.rate_limit_info !== undefined
+    || obj.rate_limits !== undefined
+    || obj.rateLimits !== undefined
+  ) {
+    const rateLimit = parseStreamRateLimitObject(obj);
+    if (rateLimit) {
+      actions.push({ type: "rate_limit", ...rateLimit });
+      if (type === "rate_limit_event" || type === "token_count") {
+        return actions;
+      }
+    } else if (type === "rate_limit_event") {
+      return actions;
+    }
   }
 
   // Session / init frames across Codex, Claude Code, Gemini CLI
