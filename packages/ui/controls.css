@@ -43,13 +43,16 @@
 }
 
 .keyline-dialog-surface, .keyline-modal {
-  border: 1px solid var(--keyline-surface-border);
-  border-radius: var(--keyline-radius-overlay);
+  border: 1px solid var(--keyline-modal-border, var(--keyline-dialog-border));
+  border-radius: var(--keyline-modal-radius, 16px);
   background: var(--keyline-modal-surface, var(--keyline-surface-dialog));
   color: var(--keyline-text-primary);
+  box-shadow: var(--keyline-modal-shadow, var(--keyline-shadow-dialog));
 }
 :is(.keyline-dialog-surface, .keyline-modal)::backdrop {
   background: var(--keyline-modal-scrim, var(--keyline-surface-scrim));
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
 }
 
 .keyline-error-text { color: var(--keyline-status-error); }

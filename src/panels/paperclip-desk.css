@@ -2292,6 +2292,7 @@ button.pp-list-row[aria-selected="true"],
 
 .pp-quick-task-modal.keyline-modal[open] {
   display: block;
+  animation: none;
 }
 
 .pp-quick-task-modal.keyline-modal[open]::backdrop {
@@ -5415,13 +5416,13 @@ button.pp-list-row[aria-selected="true"],
 .pp-confirm-modal-body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .pp-confirm-modal-title {
   margin: 0;
   font-size: 13.5px;
-  font-weight: var(--keyline-font-weight-semibold);
+  font-weight: var(--keyline-font-weight-medium);
   color: var(--keyline-text-primary);
   line-height: 1.5;
   word-break: break-word;
@@ -5432,13 +5433,6 @@ button.pp-list-row[aria-selected="true"],
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--keyline-text-secondary);
-}
-
-.pp-confirm-modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
 }
 
 .pp-tree-chevron {

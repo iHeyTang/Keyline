@@ -43,6 +43,7 @@ export interface ConfirmModalProps extends Omit<ModalProps, "actions" | "size"> 
   cancelLabel?: ReactNode;
   onConfirm: () => void;
   busy?: boolean;
+  destructive?: boolean;
 }
 
 export const Modal: ForwardRefExoticComponent<ModalProps & RefAttributes<HTMLDialogElement>>;

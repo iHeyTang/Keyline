@@ -41,7 +41,7 @@ function setCancelAutofocus(button) {
 }
 
 export const ConfirmModal = forwardRef(function ConfirmModal({
-  onCancel, onConfirm, cancelLabel = "取消", confirmLabel, busy = false, ...props
+  onCancel, onConfirm, cancelLabel = "取消", confirmLabel, busy = false, destructive = false, ...props
 }, ref) {
   function cancel() {
     if (!busy) onCancel();
@@ -58,7 +58,11 @@ export const ConfirmModal = forwardRef(function ConfirmModal({
         key: "cancel", ref: setCancelAutofocus, variant: "text", disabled: busy, onClick: cancel,
       }, cancelLabel),
       createElement(Button, {
-        key: "confirm", variant: "filled", disabled: busy, onClick: onConfirm,
+        key: "confirm",
+        variant: "filled",
+        "data-destructive": destructive ? "" : undefined,
+        disabled: busy,
+        onClick: onConfirm,
       }, confirmLabel),
     ],
   });

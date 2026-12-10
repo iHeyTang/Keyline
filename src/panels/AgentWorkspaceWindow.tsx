@@ -5,7 +5,7 @@ import {
   type CSSProperties, type FormEvent,
 } from "react";
 import {
-  Button, CapsuleSelect, Modal, Switch, TextField, Tooltip,
+  Button, CapsuleSelect, ConfirmModal, Modal, Switch, TextField, Tooltip,
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
@@ -4268,10 +4268,14 @@ export function AgentWorkspaceWindow({
       />
 
       {pendingDeleteMatter && (
-        <Modal
+        <ConfirmModal
           open
+          destructive
           title="删除任务"
+          busy={deletingMatter}
+          confirmLabel={deletingMatter ? "删除中…" : "确认删除"}
           onCancel={() => { if (!deletingMatter) setPendingDeleteMatter(null); }}
+          onConfirm={() => { void handleConfirmDeleteMatter(); }}
         >
           <div className="pp-confirm-modal-body">
             <p className="pp-confirm-modal-title">
@@ -4282,25 +4286,8 @@ export function AgentWorkspaceWindow({
                 ? "该任务正在进行中，删除将自动停止运行，并一并移除关联子任务、审批记录与任务内文档。此操作不可恢复。"
                 : "关联的子任务、审批记录与任务内文档将一并移除，不会删除你本机外部目录中的文件。此操作不可恢复。"}
             </p>
-            <div className="pp-confirm-modal-actions">
-              <Button
-                variant="glass"
-                disabled={deletingMatter}
-                onClick={() => setPendingDeleteMatter(null)}
-              >
-                取消
-              </Button>
-              <Button
-                variant="glass"
-                data-destructive=""
-                disabled={deletingMatter}
-                onClick={() => { void handleConfirmDeleteMatter(); }}
-              >
-                {deletingMatter ? "删除中…" : "确认删除"}
-              </Button>
-            </div>
           </div>
-        </Modal>
+        </ConfirmModal>
       )}
     </div>
     </KeylineMarkdownWorkspaceProvider>
