@@ -10,7 +10,7 @@ import "../../packages/ui/tooltip.css";
 import type {
   AgentProfile, Artifact, MatterDocument, MatterSummary, WorkspaceFileEntry, WorkspaceFilesListing,
 } from "../../packages/agent/protocol.ts";
-import { selectAgentMatters } from "../shared/agent-matters";
+import { selectAgentMatters, type AgentMatterItem } from "../shared/agent-matters";
 import { AgentArtifactPreview, FileTypeIcon, WorkspaceFilePreview } from "./AgentArtifactPreview";
 import type { WorkspaceFileTarget } from "./agent-image";
 import {
@@ -48,7 +48,16 @@ export interface WorkspaceSidebarProps {
   onSelectTask?: (taskId: string | null) => void;
   onRefreshTasks?: () => void;
   onCreateTask?: (assigneeId?: string) => void;
-  renderTaskDetail?: (taskId: string, opts: { compact: boolean; onBack?: () => void }) => ReactNode;
+  renderTaskDetail?: (
+    taskId: string,
+    opts: {
+      compact: boolean;
+      onBack?: () => void;
+      switcherTasks?: AgentMatterItem[];
+      onSelectSwitcherTask?: (nextTaskId: string) => void;
+      onCreateTask?: () => void;
+    },
+  ) => ReactNode;
   width?: number;
   minWidth?: number;
   maxWidth?: number;
@@ -62,8 +71,6 @@ export interface WorkspaceSidebarProps {
   onPreviewArtifact?: (artifact: Artifact) => void;
   onOpenLink: (url: string) => void;
 }
-
-const SPLIT_PREVIEW_MIN_WIDTH = 660;
 
 function shortenWorkspacePath(raw: string): string {
   const trimmed = raw.trim();
@@ -229,7 +236,6 @@ export function WorkspaceSidebar({
   const [taskRoleFilter, setTaskRoleFilter] = useState<"all" | "owner" | "participant">("all");
   const [savingArtifactId, setSavingArtifactId] = useState<string | null>(null);
   const [draggingResize, setDraggingResize] = useState(false);
-  const [panelWidth, setPanelWidth] = useState<number>(width ?? 340);
 
   const selectedTaskId = activeTaskId !== undefined ? activeTaskId : uncontrolledTaskId;
   const setSelectedTaskId = useCallback((nextId: string | null) => {
@@ -264,18 +270,7 @@ export function WorkspaceSidebar({
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const requestSeq = useRef(0);
 
-  useEffect(() => {
-    const el = asideRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect;
-      if (rect && rect.width > 0) setPanelWidth(Math.round(rect.width));
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  const isSplitView = Boolean(fullscreen || panelWidth >= SPLIT_PREVIEW_MIN_WIDTH);
+  const isSplitView = Boolean(fullscreen);
 
   useEffect(() => {
     if (!rootMenuOpen) return;
@@ -299,6 +294,7 @@ export function WorkspaceSidebar({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || rootMenuOpen) return;
+      if (asideRef.current?.querySelector('[data-ws-popover="open"]')) return;
       if (document.fullscreenElement || (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -470,10 +466,8 @@ export function WorkspaceSidebar({
 
   const handleTaskClick = useCallback((nextTaskId: string) => {
     setSelectedTaskId(nextTaskId);
-    if (!isSplitView) {
-      setInlineTaskOpen(true);
-    }
-  }, [isSplitView, setSelectedTaskId]);
+    setInlineTaskOpen(true);
+  }, [setSelectedTaskId]);
 
   const revealInFinder = useCallback(async (relativePath?: string) => {
     try {
@@ -1221,6 +1215,9 @@ export function WorkspaceSidebar({
             {renderTaskDetail(selectedTaskId, {
               compact: true,
               onBack: () => setInlineTaskOpen(false),
+              switcherTasks: agentMatters,
+              onSelectSwitcherTask: (nextId) => setSelectedTaskId(nextId),
+              onCreateTask: onCreateTask ? () => onCreateTask(agentId) : undefined,
             })}
           </div>
         ) : (
