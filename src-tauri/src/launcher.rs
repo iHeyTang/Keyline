@@ -38,6 +38,7 @@ struct PendingScreenshot(Mutex<Option<CapturedScreenshot>>);
 struct ScreenshotOverlaySession {
     id: String,
     png_bytes: Vec<u8>,
+    rect: platform::ScreenRect,
     width: f64,
     height: f64,
     scale: f64,
@@ -1122,46 +1123,99 @@ pub(crate) fn request_global_screenshot(app: &AppHandle) {
                     let _ = tx.try_send((platform::cursor_screen_rect(), platform::capture_focus()));
                 });
                 if let Some((Some(rect), previous_focus)) = rx.recv().await {
-                    if let Ok(png_bytes) = capture_display_rect_png(rect).await {
-                        let id = uuid::Uuid::new_v4().to_string();
-                        let meta = ScreenshotOverlayMeta {
-                            id: id.clone(),
-                            width: rect.width,
-                            height: rect.height,
-                            scale: rect.scale,
-                        };
-                        *handle.state::<ScreenshotOverlayState>().0.lock().unwrap() =
-                            Some(ScreenshotOverlaySession {
-                                id,
-                                png_bytes,
+                    match capture_display_rect_png(rect).await {
+                        Ok(png_bytes) => {
+                            let id = uuid::Uuid::new_v4().to_string();
+                            let meta = ScreenshotOverlayMeta {
+                                id: id.clone(),
                                 width: rect.width,
                                 height: rect.height,
                                 scale: rect.scale,
-                                previous_focus,
-                                revealed_at: None,
-                            });
-                        let show_handle = handle.clone();
-                        let _ = handle.run_on_main_thread(move || {
-                            if let Some(shot_win) =
-                                show_handle.get_webview_window(SCREENSHOT_WINDOW_LABEL)
-                            {
-                                if let Err(error) =
-                                    platform::position_screenshot_overlay(&shot_win, rect)
+                            };
+                            *handle.state::<ScreenshotOverlayState>().0.lock().unwrap() =
+                                Some(ScreenshotOverlaySession {
+                                    id: id.clone(),
+                                    png_bytes,
+                                    rect,
+                                    width: rect.width,
+                                    height: rect.height,
+                                    scale: rect.scale,
+                                    previous_focus,
+                                    revealed_at: None,
+                                });
+                            let show_handle = handle.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                if let Some(shot_win) =
+                                    show_handle.get_webview_window(SCREENSHOT_WINDOW_LABEL)
                                 {
-                                    eprintln!("Could not position screenshot overlay: {error}");
+                                    if let Err(error) =
+                                        platform::position_screenshot_overlay(&shot_win, rect)
+                                    {
+                                        eprintln!("Could not position screenshot overlay: {error}");
+                                    }
+                                    let _ = shot_win.emit_to(
+                                        SCREENSHOT_WINDOW_LABEL,
+                                        "screenshot-session-ready",
+                                        meta,
+                                    );
                                 }
-                                let _ = shot_win.emit_to(
-                                    SCREENSHOT_WINDOW_LABEL,
-                                    "screenshot-session-ready",
-                                    meta,
-                                );
-                            }
-                        });
-                        return;
+                            });
+                            // Safety-net reveal: if macOS WKWebView defers hidden-window JS execution,
+                            // reveal automatically after 220ms so the shortcut never appears unresponsive.
+                            let watchdog_handle = handle.clone();
+                            let watchdog_id = id;
+                            tauri::async_runtime::spawn(async move {
+                                let _ = tauri::async_runtime::spawn_blocking(|| {
+                                    std::thread::sleep(Duration::from_millis(220));
+                                })
+                                .await;
+                                let reveal_rect = {
+                                    let state = watchdog_handle.state::<ScreenshotOverlayState>();
+                                    let mut guard = state.0.lock().unwrap();
+                                    match guard.as_mut() {
+                                        Some(session)
+                                            if session.id == watchdog_id
+                                                && session.revealed_at.is_none() =>
+                                        {
+                                            session.revealed_at = Some(Instant::now());
+                                            Some(session.rect)
+                                        }
+                                        _ => None,
+                                    }
+                                };
+                                if let Some(rect) = reveal_rect {
+                                    let reveal_handle = watchdog_handle.clone();
+                                    let _ = watchdog_handle.run_on_main_thread(move || {
+                                        if let Some(shot_win) = reveal_handle
+                                            .get_webview_window(SCREENSHOT_WINDOW_LABEL)
+                                        {
+                                            let _ = platform::position_screenshot_overlay(
+                                                &shot_win, rect,
+                                            );
+                                            if let Err(error) =
+                                                platform::reveal_screenshot_overlay(&shot_win)
+                                            {
+                                                eprintln!(
+                                                    "Could not reveal screenshot overlay (watchdog): {error}"
+                                                );
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                            return;
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "Frozen screen capture failed ({error}), falling back to interactive capture"
+                            );
+                        }
                     }
                 }
             } else {
-                crate::permissions::request_screen_recording_prompt_once();
+                let _ = handle.run_on_main_thread(|| {
+                    crate::permissions::request_screen_recording_prompt_once();
+                });
             }
         }
 
@@ -1204,7 +1258,7 @@ fn screenshot_overlay_session(window: WebviewWindow) -> Option<ScreenshotOverlay
 }
 
 #[tauri::command]
-fn screenshot_overlay_image(
+async fn screenshot_overlay_image(
     window: WebviewWindow,
     session_id: String,
 ) -> Result<tauri::ipc::Response, String> {
@@ -1230,7 +1284,7 @@ async fn screenshot_overlay_reveal(
     if window.label() != SCREENSHOT_WINDOW_LABEL {
         return Err("当前窗口无权显示截屏蒙层。".into());
     }
-    {
+    let rect = {
         let state = window.state::<ScreenshotOverlayState>();
         let mut guard = state.0.lock().unwrap();
         let Some(session) = guard.as_mut() else {
@@ -1240,10 +1294,12 @@ async fn screenshot_overlay_reveal(
             return Ok(());
         }
         session.revealed_at = Some(Instant::now());
-    }
+        session.rect
+    };
     let reveal_win = window.clone();
     window
         .run_on_main_thread(move || {
+            let _ = platform::position_screenshot_overlay(&reveal_win, rect);
             if let Err(error) = platform::reveal_screenshot_overlay(&reveal_win) {
                 eprintln!("Could not reveal screenshot overlay: {error}");
             }
@@ -2805,7 +2861,7 @@ pub fn run() {
                     guard.as_ref().is_some_and(|session| {
                         session
                             .revealed_at
-                            .is_some_and(|t| t.elapsed() >= Duration::from_millis(350))
+                            .is_some_and(|t| t.elapsed() >= Duration::from_millis(700))
                     })
                 };
                 if should_dismiss && window.is_visible().unwrap_or(false) {

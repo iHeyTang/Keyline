@@ -204,6 +204,14 @@ export function ScreenshotOverlay() {
     }
   }, [clearSessionState]);
 
+  const triggerReveal = useCallback((sid: string) => {
+    if (!sid || activeSessionIdRef.current !== sid || revealedSessionIdRef.current === sid) return;
+    revealedSessionIdRef.current = sid;
+    if (isTauri()) {
+      void invoke("screenshot_overlay_reveal", { sessionId: sid }).catch(() => {});
+    }
+  }, []);
+
   const loadSession = useCallback(async (meta: ScreenshotSessionMeta) => {
     abortQuickPeekStream();
     stopVoiceRef.current();
@@ -226,17 +234,41 @@ export function ScreenshotOverlay() {
       if (activeSessionIdRef.current !== meta.id) return;
       const blob = new Blob([bytes], { type: "image/png" });
       const url = URL.createObjectURL(blob);
+
+      // Pre-decode offscreen without relying on requestAnimationFrame, because macOS
+      // pauses WKWebView display-link callbacks while the NSWindow is still hidden.
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          const probe = new Image();
+          probe.onload = () => {
+            if (typeof probe.decode === "function") {
+              probe.decode().then(resolve, resolve);
+            } else {
+              resolve();
+            }
+          };
+          probe.onerror = () => resolve();
+          probe.src = url;
+        }),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 120)),
+      ]);
+
+      if (activeSessionIdRef.current !== meta.id) {
+        URL.revokeObjectURL(url);
+        return;
+      }
       if (imageUrlRef.current) {
         URL.revokeObjectURL(imageUrlRef.current);
       }
       imageUrlRef.current = url;
       setImageUrl(url);
+      window.setTimeout(() => triggerReveal(meta.id), 16);
     } catch {
       if (activeSessionIdRef.current === meta.id) {
         dismissOverlay(true);
       }
     }
-  }, [abortQuickPeekStream, dismissOverlay]);
+  }, [abortQuickPeekStream, dismissOverlay, triggerReveal]);
 
   useEffect(() => {
     const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
@@ -337,16 +369,10 @@ export function ScreenshotOverlay() {
 
   const handleImageLoad = useCallback(() => {
     const sid = activeSessionIdRef.current;
-    if (!sid || revealedSessionIdRef.current === sid) return;
-    revealedSessionIdRef.current = sid;
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (activeSessionIdRef.current === sid && isTauri()) {
-          void invoke("screenshot_overlay_reveal", { sessionId: sid }).catch(() => {});
-        }
-      });
-    });
-  }, []);
+    if (!sid) return;
+    // Do NOT use requestAnimationFrame here: macOS suspends rAF on hidden windows.
+    triggerReveal(sid);
+  }, [triggerReveal]);
 
   const cropSelectionPng = useCallback((): { base64: string; name: string } | null => {
     const img = imgRef.current;
