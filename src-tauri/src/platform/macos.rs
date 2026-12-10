@@ -30,8 +30,10 @@ use super::{AppEntry, CONTEXT_SHADOW_INSET, LAUNCHER_SHADOW_INSET};
 mod dialogs;
 mod notifications;
 mod pinned_windows;
+mod speech;
 mod system_colors;
 pub(crate) use dialogs::{panel_confirm, run_panel_modal};
+pub(crate) use speech::{start_voice_dictation, stop_voice_dictation};
 pub(crate) use notifications::{
     deliver_native_notification, request_notification_permission, setup_notifications,
 };
@@ -549,6 +551,16 @@ pub fn restore_focus(pid: FocusAnchor) {
         }
     }
     target.activateWithOptions(NSApplicationActivationOptions::empty());
+}
+
+extern "C" {
+    fn keyline_synthesize_paste() -> std::os::raw::c_int;
+}
+
+/// Synthesizes Cmd+V to paste clipboard contents into the active target app on macOS.
+/// Returns false gracefully if Accessibility permission is not granted.
+pub(crate) fn synthesize_paste() -> bool {
+    unsafe { keyline_synthesize_paste() != 0 }
 }
 
 pub fn list_apps() -> Result<Vec<AppEntry>, String> {

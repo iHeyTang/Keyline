@@ -3,6 +3,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { AgentProfile, Channel } from "../../packages/agent/protocol.ts";
 import { matchContextAgents, type MatchedContextAgent } from "../shared/agent-context-routing";
+import {
+  selectInlineContextActions,
+  type InlineContextQuickAction,
+} from "../shared/context-quick-actions";
 import { ExtensionIcon } from "../extensions/ExtensionIcon";
 import agentIcon from "./agent-icon.svg";
 import { ContextActionRow } from "./ContextActionRow";
@@ -11,6 +15,14 @@ import "./context.css";
 
 type MenuKey = "Escape" | "ArrowDown" | "ArrowUp" | "Enter";
 type MenuPointer = { contextId: string; position: { x: number; y: number } | null };
+
+interface InlineRunState {
+  action: InlineContextQuickAction;
+  status: "running" | "done" | "error";
+  output: string;
+  copied?: boolean;
+  notice?: string;
+}
 
 function errorMessage(error: unknown) {
   return typeof error === "string" ? error : "操作失败，请重试。";
@@ -25,6 +37,7 @@ export function ContextPanel() {
   const [loading, setLoading] = useState(true);
   const [activeId, setActiveId] = useState<string>();
   const [draftModeActive, setDraftModeActive] = useState(false);
+  const [inlineRun, setInlineRun] = useState<InlineRunState | null>(null);
 
   const panel = useRef<HTMLElement>(null);
   const actionList = useRef<HTMLDivElement>(null);
@@ -51,6 +64,7 @@ export function ContextPanel() {
       setBusy(false);
       setSnapshot(null);
       setError("");
+      setInlineRun(null);
       pointer.current = null;
       setActiveId(undefined);
       setDraftModeActive(false);
@@ -108,6 +122,11 @@ export function ContextPanel() {
     return matchContextAgents(snapshot, agents, channels);
   }, [snapshot, agents, channels]);
 
+  const inlineActions = useMemo(
+    () => (snapshot ? selectInlineContextActions(detected.resources, snapshot.selectedText) : []),
+    [detected.resources, snapshot],
+  );
+
   const choices = useMemo(() => matches.map((m) => m.id), [matches]);
   const count = choices.length;
   const active = choices.indexOf(activeId ?? "");
@@ -119,15 +138,18 @@ export function ContextPanel() {
       void invoke("set_context_panel_height", { contextId: snapshot.contextId, height, actionBounds }).catch(() => {});
     };
     const menu = panel.current;
-    const list = actionList.current;
-    const items = actionItems.current;
-    if (!menu || !list || !items) return;
+    if (!menu) return;
 
     const fit = () => {
-      list.toggleAttribute("data-overlay-scrollbar", list.scrollHeight > list.clientHeight && list.clientWidth === list.offsetWidth);
-      const bounds = items.querySelector("button[data-choice]:enabled")
-        ? [list.offsetLeft + list.clientLeft + items.offsetLeft, list.offsetTop + list.clientTop, items.offsetWidth, list.clientHeight]
-        : null;
+      const list = actionList.current;
+      const items = actionItems.current;
+      let bounds: number[] | null = null;
+      if (list && items && !inlineRun) {
+        list.toggleAttribute("data-overlay-scrollbar", list.scrollHeight > list.clientHeight && list.clientWidth === list.offsetWidth);
+        bounds = items.querySelector("button[data-choice]:enabled")
+          ? [list.offsetLeft + list.clientLeft + items.offsetLeft, list.offsetTop + list.clientTop, items.offsetWidth, list.clientHeight]
+          : null;
+      }
       if (menu.offsetHeight > 0) resize(menu.offsetHeight, bounds);
     };
     fit();
@@ -137,15 +159,16 @@ export function ContextPanel() {
       frame = requestAnimationFrame(fit);
     });
     observer.observe(menu);
-    observer.observe(list);
-    observer.observe(items);
+    if (actionList.current) observer.observe(actionList.current);
+    if (actionItems.current) observer.observe(actionItems.current);
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [snapshot, busy, matches.length, loading]);
+  }, [snapshot, busy, matches.length, loading, inlineRun]);
 
   function syncPointerChoice() {
+    if (inlineRun) return;
     const last = pointer.current;
     if (!last || last.contextId !== snapshot?.contextId || !panel.current) return;
     const pos = last.position;
@@ -163,7 +186,7 @@ export function ContextPanel() {
   const refreshPointerChoice = useEffectEvent(syncPointerChoice);
   useLayoutEffect(() => {
     refreshPointerChoice();
-  }, [snapshot, matches, busy]);
+  }, [snapshot, matches, busy, inlineRun]);
 
   function focusChoice(id: string, draftOnly = false) {
     pointer.current = null;
@@ -200,14 +223,111 @@ export function ContextPanel() {
     });
   }
 
+  async function runInlineAction(action: InlineContextQuickAction) {
+    if (!snapshot || !snapshot.selectedText?.trim()) return;
+    const request = generation.current;
+    const isCurrent = () => generation.current === request;
+    const selectedText = snapshot.selectedText.trim();
+
+    setError("");
+    setInlineRun({ action, status: "running", output: "" });
+    void invoke("focus_context_detail", { contextId: snapshot.contextId }).catch(() => {});
+
+    if (action.kind === "background_task") {
+      try {
+        const firstLine = selectedText.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "随境任务";
+        const title = firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
+        const text = snapshot.appName
+          ? `来源应用：${snapshot.appName}\n\n请处理以下选中内容并交付结论：\n\n${selectedText}`
+          : `请处理以下选中内容并交付结论：\n\n${selectedText}`;
+        await invoke("agent_workspace_rpc", {
+          method: "matter_create",
+          args: {
+            requestId: crypto.randomUUID(),
+            title,
+            text,
+          },
+        });
+        if (!isCurrent()) return;
+        setInlineRun({
+          action,
+          status: "done",
+          output: `已创建后台任务「${title}」，伙伴正在后台自动推进，完成后将通过系统通知与桌宠提醒你。`,
+        });
+      } catch (failure) {
+        if (!isCurrent()) return;
+        setInlineRun({ action, status: "error", output: errorMessage(failure) });
+      }
+      return;
+    }
+
+    try {
+      const res = await invoke<{ result: string }>("agent_workspace_rpc", {
+        method: "context_quick_run",
+        args: {
+          actionId: action.id,
+          text: selectedText,
+          ...(snapshot.appName ? { appName: snapshot.appName } : {}),
+        },
+      });
+      if (!isCurrent()) return;
+      setInlineRun({
+        action,
+        status: "done",
+        output: res?.result?.trim() || "未生成可用内容。",
+      });
+    } catch (failure) {
+      if (!isCurrent()) return;
+      setInlineRun({ action, status: "error", output: errorMessage(failure) });
+    }
+  }
+
+  async function handleCopyInlineResult() {
+    if (!inlineRun?.output) return;
+    try {
+      await invoke("copy_text", { text: inlineRun.output });
+      setInlineRun((prev) => (prev ? { ...prev, copied: true, notice: "已复制到剪贴板" } : prev));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  }
+
+  async function handleReplaceSelection() {
+    if (!inlineRun?.output) return;
+    try {
+      const pasted = await invoke<boolean>("context_replace_selection", { text: inlineRun.output });
+      if (!pasted) {
+        setInlineRun((prev) => (prev ? { ...prev, copied: true, notice: "已复制（开启辅助功能权限可自动替换）" } : prev));
+      }
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  }
+
+  function handleContinueInDesk() {
+    if (!inlineRun || !snapshot) return;
+    const promptText = `刚才通过「${inlineRun.action.label}」处理了以下内容，请继续帮我深化或完善：\n\n【原文】\n${snapshot.selectedText ?? ""}\n\n【当前结果】\n${inlineRun.output}`;
+    void transfer({
+      kind: "agent",
+      promptText,
+      sendImmediately: false,
+    }).catch((failure) => setError(errorMessage(failure)));
+  }
+
   function dismiss() {
     void invoke("dismiss_context").catch((failure: unknown) => { setError(errorMessage(failure)); });
   }
 
   function handleMenuKey(key: MenuKey, repeat = false) {
     if (key === "Escape") {
-      if (!repeat) dismiss();
-    } else if (key === "ArrowDown" || key === "ArrowUp") {
+      if (!repeat) {
+        if (inlineRun) setInlineRun(null);
+        else dismiss();
+      }
+      return true;
+    }
+    if (inlineRun) return false;
+    if (key === "ArrowDown" || key === "ArrowUp") {
       if (!count || pending.current) return false;
       const next = key === "ArrowDown" ? (active + 1) % count
         : active <= 0 ? count - 1 : active - 1;
@@ -229,43 +349,134 @@ export function ContextPanel() {
   }
 
   return (
-    <main ref={panel} tabIndex={-1} className="launcher context-panel" aria-label="随境智能体路由" onKeyDown={keyDown}
+    <main
+      ref={panel}
+      tabIndex={-1}
+      className="launcher context-panel"
+      data-inline-result={Boolean(inlineRun) || undefined}
+      aria-label="随境智能体路由"
+      onKeyDown={keyDown}
       onPointerMove={(event) => {
         if (snapshot && event.pointerType === "mouse") {
           trackPointer({ contextId: snapshot.contextId, position: { x: event.clientX, y: event.clientY } });
         }
       }}
-      onPointerLeave={() => { if (snapshot) trackPointer({ contextId: snapshot.contextId, position: null }); }}>
-      <header className="context-panel-heading">
-        {detected.summary ? `派给智能体 · ${detected.summary}` : "派给智能体"}
-      </header>
-      <div ref={actionList} className="context-actions" aria-busy={loading || busy} onScroll={syncPointerChoice}>
-        <div ref={actionItems} className="context-action-items">
-          {matches.map((match, index) => (
-            <ContextActionRow
-              key={match.id}
-              id={match.id}
-              index={index}
-              title={match.title}
-              detail={match.subtitle}
-              source={match.reason}
-              active={active === index}
-              launcherActive={draftModeActive}
-              disabled={busy}
-              onFocus={focusChoice}
-              icon={<ExtensionIcon dataUrl={agentIcon} />}
-              onActivate={() => activate(index, false)}
-              onOpenInLauncher={() => activate(index, true)}
-            />
-          ))}
-          {!count && (
-            <p className="context-empty" role="status">
-              {loading ? "正在匹配可处理的智能体…" : "当前位置没有选中可派发给智能体的资源。"}
-            </p>
+      onPointerLeave={() => { if (snapshot) trackPointer({ contextId: snapshot.contextId, position: null }); }}
+    >
+      {inlineRun ? (
+        <section className="context-inline-result" aria-label={`原地快办：${inlineRun.action.label}`}>
+          <header className="context-inline-head">
+            <button
+              type="button"
+              className="context-inline-back"
+              onClick={() => setInlineRun(null)}
+            >
+              ← 返回
+            </button>
+            <span className="context-inline-title">{inlineRun.action.label}</span>
+            {inlineRun.notice && <span className="context-inline-notice">{inlineRun.notice}</span>}
+          </header>
+
+          <div className="context-inline-body">
+            {inlineRun.status === "running" ? (
+              <div className="context-inline-loading">正在快速处理…</div>
+            ) : inlineRun.status === "error" ? (
+              <div className="context-inline-error">{inlineRun.output}</div>
+            ) : (
+              <div className="context-inline-output">{inlineRun.output}</div>
+            )}
+          </div>
+
+          {inlineRun.status === "done" && (
+            <footer className="context-inline-footer">
+              {inlineRun.action.replaceable && (
+                <button
+                  type="button"
+                  className="context-inline-btn is-primary"
+                  onClick={() => { void handleReplaceSelection(); }}
+                >
+                  替换原文
+                </button>
+              )}
+              {inlineRun.action.kind === "inline_ai" && (
+                <button
+                  type="button"
+                  className="context-inline-btn"
+                  onClick={() => { void handleCopyInlineResult(); }}
+                >
+                  {inlineRun.copied ? "已复制" : "复制"}
+                </button>
+              )}
+              {inlineRun.action.kind === "inline_ai" ? (
+                <button
+                  type="button"
+                  className="context-inline-btn"
+                  onClick={handleContinueInDesk}
+                >
+                  转入指挥台
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="context-inline-btn is-primary"
+                  onClick={dismiss}
+                >
+                  好的
+                </button>
+              )}
+            </footer>
           )}
-        </div>
-      </div>
-      {error && <p className="context-message keyline-error-text" role="alert">{error}</p>}
+        </section>
+      ) : (
+        <>
+          <header className="context-panel-heading">
+            {detected.summary ? `随境快办 · ${detected.summary}` : "派给智能体"}
+          </header>
+
+          {inlineActions.length > 0 && (
+            <div className="context-quick-strip" role="toolbar" aria-label="原地快办">
+              {inlineActions.map((act) => (
+                <button
+                  key={act.id}
+                  type="button"
+                  className="context-quick-pill"
+                  disabled={busy}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { void runInlineAction(act); }}
+                >
+                  {act.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div ref={actionList} className="context-actions" aria-busy={loading || busy} onScroll={syncPointerChoice}>
+            <div ref={actionItems} className="context-action-items">
+              {matches.map((match, index) => (
+                <ContextActionRow
+                  key={match.id}
+                  id={match.id}
+                  index={index}
+                  title={match.title}
+                  detail={match.subtitle}
+                  source={match.reason}
+                  active={active === index}
+                  launcherActive={draftModeActive}
+                  disabled={busy}
+                  onFocus={focusChoice}
+                  icon={<ExtensionIcon dataUrl={agentIcon} />}
+                  onActivate={() => activate(index, false)}
+                  onOpenInLauncher={() => activate(index, true)}
+                />
+              ))}
+              {!loading && matches.length === 0 && (
+                <p className="context-empty">尚未配置可用智能体，请先在指挥台创建伙伴。</p>
+              )}
+            </div>
+          </div>
+          {error && <p className="context-message" role="alert">{error}</p>}
+        </>
+      )}
     </main>
   );
 }

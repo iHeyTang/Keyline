@@ -1051,6 +1051,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_workspace_diff",
     "matter_workspace_apply",
     "matter_workspace_discard",
+    "context_quick_run",
 ];
 
 #[tauri::command]
@@ -1066,7 +1067,11 @@ pub(crate) async fn agent_workspace_rpc(
             | "settings"
             | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             | crate::launcher::DESKTOP_PET_WINDOW_LABEL
-    ) || (label == "context" && matches!(method.as_str(), "channels_list" | "agents_list" | "quick_actions_list"));
+    ) || (label == "context"
+        && matches!(
+            method.as_str(),
+            "channels_list" | "agents_list" | "quick_actions_list" | "context_quick_run" | "matter_create"
+        ));
     if !allowed_window {
         return Err("当前窗口无权调用工作台接口。".into());
     }
@@ -1104,6 +1109,7 @@ pub(crate) async fn agent_workspace_rpc(
             | "approval_resolve"
             | "schedule_run_now"
             | "partner_architect_draft"
+            | "context_quick_run"
     ) {
         if let Ok(connection) = ai::agent_connection(&window.app_handle()) {
             payload["connection"] = json!(connection);

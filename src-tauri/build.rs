@@ -4,15 +4,20 @@ fn main() {
         println!("cargo:rerun-if-changed=src/context/pointer_color.m");
         println!("cargo:rerun-if-changed=src/context/menu_cursor.m");
         println!("cargo:rerun-if-changed=src/platform/macos/notifications.m");
+        println!("cargo:rerun-if-changed=src/platform/macos/speech.m");
         cc::Build::new()
             .file("src/context/pointer_color.m")
             .file("src/context/menu_cursor.m")
             .file("src/platform/macos/notifications.m")
+            .file("src/platform/macos/speech.m")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=13.0")
             .compile("keyline_pointer_color");
         println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
+        println!("cargo:rustc-link-lib=framework=Speech");
+        println!("cargo:rustc-link-lib=framework=AVFoundation");
+        println!("cargo:rustc-link-lib=framework=ApplicationServices");
         let process_energy = "src/extensions/system_utilities/macos/process_energy.c";
         println!("cargo:rerun-if-changed={process_energy}");
         cc::Build::new()

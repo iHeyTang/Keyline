@@ -874,6 +874,139 @@ fn dismiss_context(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn context_replace_selection(
+    app: AppHandle,
+    window: WebviewWindow,
+    text: String,
+) -> Result<bool, String> {
+    if window.label() != "context" {
+        return Err("随境面板当前未打开。".into());
+    }
+    app.clipboard()
+        .write_text(text)
+        .map_err(|_| "无法写入剪贴板。".to_owned())?;
+    close_panel(&window, true).map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(90));
+            let pasted = platform::synthesize_paste();
+            let _ = tx.send(pasted);
+        });
+        return Ok(rx.recv_timeout(Duration::from_millis(400)).unwrap_or(false));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(false)
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CapturedScreenshot {
+    name: String,
+    mime_type: String,
+    base64: String,
+}
+
+async fn capture_region_png() -> Result<Option<CapturedScreenshot>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+        tauri::async_runtime::spawn_blocking(move || -> Result<Option<CapturedScreenshot>, String> {
+            let id = uuid::Uuid::new_v4();
+            let tmp_path = std::env::temp_dir().join(format!("keyline-shot-{id}.png"));
+            let status = std::process::Command::new("/usr/sbin/screencapture")
+                .args(["-i", "-x"])
+                .arg(&tmp_path)
+                .status()
+                .map_err(|error| format!("无法启动系统截屏：{error}"))?;
+            if !status.success() || !tmp_path.exists() {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Ok(None);
+            }
+            let bytes = std::fs::read(&tmp_path)
+                .map_err(|error| format!("读取截屏图片失败：{error}"))?;
+            let _ = std::fs::remove_file(&tmp_path);
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            if bytes.len() > 16 * 1024 * 1024 {
+                return Err("截屏图片超过 16 MB 限制，请框选更小区域。".into());
+            }
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            Ok(Some(CapturedScreenshot {
+                name: format!("screenshot-{stamp}.png"),
+                mime_type: "image/png".to_owned(),
+                base64: BASE64_STANDARD.encode(&bytes),
+            }))
+        })
+        .await
+        .map_err(|_| "截屏任务异常中断。".to_owned())?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("当前系统暂不支持交互式区域截屏。".into())
+    }
+}
+
+#[tauri::command]
+async fn capture_screen_region(
+    window: WebviewWindow,
+) -> Result<Option<CapturedScreenshot>, String> {
+    if !matches!(
+        window.label(),
+        "launcher" | AGENT_WORKSPACE_WINDOW_LABEL | DESKTOP_PET_WINDOW_LABEL
+    ) {
+        return Err("当前窗口不支持发起区域截屏。".into());
+    }
+    let was_launcher = window.label() == "launcher" && window.is_visible().unwrap_or(false);
+    if was_launcher {
+        let _ = window.hide();
+        let _ = tauri::async_runtime::spawn_blocking(|| {
+            std::thread::sleep(Duration::from_millis(80));
+        })
+        .await;
+    }
+    let result = capture_region_png().await;
+    if was_launcher {
+        let _ = show_launcher(window.app_handle());
+    }
+    result
+}
+
+#[tauri::command]
+fn voice_dictation_start(
+    app: AppHandle,
+    window: WebviewWindow,
+    locale: Option<String>,
+) -> Result<(), String> {
+    if !matches!(
+        window.label(),
+        "launcher" | AGENT_WORKSPACE_WINDOW_LABEL | DESKTOP_PET_WINDOW_LABEL
+    ) {
+        return Err("当前窗口不支持语音输入。".into());
+    }
+    platform::start_voice_dictation(&app, locale.as_deref())
+}
+
+#[tauri::command]
+fn voice_dictation_stop(window: WebviewWindow) -> Result<(), String> {
+    if !matches!(
+        window.label(),
+        "launcher" | AGENT_WORKSPACE_WINDOW_LABEL | DESKTOP_PET_WINDOW_LABEL
+    ) {
+        return Err("当前窗口不支持语音输入。".into());
+    }
+    platform::stop_voice_dictation();
+    Ok(())
+}
+
+#[tauri::command]
 async fn focus_context_detail(window: WebviewWindow, context_id: String) -> Result<(), String> {
     if window.label() != "context" {
         return Err("当前窗口不是随境面板。".into());
@@ -976,7 +1109,7 @@ fn set_context_panel_height(
                 .map(|context| context.point);
             if let Some(point) = point {
                 let height = height
-                    .map(|value| value.clamp(52, 240))
+                    .map(|value| value.clamp(52, 440))
                     .unwrap_or(CONTEXT_DETAIL_HEIGHT);
                 if let Err(error) = resize_context_panel(&window, point, height) {
                     eprintln!("Could not resize context panel: {error}");
@@ -1971,6 +2104,10 @@ pub fn run() {
             pinned::close_pinned_extension,
             pinned::set_pinned_always_on_top,
             dismiss_context,
+            context_replace_selection,
+            capture_screen_region,
+            voice_dictation_start,
+            voice_dictation_stop,
             focus_context_detail,
             set_context_panel_height,
             show_settings,
@@ -2150,6 +2287,7 @@ pub fn run() {
                 None::<&str>,
             )?;
             let open = MenuItem::with_id(app, "open", "唤出闪派指令框", true, None::<&str>)?;
+            let capture_item = MenuItem::with_id(app, "capture-region", "框选截屏提问", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Keyline 设置…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 Keyline", true, None::<&str>)?;
             let menu = Menu::with_items(
@@ -2160,6 +2298,7 @@ pub fn run() {
                     &workspace_item,
                     &desktop_pet_item,
                     &open,
+                    &capture_item,
                     &settings,
                     &quit,
                 ],
@@ -2179,6 +2318,25 @@ pub fn run() {
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => request_show(app),
+                    "capture-region" => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Ok(Some(shot)) = capture_region_png().await {
+                                let target = serde_json::json!({
+                                    "section": "chat",
+                                    "attachments": [{
+                                        "id": format!("shot-{}", uuid::Uuid::new_v4()),
+                                        "name": shot.name,
+                                        "type": shot.mime_type,
+                                        "base64": shot.base64,
+                                    }]
+                                });
+                                if let Err(error) = agent_workspace_open(handle, Some(target)).await {
+                                    eprintln!("Could not open workspace with screenshot: {error}");
+                                }
+                            }
+                        });
+                    }
                     "tray-status" => {
                         let target = {
                             let state = app.state::<TrayLiveMenu>();

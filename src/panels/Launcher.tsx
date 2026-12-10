@@ -17,6 +17,8 @@ import { getClipboardImage } from "../shared/clipboard-image";
 import { loadRegisteredExtensions, matchExtensionInput, openExtensionWithInput } from "../extensions/registry";
 import { ShortcutKeys } from "../shared/ShortcutKeys";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { captureScreenRegionFile } from "../shared/screenshot-capture";
+import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { AgentGlyph } from "./AgentGlyph";
 import "./launcher.css";
 
@@ -77,10 +79,47 @@ export function Launcher() {
   const [mentionIdx, setMentionIdx] = useState(0);
   const [toolIdx, setToolIdx] = useState(-1);
   const [busy, setBusy] = useState(false);
+  const [capturingShot, setCapturingShot] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
   const launcherIme = useImeCompositionGuard();
   const mac = navigator.platform.startsWith("Mac");
+
+  const voice = useVoiceDictation({
+    getCurrentText: () => textRef.current,
+    onTextChange: (next) => {
+      setText(next);
+      if (feedback) setFeedback(null);
+    },
+  });
+
+  useEffect(() => {
+    if (voice.error) {
+      setFeedback({ tone: "error", text: voice.error });
+    }
+  }, [voice.error]);
+
+  const handleCaptureScreenshot = async () => {
+    if (capturingShot || busy) return;
+    setCapturingShot(true);
+    setFeedback(null);
+    try {
+      const shot = await captureScreenRegionFile();
+      if (shot) {
+        setImage(shot.file);
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }
+    } catch (failure) {
+      setFeedback({
+        tone: "error",
+        text: typeof failure === "string" ? failure : "截屏失败。",
+      });
+    } finally {
+      setCapturingShot(false);
+    }
+  };
 
   // Keep extension matcher bridge alive for Agent MCP/plugin capability queries
   useEffect(() => {
@@ -541,8 +580,41 @@ export function Launcher() {
             if (feedback) setFeedback(null);
           }}
         />
+        <button
+          type="button"
+          className="dispatch-quick-icon-btn"
+          title="框选截屏提问"
+          aria-label="框选截屏提问"
+          disabled={busy || capturingShot}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => { void handleCaptureScreenshot(); }}
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M2.5 5.2V3.8A1.3 1.3 0 0 1 3.8 2.5h1.4M10.8 2.5h1.4a1.3 1.3 0 0 1 1.3 1.3v1.4M13.5 10.8v1.4a1.3 1.3 0 0 1-1.3 1.3h-1.4M5.2 13.5H3.8a1.3 1.3 0 0 1-1.3-1.3v-1.4" />
+            <circle cx="8" cy="8" r="2.1" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          className="dispatch-quick-icon-btn"
+          data-listening={voice.listening || undefined}
+          title={voice.listening ? "点击停止语音输入" : "语音输入"}
+          aria-label={voice.listening ? "停止语音输入" : "开始语音输入"}
+          aria-pressed={voice.listening}
+          disabled={busy}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => voice.toggle()}
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
+            <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
+          </svg>
+        </button>
         <button type="button" className="dispatch-submit-btn" disabled={busy}
-          onClick={() => { void dispatch(false); }}>
+          onClick={() => {
+            if (voice.listening) voice.stop();
+            void dispatch(false);
+          }}>
           {isEmptyInput ? "进入指挥台" : mode === "task" ? "派单" : "发送"} <ShortcutKeys keys={["↵"]} aria-hidden />
         </button>
       </div>

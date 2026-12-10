@@ -12008,3 +12008,16 @@ button.pp-list-row[aria-selected="true"],
   align-items: center;
   gap: 6px;
 }
+
+
+/* Wave 4: Voice Dictation Active Indicator */
+.agent-composer-voice-btn[data-listening] {
+  color: #ef4444 !important;
+  background: color-mix(in srgb, #ef4444 14%, transparent) !important;
+  animation: pp-mic-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes pp-mic-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}

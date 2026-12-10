@@ -262,3 +262,42 @@
   border-color: color-mix(in srgb, var(--system-accent) 45%, transparent);
   color: var(--system-accent);
 }
+
+
+/* Wave 4: Screenshot & Voice Quick Icon Buttons in Launcher */
+.dispatch-quick-icon-btn {
+  appearance: none;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--glass-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.dispatch-quick-icon-btn:hover:not(:disabled) {
+  background: var(--glass-selection);
+  color: var(--glass-label);
+}
+
+.dispatch-quick-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dispatch-quick-icon-btn[data-listening] {
+  background: color-mix(in srgb, #ef4444 16%, transparent);
+  color: #ef4444;
+  animation: dispatch-mic-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes dispatch-mic-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}
