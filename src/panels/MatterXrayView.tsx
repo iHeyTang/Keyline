@@ -12,11 +12,11 @@ import { formatDurationMs } from "../shared/matter-dag-layout";
 import {
   buildMatterThreadModel, isActiveMatterPhase, isBossInstructionItem,
 } from "../shared/matter-thread-order";
-import { resolveAgentMatterRole } from "../shared/agent-matters";
+import { resolveAgentMatterRole, type AgentMatterItem } from "../shared/agent-matters";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
-import { DocumentSidebar, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
+import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
 import { DeskHeader } from "./DeskHeader";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
@@ -97,6 +97,9 @@ export function MatterXrayView({
   logsByRun,
   embedded = false,
   viewerAgentId,
+  switcherTasks,
+  onSelectSwitcherTask,
+  onCreateTask,
   onBack,
   onOpenFullPage,
   onRefresh,
@@ -114,6 +117,9 @@ export function MatterXrayView({
   logsByRun: Record<string, CliLogEntry[]>;
   embedded?: boolean;
   viewerAgentId?: string;
+  switcherTasks?: AgentMatterItem[];
+  onSelectSwitcherTask?: (nextTaskId: string) => void;
+  onCreateTask?: () => void;
   onBack?: () => void;
   onOpenFullPage?: (rootTaskId: string) => void;
   onRefresh: (rootTaskId: string) => void;
@@ -132,7 +138,10 @@ export function MatterXrayView({
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [expandedSubtaskId, setExpandedSubtaskId] = useState<string | null>(null);
   const [embeddedSubtasksOpen, setEmbeddedSubtasksOpen] = useState(false);
+  const [taskSwitcherOpen, setTaskSwitcherOpen] = useState(false);
+  const [switcherRoleFilter, setSwitcherRoleFilter] = useState<"all" | "owner" | "participant">("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const taskSwitcherRef = useRef<HTMLDivElement>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
   const [workspaceFullscreen, setWorkspaceFullscreen] = useState(false);
   const [taskRailOpen, setTaskRailOpen] = useState<boolean>(() => {
@@ -228,12 +237,54 @@ export function MatterXrayView({
   useEffect(() => {
     setExpandedSubtaskId(null);
     setEmbeddedSubtasksOpen(false);
+    setTaskSwitcherOpen(false);
     setDocSidebarOpen(false);
     setActiveDocId(null);
     setWorkspaceFullscreen(false);
     prevEntryCountRef.current = 0;
     forceScrollBottomRef.current = false;
   }, [matterId]);
+
+  useEffect(() => {
+    if (!taskSwitcherOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (taskSwitcherRef.current && !taskSwitcherRef.current.contains(e.target as Node)) {
+        setTaskSwitcherOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setTaskSwitcherOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [taskSwitcherOpen]);
+
+  const switcherList = useMemo(() => switcherTasks ?? [], [switcherTasks]);
+  const switcherOwnerCount = useMemo(
+    () => switcherList.filter((item) => item.role === "owner").length,
+    [switcherList],
+  );
+  const switcherParticipantCount = switcherList.length - switcherOwnerCount;
+  const filteredSwitcherList = useMemo(() => {
+    if (switcherRoleFilter === "all") return switcherList;
+    return switcherList.filter((item) => item.role === switcherRoleFilter);
+  }, [switcherList, switcherRoleFilter]);
+
+  useEffect(() => {
+    if (switcherRoleFilter === "owner" && switcherOwnerCount === 0) {
+      setSwitcherRoleFilter("all");
+    } else if (switcherRoleFilter === "participant" && switcherParticipantCount === 0) {
+      setSwitcherRoleFilter("all");
+    }
+  }, [switcherRoleFilter, switcherOwnerCount, switcherParticipantCount]);
 
   useEffect(() => {
     if (embedded || !onBack) return;
@@ -1059,6 +1110,7 @@ export function MatterXrayView({
   ) : null;
 
   if (embedded) {
+    const hasTaskSwitcher = Boolean(onSelectSwitcherTask);
     return (
       <div className="pp-xray-embedded" aria-label={`任务详情：${matter.task.title}`}>
         <header className="pp-xray-embedded-head">
@@ -1079,8 +1131,161 @@ export function MatterXrayView({
                 </button>
               )} />
             )}
-            <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
-            <h3 className="pp-xray-embedded-title" title={matter.task.title}>{matter.task.title}</h3>
+            {hasTaskSwitcher ? (
+              <div
+                className="pp-xray-switcher"
+                ref={taskSwitcherRef}
+                data-ws-popover={taskSwitcherOpen ? "open" : undefined}
+              >
+                <button
+                  type="button"
+                  className="pp-xray-switcher-trigger"
+                  aria-haspopup="menu"
+                  aria-expanded={taskSwitcherOpen}
+                  data-open={taskSwitcherOpen || undefined}
+                  title={`${matter.task.title}\n点击切换任务`}
+                  onClick={() => setTaskSwitcherOpen((v) => !v)}
+                >
+                  <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
+                  <span className="pp-xray-embedded-title">{matter.task.title}</span>
+                  <svg
+                    aria-hidden="true"
+                    className="pp-xray-switcher-chev"
+                    data-open={taskSwitcherOpen || undefined}
+                    width="12"
+                    height="12"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="m4.2 6.2 3.8 3.8 3.8-3.8" />
+                  </svg>
+                </button>
+                {taskSwitcherOpen && (
+                  <div className="pp-xray-switcher-menu" role="menu" aria-label="切换任务">
+                    {switcherOwnerCount > 0 && switcherParticipantCount > 0 ? (
+                      <div className="pp-xray-switcher-filters" role="group" aria-label="按参与角色筛选">
+                        <button
+                          type="button"
+                          className="pp-ws-task-filter-btn"
+                          data-active={switcherRoleFilter === "all" || undefined}
+                          onClick={() => setSwitcherRoleFilter("all")}
+                        >
+                          全部 {switcherList.length}
+                        </button>
+                        <button
+                          type="button"
+                          className="pp-ws-task-filter-btn"
+                          data-active={switcherRoleFilter === "owner" || undefined}
+                          onClick={() => setSwitcherRoleFilter("owner")}
+                        >
+                          负责 {switcherOwnerCount}
+                        </button>
+                        <button
+                          type="button"
+                          className="pp-ws-task-filter-btn"
+                          data-active={switcherRoleFilter === "participant" || undefined}
+                          onClick={() => setSwitcherRoleFilter("participant")}
+                        >
+                          参与 {switcherParticipantCount}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="pp-xray-switcher-caption">
+                        参与的任务 ({switcherList.length})
+                      </div>
+                    )}
+                    <div className="pp-xray-switcher-list">
+                      {filteredSwitcherList.length === 0 ? (
+                        <div className="pp-xray-switcher-empty">暂无其他关联任务</div>
+                      ) : (
+                        filteredSwitcherList.map((item) => {
+                          const itemPhase = MATTER_PHASE_META[item.matter.matterPhase] ?? MATTER_PHASE_META.running;
+                          const itemOwner = agentsById.get(item.matter.ownerAgentId);
+                          const isCurrent = item.matter.task.id === matter.task.id;
+                          const metaParts: string[] = [itemPhase.label];
+                          if (item.matter.progressTotal > 1) {
+                            metaParts.push(`${item.matter.progressDone}/${item.matter.progressTotal}`);
+                          }
+                          if (item.role === "participant" && itemOwner) {
+                            metaParts.push(`由 ${itemOwner.name} 负责`);
+                          }
+                          metaParts.push(formatRelativeDay(item.matter.task.updatedAt));
+                          return (
+                            <button
+                              key={item.matter.task.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={isCurrent}
+                              className="pp-xray-switcher-item"
+                              data-active={isCurrent || undefined}
+                              onClick={() => {
+                                setTaskSwitcherOpen(false);
+                                if (!isCurrent) onSelectSwitcherTask?.(item.matter.task.id);
+                              }}
+                            >
+                              <span
+                                className="pp-dot pp-xray-switcher-item-dot"
+                                data-state={itemPhase.tone === "muted" ? "offline" : itemPhase.tone}
+                                aria-hidden="true"
+                              />
+                              <span className="pp-xray-switcher-item-copy">
+                                <span className="pp-xray-switcher-item-top">
+                                  <span className="pp-xray-switcher-item-title">{item.matter.task.title}</span>
+                                  <span className="pp-ws-role-badge" data-role={item.role}>
+                                    {item.role === "owner" ? "负责人" : "参与"}
+                                  </span>
+                                </span>
+                                <span className="pp-xray-switcher-item-meta">{metaParts.join(" · ")}</span>
+                              </span>
+                              {isCurrent && (
+                                <span className="pp-xray-switcher-item-check" aria-hidden="true">✓</span>
+                              )}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                    {(onCreateTask || onBack) && (
+                      <div className="pp-xray-switcher-foot">
+                        {onCreateTask && (
+                          <button
+                            type="button"
+                            className="pp-xray-switcher-foot-btn"
+                            onClick={() => {
+                              setTaskSwitcherOpen(false);
+                              onCreateTask();
+                            }}
+                          >
+                            + 新建任务
+                          </button>
+                        )}
+                        {onBack && (
+                          <button
+                            type="button"
+                            className="pp-xray-switcher-foot-btn"
+                            onClick={() => {
+                              setTaskSwitcherOpen(false);
+                              onBack();
+                            }}
+                          >
+                            返回任务列表
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
+                <h3 className="pp-xray-embedded-title" title={matter.task.title}>{matter.task.title}</h3>
+              </>
+            )}
             {viewerRole && (
               <span className="pp-ws-role-badge" data-role={viewerRole}>
                 {viewerRole === "owner" ? "负责人" : "参与"}

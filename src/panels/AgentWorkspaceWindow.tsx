@@ -2999,10 +2999,13 @@ export function AgentWorkspaceWindow({
                     if (sidebarTaskId) void loadMatterXray(sidebarTaskId);
                   }}
                   onCreateTask={(assigneeId) => openNewTaskModal(assigneeId)}
-                  renderTaskDetail={(taskId, { onBack }) => (
+                  renderTaskDetail={(taskId, { onBack, switcherTasks, onSelectSwitcherTask, onCreateTask }) => (
                     <MatterXrayView
                       embedded
                       viewerAgentId={primaryAgent?.id}
+                      switcherTasks={switcherTasks}
+                      onSelectSwitcherTask={onSelectSwitcherTask}
+                      onCreateTask={onCreateTask}
                       xray={xrayByMatter[taskId]}
                       fallbackMatter={matters.find((m) => m.task.id === taskId)}
                       agents={bundle?.agents ?? []}

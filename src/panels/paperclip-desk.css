@@ -9996,7 +9996,7 @@ button.pp-list-row[aria-selected="true"],
   flex-direction: column;
 }
 
-/* Split Master-Detail layout in Fullscreen or wide (>= 660px) mode */
+/* Split Master-Detail layout in Fullscreen mode */
 .pp-ws-split {
   flex: 1 1 auto;
   min-height: 0;
@@ -10593,6 +10593,8 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-xray-embedded-head {
+  position: relative;
+  z-index: 25;
   flex: none;
   display: flex;
   align-items: center;
@@ -10609,7 +10611,218 @@ button.pp-list-row[aria-selected="true"],
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+}
+
+.pp-xray-switcher {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.pp-xray-switcher-trigger {
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 3px 6px 3px 5px;
+  margin-left: -4px;
+  max-width: 100%;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-sans);
+  transition: background-color 110ms ease;
+}
+
+.pp-xray-switcher-trigger:hover,
+.pp-xray-switcher-trigger[data-open="true"] {
+  background: var(--pp-row-hover, rgb(0 0 0 / 5%));
+}
+
+.pp-xray-switcher-chev {
+  flex: none;
+  color: var(--keyline-text-secondary);
+  opacity: 0.78;
+  transition: transform 140ms ease, opacity 120ms ease;
+}
+
+.pp-xray-switcher-trigger:hover .pp-xray-switcher-chev,
+.pp-xray-switcher-chev[data-open="true"] {
+  opacity: 1;
+}
+
+.pp-xray-switcher-chev[data-open="true"] {
+  transform: rotate(180deg);
+}
+
+.pp-xray-switcher-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 10px;
+  right: 10px;
+  max-width: 380px;
+  border-radius: 10px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-paper-bg);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 13%), 0 1px 4px rgb(0 0 0 / 6%);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: pp-xray-switcher-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pp-xray-switcher-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pp-xray-switcher-filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--pp-hairline);
+}
+
+.pp-xray-switcher-caption {
+  padding: 7px 10px 6px;
+  border-bottom: 1px solid var(--pp-hairline);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--pp-ink-faint);
+}
+
+.pp-xray-switcher-list {
+  max-height: 296px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pp-hairline-strong) transparent;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pp-xray-switcher-empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-xray-switcher-item {
+  appearance: none;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  padding: 7px 8px;
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-sans);
+  transition: background-color 110ms ease;
+}
+
+.pp-xray-switcher-item:hover {
+  background: var(--pp-row-hover, rgb(0 0 0 / 4.5%));
+}
+
+.pp-xray-switcher-item[data-active="true"] {
+  background: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
+}
+
+.pp-xray-switcher-item-dot {
+  flex: none;
+  margin-top: 5px;
+}
+
+.pp-xray-switcher-item-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2.5px;
+}
+
+.pp-xray-switcher-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pp-xray-switcher-item-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.35;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-xray-switcher-item-meta {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--pp-ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-xray-switcher-item-check {
+  flex: none;
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-accent);
+  margin-top: 2px;
+}
+
+.pp-xray-switcher-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 6px;
+  border-top: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+}
+
+.pp-xray-switcher-foot-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 4px 8px;
+  font-family: var(--keyline-font-sans);
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-secondary);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.pp-xray-switcher-foot-btn:hover {
+  background: var(--pp-row-hover, rgb(0 0 0 / 5%));
+  color: var(--keyline-text-primary);
 }
 
 .pp-xray-embedded-title {
@@ -10753,7 +10966,8 @@ button.pp-list-row[aria-selected="true"],
     color: #f87171;
     border-color: color-mix(in srgb, #f87171 30%, var(--pp-hairline));
   }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-ws-root-menu {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-ws-root-menu,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-xray-switcher-menu {
     box-shadow: 0 12px 32px rgb(0 0 0 / 48%);
   }
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-ws-file-icon[data-kind="dir"],
@@ -10781,7 +10995,8 @@ button.pp-list-row[aria-selected="true"],
   }
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-ws-root-menu {
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-ws-root-menu,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-xray-switcher-menu {
   box-shadow: 0 12px 32px rgb(0 0 0 / 48%);
 }
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-ws-file-icon[data-kind="dir"],
