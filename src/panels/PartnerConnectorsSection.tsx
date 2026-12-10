@@ -9,10 +9,13 @@ import type {
   ConnectorOutboundPolicy,
   ConnectorPlatform,
   ConnectorScopePolicy,
+  ConnectorSourceKind,
+  ConnectorTrustScope,
   ConnectorVerifyResult,
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,
 } from "../../packages/agent/protocol.ts";
+import { formatExternalChannelBadge } from "../shared/external-message-origin";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import { AgentMarkdown } from "./AgentMarkdown";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
@@ -223,6 +226,12 @@ const OUTBOUND_POLICY_LABELS: Record<ConnectorOutboundPolicy, string> = {
   require_approval: "对外发送需审批（本人单聊直发）",
   auto_in_allowlist: "允许自动发送（免审批）",
   read_only: "仅观察只读（禁止外发）",
+};
+
+const OUTBOUND_POLICY_SHORT: Record<ConnectorOutboundPolicy, string> = {
+  require_approval: "对外需审批",
+  auto_in_allowlist: "自动发送",
+  read_only: "仅只读",
 };
 
 const CONFIGURABLE_MODES: readonly ConnectorMode[] = ["interactive", "observe_and_digest"];
@@ -768,119 +777,180 @@ export function PartnerConnectorsSection({
                   className="pp-set-inline-btn"
                   onClick={() => openCreateModal(item.platform)}
                 >
-                  + 再添{PLATFORM_SHORT[item.platform]}
+                  + 添加{PLATFORM_SHORT[item.platform]}
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="pp-set-card">
+          <div className="pp-set-card pp-conn-live-card">
             {records.map((record) => {
               const st = STATUS_META[record.endpoint.status] ?? STATUS_META.idle;
               const busy = busyBindingId === record.binding.id;
               const liveState = record.binding.enabled ? st.state : "offline";
+              const platformShort = PLATFORM_SHORT[record.endpoint.platform];
+              const labelIncludesPlatform = record.endpoint.label.toLowerCase().includes(platformShort.toLowerCase());
+              const metaChips: string[] = [
+                normalizeConnectorModes(record.binding.modes).map((m) => MODE_LABELS[m]).join(" · "),
+                ...(record.endpoint.platform !== "reddit" ? [formatGroupPolicySummary(record.binding.scope)] : []),
+                OUTBOUND_POLICY_SHORT[record.binding.outboundPolicy],
+                ...(record.endpoint.platform !== "reddit" && record.binding.relayPolicy.allowInGroupRelay
+                  ? [`同群接力 ≤ ${record.binding.relayPolicy.maxGroupRelayHops} 跳`]
+                  : []),
+                ...(record.endpoint.platform === "feishu" && record.binding.scope.typingReaction !== false
+                  ? ["敲键盘提示"]
+                  : []),
+              ];
               return (
-                <div key={record.binding.id} className="pp-set-row pp-conn-live-row">
-                  <div className="pp-conn-live-lead">
-                    <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={record.endpoint.platform}>
-                      {renderPlatformIcon(record.endpoint.platform)}
-                      <span className="pp-conn-status-dot" data-state={liveState} aria-hidden="true" />
-                    </span>
-                    <div className="pp-set-copy">
-                      <div className="pp-conn-live-head">
-                        <span className="pp-set-label">{record.endpoint.label}</span>
-                        <span className="pp-skill-source">{PLATFORM_SHORT[record.endpoint.platform]}</span>
-                        <span className="pp-conn-status-text" data-state={liveState}>
-                          {record.binding.enabled ? st.label : "已停用"}
-                        </span>
-                        {record.endpoint.externalActorName && (
-                          <span className="pp-set-hint">@{record.endpoint.externalActorName}</span>
-                        )}
-                      </div>
-                      <span className="pp-set-desc">
-                        {normalizeConnectorModes(record.binding.modes).map((m) => MODE_LABELS[m]).join(" / ")}
-                        {record.endpoint.platform !== "reddit"
-                          ? ` · ${formatGroupPolicySummary(record.binding.scope)}`
-                          : ""}
-                        {" · "}{OUTBOUND_POLICY_LABELS[record.binding.outboundPolicy]}
-                        {record.endpoint.platform !== "reddit" && record.binding.relayPolicy.allowInGroupRelay
-                          ? ` · 同群接力 ≤ ${record.binding.relayPolicy.maxGroupRelayHops} 跳`
-                          : ""}
-                        {record.channelCount > 0 ? ` · ${record.channelCount} 个独立会话` : ""}
-                        {record.undigestedCount > 0 ? ` · ${record.undigestedCount} 条待汇总` : ""}
+                <div key={record.binding.id} className="pp-conn-live-item">
+                  <div className="pp-conn-live-top">
+                    <div className="pp-conn-live-lead">
+                      <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={record.endpoint.platform}>
+                        {renderPlatformIcon(record.endpoint.platform)}
+                        <span className="pp-conn-status-dot" data-state={liveState} aria-hidden="true" />
                       </span>
-                      {record.binding.enabled && record.endpoint.platform !== "reddit" && record.binding.scope.groupPolicy === "disabled" && (
-                        <span className="pp-conn-warn-text">
-                          当前群聊策略为「禁用群聊」，拉入群内 @ 机器人不会触发回复，可在「配置」中开启。
-                        </span>
-                      )}
-                      {record.binding.enabled && record.endpoint.platform !== "reddit" && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
-                        <span className="pp-conn-warn-text">
-                          当前为「仅允许白名单群」但尚未填写任何群 ID，所有群消息都会被忽略。
-                        </span>
-                      )}
-                      {record.endpoint.lastError && record.binding.enabled && (
-                        <span className="pp-conn-warn-text">
-                          最近异常：{record.endpoint.lastError}
-                        </span>
-                      )}
+                      <div className="pp-conn-live-identity">
+                        <div className="pp-conn-live-head">
+                          <span className="pp-set-label">{record.endpoint.label}</span>
+                          {!labelIncludesPlatform && (
+                            <span className="pp-skill-source">{platformShort}</span>
+                          )}
+                          {record.endpoint.externalActorName && (
+                            <span className="pp-conn-handle">@{record.endpoint.externalActorName}</span>
+                          )}
+                        </div>
+                        <div className="pp-conn-live-sub">
+                          <span className="pp-conn-status-text" data-state={liveState}>
+                            {record.binding.enabled ? st.label : "已停用"}
+                          </span>
+                          {record.undigestedCount > 0 && (
+                            <span className="pp-conn-live-stat">· {record.undigestedCount} 条待汇总</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pp-conn-live-trail">
+                      <div className="pp-conn-live-actions">
+                        <button
+                          type="button"
+                          className="pp-conn-act-btn"
+                          disabled={busy}
+                          onClick={() => { void handleSync(record.binding.id); }}
+                        >
+                          {record.endpoint.platform === "reddit" ? "同步" : "重连"}
+                        </button>
+                        <button
+                          type="button"
+                          className="pp-conn-act-btn pp-conn-act-btn-primary"
+                          disabled={busy}
+                          onClick={() => openEditModal(record)}
+                        >
+                          配置
+                        </button>
+                        <button
+                          type="button"
+                          className="pp-conn-act-btn pp-conn-act-btn-subtle-danger"
+                          disabled={busy}
+                          onClick={() => { void handleDelete(record.binding.id); }}
+                        >
+                          移除
+                        </button>
+                      </div>
+                      <span className="pp-conn-trail-sep" aria-hidden="true" />
+                      <Switch
+                        checked={record.binding.enabled}
+                        disabled={busy}
+                        onChange={(e) => { void handleToggle(record.binding.id, e.target.checked); }}
+                      />
                     </div>
                   </div>
-                  <div className="pp-conn-live-trail">
-                    <div className="pp-set-inline-actions">
-                      <button
-                        type="button"
-                        className="pp-set-inline-btn"
-                        disabled={busy}
-                        onClick={() => { void handleSync(record.binding.id); }}
-                      >
-                        {record.endpoint.platform === "reddit" ? "同步" : "重连"}
-                      </button>
-                      <button
-                        type="button"
-                        className="pp-set-inline-btn"
-                        disabled={busy}
-                        onClick={() => openEditModal(record)}
-                      >
-                        配置
-                      </button>
-                      <button
-                        type="button"
-                        className="pp-set-inline-btn pp-set-inline-btn-danger"
-                        disabled={busy}
-                        onClick={() => { void handleDelete(record.binding.id); }}
-                      >
-                        移除
-                      </button>
-                    </div>
-                    <Switch
-                      checked={record.binding.enabled}
-                      disabled={busy}
-                      onChange={(e) => { void handleToggle(record.binding.id, e.target.checked); }}
-                    />
+
+                  <div className="pp-conn-live-meta">
+                    {metaChips.map((chip) => (
+                      <span key={chip} className="pp-conn-meta-chip">{chip}</span>
+                    ))}
                   </div>
+
+                  {record.binding.enabled && record.endpoint.platform !== "reddit" && record.binding.scope.groupPolicy === "disabled" && (
+                    <div className="pp-conn-warn-banner">
+                      当前群聊回复已禁用，拉入群内 @ 机器人不会触发回复，可在「配置」中开启。
+                    </div>
+                  )}
+                  {record.binding.enabled && record.endpoint.platform !== "reddit" && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
+                    <div className="pp-conn-warn-banner">
+                      当前为「仅白名单群」但尚未填写任何群 ID，所有群消息都会被忽略。
+                    </div>
+                  )}
+                  {record.endpoint.lastError && record.binding.enabled && (
+                    <div className="pp-conn-warn-banner">
+                      最近异常：{record.endpoint.lastError}
+                    </div>
+                  )}
                 </div>
               );
             })}
 
             {threads.length > 0 && (
-              <div className="pp-set-row pp-set-row-stack">
-                <div className="pp-set-row-stack-head">
-                  <span className="pp-set-label">外部独立对话（{threads.length}）</span>
-                  <span className="pp-set-hint">各渠道独立上下文，共享长期记忆</span>
+              <div className="pp-conn-threads-section">
+                <div className="pp-conn-threads-head">
+                  <span className="pp-conn-threads-title">外部会话</span>
+                  <span className="pp-set-count-tag">{threads.length}</span>
                 </div>
-                <div className="pp-set-pills pp-set-pills-start">
-                  {threads.slice(0, 12).map((th) => (
-                    <button
-                      key={th.channelId}
-                      type="button"
-                      className="pp-set-pill"
-                      onClick={() => onOpenChannel?.(th.channelId)}
-                      title={`${PLATFORM_SHORT[th.platform]} · ${th.trustScope} · ${th.turnCount} 轮`}
-                    >
-                      {PLATFORM_SHORT[th.platform]} · {th.title} ({th.turnCount})
-                    </button>
-                  ))}
+                <div className="pp-conn-threads-grid">
+                  {threads.slice(0, 12).map((th) => {
+                    const badge = formatExternalChannelBadge(
+                      { id: th.channelId, title: th.title },
+                      th.platform !== "desktop"
+                        ? {
+                            id: th.channelId,
+                            channelId: th.channelId,
+                            agentId: agentId ?? "",
+                            endpointId: "",
+                            platform: th.platform,
+                            externalChatId: th.externalChatId ?? "",
+                            sourceKind: th.sourceKind as ConnectorSourceKind,
+                            trustScope: th.trustScope as ConnectorTrustScope,
+                            externalTitle: th.title,
+                            metadata: {},
+                            createdAt: 0,
+                            lastMessageAt: th.lastActivityAt,
+                          }
+                        : undefined,
+                    );
+                    const logoUrl = th.platform !== "desktop" ? PLATFORM_LOGO_URLS[th.platform] : undefined;
+                    return (
+                      <button
+                        key={th.channelId}
+                        type="button"
+                        className="pp-conn-thread-card"
+                        onClick={() => onOpenChannel?.(th.channelId)}
+                        title={`${badge.tooltip} · ${th.turnCount} 轮对话`}
+                      >
+                        {logoUrl && (
+                          <img
+                            src={logoUrl}
+                            alt=""
+                            width={15}
+                            height={15}
+                            className="pp-conn-thread-logo"
+                            draggable={false}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="pp-conn-thread-name">{badge.cleanTitle}</span>
+                        <span
+                          className="pp-conv-scope-tag"
+                          data-platform={badge.platformKey}
+                          data-scope={badge.scopeKind}
+                        >
+                          {badge.channelScopeLabel}
+                        </span>
+                        <span className="pp-conn-thread-turns">{th.turnCount} 轮</span>
+                        <span className="pp-conn-thread-chev" aria-hidden="true">›</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
