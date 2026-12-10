@@ -20,7 +20,7 @@ import {
   type MatterDocumentRevision, type MatterDocumentStatus, type MatterEdge,
   type McpServerInput, type McpServerRecord, type McpServerTransport,
   type Organization, type OrganizationInput,
-  type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionTransform,
+  type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type TaskReview, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind, type WorkspacePolicy,
 } from "./protocol.ts";
@@ -1004,6 +1004,13 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
     `);
     const agentCols = this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[];
+    const quickActionCols = this.db.prepare("PRAGMA table_info(quick_actions)").all() as { name: string }[];
+    if (!quickActionCols.some(({ name }) => name === "slash_slug")) {
+      this.db.exec("ALTER TABLE quick_actions ADD COLUMN slash_slug TEXT");
+    }
+    if (!quickActionCols.some(({ name }) => name === "default_mode")) {
+      this.db.exec("ALTER TABLE quick_actions ADD COLUMN default_mode TEXT NOT NULL DEFAULT 'chat'");
+    }
     if (!agentCols.some(({ name }) => name === "role_title")) {
       this.db.exec("ALTER TABLE agents ADD COLUMN role_title TEXT NOT NULL DEFAULT ''");
     }
@@ -2729,14 +2736,22 @@ export class WorkspaceStore {
       ? Math.max(0, Math.min(10_000, Math.round(input.sortOrder)))
       : (existing?.sort_order ?? 100);
     const isBuiltin = existing ? existing.is_builtin : 0;
+    const rawSlug = typeof input.slashSlug === "string"
+      ? input.slashSlug.trim().replace(/^\/+/, "").toLowerCase().replace(/[^\w\u4e00-\u9fff-]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 48)
+      : (existing?.slash_slug ?? "");
+    const slashSlug = rawSlug || null;
+    const defaultMode: QuickActionRunMode = input.defaultMode === "task"
+      ? "task"
+      : (input.defaultMode === "chat" ? "chat" : (existing?.default_mode === "task" ? "task" : "chat"));
 
     this.db.prepare(`INSERT INTO quick_actions
-      (id, title, description, kind, agent_id, channel_id, prompt_template, auto_send,
+      (id, title, description, kind, slash_slug, default_mode, agent_id, channel_id, prompt_template, auto_send,
        extension_id, open_in_window, transform, show_in_launcher, show_in_context,
        accepts_input, pinned, sort_order, is_builtin, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title, description = excluded.description, kind = excluded.kind,
+        slash_slug = excluded.slash_slug, default_mode = excluded.default_mode,
         agent_id = excluded.agent_id, channel_id = excluded.channel_id,
         prompt_template = excluded.prompt_template, auto_send = excluded.auto_send,
         extension_id = excluded.extension_id, open_in_window = excluded.open_in_window,
@@ -2744,7 +2759,7 @@ export class WorkspaceStore {
         show_in_context = excluded.show_in_context, accepts_input = excluded.accepts_input,
         pinned = excluded.pinned, sort_order = excluded.sort_order, updated_at = excluded.updated_at`)
       .run(
-        id, title, description, input.kind, agentId ?? null, channelId ?? null,
+        id, title, description, input.kind, slashSlug, defaultMode, agentId ?? null, channelId ?? null,
         promptTemplate ?? null, autoSend ? 1 : 0, extensionId ?? null, openInWindow ? 1 : 0,
         transform ?? null, showInLauncher ? 1 : 0, showInContext ? 1 : 0,
         acceptsInput, pinned ? 1 : 0, sortOrder, isBuiltin, existing?.created_at ?? at, at,
@@ -3483,6 +3498,8 @@ interface QuickActionRow {
   title: string;
   description: string;
   kind: QuickActionKind;
+  slash_slug?: string | null;
+  default_mode?: QuickActionRunMode | null;
   agent_id: string | null;
   channel_id: string | null;
   prompt_template: string | null;
@@ -3506,6 +3523,8 @@ function quickActionFromRow(row: QuickActionRow): QuickAction {
     title: row.title,
     description: row.description,
     kind: row.kind,
+    ...(row.slash_slug ? { slashSlug: row.slash_slug } : {}),
+    defaultMode: row.default_mode === "task" ? "task" : "chat",
     ...(row.agent_id ? { agentId: row.agent_id } : {}),
     ...(row.channel_id ? { channelId: row.channel_id } : {}),
     ...(row.prompt_template ? { promptTemplate: row.prompt_template } : {}),

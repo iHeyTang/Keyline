@@ -1,0 +1,395 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type {
+  AgentProfile,
+  MatterDocument,
+  MatterSummary,
+  QuickAction,
+  TaskSchedule,
+} from "../../packages/agent/protocol.ts";
+import { matchAgentMentionQuery } from "../../packages/agent/agent-mention.ts";
+import {
+  matchDocumentQuery,
+  matchPlaybookQuery,
+  playbookSlashLabel,
+} from "../../packages/agent/composer-commands.ts";
+import { PartnerAvatar } from "./PartnerAvatar";
+import { describeScheduleRule } from "../shared/schedule-helpers";
+
+export interface CommandPaletteActionItem {
+  id: string;
+  group: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  shortcut?: string;
+  agent?: AgentProfile;
+  keywords?: string[];
+  onSelect: () => void;
+}
+
+export function CommandPaletteModal({
+  open,
+  onClose,
+  agents,
+  matters,
+  documents,
+  playbooks,
+  schedules,
+  petOpen,
+  onSelectAgent,
+  onSelectMatter,
+  onSelectDocument,
+  onRunPlaybook,
+  onSelectSchedule,
+  onNewTask,
+  onNewPartner,
+  onNewSchedule,
+  onNewPlaybook,
+  onNavigate,
+  onTogglePet,
+}: {
+  open: boolean;
+  onClose: () => void;
+  agents: AgentProfile[];
+  matters: MatterSummary[];
+  documents: MatterDocument[];
+  playbooks: QuickAction[];
+  schedules: TaskSchedule[];
+  petOpen: boolean;
+  onSelectAgent: (agentId: string) => void;
+  onSelectMatter: (taskId: string) => void;
+  onSelectDocument: (doc: MatterDocument) => void;
+  onRunPlaybook: (playbook: QuickAction) => void;
+  onSelectSchedule: (schedule: TaskSchedule) => void;
+  onNewTask: () => void;
+  onNewPartner: () => void;
+  onNewSchedule: () => void;
+  onNewPlaybook: () => void;
+  onNavigate: (section: "chat" | "inbox" | "tasks" | "settings") => void;
+  onTogglePet: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [activeIdx, setActiveIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    setActiveIdx(0);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [open]);
+
+  const items = useMemo<CommandPaletteActionItem[]>(() => {
+    const q = query.trim().toLowerCase();
+    const out: CommandPaletteActionItem[] = [];
+
+    const quickCommands: CommandPaletteActionItem[] = [
+      {
+        id: "cmd:new-task",
+        group: "快捷操作",
+        title: "新建后台任务",
+        subtitle: "交办给最合适的伙伴在后台自动推进",
+        keywords: ["task", "renwu", "新建", "任务", "派发"],
+        onSelect: onNewTask,
+      },
+      {
+        id: "cmd:new-partner",
+        group: "快捷操作",
+        title: "一句话新建伙伴",
+        subtitle: "用自然语言自动装配人设、提示词与技能",
+        keywords: ["partner", "agent", "huoban", "新建伙伴", "智能体"],
+        onSelect: onNewPartner,
+      },
+      {
+        id: "cmd:new-playbook",
+        group: "快捷操作",
+        title: "新建常用流程（/指令）",
+        subtitle: "将高频提示词保存为带参数的可复用流程",
+        keywords: ["playbook", "workflow", "slash", "流程", "指令", "模板"],
+        onSelect: onNewPlaybook,
+      },
+      {
+        id: "cmd:new-schedule",
+        group: "快捷操作",
+        title: "新建定时任务",
+        subtitle: "按每天、工作日、每周或每小时自动执行",
+        keywords: ["schedule", "cron", "dingshi", "定时", "周期"],
+        onSelect: onNewSchedule,
+      },
+      {
+        id: "cmd:inbox",
+        group: "快捷操作",
+        title: "打开收件箱",
+        subtitle: "审阅待拍板决策、计划与已交付结果",
+        shortcut: "⌘2",
+        keywords: ["inbox", "shoujianxiang", "收件箱", "审批", "待办"],
+        onSelect: () => onNavigate("inbox"),
+      },
+      {
+        id: "cmd:tasks",
+        group: "快捷操作",
+        title: "查看全部任务与定时计划",
+        shortcut: "⌘1",
+        keywords: ["tasks", "renwu", "任务列表"],
+        onSelect: () => onNavigate("tasks"),
+      },
+      {
+        id: "cmd:pet",
+        group: "快捷操作",
+        title: petOpen ? "隐藏桌面宠物" : "召唤桌面宠物",
+        subtitle: "悬浮在桌面的常驻进度与快捷入口",
+        keywords: ["pet", "mofli", "zhuochong", "桌宠"],
+        onSelect: onTogglePet,
+      },
+      {
+        id: "cmd:settings",
+        group: "快捷操作",
+        title: "打开系统设置",
+        shortcut: "⌘,",
+        keywords: ["settings", "shezhi", "设置", "引擎", "通知"],
+        onSelect: () => onNavigate("settings"),
+      },
+    ];
+
+    const matchesSimple = (text: string, sub = "", keywords: string[] = []) => {
+      if (!q) return true;
+      const hay = `${text} ${sub} ${keywords.join(" ")}`.toLowerCase();
+      return hay.includes(q);
+    };
+
+    // 1. Playbooks
+    const matchedPlaybooks = playbooks
+      .filter((p) => p.kind === "agent_prompt")
+      .map((p) => ({ p, rank: matchPlaybookQuery(p, q) }))
+      .filter((item) => item.rank < Infinity)
+      .sort((a, b) => a.rank - b.rank)
+      .slice(0, q ? 6 : 4);
+    for (const { p } of matchedPlaybooks) {
+      out.push({
+        id: `pb:${p.id}`,
+        group: "常用流程 · Playbooks",
+        title: p.title,
+        subtitle: p.description || p.promptTemplate?.slice(0, 64),
+        badge: playbookSlashLabel(p),
+        onSelect: () => onRunPlaybook(p),
+      });
+    }
+
+    // 2. Partners
+    const matchedAgents = agents
+      .filter((a) => !a.archived)
+      .map((a) => ({ a, rank: q ? matchAgentMentionQuery(a, q) : 0 }))
+      .filter((item) => item.rank < Infinity)
+      .sort((a, b) => a.rank - b.rank)
+      .slice(0, q ? 6 : 5);
+    for (const { a } of matchedAgents) {
+      out.push({
+        id: `agent:${a.id}`,
+        group: "伙伴",
+        title: a.name,
+        subtitle: a.roleTitle || a.description,
+        agent: a,
+        onSelect: () => onSelectAgent(a.id),
+      });
+    }
+
+    // 3. Matters / Tasks
+    const matchedMatters = matters
+      .filter((m) => matchesSimple(m.task.title, m.task.text))
+      .slice(0, q ? 6 : 4);
+    for (const m of matchedMatters) {
+      out.push({
+        id: `matter:${m.task.id}`,
+        group: "任务",
+        title: m.task.title,
+        subtitle: m.task.text.slice(0, 64),
+        badge: m.matterPhase === "completed"
+          ? "已完成"
+          : m.matterPhase === "needs_boss"
+            ? "待确认"
+            : (m.matterPhase === "running" || m.matterPhase === "planning" || m.matterPhase === "finalizing")
+              ? "进行中"
+              : undefined,
+        onSelect: () => onSelectMatter(m.task.id),
+      });
+    }
+
+    // 4. Documents
+    const matchedDocs = documents
+      .map((doc) => ({ doc, rank: matchDocumentQuery(doc, q) }))
+      .filter((item) => item.rank < Infinity)
+      .sort((a, b) => a.rank - b.rank)
+      .slice(0, q ? 5 : 3);
+    for (const { doc } of matchedDocs) {
+      out.push({
+        id: `doc:${doc.id}`,
+        group: "文档与计划",
+        title: doc.title,
+        subtitle: (doc.kind === "plan" ? "实施计划" : "交付文档"),
+        badge: doc.kind === "plan" ? "计划" : "文档",
+        onSelect: () => onSelectDocument(doc),
+      });
+    }
+
+    // 5. Schedules
+    const matchedSchedules = schedules
+      .filter((s) => matchesSimple(s.title, s.text, [describeScheduleRule(s)]))
+      .slice(0, q ? 4 : 2);
+    for (const s of matchedSchedules) {
+      out.push({
+        id: `sched:${s.id}`,
+        group: "定时任务",
+        title: s.title,
+        subtitle: describeScheduleRule(s),
+        badge: s.enabled ? "已启用" : "已暂停",
+        onSelect: () => onSelectSchedule(s),
+      });
+    }
+
+    // 6. Quick Actions
+    const matchedActions = quickCommands.filter((cmd) => matchesSimple(cmd.title, cmd.subtitle, cmd.keywords));
+    if (q) {
+      out.push(...matchedActions);
+    } else {
+      // Put quick actions at the very top when search input is empty for instant keyboard flow
+      out.unshift(...matchedActions.slice(0, 5));
+    }
+
+    return out;
+  }, [
+    query,
+    agents,
+    matters,
+    documents,
+    playbooks,
+    schedules,
+    petOpen,
+    onSelectAgent,
+    onSelectMatter,
+    onSelectDocument,
+    onRunPlaybook,
+    onSelectSchedule,
+    onNewTask,
+    onNewPartner,
+    onNewSchedule,
+    onNewPlaybook,
+    onNavigate,
+    onTogglePet,
+  ]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = listRef.current?.querySelector<HTMLElement>('[data-palette-active="true"]');
+    el?.scrollIntoView({ block: "nearest" });
+  }, [activeIdx, open]);
+
+  if (!open) return null;
+
+  const clampedIdx = items.length > 0 ? Math.min(activeIdx, items.length - 1) : 0;
+
+  const executeItem = (item: CommandPaletteActionItem) => {
+    onClose();
+    item.onSelect();
+  };
+
+  let lastGroup = "";
+
+  return (
+    <div
+      className="pp-cmd-palette-backdrop"
+      role="presentation"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="pp-cmd-palette-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="全局命令面板"
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onClose();
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            if (items.length > 0) setActiveIdx((prev) => (prev + 1) % items.length);
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            if (items.length > 0) setActiveIdx((prev) => (prev - 1 + items.length) % items.length);
+          } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            const chosen = items[clampedIdx];
+            if (chosen) executeItem(chosen);
+          }
+        }}
+      >
+        <div className="pp-cmd-palette-input-wrap">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+            <circle cx="7.2" cy="7.2" r="4.6" />
+            <path d="m10.8 10.8 2.8 2.8" />
+          </svg>
+          <input
+            ref={inputRef}
+            type="text"
+            className="pp-cmd-palette-input"
+            value={query}
+            placeholder="搜索伙伴、任务、文档、/流程，或输入操作名称…"
+            aria-label="全局搜索与命令"
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <kbd className="pp-cmd-palette-esc">ESC</kbd>
+        </div>
+
+        <div ref={listRef} className="pp-cmd-palette-list" role="listbox">
+          {items.length === 0 ? (
+            <div className="pp-cmd-palette-empty">未找到匹配结果，换个关键词试试。</div>
+          ) : (
+            items.map((item, idx) => {
+              const showGroup = item.group !== lastGroup;
+              lastGroup = item.group;
+              const isActive = idx === clampedIdx;
+              return (
+                <div key={item.id}>
+                  {showGroup && <div className="pp-cmd-palette-group">{item.group}</div>}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    data-palette-active={isActive ? "true" : undefined}
+                    className="pp-cmd-palette-item"
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onClick={() => executeItem(item)}
+                  >
+                    {item.agent && (
+                      <PartnerAvatar agent={item.agent} size="xs" fallbackLabel={item.agent.name.slice(0, 1)} />
+                    )}
+                    <div className="pp-cmd-palette-copy">
+                      <span className="pp-cmd-palette-title">{item.title}</span>
+                      {item.subtitle && (
+                        <span className="pp-cmd-palette-sub">{item.subtitle}</span>
+                      )}
+                    </div>
+                    {item.badge && <span className="pp-cmd-palette-badge">{item.badge}</span>}
+                    {item.shortcut && <kbd className="pp-cmd-palette-kbd">{item.shortcut}</kbd>}
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="pp-cmd-palette-footer">
+          <span>↑↓ 选择</span>
+          <span>↵ 执行</span>
+          <span>Esc 关闭</span>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -14,6 +14,7 @@ import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./De
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { DecisionCard } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { CopyActionIcon } from "./RunExecutionTrace";
 
 type InboxFilter = "pending" | "history";
@@ -632,6 +633,8 @@ export function InboxView({
                         </div>
                       </section>
                     )}
+
+                    <WorkspaceDiffPanel taskId={matter.task.id} compact />
                   </article>
                 </div>
 

@@ -406,3 +406,82 @@ export function composeComposerPrompt(input: {
   if (refLines.length > 0) parts.push(refLines.join("\n"));
   return parts.join("\n\n");
 }
+
+/* ============================================================================
+   Reusable Playbooks (/command templates with {{variable}} slots)
+   ============================================================================ */
+
+export interface PlaybookLike {
+  id: string;
+  title: string;
+  description?: string;
+  slashSlug?: string;
+  defaultMode?: "chat" | "task";
+  promptTemplate?: string;
+  agentId?: string;
+}
+
+const PLAYBOOK_VAR_RE = /\{\{\s*([^{}\n\r]{1,40}?)\s*\}\}/g;
+
+export function extractPlaybookVariables(template: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const match of template.matchAll(PLAYBOOK_VAR_RE)) {
+    const raw = (match[1] ?? "").trim();
+    if (!raw || seen.has(raw)) continue;
+    // Ignore built-in clipboard/selection placeholders used by quick actions if empty
+    seen.add(raw);
+    out.push(raw);
+  }
+  return out;
+}
+
+export function applyPlaybookVariables(
+  template: string,
+  values: Record<string, string>,
+  trailingBody = "",
+): string {
+  const trimmedBody = trailingBody.trim();
+  const vars = extractPlaybookVariables(template);
+  let rendered = template.replace(PLAYBOOK_VAR_RE, (_full, rawKey: string) => {
+    const key = rawKey.trim();
+    const val = values[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+    if (vars.length === 1 && trimmedBody) return trimmedBody;
+    return "";
+  });
+  rendered = rendered.replace(/\n{3,}/g, "\n\n").trim();
+  const bodyUsedAsSoleVar = vars.length === 1 && trimmedBody && !(values[vars[0]!]?.trim());
+  if (trimmedBody && !bodyUsedAsSoleVar && !rendered.includes(trimmedBody)) {
+    return rendered ? `${rendered}\n\n${trimmedBody}` : trimmedBody;
+  }
+  return rendered;
+}
+
+export function playbookSlashLabel(playbook: Pick<PlaybookLike, "slashSlug" | "title">): string {
+  const slug = playbook.slashSlug?.trim().replace(/^\/+/, "");
+  if (slug) return `/${slug}`;
+  const compact = playbook.title.trim().replace(/\s+/g, "-").slice(0, 20);
+  return compact ? `/${compact}` : "/flow";
+}
+
+export function matchPlaybookQuery(playbook: PlaybookLike, rawQuery: string): number {
+  const q = rawQuery.trim().toLowerCase().replace(/^\/+/, "");
+  if (!q) return 12;
+  const compact = normalizeCompact(q);
+  const slug = (playbook.slashSlug ?? "").trim().toLowerCase();
+  const titleLower = playbook.title.trim().toLowerCase();
+
+  if (slug && slug === q) return 0;
+  if (slug && slug.startsWith(q)) return 1;
+  if (titleLower === q || titleLower.startsWith(q)) return 2;
+
+  const titlePinyin = matchPinyinScore(playbook.title, compact);
+  if (titlePinyin <= 1) return 3;
+
+  if ((slug && slug.includes(q)) || titleLower.includes(q)) return 4;
+  if (titlePinyin === 2) return 5;
+  if (q.length >= 2 && (playbook.description ?? "").toLowerCase().includes(q)) return 6;
+  if (slug && compact.length >= 2 && isSubsequence(compact, normalizeCompact(slug))) return 7;
+  return Infinity;
+}

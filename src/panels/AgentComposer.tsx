@@ -12,17 +12,20 @@ import {
 } from "react";
 import { AgentTopicGlyph } from "./AgentGlyph";
 import { Button } from "../../packages/ui/index.js";
-import type { WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
+import type { QuickAction, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
 import {
   agentMonogram,
   matchAgentMentionQuery,
   type MentionableAgent,
 } from "../../packages/agent/agent-mention.ts";
 import {
+  extractPlaybookVariables,
   findActiveComposerTrigger,
   matchDocumentQuery,
+  matchPlaybookQuery,
   matchSkillQuery,
   matchSlashCommand,
+  playbookSlashLabel,
   type ComposerDocumentItem,
   type ComposerSkillItem,
   type ComposerSlashCommand,
@@ -41,6 +44,7 @@ type ResourceCategoryTab = "all" | "file" | "agent" | "skill" | "doc" | "command
 type PaletteItem =
   | { kind: "upload"; key: string; group: string; disabled: boolean }
   | { kind: "command"; key: string; group: string; command: ComposerSlashCommand }
+  | { kind: "playbook"; key: string; group: string; playbook: QuickAction }
   | { kind: "skill"; key: string; group: string; skill: ComposerSkillItem }
   | { kind: "agent"; key: string; group: string; agent: MentionableAgent }
   | { kind: "file"; key: string; group: string; entry: WorkspaceFileEntry }
@@ -189,10 +193,12 @@ export function AgentComposer({
   mentionAgents = [],
   mentionPartnerMap,
   slashCommands = [],
+  playbooks = [],
   availableSkills = [],
   mentionDocuments = [],
   onSearchWorkspaceFiles,
   onExecuteSlashAction,
+  onSelectPlaybook,
   showCommandButtons = false,
   popoverPlacement = "up",
   submitLabel,
@@ -216,10 +222,12 @@ export function AgentComposer({
   mentionAgents?: MentionableAgent[];
   mentionPartnerMap?: ReadonlyMap<string, Partial<PartnerIdentityLike>>;
   slashCommands?: readonly ComposerSlashCommand[];
+  playbooks?: readonly QuickAction[];
   availableSkills?: readonly ComposerSkillItem[];
   mentionDocuments?: readonly ComposerDocumentItem[];
   onSearchWorkspaceFiles?: (query: string) => Promise<WorkspaceFileEntry[]>;
   onExecuteSlashAction?: (command: ComposerSlashCommand, remainingText: string) => void | Promise<void>;
+  onSelectPlaybook?: (playbook: QuickAction, remainingText: string) => void | Promise<void>;
   showCommandButtons?: boolean;
   popoverPlacement?: "up" | "down";
   submitLabel?: string;
@@ -387,6 +395,19 @@ export function AgentComposer({
           command: item.command,
         }));
 
+      const playbookMatches = playbooks
+        .filter((p) => p.kind === "agent_prompt")
+        .map((playbook) => ({ playbook, rank: matchPlaybookQuery(playbook, q) }))
+        .filter((item) => item.rank < Infinity)
+        .sort((a, b) => a.rank - b.rank)
+        .slice(0, 8)
+        .map<PaletteItem>((item) => ({
+          kind: "playbook",
+          key: `pb:${item.playbook.id}`,
+          group: "常用流程 · Playbooks",
+          playbook: item.playbook,
+        }));
+
       const skillMatches = availableSkills
         .map((skill) => ({ skill, rank: matchSkillQuery(skill, q) }))
         .filter((item) => item.rank < Infinity)
@@ -399,7 +420,7 @@ export function AgentComposer({
           skill: item.skill,
         }));
 
-      return [...cmdMatches, ...skillMatches];
+      return [...cmdMatches, ...playbookMatches, ...skillMatches];
     }
 
     if (paletteMode === "$") {
@@ -491,7 +512,7 @@ export function AgentComposer({
       }
     }
 
-    if (isPlus && (isAll || activeTab === "command") && slashCommands.length > 0) {
+    if (isPlus && (isAll || activeTab === "command") && (slashCommands.length > 0 || playbooks.length > 0)) {
       const cmds = slashCommands
         .map((command) => ({ command, rank: matchSlashCommand(command, q) }))
         .filter((item) => item.rank < Infinity)
@@ -505,6 +526,20 @@ export function AgentComposer({
           command: item.command,
         });
       }
+      const pbs = playbooks
+        .filter((p) => p.kind === "agent_prompt")
+        .map((playbook) => ({ playbook, rank: matchPlaybookQuery(playbook, q) }))
+        .filter((item) => item.rank < Infinity)
+        .sort((a, b) => a.rank - b.rank)
+        .slice(0, isAll ? 4 : 10);
+      for (const item of pbs) {
+        out.push({
+          kind: "playbook",
+          key: `pb:${item.playbook.id}`,
+          group: "常用流程 · Playbooks",
+          playbook: item.playbook,
+        });
+      }
     }
 
     return out;
@@ -513,6 +548,7 @@ export function AgentComposer({
     activeQuery,
     activeTab,
     slashCommands,
+    playbooks,
     availableSkills,
     mentionAgents,
     onSearchWorkspaceFiles,
@@ -627,6 +663,19 @@ export function AgentComposer({
         requestId: crypto.randomUUID(),
       }));
       focusCaret(nextCaret);
+      return;
+    }
+
+    if (item.kind === "playbook") {
+      const { nextText } = applyTextInsertion("");
+      const remaining = nextText.trim();
+      setCaret(0);
+      onDraftChange((current) => ({
+        ...current,
+        text: "",
+        requestId: crypto.randomUUID(),
+      }));
+      void onSelectPlaybook?.(item.playbook, remaining);
       return;
     }
 
@@ -1032,6 +1081,33 @@ export function AgentComposer({
                             </span>
                           </>
                         )}
+
+                        {item.kind === "playbook" && (() => {
+                          const varCount = item.playbook.promptTemplate
+                            ? extractPlaybookVariables(item.playbook.promptTemplate).length
+                            : 0;
+                          return (
+                            <>
+                              <span className="agent-cmd-glyph" data-kind="command" aria-hidden="true">
+                                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M8.8 2.2 4.3 8.6h3.5l-.6 5.2 4.5-6.4H8.2l.6-5.2Z" />
+                                </svg>
+                              </span>
+                              <span className="agent-cmd-copy">
+                                <span className="agent-cmd-title-row">
+                                  <span className="agent-cmd-token">{playbookSlashLabel(item.playbook)}</span>
+                                  <span className="agent-cmd-name">{item.playbook.title}</span>
+                                </span>
+                                <span className="agent-cmd-sub">
+                                  {item.playbook.description || item.playbook.promptTemplate?.slice(0, 72) || "复用此常用流程"}
+                                </span>
+                              </span>
+                              <span className="agent-cmd-tag" data-tone="mode">
+                                {varCount > 0 ? `${varCount} 参数` : (item.playbook.defaultMode === "task" ? "任务" : "流程")}
+                              </span>
+                            </>
+                          );
+                        })()}
 
                         {item.kind === "skill" && (
                           <>

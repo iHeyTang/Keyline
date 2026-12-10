@@ -864,12 +864,15 @@ export interface LightBrainConfig {
 export type QuickActionKind = "agent_prompt" | "extension" | "transform_copy";
 export type QuickActionTransform = "strip_formatting" | "json_format" | "json_minify" | "url_decode" | "url_encode";
 export type QuickActionAcceptsInput = "any" | "text" | "image" | "none";
+export type QuickActionRunMode = "chat" | "task";
 
 export interface QuickAction {
   id: string;
   title: string;
   description: string;
   kind: QuickActionKind;
+  slashSlug?: string;
+  defaultMode?: QuickActionRunMode;
   agentId?: string;
   channelId?: string;
   promptTemplate?: string;
@@ -892,6 +895,8 @@ export interface QuickActionInput {
   title: string;
   description?: string;
   kind: QuickActionKind;
+  slashSlug?: string;
+  defaultMode?: QuickActionRunMode;
   agentId?: string;
   channelId?: string;
   promptTemplate?: string;

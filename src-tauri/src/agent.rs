@@ -1048,6 +1048,9 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "memory_update",
     "memory_delete",
     "partner_architect_draft",
+    "matter_workspace_diff",
+    "matter_workspace_apply",
+    "matter_workspace_discard",
 ];
 
 #[tauri::command]
