@@ -1,13 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type {
   SkillPackageFile,
   SkillPackageFileContent,
   SkillResourceSummary,
   SkillUpstreamSource,
 } from "../../packages/agent/protocol";
-import { Button, Modal } from "../../packages/ui/index.js";
+import { Button, Modal, Switch } from "../../packages/ui/index.js";
 import "./skill-package.css";
 
 export interface SkillPackageInfo {
@@ -65,7 +66,9 @@ const KIND_LABELS: Record<SkillPackageFile["kind"], string> = {
 
 const ALLOWED_MARKDOWN_ELEMENTS = [
   "p", "h1", "h2", "h3", "h4", "h5", "h6",
-  "ul", "ol", "li", "code", "pre", "em", "strong", "blockquote", "br", "hr",
+  "ul", "ol", "li", "code", "pre", "em", "strong", "del",
+  "blockquote", "br", "hr",
+  "table", "thead", "tbody", "tr", "th", "td",
 ];
 
 function isMarkdownPath(relativePath: string): boolean {
@@ -83,6 +86,9 @@ function errorText(err: unknown): string {
 interface SkillPackageModalProps {
   skill: SkillPackageInfo | null;
   busy?: boolean;
+  enabled?: boolean;
+  enabledLabel?: string;
+  onToggleEnabled?: (enabled: boolean) => void;
   onClose: () => void;
   onReveal?: (id: string) => void;
   onCheckUpdate?: (id: string) => void;
@@ -91,9 +97,23 @@ interface SkillPackageModalProps {
   extraFooterActions?: ReactNode;
 }
 
+function isClickOutsideDialog(event: MouseEvent<HTMLDialogElement>): boolean {
+  if (event.target !== event.currentTarget) return false;
+  const rect = event.currentTarget.getBoundingClientRect();
+  return (
+    event.clientX < rect.left
+    || event.clientX > rect.right
+    || event.clientY < rect.top
+    || event.clientY > rect.bottom
+  );
+}
+
 export function SkillPackageModal({
   skill,
   busy = false,
+  enabled,
+  enabledLabel,
+  onToggleEnabled,
   onClose,
   onReveal,
   onCheckUpdate,
@@ -101,6 +121,7 @@ export function SkillPackageModal({
   onRemove,
   extraFooterActions,
 }: SkillPackageModalProps) {
+  const backdropPressRef = useRef(false);
   const files = useMemo<SkillPackageFile[]>(() => {
     if (!skill) return [];
     if (Array.isArray(skill.files) && skill.files.length > 0) return skill.files;
@@ -189,8 +210,13 @@ export function SkillPackageModal({
 
   const canRenderMarkdown = selectedFile ? isMarkdownPath(selectedFile.relativePath) : true;
   const upstream = skill.upstream;
+  const sourceLabel = skill.source === "builtin"
+    ? "内置技能"
+    : upstream?.bundledPreset
+      ? "内置精选"
+      : "自定义技能";
   const resourceText = summarizeResourceText(skill.resourceSummary, skill.fileCount ?? files.length);
-  const metaParts: string[] = [skill.id];
+  const metaParts: string[] = [sourceLabel, skill.id];
   if (resourceText) metaParts.push(resourceText);
   if (upstream) {
     if (upstream.kind === "skillhub") {
@@ -207,6 +233,14 @@ export function SkillPackageModal({
       title={skill.name || skill.id}
       description={skill.description}
       onCancel={onClose}
+      onMouseDown={(event: MouseEvent<HTMLDialogElement>) => {
+        backdropPressRef.current = isClickOutsideDialog(event);
+      }}
+      onClick={(event: MouseEvent<HTMLDialogElement>) => {
+        const shouldClose = backdropPressRef.current && isClickOutsideDialog(event);
+        backdropPressRef.current = false;
+        if (shouldClose) onClose();
+      }}
       actions={(
         <div className="skill-pkg-footer">
           <div className="skill-pkg-footer-left">
@@ -234,12 +268,25 @@ export function SkillPackageModal({
       )}
     >
       <div className="skill-pkg-meta-line">
-        <span className="skill-pkg-meta-text" title={metaParts.join(" · ")}>
+        <span className="skill-pkg-meta-text" title={skill.packageDir ? `${metaParts.join(" · ")}\n${skill.packageDir}` : metaParts.join(" · ")}>
           {metaParts.join(" · ")}
         </span>
-        {upstream?.localModified && (
-          <span className="skill-pkg-pill skill-pkg-pill-warn">本地已修改</span>
-        )}
+        <div className="skill-pkg-meta-actions">
+          {upstream?.localModified && (
+            <span className="skill-pkg-pill skill-pkg-pill-warn">本地已修改</span>
+          )}
+          {onToggleEnabled && (
+            <label className="skill-pkg-enable-toggle">
+              <span>{enabledLabel ?? (enabled ? "已启用" : "未启用")}</span>
+              <Switch
+                aria-label={enabledLabel ?? `启用${skill.name || skill.id}`}
+                checked={Boolean(enabled)}
+                disabled={busy}
+                onChange={(event) => onToggleEnabled(event.target.checked)}
+              />
+            </label>
+          )}
+        </div>
       </div>
 
       {upstream && (upstream.updateAvailable || upstream.lastCheckError) && (
@@ -330,7 +377,12 @@ export function SkillPackageModal({
               <p className="skill-pkg-error" role="alert">{fileError}</p>
             ) : isPrimaryDoc && !rawView ? (
               <div className="skill-pkg-markdown">
-                <ReactMarkdown skipHtml unwrapDisallowed allowedElements={ALLOWED_MARKDOWN_ELEMENTS}>
+                <ReactMarkdown
+                  skipHtml
+                  unwrapDisallowed
+                  allowedElements={ALLOWED_MARKDOWN_ELEMENTS}
+                  remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
+                >
                   {skill.instructions}
                 </ReactMarkdown>
               </div>
@@ -348,7 +400,12 @@ export function SkillPackageModal({
               </div>
             ) : fileContent && canRenderMarkdown && !rawView ? (
               <div className="skill-pkg-markdown">
-                <ReactMarkdown skipHtml unwrapDisallowed allowedElements={ALLOWED_MARKDOWN_ELEMENTS}>
+                <ReactMarkdown
+                  skipHtml
+                  unwrapDisallowed
+                  allowedElements={ALLOWED_MARKDOWN_ELEMENTS}
+                  remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
+                >
                   {fileContent.content}
                 </ReactMarkdown>
               </div>
