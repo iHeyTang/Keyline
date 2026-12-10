@@ -1107,6 +1107,19 @@ export class AgentStore {
       const cliCounts = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count
         FROM events WHERE kind = 'cli_log' AND run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
         .all(JSON.stringify(runIds)) as { runId: string; count: number }[];
+      const usageRows = this.db.prepare(`SELECT run_id AS runId, payload
+        FROM events WHERE kind = 'run_usage' AND run_id IN (SELECT value FROM json_each(?)) ORDER BY seq ASC`)
+        .all(JSON.stringify(runIds)) as { runId: string; payload: string }[];
+
+      const usageByRun = new Map<string, RunUsage>();
+      for (const ur of usageRows) {
+        try {
+          const parsed = JSON.parse(ur.payload) as RunUsage;
+          if (parsed && typeof parsed === "object") {
+            usageByRun.set(ur.runId, { ...(usageByRun.get(ur.runId) ?? {}), ...parsed });
+          }
+        } catch { /* ignore malformed usage event */ }
+      }
 
       const toolsByRun = new Map<string, ToolExecution[]>();
       for (const tr of toolRows) {
@@ -1130,12 +1143,15 @@ export class AgentStore {
         const r = runById.get(t.runId);
         if (!r) continue;
         const finishedAt = r.status === "running" ? undefined : (t.finishedAt ?? r.updatedAt);
+        const runUsage = usageByRun.get(r.id);
         runsByTask[t.id] = {
           runId: r.id,
           taskId: t.id,
           ...(r.agentId ? { agentId: r.agentId } : {}),
           status: r.status,
           ...(r.runtimeKind ? { runtimeKind: r.runtimeKind } : {}),
+          ...(runUsage?.model ? { runtimeModel: runUsage.model } : {}),
+          ...(runUsage ? { usage: runUsage } : {}),
           startedAt: r.createdAt,
           updatedAt: r.updatedAt,
           ...(finishedAt !== undefined ? { finishedAt } : {}),

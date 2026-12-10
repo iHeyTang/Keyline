@@ -68,8 +68,17 @@ const versionFields = `i.id, i.scope, i.key, i.kind, v.version, v.value, v.sourc
   v.valid_from AS validFrom, v.recorded_at AS updatedAt,
   v.revised_at AS revisedAt, v.revised_by AS revisedBy, v.corrected, v.quote`;
 
-function asMemory({ scope, key, value, source, updatedAt }: Memory): Memory {
-  return { scope, key, value, source, updatedAt };
+function asMemory({ scope, key, value, source, updatedAt, kind, validUntil, quote }: Memory): Memory {
+  return {
+    scope,
+    key,
+    value,
+    source,
+    updatedAt,
+    ...(kind ? { kind } : {}),
+    ...(validUntil !== undefined ? { validUntil } : {}),
+    ...(quote ? { quote } : {}),
+  };
 }
 
 function textTerms(text: string): string[] {
@@ -271,9 +280,12 @@ export class MemoryStore {
       return { status: "unchanged", previous, record: previous };
     }
     if (!item || item.forgotten) {
-      if (this.current(now).length >= 256) throw new Error("请先移除一条记忆，再添加新的记忆。");
-      const id = item?.id ?? randomUUID();
+      const liveAll = this.current(now);
+      if (liveAll.length >= 1024) throw new Error("长期记忆已达上限（1024 条），请先清理旧记忆再添加。");
       const scopeId = describeMemoryScope(change.scope).id;
+      const liveInScope = liveAll.filter((m) => describeMemoryScope(m.scope).id === scopeId);
+      if (liveInScope.length >= 256) throw new Error("当前作用域的长期记忆已达 256 条上限，请先移除一条再添加。");
+      const id = item?.id ?? randomUUID();
       this.db.prepare(`INSERT INTO memory_items (id, scope, scope_id, key, key_id, kind)
         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(scope_id, key_id) DO UPDATE SET forgotten = 0, kind = excluded.kind`)
         .run(id, change.scope, scopeId, change.key, normalizeMemoryName(change.key), change.kind ?? "preference");

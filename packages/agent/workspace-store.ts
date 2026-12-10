@@ -2063,6 +2063,15 @@ export class WorkspaceStore {
     return rows.map(agentFromRow);
   }
 
+  findAgent(id: string): AgentProfile | undefined {
+    try {
+      const row = this.db.prepare("SELECT * FROM agents WHERE id = ?").get(assertId(id, "智能体标识")) as AgentRow | undefined;
+      return row ? agentFromRow(row) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   getAgent(id: string): AgentProfile {
     const row = this.db.prepare("SELECT * FROM agents WHERE id = ?").get(assertId(id, "智能体标识")) as AgentRow | undefined;
     if (!row) throw new Error("找不到这个智能体。");
@@ -3791,6 +3800,100 @@ export class WorkspaceStore {
       if (inline.enabled === false || !inline.id || seen.has(inline.id)) continue;
       seen.add(inline.id);
       out.push(inline);
+    }
+    return out;
+  }
+
+  /* --------------------------------------------------------------------------
+     Usage Ledger & Monthly Budget Governance
+     -------------------------------------------------------------------------- */
+
+  recordUsageLedger(input: {
+    runId?: string;
+    rootTaskId?: string;
+    agentId?: string;
+    toolId?: string;
+    providerId?: string;
+    inputTokens?: number;
+    outputTokens?: number;
+    estimatedCostUsd?: number;
+    durationMs?: number;
+  }, at = Date.now()): void {
+    const id = randomUUID();
+    const inputTokens = Math.max(0, Math.round(Number(input.inputTokens ?? 0) || 0));
+    const outputTokens = Math.max(0, Math.round(Number(input.outputTokens ?? 0) || 0));
+    const estimatedCostUsd = Math.max(0, Number(input.estimatedCostUsd ?? 0) || 0);
+    const durationMs = Math.max(0, Math.round(Number(input.durationMs ?? 0) || 0));
+    this.db.prepare(`INSERT INTO usage_ledger
+      (id, run_id, root_task_id, agent_id, tool_id, provider_id, input_tokens, output_tokens, estimated_cost_usd, duration_ms, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        id,
+        input.runId ?? null,
+        input.rootTaskId ?? null,
+        input.agentId ?? null,
+        input.toolId ?? null,
+        input.providerId ?? null,
+        inputTokens,
+        outputTokens,
+        estimatedCostUsd,
+        durationMs,
+        at,
+      );
+  }
+
+  getMonthlyAgentSpend(agentId: string, now = Date.now()): {
+    agentId: string;
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+    runCount: number;
+  } {
+    const d = new Date(now);
+    const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    const row = this.db.prepare(`SELECT
+      COALESCE(SUM(input_tokens), 0) AS inputTokens,
+      COALESCE(SUM(output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
+      COUNT(*) AS runCount
+      FROM usage_ledger WHERE agent_id = ? AND created_at >= ?`)
+      .get(agentId, monthStart) as {
+        inputTokens: number; outputTokens: number; estimatedCostUsd: number; runCount: number;
+      } | undefined;
+    return {
+      agentId,
+      inputTokens: Number(row?.inputTokens ?? 0),
+      outputTokens: Number(row?.outputTokens ?? 0),
+      estimatedCostUsd: Number(row?.estimatedCostUsd ?? 0),
+      runCount: Number(row?.runCount ?? 0),
+    };
+  }
+
+  listMonthlySpendByAgent(now = Date.now()): Record<string, {
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+    runCount: number;
+  }> {
+    const d = new Date(now);
+    const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    const rows = this.db.prepare(`SELECT agent_id AS agentId,
+      COALESCE(SUM(input_tokens), 0) AS inputTokens,
+      COALESCE(SUM(output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
+      COUNT(*) AS runCount
+      FROM usage_ledger WHERE agent_id IS NOT NULL AND created_at >= ?
+      GROUP BY agent_id`).all(monthStart) as {
+      agentId: string; inputTokens: number; outputTokens: number; estimatedCostUsd: number; runCount: number;
+    }[];
+    const out: Record<string, { inputTokens: number; outputTokens: number; estimatedCostUsd: number; runCount: number }> = {};
+    for (const row of rows) {
+      out[row.agentId] = {
+        inputTokens: Number(row.inputTokens ?? 0),
+        outputTokens: Number(row.outputTokens ?? 0),
+        estimatedCostUsd: Number(row.estimatedCostUsd ?? 0),
+        runCount: Number(row.runCount ?? 0),
+      };
     }
     return out;
   }

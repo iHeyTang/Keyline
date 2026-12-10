@@ -61,7 +61,9 @@ export function WorkspaceDiffPanel({
   const [loading, setLoading] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
-  const [confirmMode, setConfirmMode] = useState<"apply" | "discard" | null>(null);
+  const [confirmMode, setConfirmMode] = useState<"apply" | "branch" | "discard" | null>(null);
+  const [conflicts, setConflicts] = useState<string[]>([]);
+  const [branchName, setBranchName] = useState(() => `feat/keyline-${taskId.slice(0, 8)}`);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -112,22 +114,41 @@ export function WorkspaceDiffPanel({
     });
   };
 
-  const handleApply = async () => {
+  const handleApply = async (opts?: { force?: boolean; branchName?: string }) => {
     if (!summary.canApply || selectedPaths.size === 0 || busy) return;
     setBusy(true);
     setError(null);
+    setConflicts([]);
     try {
       const allSelected = selectedPaths.size === summary.files.length;
-      const res = await workspaceRpc<{ appliedFiles: string[]; targetDir: string }>(
+      const res = await workspaceRpc<{
+        appliedFiles: string[];
+        targetDir: string;
+        conflicts?: string[];
+        branchName?: string;
+        commitHash?: string;
+      }>(
         "matter_workspace_apply",
         {
           taskId,
           ...(allSelected ? {} : { paths: [...selectedPaths] }),
-          cleanupWorktree: allSelected,
+          cleanupWorktree: allSelected && !opts?.branchName,
+          ...(opts?.force ? { force: true } : {}),
+          ...(opts?.branchName ? { branchName: opts.branchName } : {}),
         },
       );
+      if (res.conflicts && res.conflicts.length > 0) {
+        setConflicts(res.conflicts);
+        setConfirmMode("apply");
+        setError(`检测到目标目录中 ${res.conflicts.length} 个文件已有本地未提交修改或较新提交，已阻止直接覆盖。可改用「应用到新分支」或确认强制覆盖。`);
+        return;
+      }
       setConfirmMode(null);
-      setNotice(`已将 ${res.appliedFiles.length} 个文件改动应用到 ${shortDirLabel(res.targetDir)}`);
+      if (res.branchName) {
+        setNotice(`已提交 ${res.appliedFiles.length} 个文件到新分支 ${res.branchName}${res.commitHash ? ` (${res.commitHash})` : ""}，原工作区零污染`);
+      } else {
+        setNotice(`已将 ${res.appliedFiles.length} 个文件改动应用到 ${shortDirLabel(res.targetDir)}`);
+      }
       await loadDiff();
       onApplied?.();
     } catch (failure) {
@@ -246,14 +267,56 @@ export function WorkspaceDiffPanel({
             {confirmMode === "apply" ? (
               <div className="pp-diff-confirm-bar">
                 <span className="pp-diff-confirm-copy">
-                  确认将 <strong>{selectedPaths.size}</strong> 个文件覆盖写入 <code>{shortDirLabel(summary.targetDir)}</code>？
+                  {conflicts.length > 0 ? (
+                    <>冲突文件：<code>{conflicts.slice(0, 4).join("、")}{conflicts.length > 4 ? ` 等 ${conflicts.length} 个` : ""}</code></>
+                  ) : (
+                    <>确认将 <strong>{selectedPaths.size}</strong> 个文件应用到 <code>{shortDirLabel(summary.targetDir)}</code>？</>
+                  )}
+                </span>
+                <div className="pp-diff-confirm-btns">
+                  <Button variant="text" size="small" disabled={busy} onClick={() => { setConflicts([]); setConfirmMode(null); }}>
+                    取消
+                  </Button>
+                  {summary.isGitWorktree && conflicts.length > 0 && (
+                    <Button variant="glass" size="small" disabled={busy} onClick={() => setConfirmMode("branch")}>
+                      改为提交到新分支
+                    </Button>
+                  )}
+                  <Button
+                    variant="filled"
+                    size="small"
+                    data-destructive={conflicts.length > 0 ? "" : undefined}
+                    disabled={busy}
+                    onClick={() => { void handleApply({ force: conflicts.length > 0 }); }}
+                  >
+                    {busy ? "应用中…" : conflicts.length > 0 ? "强制覆盖" : "确认应用"}
+                  </Button>
+                </div>
+              </div>
+            ) : confirmMode === "branch" ? (
+              <div className="pp-diff-confirm-bar">
+                <span className="pp-diff-confirm-copy" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <span>新 Git 分支名：</span>
+                  <input
+                    type="text"
+                    className="pp-set-input pp-set-input-mono"
+                    style={{ width: 210, padding: "3px 8px", fontSize: 12 }}
+                    value={branchName}
+                    onChange={(e) => setBranchName(e.target.value)}
+                    placeholder="feat/keyline-changes"
+                  />
                 </span>
                 <div className="pp-diff-confirm-btns">
                   <Button variant="text" size="small" disabled={busy} onClick={() => setConfirmMode(null)}>
                     取消
                   </Button>
-                  <Button variant="filled" size="small" disabled={busy} onClick={() => { void handleApply(); }}>
-                    {busy ? "应用中…" : "确认应用"}
+                  <Button
+                    variant="filled"
+                    size="small"
+                    disabled={busy || !branchName.trim()}
+                    onClick={() => { void handleApply({ branchName: branchName.trim() }); }}
+                  >
+                    {busy ? "提交中…" : "创建分支并 Commit"}
                   </Button>
                 </div>
               </div>
@@ -282,12 +345,28 @@ export function WorkspaceDiffPanel({
                       放弃改动
                     </Button>
                   )}
+                  {summary.canApply && summary.isGitWorktree && (
+                    <Button
+                      variant="glass"
+                      size="small"
+                      disabled={selectedPaths.size === 0}
+                      onClick={() => {
+                        setConflicts([]);
+                        setConfirmMode("branch");
+                      }}
+                    >
+                      提交到新分支
+                    </Button>
+                  )}
                   {summary.canApply && (
                     <Button
                       variant="filled"
                       size="small"
                       disabled={selectedPaths.size === 0}
-                      onClick={() => setConfirmMode("apply")}
+                      onClick={() => {
+                        setConflicts([]);
+                        setConfirmMode("apply");
+                      }}
                     >
                       应用到原目录{selectedPaths.size < summary.files.length ? ` (${selectedPaths.size})` : ""}
                     </Button>

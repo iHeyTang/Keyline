@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
+import { normalizeMemoryName } from "./memory-scope.ts";
 import type {
   AgentProfile,
   ConnectorTrustScope,
@@ -7,6 +8,32 @@ import type {
   RuntimeProviderRecord,
 } from "./protocol.ts";
 import { findRuntimeCatalogEntry } from "./runtime-catalog.ts";
+
+const memoryWordSegmenter = new Intl.Segmenter("zh", { granularity: "word" });
+const COMMON_QUERY_WORDS = new Set([
+  "我", "你", "的", "了", "帮我", "一下", "我的", "什么", "怎么", "可以", "请问", "现在",
+  "the", "and", "for", "with", "what", "when", "where", "please", "this", "that", "your",
+]);
+
+function queryRelevanceScore(item: Memory, query: string): number {
+  const cleanQuery = normalizeMemoryName(query);
+  if (!cleanQuery) return 0;
+  const hay = normalizeMemoryName(`${item.key.replaceAll("_", " ")} ${item.value}`);
+  let score = hay.includes(cleanQuery) ? 8 : 0;
+  const terms = new Set<string>();
+  for (const { segment, isWordLike } of memoryWordSegmenter.segment(cleanQuery)) {
+    if (isWordLike && (segment.length > 1 || /\d/.test(segment)) && !COMMON_QUERY_WORDS.has(segment)) {
+      terms.add(segment);
+    }
+  }
+  for (const term of terms) {
+    if (hay.includes(term)) score += 2;
+  }
+  if (item.kind === "rule" || item.kind === "constraint" || item.kind === "preference") {
+    score += 1;
+  }
+  return score;
+}
 
 export const MEMORY_UPDATES_FILENAME = "memory-updates.json";
 
@@ -120,8 +147,9 @@ export function buildUnifiedMemoryPrompt(options: {
   trustScope: ConnectorTrustScope;
   memories: readonly Memory[];
   memoryUpdatesPath: string;
+  query?: string;
 }): string[] {
-  const { agent, provider, channelId, trustScope, memories, memoryUpdatesPath } = options;
+  const { agent, provider, channelId, trustScope, memories, memoryUpdatesPath, query = "" } = options;
   const canRead = agent.mcpPolicy?.memoryRead !== false;
   const canWrite = Boolean(agent.mcpPolicy?.memoryWrite) && trustScope === "owner";
   if (!canRead && !canWrite) return [];
@@ -135,7 +163,13 @@ export function buildUnifiedMemoryPrompt(options: {
       scope === "global" ? 0 : scope === `agent:${agent.id}` ? 1 : 2;
     const filtered = memories
       .filter((item) => allowedScopes.has(item.scope) && item.key.trim() && item.value.trim())
-      .sort((a, b) => (scopeRank(a.scope) - scopeRank(b.scope)) || (b.updatedAt - a.updatedAt));
+      .map((item) => ({ item, score: query ? queryRelevanceScore(item, query) : 0 }))
+      .sort((a, b) => (
+        (b.score - a.score)
+        || (scopeRank(a.item.scope) - scopeRank(b.item.scope))
+        || (b.item.updatedAt - a.item.updatedAt)
+      ))
+      .map(({ item }) => item);
 
     const rendered: string[] = [];
     let usedChars = 0;

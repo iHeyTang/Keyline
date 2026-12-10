@@ -18,8 +18,8 @@ import {
   type ComposerDocumentItem,
   type ComposerSkillItem,
 } from "../../packages/agent/composer-commands.ts";
-import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
-import { formatDurationMs } from "../shared/matter-dag-layout";
+import { formatCompactTokens, formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
+import { computeMatterDagLayout, formatDurationMs } from "../shared/matter-dag-layout";
 import {
   buildMatterThreadModel, isActiveMatterPhase, isBossInstructionItem,
 } from "../shared/matter-thread-order";
@@ -50,6 +50,8 @@ function matterRunSummaryToRun(summary: MatterRunSummary): Run {
     taskId: summary.taskId,
     agentId: summary.agentId,
     runtimeKind: summary.runtimeKind,
+    runtimeModel: summary.runtimeModel,
+    usage: summary.usage,
     cliLogCount: summary.cliLogCount,
     tools: summary.tools,
     artifacts: [],
@@ -164,6 +166,11 @@ export function MatterXrayView({
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [matterDocOpenSeq, setMatterDocOpenSeq] = useState(0);
   const [expandedSubtaskId, setExpandedSubtaskId] = useState<string | null>(null);
+  const [subtaskActionBusy, setSubtaskActionBusy] = useState<string | null>(null);
+  const [subtaskError, setSubtaskError] = useState<string>("");
+  const [addingSubtask, setAddingSubtask] = useState(false);
+  const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
+  const [newSubtaskAgentId, setNewSubtaskAgentId] = useState("");
   const [embeddedSubtasksOpen, setEmbeddedSubtasksOpen] = useState(false);
   const [taskSwitcherOpen, setTaskSwitcherOpen] = useState(false);
   const [switcherRoleFilter, setSwitcherRoleFilter] = useState<"all" | "owner" | "participant">("all");
@@ -687,14 +694,192 @@ export function MatterXrayView({
   );
   const viewerRole = viewerAgentId ? resolveAgentMatterRole(matter, viewerAgentId) : null;
 
-  const renderSubtaskAccordionList = () => (
+  const dagLayout = useMemo(
+    () => computeMatterDagLayout(subtasks, xray?.edges ?? []),
+    [subtasks, xray?.edges],
+  );
+
+  const matterUsageTotals = useMemo(() => {
+    let input = 0;
+    let output = 0;
+    let cost = 0;
+    for (const runSum of Object.values(runsByTask)) {
+      if (!runSum.usage) continue;
+      input += runSum.usage.inputTokens ?? 0;
+      output += runSum.usage.outputTokens ?? 0;
+      cost += runSum.usage.costUsd ?? 0;
+    }
+    return { totalTokens: input + output, costUsd: cost };
+  }, [runsByTask]);
+
+  const handleReassignSubtask = async (taskId: string, assigneeAgentId: string) => {
+    if (!assigneeAgentId || subtaskActionBusy) return;
+    setSubtaskActionBusy(taskId);
+    setSubtaskError("");
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "subtask_reassign",
+        args: { taskId, assigneeAgentId },
+      });
+      onRefresh(matter.task.id);
+    } catch (failure) {
+      setSubtaskError(typeof failure === "string" ? failure : "改派伙伴失败。");
+    } finally {
+      setSubtaskActionBusy(null);
+    }
+  };
+
+  const handleSkipSubtask = async (taskId: string) => {
+    if (subtaskActionBusy) return;
+    setSubtaskActionBusy(taskId);
+    setSubtaskError("");
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "subtask_skip",
+        args: { taskId },
+      });
+      onRefresh(matter.task.id);
+    } catch (failure) {
+      setSubtaskError(typeof failure === "string" ? failure : "跳过步骤失败。");
+    } finally {
+      setSubtaskActionBusy(null);
+    }
+  };
+
+  const handleAddSubtask = async () => {
+    const title = newSubtaskTitle.trim();
+    if (!title || subtaskActionBusy) return;
+    setSubtaskActionBusy("add");
+    setSubtaskError("");
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "subtask_add",
+        args: {
+          rootTaskId: matter.task.id,
+          title,
+          text: title,
+          ...(newSubtaskAgentId ? { assigneeAgentId: newSubtaskAgentId } : {}),
+        },
+      });
+      setNewSubtaskTitle("");
+      setAddingSubtask(false);
+      onRefresh(matter.task.id);
+    } catch (failure) {
+      setSubtaskError(typeof failure === "string" ? failure : "追加步骤失败。");
+    } finally {
+      setSubtaskActionBusy(null);
+    }
+  };
+
+  const renderSubtaskAccordionList = () => {
+    const reviewsByTask = xray?.reviewsByTask ?? {};
+    const activePartnerChoices = agents.filter((a) => !a.archived);
+    return (
     <div className="pp-subtask-side-list">
+      {(matterUsageTotals.totalTokens > 0 || matterUsageTotals.costUsd > 0) && (
+        <div style={{ fontSize: 11.5, color: "var(--muted)", padding: "2px 4px 6px", display: "flex", gap: 8, alignItems: "center" }}>
+          <span>累计消耗：</span>
+          {matterUsageTotals.totalTokens > 0 && (
+            <span className="pp-mono">{formatCompactTokens(matterUsageTotals.totalTokens)} tok</span>
+          )}
+          {matterUsageTotals.costUsd > 0 && (
+            <span className="pp-mono">
+              {matterUsageTotals.costUsd < 0.01 ? `$${matterUsageTotals.costUsd.toFixed(4)}` : `$${matterUsageTotals.costUsd.toFixed(2)}`}
+            </span>
+          )}
+        </div>
+      )}
+
+      {dagLayout.nodes.length > 0 && (
+        <div
+          style={{
+            overflowX: "auto",
+            padding: "8px 4px",
+            marginBottom: 8,
+            borderRadius: 10,
+            border: "1px solid var(--border-subtle, rgba(127,127,127,0.16))",
+            background: "var(--surface-soft, rgba(127,127,127,0.04))",
+          }}
+          aria-label="协作依赖 DAG 图"
+        >
+          <div style={{ position: "relative", width: dagLayout.width, height: dagLayout.height }}>
+            <svg
+              width={dagLayout.width}
+              height={dagLayout.height}
+              style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
+              aria-hidden="true"
+            >
+              {dagLayout.edges.map((edge) => (
+                <path
+                  key={edge.key}
+                  d={edge.path}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeOpacity={edge.kind === "review" ? 0.45 : 0.32}
+                  strokeWidth={1.4}
+                  strokeDasharray={edge.kind === "review" ? "4 3" : undefined}
+                />
+              ))}
+            </svg>
+            {dagLayout.nodes.map((node) => {
+              const stMeta = SUBTASK_STATUS_META[node.task.status] ?? SUBTASK_STATUS_META.queued;
+              const nodeAssignee = node.task.assigneeAgentId ? agentsById.get(node.task.assigneeAgentId) : undefined;
+              const nodeReviews = reviewsByTask[node.id] ?? [];
+              const selected = expandedSubtaskId === node.id;
+              return (
+                <button
+                  key={node.id}
+                  type="button"
+                  onClick={() => setExpandedSubtaskId(selected ? null : node.id)}
+                  style={{
+                    position: "absolute",
+                    left: node.x,
+                    top: node.y,
+                    width: node.width,
+                    height: node.height,
+                    textAlign: "left",
+                    padding: "8px 10px",
+                    borderRadius: 9,
+                    border: selected
+                      ? "1.5px solid var(--accent, #2563eb)"
+                      : "1px solid var(--border-subtle, rgba(127,127,127,0.2))",
+                    background: "var(--surface, #fff)",
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    cursor: "pointer",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <span className="pp-dot" data-state={stMeta.tone === "muted" ? "offline" : stMeta.tone} />
+                    <span style={{ fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {node.task.title}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "var(--muted)" }}>
+                    <span>{nodeAssignee?.name ?? stMeta.label}</span>
+                    {nodeReviews.length > 0 ? (
+                      <span>审校 {nodeReviews.length} 轮</span>
+                    ) : (
+                      <span>{stMeta.label}</span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {subtaskError && <p className="pp-subtask-side-err" role="alert">{subtaskError}</p>}
+
       {subtasks.map((sub) => {
         const stMeta = SUBTASK_STATUS_META[sub.status] ?? SUBTASK_STATUS_META.queued;
         const assignee = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : undefined;
         const subRunSummary = runsByTask[sub.id];
         const subRun = subRunSummary ? matterRunSummaryToRun(subRunSummary) : undefined;
         const subLogs = subRunSummary ? logsByRun[subRunSummary.runId] : undefined;
+        const subReviews = reviewsByTask[sub.id] ?? [];
         const expanded = expandedSubtaskId === sub.id;
         return (
           <div key={sub.id} className="pp-subtask-side-item" data-expanded={expanded || undefined}>
@@ -707,7 +892,7 @@ export function MatterXrayView({
               <span className="pp-dot" data-state={stMeta.tone === "muted" ? "offline" : stMeta.tone} />
               <span className="pp-subtask-side-title">{sub.title}</span>
               <span className="pp-subtask-side-meta">
-                {assignee?.name ?? stMeta.label}
+                {subReviews.length > 0 ? `${assignee?.name ?? stMeta.label} · 审校 ${subReviews.length}` : (assignee?.name ?? stMeta.label)}
               </span>
             </button>
             {expanded && (
@@ -722,16 +907,48 @@ export function MatterXrayView({
                 {sub.error && (
                   <p className="pp-subtask-side-err">{sub.error}</p>
                 )}
+                {subReviews.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4, margin: "6px 0", fontSize: 11.5 }}>
+                    {subReviews.map((rev) => {
+                      const reviewer = agentsById.get(rev.reviewerAgentId);
+                      const vLabel = rev.verdict === "approved"
+                        ? "通过"
+                        : rev.verdict === "changes_requested"
+                          ? "打回修改"
+                          : rev.verdict === "escalated"
+                            ? "升级拍板"
+                            : "审校中";
+                      return (
+                        <div
+                          key={rev.id}
+                          style={{
+                            padding: "5px 8px",
+                            borderRadius: 7,
+                            background: "var(--surface-soft, rgba(127,127,127,0.08))",
+                          }}
+                        >
+                          <strong>第 {rev.round} 轮审校 · {vLabel}</strong>
+                          {reviewer && <span style={{ color: "var(--muted)" }}> ({reviewer.name})</span>}
+                          {rev.summary && <div style={{ color: "var(--muted)", marginTop: 2 }}>{rev.summary}</div>}
+                          {rev.issues?.length > 0 && (
+                            <div style={{ color: "var(--muted)", marginTop: 2 }}>问题：{rev.issues.join("；")}</div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
                 {subRun && (subRun.tools.length > 0 || (subRun.cliLogCount ?? 0) > 0) && (
                   <RunExecutionTrace
                     run={subRun}
                     cliLogs={subLogs}
+                    showDiagnostics
                     onLoadLogs={onLoadLogs}
                     onOpenLink={onOpenLink}
                   />
                 )}
-                {(sub.status === "running" || sub.status === "failed" || sub.status === "stopped" || sub.status === "interrupted") && (
-                  <div className="pp-subtask-side-actions">
+                {sub.status !== "completed" && (
+                  <div className="pp-subtask-side-actions" style={{ flexWrap: "wrap", gap: 6 }}>
                     {sub.status === "running" && (
                       <Button
                         variant="glass"
@@ -748,6 +965,33 @@ export function MatterXrayView({
                         重试
                       </Button>
                     )}
+                    {sub.status !== "running" && activePartnerChoices.length > 1 && (
+                      <select
+                        aria-label="改派伙伴"
+                        disabled={subtaskActionBusy === sub.id}
+                        value={sub.assigneeAgentId ?? ""}
+                        style={{ fontSize: 11.5, padding: "2px 6px", borderRadius: 6 }}
+                        onChange={(e) => {
+                          if (e.target.value && e.target.value !== sub.assigneeAgentId) {
+                            void handleReassignSubtask(sub.id, e.target.value);
+                          }
+                        }}
+                      >
+                        {activePartnerChoices.map((ag) => (
+                          <option key={ag.id} value={ag.id}>改派：{ag.name}</option>
+                        ))}
+                      </select>
+                    )}
+                    {sub.status !== "running" && (
+                      <Button
+                        variant="text"
+                        size="small"
+                        disabled={subtaskActionBusy === sub.id}
+                        onClick={() => { void handleSkipSubtask(sub.id); }}
+                      >
+                        跳过步骤
+                      </Button>
+                    )}
                   </div>
                 )}
               </div>
@@ -755,8 +999,52 @@ export function MatterXrayView({
           </div>
         );
       })}
+
+      <div style={{ marginTop: 8 }}>
+        {addingSubtask ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: 8, borderRadius: 8, background: "var(--surface-soft, rgba(127,127,127,0.06))" }}>
+            <input
+              type="text"
+              className="pp-set-input"
+              style={{ fontSize: 12, padding: "4px 8px" }}
+              value={newSubtaskTitle}
+              placeholder="输入追加子步骤目标…"
+              onChange={(e) => setNewSubtaskTitle(e.target.value)}
+            />
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+              <select
+                aria-label="指派伙伴"
+                value={newSubtaskAgentId}
+                style={{ fontSize: 11.5, padding: "2px 6px", borderRadius: 6 }}
+                onChange={(e) => setNewSubtaskAgentId(e.target.value)}
+              >
+                <option value="">默认由负责人承接</option>
+                {activePartnerChoices.map((ag) => (
+                  <option key={ag.id} value={ag.id}>{ag.name}</option>
+                ))}
+              </select>
+              <div style={{ display: "inline-flex", gap: 6 }}>
+                <Button variant="text" size="small" onClick={() => setAddingSubtask(false)}>取消</Button>
+                <Button
+                  variant="filled"
+                  size="small"
+                  disabled={!newSubtaskTitle.trim() || subtaskActionBusy === "add"}
+                  onClick={() => { void handleAddSubtask(); }}
+                >
+                  添加
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <Button variant="text" size="small" onClick={() => setAddingSubtask(true)}>
+            + 追加子步骤
+          </Button>
+        )}
+      </div>
     </div>
-  );
+    );
+  };
 
   const threadColumnNode = (
     <div className="pp-task-thread-col">

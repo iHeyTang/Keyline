@@ -1927,6 +1927,7 @@ export function AgentWorkspaceWindow({
         defaultCwd: draft.defaultCwd,
         workspacePolicy: draft.workspacePolicy,
         ...(draft.executionSafetyMode ? { executionSafetyMode: draft.executionSafetyMode } : {}),
+        ...(draft.monthlyBudgetUsd !== undefined ? { monthlyBudgetUsd: draft.monthlyBudgetUsd } : {}),
         memoryMode: draft.memoryMode,
         systemPrompt: draft.systemPrompt,
         contextRules: draft.contextRules,
