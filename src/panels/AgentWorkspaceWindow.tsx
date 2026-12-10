@@ -52,7 +52,6 @@ import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsV
 import { MatterXrayView } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
-import { PartnerMemoryPanel } from "./PartnerMemoryPanel";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
@@ -332,7 +331,7 @@ export function AgentWorkspaceWindow({
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
-  const [modal, setModal] = useState<"task" | "schedule" | "memory" | "create-partner" | null>(null);
+  const [modal, setModal] = useState<"task" | "schedule" | "create-partner" | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [playbookEditorDraft, setPlaybookEditorDraft] = useState<PlaybookInitialDraft | null>(null);
   const [pendingPlaybookRun, setPendingPlaybookRun] = useState<{ playbook: QuickAction; trailingBody: string } | null>(null);
@@ -2489,7 +2488,8 @@ export function AgentWorkspaceWindow({
                               className="pp-header-menu-item"
                               onClick={() => {
                                 setChatMenuOpen(false);
-                                setModal("memory");
+                                setWorkspaceSidebarTab("memory");
+                                setDocSidebarVisible(true);
                               }}
                             >
                               <span className="pp-header-menu-icon" aria-hidden="true">
@@ -3602,20 +3602,6 @@ export function AgentWorkspaceWindow({
           void ensureDirectChannel(saved);
         }}
       />
-
-      <Modal
-        open={modal === "memory" && Boolean(primaryAgent)}
-        title={primaryAgent ? `${primaryAgent.name} · TA 记住的事` : "TA 记住的事"}
-        onCancel={() => setModal(null)}
-        className="pp-memory-modal"
-        actions={(
-          <Button variant="glass" size="small" onClick={() => setModal(null)}>
-            完成
-          </Button>
-        )}
-      >
-        {primaryAgent && <PartnerMemoryPanel agent={primaryAgent} compact />}
-      </Modal>
 
       <OrgEditModal
         open={Boolean(editingOrg)}
