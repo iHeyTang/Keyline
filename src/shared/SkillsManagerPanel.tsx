@@ -532,24 +532,35 @@ export function SkillsManagerPanel({
     [skills, inspectSkillId],
   );
 
+  const handleToggleSkill = (skill: Skill, nextEnabled: boolean) => {
+    if (mode === "partner") {
+      onToggleSelect?.(skill.id);
+    } else {
+      void runAction(async () => {
+        const updated = await invoke<Skill>("agent_skill_set_enabled", { id: skill.id, enabled: nextEnabled });
+        upsertSkillInList(updated);
+      });
+    }
+  };
+
   const renderRow = (skill: Skill) => {
     const checked = mode === "partner" ? selectedSet.has(skill.id) : skill.enabled;
     const upstream = skill.upstream;
     const isSyncing = syncingId === skill.id;
     const hasMultiFiles = (skill.fileCount ?? 1) > 1;
+    const displayName = skill.name || skill.id;
 
     return (
       <div key={skill.id} className="skm-row">
-        <div className="skm-row-copy">
+        <button
+          type="button"
+          className="skm-row-main"
+          onClick={() => setInspectSkillId(skill.id)}
+          aria-label={`查看「${displayName}」技能详情`}
+          title="点击查看技能说明与文件"
+        >
           <div className="skm-row-head">
-            <button
-              type="button"
-              className="skm-row-title"
-              onClick={() => setInspectSkillId(skill.id)}
-              title="查看技能说明与文件"
-            >
-              <span>{skill.name || skill.id}</span>
-            </button>
+            <span className="skm-row-title">{displayName}</span>
             {hasMultiFiles && (
               <span className="skm-row-meta">{skill.fileCount} 个文件</span>
             )}
@@ -570,7 +581,7 @@ export function SkillsManagerPanel({
               {skill.description}
             </span>
           )}
-        </div>
+        </button>
         <div className="skm-row-controls">
           {upstream?.updateAvailable && (
             <button
@@ -584,21 +595,24 @@ export function SkillsManagerPanel({
           )}
           <Switch
             id={`skm-switch-${mode}-${skill.id}`}
-            aria-label={mode === "partner" ? `为伙伴启用${skill.name}` : `启用${skill.name}`}
+            aria-label={mode === "partner" ? `为伙伴启用${displayName}` : `启用${displayName}`}
             checked={checked}
             disabled={busy}
             onChange={(event) => {
-              if (mode === "partner") {
-                onToggleSelect?.(skill.id);
-              } else {
-                const enabled = event.target.checked;
-                void runAction(async () => {
-                  const updated = await invoke<Skill>("agent_skill_set_enabled", { id: skill.id, enabled });
-                  upsertSkillInList(updated);
-                });
-              }
+              handleToggleSkill(skill, event.target.checked);
             }}
           />
+          <button
+            type="button"
+            className="skm-detail-btn"
+            aria-label={`查看「${displayName}」详情`}
+            title="查看技能详情"
+            onClick={() => setInspectSkillId(skill.id)}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m6.2 3.8 4.2 4.2-4.2 4.2" />
+            </svg>
+          </button>
         </div>
       </div>
     );
@@ -738,6 +752,19 @@ export function SkillsManagerPanel({
       <SkillPackageModal
         skill={inspectedSkill}
         busy={busy || checkingUpdates || Boolean(syncingId)}
+        enabled={inspectedSkill ? (mode === "partner" ? selectedSet.has(inspectedSkill.id) : inspectedSkill.enabled) : false}
+        enabledLabel={
+          inspectedSkill
+            ? (mode === "partner"
+              ? (selectedSet.has(inspectedSkill.id) ? "已为伙伴启用" : "未为伙伴启用")
+              : (inspectedSkill.enabled ? "已启用" : "未启用"))
+            : undefined
+        }
+        onToggleEnabled={
+          inspectedSkill
+            ? (nextEnabled) => { handleToggleSkill(inspectedSkill, nextEnabled); }
+            : undefined
+        }
         onClose={() => setInspectSkillId(null)}
         onReveal={(id) => { void handleRevealDir(id); }}
         onCheckUpdate={(id) => { void handleCheckUpdates([id]); }}
