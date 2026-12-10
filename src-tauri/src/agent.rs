@@ -1258,6 +1258,119 @@ pub(crate) async fn agent_workspace_rpc(
     result
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DroppedFilePayload {
+    name: String,
+    mime: String,
+    size: usize,
+    base64: String,
+    is_image: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_excerpt: Option<String>,
+    truncated: bool,
+}
+
+fn infer_dropped_mime(path: &std::path::Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "md" | "markdown" => "text/markdown",
+        "html" | "htm" => "text/html",
+        "xml" => "application/xml",
+        "txt" | "log" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "rs" | "go"
+        | "java" | "kt" | "swift" | "c" | "cpp" | "h" | "hpp" | "css" | "scss" | "sql"
+        | "sh" | "zsh" | "yaml" | "yml" | "toml" | "diff" | "patch" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn read_dropped_files(
+    window: WebviewWindow,
+    paths: Vec<String>,
+) -> Result<Vec<DroppedFilePayload>, String> {
+    if !matches!(
+        window.label(),
+        "launcher"
+            | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+            | crate::launcher::DESKTOP_PET_WINDOW_LABEL
+    ) {
+        return Err("当前窗口无权读取拖入文件。".into());
+    }
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limited: Vec<String> = paths.into_iter().take(MAX_ATTACHMENTS).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let mut total_bytes: usize = 0;
+        for raw in limited {
+            let path = PathBuf::from(raw.trim());
+            if !path.is_absolute() {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            let len = meta.len() as usize;
+            if len == 0 || len > MAX_CONTEXT_FILE_BYTES {
+                return Err("单个拖入文件不能超过 10 MB。".into());
+            }
+            if total_bytes.saturating_add(len) > MAX_TOTAL_ATTACHMENT_BYTES {
+                return Err("拖入文件总大小不能超过 16 MB。".into());
+            }
+            let bytes = std::fs::read(&path).map_err(|_| "无法读取拖入的文件。".to_owned())?;
+            total_bytes += bytes.len();
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().chars().take(180).collect::<String>())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "file".to_owned());
+            let mime = infer_dropped_mime(&path).to_owned();
+            let is_image = matches!(
+                mime.as_str(),
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+            );
+            let mut text_excerpt = None;
+            let mut truncated = false;
+            if !is_image && !bytes.iter().take(4096).any(|&b| b == 0) {
+                if let Ok(utf8) = std::str::from_utf8(&bytes) {
+                    const MAX_CHARS: usize = 14_000;
+                    text_excerpt = Some(utf8.chars().take(MAX_CHARS).collect());
+                    truncated = utf8.chars().count() > MAX_CHARS;
+                }
+            }
+            out.push(DroppedFilePayload {
+                name,
+                mime,
+                size: bytes.len(),
+                base64: STANDARD.encode(&bytes),
+                is_image,
+                text_excerpt,
+                truncated,
+            });
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|_| "读取拖入文件失败。".to_owned())?
+}
+
 fn web_link(raw: &str) -> Result<tauri::Url, String> {
     let invalid = || "这个链接无法打开。".to_owned();
     if raw.len() > 8192 || raw.chars().any(char::is_control) {

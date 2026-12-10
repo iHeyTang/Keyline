@@ -586,6 +586,325 @@ pub async fn extension_view_record_delete(
     .await
 }
 
+fn ensure_host_window(window: &WebviewWindow) -> Result<(), String> {
+    if matches!(
+        window.label(),
+        "launcher"
+            | "context"
+            | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+            | crate::launcher::DESKTOP_PET_WINDOW_LABEL
+    ) {
+        Ok(())
+    } else {
+        Err("当前窗口无权访问此接口。".into())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickNoteImageInput {
+    pub name: String,
+    pub mime: String,
+    pub base64: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickSavedNoteResult {
+    pub record_id: String,
+    pub uid: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickNoteSummary {
+    pub id: String,
+    pub uid: String,
+    pub title: String,
+    pub text: String,
+    pub tags: Vec<String>,
+    pub updated_at: u64,
+    pub created_at: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickClipboardItem {
+    pub id: String,
+    pub kind: String,
+    pub text: Option<String>,
+    pub width: Option<u64>,
+    pub height: Option<u64>,
+    pub created_at: u64,
+}
+
+#[tauri::command]
+pub async fn quick_save_note(
+    window: WebviewWindow,
+    title: Option<String>,
+    text: String,
+    tags: Option<Vec<String>>,
+    image: Option<QuickNoteImageInput>,
+) -> Result<QuickSavedNoteResult, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde_json::json;
+
+    ensure_host_window(&window)?;
+    let clean_text = text.trim().to_owned();
+    if clean_text.is_empty() && image.is_none() {
+        return Err("笔记内容不能为空。".into());
+    }
+    let clean_title = title
+        .map(|s| s.trim().chars().take(120).collect::<String>())
+        .filter(|s| !s.is_empty());
+    let clean_tags: Vec<String> = tags
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.trim().trim_start_matches('#').to_owned())
+        .filter(|t| !t.is_empty() && t.len() <= 48)
+        .take(8)
+        .collect();
+    let decoded_image: Option<(String, String, Vec<u8>)> = if let Some(img) = image {
+        let bytes = STANDARD
+            .decode(img.base64.trim())
+            .map_err(|_| "图片数据无效。".to_owned())?;
+        if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
+            return Err("图片超过 16 MB 上限。".into());
+        }
+        let mime = if img.mime.starts_with("image/") {
+            img.mime
+        } else {
+            "image/png".to_owned()
+        };
+        let name = if img.name.trim().is_empty() {
+            "screenshot.png".to_owned()
+        } else {
+            img.name.trim().chars().take(120).collect()
+        };
+        Some((name, mime, bytes))
+    } else {
+        None
+    };
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let uid = Uuid::new_v4().to_string();
+
+    extension_job(window.app_handle().clone(), move |app| {
+        let mut attachments_meta = Vec::new();
+        let mut blobs: Vec<(&str, &[u8])> = Vec::new();
+        if let Some((ref name, ref mime, ref bytes)) = decoded_image {
+            attachments_meta.push(json!({
+                "key": "img1",
+                "name": name,
+                "type": mime,
+            }));
+            blobs.push(("img1", bytes.as_slice()));
+        }
+        let mut meta = json!({
+            "kind": "note",
+            "uid": uid,
+            "text": clean_text,
+            "tags": clean_tags,
+            "attachments": attachments_meta,
+            "revision": 1,
+            "createdAt": now_ms,
+        });
+        if let Some(t) = clean_title {
+            meta["title"] = json!(t);
+        }
+        let record_id = create_record(app, "keyline.snippets", meta, &blobs).map_err(|err| {
+            if err.contains("扩展") || err.contains("未安装") || err.contains("停用") {
+                "请先安装并启用「笔记」扩展后再存入笔记。".to_owned()
+            } else {
+                err
+            }
+        })?;
+        Ok(QuickSavedNoteResult { record_id, uid })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn quick_list_notes(
+    window: WebviewWindow,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<QuickNoteSummary>, String> {
+    use std::collections::HashMap;
+
+    ensure_host_window(&window)?;
+    let q = query.unwrap_or_default().trim().to_lowercase();
+    let cap = limit.unwrap_or(24).clamp(1, 60);
+    extension_job(window.app_handle().clone(), move |app| {
+        let records = match list_records(app, "keyline.snippets") {
+            Ok(list) => list,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let mut latest: HashMap<String, (u64, QuickNoteSummary)> = HashMap::new();
+        for rec in records {
+            let Some(obj) = rec.metadata.as_object() else {
+                continue;
+            };
+            if obj.get("kind").and_then(Value::as_str) != Some("note") {
+                continue;
+            }
+            let Some(uid) = obj
+                .get("uid")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(text) = obj.get("text").and_then(Value::as_str) else {
+                continue;
+            };
+            let revision = obj.get("revision").and_then(Value::as_u64).unwrap_or(0);
+            let created_at = obj
+                .get("createdAt")
+                .and_then(Value::as_u64)
+                .unwrap_or(rec.created_at);
+            let title = obj
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    text.lines()
+                        .find(|l| !l.trim().is_empty())
+                        .map(|l| l.trim().chars().take(48).collect())
+                        .unwrap_or_else(|| "图片笔记".to_owned())
+                });
+            let tags: Vec<String> = obj
+                .get("tags")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let candidate = QuickNoteSummary {
+                id: rec.id,
+                uid: uid.to_owned(),
+                title,
+                text: text.to_owned(),
+                tags,
+                updated_at: rec.created_at,
+                created_at,
+            };
+            match latest.get(uid) {
+                Some((prev_rev, prev_note))
+                    if revision < *prev_rev
+                        || (revision == *prev_rev && candidate.updated_at <= prev_note.updated_at) =>
+                {
+                    continue;
+                }
+                _ => {
+                    latest.insert(uid.to_owned(), (revision, candidate));
+                }
+            }
+        }
+        let mut notes: Vec<QuickNoteSummary> = latest
+            .into_values()
+            .map(|(_, note)| note)
+            .filter(|note| {
+                if q.is_empty() {
+                    return true;
+                }
+                note.title.to_lowercase().contains(&q)
+                    || note.text.to_lowercase().contains(&q)
+                    || note.tags.iter().any(|t| t.to_lowercase().contains(&q))
+            })
+            .collect();
+        notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        notes.truncate(cap);
+        Ok(notes)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn quick_list_clipboard(
+    window: WebviewWindow,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<QuickClipboardItem>, String> {
+    ensure_host_window(&window)?;
+    let q = query.unwrap_or_default().trim().to_lowercase();
+    let cap = limit.unwrap_or(18).clamp(1, 50);
+    extension_job(window.app_handle().clone(), move |app| {
+        let records = match list_records(app, "keyline.clipboard-history") {
+            Ok(list) => list,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let mut items = Vec::new();
+        for rec in records {
+            let Some(obj) = rec.metadata.as_object() else {
+                continue;
+            };
+            let kind = obj.get("kind").and_then(Value::as_str).unwrap_or_default();
+            if kind == "clipboard.text" {
+                let Some(text) = obj.get("text").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !q.is_empty() && !text.to_lowercase().contains(&q) {
+                    continue;
+                }
+                items.push(QuickClipboardItem {
+                    id: rec.id,
+                    kind: "text".into(),
+                    text: Some(text.chars().take(6_000).collect()),
+                    width: None,
+                    height: None,
+                    created_at: rec.created_at,
+                });
+            } else if kind == "clipboard.image" {
+                let width = obj.get("width").and_then(Value::as_u64);
+                let height = obj.get("height").and_then(Value::as_u64);
+                if !q.is_empty() && !"图片 image screenshot 截图".contains(&q) {
+                    continue;
+                }
+                items.push(QuickClipboardItem {
+                    id: rec.id,
+                    kind: "image".into(),
+                    text: None,
+                    width,
+                    height,
+                    created_at: rec.created_at,
+                });
+            }
+        }
+        items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        items.truncate(cap);
+        Ok(items)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn quick_read_clipboard_image(
+    window: WebviewWindow,
+    record_id: String,
+) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    ensure_host_window(&window)?;
+    record_job(
+        window.app_handle().clone(),
+        "keyline.clipboard-history".to_owned(),
+        move |records| {
+            let bytes = records.read(&record_id, "png")?;
+            Ok(STANDARD.encode(&bytes))
+        },
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
