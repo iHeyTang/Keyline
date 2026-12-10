@@ -26,7 +26,7 @@ function document(id, body = "Use approved facts.") {
 
 test("reads Agent Skills frontmatter and protects built-ins, existing imports and preferences", (t) => {
   const skills = registry(t);
-  assert.deepEqual(skills.list().map(({ id }) => id), ["data-charts", "mermaid-diagrams"]);
+  assert.deepEqual(skills.list().map(({ id }) => id), ["data-charts", "mermaid-diagrams", "feishu-liaison"]);
   const body = "a".repeat(4095) + "😀结束";
   const added = skills.import("\uFEFF" + document("reconcile", body).replaceAll("\n", "\r\n"));
   assert.equal(added.name, "财务核对");
@@ -62,7 +62,9 @@ test("loads only the relevant enabled visual instructions and advertises other s
   const skills = registry(t);
   skills.import(document("reconcile", "private instruction reserved for activation"));
   assert.match(skillGuidance(skills.list(), "画一张季度趋势图表", true), /Active built-in skill data-charts/);
-  assert.match(skillGuidance(skills.list(), "Show a sequence diagram", false), /Active built-in skill mermaid-diagrams/);
+  const diagramPrompt = skillGuidance(skills.list(), "Show a sequence diagram", false);
+  assert.match(diagramPrompt, /Active built-in skill mermaid-diagrams/);
+  assert.doesNotMatch(diagramPrompt, /Active built-in skill feishu-liaison/);
   const quiet = skillGuidance(skills.list(), "你好", true);
   assert.match(quiet, /reconcile/);
   assert.doesNotMatch(quiet, /private instruction|Active built-in/);
@@ -196,4 +198,29 @@ test("auto-migrates legacy DB-only custom skills to disk directories and scaffol
   assert.ok(existsSync(join(managedDir, "code-reviewer", "scripts")));
   assert.ok(existsSync(join(managedDir, "code-reviewer", "references")));
   assert.ok(existsSync(join(managedDir, "code-reviewer", "assets")));
+});
+
+test("promotes a previously custom skill to built-in cleanly while preserving enabled preference", (t) => {
+  const root = tempDir(t);
+  const managedDir = join(root, "skills");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+
+  db.exec(`CREATE TABLE agent_skills (
+    id TEXT PRIMARY KEY, name TEXT, description TEXT, instructions TEXT, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
+  ) STRICT`);
+  db.prepare("INSERT INTO agent_skills (id, name, description, instructions, enabled) VALUES (?, ?, ?, ?, 0)")
+    .run("feishu-liaison", "旧自定义飞书技能", "旧简介", "旧内容");
+
+  const store = new SkillStore(db, managedDir);
+  store.initialize();
+
+  const list = store.list().filter((s) => s.id === "feishu-liaison");
+  assert.equal(list.length, 1);
+  assert.equal(list[0].source, "builtin");
+  assert.equal(list[0].name, "飞书联络与代办");
+  assert.equal(list[0].enabled, false);
+  const rawRow = db.prepare("SELECT name, description, instructions, enabled FROM agent_skills WHERE id = ?")
+    .get("feishu-liaison");
+  assert.deepEqual(rawRow, { name: null, description: null, instructions: null, enabled: 0 });
 });

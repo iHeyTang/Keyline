@@ -469,9 +469,10 @@ export function parseSkillFrontmatterPreview(
 }
 
 // The desktop bundler embeds the documents. Source-level Node tests read the same files.
+export const BUILTIN_SKILL_IDS = ["data-charts", "mermaid-diagrams", "feishu-liaison"] as const;
 declare const KEYLINE_BUILTIN_SKILLS: string[];
 const documents = typeof KEYLINE_BUILTIN_SKILLS !== "undefined" ? KEYLINE_BUILTIN_SKILLS :
-  ["data-charts", "mermaid-diagrams"].map((id) => readFileSync(new URL(`./skills/${id}/SKILL.md`, import.meta.url), "utf8"));
+  BUILTIN_SKILL_IDS.map((id) => readFileSync(new URL(`./skills/${id}/SKILL.md`, import.meta.url), "utf8"));
 const builtins = new Map(documents.map((text) => {
   const skill = parseSkill(text, "builtin");
   return [skill.id, skill] as const;
@@ -580,6 +581,17 @@ export class SkillStore {
       skill_id TEXT PRIMARY KEY,
       seeded_at INTEGER NOT NULL
     ) STRICT`);
+
+    // If a previously custom skill was promoted to a bundled built-in skill,
+    // convert its DB row to a pure preference record while preserving `enabled`.
+    const clearPromotedDoc = this.db.prepare(
+      "UPDATE agent_skills SET name = NULL, description = NULL, instructions = NULL WHERE id = ? AND instructions IS NOT NULL",
+    );
+    const deletePromotedSource = this.db.prepare("DELETE FROM agent_skill_sources WHERE skill_id = ?");
+    for (const builtinId of builtins.keys()) {
+      clearPromotedDoc.run(builtinId);
+      deletePromotedSource.run(builtinId);
+    }
 
     if (this.skillsDir) {
       mkdirSync(this.skillsDir, { recursive: true, mode: 0o700 });
@@ -1404,7 +1416,11 @@ export function skillGuidance(skills: AgentSkill[], request: string, canRead: bo
   // and less explicit requests can select the same skill through the catalog.
   for (const skill of enabled) {
     if (skill.source !== "builtin") continue;
-    const applies = skill.id === "data-charts" ? chartIntent.test(request) : diagramIntent.test(request);
+    const applies = skill.id === "data-charts"
+      ? chartIntent.test(request)
+      : skill.id === "mermaid-diagrams"
+        ? diagramIntent.test(request)
+        : false;
     if (applies) lines.push(`Active built-in skill ${skill.id} (already loaded):\n${skill.instructions}`);
   }
   return lines.join("\n");
