@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type {
@@ -9,6 +9,11 @@ import type {
   SkillUpstreamSource,
 } from "../../packages/agent/protocol";
 import { Button, Modal, Switch } from "../../packages/ui/index.js";
+import {
+  buildSkillFileTree,
+  collectAncestorDirPaths,
+  type SkillFileTreeNode,
+} from "./skill-file-tree";
 import "./skill-package.css";
 
 export interface SkillPackageInfo {
@@ -53,16 +58,8 @@ function summarizeResourceText(summary?: SkillResourceSummary, fileCount?: numbe
   }
   if (parts.length > 0) return `${fileCount ?? 1} 个文件（${parts.join(" · ")}）`;
   if ((fileCount ?? 1) > 1) return `${fileCount} 个文件`;
-  return "";
+  return "1 个文件";
 }
-
-const KIND_LABELS: Record<SkillPackageFile["kind"], string> = {
-  skill_doc: "入口",
-  script: "脚本",
-  reference: "文档",
-  asset: "资源",
-  other: "文件",
-};
 
 const ALLOWED_MARKDOWN_ELEMENTS = [
   "p", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -81,6 +78,70 @@ function errorText(err: unknown): string {
     return (err as { message: string }).message;
   }
   return "无法读取该文件内容。";
+}
+
+function TreeChevron({ expanded }: { expanded: boolean }) {
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={expanded ? "skill-pkg-tree-chevron is-expanded" : "skill-pkg-tree-chevron"}
+      aria-hidden="true"
+    >
+      <path d="M4.2 2.8 7.6 6 4.2 9.2" />
+    </svg>
+  );
+}
+
+function FolderGlyph({ expanded }: { expanded: boolean }) {
+  return expanded ? (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className="skill-pkg-tree-icon is-folder" aria-hidden="true">
+      <path d="M2 5.2A1.2 1.2 0 0 1 3.2 4h3l1.3 1.4h5.3A1.2 1.2 0 0 1 14 6.6v.6H3.3a1.1 1.1 0 0 0-1.08.9L1.7 11.4A1.2 1.2 0 0 0 2.88 12.8h10.24a1.2 1.2 0 0 0 1.18-.98l.65-3.4a1 1 0 0 0-.98-1.22H3.3" />
+    </svg>
+  ) : (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className="skill-pkg-tree-icon is-folder" aria-hidden="true">
+      <path d="M2 4.4A1.4 1.4 0 0 1 3.4 3h2.9l1.4 1.5h4.9A1.4 1.4 0 0 1 14 5.9v5.7a1.4 1.4 0 0 1-1.4 1.4H3.4A1.4 1.4 0 0 1 2 11.6V4.4Z" />
+    </svg>
+  );
+}
+
+function FileGlyph({ kind, name }: { kind: SkillPackageFile["kind"]; name: string }) {
+  if (kind === "script") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className="skill-pkg-tree-icon" aria-hidden="true">
+        <path d="M5.2 5.2 2.4 8l2.8 2.8M10.8 5.2 13.6 8l-2.8 2.8M9 3.6 7 12.4" />
+      </svg>
+    );
+  }
+  if (kind === "asset") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className="skill-pkg-tree-icon" aria-hidden="true">
+        <rect x="2.5" y="2.8" width="11" height="10.4" rx="1.6" />
+        <circle cx="6" cy="6.2" r="1" />
+        <path d="m3.3 11.4 2.9-2.8 2.1 2 1.7-1.6 2.7 2.4" />
+      </svg>
+    );
+  }
+  if (kind === "skill_doc" || kind === "reference" || isMarkdownPath(name)) {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={kind === "skill_doc" ? "skill-pkg-tree-icon is-entry" : "skill-pkg-tree-icon"} aria-hidden="true">
+        <path d="M4 2.3h5.3L12.5 5.5v8.2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.3a1 1 0 0 1 1-1Z" />
+        <path d="M9.2 2.4v3.2h3.2M5.4 8.2h5.2M5.4 10.8h3.6" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className="skill-pkg-tree-icon" aria-hidden="true">
+      <path d="M4 2.3h5.3L12.5 5.5v8.2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.3a1 1 0 0 1 1-1Z" />
+      <path d="M9.2 2.4v3.2h3.2" />
+    </svg>
+  );
 }
 
 interface SkillPackageModalProps {
@@ -133,12 +194,16 @@ export function SkillPackageModal({
     }];
   }, [skill]);
 
+  const fileTree = useMemo(() => buildSkillFileTree(files), [files]);
+  const hasAnyDir = useMemo(() => fileTree.some((node) => node.type === "dir"), [fileTree]);
+
   const primaryDocPath = useMemo(() => {
     const doc = files.find((f) => f.kind === "skill_doc");
     return doc?.relativePath ?? "SKILL.md";
   }, [files]);
 
   const [selectedPath, setSelectedPath] = useState<string>("SKILL.md");
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
   const [rawView, setRawView] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
   const [fileError, setFileError] = useState("");
@@ -147,6 +212,7 @@ export function SkillPackageModal({
   useEffect(() => {
     if (!skill) return;
     setSelectedPath(primaryDocPath);
+    setCollapsedDirs(new Set());
     setRawView(false);
     setFileError("");
     setFileContent(null);
@@ -158,7 +224,6 @@ export function SkillPackageModal({
   );
 
   const isPrimaryDoc = selectedFile?.kind === "skill_doc";
-  const hasMultipleFiles = files.length > 1;
 
   useEffect(() => {
     if (!skill || !selectedFile) return;
@@ -206,6 +271,29 @@ export function SkillPackageModal({
     }
   };
 
+  const toggleDir = (dirPath: string) => {
+    setCollapsedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(dirPath)) next.delete(dirPath);
+      else next.add(dirPath);
+      return next;
+    });
+  };
+
+  const selectFile = (relativePath: string) => {
+    setSelectedPath(relativePath);
+    setRawView(false);
+    const ancestors = collectAncestorDirPaths(relativePath);
+    if (ancestors.length > 0) {
+      setCollapsedDirs((prev) => {
+        if (!ancestors.some((dir) => prev.has(dir))) return prev;
+        const next = new Set(prev);
+        for (const dir of ancestors) next.delete(dir);
+        return next;
+      });
+    }
+  };
+
   if (!skill) return null;
 
   const canRenderMarkdown = selectedFile ? isMarkdownPath(selectedFile.relativePath) : true;
@@ -226,10 +314,66 @@ export function SkillPackageModal({
     }
   }
 
+  const renderTreeNodes = (nodes: SkillFileTreeNode[], depth: number): ReactNode => nodes.map((node) => {
+    if (node.type === "dir") {
+      const expanded = !collapsedDirs.has(node.path);
+      return (
+        <div key={`dir:${node.path}`} className="skill-pkg-tree-branch">
+          <button
+            type="button"
+            role="treeitem"
+            aria-expanded={expanded}
+            className="skill-pkg-tree-row skill-pkg-tree-dir"
+            style={{ "--tree-depth": depth } as CSSProperties}
+            onClick={() => toggleDir(node.path)}
+            title={node.path}
+          >
+            <TreeChevron expanded={expanded} />
+            <FolderGlyph expanded={expanded} />
+            <span className="skill-pkg-tree-name">{node.name}</span>
+            <span className="skill-pkg-tree-count">{node.fileCount}</span>
+          </button>
+          {expanded && (
+            <div
+              className="skill-pkg-tree-group"
+              role="group"
+              style={{ "--tree-guide-depth": depth } as CSSProperties}
+            >
+              {renderTreeNodes(node.children, depth + 1)}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const active = node.path === selectedFile?.relativePath;
+    return (
+      <button
+        key={`file:${node.path}`}
+        type="button"
+        role="treeitem"
+        aria-selected={active}
+        className={
+          active
+            ? (hasAnyDir ? "skill-pkg-tree-row skill-pkg-tree-file is-active" : "skill-pkg-tree-row skill-pkg-tree-file is-flat is-active")
+            : (hasAnyDir ? "skill-pkg-tree-row skill-pkg-tree-file" : "skill-pkg-tree-row skill-pkg-tree-file is-flat")
+        }
+        style={{ "--tree-depth": depth } as CSSProperties}
+        onClick={() => selectFile(node.path)}
+        title={node.path}
+      >
+        {hasAnyDir && <span className="skill-pkg-tree-spacer" aria-hidden="true" />}
+        <FileGlyph kind={node.file.kind} name={node.name} />
+        <span className="skill-pkg-tree-name">{node.name}</span>
+        <span className="skill-pkg-tree-size">{formatSkillFileSize(node.file.size)}</span>
+      </button>
+    );
+  });
+
   return (
     <Modal
       open
-      className={hasMultipleFiles ? "skill-pkg-modal skill-pkg-modal-wide" : "skill-pkg-modal"}
+      className="skill-pkg-modal"
       title={skill.name || skill.id}
       description={skill.description}
       onCancel={onClose}
@@ -323,36 +467,26 @@ export function SkillPackageModal({
         </div>
       )}
 
-      <div className={hasMultipleFiles ? "skill-pkg-body skill-pkg-body-split" : "skill-pkg-body"}>
-        {hasMultipleFiles && (
-          <aside className="skill-pkg-tree" aria-label="技能目录文件">
-            {files.map((file) => {
-              const active = file.relativePath === selectedFile?.relativePath;
-              return (
-                <button
-                  key={file.relativePath}
-                  type="button"
-                  className={active ? "skill-pkg-file is-active" : "skill-pkg-file"}
-                  onClick={() => {
-                    setSelectedPath(file.relativePath);
-                    setRawView(false);
-                  }}
-                  title={file.relativePath}
-                >
-                  <span className="skill-pkg-file-kind">{KIND_LABELS[file.kind]}</span>
-                  <span className="skill-pkg-file-path">{file.relativePath}</span>
-                  <span className="skill-pkg-file-size">{formatSkillFileSize(file.size)}</span>
-                </button>
-              );
-            })}
-          </aside>
-        )}
+      <div className="skill-pkg-body">
+        <aside className="skill-pkg-tree" aria-label="技能目录结构">
+          <div className="skill-pkg-tree-head">
+            <span className="skill-pkg-tree-root-label" title={skill.packageDir || skill.id}>
+              {skill.id}
+            </span>
+            <span className="skill-pkg-tree-total">{files.length} 个文件</span>
+          </div>
+          <div className="skill-pkg-tree-scroll" role="tree" aria-label={`${skill.name || skill.id} 文件树`}>
+            {renderTreeNodes(fileTree, 0)}
+          </div>
+        </aside>
 
         <section className="skill-pkg-preview" aria-label="文件内容预览">
           {selectedFile && (
             <div className="skill-pkg-preview-head">
               <div className="skill-pkg-preview-title">
-                <span className="skill-pkg-preview-path">{selectedFile.relativePath}</span>
+                <span className="skill-pkg-preview-path" title={selectedFile.relativePath}>
+                  {selectedFile.relativePath}
+                </span>
                 <span className="skill-pkg-preview-size">{formatSkillFileSize(selectedFile.size)}</span>
                 {selectedFile.executable && (
                   <span className="skill-pkg-pill">可执行</span>
