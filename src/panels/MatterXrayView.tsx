@@ -29,7 +29,7 @@ import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview"
 import { AgentComposer } from "./AgentComposer";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
-import { WorkspaceSidebar } from "./WorkspaceSidebar";
+import { WorkspaceSidebar, type SharedArtifactItem } from "./WorkspaceSidebar";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { DeskHeader } from "./DeskHeader";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
@@ -159,6 +159,7 @@ export function MatterXrayView({
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [docSidebarOpen, setDocSidebarOpen] = useState(false);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [matterDocOpenSeq, setMatterDocOpenSeq] = useState(0);
   const [expandedSubtaskId, setExpandedSubtaskId] = useState<string | null>(null);
   const [embeddedSubtasksOpen, setEmbeddedSubtasksOpen] = useState(false);
   const [taskSwitcherOpen, setTaskSwitcherOpen] = useState(false);
@@ -263,6 +264,7 @@ export function MatterXrayView({
     setTaskSwitcherOpen(false);
     setDocSidebarOpen(false);
     setActiveDocId(null);
+    setMatterDocOpenSeq(0);
     setWorkspaceFullscreen(false);
     prevEntryCountRef.current = 0;
     forceScrollBottomRef.current = false;
@@ -331,6 +333,47 @@ export function MatterXrayView({
     [xray?.artifacts, matter?.task.result?.artifacts],
   );
   const artifactsById = useMemo(() => new Map(artifacts.map((a) => [a.id, a])), [artifacts]);
+  const matterSharedArtifacts = useMemo<SharedArtifactItem[]>(() => {
+    const ownerAgent = matter?.ownerAgentId ? agentsById.get(matter.ownerAgentId) : undefined;
+    const metaById = new Map<string, { origin: "user" | "agent"; senderName?: string; timestamp?: number }>();
+    for (const ev of timeline) {
+      if (!ev.artifactIds?.length) continue;
+      const isBoss = isBossInstructionItem(ev);
+      const fromAgent = !isBoss && ev.fromAgentId ? agentsById.get(ev.fromAgentId) : undefined;
+      for (const artId of ev.artifactIds) {
+        if (!metaById.has(artId)) {
+          metaById.set(artId, {
+            origin: isBoss ? "user" : "agent",
+            senderName: isBoss ? "我" : (fromAgent?.name ?? ownerAgent?.name),
+            timestamp: ev.at,
+          });
+        }
+      }
+    }
+    for (const sub of subtasks) {
+      const subAgent = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : ownerAgent;
+      for (const art of sub.result?.artifacts ?? []) {
+        if (!metaById.has(art.id)) {
+          metaById.set(art.id, {
+            origin: "agent",
+            senderName: subAgent?.name ?? ownerAgent?.name,
+            timestamp: art.createdAt || sub.finishedAt || sub.updatedAt,
+          });
+        }
+      }
+    }
+    return artifacts
+      .map((art): SharedArtifactItem => {
+        const meta = metaById.get(art.id);
+        return {
+          artifact: art,
+          origin: meta?.origin ?? "agent",
+          senderName: meta?.senderName ?? ownerAgent?.name,
+          timestamp: meta?.timestamp ?? art.createdAt ?? matter?.task.updatedAt,
+        };
+      })
+      .sort((a, b) => (b.timestamp ?? b.artifact.createdAt) - (a.timestamp ?? a.artifact.createdAt));
+  }, [artifacts, timeline, subtasks, agentsById, matter?.ownerAgentId, matter?.task.updatedAt]);
   const runsByTask = xray?.runsByTask ?? {};
 
   const pendingDecisions = useMemo(() => {
@@ -528,7 +571,13 @@ export function MatterXrayView({
   const matterDocs = xray?.documents ?? [];
   const openMatterDoc = (doc: MatterDocument) => {
     setActiveDocId(doc.id);
-    setDocSidebarOpen(true);
+    if (embedded) {
+      setDocSidebarOpen(true);
+    } else {
+      setDocSidebarOpen(false);
+      setMatterDocOpenSeq((n) => n + 1);
+      setTaskRailVisible(true);
+    }
   };
 
   const handleCopyText = async (id: string, text: string) => {
@@ -1559,13 +1608,15 @@ export function MatterXrayView({
         )}
         actions={(
           <>
-            {(matterDocs.length > 0 || docSidebarOpen) && (
+            {matterDocs.length > 0 && (
               <Button
                 variant="glass"
-                aria-pressed={docSidebarOpen}
-                onClick={() => setDocSidebarOpen((v) => !v)}
+                onClick={() => {
+                  const target = matterDocs.find((d) => d.id === activeDocId) ?? matterDocs[0];
+                  if (target) openMatterDoc(target);
+                }}
               >
-                {docSidebarOpen ? "收起文档" : `文档 (${matterDocs.length})`}
+                文档 ({matterDocs.length})
               </Button>
             )}
             {onSaveAsPlaybook && (
@@ -1723,23 +1774,25 @@ export function MatterXrayView({
                   <WorkspaceSidebar
                     open={taskRailOpen}
                     embedded
-                    showDocsTab={false}
+                    showDocsTab
                     scope="matter"
                     taskId={matter.task.id}
-                    contextLabel="任务工作区"
+                    contextLabel="任务文件"
                     artifacts={artifacts}
+                    sharedArtifacts={matterSharedArtifacts}
                     documents={matterDocs}
                     activeDocId={activeDocId}
+                    docOpenSeq={matterDocOpenSeq}
                     agentsById={agentsById}
                     defaultChannelId={matter.task.channelId}
                     defaultRootTaskId={matter.task.id}
-                    refreshToken={`${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${workspaceRefreshSeq}`}
+                    refreshToken={`${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${matterDocs.length}:${workspaceRefreshSeq}`}
                     fullscreen={false}
                     onToggleFullscreen={() => setWorkspaceFullscreen(true)}
                     onSelectDoc={(docId) => {
                       setActiveDocId(docId);
-                      setDocSidebarOpen(true);
                     }}
+                    onRefreshShared={() => onRefresh(matter.task.id)}
                     onDocumentChanged={(saved) => {
                       setActiveDocId(saved.id);
                       onRefresh(matter.task.id);
@@ -1754,23 +1807,26 @@ export function MatterXrayView({
 
             {workspaceFullscreen && (
               <WorkspaceSidebar
-                showDocsTab={matterDocs.length > 0}
+                showDocsTab
                 scope="matter"
                 taskId={matter.task.id}
                 contextLabel={matter.task.title}
                 artifacts={artifacts}
+                sharedArtifacts={matterSharedArtifacts}
                 documents={matterDocs}
                 activeDocId={activeDocId}
+                docOpenSeq={matterDocOpenSeq}
                 agentsById={agentsById}
                 defaultChannelId={matter.task.channelId}
                 defaultRootTaskId={matter.task.id}
-                refreshToken={`${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${workspaceRefreshSeq}`}
+                refreshToken={`${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${matterDocs.length}:${workspaceRefreshSeq}`}
                 headerSlot={taskWsHeaderSlotEl}
                 fullscreen
                 onToggleFullscreen={() => setWorkspaceFullscreen(false)}
                 onSelectDoc={(docId) => {
                   setActiveDocId(docId);
                 }}
+                onRefreshShared={() => onRefresh(matter.task.id)}
                 onDocumentChanged={(saved) => {
                   setActiveDocId(saved.id);
                   onRefresh(matter.task.id);
