@@ -417,6 +417,26 @@ export function Launcher() {
       consumePendingScreenshot();
       requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     };
+    let overviewTimer: number | null = null;
+    let lastOverviewSyncAt = 0;
+    const scheduleOverviewRefresh = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      const elapsed = now - lastOverviewSyncAt;
+      if (elapsed >= 350 && overviewTimer === null) {
+        lastOverviewSyncAt = now;
+        void refreshOverview();
+        return;
+      }
+      if (overviewTimer === null) {
+        overviewTimer = window.setTimeout(() => {
+          overviewTimer = null;
+          if (!mounted || document.hidden) return;
+          lastOverviewSyncAt = Date.now();
+          void refreshOverview();
+        }, Math.max(150, 350 - elapsed));
+      }
+    };
     const keep = (fn: UnlistenFn) => (mounted ? listeners.push(fn) : fn());
     void Promise.all([
       listen("panel-opened", resetBar).then(keep),
@@ -425,6 +445,7 @@ export function Launcher() {
         animateResizeReadyRef.current = false;
         lastTargetHeightRef.current = null;
         setResumeSyncNonce((n) => n + 1);
+        void refreshOverview();
         requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
       }).then(keep),
       listen<{ name: string; mimeType: string; base64: string }>("launcher-screenshot-captured", ({ payload }) => {
@@ -437,7 +458,7 @@ export function Launcher() {
         setFeedback(null);
         requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
       }).then(keep),
-      listen("agent-event", () => { void refreshOverview(); }).then(keep),
+      listen("agent-event", scheduleOverviewRefresh).then(keep),
       listen<QuickStreamEvent>("quick-stream", ({ payload }) => {
         if (!mounted || !payload?.streamId || payload.streamId !== activeStreamIdRef.current) return;
         if (payload.type === "delta" && typeof payload.text === "string") {
@@ -478,6 +499,10 @@ export function Launcher() {
     }).catch(() => {});
     return () => {
       mounted = false;
+      if (overviewTimer !== null) {
+        window.clearTimeout(overviewTimer);
+        overviewTimer = null;
+      }
       abortQuickPeekStream();
       listeners.forEach((fn) => fn());
     };

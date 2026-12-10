@@ -547,6 +547,7 @@ export function WorkspaceSidebar({
     overrideRootKey?: string;
     overrideSubpath?: string;
     overrideShowHidden?: boolean;
+    silent?: boolean;
   }) => {
     if (scope === "agent" && !agentId) return;
     if (scope === "matter" && !taskId) return;
@@ -576,21 +577,44 @@ export function WorkspaceSidebar({
       if (effectiveSubpath) {
         setSubpath("");
         setError("");
-        void loadFiles({ overrideRootKey: effectiveRootKey, overrideSubpath: "", overrideShowHidden: effectiveShowHidden });
+        void loadFiles({
+          overrideRootKey: effectiveRootKey,
+          overrideSubpath: "",
+          overrideShowHidden: effectiveShowHidden,
+          silent: opts?.silent,
+        });
         return;
       }
-      setError(errorText(failure, "读取工作区文件失败。"));
+      if (!opts?.silent) {
+        setError(errorText(failure, "读取工作区文件失败。"));
+      }
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
   }, [scope, agentId, taskId, rootKey, subpath, showHidden]);
+
+  const fileFilterRef = useRef(fileFilter);
+  fileFilterRef.current = fileFilter;
+  const lastLoadFilesRef = useRef(loadFiles);
+  const lastRefreshTokenRef = useRef(refreshToken);
 
   useEffect(() => {
     if (!open) {
       setRootMenuOpen(false);
       return;
     }
-    void loadFiles();
+    const tokenOnlyChange = lastLoadFilesRef.current === loadFiles && lastRefreshTokenRef.current !== refreshToken;
+    lastLoadFilesRef.current = loadFiles;
+    lastRefreshTokenRef.current = refreshToken;
+    const silent = fileFilterRef.current !== "local";
+    if (!tokenOnlyChange) {
+      void loadFiles({ silent });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void loadFiles({ silent: fileFilterRef.current !== "local" });
+    }, 200);
+    return () => window.clearTimeout(timer);
   }, [open, loadFiles, refreshToken]);
 
   const effectiveRootKey = listing?.rootKey ?? rootKey;
@@ -700,12 +724,14 @@ export function WorkspaceSidebar({
     userPickedFileFilterRef.current = true;
     setFileFilter(next);
     setInlineDocCreate(false);
+    setError("");
     if (next === "local") {
       setInlineSharedOpen(false);
+      void loadFiles({ silent: false });
     } else {
       setInlineFileOpen(false);
     }
-  }, []);
+  }, [loadFiles]);
 
   const startInlineDocCreate = useCallback(() => {
     userPickedFileFilterRef.current = true;
