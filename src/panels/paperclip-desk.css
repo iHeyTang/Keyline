@@ -12168,3 +12168,50 @@ button.pp-list-row[aria-selected="true"],
   font-size: 12px;
   color: var(--keyline-text-secondary);
 }
+
+
+/* Partner Memory Tab inside Right Workspace Sidebar */
+.pp-ws-memory-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px 14px;
+  overflow: hidden;
+}
+
+.pp-memory-panel[data-sidebar] {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pp-memory-panel[data-sidebar] .pp-memory-toolbar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.pp-memory-panel[data-sidebar] .pp-memory-toolbar-right {
+  width: 100%;
+  min-width: 0;
+  justify-content: space-between;
+}
+
+.pp-memory-panel[data-sidebar] .pp-memory-search {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.pp-memory-panel[data-sidebar] .pp-memory-key-input {
+  width: 100%;
+}
+
+.pp-memory-panel[data-sidebar] .pp-memory-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}

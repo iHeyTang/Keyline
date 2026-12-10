@@ -49,9 +49,13 @@ function autoMemoryKey(value: string): string {
 export function PartnerMemoryPanel({
   agent,
   compact = false,
+  sidebar = false,
+  refreshKey = 0,
 }: {
   agent?: Pick<AgentProfile, "id" | "name" | "memoryMode"> | null;
   compact?: boolean;
+  sidebar?: boolean;
+  refreshKey?: number;
 }) {
   const [memories, setMemories] = useState<Memory[]>([]);
   const [loading, setLoading] = useState(true);
@@ -84,7 +88,7 @@ export function PartnerMemoryPanel({
 
   useEffect(() => {
     void loadMemories();
-  }, [loadMemories, agent?.id]);
+  }, [loadMemories, agent?.id, refreshKey]);
 
   // Filter to memories relevant to this partner (its own + global if readable, plus other scopes on demand)
   const scopedMemories = useMemo(() => {
@@ -168,7 +172,11 @@ export function PartnerMemoryPanel({
   };
 
   return (
-    <div className="pp-memory-panel" data-compact={compact || undefined}>
+    <div
+      className="pp-memory-panel"
+      data-compact={compact || undefined}
+      data-sidebar={sidebar || undefined}
+    >
       <div className="pp-memory-toolbar">
         <div className="pp-memory-filters" role="tablist" aria-label="按记忆范围筛选">
           {([

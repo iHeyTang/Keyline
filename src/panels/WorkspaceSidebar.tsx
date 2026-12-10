@@ -18,8 +18,9 @@ import {
 } from "./artifact-preview-model";
 import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
 import { MATTER_PHASE_META } from "./PaperclipViews";
+import { PartnerMemoryPanel } from "./PartnerMemoryPanel";
 
-export type WorkspaceSidebarTab = "files" | "tasks" | "artifacts" | "docs";
+export type WorkspaceSidebarTab = "files" | "tasks" | "artifacts" | "docs" | "memory";
 
 export interface WorkspaceSidebarProps {
   scope: "agent" | "matter";
@@ -42,6 +43,7 @@ export interface WorkspaceSidebarProps {
   embedded?: boolean;
   showTasksTab?: boolean;
   showDocsTab?: boolean;
+  showMemoryTab?: boolean;
   matters?: MatterSummary[];
   activeTaskId?: string | null;
   taskOpenSeq?: number;
@@ -194,6 +196,7 @@ export function WorkspaceSidebar({
   embedded = false,
   showTasksTab = false,
   showDocsTab = true,
+  showMemoryTab,
   matters = [],
   activeTaskId,
   taskOpenSeq,
@@ -236,6 +239,9 @@ export function WorkspaceSidebar({
   const [taskRoleFilter, setTaskRoleFilter] = useState<"all" | "owner" | "participant">("all");
   const [savingArtifactId, setSavingArtifactId] = useState<string | null>(null);
   const [draggingResize, setDraggingResize] = useState(false);
+  const [memoryRefreshSeq, setMemoryRefreshSeq] = useState(0);
+  const currentAgent = agentId ? agentsById.get(agentId) : undefined;
+  const hasMemoryTab = (showMemoryTab ?? (scope === "agent")) && Boolean(currentAgent);
 
   const selectedTaskId = activeTaskId !== undefined ? activeTaskId : uncontrolledTaskId;
   const setSelectedTaskId = useCallback((nextId: string | null) => {
@@ -650,6 +656,17 @@ export function WorkspaceSidebar({
             )}
           </button>
         )}
+        {hasMemoryTab && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "memory"}
+            className="pp-ws-tab"
+            onClick={() => setTab("memory")}
+          >
+            <span>记忆</span>
+          </button>
+        )}
       </div>
 
       {usesExternalHeader && (
@@ -662,16 +679,18 @@ export function WorkspaceSidebar({
             {...props}
             type="button"
             className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            aria-label={tab === "tasks" ? "刷新任务列表" : "刷新工作区"}
+            aria-label={tab === "tasks" ? "刷新任务列表" : tab === "memory" ? "刷新伙伴记忆" : "刷新工作区"}
             onClick={() => {
               if (tab === "tasks" && onRefreshTasks) {
                 onRefreshTasks();
+              } else if (tab === "memory") {
+                setMemoryRefreshSeq((n) => n + 1);
               } else {
                 void loadFiles();
               }
             }}
           >
-            <RefreshGlyph spinning={tab !== "tasks" && loading} />
+            <RefreshGlyph spinning={tab !== "tasks" && tab !== "memory" && loading} />
           </button>
         )} />
         <Tooltip content="在访达中打开" placement="down" renderAnchor={(props) => (
@@ -1284,6 +1303,17 @@ export function WorkspaceSidebar({
             onSelectDoc={onSelectDoc}
             onDocumentChanged={onDocumentChanged}
             onOpenLink={onOpenLink}
+          />
+        </div>
+      )}
+
+      {hasMemoryTab && currentAgent && tab === "memory" && (
+        <div className="pp-ws-memory-wrap">
+          <PartnerMemoryPanel
+            agent={currentAgent}
+            compact
+            sidebar
+            refreshKey={memoryRefreshSeq}
           />
         </div>
       )}

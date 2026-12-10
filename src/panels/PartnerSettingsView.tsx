@@ -24,7 +24,6 @@ import {
 } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
-import { PartnerMemoryPanel } from "./PartnerMemoryPanel";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import {
   isExternalRuntimeProvider,
@@ -352,7 +351,7 @@ const SETTING_NAV_GROUPS: ReadonlyArray<{
       { id: "general", label: "基本与引擎", subtitle: "设置伙伴名称、角色定位、职责简介以及所用的执行引擎与模型" },
       { id: "appearance", label: "伙伴形象", subtitle: "用 Mofli 定制伙伴的轮廓、材质、饰品与互动表现，并支持 Studio 配置导入导出" },
       { id: "skills", label: "技能", subtitle: "从共享技能库按需启用 Skills，运行时自动同步到工作区 .agents/skills/" },
-      { id: "workspace", label: "工作区与记忆", subtitle: "控制本地文件隔离边界、默认工作目录，并管理 TA 记住的长期偏好" },
+      { id: "workspace", label: "工作区与记忆", subtitle: "控制本地文件隔离边界、记忆读写策略与默认工作目录" },
     ],
   },
   {
@@ -2044,10 +2043,6 @@ export function PartnerSettingsView({
                       )}
                     </div>
                   </div>
-
-                  {!creating && selectedAgent && (
-                    <PartnerMemoryPanel agent={selectedAgent} />
-                  )}
                 </div>
                 );
               })()}
