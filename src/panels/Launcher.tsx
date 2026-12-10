@@ -138,8 +138,8 @@ interface HighlightMetrics {
 const MAX_ATTACHMENTS = 6;
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 const COMPACT_HEIGHT = 110;
-const SINGLE_IMAGE_EXTRA_HEIGHT = 92;
-const MULTI_FILES_EXTRA_HEIGHT = 86;
+const SINGLE_IMAGE_EXTRA_HEIGHT = 40;
+const MULTI_FILES_EXTRA_HEIGHT = 76;
 const QUICK_PEEK_EXTRA_HEIGHT = 276;
 const PLAYBOOK_VARS_EXTRA_HEIGHT = 188;
 const MAX_EXPANDED_HEIGHT = 472;
@@ -231,6 +231,7 @@ export function Launcher() {
     permissionKind?: SystemPermissionKind;
   } | null>(null);
   const [quickPeek, setQuickPeek] = useState<QuickPeekState | null>(null);
+  const [footerRevealedByTab, setFooterRevealedByTab] = useState(false);
   const [pendingPlaybookVars, setPendingPlaybookVars] = useState<{
     playbook: QuickAction;
     vars: string[];
@@ -382,6 +383,7 @@ export function Launcher() {
         .then((shot) => {
           if (!mounted || !shot?.base64) return;
           setAttachments([shotToAttachment(shot)]);
+          setFooterRevealedByTab(false);
           setQuickPeek(null);
           setFeedback(null);
           requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
@@ -402,6 +404,7 @@ export function Launcher() {
       setManualPickerOpen(false);
       setPendingPlaybookVars(null);
       setQuickPeek(null);
+      setFooterRevealedByTab(false);
       setDragActive(false);
       setMentionIdx(0);
       setPlaybookIdx(0);
@@ -420,6 +423,7 @@ export function Launcher() {
         void invoke("take_pending_screenshot").catch(() => {});
         abortQuickPeekStream();
         setAttachments([shotToAttachment(payload)]);
+        setFooterRevealedByTab(false);
         setQuickPeek(null);
         setFeedback(null);
         requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
@@ -592,7 +596,7 @@ export function Launcher() {
       return [
         { id: "ocr", label: "提取文字", actionId: "ocr_image", kind: "peek" },
         { id: "translate-img", label: "翻译图文", actionId: "translate_image", kind: "peek" },
-        { id: "explain-img", label: "解释报错/界面", actionId: "explain_image", kind: "peek" },
+        { id: "explain-img", label: "解释界面", actionId: "explain_image", kind: "peek" },
         { id: "save-note", label: "存入笔记", actionId: "save_note", kind: "save_note" },
       ];
     }
@@ -641,13 +645,25 @@ export function Launcher() {
 
   // Animate native macOS window height smoothly on expand/collapse
   const singleImageAttachment = attachments.length === 1 && attachments[0]!.isImage ? attachments[0]! : null;
+  const isCleanScreenshotMode = Boolean(
+    singleImageAttachment
+    && singleImageAttachment.source === "screenshot"
+    && !text.trim()
+    && !quickPeek
+    && !renderedDrawer
+    && !pendingPlaybookVars
+    && !feedback
+    && !footerRevealedByTab
+    && !manualPickerOpen
+    && !selectedTarget.label,
+  );
   useEffect(() => {
     if (!isTauri()) return;
-    const attachExtra = attachments.length === 0
+    const attachExtra = attachments.length === 0 || isCleanScreenshotMode
       ? 0
       : singleImageAttachment
-        ? (quickPeek ? 56 : SINGLE_IMAGE_EXTRA_HEIGHT)
-        : (quickPeek ? 48 : MULTI_FILES_EXTRA_HEIGHT);
+        ? (quickPeek ? 36 : SINGLE_IMAGE_EXTRA_HEIGHT)
+        : (quickPeek ? 40 : MULTI_FILES_EXTRA_HEIGHT);
     const baseHeight = COMPACT_HEIGHT + attachExtra;
     let targetHeight = baseHeight;
     if (pendingPlaybookVars) {
@@ -673,6 +689,7 @@ export function Launcher() {
     void invoke("resize_launcher", { width, height: targetHeight, animate: shouldAnimate }).catch(() => {});
   }, [
     attachments.length,
+    isCleanScreenshotMode,
     mentionOptions.length,
     pendingPlaybookVars,
     pickerOpen,
@@ -1339,6 +1356,7 @@ export function Launcher() {
     }
     if (event.key === "Tab") {
       event.preventDefault();
+      setFooterRevealedByTab(true);
       setMode((m) => (m === "task" ? "peek" : m === "peek" ? "chat" : "task"));
       return;
     }
@@ -1366,15 +1384,17 @@ export function Launcher() {
 
   const placeholder = quickPeek
     ? "继续追问一句，或按 Esc 收起快答…"
-    : attachments.length > 0
-      ? "补充说明，或直接点下方快捷芯片一键处理…"
-      : selectedTarget.label
-        ? `给 ${selectedTarget.label} ${mode === "task" ? "交代任务" : mode === "peek" ? "原地快问" : "发消息"}…`
-        : mode === "peek"
-          ? "快速提问（不切窗秒答），输入 / 用常用流程…"
-          : mode === "task"
-            ? "交代任务，输入 @ 选伙伴、/ 用流程，或拖入文件…"
-            : `给 ${displayAgent?.name ?? "伙伴"} 发消息，输入 @ 选伙伴或 / 用流程…`;
+    : singleImageAttachment?.source === "screenshot"
+      ? "问这张截图，或按 Esc 直接粘贴…"
+      : attachments.length > 0
+        ? "输入指令，或直接点击下方快捷处理…"
+        : selectedTarget.label
+          ? `给 ${selectedTarget.label} ${mode === "task" ? "交代任务" : mode === "peek" ? "原地快问" : "发消息"}…`
+          : mode === "peek"
+            ? "快速提问（不切窗秒答），输入 / 用常用流程…"
+            : mode === "task"
+              ? "交代任务，输入 @ 选伙伴、/ 用流程，或拖入文件…"
+              : `给 ${displayAgent?.name ?? "伙伴"} 发消息，输入 @ 选伙伴或 / 用流程…`;
 
   return (
     <main
@@ -1500,81 +1520,107 @@ export function Launcher() {
         </div>
       </div>
 
-      {/* Attachment bar (Single Image or Multi-file Strip) + Zero-Typing Quick Chips */}
+      {/* Unified Minimal Screenshot / Attachment Strip */}
       {attachments.length > 0 && (
-        <div className="dispatch-attach-region">
+        <div className="dispatch-attach-region" data-clean-shot={isCleanScreenshotMode || undefined}>
           {singleImageAttachment ? (
-            <div className="dispatch-attachment-bar" data-state="open">
-              <div className="dispatch-attachment-thumb">
-                {singleImageAttachment.previewUrl
-                  ? <img src={singleImageAttachment.previewUrl} alt="" draggable={false} />
-                  : <span>图</span>}
-              </div>
-              <div className="dispatch-attachment-meta">
-                <span className="dispatch-attachment-name">{singleImageAttachment.name}</span>
-                <span className="dispatch-attachment-hint">
-                  {singleImageAttachment.source === "screenshot"
-                    ? "已写入剪贴板 · 点下方芯片零打字直办，或按 Esc 粘贴"
-                    : "已附带图片 · 可点下方芯片快办，或直接回车发送"}
-                </span>
-              </div>
-              <button
-                type="button"
-                className="dispatch-attachment-remove"
-                title="移除图片 (Backspace)"
-                aria-label="移除图片"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setAttachments([]);
-                  requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
-                }}
+            <div className="dispatch-shot-strip">
+              <div
+                className="dispatch-shot-pill"
+                title={singleImageAttachment.source === "screenshot"
+                  ? "截图已写入剪贴板 · 按 Esc 可直接粘贴，按 Backspace 移除"
+                  : `${singleImageAttachment.name} · 按 Backspace 移除`}
               >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                  <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
-                </svg>
-              </button>
+                <span className="dispatch-shot-thumb">
+                  {singleImageAttachment.previewUrl
+                    ? <img src={singleImageAttachment.previewUrl} alt="" draggable={false} />
+                    : <span>图</span>}
+                </span>
+                <span className="dispatch-shot-label">
+                  {singleImageAttachment.source === "screenshot" ? "截图" : "图片"}
+                </span>
+                <button
+                  type="button"
+                  className="dispatch-shot-rm"
+                  title="移除图片 (Backspace)"
+                  aria-label="移除图片"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setAttachments([]);
+                    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+
+              {attachmentChips.length > 0 && (
+                <>
+                  <span className="dispatch-shot-sep" aria-hidden="true" />
+                  <div className="dispatch-zero-chips is-inline" role="toolbar" aria-label="快捷直办">
+                    {attachmentChips.map((chip, idx) => (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        className="dispatch-zero-chip"
+                        disabled={busy}
+                        title={`${chip.label} (${mac ? `⌘${idx + 1}` : `Ctrl+${idx + 1}`})`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => { void triggerAttachmentChip(chip); }}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {isCleanScreenshotMode && (
+                <span className="dispatch-shot-copied" aria-hidden="true">已复制</span>
+              )}
             </div>
           ) : (
-            <div className="dispatch-files-strip" role="list" aria-label="已附带文件">
-              {attachments.map((att) => (
-                <div key={att.id} className="dispatch-file-chip" role="listitem">
-                  {att.previewUrl ? (
-                    <img className="dispatch-file-chip-thumb" src={att.previewUrl} alt="" draggable={false} />
-                  ) : (
-                    <span className="dispatch-file-chip-glyph" aria-hidden="true">📄</span>
-                  )}
-                  <span className="dispatch-file-chip-name" title={att.name}>{att.name}</span>
-                  <span className="dispatch-file-chip-size">{formatBytesCompact(att.size)}</span>
-                  <button
-                    type="button"
-                    className="dispatch-file-chip-rm"
-                    aria-label={`移除 ${att.name}`}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
-                  >
-                    ×
-                  </button>
+            <>
+              <div className="dispatch-files-strip" role="list" aria-label="已附带文件">
+                {attachments.map((att) => (
+                  <div key={att.id} className="dispatch-file-chip" role="listitem">
+                    {att.previewUrl ? (
+                      <img className="dispatch-file-chip-thumb" src={att.previewUrl} alt="" draggable={false} />
+                    ) : (
+                      <span className="dispatch-file-chip-glyph" aria-hidden="true">📄</span>
+                    )}
+                    <span className="dispatch-file-chip-name" title={att.name}>{att.name}</span>
+                    <span className="dispatch-file-chip-size">{formatBytesCompact(att.size)}</span>
+                    <button
+                      type="button"
+                      className="dispatch-file-chip-rm"
+                      aria-label={`移除 ${att.name}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {attachmentChips.length > 0 && (
+                <div className="dispatch-zero-chips" role="toolbar" aria-label="快捷直办">
+                  {attachmentChips.map((chip, idx) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      className="dispatch-zero-chip"
+                      disabled={busy}
+                      title={`${chip.label} (${mac ? `⌘${idx + 1}` : `Ctrl+${idx + 1}`})`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { void triggerAttachmentChip(chip); }}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
                 </div>
-              ))}
-            </div>
-          )}
-
-          {attachmentChips.length > 0 && (
-            <div className="dispatch-zero-chips" role="toolbar" aria-label="快捷直办">
-              {attachmentChips.map((chip, idx) => (
-                <button
-                  key={chip.id}
-                  type="button"
-                  className="dispatch-zero-chip"
-                  disabled={busy}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => { void triggerAttachmentChip(chip); }}
-                >
-                  <span>{chip.label}</span>
-                  <kbd className="dispatch-zero-kbd">{mac ? `⌘${idx + 1}` : `^${idx + 1}`}</kbd>
-                </button>
-              ))}
-            </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -1849,11 +1895,13 @@ export function Launcher() {
         </div>
       )}
 
+      {!isCleanScreenshotMode && (
       <footer className="dispatch-footer launcher-status-bar">
         <div className="dispatch-footer-left">
           <div
             className="dispatch-mode-tabs"
             role="tablist"
+            title="按 Tab 切换模式"
             aria-label="派发方式（按 Tab 切换）"
             onMouseDown={(e) => e.preventDefault()}
           >
@@ -1886,7 +1934,6 @@ export function Launcher() {
               立即对话
             </button>
           </div>
-          <kbd className="dispatch-kbd" aria-hidden="true">Tab</kbd>
           {feedback && (feedback.permissionKind || detectSystemPermissionFromMessage(feedback.text)) ? (
             <PermissionPromptBanner
               variant="compact"
@@ -1934,6 +1981,7 @@ export function Launcher() {
           </button>
         </div>
       </footer>
+      )}
     </main>
   );
 }
