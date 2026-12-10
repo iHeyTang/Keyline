@@ -974,10 +974,32 @@ export class AgentStore {
       ...(row.assigneeAgentId ? { assigneeAgentId: row.assigneeAgentId } : {}),
     }));
 
+    const collaboratorSet = new Set<string>(
+      (enriched.collaboratorIds ?? []).filter((id) => Boolean(id) && id !== ownerAgentId),
+    );
+    const childParticipants = this.db.prepare(`SELECT assignee_agent_id AS assigneeAgentId, reviewer_agent_id AS reviewerAgentId
+      FROM background_tasks
+      WHERE root_task_id = ? AND id != ?`).all(task.id, task.id) as {
+      assigneeAgentId: string | null; reviewerAgentId: string | null;
+    }[];
+    for (const row of childParticipants) {
+      if (row.assigneeAgentId && row.assigneeAgentId !== ownerAgentId) collaboratorSet.add(row.assigneeAgentId);
+      if (row.reviewerAgentId && row.reviewerAgentId !== ownerAgentId) collaboratorSet.add(row.reviewerAgentId);
+    }
+    const mailParticipants = this.db.prepare(`SELECT from_agent_id AS fromAgentId, to_agent_id AS toAgentId
+      FROM agent_mailbox
+      WHERE root_task_id = ?`).all(task.id) as {
+      fromAgentId: string | null; toAgentId: string | null;
+    }[];
+    for (const row of mailParticipants) {
+      if (row.fromAgentId && row.fromAgentId !== ownerAgentId) collaboratorSet.add(row.fromAgentId);
+      if (row.toAgentId && row.toAgentId !== ownerAgentId) collaboratorSet.add(row.toAgentId);
+    }
+
     return {
       task: enriched,
       ownerAgentId,
-      collaboratorIds: enriched.collaboratorIds ?? [],
+      collaboratorIds: [...collaboratorSet],
       matterPhase: pendingDecisionCount > 0 && matterPhase !== "completed" && matterPhase !== "cancelled"
         ? "needs_boss" : matterPhase,
       progressDone,

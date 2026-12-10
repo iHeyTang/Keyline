@@ -2,21 +2,24 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   useCallback, useEffect, useMemo, useRef, useState,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/tooltip.css";
 import type {
-  AgentProfile, Artifact, MatterDocument, WorkspaceFileEntry, WorkspaceFilesListing,
+  AgentProfile, Artifact, MatterDocument, MatterSummary, WorkspaceFileEntry, WorkspaceFilesListing,
 } from "../../packages/agent/protocol.ts";
+import { selectAgentMatters } from "../shared/agent-matters";
 import { AgentArtifactPreview, FileTypeIcon, WorkspaceFilePreview } from "./AgentArtifactPreview";
 import type { WorkspaceFileTarget } from "./agent-image";
 import {
   detectArtifactPreviewKind, formatArtifactDetails, formatArtifactSize,
 } from "./artifact-preview-model";
 import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
+import { MATTER_PHASE_META } from "./PaperclipViews";
 
-export type WorkspaceSidebarTab = "files" | "artifacts" | "docs";
+export type WorkspaceSidebarTab = "files" | "tasks" | "artifacts" | "docs";
 
 export interface WorkspaceSidebarProps {
   scope: "agent" | "matter";
@@ -37,7 +40,15 @@ export interface WorkspaceSidebarProps {
   /** Whether the sidebar drawer is currently open (kept mounted while false for smooth collapse animation). */
   open?: boolean;
   embedded?: boolean;
+  showTasksTab?: boolean;
   showDocsTab?: boolean;
+  matters?: MatterSummary[];
+  activeTaskId?: string | null;
+  taskOpenSeq?: number;
+  onSelectTask?: (taskId: string | null) => void;
+  onRefreshTasks?: () => void;
+  onCreateTask?: (assigneeId?: string) => void;
+  renderTaskDetail?: (taskId: string, opts: { compact: boolean; onBack?: () => void }) => ReactNode;
   width?: number;
   minWidth?: number;
   maxWidth?: number;
@@ -174,7 +185,15 @@ export function WorkspaceSidebar({
   headerSlot,
   open = true,
   embedded = false,
+  showTasksTab = false,
   showDocsTab = true,
+  matters = [],
+  activeTaskId,
+  taskOpenSeq,
+  onSelectTask,
+  onRefreshTasks,
+  onCreateTask,
+  renderTaskDetail,
   width,
   minWidth = 280,
   maxWidth,
@@ -203,11 +222,42 @@ export function WorkspaceSidebar({
   const [error, setError] = useState("");
   const [inlineFileOpen, setInlineFileOpen] = useState(false);
   const [inlineArtifactOpen, setInlineArtifactOpen] = useState(false);
+  const [inlineTaskOpen, setInlineTaskOpen] = useState(() => Boolean(activeTaskId && (controlledTab ?? "files") === "tasks"));
   const [selectedFileTarget, setSelectedFileTarget] = useState<WorkspaceFileTarget | null>(null);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
+  const [uncontrolledTaskId, setUncontrolledTaskId] = useState<string | null>(null);
+  const [taskRoleFilter, setTaskRoleFilter] = useState<"all" | "owner" | "participant">("all");
   const [savingArtifactId, setSavingArtifactId] = useState<string | null>(null);
   const [draggingResize, setDraggingResize] = useState(false);
   const [panelWidth, setPanelWidth] = useState<number>(width ?? 340);
+
+  const selectedTaskId = activeTaskId !== undefined ? activeTaskId : uncontrolledTaskId;
+  const setSelectedTaskId = useCallback((nextId: string | null) => {
+    if (onSelectTask) onSelectTask(nextId);
+    else setUncontrolledTaskId(nextId);
+  }, [onSelectTask]);
+
+  const agentMatters = useMemo(
+    () => (showTasksTab ? selectAgentMatters(matters, agentId) : []),
+    [showTasksTab, matters, agentId],
+  );
+  const ownerMatterCount = useMemo(
+    () => agentMatters.filter((item) => item.role === "owner").length,
+    [agentMatters],
+  );
+  const participantMatterCount = agentMatters.length - ownerMatterCount;
+  const filteredAgentMatters = useMemo(() => {
+    if (taskRoleFilter === "all") return agentMatters;
+    return agentMatters.filter((item) => item.role === taskRoleFilter);
+  }, [agentMatters, taskRoleFilter]);
+
+  useEffect(() => {
+    if (taskRoleFilter === "owner" && ownerMatterCount === 0) {
+      setTaskRoleFilter("all");
+    } else if (taskRoleFilter === "participant" && participantMatterCount === 0) {
+      setTaskRoleFilter("all");
+    }
+  }, [taskRoleFilter, ownerMatterCount, participantMatterCount]);
 
   const asideRef = useRef<HTMLElement>(null);
   const rootMenuRef = useRef<HTMLDivElement>(null);
@@ -264,6 +314,12 @@ export function WorkspaceSidebar({
         setInlineFileOpen(false);
         return;
       }
+      if (!isSplitView && tab === "tasks" && inlineTaskOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setInlineTaskOpen(false);
+        return;
+      }
       if (!isSplitView && tab === "artifacts" && inlineArtifactOpen) {
         e.preventDefault();
         e.stopPropagation();
@@ -272,7 +328,7 @@ export function WorkspaceSidebar({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, fullscreen, onToggleFullscreen, rootMenuOpen, isSplitView, tab, inlineFileOpen, inlineArtifactOpen]);
+  }, [open, fullscreen, onToggleFullscreen, rootMenuOpen, isSplitView, tab, inlineFileOpen, inlineTaskOpen, inlineArtifactOpen]);
 
   const targetIdentity = `${scope}:${agentId ?? ""}:${taskId ?? ""}`;
   const prevTargetRef = useRef(targetIdentity);
@@ -287,10 +343,24 @@ export function WorkspaceSidebar({
       setListing(null);
       setSelectedFileTarget(null);
       setSelectedArtifactId(null);
+      setUncontrolledTaskId(null);
+      setTaskRoleFilter("all");
       setInlineFileOpen(false);
       setInlineArtifactOpen(false);
+      setInlineTaskOpen(false);
     }
   }, [targetIdentity]);
+
+  const prevTaskOpenSeqRef = useRef(taskOpenSeq ?? 0);
+  useEffect(() => {
+    const seq = taskOpenSeq ?? 0;
+    if (seq !== prevTaskOpenSeqRef.current) {
+      prevTaskOpenSeqRef.current = seq;
+      if (activeTaskId) {
+        setInlineTaskOpen(true);
+      }
+    }
+  }, [taskOpenSeq, activeTaskId]);
 
   const loadFiles = useCallback(async (opts?: {
     overrideRootKey?: string;
@@ -383,6 +453,27 @@ export function WorkspaceSidebar({
     () => artifacts.find((a) => a.id === selectedArtifactId) ?? artifacts[0] ?? null,
     [artifacts, selectedArtifactId],
   );
+
+  const effectiveTaskId = selectedTaskId
+    ?? filteredAgentMatters[0]?.matter.task.id
+    ?? agentMatters[0]?.matter.task.id
+    ?? null;
+
+  useEffect(() => {
+    if (!showTasksTab || !isSplitView || tab !== "tasks") return;
+    if (selectedTaskId) return;
+    const firstId = filteredAgentMatters[0]?.matter.task.id ?? agentMatters[0]?.matter.task.id ?? null;
+    if (firstId) {
+      setSelectedTaskId(firstId);
+    }
+  }, [showTasksTab, isSplitView, tab, selectedTaskId, filteredAgentMatters, agentMatters, setSelectedTaskId]);
+
+  const handleTaskClick = useCallback((nextTaskId: string) => {
+    setSelectedTaskId(nextTaskId);
+    if (!isSplitView) {
+      setInlineTaskOpen(true);
+    }
+  }, [isSplitView, setSelectedTaskId]);
 
   const revealInFinder = useCallback(async (relativePath?: string) => {
     try {
@@ -519,6 +610,23 @@ export function WorkspaceSidebar({
             <span className="pp-ws-tab-num">{activeRootEntryCount}</span>
           )}
         </button>
+        {showTasksTab && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "tasks"}
+            className="pp-ws-tab"
+            onClick={() => {
+              if (tab === "tasks") setInlineTaskOpen(false);
+              setTab("tasks");
+            }}
+          >
+            <span>任务</span>
+            {agentMatters.length > 0 && (
+              <span className="pp-ws-tab-num">{agentMatters.length}</span>
+            )}
+          </button>
+        )}
         <button
           type="button"
           role="tab"
@@ -560,10 +668,16 @@ export function WorkspaceSidebar({
             {...props}
             type="button"
             className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            aria-label="刷新工作区"
-            onClick={() => { void loadFiles(); }}
+            aria-label={tab === "tasks" ? "刷新任务列表" : "刷新工作区"}
+            onClick={() => {
+              if (tab === "tasks" && onRefreshTasks) {
+                onRefreshTasks();
+              } else {
+                void loadFiles();
+              }
+            }}
           >
-            <RefreshGlyph spinning={loading} />
+            <RefreshGlyph spinning={tab !== "tasks" && loading} />
           </button>
         )} />
         <Tooltip content="在访达中打开" placement="down" renderAnchor={(props) => (
@@ -893,6 +1007,114 @@ export function WorkspaceSidebar({
     </div>
   );
 
+  const renderTasksListContent = () => (
+    <>
+      {ownerMatterCount > 0 && participantMatterCount > 0 && (
+        <div className="pp-ws-task-filters" role="group" aria-label="按参与角色筛选任务">
+          <button
+            type="button"
+            className="pp-ws-task-filter-btn"
+            data-active={taskRoleFilter === "all" || undefined}
+            onClick={() => setTaskRoleFilter("all")}
+          >
+            全部 {agentMatters.length}
+          </button>
+          <button
+            type="button"
+            className="pp-ws-task-filter-btn"
+            data-active={taskRoleFilter === "owner" || undefined}
+            onClick={() => setTaskRoleFilter("owner")}
+          >
+            负责 {ownerMatterCount}
+          </button>
+          <button
+            type="button"
+            className="pp-ws-task-filter-btn"
+            data-active={taskRoleFilter === "participant" || undefined}
+            onClick={() => setTaskRoleFilter("participant")}
+          >
+            参与 {participantMatterCount}
+          </button>
+        </div>
+      )}
+      <div className="pp-ws-list-scroll">
+        {filteredAgentMatters.length === 0 ? (
+          <div className="pp-ws-empty">
+            <div className="pp-ws-empty-title">暂无参与的任务</div>
+            <p className="pp-ws-empty-desc">
+              由该伙伴负责或参与协助的后台任务会自动汇总在这里。
+            </p>
+            {onCreateTask && (
+              <div className="pp-ws-empty-actions">
+                <Button variant="glass" size="small" onClick={() => onCreateTask(agentId)}>
+                  + 新建任务
+                </Button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <ul className="pp-ws-file-list pp-ws-task-list" role="list" aria-label="参与的任务列表">
+            {filteredAgentMatters.map(({ matter, role }) => {
+              const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
+              const owner = agentsById.get(matter.ownerAgentId);
+              const isSelected = isSplitView && effectiveTaskId === matter.task.id;
+              const metaParts: string[] = [phaseMeta.label];
+              if (matter.progressTotal > 1) {
+                metaParts.push(`${matter.progressDone}/${matter.progressTotal}`);
+              }
+              if (role === "participant" && owner) {
+                metaParts.push(`由 ${owner.name} 负责`);
+              }
+              metaParts.push(formatRelativeDay(matter.task.updatedAt));
+              return (
+                <li
+                  key={matter.task.id}
+                  className="pp-ws-file-row pp-ws-task-row"
+                  data-selected={isSelected || undefined}
+                >
+                  <button
+                    type="button"
+                    className="pp-ws-file-main pp-ws-task-main"
+                    onClick={() => handleTaskClick(matter.task.id)}
+                    title={matter.task.title}
+                  >
+                    <span
+                      className="pp-dot pp-ws-task-dot"
+                      data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone}
+                      aria-hidden="true"
+                    />
+                    <span className="pp-ws-file-copy pp-ws-task-copy">
+                      <span className="pp-ws-task-top">
+                        <span className="pp-ws-task-title">{matter.task.title}</span>
+                        <span className="pp-ws-role-badge" data-role={role}>
+                          {role === "owner" ? "负责人" : "参与"}
+                        </span>
+                      </span>
+                      <span className="pp-ws-file-meta pp-ws-task-meta">
+                        {metaParts.join(" · ")}
+                      </span>
+                    </span>
+                  </button>
+                  <div className="pp-ws-row-trail">
+                    <button
+                      type="button"
+                      className="pp-ws-file-chevron-btn"
+                      tabIndex={-1}
+                      aria-hidden="true"
+                      onClick={() => handleTaskClick(matter.task.id)}
+                    >
+                      <ChevronRightGlyph />
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </>
+  );
+
   return (
     <aside
       ref={asideRef}
@@ -973,6 +1195,37 @@ export function WorkspaceSidebar({
         ) : (
           <div className="pp-ws-body">
             {renderFilesListContent()}
+          </div>
+        )
+      )}
+
+      {showTasksTab && tab === "tasks" && (
+        isSplitView ? (
+          <div className="pp-ws-split">
+            <div className="pp-ws-split-list">
+              {renderTasksListContent()}
+            </div>
+            <div className="pp-ws-split-preview pp-ws-split-preview-flush">
+              {effectiveTaskId && renderTaskDetail ? (
+                renderTaskDetail(effectiveTaskId, { compact: false })
+              ) : (
+                <div className="pp-ws-preview-placeholder">
+                  <div className="pp-ws-empty-title">选择一个任务查看详情</div>
+                  <p className="pp-ws-empty-desc">点击左侧任意任务，即可在此直接查看进展、子任务与继续追问。</p>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : inlineTaskOpen && selectedTaskId && renderTaskDetail ? (
+          <div className="pp-ws-inline-preview">
+            {renderTaskDetail(selectedTaskId, {
+              compact: true,
+              onBack: () => setInlineTaskOpen(false),
+            })}
+          </div>
+        ) : (
+          <div className="pp-ws-body">
+            {renderTasksListContent()}
           </div>
         )
       )}
