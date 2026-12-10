@@ -1102,4 +1102,189 @@ describe("Partner Multi-Platform Connectors", () => {
       await mockServer.close();
     }
   });
+
+  it("recovers stale botOpenId, parses rich-text post @mentions, resolves real group names, queues concurrent group turns, and falls back when reply target is recalled", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const sentFeishuMessages = [];
+    const turnOrder = [];
+    let inFlight = 0;
+    let maxConcurrency = 0;
+
+    const mockServer = await startMockServer(async (req, res, bodyText) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, tenant_access_token: "t-group-bugfix", expire: 7200 }));
+        return;
+      }
+      if (url.pathname === "/open-apis/bot/v3/info") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, bot: { open_id: "ou_bot_late", app_name: "Moss" } }));
+        return;
+      }
+      if (url.pathname === "/open-apis/im/v1/chats/oc_issue_group") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, data: { name: "问题群" } }));
+        return;
+      }
+      if (url.pathname === "/open-apis/im/v1/messages/om_recalled/reply") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 230011, msg: "message was recalled" }));
+        return;
+      }
+      if (url.pathname === "/open-apis/im/v1/messages" || /^\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
+        const parsed = JSON.parse(bodyText);
+        sentFeishuMessages.push({ pathname: url.pathname, ...parsed });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, data: { message_id: `om_g_${sentFeishuMessages.length}` } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const keychain = new Map();
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: (id) => store.workspace.getAgent(id).name,
+      getAgentOrgId: (id) => store.workspace.getAgent(id).orgId,
+      ensureChannelRecord: (input) => {
+        try {
+          const existing = store.workspace.getChannel(input.id);
+          if (existing.title !== input.title) store.workspace.updateChannel(input.id, { title: input.title });
+        } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            orgId: input.orgId,
+            kind: "direct",
+            title: input.title,
+            description: input.description,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      hostSecretGet: async (key) => keychain.get(key) ?? null,
+      hostSecretSet: async (key, value) => { keychain.set(key, value); },
+      hostSecretDelete: async (key) => { keychain.delete(key); },
+      onTriggerPartnerTurn: async (payload) => {
+        inFlight += 1;
+        maxConcurrency = Math.max(maxConcurrency, inFlight);
+        turnOrder.push(`start:${payload.event.externalMessageId}`);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        turnOrder.push(`end:${payload.event.externalMessageId}`);
+        inFlight -= 1;
+        return { replyText: `已收到：${payload.event.text}` };
+      },
+      onRequestExternalSendApproval: () => {},
+    });
+
+    try {
+      const partner = store.workspace.upsertAgent({
+        id: "agent:moss-group",
+        slug: "moss-group",
+        name: "飞书事务助理",
+        description: "群聊测试",
+      });
+
+      const conn = await manager.upsertPartnerConnector({
+        agentId: partner.id,
+        platform: "feishu",
+        label: "Moss 群聊测试",
+        enabled: false,
+        config: { domain: mockServer.baseUrl },
+        secrets: { appId: "cli_moss", appSecret: "sec_moss" },
+        modes: ["interactive"],
+        scope: { allowDm: true, dmPolicy: "open", groupPolicy: "mention_only" },
+        outboundPolicy: "auto_in_allowlist",
+      });
+      store.connectors.setBindingEnabled(conn.binding.id, true);
+      // Notice: externalActorId is intentionally NOT set yet (simulating stale startup snapshot!)
+
+      // 1. Text @mention parsed with undefined botOpenId -> manager resolves bot/v3/info, sets mentionsBotSelf, resolves real group name!
+      const staleEvent = parseFeishuReceiveEvent(conn.endpoint.id, undefined, {
+        header: { event_id: "ev_stale_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_member_1" }, sender_type: "user" },
+          message: {
+            message_id: "om_stale_1",
+            chat_id: "oc_issue_group",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "@_user_1 看看线上报错" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_late" }, name: "Moss" }],
+          },
+        },
+      });
+      assert.equal(staleEvent.mentionsBotSelf, false, "Parser alone had stale undefined botOpenId");
+      await manager.handleInboundEvent(staleEvent);
+      assert.equal(sentFeishuMessages.length, 1, "Manager must recover botOpenId and wake partner");
+      const link = store.connectors.findChannelLinkByExternal(conn.endpoint.id, "oc_issue_group", "");
+      assert.equal(link.externalTitle, "[飞书] 问题群", "Real group title must be resolved via Feishu chat API");
+
+      // 2. Rich-text ("post") message with @bot ONLY inside content[].tag="at" (empty message.mentions)
+      const postEvent = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_late", {
+        header: { event_id: "ev_post_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_member_2" }, sender_type: "user" },
+          message: {
+            message_id: "om_post_1",
+            chat_id: "oc_issue_group",
+            chat_type: "group",
+            message_type: "post",
+            content: JSON.stringify({
+              zh_cn: {
+                title: "问题反馈",
+                content: [[
+                  { tag: "at", user_id: "ou_bot_late", user_name: "Moss" },
+                  { tag: "text", text: " 帮我跟进一下这个问题" },
+                ]],
+              },
+            }),
+          },
+        },
+      });
+      assert.equal(postEvent.mentionsBotSelf, true, "Rich-text post @mention must set mentionsBotSelf");
+
+      // 3. Concurrent messages in the same group (including one whose original message gets recalled before reply!)
+      const recalledEvent = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_late", {
+        header: { event_id: "ev_recalled_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_member_3" }, sender_type: "user" },
+          message: {
+            message_id: "om_recalled",
+            chat_id: "oc_issue_group",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "@_user_1 顺便查一下日志" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_late" }, name: "Moss" }],
+          },
+        },
+      });
+
+      await Promise.all([
+        manager.handleInboundEvent(postEvent),
+        manager.handleInboundEvent(recalledEvent),
+      ]);
+
+      assert.equal(maxConcurrency, 1, "Same-group turns must be serialized, never overlapping or dropped");
+      assert.deepEqual(turnOrder.slice(-4), [
+        "start:om_post_1",
+        "end:om_post_1",
+        "start:om_recalled",
+        "end:om_recalled",
+      ]);
+      assert.equal(sentFeishuMessages.length, 3);
+      assert.equal(sentFeishuMessages[1].pathname, "/open-apis/im/v1/messages/om_post_1/reply");
+      // The recalled message reply fell back cleanly to chat-level message post!
+      assert.equal(sentFeishuMessages[2].pathname, "/open-apis/im/v1/messages");
+      assert.equal(sentFeishuMessages[2].receive_id, "oc_issue_group");
+    } finally {
+      manager.close();
+      store.close();
+      await mockServer.close();
+    }
+  });
 });

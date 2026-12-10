@@ -180,6 +180,19 @@ const GROUP_POLICY_LABELS: Record<ConnectorGroupPolicy, string> = {
   disabled: "禁用群聊",
 };
 
+const GROUP_POLICY_SHORT: Record<ConnectorGroupPolicy, string> = {
+  mention_only: "群内 @ 触发",
+  all_messages: "群内全量旁听",
+  allowlist: "仅白名单群",
+  disabled: "群聊已禁用",
+};
+
+const DM_POLICY_LABELS: Record<"owner_only" | "allowlist" | "open", string> = {
+  owner_only: "仅本人私聊",
+  open: "允许所有私聊",
+  allowlist: "仅白名单私聊",
+};
+
 const OUTBOUND_POLICY_LABELS: Record<ConnectorOutboundPolicy, string> = {
   require_approval: "对外发送需审批（本人单聊直发）",
   auto_in_allowlist: "允许自动发送（免审批）",
@@ -237,7 +250,7 @@ function createEmptyForm(platform: ConnectorPlatform, agentName: string): Connec
     ownerCanonicalIds: "",
     modes: platform === "reddit" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"],
     allowDm: true,
-    dmPolicy: "owner_only",
+    dmPolicy: "open",
     groupPolicy: "mention_only",
     allowChatIds: "",
     outboundPolicy: "require_approval",
@@ -746,6 +759,13 @@ export function PartnerConnectorsSection({
                       </div>
                       <span className="pp-set-desc">
                         {normalizeConnectorModes(record.binding.modes).map((m) => MODE_LABELS[m]).join(" / ")}
+                        {record.endpoint.platform !== "reddit"
+                          ? ` · ${
+                              record.binding.scope.groupPolicy === "allowlist"
+                                ? `${GROUP_POLICY_SHORT.allowlist} (${record.binding.scope.allowChatIds?.length ?? 0})`
+                                : GROUP_POLICY_SHORT[record.binding.scope.groupPolicy]
+                            }`
+                          : ""}
                         {" · "}{OUTBOUND_POLICY_LABELS[record.binding.outboundPolicy]}
                         {record.endpoint.platform !== "reddit" && record.binding.relayPolicy.allowInGroupRelay
                           ? ` · 同群接力 ≤ ${record.binding.relayPolicy.maxGroupRelayHops} 跳`
@@ -753,6 +773,16 @@ export function PartnerConnectorsSection({
                         {record.channelCount > 0 ? ` · ${record.channelCount} 个独立会话` : ""}
                         {record.undigestedCount > 0 ? ` · ${record.undigestedCount} 条待汇总` : ""}
                       </span>
+                      {record.binding.enabled && record.endpoint.platform !== "reddit" && record.binding.scope.groupPolicy === "disabled" && (
+                        <span className="pp-conn-warn-text">
+                          当前群聊策略为「禁用群聊」，拉入群内 @ 机器人不会触发回复，可在「配置」中开启。
+                        </span>
+                      )}
+                      {record.binding.enabled && record.endpoint.platform !== "reddit" && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
+                        <span className="pp-conn-warn-text">
+                          当前为「仅允许白名单群」但尚未填写任何群 ID，所有群消息都会被忽略。
+                        </span>
+                      )}
                       {record.endpoint.lastError && record.binding.enabled && (
                         <span className="pp-conn-warn-text">
                           最近异常：{record.endpoint.lastError}
@@ -1246,22 +1276,44 @@ export function PartnerConnectorsSection({
                       </div>
                     </div>
                     {form.platform !== "reddit" && (
-                      <div className="pp-set-row">
-                        <label className="pp-set-label" htmlFor="conn-group-policy">群聊策略</label>
-                        <CapsuleSelect
-                          id="conn-group-policy"
-                          className="pp-set-select"
-                          variant="compact"
-                          selectedLabel={GROUP_POLICY_LABELS[form.groupPolicy]}
-                          value={form.groupPolicy}
-                          onChange={(e) => setForm((prev) => ({ ...prev, groupPolicy: e.target.value as ConnectorGroupPolicy }))}
-                        >
-                          <option value="mention_only">{GROUP_POLICY_LABELS.mention_only}</option>
-                          <option value="all_messages">{GROUP_POLICY_LABELS.all_messages}</option>
-                          <option value="allowlist">{GROUP_POLICY_LABELS.allowlist}</option>
-                          <option value="disabled">{GROUP_POLICY_LABELS.disabled}</option>
-                        </CapsuleSelect>
-                      </div>
+                      <>
+                        <div className="pp-set-row">
+                          <label className="pp-set-label" htmlFor="conn-group-policy">群聊策略</label>
+                          <CapsuleSelect
+                            id="conn-group-policy"
+                            className="pp-set-select"
+                            variant="compact"
+                            selectedLabel={GROUP_POLICY_LABELS[form.groupPolicy]}
+                            value={form.groupPolicy}
+                            onChange={(e) => setForm((prev) => ({ ...prev, groupPolicy: e.target.value as ConnectorGroupPolicy }))}
+                          >
+                            <option value="mention_only">{GROUP_POLICY_LABELS.mention_only}</option>
+                            <option value="all_messages">{GROUP_POLICY_LABELS.all_messages}</option>
+                            <option value="allowlist">{GROUP_POLICY_LABELS.allowlist}</option>
+                            <option value="disabled">{GROUP_POLICY_LABELS.disabled}</option>
+                          </CapsuleSelect>
+                        </div>
+                        {form.groupPolicy === "allowlist" && (
+                          <div className="pp-set-row">
+                            <div className="pp-set-copy">
+                              <label className="pp-set-label" htmlFor="conn-allow-chats">白名单群 ID</label>
+                              <span className="pp-set-desc">
+                                {splitCsv(form.allowChatIds).length === 0
+                                  ? "必填：留空会拦截所有群消息，多个群 ID 用逗号分隔"
+                                  : "多个群 chat_id 用逗号分隔"}
+                              </span>
+                            </div>
+                            <input
+                              id="conn-allow-chats"
+                              type="text"
+                              className="pp-set-input pp-set-input-mono"
+                              placeholder={form.platform === "feishu" ? "例如：oc_xxxxxxxx" : "输入群会话 ID"}
+                              value={form.allowChatIds}
+                              onChange={(e) => setForm((prev) => ({ ...prev, allowChatIds: e.target.value }))}
+                            />
+                          </div>
+                        )}
+                      </>
                     )}
                     <div className="pp-set-row">
                       <div className="pp-set-copy">
@@ -1390,22 +1442,44 @@ export function PartnerConnectorsSection({
                           </div>
                         </div>
                         {form.platform !== "reddit" && (
-                          <div className="pp-set-row">
-                            <label className="pp-set-label" htmlFor="conn-group-policy-adv">群聊策略</label>
-                            <CapsuleSelect
-                              id="conn-group-policy-adv"
-                              className="pp-set-select"
-                              variant="compact"
-                              selectedLabel={GROUP_POLICY_LABELS[form.groupPolicy]}
-                              value={form.groupPolicy}
-                              onChange={(e) => setForm((prev) => ({ ...prev, groupPolicy: e.target.value as ConnectorGroupPolicy }))}
-                            >
-                              <option value="mention_only">{GROUP_POLICY_LABELS.mention_only}</option>
-                              <option value="all_messages">{GROUP_POLICY_LABELS.all_messages}</option>
-                              <option value="allowlist">{GROUP_POLICY_LABELS.allowlist}</option>
-                              <option value="disabled">{GROUP_POLICY_LABELS.disabled}</option>
-                            </CapsuleSelect>
-                          </div>
+                          <>
+                            <div className="pp-set-row">
+                              <label className="pp-set-label" htmlFor="conn-group-policy-adv">群聊策略</label>
+                              <CapsuleSelect
+                                id="conn-group-policy-adv"
+                                className="pp-set-select"
+                                variant="compact"
+                                selectedLabel={GROUP_POLICY_LABELS[form.groupPolicy]}
+                                value={form.groupPolicy}
+                                onChange={(e) => setForm((prev) => ({ ...prev, groupPolicy: e.target.value as ConnectorGroupPolicy }))}
+                              >
+                                <option value="mention_only">{GROUP_POLICY_LABELS.mention_only}</option>
+                                <option value="all_messages">{GROUP_POLICY_LABELS.all_messages}</option>
+                                <option value="allowlist">{GROUP_POLICY_LABELS.allowlist}</option>
+                                <option value="disabled">{GROUP_POLICY_LABELS.disabled}</option>
+                              </CapsuleSelect>
+                            </div>
+                            {form.groupPolicy === "allowlist" && (
+                              <div className="pp-set-row">
+                                <div className="pp-set-copy">
+                                  <label className="pp-set-label" htmlFor="conn-allow-chats-adv">白名单群 ID</label>
+                                  <span className="pp-set-desc">
+                                    {splitCsv(form.allowChatIds).length === 0
+                                      ? "必填：留空会拦截所有群消息，多个群 ID 用逗号分隔"
+                                      : "多个群 chat_id 用逗号分隔"}
+                                  </span>
+                                </div>
+                                <input
+                                  id="conn-allow-chats-adv"
+                                  type="text"
+                                  className="pp-set-input pp-set-input-mono"
+                                  placeholder={form.platform === "feishu" ? "例如：oc_xxxxxxxx" : "输入群会话 ID"}
+                                  value={form.allowChatIds}
+                                  onChange={(e) => setForm((prev) => ({ ...prev, allowChatIds: e.target.value }))}
+                                />
+                              </div>
+                            )}
+                          </>
                         )}
                         <div className="pp-set-row">
                           <div className="pp-set-copy">
@@ -1429,31 +1503,58 @@ export function PartnerConnectorsSection({
                     )}
 
                     {form.platform !== "reddit" && (
-                      <div className="pp-set-row">
-                        <div className="pp-set-copy">
-                          <span className="pp-set-label">同群多伙伴有限跳数接力</span>
-                          <span className="pp-set-desc">允许被 @ 后走内部协作，或限跳在群内 @ 同群其他伙伴接力</span>
+                      <>
+                        <div className="pp-set-row">
+                          <div className="pp-set-copy">
+                            <label className="pp-set-label" htmlFor="conn-dm-policy">私聊策略</label>
+                            <span className="pp-set-desc">
+                              {form.dmPolicy === "owner_only" && splitCsv(form.ownerCanonicalIds).length === 0
+                                ? "提示：选择「仅本人私聊」需先填写上方本人标识，否则私聊不会触发"
+                                : "控制哪些人的机器人单聊可以触发该伙伴"}
+                            </span>
+                          </div>
+                          <CapsuleSelect
+                            id="conn-dm-policy"
+                            className="pp-set-select"
+                            variant="compact"
+                            selectedLabel={DM_POLICY_LABELS[form.dmPolicy]}
+                            value={form.dmPolicy}
+                            onChange={(e) => setForm((prev) => ({
+                              ...prev,
+                              dmPolicy: e.target.value as "owner_only" | "allowlist" | "open",
+                            }))}
+                          >
+                            <option value="owner_only">{DM_POLICY_LABELS.owner_only}</option>
+                            <option value="open">{DM_POLICY_LABELS.open}</option>
+                            <option value="allowlist">{DM_POLICY_LABELS.allowlist}</option>
+                          </CapsuleSelect>
                         </div>
-                        <div className="pp-set-control">
-                          <Switch
-                            checked={form.allowInGroupRelay}
-                            onChange={(e) => setForm((prev) => ({ ...prev, allowInGroupRelay: e.target.checked }))}
-                          />
-                          {form.allowInGroupRelay && (
-                            <CapsuleSelect
-                              className="pp-set-select"
-                              variant="compact"
-                              selectedLabel={`最多 ${form.maxGroupRelayHops} 跳`}
-                              value={String(form.maxGroupRelayHops)}
-                              onChange={(e) => setForm((prev) => ({ ...prev, maxGroupRelayHops: Number(e.target.value) || 2 }))}
-                            >
-                              <option value="1">最多 1 跳</option>
-                              <option value="2">最多 2 跳</option>
-                              <option value="3">最多 3 跳</option>
-                            </CapsuleSelect>
-                          )}
+                        <div className="pp-set-row">
+                          <div className="pp-set-copy">
+                            <span className="pp-set-label">同群多伙伴有限跳数接力</span>
+                            <span className="pp-set-desc">允许被 @ 后走内部协作，或限跳在群内 @ 同群其他伙伴接力</span>
+                          </div>
+                          <div className="pp-set-control">
+                            <Switch
+                              checked={form.allowInGroupRelay}
+                              onChange={(e) => setForm((prev) => ({ ...prev, allowInGroupRelay: e.target.checked }))}
+                            />
+                            {form.allowInGroupRelay && (
+                              <CapsuleSelect
+                                className="pp-set-select"
+                                variant="compact"
+                                selectedLabel={`最多 ${form.maxGroupRelayHops} 跳`}
+                                value={String(form.maxGroupRelayHops)}
+                                onChange={(e) => setForm((prev) => ({ ...prev, maxGroupRelayHops: Number(e.target.value) || 2 }))}
+                              >
+                                <option value="1">最多 1 跳</option>
+                                <option value="2">最多 2 跳</option>
+                                <option value="3">最多 3 跳</option>
+                              </CapsuleSelect>
+                            )}
+                          </div>
                         </div>
-                      </div>
+                      </>
                     )}
                   </>
                 )}

@@ -103,6 +103,9 @@ export class ConnectorManager {
   private readonly running = new Map<string, RunningEndpoint>();
   private readonly memorySecrets = new Map<string, ConnectorSecretPayload>();
   private readonly lastRelayAtByChat = new Map<string, number>();
+  private readonly channelTriggerQueue = new Map<string, Promise<void>>();
+  private readonly identityRetryAt = new Map<string, number>();
+  private readonly chatTitleCache = new Map<string, { title?: string; checkedAt: number }>();
   private closed = false;
 
   constructor(deps: ConnectorManagerDeps) {
@@ -515,17 +518,62 @@ export class ConnectorManager {
     return "trusted_external";
   }
 
-  private ensureExternalChannel(
+  private enqueueChannelTask<T>(channelId: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.channelTriggerQueue.get(channelId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(task);
+    const marker = next.then(() => undefined, () => undefined);
+    this.channelTriggerQueue.set(channelId, marker);
+    void marker.finally(() => {
+      if (this.channelTriggerQueue.get(channelId) === marker) {
+        this.channelTriggerQueue.delete(channelId);
+      }
+    });
+    return next;
+  }
+
+  private async resolveGroupTitle(
+    endpoint: PlatformEndpoint,
+    externalChatId: string,
+    existingTitle?: string,
+  ): Promise<string | undefined> {
+    const isPlaceholder = !existingTitle || /^\[[^\]]+\]\s+群聊\s+/.test(existingTitle);
+    if (!isPlaceholder && existingTitle) return existingTitle;
+    const plugin = this.plugins.get(endpoint.platform);
+    if (!plugin?.getChatTitle) return undefined;
+    const cacheKey = `${endpoint.id}:${externalChatId}`;
+    const cached = this.chatTitleCache.get(cacheKey);
+    if (cached && Date.now() - cached.checkedAt < 10 * 60_000) {
+      return cached.title;
+    }
+    let resolvedName: string | undefined;
+    try {
+      const ctx = await this.buildPluginContext(endpoint);
+      resolvedName = await plugin.getChatTitle(ctx, externalChatId);
+    } catch {
+      resolvedName = undefined;
+    }
+    const platLabel = platformDisplayName(endpoint.platform);
+    const formatted = resolvedName ? `[${platLabel}] ${resolvedName}` : undefined;
+    this.chatTitleCache.set(cacheKey, { title: formatted, checkedAt: Date.now() });
+    return formatted;
+  }
+
+  private async ensureExternalChannel(
     binding: PartnerBinding,
     endpoint: PlatformEndpoint,
     event: NormalizedInboundEvent,
     effectiveSourceKind: ConnectorSourceKind,
     trustScope: ConnectorTrustScope,
-  ): ExternalChannelLink {
+  ): Promise<ExternalChannelLink> {
     const threadKey = effectiveSourceKind === "forum_thread" ? (event.externalThreadId ?? "") : "";
     const channelId = stableChannelId(event.platform, endpoint.id, event.externalChatId, threadKey);
     const platLabel = platformDisplayName(event.platform);
+    const existingLink = this.store.findChannelLinkByExternal(endpoint.id, event.externalChatId, threadKey);
+    const resolvedGroupTitle = effectiveSourceKind === "group" && !event.externalTitle?.trim()
+      ? await this.resolveGroupTitle(endpoint, event.externalChatId, existingLink?.externalTitle)
+      : undefined;
     const title = event.externalTitle?.trim()
+      || resolvedGroupTitle
       || (effectiveSourceKind === "owner_dm"
         ? `[${platLabel}] 我的单聊`
         : effectiveSourceKind === "peer_dm"
@@ -563,9 +611,56 @@ export class ConnectorManager {
    * Core inbound pipeline: LoopGuard -> Actor Alias Alignment -> Scope & Triage ->
    * Independent Channel Provisioning -> Trigger Partner Turn -> Outbound/Approval.
    */
-  async handleInboundEvent(event: NormalizedInboundEvent): Promise<boolean> {
-    const endpoint = this.store.getEndpoint(event.endpointId);
+  async handleInboundEvent(rawEvent: NormalizedInboundEvent): Promise<boolean> {
+    let endpoint = this.store.getEndpoint(rawEvent.endpointId);
     if (!endpoint) return false;
+
+    // Opportunistically resolve bot identity if missing when group mentions arrive (prevents stale startup snapshot bug)
+    if (!endpoint.externalActorId && rawEvent.sourceKind === "group" && rawEvent.mentions.length > 0) {
+      const lastTry = this.identityRetryAt.get(endpoint.id) ?? 0;
+      if (Date.now() - lastTry > 60_000) {
+        this.identityRetryAt.set(endpoint.id, Date.now());
+        try {
+          const plugin = this.getPlugin(endpoint.platform);
+          const ctx = await this.buildPluginContext(endpoint);
+          const verified = await plugin.verify(ctx);
+          if (verified.ok) {
+            this.store.updateEndpointIdentity(endpoint.id, {
+              ...(verified.externalAppId ? { externalAppId: verified.externalAppId } : {}),
+              ...(verified.externalActorId ? { externalActorId: verified.externalActorId } : {}),
+              ...(verified.externalActorName ? { externalActorName: verified.externalActorName } : {}),
+            });
+            endpoint = this.store.getEndpoint(endpoint.id) ?? endpoint;
+          }
+        } catch {
+          // Non-fatal: continue with available endpoint metadata
+        }
+      }
+    }
+
+    // Re-evaluate mentionsBotSelf against fresh DB endpoint identity (never trust a stale WebSocket startup snapshot)
+    const freshBotOpenId = endpoint.externalActorId?.trim();
+    const freshBotName = endpoint.externalActorName?.trim().toLowerCase();
+    let event = rawEvent;
+    if (rawEvent.sourceKind === "group" && rawEvent.mentions.length > 0 && (freshBotOpenId || freshBotName)) {
+      const updatedMentions = rawEvent.mentions.map((m) => {
+        if (m.isAll) return m;
+        const matched = Boolean(
+          m.isBotSelf
+          || (freshBotOpenId && m.openId && m.openId === freshBotOpenId)
+          || (!freshBotOpenId && freshBotName && m.name && m.name.trim().toLowerCase() === freshBotName),
+        );
+        return matched === m.isBotSelf ? m : { ...m, isBotSelf: matched };
+      });
+      const updatedMentionsBotSelf = rawEvent.mentionsBotSelf || updatedMentions.some((m) => m.isBotSelf);
+      if (updatedMentionsBotSelf !== rawEvent.mentionsBotSelf || updatedMentions !== rawEvent.mentions) {
+        event = {
+          ...rawEvent,
+          mentions: updatedMentions,
+          mentionsBotSelf: updatedMentionsBotSelf,
+        };
+      }
+    }
 
     // 1. Self-echo guard (exact match with this endpoint's own bot ID)
     if (event.senderOpenId && endpoint.externalActorId && event.senderOpenId === endpoint.externalActorId) {
@@ -691,7 +786,7 @@ export class ConnectorManager {
       });
       if (triage.drop && !relayContext) continue;
 
-      const channelLink = this.ensureExternalChannel(binding, endpoint, event, effectiveSourceKind, trustScope);
+      const channelLink = await this.ensureExternalChannel(binding, endpoint, event, effectiveSourceKind, trustScope);
       const { inserted, record } = this.store.recordEventIdempotent({
         endpointId: endpoint.id,
         externalEventId: event.externalEventId,
@@ -748,64 +843,87 @@ export class ConnectorManager {
         ? this.listSameGroupPeers(binding.agentId, channelLink.channelId)
         : [];
 
-      const outcome = await this.deps.onTriggerPartnerTurn({
-        channelId: channelLink.channelId,
-        agentId: binding.agentId,
-        binding,
-        endpoint,
-        channelLink,
-        event: { ...event, sourceKind: effectiveSourceKind },
-        eventRecord: record,
-        relayContext,
-        sameGroupPeers,
-      });
-
-      this.store.markEventHandled(record.id);
-
-      const replyText = outcome?.replyText?.trim();
-      if (!replyText || outcome?.alreadySentExternally) continue;
-
-      // 9. Outbound Policy Gate (read_only / require_approval / auto_in_allowlist)
-      // Owner 1:1 DM replies directly unless explicitly set to read_only;
-      // outbound approval applies only to non-owner destinations and is governed solely by outboundPolicy.
-      if (binding.outboundPolicy === "read_only") continue;
-
-      const isOwnerDm = effectiveSourceKind === "owner_dm";
-      const needsApproval = !isOwnerDm && binding.outboundPolicy === "require_approval";
-
-      if (needsApproval) {
-        await this.deps.onRequestExternalSendApproval({
+      const activeEndpoint = endpoint;
+      await this.enqueueChannelTask(channelLink.channelId, async () => {
+        if (this.closed) return;
+        const outcome = await this.deps.onTriggerPartnerTurn({
           channelId: channelLink.channelId,
           agentId: binding.agentId,
-          title: `确认发送${platformDisplayName(event.platform)}回复：${channelLink.externalTitle}`,
-          summary: replyText.slice(0, 500),
-          detail: {
-            endpointId: endpoint.id,
-            bindingId: binding.id,
-            channelLinkId: channelLink.id,
-            platform: event.platform,
-            externalChatId: event.externalChatId,
-            externalThreadId: event.externalThreadId,
-            replyToMessageId: event.externalMessageId,
-            sourceKind: effectiveSourceKind,
-            replyContext: event.replyContext ?? {},
-            text: replyText,
-            eventRecordId: record.id,
-          },
+          binding,
+          endpoint: activeEndpoint,
+          channelLink,
+          event: { ...event, sourceKind: effectiveSourceKind },
+          eventRecord: record,
+          relayContext,
+          sameGroupPeers,
         });
-      } else {
-        await this.sendViaEndpoint(
-          endpoint.id,
-          {
-            externalChatId: event.externalChatId,
-            externalThreadId: event.externalThreadId,
-            replyToMessageId: event.externalMessageId,
-            sourceKind: effectiveSourceKind,
-            replyContext: event.replyContext,
-          },
-          { text: replyText, format: "markdown" },
-        );
-      }
+
+        this.store.markEventHandled(record.id);
+
+        const replyText = outcome?.replyText?.trim();
+        if (!replyText || outcome?.alreadySentExternally) return;
+
+        // Re-read binding so mid-turn outboundPolicy updates (e.g. approve_and_auto_send) take effect immediately
+        const latestBinding = this.store.getBinding(binding.id) ?? binding;
+
+        // 9. Outbound Policy Gate (read_only / require_approval / auto_in_allowlist)
+        // Owner 1:1 DM replies directly unless explicitly set to read_only;
+        // outbound approval applies only to non-owner destinations and is governed solely by outboundPolicy.
+        if (latestBinding.outboundPolicy === "read_only") return;
+
+        const isOwnerDm = effectiveSourceKind === "owner_dm";
+        const needsApproval = !isOwnerDm && latestBinding.outboundPolicy === "require_approval";
+
+        if (needsApproval) {
+          await this.deps.onRequestExternalSendApproval({
+            channelId: channelLink.channelId,
+            agentId: latestBinding.agentId,
+            title: `确认发送${platformDisplayName(event.platform)}回复：${channelLink.externalTitle}`,
+            summary: replyText.slice(0, 500),
+            detail: {
+              endpointId: activeEndpoint.id,
+              bindingId: latestBinding.id,
+              channelLinkId: channelLink.id,
+              platform: event.platform,
+              externalChatId: event.externalChatId,
+              externalThreadId: event.externalThreadId,
+              replyToMessageId: event.externalMessageId,
+              sourceKind: effectiveSourceKind,
+              replyContext: event.replyContext ?? {},
+              text: replyText,
+              eventRecordId: record.id,
+            },
+          });
+        } else {
+          try {
+            await this.sendViaEndpoint(
+              activeEndpoint.id,
+              {
+                externalChatId: event.externalChatId,
+                externalThreadId: event.externalThreadId,
+                replyToMessageId: event.externalMessageId,
+                sourceKind: effectiveSourceKind,
+                replyContext: event.replyContext,
+              },
+              { text: replyText, format: "markdown" },
+            );
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            console.error(`[connectors] outbound send failed (${activeEndpoint.id}):`, err);
+            this.deps.onNotifyUser?.({
+              kind: "connector_alert",
+              agentId: latestBinding.agentId,
+              endpointId: activeEndpoint.id,
+              platform: event.platform,
+              channelId: channelLink.channelId,
+              title: `${this.deps.getAgentName(latestBinding.agentId)} · ${platformDisplayName(event.platform)}发送失败`,
+              body: errMsg,
+              urgency: "P0",
+            });
+            throw err;
+          }
+        }
+      });
     }
 
     return anyInserted;
