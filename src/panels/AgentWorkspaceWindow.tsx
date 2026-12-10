@@ -53,6 +53,8 @@ import { MatterXrayView } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerMemoryPanel } from "./PartnerMemoryPanel";
+import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
+import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import {
   PlaybookEditorModal,
@@ -330,14 +332,16 @@ export function AgentWorkspaceWindow({
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
-  const [modal, setModal] = useState<"task" | "schedule" | "memory" | null>(null);
+  const [modal, setModal] = useState<"task" | "schedule" | "memory" | "create-partner" | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [playbookEditorDraft, setPlaybookEditorDraft] = useState<PlaybookInitialDraft | null>(null);
   const [pendingPlaybookRun, setPendingPlaybookRun] = useState<{ playbook: QuickAction; trailingBody: string } | null>(null);
 
   // Partner configuration panel inside unified Chat view (edit active partner or create new partner)
   const [partnerConfigMode, setPartnerConfigMode] = useState<
-    null | { mode: "edit"; agentId: string } | { mode: "create" }
+    | null
+    | { mode: "edit"; agentId: string }
+    | { mode: "create"; initialDraft?: PartnerArchitectDraft; initialProviderId?: string }
   >(null);
 
   // Task form state (uses unified AgentDraft so task modal shares the exact same composer experience)
@@ -1542,8 +1546,7 @@ export function AgentWorkspaceWindow({
   // --- Modal Openers ---
 
   const openCreatePartner = () => {
-    setSection("chat");
-    setPartnerConfigMode({ mode: "create" });
+    setModal("create-partner");
   };
 
   const closeNewTaskModal = useCallback(() => {
@@ -2579,6 +2582,8 @@ export function AgentWorkspaceWindow({
                   probingCli={probing}
                   targetAgentId={editingPartner?.id}
                   startInCreateMode={partnerConfigMode.mode === "create"}
+                  initialArchitectDraft={partnerConfigMode.mode === "create" ? partnerConfigMode.initialDraft : undefined}
+                  initialProviderId={partnerConfigMode.mode === "create" ? partnerConfigMode.initialProviderId : undefined}
                   onClose={() => setPartnerConfigMode(null)}
                   onSavedAgent={(saved, wasCreating) => {
                     if (wasCreating) {
@@ -3548,10 +3553,7 @@ export function AgentWorkspaceWindow({
           setSection("tasks");
         }}
         onNewTask={() => openNewTaskModal()}
-        onNewPartner={() => {
-          setSection("chat");
-          setPartnerConfigMode({ mode: "create" });
-        }}
+        onNewPartner={() => openCreatePartner()}
         onNewSchedule={() => openNewScheduleModal()}
         onNewPlaybook={() => openSavePlaybookEditor("", "", primaryAgent?.id, "chat")}
         onNavigate={(nextSection) => {
@@ -3581,6 +3583,23 @@ export function AgentWorkspaceWindow({
         onRun={(renderedText, mode, pb) => {
           setPendingPlaybookRun(null);
           void runRenderedPlaybook(renderedText, mode, pb);
+        }}
+      />
+
+      <QuickCreatePartnerModal
+        open={modal === "create-partner"}
+        providers={bundle?.providers ?? []}
+        isFirstPartner={activeAgents.length === 0}
+        onClose={() => setModal(null)}
+        onOpenDetailedConfig={(initialDraft, initialProviderId) => {
+          setSection("chat");
+          setPartnerConfigMode({ mode: "create", initialDraft, initialProviderId });
+        }}
+        onSaveAgent={handleSavePartner}
+        onCreated={(saved) => {
+          setSection("chat");
+          setPartnerConfigMode(null);
+          void ensureDirectChannel(saved);
         }}
       />
 
