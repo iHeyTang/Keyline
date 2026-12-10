@@ -145,7 +145,7 @@ export function MatterXrayView({
     instruction: string,
     attachments?: AgentDraftAttachment[],
   ) => Promise<void> | void;
-  onStopTask: (taskId: string) => void;
+  onStopTask: (taskId: string) => Promise<void> | void;
   onRetryTask: (taskId: string) => void;
   onLoadLogs: (runId: string) => void;
   onOpenLink: (url: string) => void;
@@ -155,6 +155,7 @@ export function MatterXrayView({
 }) {
   const [instructionDraft, setInstructionDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [instructing, setInstructing] = useState(false);
+  const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [docSidebarOpen, setDocSidebarOpen] = useState(false);
@@ -265,6 +266,7 @@ export function MatterXrayView({
     setDocSidebarOpen(false);
     setActiveDocId(null);
     setMatterDocOpenSeq(0);
+    setStoppingTaskId(null);
     setWorkspaceFullscreen(false);
     prevEntryCountRef.current = 0;
     forceScrollBottomRef.current = false;
@@ -580,6 +582,16 @@ export function MatterXrayView({
     }
   };
 
+  const handleStopTask = useCallback(async (targetTaskId: string) => {
+    if (stoppingTaskId) return;
+    setStoppingTaskId(targetTaskId);
+    try {
+      await onStopTask(targetTaskId);
+    } finally {
+      setStoppingTaskId((curr) => (curr === targetTaskId ? null : curr));
+    }
+  }, [onStopTask, stoppingTaskId]);
+
   const handleCopyText = async (id: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -660,7 +672,9 @@ export function MatterXrayView({
           : null;
 
   const rootReportArtifacts = artifacts.filter((art) => !threadModel.followupArtifactIds.has(art.id));
-  const canRetryMatter = !isActiveMatter && matter.matterPhase !== "completed" && (
+  const hasRunningSubtask = subtasks.some((s) => s.status === "running" || s.status === "queued");
+  const isStoppingRoot = stoppingTaskId === matter.task.id;
+  const canRetryMatter = !isActiveMatter && !isRootActive && !hasRunningSubtask && matter.matterPhase !== "completed" && (
     matter.matterPhase === "cancelled"
     || matter.matterPhase === "interrupted"
     || isRootFailed
@@ -715,8 +729,14 @@ export function MatterXrayView({
                 {(sub.status === "running" || sub.status === "failed" || sub.status === "stopped" || sub.status === "interrupted") && (
                   <div className="pp-subtask-side-actions">
                     {sub.status === "running" && (
-                      <Button variant="glass" size="small" data-destructive="" onClick={() => onStopTask(sub.id)}>
-                        停止
+                      <Button
+                        variant="glass"
+                        size="small"
+                        data-destructive=""
+                        disabled={stoppingTaskId === sub.id}
+                        onClick={() => { void handleStopTask(sub.id); }}
+                      >
+                        {stoppingTaskId === sub.id ? "停止中…" : "停止"}
                       </Button>
                     )}
                     {(sub.status === "failed" || sub.status === "stopped" || sub.status === "interrupted") && (
@@ -1270,7 +1290,21 @@ export function MatterXrayView({
             : `回复 ${owner?.name ?? "负责人"}，输入 / 唤起指令，@ 引用伙伴与文件…`}
           pending={instructing}
           available={!instructing}
-          showStop={false}
+          showStop={isActiveMatter && !instructionDraft.text.trim() && instructionDraft.attachments.length === 0}
+          runActions={isActiveMatter && !instructionDraft.text.trim() && instructionDraft.attachments.length === 0 ? (
+            <Button
+              variant="filled"
+              iconOnly
+              disabled={isStoppingRoot}
+              aria-label={isStoppingRoot ? "正在停止任务" : "停止任务"}
+              title={isStoppingRoot ? "正在停止任务" : "停止任务"}
+              onClick={() => { void handleStopTask(matter.task.id); }}
+            >
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                <rect x="4" y="4" width="8" height="8" rx="1.5" />
+              </svg>
+            </Button>
+          ) : undefined}
           onSubmit={handleInstructionSubmit}
           onOpenTask={() => {}}
           onOpenMessage={() => {}}
@@ -1493,9 +1527,10 @@ export function MatterXrayView({
                 type="button"
                 className="pp-xray-mini-btn"
                 data-destructive=""
-                onClick={() => onStopTask(matter.task.id)}
+                disabled={isStoppingRoot}
+                onClick={() => { void handleStopTask(matter.task.id); }}
               >
-                停止
+                {isStoppingRoot ? "停止中…" : "停止"}
               </button>
             )}
             {canRetryMatter && (
@@ -1746,8 +1781,13 @@ export function MatterXrayView({
                 {(isActiveMatter || canRetryMatter) && (
                   <div className="pp-insp-actions" style={{ marginTop: 12, marginBottom: 0 }}>
                     {isActiveMatter && (
-                      <Button variant="glass" data-destructive="" onClick={() => onStopTask(matter.task.id)}>
-                        停止任务
+                      <Button
+                        variant="glass"
+                        data-destructive=""
+                        disabled={isStoppingRoot}
+                        onClick={() => { void handleStopTask(matter.task.id); }}
+                      >
+                        {isStoppingRoot ? "停止中…" : "停止任务"}
                       </Button>
                     )}
                     {canRetryMatter && (

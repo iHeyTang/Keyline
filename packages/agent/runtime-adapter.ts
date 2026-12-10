@@ -1447,14 +1447,30 @@ function composeCliPrompt(request: RuntimeLaunchRequest): string {
   return parts.join("\n\n");
 }
 
-function killGracefully(child: ChildProcessWithoutNullStreams) {
-  if (child.killed || child.exitCode !== null) return;
-  try { child.kill("SIGTERM"); } catch { /* ignore */ }
-  const force = setTimeout(() => {
-    if (child.exitCode === null) {
-      try { child.kill("SIGKILL"); } catch { /* ignore */ }
+function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals) {
+  const pid = child.pid;
+  if (process.platform !== "win32" && typeof pid === "number" && pid > 0) {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // Process group may already be gone or not detached; fall back to direct child signal.
     }
-  }, 1_500);
+  }
+  try { child.kill(signal); } catch { /* ignore */ }
+}
+
+function killGracefully(child: ChildProcessWithoutNullStreams) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    signalProcessTree(child, "SIGTERM");
+    const sweep = setTimeout(() => signalProcessTree(child, "SIGKILL"), 600);
+    sweep.unref();
+    return;
+  }
+  signalProcessTree(child, "SIGTERM");
+  const force = setTimeout(() => {
+    signalProcessTree(child, "SIGKILL");
+  }, 1_200);
   force.unref();
 }
 
@@ -1566,6 +1582,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       cwd: request.cwd,
       env: extendedEnv(envExtra),
       stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
     });
 
     const outputMode = cfg.outputMode ?? "plain_text";
@@ -1579,8 +1596,12 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     let stderrTail = "";
     let timedOut = false;
     let bufferedThought = "";
+    let triggerForceSettle = () => {};
 
-    const onAbort = () => killGracefully(child);
+    const onAbort = () => {
+      killGracefully(child);
+      triggerForceSettle();
+    };
     if (request.signal.aborted) {
       onAbort();
     } else {
@@ -1589,6 +1610,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const timeout = setTimeout(() => {
       timedOut = true;
       killGracefully(child);
+      triggerForceSettle();
     }, Math.max(5_000, request.timeoutMs));
     timeout.unref();
 
@@ -1731,8 +1753,55 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
 
     try {
       const code = await new Promise<number | null>((resolve, reject) => {
-        child.once("error", reject);
-        child.once("close", (exitCode) => resolve(exitCode));
+        let settled = false;
+        let forceTimer: NodeJS.Timeout | undefined;
+        let exitGraceTimer: NodeJS.Timeout | undefined;
+        const cleanupListeners = () => {
+          if (forceTimer) clearTimeout(forceTimer);
+          if (exitGraceTimer) clearTimeout(exitGraceTimer);
+          child.off("error", onError);
+          child.off("close", onClose);
+          child.off("exit", onExit);
+        };
+        const finish = (exitCode: number | null) => {
+          if (settled) return;
+          settled = true;
+          cleanupListeners();
+          resolve(exitCode);
+        };
+        const onError = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          cleanupListeners();
+          reject(err);
+        };
+        const onClose = (exitCode: number | null) => finish(exitCode);
+        const onExit = (exitCode: number | null) => {
+          if (!request.signal.aborted && !timedOut) return;
+          if (exitGraceTimer) return;
+          exitGraceTimer = setTimeout(() => {
+            try { child.stdout.destroy(); } catch { /* ignore */ }
+            try { child.stderr.destroy(); } catch { /* ignore */ }
+            finish(exitCode);
+          }, 150);
+          exitGraceTimer.unref();
+        };
+        triggerForceSettle = () => {
+          if (settled || forceTimer) return;
+          forceTimer = setTimeout(() => {
+            signalProcessTree(child, "SIGKILL");
+            try { child.stdout.destroy(); } catch { /* ignore */ }
+            try { child.stderr.destroy(); } catch { /* ignore */ }
+            finish(child.exitCode);
+          }, 1_600);
+          forceTimer.unref();
+        };
+        child.once("error", onError);
+        child.once("close", onClose);
+        child.once("exit", onExit);
+        if (request.signal.aborted || timedOut) {
+          triggerForceSettle();
+        }
       });
       flushThought();
       if (request.signal.aborted) {
@@ -1826,6 +1895,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         } : {}),
       }),
       stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
     });
 
     let nextRpcId = 1;
@@ -1855,6 +1925,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
     const onAbort = () => {
       if (activeSessionId) sendFrame({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: activeSessionId } });
+      for (const waiter of pending.values()) waiter.reject(new Error("运行已停止。"));
+      pending.clear();
       killGracefully(child);
     };
     if (request.signal.aborted) {

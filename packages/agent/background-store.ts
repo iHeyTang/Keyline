@@ -901,6 +901,12 @@ export class BackgroundStore {
     if (finished.changes !== 1) throw new Error("这项后台任务已不在队列中。");
   }
 
+  forceStopTask(id: string, at: number): boolean {
+    const finished = this.db.prepare(`UPDATE background_tasks SET status = 'stopped', updated_at = ?, finished_at = ?, error = NULL
+      WHERE id = ? AND status IN ('queued', 'running')`).run(at, at, id);
+    return finished.changes === 1;
+  }
+
   retry(id: string, at: number) {
     this.ensureQueueCapacity();
     let targetId = id;
