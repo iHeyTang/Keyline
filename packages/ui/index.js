@@ -119,7 +119,9 @@ export const SelectionListItem = forwardRef(function SelectionListItem({ classNa
 
 export const CapsuleSelect = forwardRef(function CapsuleSelect({ className, selectedLabel, variant, ...props }, ref) {
   return createElement("span", { className: classNames("keyline-capsule-select", className), "data-variant": variant, dir: props.dir },
-    createElement("span", { className: "keyline-capsule-select-measure", "aria-hidden": true }, selectedLabel),
+    createElement("span", { className: "keyline-capsule-select-measure", "aria-hidden": true },
+      createElement("span", { className: "keyline-capsule-select-label" }, selectedLabel),
+    ),
     createElement("select", { ...props, ref, className: "keyline-select" }),
     variant === "compact"
       ? createElement("span", { className: "keyline-capsule-select-indicator", "aria-hidden": true })
