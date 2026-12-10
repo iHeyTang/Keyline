@@ -1,15 +1,14 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { enforceProviderBudget, tokenLimit } from "./context.ts";
 import {
   importMicroToolPackage,
   MICRO_TOOL_ALLOWED_PERMISSIONS,
   MICRO_TOOL_MANIFEST_FILE,
   validateMicroToolManifest,
 } from "./micro-tool-runner.ts";
-import { connect } from "./model.ts";
-import type { Connection, ToolRegistryInput, VibeMicroToolDraft } from "./protocol.ts";
+import type { ToolRegistryInput, VibeMicroToolDraft } from "./protocol.ts";
+import type { LightTextCompleter } from "./task-router.ts";
 
 function sanitizeSlug(raw: string): string {
   const cleaned = raw
@@ -64,40 +63,6 @@ function defaultLocalMicroToolDraft(brief: string, titleHint?: string): VibeMicr
     };
   }
 
-  if (/csv|表格|去重|排序|统计|汇总|行数/i.test(lower)) {
-    return {
-      slug: sanitizeSlug("text-lines-stats"),
-      title: baseTitle || "文本行去重与统计",
-      description: "对多行文本进行去重、排序与行数统计，零 Token 本地秒出结果。",
-      permissions: [],
-      inputSchema: {
-        type: "object",
-        properties: {
-          text: { type: "string", title: "输入文本", description: "每行一条数据" },
-          dedupe: { type: "boolean", title: "去除重复行", default: true },
-          sort: { type: "boolean", title: "按字母排序", default: false },
-        },
-        required: ["text"],
-      },
-      code: `export default async function run(input) {
-  const raw = String(input.text ?? "");
-  let lines = raw.split(/\\r?\\n/).map((l) => l.trim()).filter(Boolean);
-  const originalCount = lines.length;
-  if (input.dedupe !== false) lines = [...new Set(lines)];
-  if (input.sort === true) lines.sort((a, b) => a.localeCompare(b, "zh-CN"));
-  return {
-    output: {
-      originalCount,
-      resultCount: lines.length,
-      text: lines.join("\\n"),
-    },
-  };
-}
-`,
-      usedAi: false,
-    };
-  }
-
   if (/文件|目录|扫描|批量|文件夹|folder|file/i.test(lower)) {
     return {
       slug: sanitizeSlug("folder-file-summary"),
@@ -137,6 +102,40 @@ export default async function run(input) {
       fileCount: files.length,
       totalMB: Number((totalBytes / (1024 * 1024)).toFixed(2)),
       files: files.slice(0, 100),
+    },
+  };
+}
+`,
+      usedAi: false,
+    };
+  }
+
+  if (/csv|表格|去重|排序|统计|汇总|行数/i.test(lower)) {
+    return {
+      slug: sanitizeSlug("text-lines-stats"),
+      title: baseTitle || "文本行去重与统计",
+      description: "对多行文本进行去重、排序与行数统计，零 Token 本地秒出结果。",
+      permissions: [],
+      inputSchema: {
+        type: "object",
+        properties: {
+          text: { type: "string", title: "输入文本", description: "每行一条数据" },
+          dedupe: { type: "boolean", title: "去除重复行", default: true },
+          sort: { type: "boolean", title: "按字母排序", default: false },
+        },
+        required: ["text"],
+      },
+      code: `export default async function run(input) {
+  const raw = String(input.text ?? "");
+  let lines = raw.split(/\\r?\\n/).map((l) => l.trim()).filter(Boolean);
+  const originalCount = lines.length;
+  if (input.dedupe !== false) lines = [...new Set(lines)];
+  if (input.sort === true) lines.sort((a, b) => a.localeCompare(b, "zh-CN"));
+  return {
+    output: {
+      originalCount,
+      resultCount: lines.length,
+      text: lines.join("\\n"),
     },
   };
 }
@@ -198,25 +197,22 @@ export async function draftVibeMicroTool(options: {
   brief: string;
   titleHint?: string;
   sourceContext?: string;
-  connection?: Connection;
+  completeText?: LightTextCompleter;
 }): Promise<VibeMicroToolDraft> {
   const brief = options.brief.trim().slice(0, 3_000);
   const fallback = defaultLocalMicroToolDraft(brief, options.titleHint);
-  const conn = options.connection;
-  if (!conn || typeof conn.provider !== "string" || typeof conn.model !== "string") {
+  if (!options.completeText) {
     return fallback;
   }
 
   try {
-    const api = connect(conn);
-    const budget = tokenLimit(api.model);
     const systemPrompt = [
       "你是 Keyline 微工具构建器（Vibe Micro-Tools）。",
       "把用户的可复用任务需求封装成一个零外部依赖的 Node.js ESM 微工具。",
       "严格只输出一个合法 JSON 对象，字段如下：",
       '{"slug":"lowercase-slug","title":"简短中文名(<=18字)","description":"一句话说明","permissions":[],"inputSchema":{"type":"object","properties":{},"required":[]},"code":"export default async function run(input) { ... return { output }; }"}',
       "规则：",
-      "1. permissions 只能从 [\"fs:read\", \"net:read\", \"clipboard:write\", \"env:read\"] 选择最小必要权限；纯文本/计算留空数组 []。",
+      "1. permissions 只能从 [\"fs:read\", \"fs:write\", \"net:read\", \"clipboard:write\", \"env:read\"] 选择最小必要权限；纯文本/计算留空数组 []。",
       "2. code 必须是标准 ESM，导出 `export default async function run(input)`，仅可使用 Node 内置模块（如 node:fs、node:path、node:os、node:crypto），禁止任何第三方 npm 包或 shell exec。",
       "3. 返回 `{ output: ... }`（可选 `artifacts: [{ name, mimeType, text }]`）。",
       "4. inputSchema 的 properties 每项都提供清晰的中文 title 和 description，便于自动生成易用表单。",
@@ -228,22 +224,7 @@ export async function draftVibeMicroTool(options: {
       options.sourceContext ? `参考上下文（来自对话/交付）：\n${options.sourceContext.slice(0, 4_000)}` : "",
     ].filter(Boolean).join("\n\n");
 
-    const res = await api.models.completeSimple(api.model, {
-      systemPrompt,
-      messages: [{ role: "user", timestamp: Date.now(), content: userPrompt }],
-    }, {
-      apiKey: api.apiKey,
-      fetch: api.transport,
-      identity: { attribution: null },
-      signal: AbortSignal.timeout(28_000),
-      maxRetries: 0,
-      maxTokens: 2_200,
-      onPayload: (payload) => enforceProviderBudget(payload, budget.input),
-    });
-
-    const text = res.content
-      .flatMap((part) => (part.type === "text" ? [part.text] : []))
-      .join("");
+    const text = (await options.completeText(systemPrompt, userPrompt, AbortSignal.timeout(28_000))) ?? "";
     const parsed = extractJsonObject(text);
     if (!parsed || typeof parsed.code !== "string" || !parsed.code.includes("export default")) {
       return fallback;

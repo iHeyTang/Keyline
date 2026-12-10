@@ -26,7 +26,7 @@ import {
 import "../../packages/ui/modal.css";
 import "./agent-runtime-settings.css";
 
-type ExternalRuntimeKind = Exclude<RuntimeKind, "builtin_api">;
+type ExternalRuntimeKind = RuntimeKind;
 type CatalogKindFilter = "all" | "cli_process" | "acp_local";
 
 interface PathModalTarget {
@@ -166,7 +166,7 @@ export default function AgentRuntimeSettings() {
   const load = useCallback(async (refreshMeta = false, forceMeta = false) => {
     try {
       const list = await workspaceRpc<RuntimeProviderRecord[]>("runtime_providers_list");
-      setProviders(list.filter((p) => p.kind !== "builtin_api"));
+      setProviders(list);
       setError("");
       if (refreshMeta) {
         void refreshMetadata(forceMeta);
@@ -356,8 +356,7 @@ export default function AgentRuntimeSettings() {
     setError("");
     setStatus("");
     try {
-      const list = (await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover"))
-        .filter((p) => p.kind !== "builtin_api");
+      const list = await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover");
       setProviders(list);
       const { updates } = await refreshMetadata(true);
       const readyCount = list.filter((p) => p.available).length;
@@ -552,7 +551,6 @@ export default function AgentRuntimeSettings() {
       openCatalogPathModal(matched, provider);
       return;
     }
-    if (provider.kind === "builtin_api") return;
     setPathTarget({
       id: provider.id,
       name: provider.name,

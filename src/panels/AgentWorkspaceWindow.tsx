@@ -3199,7 +3199,6 @@ export function AgentWorkspaceWindow({
                         const runAgent = (run.agentId ? agentsById.get(run.agentId) : undefined) ?? primaryAgent ?? secretaryAgent;
                         const agentProvider = runAgent?.runtimeProviderId ? providersById.get(runAgent.runtimeProviderId) : undefined;
                         const runProvider = (run.runtimeProviderId ? providersById.get(run.runtimeProviderId) : undefined)
-                          ?? (run.runtimeKind === "builtin_api" ? providersById.get("builtin-api") : undefined)
                           ?? (agentProvider && (!run.runtimeKind || agentProvider.kind === run.runtimeKind) ? agentProvider : undefined);
                         const runMatters = mattersBySourceRun.get(run.id) ?? [];
                         const runDocs = docsBySourceRun.get(run.id) ?? [];

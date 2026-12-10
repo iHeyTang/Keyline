@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentStore } from "./store.ts";
-import { runMicroToolSandbox } from "./micro-tool-runner.ts";
+import { runMicroToolSandbox, testMicroToolDraft } from "./micro-tool-runner.ts";
 import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import { FolderWatcherService, matchesWatcherExtensions, shouldIgnoreWatchFileName } from "./folder-watcher.ts";
 
@@ -42,6 +42,55 @@ test("vibe micro-tool draft, publish, and sandbox execution round-trip", async (
     } finally {
       store.close();
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("vibe micro-tool sandbox enforces declared fs:read, blocks undeclared net:read, supports clipboard:write and draft test", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-vibe-perm-test-"));
+  try {
+    const sampleDir = mkdtempSync(join(root, "sample-folder-"));
+    writeFileSync(join(sampleDir, "a.pdf"), "pdf1");
+    writeFileSync(join(sampleDir, "b.pdf"), "pdf2");
+
+    // 1. Declared fs:read allows reading user-passed directory path
+    const folderDraft = await draftVibeMicroTool({
+      brief: "扫描本地目录文件清单并汇总统计",
+      titleHint: "目录扫描",
+    });
+    assert.ok(folderDraft.permissions.includes("fs:read"));
+    const folderRes = await testMicroToolDraft({
+      slug: folderDraft.slug,
+      title: folderDraft.title,
+      inputSchema: folderDraft.inputSchema,
+      permissions: folderDraft.permissions,
+      code: folderDraft.code,
+      input: { folderPath: sampleDir, extension: ".pdf" },
+    });
+    assert.equal(folderRes.output.fileCount, 2);
+
+    // 2. Undeclared net:read actively blocks globalThis.fetch
+    await assert.rejects(
+      () => testMicroToolDraft({
+        slug: "net-blocked",
+        title: "无网络权限测试",
+        permissions: [],
+        code: `export default async function run() { await fetch("https://example.com"); return { output: "ok" }; }`,
+        input: {},
+      }),
+      /未声明 net:read 权限/,
+    );
+
+    // 3. Declared clipboard:write captures ctx.clipboard.writeText
+    const clipRes = await testMicroToolDraft({
+      slug: "clip-test",
+      title: "剪贴板测试",
+      permissions: ["clipboard:write"],
+      code: `export default async function run(input, ctx) { await ctx.clipboard.writeText("copied:" + input.v); return { output: "done" }; }`,
+      input: { v: "42" },
+    });
+    assert.equal(clipRes.clipboardText, "copied:42");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

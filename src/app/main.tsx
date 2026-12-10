@@ -117,7 +117,7 @@ if (isTauri()) {
   if (label === "launcher" || label === "context") {
     watchPanelMotion(root, label);
   }
-  if (label === "launcher" || label === "context" || pinned) startWebCommands(label);
+  if (label === "launcher" || label === "context" || label === "agent-workspace" || pinned) startWebCommands(label);
   watchSystemColors(document.documentElement);
   void invoke<string>("desktop_material").then((material) => {
     document.documentElement.dataset.material = material;

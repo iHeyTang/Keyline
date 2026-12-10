@@ -12,6 +12,7 @@ import type {
   PartnerConnectorUpsertInput,
 } from "../../packages/agent/protocol.ts";
 import { encodeQrDataUrl } from "../shared/qr-svg";
+import { AgentMarkdown } from "./AgentMarkdown";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
 import feishuLogoUrl from "./assets/connectors/feishu.svg";
 import redditLogoUrl from "./assets/connectors/reddit.svg";
@@ -1429,6 +1430,72 @@ export function PartnerConnectorsSection({
                     )}
 
                     {form.platform !== "reddit" && (
+                      <>
+                        <div className="pp-set-row">
+                          <label className="pp-set-label" htmlFor="conn-dm-policy">私聊策略</label>
+                          <CapsuleSelect
+                            id="conn-dm-policy"
+                            className="pp-set-select"
+                            variant="compact"
+                            selectedLabel={form.dmPolicy === "owner_only" ? "仅限本人" : form.dmPolicy === "allowlist" ? "白名单" : "所有人"}
+                            value={form.dmPolicy}
+                            onChange={(e) => setForm((prev) => ({ ...prev, dmPolicy: e.target.value as ConnectorFormState["dmPolicy"] }))}
+                          >
+                            <option value="owner_only">仅限本人</option>
+                            <option value="allowlist">白名单</option>
+                            <option value="open">所有人</option>
+                          </CapsuleSelect>
+                        </div>
+                        {(form.groupPolicy === "allowlist" || form.dmPolicy === "allowlist") && (
+                          <div className="pp-set-row">
+                            <div className="pp-set-copy">
+                              <label className="pp-set-label" htmlFor="conn-allow-chats">白名单会话 ID</label>
+                              <span className="pp-set-desc">多个群/私聊 ID 用逗号分隔（例如 oc_xxx）</span>
+                            </div>
+                            <input
+                              id="conn-allow-chats"
+                              type="text"
+                              className="pp-set-input pp-set-input-mono"
+                              placeholder="oc_xxx, oc_yyy"
+                              value={form.allowChatIds}
+                              onChange={(e) => setForm((prev) => ({ ...prev, allowChatIds: e.target.value }))}
+                            />
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="conn-urgent-kw">紧急分诊关键词</label>
+                        <span className="pp-set-desc">命中后直接高优提醒，逗号分隔</span>
+                      </div>
+                      <input
+                        id="conn-urgent-kw"
+                        type="text"
+                        className="pp-set-input"
+                        placeholder="故障, 线上, 告警, urgent"
+                        value={form.urgentKeywords}
+                        onChange={(e) => setForm((prev) => ({ ...prev, urgentKeywords: e.target.value }))}
+                      />
+                    </div>
+
+                    {form.platform === "reddit" && (
+                      <div className="pp-set-row">
+                        <label className="pp-set-label" htmlFor="conn-poll-sec">轮询间隔（秒）</label>
+                        <input
+                          id="conn-poll-sec"
+                          type="number"
+                          min={60}
+                          max={3600}
+                          className="pp-set-input pp-set-input-mono"
+                          value={form.pollIntervalSec}
+                          onChange={(e) => setForm((prev) => ({ ...prev, pollIntervalSec: Math.max(60, Number(e.target.value) || 300) }))}
+                        />
+                      </div>
+                    )}
+
+                    {form.platform !== "reddit" && (
                       <div className="pp-set-row">
                         <div className="pp-set-copy">
                           <span className="pp-set-label">同群多伙伴有限跳数接力</span>
@@ -1492,8 +1559,12 @@ export function PartnerConnectorsSection({
         title={digestModal?.title ?? "跨平台动态汇总"}
         onCancel={() => setDigestModal(null)}
       >
-        <div style={{ minWidth: 420, maxWidth: 560, maxHeight: 420, overflow: "auto", whiteSpace: "pre-wrap", fontSize: 13, lineHeight: 1.6 }}>
-          {digestModal?.markdown}
+        <div style={{ minWidth: 420, maxWidth: 600, maxHeight: 460, overflow: "auto", fontSize: 13, lineHeight: 1.6 }}>
+          <AgentMarkdown
+            text={digestModal?.markdown ?? ""}
+            incomplete={false}
+            onOpenLink={(href) => { void invoke("agent_runtime_open_url", { url: href }).catch(() => {}); }}
+          />
         </div>
       </Modal>
     </div>
