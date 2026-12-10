@@ -21,6 +21,8 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
 import feishuLogoUrl from "./assets/connectors/feishu.svg";
 import redditLogoUrl from "./assets/connectors/reddit.svg";
+import wechatLogoUrl from "./assets/connectors/wechat.svg";
+import wecomLogoUrl from "./assets/connectors/wecom.svg";
 
 interface PartnerChannelThreadItem {
   channelId: string;
@@ -54,6 +56,14 @@ interface ConnectorFormState {
   clientId: string;
   clientSecret: string;
   robotCode: string;
+  // Personal WeChat (iLink)
+  wechatBotToken: string;
+  wechatBotId: string;
+  wechatDomain: string;
+  // WeCom (Smart Bot WebSocket)
+  wecomBotId: string;
+  wecomBotSecret: string;
+  wecomWsUrl: string;
   // Reddit
   redditMode: "rss" | "oauth";
   redditClientId: string;
@@ -96,6 +106,20 @@ interface ConnectorPlatformCatalogItem {
 
 const PLATFORM_CATALOG: readonly ConnectorPlatformCatalogItem[] = [
   {
+    platform: "wechat",
+    name: "微信（个人号）",
+    category: "即时通讯",
+    tagline: "微信官方 iLink 协议，手机微信扫码登录即用，免公网接入 1 对 1 私聊对话与输入状态提示",
+    capabilities: ["扫码即用", "1 对 1 私聊", "免公网部署"],
+  },
+  {
+    platform: "wecom",
+    name: "企业微信",
+    category: "办公协作",
+    tagline: "企业微信智能机器人 WebSocket 长连接，填写 Bot ID 与 Secret 免公网接入私聊与群聊",
+    capabilities: ["WebSocket 长连接", "私聊 / 群聊", "流式思考反馈"],
+  },
+  {
     platform: "feishu",
     name: "飞书 / Lark",
     category: "办公协作",
@@ -132,6 +156,8 @@ const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
 const PLATFORM_LOGOS: Record<ConnectorPlatform, string> = {
   feishu: feishuLogoUrl,
   dingtalk: dingtalkLogoUrl,
+  wechat: wechatLogoUrl,
+  wecom: wecomLogoUrl,
   reddit: redditLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,
 };
@@ -140,7 +166,7 @@ const REDDIT_QUICK_SUBS = ["LocalLLaMA", "MachineLearning", "ClaudeAI", "program
 
 interface QrBeginResponse {
   sessionId: string;
-  platform: "feishu" | "dingtalk";
+  platform: "feishu" | "dingtalk" | "wechat";
   verificationUri: string;
   userCode?: string;
   expiresInSeconds: number;
@@ -148,14 +174,14 @@ interface QrBeginResponse {
 }
 
 type QrPollResponse =
-  | { status: "pending"; intervalSeconds: number }
+  | { status: "pending"; intervalSeconds: number; scanned?: boolean }
   | { status: "success"; record: PartnerConnectorRecord; ownerOpenId?: string; domain?: string }
   | { status: "denied" | "expired" | "failed"; error: string };
 
 type QrUiState =
   | { phase: "idle" }
   | { phase: "loading" }
-  | { phase: "waiting"; sessionId: string; verificationUri: string; qrDataUrl: string; userCode?: string }
+  | { phase: "waiting"; sessionId: string; verificationUri: string; qrDataUrl: string; userCode?: string; scanned?: boolean }
   | { phase: "success" }
   | { phase: "error"; message: string };
 
@@ -173,6 +199,8 @@ function renderPlatformIcon(platform: ConnectorPlatform) {
 const PLATFORM_LABELS: Record<ConnectorPlatform, string> = {
   feishu: "飞书 / Lark",
   dingtalk: "钉钉",
+  wechat: "微信（个人号）",
+  wecom: "企业微信",
   reddit: "Reddit",
   webhook: "通用 Webhook",
 };
@@ -181,6 +209,8 @@ const PLATFORM_SHORT: Record<"desktop" | ConnectorPlatform, string> = {
   desktop: "本机",
   feishu: "飞书",
   dingtalk: "钉钉",
+  wechat: "微信",
+  wecom: "企业微信",
   reddit: "Reddit",
   webhook: "Webhook",
 };
@@ -267,9 +297,13 @@ function createEmptyForm(platform: ConnectorPlatform, agentName: string): Connec
     ? `${agentName} · 飞书机器人`
     : platform === "dingtalk"
       ? `${agentName} · 钉钉机器人`
-      : platform === "webhook"
-        ? `${agentName} · Webhook 推送`
-        : `${agentName} · Reddit 监听`;
+      : platform === "wechat"
+        ? `${agentName} · 微信机器人`
+        : platform === "wecom"
+          ? `${agentName} · 企业微信机器人`
+          : platform === "webhook"
+            ? `${agentName} · Webhook 推送`
+            : `${agentName} · Reddit 监听`;
   return {
     platform,
     label: defaultLabel,
@@ -280,6 +314,12 @@ function createEmptyForm(platform: ConnectorPlatform, agentName: string): Connec
     clientId: "",
     clientSecret: "",
     robotCode: "",
+    wechatBotToken: "",
+    wechatBotId: "",
+    wechatDomain: "https://ilinkai.weixin.qq.com",
+    wecomBotId: "",
+    wecomBotSecret: "",
+    wecomWsUrl: "wss://openws.work.weixin.qq.com",
     redditMode: "rss",
     redditClientId: "",
     redditClientSecret: "",
@@ -294,14 +334,14 @@ function createEmptyForm(platform: ConnectorPlatform, agentName: string): Connec
     ownerCanonicalIds: "",
     modes: platform === "reddit" || platform === "webhook" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"],
     allowDm: true,
-    dmPolicy: "open",
-    groupReplyChoice: "mention_only",
+    dmPolicy: platform === "wechat" ? "owner_only" : "open",
+    groupReplyChoice: platform === "wechat" ? "disabled" : "mention_only",
     groupScope: "all",
     typingReaction: true,
     allowChatIds: "",
     outboundPolicy: platform === "webhook" ? "auto_in_allowlist" : "require_approval",
     allowInternalCollab: true,
-    allowInGroupRelay: true,
+    allowInGroupRelay: platform !== "wechat",
     maxGroupRelayHops: 2,
     triageEnabled: true,
     notifyOnUrgency: "P0",
@@ -320,10 +360,16 @@ function formFromRecord(record: PartnerConnectorRecord): ConnectorFormState {
     enabled: binding.enabled,
     appId: endpoint.platform === "feishu" ? (endpoint.externalAppId ?? "") : "",
     appSecret: "",
-    feishuDomain: endpoint.config.domain || "https://open.feishu.cn",
+    feishuDomain: endpoint.platform === "feishu" ? (endpoint.config.domain || "https://open.feishu.cn") : "https://open.feishu.cn",
     clientId: endpoint.platform === "dingtalk" ? (endpoint.externalAppId ?? "") : "",
     clientSecret: "",
     robotCode: endpoint.config.robotCode ?? "",
+    wechatBotToken: "",
+    wechatBotId: endpoint.platform === "wechat" ? (endpoint.externalAppId ?? "") : "",
+    wechatDomain: endpoint.platform === "wechat" ? (endpoint.config.domain || "https://ilinkai.weixin.qq.com") : "https://ilinkai.weixin.qq.com",
+    wecomBotId: endpoint.platform === "wecom" ? (endpoint.externalAppId ?? "") : "",
+    wecomBotSecret: "",
+    wecomWsUrl: endpoint.platform === "wecom" ? (endpoint.config.domain || "wss://openws.work.weixin.qq.com") : "wss://openws.work.weixin.qq.com",
     redditMode: endpoint.identityKind === "user_oauth" && !endpoint.config.useRssFallback ? "oauth" : "rss",
     redditClientId: endpoint.platform === "reddit" ? (endpoint.externalAppId ?? "") : "",
     redditClientSecret: "",
@@ -410,11 +456,14 @@ export function PartnerConnectorsSection({
     void loadData();
   }, [loadData]);
 
-  // Automatic QR device-authorization flow for Feishu & DingTalk onboarding
+  // Automatic QR device-authorization flow for WeChat, Feishu & DingTalk onboarding
+  const isQrPlatform = (platform: ConnectorPlatform) =>
+    platform === "feishu" || platform === "dingtalk" || platform === "wechat";
+
   const isQrFlowActive = modalOpen
     && !form.bindingId
     && Boolean(agentId)
-    && (form.platform === "feishu" || form.platform === "dingtalk")
+    && isQrPlatform(form.platform)
     && setupMode === "qr";
 
   useEffect(() => {
@@ -424,7 +473,7 @@ export function PartnerConnectorsSection({
     }
     let cancelled = false;
     let timerId: number | null = null;
-    const platform = form.platform as "feishu" | "dingtalk";
+    const platform = form.platform as "feishu" | "dingtalk" | "wechat";
 
     const run = async () => {
       setQrState({ phase: "loading" });
@@ -441,9 +490,10 @@ export function PartnerConnectorsSection({
           verificationUri: begun.verificationUri,
           qrDataUrl,
           userCode: begun.userCode,
+          scanned: false,
         });
 
-        const schedulePoll = (delaySec: number) => {
+        const schedulePoll = (delayMs: number) => {
           timerId = window.setTimeout(async () => {
             if (cancelled) return;
             try {
@@ -453,7 +503,13 @@ export function PartnerConnectorsSection({
               });
               if (cancelled) return;
               if (polled.status === "pending") {
-                schedulePoll(Math.max(2, polled.intervalSeconds || begun.intervalSeconds));
+                if (polled.scanned) {
+                  setQrState((prev) => (prev.phase === "waiting" ? { ...prev, scanned: true } : prev));
+                }
+                const nextMs = platform === "wechat"
+                  ? (polled.scanned ? 700 : 1000)
+                  : Math.max(2, polled.intervalSeconds || begun.intervalSeconds) * 1000;
+                schedulePoll(nextMs);
                 return;
               }
               if (polled.status === "success") {
@@ -472,9 +528,9 @@ export function PartnerConnectorsSection({
                 setQrState({ phase: "error", message: errorText(err) });
               }
             }
-          }, Math.max(2, delaySec) * 1000);
+          }, delayMs);
         };
-        schedulePoll(begun.intervalSeconds);
+        schedulePoll(platform === "wechat" ? 500 : Math.max(2, begun.intervalSeconds) * 1000);
       } catch (err) {
         if (!cancelled) {
           setQrState({ phase: "error", message: errorText(err) });
@@ -491,7 +547,7 @@ export function PartnerConnectorsSection({
 
   const openCreateModal = (platform: ConnectorPlatform) => {
     setForm(createEmptyForm(platform, agentName || "伙伴"));
-    setSetupMode(platform === "feishu" || platform === "dingtalk" ? "qr" : "manual");
+    setSetupMode(isQrPlatform(platform) ? "qr" : "manual");
     setEditTab("settings");
     setFeishuRegion("feishu");
     setAdvancedOpen(false);
@@ -549,6 +605,11 @@ export function PartnerConnectorsSection({
       if (form.clientId.trim()) secrets.clientId = form.clientId.trim();
       if (form.clientSecret.trim()) secrets.clientSecret = form.clientSecret.trim();
       if (form.robotCode.trim()) secrets.robotCode = form.robotCode.trim();
+    } else if (form.platform === "wechat") {
+      if (form.wechatBotToken.trim()) secrets.botToken = form.wechatBotToken.trim();
+    } else if (form.platform === "wecom") {
+      if (form.wecomBotId.trim()) secrets.botId = form.wecomBotId.trim();
+      if (form.wecomBotSecret.trim()) secrets.botSecret = form.wecomBotSecret.trim();
     } else if (form.platform === "reddit" && form.redditMode === "oauth") {
       if (form.redditClientId.trim()) secrets.redditClientId = form.redditClientId.trim();
       if (form.redditClientSecret.trim()) secrets.redditClientSecret = form.redditClientSecret.trim();
@@ -562,9 +623,13 @@ export function PartnerConnectorsSection({
       ? form.appId.trim()
       : form.platform === "dingtalk"
         ? form.clientId.trim()
-        : form.platform === "reddit" && form.redditMode === "oauth"
-          ? form.redditClientId.trim()
-          : undefined;
+        : form.platform === "wechat"
+          ? form.wechatBotId.trim()
+          : form.platform === "wecom"
+            ? form.wecomBotId.trim()
+            : form.platform === "reddit" && form.redditMode === "oauth"
+              ? form.redditClientId.trim()
+              : undefined;
 
     return {
       ...(form.bindingId ? { bindingId: form.bindingId } : {}),
@@ -580,6 +645,8 @@ export function PartnerConnectorsSection({
       config: {
         ...(form.platform === "feishu" && form.feishuDomain.trim() ? { domain: form.feishuDomain.trim() } : {}),
         ...(form.platform === "dingtalk" && form.robotCode.trim() ? { robotCode: form.robotCode.trim() } : {}),
+        ...(form.platform === "wechat" && form.wechatDomain.trim() ? { domain: form.wechatDomain.trim() } : {}),
+        ...(form.platform === "wecom" && form.wecomWsUrl.trim() ? { domain: form.wecomWsUrl.trim() } : {}),
         ...(form.platform === "reddit" ? {
           useRssFallback: form.redditMode === "rss",
           subreddits,
@@ -902,12 +969,12 @@ export function PartnerConnectorsSection({
                     </div>
                   </div>
 
-                  {record.binding.enabled && isChatPlatform && record.binding.scope.groupPolicy === "disabled" && (
+                  {record.binding.enabled && isChatPlatform && record.endpoint.platform !== "wechat" && record.binding.scope.groupPolicy === "disabled" && (
                     <div className="pp-conn-warn-banner">
                       当前群聊回复已禁用，拉入群内 @ 机器人不会触发回复，可在「配置」中开启。
                     </div>
                   )}
-                  {record.binding.enabled && isChatPlatform && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
+                  {record.binding.enabled && isChatPlatform && record.endpoint.platform !== "wechat" && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
                     <div className="pp-conn-warn-banner">
                       当前为「仅白名单群」但尚未填写任何群 ID，所有群消息都会被忽略。
                     </div>
@@ -987,7 +1054,11 @@ export function PartnerConnectorsSection({
                       ? "输入子版块即可免登录订阅动态"
                       : form.platform === "webhook"
                         ? "粘贴目标 Webhook URL 即可接收定时汇报与自动推送"
-                        : "手机扫码即可自动创建机器人并连接"}
+                        : form.platform === "wecom"
+                          ? "填写企业微信智能机器人 Bot ID 与 Secret，WebSocket 长连接免公网直连"
+                          : form.platform === "wechat"
+                            ? "手机微信扫码确认即可自动获取凭证并启动 1 对 1 私聊长轮询"
+                            : "手机扫码即可自动创建机器人并连接"}
                 </span>
               </div>
             </div>
@@ -1017,7 +1088,7 @@ export function PartnerConnectorsSection({
               </div>
             )}
 
-            {!form.bindingId && (form.platform === "feishu" || form.platform === "dingtalk") && (
+            {!form.bindingId && isQrPlatform(form.platform) && (
               <div className="pp-set-pills" role="tablist" aria-label="接入方式">
                 <button
                   type="button"
@@ -1160,7 +1231,7 @@ export function PartnerConnectorsSection({
                 <Button variant="text" onClick={() => setModalOpen(false)}>关闭</Button>
               </div>
             </div>
-          ) : !form.bindingId && (form.platform === "feishu" || form.platform === "dingtalk") && setupMode === "qr" ? (
+          ) : !form.bindingId && isQrPlatform(form.platform) && setupMode === "qr" ? (
             <div className="pp-conn-qr-stage">
               <div className="pp-conn-qr-frame" data-phase={qrState.phase}>
                 {qrState.phase === "loading" || qrState.phase === "idle" ? (
@@ -1196,14 +1267,20 @@ export function PartnerConnectorsSection({
               <div className="pp-conn-qr-copy">
                 <p className="pp-conn-qr-lead">
                   {qrState.phase === "success"
-                    ? `正在为「${agentName || "伙伴"}」启动${PLATFORM_SHORT[form.platform]}长连接…`
-                    : `打开手机${PLATFORM_SHORT[form.platform]}扫一扫，确认后自动创建机器人并完成绑定`}
+                    ? `正在为「${agentName || "伙伴"}」启动${PLATFORM_SHORT[form.platform]}连接…`
+                    : form.platform === "wechat"
+                      ? "打开手机微信扫一扫并点击确认，授权后自动绑定 1 对 1 私聊"
+                      : `打开手机${PLATFORM_SHORT[form.platform]}扫一扫，确认后自动创建机器人并完成绑定`}
                 </p>
 
                 {qrState.phase === "waiting" && (
                   <div className="pp-conn-qr-status">
                     <span className="pp-conn-qr-pulse" aria-hidden="true" />
-                    <span>等待手机端确认…</span>
+                    <span>
+                      {qrState.scanned
+                        ? `已扫码，请在手机${PLATFORM_SHORT[form.platform]}上点击确认…`
+                        : "等待手机端扫码确认…"}
+                    </span>
                     {qrState.userCode && (
                       <span className="pp-conn-qr-code">校验码：{qrState.userCode}</span>
                     )}
@@ -1246,7 +1323,7 @@ export function PartnerConnectorsSection({
                 )}
 
                 <div className="pp-set-inline-actions">
-                  {qrState.phase === "waiting" && (
+                  {qrState.phase === "waiting" && form.platform !== "wechat" && (
                     <button
                       type="button"
                       className="pp-set-inline-btn"
@@ -1260,7 +1337,7 @@ export function PartnerConnectorsSection({
                     className="pp-set-inline-btn"
                     onClick={() => setSetupMode("manual")}
                   >
-                    已有 App ID？手动填写
+                    {form.platform === "wechat" ? "已有 Bot Token？手动填写" : "已有 App ID？手动填写"}
                   </button>
                 </div>
               </div>
@@ -1331,6 +1408,72 @@ export function PartnerConnectorsSection({
                         placeholder={form.hasExistingSecret ? "已保存在系统钥匙串（留空不变）" : "填写钉钉应用 AppSecret"}
                         value={form.clientSecret}
                         onChange={(e) => setForm((prev) => ({ ...prev, clientSecret: e.target.value }))}
+                      />
+                    </div>
+                  </>
+                )}
+
+                {form.platform === "wechat" && (
+                  <>
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="conn-wx-token">iLink Bot Token</label>
+                        <span className="pp-set-desc">微信 iLink 扫码登录签发的 bot_token，加密保存在系统钥匙串</span>
+                      </div>
+                      <input
+                        id="conn-wx-token"
+                        type="password"
+                        className="pp-set-input pp-set-input-mono"
+                        placeholder={form.hasExistingSecret ? "已保存在系统钥匙串（留空不变）" : "粘贴微信 iLink bot_token"}
+                        value={form.wechatBotToken}
+                        onChange={(e) => setForm((prev) => ({ ...prev, wechatBotToken: e.target.value }))}
+                      />
+                    </div>
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="conn-wx-botid">Bot ID（可选）</label>
+                        <span className="pp-set-desc">微信 iLink 分配的 ilink_bot_id，用于标识机器人实例</span>
+                      </div>
+                      <input
+                        id="conn-wx-botid"
+                        type="text"
+                        className="pp-set-input pp-set-input-mono"
+                        placeholder="例如 xxx@im.bot（留空自动兼容）"
+                        value={form.wechatBotId}
+                        onChange={(e) => setForm((prev) => ({ ...prev, wechatBotId: e.target.value }))}
+                      />
+                    </div>
+                  </>
+                )}
+
+                {form.platform === "wecom" && (
+                  <>
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="conn-wc-botid">Bot ID</label>
+                        <span className="pp-set-desc">企业微信管理后台 → 智能机器人 → API 模式 → 长连接获取，无需公网域名</span>
+                      </div>
+                      <input
+                        id="conn-wc-botid"
+                        type="text"
+                        className="pp-set-input pp-set-input-mono"
+                        placeholder="例如 aibot_xxxxxxxxxxxx"
+                        value={form.wecomBotId}
+                        onChange={(e) => setForm((prev) => ({ ...prev, wecomBotId: e.target.value }))}
+                      />
+                    </div>
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="conn-wc-secret">Secret</label>
+                        <span className="pp-set-desc">智能机器人长连接专用 Secret，加密存入系统钥匙串</span>
+                      </div>
+                      <input
+                        id="conn-wc-secret"
+                        type="password"
+                        className="pp-set-input pp-set-input-mono"
+                        placeholder={form.hasExistingSecret ? "已保存在系统钥匙串（留空不变）" : "填写企业微信智能机器人 Secret"}
+                        value={form.wecomBotSecret}
+                        onChange={(e) => setForm((prev) => ({ ...prev, wecomBotSecret: e.target.value }))}
                       />
                     </div>
                   </>
@@ -1515,7 +1658,15 @@ export function PartnerConnectorsSection({
                 {/* When editing an existing connection, expose core behavior settings directly */}
                 {form.bindingId && (
                   <>
-                    {form.platform !== "reddit" && form.platform !== "webhook" && (
+                    {form.platform === "wechat" && (
+                      <div className="pp-set-row">
+                        <div className="pp-set-copy">
+                          <span className="pp-set-label">会话范围说明</span>
+                          <span className="pp-set-desc">个人微信 iLink 协议当前仅支持 1 对 1 私聊对话，不支持群聊接入</span>
+                        </div>
+                      </div>
+                    )}
+                    {form.platform !== "reddit" && form.platform !== "webhook" && form.platform !== "wechat" && (
                       <>
                         <div className="pp-set-row">
                           <div className="pp-set-copy">
@@ -1558,11 +1709,23 @@ export function PartnerConnectorsSection({
                         <option value="read_only">{OUTBOUND_POLICY_LABELS.read_only}</option>
                       </CapsuleSelect>
                     </div>
-                    {form.platform === "feishu" && (
+                    {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom") && (
                       <div className="pp-set-row">
                         <div className="pp-set-copy">
-                          <span className="pp-set-label">正在敲键盘状态反馈</span>
-                          <span className="pp-set-desc">接到消息开始工作时，自动给原消息挂上「正在敲键盘」表情，处理完成后取消</span>
+                          <span className="pp-set-label">
+                            {form.platform === "feishu"
+                              ? "正在敲键盘状态反馈"
+                              : form.platform === "wechat"
+                                ? "「对方正在输入…」状态反馈"
+                                : "「思考中…」流式状态反馈"}
+                          </span>
+                          <span className="pp-set-desc">
+                            {form.platform === "feishu"
+                              ? "接到消息开始工作时，自动给原消息挂上「正在敲键盘」表情，处理完成后取消"
+                              : form.platform === "wechat"
+                                ? "接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消"
+                                : "接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复"}
+                          </span>
                         </div>
                         <Switch
                           checked={form.typingReaction}
@@ -1660,6 +1823,64 @@ export function PartnerConnectorsSection({
                       </>
                     )}
 
+                    {form.platform === "wechat" && (
+                      <>
+                        <div className="pp-set-row">
+                          <label className="pp-set-label" htmlFor="conn-wx-domain">iLink 服务地址</label>
+                          <input
+                            id="conn-wx-domain"
+                            type="text"
+                            className="pp-set-input pp-set-input-mono"
+                            value={form.wechatDomain}
+                            onChange={(e) => setForm((prev) => ({ ...prev, wechatDomain: e.target.value }))}
+                          />
+                        </div>
+                        <div className="pp-set-row">
+                          <div className="pp-set-copy">
+                            <label className="pp-set-label" htmlFor="conn-wx-owner">本人微信 iLink ID</label>
+                            <span className="pp-set-desc">扫码登录时会自动填入，用于识别本人单聊免审批</span>
+                          </div>
+                          <input
+                            id="conn-wx-owner"
+                            type="text"
+                            className="pp-set-input pp-set-input-mono"
+                            placeholder="可选，如 xxx@im.wechat"
+                            value={form.ownerCanonicalIds}
+                            onChange={(e) => setForm((prev) => ({ ...prev, ownerCanonicalIds: e.target.value }))}
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {form.platform === "wecom" && (
+                      <>
+                        <div className="pp-set-row">
+                          <label className="pp-set-label" htmlFor="conn-wc-ws">WebSocket 长连接地址</label>
+                          <input
+                            id="conn-wc-ws"
+                            type="text"
+                            className="pp-set-input pp-set-input-mono"
+                            value={form.wecomWsUrl}
+                            onChange={(e) => setForm((prev) => ({ ...prev, wecomWsUrl: e.target.value }))}
+                          />
+                        </div>
+                        <div className="pp-set-row">
+                          <div className="pp-set-copy">
+                            <label className="pp-set-label" htmlFor="conn-wc-owner">本人企业微信 UserID</label>
+                            <span className="pp-set-desc">用于识别本人单聊与跨渠道查历史</span>
+                          </div>
+                          <input
+                            id="conn-wc-owner"
+                            type="text"
+                            className="pp-set-input pp-set-input-mono"
+                            placeholder="可选，如 ZhangSan"
+                            value={form.ownerCanonicalIds}
+                            onChange={(e) => setForm((prev) => ({ ...prev, ownerCanonicalIds: e.target.value }))}
+                          />
+                        </div>
+                      </>
+                    )}
+
                     <div className="pp-set-row">
                       <span className="pp-set-label">工作模式</span>
                       <div className="pp-set-pills">
@@ -1679,7 +1900,7 @@ export function PartnerConnectorsSection({
 
                     {!form.bindingId && (
                       <>
-                        {form.platform !== "reddit" && form.platform !== "webhook" && (
+                        {form.platform !== "reddit" && form.platform !== "webhook" && form.platform !== "wechat" && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <label className="pp-set-label" htmlFor="conn-group-policy-adv">群聊回复</label>
@@ -1720,11 +1941,23 @@ export function PartnerConnectorsSection({
                             <option value="read_only">{OUTBOUND_POLICY_LABELS.read_only}</option>
                           </CapsuleSelect>
                         </div>
-                        {form.platform === "feishu" && (
+                        {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom") && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
-                              <span className="pp-set-label">正在敲键盘状态反馈</span>
-                              <span className="pp-set-desc">接到消息开始工作时，自动给原消息挂上「正在敲键盘」表情，处理完成后取消</span>
+                              <span className="pp-set-label">
+                                {form.platform === "feishu"
+                                  ? "正在敲键盘状态反馈"
+                                  : form.platform === "wechat"
+                                    ? "「对方正在输入…」状态反馈"
+                                    : "「思考中…」流式状态反馈"}
+                              </span>
+                              <span className="pp-set-desc">
+                                {form.platform === "feishu"
+                                  ? "接到消息开始工作时，自动给原消息挂上「正在敲键盘」表情，处理完成后取消"
+                                  : form.platform === "wechat"
+                                    ? "接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消"
+                                    : "接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复"}
+                              </span>
                             </div>
                             <Switch
                               checked={form.typingReaction}
@@ -1737,7 +1970,7 @@ export function PartnerConnectorsSection({
 
                     {form.platform !== "reddit" && form.platform !== "webhook" && (
                       <>
-                        {form.groupReplyChoice !== "disabled" && (
+                        {form.platform !== "wechat" && form.groupReplyChoice !== "disabled" && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <label className="pp-set-label" htmlFor="conn-group-scope">群聊接入范围</label>
@@ -1784,7 +2017,7 @@ export function PartnerConnectorsSection({
                             <option value="allowlist">{DM_POLICY_LABELS.allowlist}</option>
                           </CapsuleSelect>
                         </div>
-                        {((form.groupReplyChoice !== "disabled" && form.groupScope === "allowlist") || form.dmPolicy === "allowlist") && (
+                        {((form.platform !== "wechat" && form.groupReplyChoice !== "disabled" && form.groupScope === "allowlist") || form.dmPolicy === "allowlist") && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <label className="pp-set-label" htmlFor="conn-allow-chats">白名单会话 ID</label>
@@ -1804,31 +2037,33 @@ export function PartnerConnectorsSection({
                             />
                           </div>
                         )}
-                        <div className="pp-set-row">
-                          <div className="pp-set-copy">
-                            <span className="pp-set-label">同群多伙伴有限跳数接力</span>
-                            <span className="pp-set-desc">允许被 @ 后走内部协作，或限跳在群内 @ 同群其他伙伴接力</span>
+                        {form.platform !== "wechat" && (
+                          <div className="pp-set-row">
+                            <div className="pp-set-copy">
+                              <span className="pp-set-label">同群多伙伴有限跳数接力</span>
+                              <span className="pp-set-desc">允许被 @ 后走内部协作，或限跳在群内 @ 同群其他伙伴接力</span>
+                            </div>
+                            <div className="pp-set-control">
+                              <Switch
+                                checked={form.allowInGroupRelay}
+                                onChange={(e) => setForm((prev) => ({ ...prev, allowInGroupRelay: e.target.checked }))}
+                              />
+                              {form.allowInGroupRelay && (
+                                <CapsuleSelect
+                                  className="pp-set-select"
+                                  variant="compact"
+                                  selectedLabel={`最多 ${form.maxGroupRelayHops} 跳`}
+                                  value={String(form.maxGroupRelayHops)}
+                                  onChange={(e) => setForm((prev) => ({ ...prev, maxGroupRelayHops: Number(e.target.value) || 2 }))}
+                                >
+                                  <option value="1">最多 1 跳</option>
+                                  <option value="2">最多 2 跳</option>
+                                  <option value="3">最多 3 跳</option>
+                                </CapsuleSelect>
+                              )}
+                            </div>
                           </div>
-                          <div className="pp-set-control">
-                            <Switch
-                              checked={form.allowInGroupRelay}
-                              onChange={(e) => setForm((prev) => ({ ...prev, allowInGroupRelay: e.target.checked }))}
-                            />
-                            {form.allowInGroupRelay && (
-                              <CapsuleSelect
-                                className="pp-set-select"
-                                variant="compact"
-                                selectedLabel={`最多 ${form.maxGroupRelayHops} 跳`}
-                                value={String(form.maxGroupRelayHops)}
-                                onChange={(e) => setForm((prev) => ({ ...prev, maxGroupRelayHops: Number(e.target.value) || 2 }))}
-                              >
-                                <option value="1">最多 1 跳</option>
-                                <option value="2">最多 2 跳</option>
-                                <option value="3">最多 3 跳</option>
-                              </CapsuleSelect>
-                            )}
-                          </div>
-                        </div>
+                        )}
                       </>
                     )}
 

@@ -1,5 +1,5 @@
 import type { AgentProfile } from "../../packages/agent/protocol.ts";
-import { isSafeAgentHref } from "./agent-links.ts";
+import { agentExternalUrl, isSafeAgentHref } from "./agent-links.ts";
 
 export interface PartnerSnippetCard {
   type: "partner";
@@ -47,10 +47,26 @@ export interface ScheduleSnippetCard {
   actionLabel?: string;
 }
 
+export interface ConnectorQrSnippetCard {
+  type: "connector_qr";
+  platform: "feishu" | "dingtalk" | "wechat";
+  sessionId: string;
+  verificationUri: string;
+  agentId?: string;
+  agentName?: string;
+  title?: string;
+  description?: string;
+  userCode?: string;
+  feishuRegion?: "feishu" | "lark";
+  label?: string;
+  expiresAt?: number;
+}
+
 export type AgentSnippetCardData =
   | PartnerSnippetCard
   | TaskSnippetCard
   | ScheduleSnippetCard
+  | ConnectorQrSnippetCard
   | ActionSnippetCard;
 
 const SNIPPET_LANGUAGES = new Set(["keyline-card", "keyline-snippet", "keyline"]);
@@ -146,6 +162,40 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
       ...(weekday !== undefined ? { weekday } : {}),
       ...(agentId ? { agentId } : {}),
       ...(actionLabel ? { actionLabel } : {}),
+    };
+  }
+
+  if (rawType === "connector_qr" || rawType === "qr" || rawType === "qrcode") {
+    const rawPlatform = cleanString(rec.platform, 24)?.toLowerCase();
+    const platform = rawPlatform === "feishu" || rawPlatform === "dingtalk" || rawPlatform === "wechat"
+      ? rawPlatform
+      : null;
+    const verificationUri = cleanString(rec.verificationUri ?? rec.verification_uri ?? rec.qrUrl ?? rec.url, 2000);
+    if (!platform || !verificationUri || !agentExternalUrl(verificationUri)) return null;
+    const sessionId = cleanString(rec.sessionId ?? rec.session_id, 160) ?? "";
+    const agentId = cleanString(rec.agentId ?? rec.targetAgentId, 160);
+    const agentName = cleanString(rec.agentName, 120);
+    const title = cleanString(rec.title, 160);
+    const description = cleanString(rec.description ?? rec.summary, 360);
+    const userCode = cleanString(rec.userCode ?? rec.user_code, 64);
+    const rawRegion = cleanString(rec.feishuRegion ?? rec.region, 16)?.toLowerCase();
+    const feishuRegion = rawRegion === "lark" ? "lark" : rawRegion === "feishu" ? "feishu" : undefined;
+    const label = cleanString(rec.label, 80);
+    const rawExpires = typeof rec.expiresAt === "number" ? rec.expiresAt : Number(rec.expiresAt);
+    const expiresAt = Number.isFinite(rawExpires) && rawExpires > 0 ? Math.floor(rawExpires) : undefined;
+    return {
+      type: "connector_qr",
+      platform,
+      sessionId,
+      verificationUri,
+      ...(agentId ? { agentId } : {}),
+      ...(agentName ? { agentName } : {}),
+      ...(title ? { title } : {}),
+      ...(description ? { description } : {}),
+      ...(userCode ? { userCode } : {}),
+      ...(feishuRegion ? { feishuRegion } : {}),
+      ...(label ? { label } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
     };
   }
 

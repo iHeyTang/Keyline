@@ -145,4 +145,18 @@ test("cleans external channel titles and labels group vs dm badges for sidebar/h
   assert.equal(dingtalkGroup.platformKey, "dingtalk");
   assert.equal(dingtalkGroup.channelScopeLabel, "钉钉群聊");
   assert.equal(dingtalkGroup.cleanTitle, "项目讨论群");
+
+  const wechatDm = formatExternalChannelBadge(
+    { id: "ext:wechat:dm1", title: "[微信] 我的单聊" },
+  );
+  assert.equal(wechatDm.platformKey, "wechat");
+  assert.equal(wechatDm.channelScopeLabel, "微信私聊");
+  assert.equal(wechatDm.cleanTitle, "我的单聊");
+
+  const wecomGroup = formatExternalChannelBadge(
+    { id: "ext:wecom:g1", title: "[企业微信] 产品研发群" },
+  );
+  assert.equal(wecomGroup.platformKey, "wecom");
+  assert.equal(wecomGroup.channelScopeLabel, "企业微信群聊");
+  assert.equal(wecomGroup.cleanTitle, "产品研发群");
 });

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { PartnerConnectorRecord, PartnerConnectorUpsertInput } from "../protocol.ts";
+import { DEFAULT_WECHAT_ILINK_BASE } from "./plugins/wechat-plugin.ts";
 
-export type QrOnboardingPlatform = "feishu" | "dingtalk";
+export type QrOnboardingPlatform = "feishu" | "dingtalk" | "wechat";
 
 export interface QrOnboardingBeginInput {
   platform: QrOnboardingPlatform;
@@ -25,7 +26,7 @@ export interface QrOnboardingPollInput {
 }
 
 export type QrOnboardingPollResult =
-  | { status: "pending"; intervalSeconds: number }
+  | { status: "pending"; intervalSeconds: number; scanned?: boolean }
   | { status: "success"; record: PartnerConnectorRecord; ownerOpenId?: string; domain?: string }
   | { status: "denied"; error: string }
   | { status: "expired"; error: string }
@@ -42,13 +43,20 @@ interface QrOnboardingSession {
   expiresAt: number;
 }
 
+interface CompletedQrSession {
+  result: Extract<QrOnboardingPollResult, { status: "success" }>;
+  expiresAt: number;
+}
+
 type FetchLike = typeof fetch;
 
 const FEISHU_ACCOUNTS_BASE = "https://accounts.feishu.cn";
 const LARK_ACCOUNTS_BASE = "https://accounts.larksuite.com";
 const DINGTALK_REGISTRATION_BASE = "https://oapi.dingtalk.com";
 const DINGTALK_REGISTRATION_SOURCE = "DING_DWS_CLAW";
+const WECHAT_ILINK_BOT_TYPE = "3";
 const MAX_SESSIONS = 32;
+const COMPLETED_SESSION_TTL_MS = 30 * 60_000;
 const REQUEST_TIMEOUT_MS = 12_000;
 
 async function fetchJsonSafe(
@@ -85,6 +93,7 @@ async function fetchJsonSafe(
 
 export class QrOnboardingService {
   private readonly sessions = new Map<string, QrOnboardingSession>();
+  private readonly completedSessions = new Map<string, CompletedQrSession>();
   private readonly fetchImpl: FetchLike;
 
   constructor(fetchImpl: FetchLike = fetch) {
@@ -96,11 +105,26 @@ export class QrOnboardingService {
     for (const [id, session] of this.sessions.entries()) {
       if (session.expiresAt <= now) this.sessions.delete(id);
     }
+    for (const [id, done] of this.completedSessions.entries()) {
+      if (done.expiresAt <= now) this.completedSessions.delete(id);
+    }
     while (this.sessions.size >= MAX_SESSIONS) {
       const oldestKey = this.sessions.keys().next().value;
       if (!oldestKey) break;
       this.sessions.delete(oldestKey);
     }
+    while (this.completedSessions.size >= MAX_SESSIONS) {
+      const oldestKey = this.completedSessions.keys().next().value;
+      if (!oldestKey) break;
+      this.completedSessions.delete(oldestKey);
+    }
+  }
+
+  private recordCompleted(sessionId: string, result: Extract<QrOnboardingPollResult, { status: "success" }>) {
+    this.completedSessions.set(sessionId, {
+      result,
+      expiresAt: Date.now() + COMPLETED_SESSION_TTL_MS,
+    });
   }
 
   async begin(input: QrOnboardingBeginInput): Promise<QrOnboardingBeginResult> {
@@ -110,6 +134,9 @@ export class QrOnboardingService {
     }
     if (input.platform === "dingtalk") {
       return this.beginDingtalk();
+    }
+    if (input.platform === "wechat") {
+      return this.beginWechat();
     }
     throw new Error("当前平台不支持扫码快速接入。");
   }
@@ -256,10 +283,59 @@ export class QrOnboardingService {
     };
   }
 
+  private async beginWechat(): Promise<QrOnboardingBeginResult> {
+    const baseUrl = DEFAULT_WECHAT_ILINK_BASE;
+    const res = await fetchJsonSafe(
+      this.fetchImpl,
+      `${baseUrl}/ilink/bot/get_bot_qrcode?bot_type=${WECHAT_ILINK_BOT_TYPE}`,
+      {
+        method: "GET",
+        headers: { "iLink-App-ClientVersion": "1" },
+      },
+    );
+    const qrcode = typeof res.data.qrcode === "string" ? res.data.qrcode.trim() : "";
+    const verificationUri = typeof res.data.qrcode_img_content === "string"
+      ? res.data.qrcode_img_content.trim()
+      : "";
+    if (res.status >= 400 || !qrcode || !verificationUri) {
+      const errmsg = typeof res.data.errmsg === "string" && res.data.errmsg.trim()
+        ? res.data.errmsg.trim()
+        : "无法获取微信 iLink 登录二维码，请稍后重试。";
+      throw new Error(errmsg);
+    }
+
+    const expiresInSeconds = 300;
+    const intervalSeconds = 2;
+    const sessionId = randomUUID();
+    this.sessions.set(sessionId, {
+      sessionId,
+      platform: "wechat",
+      deviceCode: qrcode,
+      baseUrl,
+      isLark: false,
+      switchedToLark: false,
+      intervalSeconds,
+      expiresAt: Date.now() + expiresInSeconds * 1000,
+    });
+
+    return {
+      sessionId,
+      platform: "wechat",
+      verificationUri,
+      expiresInSeconds,
+      intervalSeconds,
+    };
+  }
+
   async poll(
     input: QrOnboardingPollInput,
     upsertConnector: (payload: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>,
   ): Promise<QrOnboardingPollResult> {
+    this.pruneExpired();
+    const completed = this.completedSessions.get(input.sessionId);
+    if (completed) {
+      return completed.result;
+    }
     const session = this.sessions.get(input.sessionId);
     if (!session) {
       return { status: "expired", error: "二维码已失效，请重新生成。" };
@@ -271,6 +347,9 @@ export class QrOnboardingService {
 
     if (session.platform === "feishu") {
       return this.pollFeishu(session, input, upsertConnector);
+    }
+    if (session.platform === "wechat") {
+      return this.pollWechat(session, input, upsertConnector);
     }
     return this.pollDingtalk(session, input, upsertConnector);
   }
@@ -354,12 +433,14 @@ export class QrOnboardingService {
           urgentKeywords: [],
         },
       });
-      return {
+      const successResult: Extract<QrOnboardingPollResult, { status: "success" }> = {
         status: "success",
         record,
         ...(ownerOpenId ? { ownerOpenId } : {}),
         domain: openDomain,
       };
+      this.recordCompleted(session.sessionId, successResult);
+      return successResult;
     }
 
     const errCode = typeof res.data.error === "string" ? res.data.error : "";
@@ -444,7 +525,9 @@ export class QrOnboardingService {
           urgentKeywords: [],
         },
       });
-      return { status: "success", record };
+      const successResult: Extract<QrOnboardingPollResult, { status: "success" }> = { status: "success", record };
+      this.recordCompleted(session.sessionId, successResult);
+      return successResult;
     }
     if (rawStatus === "EXPIRED") {
       this.sessions.delete(session.sessionId);
@@ -455,5 +538,108 @@ export class QrOnboardingService {
       ? res.data.fail_reason.trim()
       : "钉钉扫码授权失败，请重试或改用手动填写凭证。";
     return { status: "failed", error: failReason };
+  }
+
+  private async pollWechat(
+    session: QrOnboardingSession,
+    input: QrOnboardingPollInput,
+    upsertConnector: (payload: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>,
+  ): Promise<QrOnboardingPollResult> {
+    let res: { status: number; data: Record<string, unknown> };
+    try {
+      res = await fetchJsonSafe(
+        this.fetchImpl,
+        `${session.baseUrl}/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(session.deviceCode)}`,
+        {
+          method: "GET",
+          headers: { "iLink-App-ClientVersion": "1" },
+        },
+      );
+    } catch (err) {
+      // iLink get_qrcode_status may hold the HTTP connection open as a long poll;
+      // treat timeout as still waiting for the user to scan.
+      if (err instanceof Error && err.message.includes("超时")) {
+        return { status: "pending", intervalSeconds: session.intervalSeconds };
+      }
+      return { status: "pending", intervalSeconds: session.intervalSeconds };
+    }
+
+    if (res.status >= 400) {
+      return { status: "pending", intervalSeconds: session.intervalSeconds };
+    }
+
+    const rawStatus = typeof res.data.status === "string" ? res.data.status.trim().toLowerCase() : "";
+    if (!rawStatus || rawStatus === "wait") {
+      return { status: "pending", intervalSeconds: session.intervalSeconds };
+    }
+    if (rawStatus === "scaned" || rawStatus === "scanned") {
+      return { status: "pending", intervalSeconds: session.intervalSeconds, scanned: true };
+    }
+    if (rawStatus === "expired") {
+      this.sessions.delete(session.sessionId);
+      return { status: "expired", error: "微信二维码已过期，请刷新重新扫码。" };
+    }
+    if (rawStatus === "confirmed") {
+      const botToken = typeof res.data.bot_token === "string" ? res.data.bot_token.trim() : "";
+      const ilinkBotId = typeof res.data.ilink_bot_id === "string" ? res.data.ilink_bot_id.trim() : "";
+      const ilinkUserId = typeof res.data.ilink_user_id === "string" ? res.data.ilink_user_id.trim() : "";
+      const rawBaseUrl = typeof res.data.baseurl === "string" && res.data.baseurl.trim()
+        ? res.data.baseurl.trim().replace(/\/+$/, "")
+        : session.baseUrl;
+      if (!botToken) {
+        this.sessions.delete(session.sessionId);
+        return { status: "failed", error: "微信授权成功但未返回有效 Bot Token，请重试。" };
+      }
+      this.sessions.delete(session.sessionId);
+      const ownerCanonicalIds = ilinkUserId ? [ilinkUserId] : [];
+      const defaultLabel = `${input.agentName?.trim() || "伙伴"} · 微信`;
+      const record = await upsertConnector({
+        agentId: input.agentId,
+        platform: "wechat",
+        identityKind: "bot",
+        label: input.label?.trim() || defaultLabel,
+        enabled: true,
+        ...(ilinkBotId ? { externalAppId: ilinkBotId } : {}),
+        config: {
+          domain: rawBaseUrl,
+          ...(ownerCanonicalIds.length ? { ownerCanonicalIds, ownerOpenIds: ownerCanonicalIds } : {}),
+        },
+        secrets: { botToken },
+        modes: ["interactive", "observe_and_digest"],
+        scope: {
+          allowDm: true,
+          dmPolicy: ilinkUserId ? "owner_only" : "open",
+          ownerCanonicalIds,
+          groupPolicy: "disabled",
+          typingReaction: true,
+          allowChatIds: [],
+        },
+        outboundPolicy: "auto_in_allowlist",
+        relayPolicy: {
+          allowInternalCollab: false,
+          allowInGroupRelay: false,
+          maxGroupRelayHops: 1,
+        },
+        triagePolicy: {
+          enabled: true,
+          notifyOnUrgency: "P1",
+          urgentKeywords: [],
+        },
+      });
+      const successResult: Extract<QrOnboardingPollResult, { status: "success" }> = {
+        status: "success",
+        record,
+        ...(ilinkUserId ? { ownerOpenId: ilinkUserId } : {}),
+        domain: rawBaseUrl,
+      };
+      this.recordCompleted(session.sessionId, successResult);
+      return successResult;
+    }
+
+    this.sessions.delete(session.sessionId);
+    const errMsg = typeof res.data.errmsg === "string" && res.data.errmsg.trim()
+      ? res.data.errmsg.trim()
+      : "微信扫码授权未能完成，请刷新二维码重试。";
+    return { status: "failed", error: errMsg };
   }
 }

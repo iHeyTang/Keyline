@@ -4,7 +4,9 @@ import { platformDisplayName } from "./outbound-renderer.ts";
 import { dingtalkPlugin } from "./plugins/dingtalk-plugin.ts";
 import { feishuPlugin } from "./plugins/feishu-plugin.ts";
 import { redditPlugin } from "./plugins/reddit-plugin.ts";
+import { wechatPlugin } from "./plugins/wechat-plugin.ts";
 import { webhookPlugin } from "./plugins/webhook-plugin.ts";
+import { wecomPlugin } from "./plugins/wecom-plugin.ts";
 import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts";
 import {
   MAX_HARD_GROUP_RELAY_HOPS,
@@ -153,7 +155,14 @@ export class ConnectorManager {
   constructor(deps: ConnectorManagerDeps) {
     this.store = deps.store;
     this.deps = deps;
-    const defaults: ConnectorPlugin[] = deps.plugins ?? [feishuPlugin, dingtalkPlugin, redditPlugin, webhookPlugin];
+    const defaults: ConnectorPlugin[] = deps.plugins ?? [
+      feishuPlugin,
+      dingtalkPlugin,
+      wechatPlugin,
+      wecomPlugin,
+      redditPlugin,
+      webhookPlugin,
+    ];
     for (const plugin of defaults) {
       this.plugins.set(plugin.platform, plugin);
     }
@@ -986,7 +995,7 @@ export class ConnectorManager {
       const activeEndpoint = endpoint;
       const shouldShowTyping = binding.scope.typingReaction !== false && Boolean(event.externalMessageId);
       const typingHandlePromise = shouldShowTyping
-        ? this.startTypingIndicator(activeEndpoint, event.externalChatId, event.externalMessageId!)
+        ? this.startTypingIndicator(activeEndpoint, event.externalChatId, event.externalMessageId!, event.replyContext)
         : null;
       await this.enqueueChannelTask(channelLink.channelId, async () => {
         try {
@@ -1088,7 +1097,13 @@ export class ConnectorManager {
           if (typingHandlePromise) {
             const handle = await typingHandlePromise;
             if (handle) {
-              await this.clearTypingIndicator(activeEndpoint, event.externalChatId, event.externalMessageId!, handle);
+              await this.clearTypingIndicator(
+                activeEndpoint,
+                event.externalChatId,
+                event.externalMessageId!,
+                handle,
+                event.replyContext,
+              );
             }
           }
         }
@@ -1102,12 +1117,17 @@ export class ConnectorManager {
     endpoint: PlatformEndpoint,
     externalChatId: string,
     externalMessageId: string,
+    replyContext?: Record<string, unknown>,
   ): Promise<string | null> {
     const plugin = this.plugins.get(endpoint.platform);
     if (!plugin?.beginTypingIndicator) return null;
     try {
       const ctx = await this.buildPluginContext(endpoint);
-      return await plugin.beginTypingIndicator(ctx, { externalChatId, externalMessageId });
+      return await plugin.beginTypingIndicator(ctx, {
+        externalChatId,
+        externalMessageId,
+        ...(replyContext ? { replyContext } : {}),
+      });
     } catch {
       return null;
     }
@@ -1118,12 +1138,18 @@ export class ConnectorManager {
     externalChatId: string,
     externalMessageId: string,
     handle: string,
+    replyContext?: Record<string, unknown>,
   ): Promise<void> {
     const plugin = this.plugins.get(endpoint.platform);
     if (!plugin?.endTypingIndicator) return;
     try {
       const ctx = await this.buildPluginContext(endpoint);
-      await plugin.endTypingIndicator(ctx, { externalChatId, externalMessageId, handle });
+      await plugin.endTypingIndicator(ctx, {
+        externalChatId,
+        externalMessageId,
+        handle,
+        ...(replyContext ? { replyContext } : {}),
+      });
     } catch {
       // Best-effort cleanup
     }

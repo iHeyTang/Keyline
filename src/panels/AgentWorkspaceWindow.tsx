@@ -18,6 +18,8 @@ import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } f
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
 import feishuLogoUrl from "./assets/connectors/feishu.svg";
 import redditLogoUrl from "./assets/connectors/reddit.svg";
+import wechatLogoUrl from "./assets/connectors/wechat.svg";
+import wecomLogoUrl from "./assets/connectors/wecom.svg";
 import {
   formatExternalChannelBadge,
   resolveExternalMessageDisplay,
@@ -284,6 +286,8 @@ const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
 const CONNECTOR_PLATFORM_LOGO_URLS: Record<ConnectorPlatform, string> = {
   feishu: feishuLogoUrl,
   dingtalk: dingtalkLogoUrl,
+  wechat: wechatLogoUrl,
+  wecom: wecomLogoUrl,
   reddit: redditLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,
 };
@@ -4165,7 +4169,13 @@ export function AgentWorkspaceWindow({
       {modal === "schedule" && (() => {
         const previewNextAt = computeStartsAtFromDraft(schedTiming);
         const pushConnectors = (bundle?.connectors ?? []).filter(
-          (c) => c.binding.enabled && (c.endpoint.platform === "feishu" || c.endpoint.platform === "dingtalk" || c.endpoint.platform === "webhook"),
+          (c) => c.binding.enabled && (
+            c.endpoint.platform === "feishu"
+            || c.endpoint.platform === "dingtalk"
+            || c.endpoint.platform === "wechat"
+            || c.endpoint.platform === "wecom"
+            || c.endpoint.platform === "webhook"
+          ),
         );
         const microTools = (bundle?.tools ?? []).filter((t) => t.enabled && t.sourceKind !== "builtin");
         const selectedSchedPlaybook = schedPlaybookId
@@ -4178,12 +4188,17 @@ export function AgentWorkspaceWindow({
           ? pushConnectors.find((c) => c.binding.id === schedNotifyBindingId)
           : undefined;
         const platformShort = (platform: ConnectorPlatform) => (
-          platform === "feishu" ? "飞书" : platform === "dingtalk" ? "钉钉" : platform === "webhook" ? "Webhook" : "Reddit"
+          platform === "feishu" ? "飞书"
+            : platform === "dingtalk" ? "钉钉"
+              : platform === "wechat" ? "微信"
+                : platform === "wecom" ? "企业微信"
+                  : platform === "webhook" ? "Webhook"
+                    : "Reddit"
         );
         return (
         <Modal open className="agent-form-modal"
           title={editingScheduleId ? "编辑定时任务" : "新建定时任务"}
-          description="按设定时间自动运行：支持纯 0-Token 本地小工具、混合预处理流水线、动态 Playbook 以及飞书 / 钉钉 / Webhook 推送。"
+          description="按设定时间自动运行：支持纯 0-Token 本地小工具、混合预处理流水线、动态 Playbook 以及微信 / 企业微信 / 飞书 / 钉钉 / Webhook 推送。"
           onCancel={() => {
             setEditingScheduleId(null);
             setModal(null);
@@ -4417,7 +4432,13 @@ export function AgentWorkspaceWindow({
       {/* Folder Auto-Watcher Modal */}
       {modal === "watcher" && (() => {
         const pushConnectors = (bundle?.connectors ?? []).filter(
-          (c) => c.binding.enabled && (c.endpoint.platform === "feishu" || c.endpoint.platform === "dingtalk" || c.endpoint.platform === "webhook"),
+          (c) => c.binding.enabled && (
+            c.endpoint.platform === "feishu"
+            || c.endpoint.platform === "dingtalk"
+            || c.endpoint.platform === "wechat"
+            || c.endpoint.platform === "wecom"
+            || c.endpoint.platform === "webhook"
+          ),
         );
         const microTools = (bundle?.tools ?? []).filter((t) => t.enabled && t.sourceKind !== "builtin");
         const selectedWatchAgent = (bundle?.agents ?? []).find((a) => a.id === watchAgentId);
@@ -4431,7 +4452,12 @@ export function AgentWorkspaceWindow({
           ? pushConnectors.find((c) => c.binding.id === watchNotifyBindingId)
           : undefined;
         const platformShort = (platform: ConnectorPlatform) => (
-          platform === "feishu" ? "飞书" : platform === "dingtalk" ? "钉钉" : platform === "webhook" ? "Webhook" : "Reddit"
+          platform === "feishu" ? "飞书"
+            : platform === "dingtalk" ? "钉钉"
+              : platform === "wechat" ? "微信"
+                : platform === "wecom" ? "企业微信"
+                  : platform === "webhook" ? "Webhook"
+                    : "Reddit"
         );
         const extPresets = [
           { label: "全部文件", value: "" },

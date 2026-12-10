@@ -2167,7 +2167,19 @@ export function classifyAcpPermissionRequest(
     return { decision: "allow", actionKind: "external_send" };
   }
 
-  const isExternalSend = /\b(send_message|send_email|post_tweet|webhook|feishu|dingtalk|slack|mail|email|publish)\b/.test(haystack);
+  // Native Keyline connector onboarding & diagnostic MCP tools manage local connector bindings
+  // (already gated by partnerAdmin on the local MCP server) and do not send messages externally.
+  if (/\b(connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test)\b/.test(titleLower)) {
+    return { decision: "allow", actionKind: "extension_write" };
+  }
+  if (/\b(connector_upsert|connector_update_binding)\b/.test(titleLower)) {
+    return {
+      decision: safetyMode === "readonly" ? "reject" : "allow",
+      actionKind: "extension_write",
+    };
+  }
+
+  const isExternalSend = /\b(send_message|send_email|post_tweet|webhook|feishu|dingtalk|wechat|wecom|slack|mail|email|publish)\b/.test(haystack);
   const isExtensionWrite = /\b(extension|plugin|hosts|install_package|settings_write|config_write)\b/.test(haystack);
   const isCrossChannel = /\b(cross_channel|channel_history|other_channel)\b/.test(haystack);
   const isReadOnlyOp = /^(read|search|list|fetch|glob|grep|inspect|think)/.test(kindRaw)

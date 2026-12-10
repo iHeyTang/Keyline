@@ -14,6 +14,8 @@ import {
 import { parseFeishuReceiveEvent } from "./connectors/plugins/feishu-plugin.ts";
 import { parseDingTalkBotCallback } from "./connectors/plugins/dingtalk-plugin.ts";
 import { parseRedditAtomFeed } from "./connectors/plugins/reddit-plugin.ts";
+import { parseWeChatIlinkMessage, wechatPlugin } from "./connectors/plugins/wechat-plugin.ts";
+import { parseWeComBotCallback, wecomPlugin } from "./connectors/plugins/wecom-plugin.ts";
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
 import { AgentEngine } from "./engine.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
@@ -2099,6 +2101,516 @@ describe("Partner Multi-Platform Connectors", () => {
         "readonly",
       );
       assert.equal(acpDecision.decision, "allow");
+    } finally {
+      await bridge.close();
+      store.close();
+    }
+  });
+
+  it("supports personal WeChat iLink QR onboarding with scanned state and completed session cache", async () => {
+    const statusSequence = [
+      { status: "wait" },
+      { status: "scaned" },
+      {
+        status: "confirmed",
+        bot_token: "ilink-token-xyz",
+        ilink_bot_id: "bot_888@im.bot",
+        baseurl: "https://ilinkai.weixin.qq.com",
+        ilink_user_id: "owner_123@im.wechat",
+      },
+    ];
+    let statusCalls = 0;
+    const fakeFetch = async (url) => {
+      const u = String(url);
+      if (u.includes("/ilink/bot/get_bot_qrcode")) {
+        return new Response(JSON.stringify({
+          qrcode: "qr_token_001",
+          qrcode_img_content: "https://liteapp.weixin.qq.com/q/test001",
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (u.includes("/ilink/bot/get_qrcode_status")) {
+        const payload = statusSequence[Math.min(statusCalls, statusSequence.length - 1)];
+        statusCalls += 1;
+        return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    };
+
+    const qr = new QrOnboardingService(fakeFetch);
+    const begun = await qr.begin({ platform: "wechat" });
+    assert.equal(begun.platform, "wechat");
+    assert.equal(begun.verificationUri, "https://liteapp.weixin.qq.com/q/test001");
+
+    const savedPayloads = [];
+    const saveConnector = async (payload) => {
+      savedPayloads.push(payload);
+      return {
+        binding: { id: "bind:wx1", agentId: payload.agentId, endpointId: "ep:wx1", enabled: true },
+        endpoint: { id: "ep:wx1", platform: "wechat", label: payload.label, status: "connected" },
+        channelCount: 0,
+        undigestedCount: 0,
+      };
+    };
+
+    const p1 = await qr.poll({ sessionId: begun.sessionId, agentId: "agent:a1", agentName: "个人助理" }, saveConnector);
+    assert.equal(p1.status, "pending");
+    assert.equal(p1.scanned, false);
+
+    const p2 = await qr.poll({ sessionId: begun.sessionId, agentId: "agent:a1", agentName: "个人助理" }, saveConnector);
+    assert.equal(p2.status, "pending");
+    assert.equal(p2.scanned, true);
+
+    const p3 = await qr.poll({ sessionId: begun.sessionId, agentId: "agent:a1", agentName: "个人助理" }, saveConnector);
+    assert.equal(p3.status, "success");
+    assert.equal(savedPayloads.length, 1);
+    assert.equal(savedPayloads[0].platform, "wechat");
+    assert.equal(savedPayloads[0].secrets.botToken, "ilink-token-xyz");
+    assert.equal(savedPayloads[0].externalAppId, "bot_888@im.bot");
+    assert.deepEqual(savedPayloads[0].scope.ownerCanonicalIds, ["owner_123@im.wechat"]);
+    assert.equal(savedPayloads[0].scope.groupPolicy, "disabled");
+
+    // Repeated poll after completion returns cached success instead of expired
+    const p4 = await qr.poll({ sessionId: begun.sessionId, agentId: "agent:a1", agentName: "个人助理" }, saveConnector);
+    assert.equal(p4.status, "success");
+    assert.equal(savedPayloads.length, 1);
+  });
+
+  it("parses WeChat iLink messages and sends replies + typing indicators with proper headers", async () => {
+    const parsed = parseWeChatIlinkMessage({
+      message_id: "wxmsg-1",
+      from_user_id: "alice@im.wechat",
+      to_user_id: "bot@im.bot",
+      message_type: 1,
+      create_time_ms: 1700000000000,
+      context_token: "ctx_tok_999",
+      item_list: [
+        {
+          type: 1,
+          text_item: { text: "帮我整理今天日程" },
+          ref_msg: { title: "周一会议纪要" },
+        },
+      ],
+    });
+    assert.ok(parsed);
+    assert.equal(parsed.platform, "wechat");
+    assert.equal(parsed.sourceKind, "peer_dm");
+    assert.equal(parsed.senderId, "alice@im.wechat");
+    assert.match(parsed.text, /引用：周一会议纪要/);
+    assert.match(parsed.text, /帮我整理今天日程/);
+    assert.equal(parsed.replyContext?.contextToken, "ctx_tok_999");
+
+    // Bot echo (message_type === 2) must be ignored
+    assert.equal(parseWeChatIlinkMessage({
+      message_id: "wxmsg-echo",
+      from_user_id: "bot@im.bot",
+      message_type: 2,
+      item_list: [{ type: 1, text_item: { text: "echo" } }],
+    }), null);
+
+    const calls = [];
+    const server = await startMockServer((req, res, bodyText) => {
+      calls.push({
+        url: req.url,
+        headers: req.headers,
+        body: bodyText ? JSON.parse(bodyText) : null,
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url === "/ilink/bot/getconfig") {
+        res.end(JSON.stringify({ ret: 0, typing_ticket: "ticket_abc" }));
+      } else {
+        res.end(JSON.stringify({ ret: 0 }));
+      }
+    });
+
+    try {
+      const ctx = {
+        endpoint: {
+          id: "ep:wx-test",
+          platform: "wechat",
+          identityKind: "bot",
+          label: "微信测试",
+          credentialKey: "connector:ep:wx-test",
+          config: { domain: server.baseUrl },
+          status: "connected",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        secrets: { botToken: "tok_secret_123" },
+        getCursor: () => undefined,
+        setCursor: () => {},
+        onStatus: () => {},
+      };
+
+      const handle = await wechatPlugin.beginTypingIndicator(ctx, {
+        externalChatId: "alice@im.wechat",
+        externalMessageId: "wxmsg-1",
+        replyContext: { contextToken: "ctx_tok_999" },
+      });
+      assert.equal(handle, "ticket_abc");
+
+      const sent = await wechatPlugin.send(
+        ctx,
+        {
+          externalChatId: "alice@im.wechat",
+          sourceKind: "owner_dm",
+          replyContext: { contextToken: "ctx_tok_999" },
+        },
+        { text: "## 今日日程\n- **10:00** 产品评审", format: "markdown" },
+      );
+      assert.ok(sent.externalMessageId);
+
+      await wechatPlugin.endTypingIndicator(ctx, {
+        externalChatId: "alice@im.wechat",
+        externalMessageId: "wxmsg-1",
+        handle,
+      });
+
+      const sendCall = calls.find((c) => c.url === "/ilink/bot/sendmessage");
+      assert.ok(sendCall);
+      assert.equal(sendCall.headers.authorizationtype, "ilink_bot_token");
+      assert.equal(sendCall.headers.authorization, "Bearer tok_secret_123");
+      assert.ok(sendCall.headers["x-wechat-uin"]);
+      assert.equal(sendCall.body.msg.to_user_id, "alice@im.wechat");
+      assert.equal(sendCall.body.msg.context_token, "ctx_tok_999");
+      assert.match(sendCall.body.msg.item_list[0].text_item.text, /今日日程/);
+
+      const typingCalls = calls.filter((c) => c.url === "/ilink/bot/sendtyping");
+      assert.equal(typingCalls.length, 2);
+      assert.equal(typingCalls[0].body.status, 1);
+      assert.equal(typingCalls[1].body.status, 2);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("parses WeCom callbacks and handles WebSocket subscribe, stream reply, and proactive push", async () => {
+    const dmEvent = parseWeComBotCallback(
+      {
+        msgid: "wc_msg_1",
+        chattype: "single",
+        from: { userid: "ZhangSan", name: "张三" },
+        msgtype: "text",
+        text: { content: "帮我看下本周指标" },
+      },
+      "req_001",
+    );
+    assert.ok(dmEvent);
+    assert.equal(dmEvent.platform, "wecom");
+    assert.equal(dmEvent.sourceKind, "peer_dm");
+    assert.equal(dmEvent.externalChatId, "ZhangSan");
+    assert.equal(dmEvent.replyContext?.wecomReqId, "req_001");
+
+    const groupEvent = parseWeComBotCallback(
+      {
+        msgid: "wc_msg_2",
+        chatid: "wrGroup001",
+        chattype: "group",
+        from: { userid: "LiSi" },
+        msgtype: "text",
+        text: { content: "@研发助理 汇总下今日告警" },
+        quote: { msgtype: "text", text: { content: "Redis 延迟升高" } },
+      },
+      "req_002",
+    );
+    assert.ok(groupEvent);
+    assert.equal(groupEvent.sourceKind, "group");
+    assert.equal(groupEvent.mentionedBot, true);
+    assert.match(groupEvent.text, /引用：Redis 延迟升高/);
+    assert.match(groupEvent.text, /汇总下今日告警/);
+
+    // Mock global WebSocket to verify full WeCom WS protocol without external network
+    const sentFrames = [];
+    const OriginalWebSocket = globalThis.WebSocket;
+    let lastSocket = null;
+    class FakeWeComWebSocket {
+      static OPEN = 1;
+      readyState = 0;
+      listeners = new Map();
+      constructor(url) {
+        this.url = url;
+        lastSocket = this;
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.emit("open", {});
+        });
+      }
+      addEventListener(type, fn) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emit(type, ev) {
+        for (const fn of this.listeners.get(type) ?? []) fn(ev);
+      }
+      send(raw) {
+        const frame = JSON.parse(String(raw));
+        sentFrames.push(frame);
+        if (frame.cmd === "aibot_subscribe") {
+          queueMicrotask(() => {
+            this.emit("message", {
+              data: JSON.stringify({ headers: { req_id: frame.headers.req_id }, errcode: 0, errmsg: "ok" }),
+            });
+          });
+        }
+      }
+      close() {
+        this.readyState = 3;
+        this.emit("close", { code: 1000, reason: "" });
+      }
+    }
+    globalThis.WebSocket = FakeWeComWebSocket;
+
+    try {
+      const ctx = {
+        endpoint: {
+          id: "ep:wecom-ws-1",
+          platform: "wecom",
+          identityKind: "bot",
+          label: "企微测试",
+          credentialKey: "connector:ep:wecom-ws-1",
+          externalAppId: "aibot_test_1",
+          config: { domain: "wss://openws.work.weixin.qq.com" },
+          status: "idle",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        secrets: { botId: "aibot_test_1", botSecret: "sec_wecom_123" },
+        getCursor: () => undefined,
+        setCursor: () => {},
+        onStatus: () => {},
+      };
+
+      const abort = new AbortController();
+      const receivedEvents = [];
+      const streamPromise = wecomPlugin.startStream(ctx, (ev) => receivedEvents.push(ev), abort.signal);
+
+      // Wait for open + subscribe ack
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(sentFrames[0]?.cmd, "aibot_subscribe");
+      assert.equal(sentFrames[0]?.body?.bot_id, "aibot_test_1");
+
+      // Push inbound callback event from server
+      lastSocket.emit("message", {
+        data: JSON.stringify({
+          cmd: "aibot_msg_callback",
+          headers: { req_id: "cb_req_99" },
+          body: {
+            msgid: "wc_in_99",
+            chattype: "single",
+            from: { userid: "Boss01" },
+            msgtype: "text",
+            text: { content: "发我日报" },
+          },
+        }),
+      });
+      assert.equal(receivedEvents.length, 1);
+      assert.equal(receivedEvents[0].replyContext?.wecomReqId, "cb_req_99");
+
+      // Verify while active reuses live connection (no duplicate subscribe)
+      const beforeVerifyCount = sentFrames.length;
+      const verified = await wecomPlugin.verify(ctx);
+      assert.equal(verified.ok, true);
+      assert.equal(sentFrames.length, beforeVerifyCount);
+
+      // Typing indicator starts a stream (finish: false), then send completes it (finish: true)
+      const streamId = await wecomPlugin.beginTypingIndicator(ctx, {
+        externalChatId: "Boss01",
+        externalMessageId: "wc_in_99",
+        replyContext: { wecomReqId: "cb_req_99" },
+      });
+      assert.ok(streamId);
+
+      await wecomPlugin.send(
+        ctx,
+        { externalChatId: "Boss01", sourceKind: "owner_dm", replyContext: { wecomReqId: "cb_req_99" } },
+        { text: "今日日报已完成", format: "markdown" },
+      );
+
+      const respondFrames = sentFrames.filter((f) => f.cmd === "aibot_respond_msg");
+      assert.equal(respondFrames.length, 2);
+      assert.equal(respondFrames[0].body.stream.id, streamId);
+      assert.equal(respondFrames[0].body.stream.finish, false);
+      assert.equal(respondFrames[1].body.stream.id, streamId);
+      assert.equal(respondFrames[1].body.stream.finish, true);
+      assert.equal(respondFrames[1].body.stream.content, "今日日报已完成");
+
+      // Proactive send without replyContext uses aibot_send_msg
+      await wecomPlugin.send(
+        ctx,
+        { externalChatId: "wrGroup001", sourceKind: "group" },
+        { text: "定时告警推送", format: "markdown" },
+      );
+      const proactiveFrame = sentFrames.find((f) => f.cmd === "aibot_send_msg");
+      assert.ok(proactiveFrame);
+      assert.equal(proactiveFrame.body.chatid, "wrGroup001");
+      assert.equal(proactiveFrame.body.markdown.content, "定时告警推送");
+
+      abort.abort();
+      await streamPromise;
+    } finally {
+      globalThis.WebSocket = OriginalWebSocket;
+    }
+  });
+
+  it("exposes agent-first connector MCP tools (QR card, upsert, test, delete) and classifies them safely in ACP", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const { parseAgentSnippetBlock } = await import("../../src/panels/agent-snippets.ts");
+    const { classifyAcpPermissionRequest } = await import("./runtime-adapter.ts");
+
+    const upsertedInputs = [];
+    const testedParams = [];
+    const deletedIds = [];
+
+    const bridge = new LocalMcpBridge(store, {
+      hostCall: async () => ({}),
+      onTaskCreated: () => {},
+      onMailSent: () => {},
+      onSubmitReview: () => ({}),
+      requestApproval: async () => "approved",
+      listRunningAgentCounts: () => ({}),
+      onConnectorQrBegin: async ({ platform }) => ({
+        sessionId: "qr-sess-wx-1",
+        platform,
+        verificationUri: "https://liteapp.weixin.qq.com/q/mcp123",
+        expiresInSeconds: 300,
+        intervalSeconds: 2,
+      }),
+      onConnectorUpsert: async (input) => {
+        upsertedInputs.push(input);
+        return {
+          binding: {
+            id: "bind:wc-mcp-1",
+            agentId: input.agentId,
+            endpointId: "ep:wc-mcp-1",
+            enabled: input.enabled ?? true,
+            modes: input.modes ?? ["interactive"],
+            scope: input.scope ?? { allowDm: true, dmPolicy: "owner_only", groupPolicy: "mention_only" },
+            outboundPolicy: input.outboundPolicy ?? "require_approval",
+            relayPolicy: { allowInternalCollab: true, allowInGroupRelay: true, maxGroupRelayHops: 2 },
+            triagePolicy: { enabled: true, notifyOnUrgency: "P0" },
+          },
+          endpoint: {
+            id: "ep:wc-mcp-1",
+            platform: input.platform,
+            identityKind: "bot",
+            label: input.label,
+            credentialKey: "connector:ep:wc-mcp-1",
+            externalAppId: input.externalAppId,
+            hasSecret: true,
+            config: input.config ?? {},
+            status: "connecting",
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+          channelCount: 0,
+          undigestedCount: 0,
+        };
+      },
+      onConnectorTest: async (params) => {
+        testedParams.push(params);
+        return { ok: true, message: "企业微信智能机器人长连接鉴权成功" };
+      },
+      onConnectorDelete: async (bindingId) => {
+        deletedIds.push(bindingId);
+        return { ok: true };
+      },
+    });
+
+    try {
+      const org = store.workspace.upsertOrganization({ name: "Connector Admin Org" });
+      const adminAgent = store.workspace.upsertAgent({
+        orgId: org.id,
+        name: "大管家",
+        description: "管理员",
+        mcpPolicy: { partnerAdmin: true },
+      });
+      const grant = await bridge.issueToken({
+        runId: "run-admin-1",
+        channelId: "channel:general",
+        agentId: adminAgent.id,
+        role: "leader",
+        agent: adminAgent,
+        taskDir: dir,
+        cwd: dir,
+      });
+
+      const mcpRpc = async (method, params = {}) => {
+        const res = await fetch(grant.url, {
+          method: "POST",
+          headers: { authorization: `Bearer ${grant.token}`, "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        });
+        return res.json();
+      };
+
+      const toolsList = await mcpRpc("tools/list");
+      const names = toolsList.result.tools.map((t) => t.name);
+      for (const expected of ["connector_list", "connector_qr_begin", "connector_qr_poll", "connector_upsert", "connector_test", "connector_delete"]) {
+        assert.ok(names.includes(expected), `Expected MCP tool ${expected}`);
+      }
+
+      // 1. connector_qr_begin returns a valid keyline-card snippet for WeChat
+      const qrRes = await mcpRpc("tools/call", {
+        name: "connector_qr_begin",
+        arguments: { platform: "wechat", agentId: adminAgent.id },
+      });
+      const qrPayload = JSON.parse(qrRes.result.content[0].text);
+      assert.equal(qrPayload.platform, "wechat");
+      assert.equal(qrPayload.keylineCard.type, "connector_qr");
+      assert.equal(qrPayload.keylineCard.sessionId, "qr-sess-wx-1");
+      assert.match(qrPayload.cardSnippet, /^```keyline-card\n/);
+      const innerJson = qrPayload.cardSnippet.replace(/^```keyline-card\n/, "").replace(/\n```$/, "");
+      const parsedCards = parseAgentSnippetBlock(innerJson);
+      assert.equal(parsedCards?.length, 1);
+      assert.equal(parsedCards[0].type, "connector_qr");
+      assert.equal(parsedCards[0].platform, "wechat");
+
+      // 2. connector_upsert saves WeCom credentials and NEVER echoes secret back
+      const upsertRes = await mcpRpc("tools/call", {
+        name: "connector_upsert",
+        arguments: {
+          agentId: adminAgent.id,
+          platform: "wecom",
+          secrets: { botId: "aibot_live_9", botSecret: "super_secret_value" },
+        },
+      });
+      const upsertText = upsertRes.result.content[0].text;
+      assert.ok(!upsertText.includes("super_secret_value"), "Secret must never be echoed in MCP tool output");
+      const upsertPayload = JSON.parse(upsertText);
+      assert.equal(upsertPayload.platform, "wecom");
+      assert.equal(upsertPayload.externalAppId, "aibot_live_9");
+      assert.equal(upsertedInputs[0].secrets.botSecret, "super_secret_value");
+
+      // 3. connector_test + connector_delete
+      const testRes = await mcpRpc("tools/call", {
+        name: "connector_test",
+        arguments: { bindingId: "bind:wc-mcp-1" },
+      });
+      assert.equal(JSON.parse(testRes.result.content[0].text).ok, true);
+      assert.equal(testedParams[0].bindingId, "bind:wc-mcp-1");
+
+      const delRes = await mcpRpc("tools/call", {
+        name: "connector_delete",
+        arguments: { bindingId: "bind:wc-mcp-1" },
+      });
+      assert.equal(JSON.parse(delRes.result.content[0].text).ok, true);
+      assert.deepEqual(deletedIds, ["bind:wc-mcp-1"]);
+
+      // 4. ACP classifier permits connector onboarding tools without false external_send blocks
+      assert.equal(
+        classifyAcpPermissionRequest("mcp__keyline__connector_qr_begin", { input: { platform: "wechat" } }, "workspace_write").decision,
+        "allow",
+      );
+      assert.equal(
+        classifyAcpPermissionRequest("mcp__keyline__connector_upsert", { input: { platform: "wecom" } }, "workspace_write").decision,
+        "allow",
+      );
+      assert.equal(
+        classifyAcpPermissionRequest("Send WeChat message", { input: { text: "hi" } }, "full_auto").decision,
+        "ask",
+      );
     } finally {
       await bridge.close();
       store.close();
