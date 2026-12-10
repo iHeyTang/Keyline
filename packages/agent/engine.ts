@@ -283,10 +283,12 @@ export class AgentEngine {
       ensureChannelRecord: (input) => {
         try {
           const existing = store.workspace.getChannel(input.id);
-          const existingIsPlaceholder = /^\[(?:飞书|钉钉|Reddit|Lark)\]\s+群聊\s+/.test(existing.title);
-          const nextIsPlaceholder = /^\[(?:飞书|钉钉|Reddit|Lark)\]\s+群聊\s+/.test(input.title);
-          if (existingIsPlaceholder && !nextIsPlaceholder && input.title.trim() && existing.title !== input.title) {
-            store.workspace.updateChannel(input.id, { title: input.title });
+          // Upgrade placeholder external titles (e.g. "[飞书] 群聊 oc_xxxx") when a real chat name is resolved.
+          const isPlaceholder = /^(?:\[[^\]]+\]\s*)?(?:群聊\s+(?:oc_|chat_)?[a-zA-Z0-9_-]{4,}|(?:ou_|on_|oc_)[a-zA-Z0-9_-]{4,})$/i.test(existing.title.trim());
+          const nextTitle = input.title.trim();
+          const nextIsPlaceholder = /^(?:\[[^\]]+\]\s*)?(?:群聊\s+(?:oc_|chat_)?[a-zA-Z0-9_-]{4,}|(?:ou_|on_|oc_)[a-zA-Z0-9_-]{4,})$/i.test(nextTitle);
+          if (isPlaceholder && nextTitle && !nextIsPlaceholder && existing.title !== nextTitle) {
+            store.workspace.updateChannel(input.id, { title: nextTitle });
           }
         } catch {
           store.workspace.createChannel({
@@ -363,6 +365,53 @@ export class AgentEngine {
           }
         }
         return result;
+      },
+      onConnectorQrBegin: async ({ platform, feishuRegion }) => this.qrOnboarding.begin({
+        platform,
+        feishuRegion: feishuRegion ?? "feishu",
+      }),
+      onConnectorQrPoll: async ({ sessionId, agentId, label }) => {
+        const agent = this.store.workspace.getAgent(agentId);
+        return this.qrOnboarding.poll(
+          { sessionId, agentId: agent.id, agentName: agent.name, ...(label ? { label } : {}) },
+          async (payload) => {
+            const saved = await this.connectors.upsertPartnerConnector(payload);
+            this.publish(this.snapshot());
+            return saved;
+          },
+        );
+      },
+      onConnectorUpdateBinding: async (params) => {
+        const existingBinding = this.store.connectors.getBinding(params.bindingId);
+        if (!existingBinding) throw new Error("找不到指定的外部平台连接绑定。");
+        const existingEndpoint = this.store.connectors.getEndpoint(existingBinding.endpointId);
+        if (!existingEndpoint) throw new Error("找不到对应的外部平台连接端点。");
+        const updated = await this.connectors.upsertPartnerConnector({
+          endpointId: existingEndpoint.id,
+          agentId: existingBinding.agentId,
+          platform: existingEndpoint.platform,
+          identityKind: existingEndpoint.identityKind,
+          label: existingEndpoint.label,
+          enabled: params.enabled ?? existingBinding.enabled,
+          ...(existingEndpoint.externalAppId ? { externalAppId: existingEndpoint.externalAppId } : {}),
+          config: existingEndpoint.config,
+          modes: (params.modes as PartnerConnectorUpsertInput["modes"]) ?? existingBinding.modes,
+          scope: {
+            ...existingBinding.scope,
+            ...(params.scope ?? {}),
+          },
+          outboundPolicy: (params.outboundPolicy as PartnerConnectorUpsertInput["outboundPolicy"]) ?? existingBinding.outboundPolicy,
+          relayPolicy: {
+            ...existingBinding.relayPolicy,
+            ...(params.relayPolicy ?? {}),
+          },
+          triagePolicy: {
+            ...existingBinding.triagePolicy,
+            ...(params.triagePolicy ?? {}),
+          },
+        });
+        this.publish(this.snapshot());
+        return updated;
       },
     });
     this.folderWatchers = new FolderWatcherService({
@@ -2955,6 +3004,7 @@ export class AgentEngine {
         "2. 若缺少所需领域规范或外部 MCP，调用 skill_upsert 沉淀可复用的共享 SKILL.md（含标准工作流 SOP、技术栈/命令选型、代码模板与验收标准），调用 mcp_server_upsert 注册通用外部 MCP 服务（stdio/http）；",
         "3. 调用 team_upsert_agent 创建或更新伙伴，从共享目录按需勾选 skillIds、extensionIds（Keyline 工具白名单）与 mcpServerIds（外部 MCP 服务 ID 列表），并可通过 seedFiles 在该伙伴的持久化工作区预置脚手架、模板或脚本；",
         "4. 检查本机运行所需 CLI 依赖（如 ffmpeg / node 等），最后向用户清楚列出该伙伴已绑定的技能、工具、MCP 与预置工作区内容，并在回复末尾附上 `team_upsert_agent` 返回的 `keyline-card`（`type: \"partner\"`）交互卡片，让用户点击即可直接跳转到新伙伴对话。",
+        "5. 当需要为伙伴接入飞书 / 钉钉等外部平台，或调整私聊/群聊范围与自动回复策略时，务必直接调用原生连接器工具（`connector_list`、`connector_qr_begin`、`connector_qr_poll`、`connector_update_binding`、`connector_list_chats`），严禁去翻找 Keyline 源码、直接查 `agent.sqlite` 或调用桌面操控工具（如 `cua_repl`）点击 Keyline 界面；若需用户手机扫码授权，直接发 1 张决策卡（`team_escalate_to_boss`）附扫码链接或 `keyline://agent/<agentId>/config` 直达链接，然后立即结束本轮等待用户拍板。",
       ]
       : [];
 

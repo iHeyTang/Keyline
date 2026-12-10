@@ -615,6 +615,30 @@ export class BackgroundStore {
       LIMIT 1`).get(rootTaskId, rootTaskId));
   }
 
+  /**
+   * True when the Matter's lead owner already has a running root/followup/recovery turn.
+   * Used to enforce strict single-flight execution for lead-owner turns within the same Matter.
+   */
+  hasActiveMatterTurn(rootTaskId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery')
+        AND status = 'running'
+      LIMIT 1`).get(rootTaskId, rootTaskId));
+  }
+
+  hasActiveFollowupOrRecovery(rootTaskId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE root_task_id = ? AND id != ?
+        AND (
+          task_kind IN ('followup', 'recovery')
+          OR substr(request_id, 1, 14) = 'boss-instruct:'
+          OR substr(request_id, 1, 9) = 'decision:'
+        )
+        AND status IN ('queued', 'running')
+      LIMIT 1`).get(rootTaskId, rootTaskId));
+  }
+
   updateMatterMeta(
     rootTaskId: string,
     patch: {

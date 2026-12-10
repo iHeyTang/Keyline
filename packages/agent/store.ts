@@ -945,6 +945,14 @@ export class AgentStore {
     return this.background.hasRunningFollowup(rootTaskId);
   }
 
+  hasActiveMatterTurn(rootTaskId: string) {
+    return this.background.hasActiveMatterTurn(rootTaskId);
+  }
+
+  hasActiveFollowupOrRecovery(rootTaskId: string) {
+    return this.background.hasActiveFollowupOrRecovery(rootTaskId);
+  }
+
   private buildMatterSummary(task: BackgroundTask, preview = true): MatterSummary {
     const enriched = this.withTaskResults(task, preview);
     const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId
@@ -955,20 +963,26 @@ export class AgentStore {
       WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`).get(task.id, task.id) as { n: number };
     const subtaskCount = Number(subRow?.n ?? 0);
     const pendingDecisionCount = Number(pendingRow?.n ?? 0);
+    const hasActiveChildTurn = this.background.hasActiveFollowupOrRecovery(task.id);
     const rawPhase = enriched.matterPhase;
     const matterPhase: MatterPhase = (
-      enriched.status === "interrupted"
-      && subtaskCount === 0
-      && (!rawPhase || rawPhase === "running" || rawPhase === "planning" || rawPhase === "triaged" || rawPhase === "recovering")
+      pendingDecisionCount > 0 && rawPhase !== "cancelled"
     )
-      ? "interrupted"
-      : (rawPhase ?? (
-        enriched.status === "completed" ? "completed"
-          : enriched.status === "stopped" ? "cancelled"
-          : enriched.status === "failed" ? "needs_boss"
-          : enriched.status === "interrupted" ? "interrupted"
-          : "running"
-      ));
+      ? "needs_boss"
+      : (
+        enriched.status === "interrupted"
+        && subtaskCount === 0
+        && !hasActiveChildTurn
+        && (!rawPhase || rawPhase === "running" || rawPhase === "planning" || rawPhase === "triaged" || rawPhase === "recovering")
+      )
+        ? "interrupted"
+        : (rawPhase ?? (
+          enriched.status === "completed" ? "completed"
+            : enriched.status === "stopped" ? "cancelled"
+            : enriched.status === "failed" ? "needs_boss"
+            : enriched.status === "interrupted" ? "interrupted"
+            : "running"
+        ));
     const progressTotal = enriched.progressTotal ?? (subtaskCount > 0 ? subtaskCount : 1);
     const progressDone = enriched.progressDone ?? (enriched.status === "completed" ? progressTotal : 0);
 

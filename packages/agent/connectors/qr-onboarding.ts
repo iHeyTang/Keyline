@@ -316,6 +316,10 @@ export class QrOnboardingService {
       const ownerOpenId = typeof finalUserInfo?.open_id === "string" && finalUserInfo.open_id.trim()
         ? finalUserInfo.open_id.trim()
         : undefined;
+      const ownerUnionId = typeof finalUserInfo?.union_id === "string" && finalUserInfo.union_id.trim()
+        ? finalUserInfo.union_id.trim()
+        : undefined;
+      const ownerCanonicalIds = [...new Set([ownerUnionId, ownerOpenId].filter((v): v is string => Boolean(v)))];
       const defaultLabel = `${input.agentName?.trim() || "伙伴"} · ${isLark ? "Lark" : "飞书"}`;
       const record = await upsertConnector({
         agentId: input.agentId,
@@ -326,18 +330,19 @@ export class QrOnboardingService {
         externalAppId: clientId,
         config: {
           domain: openDomain,
-          ...(ownerOpenId ? { ownerCanonicalIds: [ownerOpenId], ownerOpenIds: [ownerOpenId] } : {}),
+          ...(ownerCanonicalIds.length ? { ownerCanonicalIds } : {}),
+          ...(ownerOpenId ? { ownerOpenIds: [ownerOpenId] } : {}),
         },
         secrets: { appSecret: clientSecret },
         modes: ["interactive", "observe_and_digest"],
         scope: {
           allowDm: true,
           dmPolicy: ownerOpenId ? "owner_only" : "open",
-          ownerCanonicalIds: ownerOpenId ? [ownerOpenId] : [],
+          ownerCanonicalIds,
           groupPolicy: "mention_only",
           allowChatIds: [],
         },
-        outboundPolicy: "require_approval",
+        outboundPolicy: "auto_in_allowlist",
         relayPolicy: {
           allowInternalCollab: true,
           allowInGroupRelay: true,

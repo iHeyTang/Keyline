@@ -96,9 +96,12 @@ import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
   findCanonicalDirectChannel,
   isExpertDirectSelected,
+  isExternalChannel,
+  isExternalChannelSelected,
   isTopicChannel,
   isTopicSelected,
   resolveActiveDirectChannel,
+  selectExternalChannels,
   selectTopicChannels,
 } from "./chat-channel-model";
 import "./agent-workspace.css";
@@ -458,6 +461,9 @@ export function AgentWorkspaceWindow({
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(false);
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
+  const [collapsedExtPartners, setCollapsedExtPartners] = useState<Record<string, boolean>>({});
+  const [extSwitcherOpen, setExtSwitcherOpen] = useState(false);
+  const extSwitcherRef = useRef<HTMLDivElement>(null);
   const [chatLayoutRef, chatLayoutWidth] = useContainerWidth<HTMLDivElement>();
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [onboardingError, setOnboardingError] = useState("");
@@ -2101,30 +2107,68 @@ export function AgentWorkspaceWindow({
     [bundle?.channels, agentsById, convQuery],
   );
   const externalChannels = useMemo(
-    () => topicChannels.filter((ch) => ch.id.startsWith("ext:")),
-    [topicChannels],
+    () => selectExternalChannels(bundle?.channels ?? [], agentsById, convQuery),
+    [bundle?.channels, agentsById, convQuery],
   );
   const externalChannelLinksById = useMemo(
     () => new Map((bundle?.externalChannelLinks ?? []).map((link) => [link.channelId, link])),
     [bundle?.externalChannelLinks],
   );
+  const externalChannelsByAgentId = useMemo(() => {
+    const grouped = new Map<string, Channel[]>();
+    for (const ch of externalChannels) {
+      if (!ch.primaryAgentId) continue;
+      const list = grouped.get(ch.primaryAgentId) ?? [];
+      list.push(ch);
+      grouped.set(ch.primaryAgentId, list);
+    }
+    return grouped;
+  }, [externalChannels]);
   const currentExternalLink = currentChannel ? externalChannelLinksById.get(currentChannel.id) : undefined;
   const currentExternalHeaderBadge = useMemo(
-    () => (currentChannel && currentChannel.id.startsWith("ext:")
+    () => (currentChannel && isExternalChannel(currentChannel)
       ? formatExternalChannelBadge(currentChannel, currentExternalLink)
       : null),
     [currentChannel, currentExternalLink],
   );
-  const localTopicChannels = useMemo(
-    () => topicChannels.filter((ch) => !ch.id.startsWith("ext:")),
-    [topicChannels],
-  );
+  const localTopicChannels = topicChannels;
 
   const directChatAgents = useMemo(() => {
     const list = (bundle?.agents ?? []).filter((a) => !a.archived);
     if (!normalizedQuery) return list;
-    return list.filter((a) => matchAgentMentionQuery(a, normalizedQuery) < Infinity);
-  }, [bundle?.agents, normalizedQuery]);
+    return list.filter((a) => (
+      matchAgentMentionQuery(a, normalizedQuery) < Infinity
+      || (externalChannelsByAgentId.get(a.id)?.length ?? 0) > 0
+    ));
+  }, [bundle?.agents, normalizedQuery, externalChannelsByAgentId]);
+
+  const unassignedExternalChannels = useMemo(() => {
+    const visibleAgentIds = new Set(directChatAgents.map((a) => a.id));
+    return externalChannels.filter((ch) => !ch.primaryAgentId || !visibleAgentIds.has(ch.primaryAgentId));
+  }, [externalChannels, directChatAgents]);
+
+  const activePartnerExternalChannels = useMemo(
+    () => (primaryAgent ? (externalChannelsByAgentId.get(primaryAgent.id) ?? []) : []),
+    [primaryAgent, externalChannelsByAgentId],
+  );
+
+  useEffect(() => {
+    if (!extSwitcherOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (extSwitcherRef.current && !extSwitcherRef.current.contains(e.target as Node)) {
+        setExtSwitcherOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExtSwitcherOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [extSwitcherOpen]);
 
   const pendingApprovals = bundle?.approvals ?? [];
   const pendingCount = pendingApprovals.length;
@@ -2762,7 +2806,82 @@ export function AgentWorkspaceWindow({
                 : currentChannel && isTopicChannel(currentChannel)
                   ? currentChannel.title
                   : (primaryAgent?.name ?? currentChannel?.title ?? "对话")}
-              badge={currentExternalHeaderBadge ? (
+              badge={(primaryAgent && activePartnerExternalChannels.length > 0) ? (
+                <div className="pp-ext-switcher" ref={extSwitcherRef}>
+                  <button
+                    type="button"
+                    className="pp-ext-switcher-trigger"
+                    data-platform={currentExternalHeaderBadge?.platformKey}
+                    data-scope={currentExternalHeaderBadge?.scopeKind}
+                    aria-haspopup="menu"
+                    aria-expanded={extSwitcherOpen}
+                    onClick={() => setExtSwitcherOpen((v) => !v)}
+                  >
+                    {currentExternalHeaderBadge ? (
+                      <>
+                        <ExternalOriginGlyph scopeKind={currentExternalHeaderBadge.scopeKind} />
+                        <span>{`${currentExternalHeaderBadge.platformLabel}${currentExternalHeaderBadge.scopeTag}`}</span>
+                      </>
+                    ) : (
+                      <span>{`本地对话 · ${activePartnerExternalChannels.length} 个外部会话`}</span>
+                    )}
+                    <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="m3 4.5 3 3 3-3" />
+                    </svg>
+                  </button>
+                  {currentExternalHeaderBadge && (
+                    <span className="pp-phase-pill">{primaryAgent.name}</span>
+                  )}
+                  {extSwitcherOpen && (
+                    <div className="pp-ext-switcher-menu" role="menu" aria-label={`${primaryAgent.name} 的全部会话`}>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="pp-ext-switcher-item"
+                        data-active={!currentExternalHeaderBadge || undefined}
+                        onClick={() => {
+                          setExtSwitcherOpen(false);
+                          void ensureDirectChannel(primaryAgent);
+                        }}
+                      >
+                        <span className="pp-ext-switcher-item-title">Keyline 本地主对话</span>
+                        <span className="pp-conv-scope-tag">本地</span>
+                      </button>
+                      <div className="pp-ext-switcher-sep" role="separator" />
+                      {activePartnerExternalChannels.map((ch) => {
+                        const info = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
+                        const isCur = currentChannel?.id === ch.id;
+                        return (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            role="menuitem"
+                            className="pp-ext-switcher-item"
+                            data-active={isCur || undefined}
+                            onClick={() => {
+                              setExtSwitcherOpen(false);
+                              setPartnerConfigMode(null);
+                              setChannelId(ch.id);
+                            }}
+                          >
+                            <span className="pp-ext-switcher-item-copy">
+                              <span className="pp-ext-switcher-item-title">{info.cleanTitle}</span>
+                              <span className="pp-ext-switcher-item-sub">{info.platformLabel}</span>
+                            </span>
+                            <span
+                              className="pp-conv-scope-tag"
+                              data-platform={info.platformKey}
+                              data-scope={info.scopeKind}
+                            >
+                              {info.scopeTag}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : currentExternalHeaderBadge ? (
                 <span className="pp-header-badge-group">
                   <span
                     className="pp-origin-pill"
@@ -3022,45 +3141,114 @@ export function AgentWorkspaceWindow({
                         const busyCount = bundle?.activeRunCounts.byAgent[ag.id] ?? 0;
                         const p = providersById.get(ag.runtimeProviderId);
                         const dotState: "busy" | "ready" | "offline" = busyCount > 0 ? "busy" : p?.available ? "ready" : "offline";
+                        const agentExts = externalChannelsByAgentId.get(ag.id) ?? [];
+                        const hasSelectedExt = agentExts.some((ch) => !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id));
+                        const userCollapsePref = collapsedExtPartners[ag.id];
+                        const isExtExpanded = agentExts.length > 0 && (
+                          hasSelectedExt
+                          || Boolean(normalizedQuery)
+                          || (userCollapsePref === undefined ? agentExts.length <= 5 : !userCollapsePref)
+                        );
+                        const extPlatSummary = agentExts.length > 0
+                          ? formatExternalChannelBadge(agentExts[0]!, externalChannelLinksById.get(agentExts[0]!.id)).platformLabel
+                          : "";
                         return (
-                          <button
-                            key={ag.id}
-                            type="button"
-                            className="pp-conv-row"
-                            aria-current={isDirectSelected ? "true" : undefined}
-                            onClick={() => {
-                              void ensureDirectChannel(ag);
-                            }}
-                          >
-                            <PartnerAvatar
-                              agent={ag}
-                              size="sm"
-                              animated={busyCount > 0}
-                              scene={busyCount > 0 ? "tooling" : "idle"}
-                              dotState={dotState}
-                            />
-                            <span className="pp-conv-copy">
-                              <span className="pp-conv-top">
-                                <span className="pp-conv-name">{ag.name}</span>
-                              </span>
-                              <span className="pp-conv-sub">
-                                {ag.description || ag.roleTitle || "智能体"}
-                              </span>
-                            </span>
-                          </button>
+                          <div key={ag.id} className="pp-partner-tree-item">
+                            <div className="pp-conv-row-wrap">
+                              <button
+                                type="button"
+                                className="pp-conv-row"
+                                aria-current={isDirectSelected ? "true" : undefined}
+                                onClick={() => {
+                                  void ensureDirectChannel(ag);
+                                }}
+                              >
+                                <PartnerAvatar
+                                  agent={ag}
+                                  size="sm"
+                                  animated={busyCount > 0}
+                                  scene={busyCount > 0 ? "tooling" : "idle"}
+                                  dotState={dotState}
+                                />
+                                <span className="pp-conv-copy">
+                                  <span className="pp-conv-top">
+                                    <span className="pp-conv-name">{ag.name}</span>
+                                  </span>
+                                  <span className="pp-conv-sub">
+                                    {ag.description || ag.roleTitle || "智能体"}
+                                  </span>
+                                </span>
+                              </button>
+                              {agentExts.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="pp-partner-ext-toggle"
+                                  data-expanded={isExtExpanded || undefined}
+                                  title={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的 ${agentExts.length} 个${extPlatSummary}会话`}
+                                  aria-label={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的外部会话`}
+                                  aria-expanded={isExtExpanded}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setCollapsedExtPartners((prev) => ({
+                                      ...prev,
+                                      [ag.id]: isExtExpanded,
+                                    }));
+                                  }}
+                                >
+                                  <span>{agentExts.length}</span>
+                                  <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="m3 4.5 3 3 3-3" />
+                                  </svg>
+                                </button>
+                              )}
+                            </div>
+
+                            {isExtExpanded && (
+                              <div className="pp-partner-ext-list" role="group" aria-label={`${ag.name} 的外部平台对话`}>
+                                {agentExts.map((ch) => {
+                                  const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
+                                  const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
+                                  return (
+                                    <button
+                                      key={ch.id}
+                                      type="button"
+                                      className="pp-partner-ext-row"
+                                      aria-current={isSelected ? "true" : undefined}
+                                      title={`${extInfo.platformLabel}${extInfo.scopeTag} · ${extInfo.cleanTitle}`}
+                                      onClick={() => {
+                                        setPartnerConfigMode(null);
+                                        setChannelId(ch.id);
+                                      }}
+                                    >
+                                      <span className="pp-partner-ext-icon" data-scope={extInfo.scopeKind} aria-hidden="true">
+                                        <ExternalOriginGlyph scopeKind={extInfo.scopeKind} />
+                                      </span>
+                                      <span className="pp-partner-ext-title">{extInfo.cleanTitle}</span>
+                                      <span
+                                        className="pp-conv-scope-tag"
+                                        data-platform={extInfo.platformKey}
+                                        data-scope={extInfo.scopeKind}
+                                      >
+                                        {extInfo.scopeTag}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
                         );
                       })
                     )}
                   </div>
 
-                  {externalChannels.length > 0 && (
+                  {unassignedExternalChannels.length > 0 && (
                     <div className="pp-conv-group">
                       <div className="pp-rail-group-head">
-                        <span>外部平台对话</span>
+                        <span>其他外部对话</span>
                       </div>
-                      {externalChannels.map((ch) => {
-                        const isSelected = !isConfigOpen && isTopicSelected(currentChannel, ch.id);
-                        const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
+                      {unassignedExternalChannels.map((ch) => {
+                        const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
                         const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
                         return (
                           <div key={ch.id} className="pp-conv-row-wrap">
@@ -3087,9 +3275,7 @@ export function AgentWorkspaceWindow({
                                     {extInfo.scopeTag}
                                   </span>
                                 </span>
-                                <span className="pp-conv-sub">
-                                  {chAgent ? `${extInfo.platformLabel} · ${chAgent.name}` : `${extInfo.platformLabel} 独立对话`}
-                                </span>
+                                <span className="pp-conv-sub">{`${extInfo.platformLabel} 独立对话`}</span>
                               </span>
                             </button>
                           </div>
@@ -3600,6 +3786,26 @@ export function AgentWorkspaceWindow({
                 )}
               </ChatConversationStage>
 
+              {currentExternalHeaderBadge && (
+                <div className="pp-ext-channel-banner" role="status">
+                  <span className="pp-ext-channel-banner-copy">
+                    <ExternalOriginGlyph scopeKind={currentExternalHeaderBadge.scopeKind} />
+                    <span>
+                      当前正在查看「{currentExternalHeaderBadge.platformLabel}{currentExternalHeaderBadge.scopeTag} · {currentExternalHeaderBadge.cleanTitle}」同步记录；在此发送仅在 Keyline 本地续聊，不会直接发回{currentExternalHeaderBadge.platformLabel}。
+                    </span>
+                  </span>
+                  {primaryAgent && (
+                    <button
+                      type="button"
+                      className="pp-text-link pp-ext-channel-banner-btn"
+                      onClick={() => { void ensureDirectChannel(primaryAgent); }}
+                    >
+                      回到本地主对话
+                    </button>
+                  )}
+                </div>
+              )}
+
               <AgentComposer
                 composer={composerRef}
                 draft={activeDraft}
@@ -3615,7 +3821,9 @@ export function AgentWorkspaceWindow({
                 onSelectPlaybook={(playbook, remainingText) => triggerPlaybook(playbook, remainingText)}
                 showCommandButtons
                 label="消息"
-                placeholder={`给 ${primaryAgent?.name ?? "智能体"} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…`}
+                placeholder={currentExternalHeaderBadge
+                  ? `就这段${currentExternalHeaderBadge.platformLabel}记录在本地问 ${primaryAgent?.name ?? "伙伴"}（不会发回${currentExternalHeaderBadge.platformLabel}）…`
+                  : `给 ${primaryAgent?.name ?? "智能体"} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…`}
                 pending={sending}
                 available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
                 notice={error || undefined}
