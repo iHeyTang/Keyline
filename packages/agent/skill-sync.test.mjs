@@ -267,6 +267,7 @@ test("SkillStore seeds the 8 bundled curated GitHub skills with provenance and r
   for (const expected of [
     "data-charts",
     "mermaid-diagrams",
+    "feishu-liaison",
     "systematic-debugging",
     "requesting-code-review",
     "verification-before-completion",

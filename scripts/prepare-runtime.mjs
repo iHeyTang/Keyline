@@ -93,7 +93,7 @@ const compiled = await Promise.all([
     },
     define: {
       ...runtimeBuildOptions.define,
-      KEYLINE_BUILTIN_SKILLS: JSON.stringify(["data-charts", "mermaid-diagrams"].map((id) =>
+      KEYLINE_BUILTIN_SKILLS: JSON.stringify(["data-charts", "mermaid-diagrams", "feishu-liaison"].map((id) =>
         readFileSync(path.join("packages", "agent", "skills", id, "SKILL.md"), "utf8"))),
     },
     format: "esm",
