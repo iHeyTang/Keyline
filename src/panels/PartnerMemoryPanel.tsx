@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Button } from "../../packages/ui/index.js";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, Memory } from "../../packages/agent/protocol.ts";
 
 type ScopeFilter = "all" | "partner" | "global" | "other";
@@ -204,20 +204,28 @@ export function PartnerMemoryPanel({
             type="text"
             className="pp-memory-search"
             value={query}
-            placeholder="搜索记住的约定…"
-            aria-label="搜索长期记忆"
+            placeholder="搜索记忆…"
+            aria-label="搜索记忆"
             onChange={(e) => setQuery(e.target.value)}
           />
-          <Button
-            variant={adding ? "text" : "glass"}
-            size="small"
-            onClick={() => {
-              setAdding((v) => !v);
-              setNewScope(agent?.id ? "partner" : "global");
-            }}
-          >
-            {adding ? "取消" : "+ 记一条约定"}
-          </Button>
+          <Tooltip content={adding ? "取消" : "新增记忆"} placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="pp-memory-add-icon-btn"
+              data-active={adding || undefined}
+              aria-label={adding ? "取消新增记忆" : "新增记忆"}
+              aria-expanded={adding}
+              onClick={() => {
+                setAdding((v) => !v);
+                setNewScope(agent?.id ? "partner" : "global");
+              }}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                <path d="M8 3.2v9.6M3.2 8h9.6" />
+              </svg>
+            </button>
+          )} />
         </div>
       </div>
 
@@ -284,12 +292,10 @@ export function PartnerMemoryPanel({
       {error && <p className="pp-field-error" role="alert">{error}</p>}
 
       {loading ? (
-        <div className="pp-memory-empty">正在读取长期记忆…</div>
+        <div className="pp-memory-empty">读取中…</div>
       ) : scopedMemories.length === 0 ? (
         <div className="pp-memory-empty">
-          {query.trim()
-            ? "未找到匹配的记忆条目。"
-            : "这里还没有记录任何长期约定。你可以点右上角「+ 记一条约定」，或者在对话中直接叮嘱伙伴记住你的偏好。"}
+          {query.trim() ? "无匹配记忆" : "暂无记忆"}
         </div>
       ) : (
         <div className="pp-memory-list">
