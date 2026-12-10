@@ -120,7 +120,113 @@
 
 /* Wave 4: Inline Context Quick Actions ("原地快办") */
 .launcher.context-panel[data-inline-result] {
-  max-height: 430px;
+  max-height: 490px;
+}
+
+.context-quick-pill[data-kind="playbook_ai"] {
+  border-color: color-mix(in srgb, var(--system-accent, #0071e3) 34%, transparent);
+  background: color-mix(in srgb, var(--system-accent, #0071e3) 9%, var(--glass-control));
+}
+
+.context-inline-stop {
+  margin-left: auto;
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--system-destructive, #dc2626) 35%, transparent);
+  background: color-mix(in srgb, var(--system-destructive, #dc2626) 10%, transparent);
+  color: var(--system-destructive, #dc2626);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.context-inline-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 13px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  border-radius: 2px;
+  background: var(--system-accent, #0071e3);
+  animation: contextCursorBlink 0.9s ease-in-out infinite;
+}
+
+@keyframes contextCursorBlink {
+  0%, 100% { opacity: 0.9; }
+  50% { opacity: 0.2; }
+}
+
+.context-inline-tweak {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.context-inline-tweak-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.context-inline-tweak-chip {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--glass-separator) 72%, transparent);
+  background: transparent;
+  color: var(--glass-secondary);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.context-inline-tweak-chip:hover {
+  background: var(--glass-selection);
+  color: var(--glass-label);
+  border-color: color-mix(in srgb, var(--system-accent, #0071e3) 40%, transparent);
+}
+
+.context-inline-tweak-form {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.context-inline-tweak-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--glass-separator) 75%, transparent);
+  background: color-mix(in srgb, var(--glass-control) 75%, transparent);
+  color: var(--glass-label);
+  font-size: 12px;
+  outline: none;
+}
+
+.context-inline-tweak-input:focus {
+  border-color: color-mix(in srgb, var(--system-accent, #0071e3) 55%, transparent);
+}
+
+.context-inline-tweak-send {
+  appearance: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--glass-separator) 80%, transparent);
+  background: var(--glass-control);
+  color: var(--glass-label);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.context-inline-tweak-send:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .context-quick-strip {

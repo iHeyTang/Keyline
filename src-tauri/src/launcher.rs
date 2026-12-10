@@ -652,6 +652,24 @@ pub(crate) fn active_context(window: &WebviewWindow) -> Option<ContextSnapshot> 
     snapshot
 }
 
+pub(crate) fn active_context_for_id(
+    window: &WebviewWindow,
+    context_id: &str,
+) -> Option<ContextSnapshot> {
+    if window.label() != "context" {
+        return None;
+    }
+    let state = window.state::<ContextPanel>();
+    let snapshot = state
+        .0
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|context| !context.handing_off && context.id == context_id)
+        .map(|context| context.snapshot.clone());
+    snapshot
+}
+
 pub(crate) fn transferred_context(
     window: &WebviewWindow,
     session: &str,

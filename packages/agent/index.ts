@@ -25,7 +25,7 @@ const agent = new AgentEngine(new AgentStore(directory), (method, args) => new P
   const hostCall = randomUUID();
   inFlight.set(hostCall, { resolve, reject });
   write({ hostCall, method, args });
-}), (payload) => write({ event: "agent-event", payload }));
+}), (payload) => write({ event: "agent-event", payload }), (event, payload) => write({ event, payload }));
 
 function receive(line: string) {
   let packet: Record<string, unknown>;
