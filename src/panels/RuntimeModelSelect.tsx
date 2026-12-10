@@ -8,6 +8,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { isExternalRuntimeProvider, isRuntimeProviderReady, providerDisplayLabel } from "./runtime-provider-picker";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
 
 const catalogCache = new Map<string, RuntimeModelCatalog>();
 
@@ -61,6 +62,7 @@ function RuntimeModelPickerModal({
 }) {
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const searchIme = useImeCompositionGuard();
 
   useEffect(() => {
     if (!open) return;
@@ -132,7 +134,11 @@ function RuntimeModelPickerModal({
               placeholder="筛选模型或直接输入自定义模型 ID…"
               aria-label="筛选或输入模型 ID"
               onChange={(e) => setQuery(e.target.value)}
+              onCompositionStart={searchIme.onCompositionStart}
+              onCompositionEnd={searchIme.onCompositionEnd}
+              onBlur={searchIme.onBlur}
               onKeyDown={(e) => {
+                if (searchIme.shouldIgnoreKeyDown(e, { stopPropagationOnGhost: true })) return;
                 if (e.key === "Enter" && trimmedQuery) {
                   e.preventDefault();
                   const target = filteredModels.length === 1 ? filteredModels[0]!.id : trimmedQuery;
@@ -478,6 +484,7 @@ function RuntimeEngineModelModal({
   }));
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const searchIme = useImeCompositionGuard();
 
   useEffect(() => {
     if (!open) return;
@@ -660,7 +667,11 @@ function RuntimeEngineModelModal({
                 placeholder="筛选模型或输入自定义模型 ID…"
                 aria-label="筛选或输入模型 ID"
                 onChange={(e) => setQuery(e.target.value)}
+                onCompositionStart={searchIme.onCompositionStart}
+                onCompositionEnd={searchIme.onCompositionEnd}
+                onBlur={searchIme.onBlur}
                 onKeyDown={(e) => {
+                  if (searchIme.shouldIgnoreKeyDown(e, { stopPropagationOnGhost: true })) return;
                   if (e.key === "Enter" && trimmedQuery) {
                     e.preventDefault();
                     const target = filteredModels.length === 1 ? filteredModels[0]!.id : trimmedQuery;

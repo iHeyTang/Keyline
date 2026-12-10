@@ -30,6 +30,7 @@ import {
 import { PartnerAvatar } from "./PartnerAvatar";
 import type { PartnerIdentityLike } from "./mofli-partner";
 import { addAgentDraftInput, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
 
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
@@ -235,8 +236,8 @@ export function AgentComposer({
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileEntry[]>([]);
   const [searchingFiles, setSearchingFiles] = useState(false);
 
-  const composing = useRef(false);
-  const plusComposing = useRef(false);
+  const mainIme = useImeCompositionGuard();
+  const plusIme = useImeCompositionGuard();
   const listRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const plusTriggerRef = useRef<HTMLDivElement>(null);
@@ -319,6 +320,9 @@ export function AgentComposer({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (plusIme.shouldIgnoreKeyDown(event, { keys: ["Escape"], preventDefaultOnGhost: true, stopPropagationOnGhost: true })) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         setPlusPickerOpen(false);
@@ -331,7 +335,7 @@ export function AgentComposer({
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [plusPickerOpen, composer]);
+  }, [plusPickerOpen, composer, plusIme]);
 
   // Debounced workspace file search whenever `@` or `+` picker needs workspace files
   const shouldSearchFiles = Boolean(
@@ -868,15 +872,11 @@ export function AgentComposer({
                   value={plusQuery}
                   placeholder="搜索工作区文件、伙伴、技能或指令…"
                   onChange={(event) => setPlusQuery(event.target.value)}
-                  onCompositionStart={() => {
-                    plusComposing.current = true;
-                  }}
-                  onCompositionEnd={() => {
-                    plusComposing.current = false;
-                  }}
+                  onCompositionStart={plusIme.onCompositionStart}
+                  onCompositionEnd={plusIme.onCompositionEnd}
+                  onBlur={plusIme.onBlur}
                   onKeyDown={(event) => {
-                    const isIme = plusComposing.current || event.nativeEvent.isComposing || event.keyCode === 229;
-                    if (isIme) return;
+                    if (plusIme.shouldIgnoreKeyDown(event, { stopPropagationOnGhost: true })) return;
                     if (event.key === "ArrowDown" && paletteItems.length > 0) {
                       event.preventDefault();
                       setActiveIdx((prev) => (prev + 1) % paletteItems.length);
@@ -1326,19 +1326,14 @@ export function AgentComposer({
           onPaste={(event) => {
             if (event.clipboardData.files.length) addFiles(Array.from(event.clipboardData.files));
           }}
-          onCompositionStart={() => {
-            composing.current = true;
-          }}
+          onCompositionStart={mainIme.onCompositionStart}
           onCompositionEnd={(event) => {
-            composing.current = false;
+            mainIme.onCompositionEnd(event);
             setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
           }}
-          onBlur={() => {
-            composing.current = false;
-          }}
+          onBlur={mainIme.onBlur}
           onKeyDown={(event) => {
-            const isIme = composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
-            if (isIme) return;
+            if (mainIme.shouldIgnoreKeyDown(event, { stopPropagationOnGhost: true })) return;
 
             if (paletteOpen && inlineTriggerActive) {
               if (event.key === "ArrowDown" && paletteItems.length > 0) {

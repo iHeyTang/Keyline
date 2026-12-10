@@ -18,6 +18,7 @@ import {
 import type { PartnerCompanionScene } from "./mofli-partner";
 import { MATTER_PHASE_META } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
 import "./desktop-pet.css";
 
 interface GlobalPetBundle {
@@ -138,6 +139,7 @@ export function DesktopPetWindow() {
   const agentsByIdRef = useRef<Map<string, AgentProfile>>(new Map());
   const mattersByIdRef = useRef<Map<string, MatterSummary>>(new Map());
   const inputRef = useRef<HTMLInputElement>(null);
+  const petIme = useImeCompositionGuard();
 
   const triggerCelebration = useCallback((durationMs = 6500) => {
     setFailedAlert(false);
@@ -592,6 +594,7 @@ export function DesktopPetWindow() {
 
   const handleDispatchTask = async (event: FormEvent) => {
     event.preventDefault();
+    if (petIme.isComposing()) return;
     const text = taskInput.trim();
     if (!text || submitting) return;
     setSubmitting(true);
@@ -896,6 +899,12 @@ export function DesktopPetWindow() {
               onChange={(e) => {
                 setTaskInput(e.target.value);
                 if (dispatchError) setDispatchError("");
+              }}
+              onCompositionStart={petIme.onCompositionStart}
+              onCompositionEnd={petIme.onCompositionEnd}
+              onBlur={petIme.onBlur}
+              onKeyDown={(e) => {
+                petIme.shouldIgnoreKeyDown(e, { keys: ["Enter"] });
               }}
             />
             <button

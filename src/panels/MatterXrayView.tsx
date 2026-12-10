@@ -12,6 +12,7 @@ import { formatDurationMs } from "../shared/matter-dag-layout";
 import {
   buildMatterThreadModel, isActiveMatterPhase, isBossInstructionItem,
 } from "../shared/matter-thread-order";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
@@ -118,6 +119,7 @@ export function MatterXrayView({
 }) {
   const [instructionText, setInstructionText] = useState("");
   const [instructing, setInstructing] = useState(false);
+  const followupIme = useImeCompositionGuard();
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [docSidebarOpen, setDocSidebarOpen] = useState(false);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
@@ -1000,8 +1002,12 @@ export function MatterXrayView({
                       ? `发送新指示给 ${owner?.name ?? "负责人"}，继续推进此任务…`
                       : `回复 ${owner?.name ?? "负责人"}，补充要求或调整方向…`}
                     onChange={(e) => setInstructionText(e.target.value)}
+                    onCompositionStart={followupIme.onCompositionStart}
+                    onCompositionEnd={followupIme.onCompositionEnd}
+                    onBlur={followupIme.onBlur}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      if (followupIme.shouldIgnoreKeyDown(e)) return;
+                      if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
                         e.preventDefault();
                         void sendInstruction();
                       }

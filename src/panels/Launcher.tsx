@@ -16,6 +16,7 @@ const DEFAULT_CHANNEL_ID = "channel:general";
 import { getClipboardImage } from "../shared/clipboard-image";
 import { loadRegisteredExtensions, matchExtensionInput, openExtensionWithInput } from "../extensions/registry";
 import { ShortcutKeys } from "../shared/ShortcutKeys";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { AgentGlyph } from "./AgentGlyph";
 import "./launcher.css";
 
@@ -78,7 +79,7 @@ export function Launcher() {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const composing = useRef(false);
+  const launcherIme = useImeCompositionGuard();
   const mac = navigator.platform.startsWith("Mac");
 
   // Keep extension matcher bridge alive for Agent MCP/plugin capability queries
@@ -410,7 +411,7 @@ export function Launcher() {
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (launcherIme.shouldIgnoreKeyDown(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       dismiss();
@@ -516,8 +517,9 @@ export function Launcher() {
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}
-          onCompositionStart={() => { composing.current = true; }}
-          onCompositionEnd={() => { composing.current = false; }}
+          onCompositionStart={launcherIme.onCompositionStart}
+          onCompositionEnd={launcherIme.onCompositionEnd}
+          onBlur={launcherIme.onBlur}
           onPaste={handlePaste}
           onChange={(e) => {
             setText(e.target.value);
