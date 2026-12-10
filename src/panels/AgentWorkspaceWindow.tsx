@@ -348,6 +348,8 @@ export function AgentWorkspaceWindow({
   const [workspaceSidebarResizing, setWorkspaceSidebarResizing] = useState(false);
   const [wsHeaderSlotEl, setWsHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const [workspaceSidebarTab, setWorkspaceSidebarTab] = useState<WorkspaceSidebarTab>("files");
+  const [sidebarTaskId, setSidebarTaskId] = useState<string | null>(null);
+  const [sidebarTaskOpenSeq, setSidebarTaskOpenSeq] = useState(0);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [creatingOrg, setCreatingOrg] = useState(false);
@@ -680,6 +682,7 @@ export function AgentWorkspaceWindow({
     setCreatingOrg(false);
     setXrayMatterId(null);
     setSelectedTaskId(null);
+    setSidebarTaskId(null);
     setTaskAgentFilter("all");
     setActiveDocId(null);
     setDocSidebarVisible(false);
@@ -708,6 +711,7 @@ export function AgentWorkspaceWindow({
       setCreatingOrg(false);
       setXrayMatterId(null);
       setSelectedTaskId(null);
+      setSidebarTaskId(null);
       setActiveDocId(null);
       setDocSidebarVisible(false);
       setPartnerConfigMode(null);
@@ -735,6 +739,7 @@ export function AgentWorkspaceWindow({
     const res = await workspaceRpc<{ deleted: boolean; nextActiveOrgId: string | null }>("organization_delete", { id });
     setXrayMatterId(null);
     setSelectedTaskId(null);
+    setSidebarTaskId(null);
     setTaskAgentFilter("all");
     setActiveDocId(null);
     setDocSidebarVisible(false);
@@ -1260,6 +1265,25 @@ export function AgentWorkspaceWindow({
     void loadMatterXray(rootTaskId);
   }, [dismissCompletedMatterNotice, loadMatterXray, setSection]);
 
+  const openMatterInSidebar = useCallback((rootTaskId: string) => {
+    setSidebarTaskId(rootTaskId);
+    setSidebarTaskOpenSeq((n) => n + 1);
+    setWorkspaceSidebarTab("tasks");
+    setDocSidebarVisible(true);
+    dismissCompletedMatterNotice(rootTaskId);
+    void loadMatterXray(rootTaskId);
+  }, [dismissCompletedMatterNotice, loadMatterXray, setDocSidebarVisible]);
+
+  const prevSidebarAgentIdRef = useRef<string | undefined>(primaryAgent?.id);
+  useEffect(() => {
+    if (prevSidebarAgentIdRef.current !== primaryAgent?.id) {
+      if (prevSidebarAgentIdRef.current !== undefined) {
+        setSidebarTaskId(null);
+      }
+      prevSidebarAgentIdRef.current = primaryAgent?.id;
+    }
+  }, [primaryAgent?.id]);
+
   useEffect(() => {
     if (section !== "tasks") return;
     const targetId = xrayMatterId ?? selectedTaskId ?? matters[0]?.task.id;
@@ -1267,15 +1291,23 @@ export function AgentWorkspaceWindow({
   }, [section, xrayMatterId, selectedTaskId, matters, loadMatterXray]);
 
   useEffect(() => {
-    if (section !== "tasks" || !xrayMatterId) return;
-    const noticeId = `inbox:matter:${xrayMatterId}`;
+    if (section !== "chat" || partnerConfigMode || !docSidebarOpen || workspaceSidebarTab !== "tasks" || !sidebarTaskId) return;
+    void loadMatterXray(sidebarTaskId);
+  }, [section, partnerConfigMode, docSidebarOpen, workspaceSidebarTab, sidebarTaskId, matters, loadMatterXray]);
+
+  useEffect(() => {
+    const activeMatterId = section === "tasks"
+      ? xrayMatterId
+      : (section === "chat" && !partnerConfigMode && docSidebarOpen && workspaceSidebarTab === "tasks" ? sidebarTaskId : null);
+    if (!activeMatterId) return;
+    const noticeId = `inbox:matter:${activeMatterId}`;
     const hasPendingNotice = (bundle?.inbox ?? []).some(
       (item) => item.id === noticeId && item.kind === "matter_completed",
     );
     if (hasPendingNotice) {
-      dismissCompletedMatterNotice(xrayMatterId);
+      dismissCompletedMatterNotice(activeMatterId);
     }
-  }, [section, xrayMatterId, bundle?.inbox, dismissCompletedMatterNotice]);
+  }, [section, partnerConfigMode, docSidebarOpen, workspaceSidebarTab, xrayMatterId, sidebarTaskId, bundle?.inbox, dismissCompletedMatterNotice]);
 
   const openExternalLink = useCallback((url: string) => {
     const internal = agentInternalLink(url);
@@ -1304,7 +1336,11 @@ export function AgentWorkspaceWindow({
         return;
       }
       if (internal.kind === "task") {
-        openMatterXray(internal.id);
+        if (section === "chat" && !partnerConfigMode) {
+          openMatterInSidebar(internal.id);
+        } else {
+          openMatterXray(internal.id);
+        }
         return;
       }
       if (internal.kind === "inbox") {
@@ -1320,7 +1356,7 @@ export function AgentWorkspaceWindow({
       return;
     }
     void invoke("agent_open_link", { url }).catch((failure) => setError(errorText(failure)));
-  }, [bundle?.agents, ensureDirectChannel, openMatterXray, setSection, updateDraft]);
+  }, [bundle?.agents, ensureDirectChannel, openMatterInSidebar, openMatterXray, partnerConfigMode, section, setSection, updateDraft]);
 
   const resolveApproval = async (
     approvalId: string,
@@ -1337,6 +1373,7 @@ export function AgentWorkspaceWindow({
       });
       await loadBundle();
       if (selectedTaskId) await loadMatterXray(selectedTaskId);
+      if (sidebarTaskId && sidebarTaskId !== selectedTaskId) await loadMatterXray(sidebarTaskId);
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -1345,7 +1382,7 @@ export function AgentWorkspaceWindow({
   const handleInstructMatter = async (rootTaskId: string, instruction: string) => {
     try {
       const xray = await workspaceRpc<MatterXray>("matter_instruct", { taskId: rootTaskId, instruction });
-      setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray }));
+      setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
       await loadBundle();
     } catch (failure) {
       setError(errorText(failure));
@@ -2539,7 +2576,7 @@ export function AgentWorkspaceWindow({
                         void resolveApproval(id, status, chosenOptionId, note);
                       }}
                       onOpenMatter={(rootId) => {
-                        openMatterXray(rootId);
+                        openMatterInSidebar(rootId);
                       }}
                     />
                     {pendingApprovals.length > 1 && (
@@ -2780,7 +2817,8 @@ export function AgentWorkspaceWindow({
                                       key={matter.task.id}
                                       type="button"
                                       className="pp-inline-matter-card"
-                                      onClick={() => openMatterXray(matter.task.id)}
+                                      data-active={(docSidebarOpen && workspaceSidebarTab === "tasks" && sidebarTaskId === matter.task.id) || undefined}
+                                      onClick={() => openMatterInSidebar(matter.task.id)}
                                     >
                                       <div className="pp-inline-matter-head">
                                         <PartnerAvatar
@@ -2910,7 +2948,7 @@ export function AgentWorkspaceWindow({
                 notice={error || undefined}
                 showStop={Boolean(runningRun)}
                 onSubmit={handleComposerSubmit}
-                onOpenTask={() => setSection("tasks")}
+                onOpenTask={(taskId) => openMatterInSidebar(taskId)}
                 onOpenMessage={() => {}}
                 runActions={runningRun ? (
                   <Button variant="filled" iconOnly disabled={stopping}
@@ -2945,6 +2983,58 @@ export function AgentWorkspaceWindow({
                   activeTab={workspaceSidebarTab}
                   onTabChange={setWorkspaceSidebarTab}
                   headerSlot={wsHeaderSlotEl}
+                  showTasksTab
+                  matters={matters}
+                  activeTaskId={sidebarTaskId}
+                  taskOpenSeq={sidebarTaskOpenSeq}
+                  onSelectTask={(nextTaskId) => {
+                    setSidebarTaskId(nextTaskId);
+                    if (nextTaskId) {
+                      dismissCompletedMatterNotice(nextTaskId);
+                      void loadMatterXray(nextTaskId);
+                    }
+                  }}
+                  onRefreshTasks={() => {
+                    void loadBundle();
+                    if (sidebarTaskId) void loadMatterXray(sidebarTaskId);
+                  }}
+                  onCreateTask={(assigneeId) => openNewTaskModal(assigneeId)}
+                  renderTaskDetail={(taskId, { onBack }) => (
+                    <MatterXrayView
+                      embedded
+                      viewerAgentId={primaryAgent?.id}
+                      xray={xrayByMatter[taskId]}
+                      fallbackMatter={matters.find((m) => m.task.id === taskId)}
+                      agents={bundle?.agents ?? []}
+                      approvals={pendingApprovals}
+                      logsByRun={logsByRun}
+                      onBack={onBack}
+                      onOpenFullPage={(rootId) => {
+                        setWorkspaceSidebarFullscreen(false);
+                        openMatterXray(rootId);
+                      }}
+                      onRefresh={(rootId) => {
+                        void loadBundle();
+                        void loadMatterXray(rootId);
+                      }}
+                      onResolveApproval={(id, status, chosenOptionId, note) => {
+                        void resolveApproval(id, status, chosenOptionId, note);
+                      }}
+                      onInstructMatter={handleInstructMatter}
+                      onStopTask={(id) => {
+                        void invoke("agent_task_stop", { taskId: id })
+                          .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))
+                          .catch((f) => setError(errorText(f)));
+                      }}
+                      onRetryTask={(id) => {
+                        void invoke("agent_task_retry", { taskId: id })
+                          .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))
+                          .catch((f) => setError(errorText(f)));
+                      }}
+                      onLoadLogs={(runId) => { void loadRunLogs(runId); }}
+                      onOpenLink={openExternalLink}
+                    />
+                  )}
                   width={chatPaneLayout.rightWidth}
                   minWidth={280}
                   maxWidth={chatPaneLayout.maxRight}

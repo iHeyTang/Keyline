@@ -12,6 +12,7 @@ import { formatDurationMs } from "../shared/matter-dag-layout";
 import {
   buildMatterThreadModel, isActiveMatterPhase, isBossInstructionItem,
 } from "../shared/matter-thread-order";
+import { resolveAgentMatterRole } from "../shared/agent-matters";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -94,7 +95,10 @@ export function MatterXrayView({
   agents,
   approvals,
   logsByRun,
+  embedded = false,
+  viewerAgentId,
   onBack,
+  onOpenFullPage,
   onRefresh,
   onResolveApproval,
   onInstructMatter,
@@ -108,7 +112,10 @@ export function MatterXrayView({
   agents: AgentProfile[];
   approvals: ApprovalRequest[];
   logsByRun: Record<string, CliLogEntry[]>;
-  onBack: () => void;
+  embedded?: boolean;
+  viewerAgentId?: string;
+  onBack?: () => void;
+  onOpenFullPage?: (rootTaskId: string) => void;
   onRefresh: (rootTaskId: string) => void;
   onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
   onInstructMatter: (rootTaskId: string, instruction: string) => Promise<void> | void;
@@ -124,6 +131,7 @@ export function MatterXrayView({
   const [docSidebarOpen, setDocSidebarOpen] = useState(false);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [expandedSubtaskId, setExpandedSubtaskId] = useState<string | null>(null);
+  const [embeddedSubtasksOpen, setEmbeddedSubtasksOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
   const [workspaceFullscreen, setWorkspaceFullscreen] = useState(false);
@@ -219,6 +227,7 @@ export function MatterXrayView({
 
   useEffect(() => {
     setExpandedSubtaskId(null);
+    setEmbeddedSubtasksOpen(false);
     setDocSidebarOpen(false);
     setActiveDocId(null);
     setWorkspaceFullscreen(false);
@@ -227,6 +236,7 @@ export function MatterXrayView({
   }, [matterId]);
 
   useEffect(() => {
+    if (embedded || !onBack) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || previewArtifact || workspaceFullscreen) return;
       if (document.fullscreenElement || (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement) return;
@@ -237,7 +247,7 @@ export function MatterXrayView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onBack, previewArtifact, workspaceFullscreen]);
+  }, [embedded, onBack, previewArtifact, workspaceFullscreen]);
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const subtasks = useMemo(() => xray?.subtasks ?? [], [xray?.subtasks]);
@@ -281,10 +291,32 @@ export function MatterXrayView({
   }, [matterId, threadEntryCount, scrollThreadToBottom]);
 
   if (!matter || !threadModel) {
+    if (embedded) {
+      return (
+        <div className="pp-xray-embedded">
+          {onBack && (
+            <header className="pp-xray-embedded-head">
+              <button
+                type="button"
+                className="pp-ws-preview-back"
+                aria-label="返回任务列表"
+                onClick={onBack}
+              >
+                ←
+              </button>
+              <span className="pp-xray-embedded-title">任务详情</span>
+            </header>
+          )}
+          <div className="pp-ws-empty">
+            <p className="pp-ws-empty-desc">正在读取任务详情…</p>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="pp-view-shell">
         <DeskHeader
-          leading={<Button variant="glass" onClick={onBack}>← 返回任务</Button>}
+          leading={onBack ? <Button variant="glass" onClick={onBack}>← 返回任务</Button> : undefined}
           title="任务详情"
           subtitle="正在读取任务进展…"
         />
@@ -415,15 +447,768 @@ export function MatterXrayView({
     || isRootStopped
     || isRootInterrupted
   );
+  const viewerRole = viewerAgentId ? resolveAgentMatterRole(matter, viewerAgentId) : null;
+
+  const renderSubtaskAccordionList = () => (
+    <div className="pp-subtask-side-list">
+      {subtasks.map((sub) => {
+        const stMeta = SUBTASK_STATUS_META[sub.status] ?? SUBTASK_STATUS_META.queued;
+        const assignee = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : undefined;
+        const subRunSummary = runsByTask[sub.id];
+        const subRun = subRunSummary ? matterRunSummaryToRun(subRunSummary) : undefined;
+        const subLogs = subRunSummary ? logsByRun[subRunSummary.runId] : undefined;
+        const expanded = expandedSubtaskId === sub.id;
+        return (
+          <div key={sub.id} className="pp-subtask-side-item" data-expanded={expanded || undefined}>
+            <button
+              type="button"
+              className="pp-subtask-side-head"
+              aria-expanded={expanded}
+              onClick={() => setExpandedSubtaskId(expanded ? null : sub.id)}
+            >
+              <span className="pp-dot" data-state={stMeta.tone === "muted" ? "offline" : stMeta.tone} />
+              <span className="pp-subtask-side-title">{sub.title}</span>
+              <span className="pp-subtask-side-meta">
+                {assignee?.name ?? stMeta.label}
+              </span>
+            </button>
+            {expanded && (
+              <div className="pp-subtask-side-body">
+                <div className="pp-subtask-side-status">
+                  <span>{stMeta.label}</span>
+                  {subRunSummary && (
+                    <span className="pp-mono">{formatDurationMs(subRunSummary.durationMs)}</span>
+                  )}
+                </div>
+                {sub.text && <p className="pp-subtask-side-desc">{sub.text}</p>}
+                {sub.error && (
+                  <p className="pp-subtask-side-err">{sub.error}</p>
+                )}
+                {subRun && (subRun.tools.length > 0 || (subRun.cliLogCount ?? 0) > 0) && (
+                  <RunExecutionTrace
+                    run={subRun}
+                    cliLogs={subLogs}
+                    onLoadLogs={onLoadLogs}
+                    onOpenLink={onOpenLink}
+                  />
+                )}
+                {(sub.status === "running" || sub.status === "failed" || sub.status === "stopped" || sub.status === "interrupted") && (
+                  <div className="pp-subtask-side-actions">
+                    {sub.status === "running" && (
+                      <Button variant="glass" size="small" data-destructive="" onClick={() => onStopTask(sub.id)}>
+                        停止
+                      </Button>
+                    )}
+                    {(sub.status === "failed" || sub.status === "stopped" || sub.status === "interrupted") && (
+                      <Button variant="glass" size="small" onClick={() => onRetryTask(sub.id)}>
+                        重试
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const threadColumnNode = (
+    <div className="pp-task-thread-col">
+      <div ref={threadStreamRef} className="pp-task-thread-stream" role="region" aria-label="任务对话与进展记录">
+        <div className="pp-task-thread-inner">
+          {pendingDecisions.length > 0 && (
+            <div className="pp-decision-stack">
+              {pendingDecisions.map((ap) => (
+                <DecisionCard
+                  key={ap.id}
+                  approval={ap}
+                  agent={agentsById.get(ap.agentId)}
+                  onResolve={onResolveApproval}
+                />
+              ))}
+            </div>
+          )}
+
+          {matterDocs.length > 0 && (
+            <div className="pp-inline-doc-stack" aria-label="任务关联的计划与文档">
+              {matterDocs.map((doc) => (
+                doc.kind === "plan" ? (
+                  <InlinePlanSidebarButton
+                    key={doc.id}
+                    doc={doc}
+                    active={docSidebarOpen && activeDocId === doc.id}
+                    onOpen={openMatterDoc}
+                  />
+                ) : (
+                  <InlineDocAttachmentCard
+                    key={doc.id}
+                    doc={doc}
+                    active={docSidebarOpen && activeDocId === doc.id}
+                    onOpen={openMatterDoc}
+                  />
+                )
+              ))}
+            </div>
+          )}
+
+          {/* Initial User Prompt */}
+          <article className="pp-user-msg-wrap" aria-label="任务要求">
+            <div className="pp-chat-user-bubble">
+              <p className="pp-user-bubble-text">{matter.task.text}</p>
+            </div>
+            <div className="pp-user-foot">
+              {matter.task.text.trim() && (
+                <div className="pp-user-actions">
+                  <button
+                    type="button"
+                    className="pp-msg-action-btn pp-msg-icon-btn"
+                    data-copied={copiedId === "task-brief" || undefined}
+                    aria-label={copiedId === "task-brief" ? "已复制" : "复制"}
+                    title={copiedId === "task-brief" ? "已复制" : "复制"}
+                    onClick={() => { void handleCopyText("task-brief", matter.task.text); }}
+                  >
+                    <CopyActionIcon copied={copiedId === "task-brief"} />
+                  </button>
+                </div>
+              )}
+              <time className="pp-msg-rel-time">{formatThreadTime(matter.task.createdAt)}</time>
+            </div>
+          </article>
+
+          {/* Unified Chronological Thread Stream (Collaboration + Root Turn + User Follow-ups + Follow-up Replies) */}
+          {threadModel.entries.map((entry) => {
+            if (entry.kind === "root_interim") {
+              return (
+                <article key={entry.id} className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
+                  {rootRun ? (
+                    <RunExecutionTrace
+                      run={rootRun}
+                      cliLogs={rootLogs}
+                      hasVisibleReply={false}
+                      onLoadLogs={onLoadLogs}
+                      onOpenLink={onOpenLink}
+                      headerLeading={interimOwnerHeaderLeading}
+                    />
+                  ) : (
+                    <div className="pp-assistant-header">
+                      {interimOwnerHeaderLeading}
+                      <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
+                        <span>{phaseMeta.label}</span>
+                      </span>
+                    </div>
+                  )}
+                  {matter.bossSummary && (
+                    <div className="pp-assistant-body">
+                      <AgentMarkdown
+                        text={matter.bossSummary}
+                        incomplete={isActiveMatter}
+                        onOpenLink={onOpenLink}
+                      />
+                    </div>
+                  )}
+                  {!isActiveMatter && (
+                    <div className="pp-assistant-foot">
+                      <div className="pp-msg-meta">
+                        <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
+                        {rootDurationLabel && (
+                          <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            }
+
+            if (entry.kind === "root_terminal") {
+              return (
+                <article key={entry.id} className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
+                  {rootRun ? (
+                    <RunExecutionTrace
+                      run={rootRun}
+                      cliLogs={rootLogs}
+                      hasVisibleReply={false}
+                      onLoadLogs={onLoadLogs}
+                      onOpenLink={onOpenLink}
+                      headerLeading={rootReportHeaderLeading}
+                    />
+                  ) : (
+                    <div className="pp-assistant-header">{rootReportHeaderLeading}</div>
+                  )}
+                  <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                    {matter.task.error?.trim() || (
+                      isRootStopped
+                        ? "已停止"
+                        : isRootFailed
+                          ? "任务未能完成"
+                          : "运行已中断"
+                    )}
+                  </div>
+                  <div className="pp-assistant-foot">
+                    <div className="pp-msg-meta">
+                      <time className="pp-msg-rel-time">{formatThreadTime(threadModel.rootReportAt)}</time>
+                      {rootDurationLabel && (
+                        <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            }
+
+            if (entry.kind === "root_report" && matter.task.result?.text) {
+              return (
+                <article
+                  key={entry.id}
+                  className={threadModel.prevBeforeRootIsCollab ? "pp-assistant-msg pp-thread-final-report" : "pp-assistant-msg"}
+                  aria-label={`${owner?.name ?? "负责人"}回复`}
+                >
+                  {rootRun ? (
+                    <RunExecutionTrace
+                      run={rootRun}
+                      cliLogs={rootLogs}
+                      finalReplyText={matter.task.result.text}
+                      hasVisibleReply
+                      onLoadLogs={onLoadLogs}
+                      onOpenLink={onOpenLink}
+                      headerLeading={(
+                        <>
+                          {rootReportHeaderLeading}
+                          {rootResultPill && (
+                            <span className="pp-handoff-kind-pill" data-tone={rootResultPill.tone}>{rootResultPill.label}</span>
+                          )}
+                        </>
+                      )}
+                    />
+                  ) : (
+                    <div className="pp-assistant-header">
+                      {rootReportHeaderLeading}
+                      {rootResultPill && (
+                        <span className="pp-handoff-kind-pill" data-tone={rootResultPill.tone}>{rootResultPill.label}</span>
+                      )}
+                    </div>
+                  )}
+                  <div className="pp-assistant-body">
+                    <AgentMarkdown text={matter.task.result.text} incomplete={false} onOpenLink={onOpenLink} />
+                    {isRootIncompleteTerminal && (
+                      <p className="pp-assistant-terminal-note" role="status">
+                        {matter.task.error?.trim() || (
+                          isRootInterrupted
+                            ? "任务因应用关闭或重启而中断，以上为中断前的阶段进展，可点击「重启任务」继续。"
+                            : isRootStopped
+                              ? "任务已停止，未完成最终交付。"
+                              : "任务未能完成，以上为失败前的阶段输出。"
+                        )}
+                      </p>
+                    )}
+                  </div>
+                  {rootReportArtifacts.length > 0 && (
+                    <div className="agent-artifacts">
+                      {rootReportArtifacts.map((art) => (
+                        <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
+                      ))}
+                    </div>
+                  )}
+                  <div className="pp-assistant-foot">
+                    <div className="pp-assistant-actions">
+                      <button
+                        type="button"
+                        className="pp-msg-action-btn pp-msg-icon-btn"
+                        data-copied={copiedId === "final-report" || undefined}
+                        aria-label={copiedId === "final-report" ? "已复制" : "复制正文"}
+                        title={copiedId === "final-report" ? "已复制" : "复制正文"}
+                        onClick={() => { void handleCopyText("final-report", matter.task.result?.text ?? ""); }}
+                      >
+                        <CopyActionIcon copied={copiedId === "final-report"} />
+                      </button>
+                    </div>
+                    <div className="pp-msg-meta">
+                      <time className="pp-msg-rel-time">{formatThreadTime(threadModel.rootReportAt)}</time>
+                      {rootDurationLabel && (
+                        <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            }
+
+            if (entry.kind !== "timeline") return null;
+            const ev = entry.item;
+
+            if (isBossInstructionItem(ev)) {
+              const bossText = ev.body || ev.title;
+              return (
+                <article key={ev.id} className="pp-user-msg-wrap" aria-label="补充说明">
+                  <div className="pp-chat-user-bubble">
+                    <p className="pp-user-bubble-text">{bossText}</p>
+                  </div>
+                  <div className="pp-user-foot">
+                    {bossText.trim() && (
+                      <div className="pp-user-actions">
+                        <button
+                          type="button"
+                          className="pp-msg-action-btn pp-msg-icon-btn"
+                          data-copied={copiedId === ev.id || undefined}
+                          aria-label={copiedId === ev.id ? "已复制" : "复制"}
+                          title={copiedId === ev.id ? "已复制" : "复制"}
+                          onClick={() => { void handleCopyText(ev.id, bossText); }}
+                        >
+                          <CopyActionIcon copied={copiedId === ev.id} />
+                        </button>
+                      </div>
+                    )}
+                    <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
+                  </div>
+                </article>
+              );
+            }
+
+            if (ev.kind === "followup") {
+              const followupAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : owner;
+              const followupStatus = (
+                typeof ev.metadata?.status === "string"
+                  ? ev.metadata.status
+                  : ev.subKind === "followup_completed"
+                    ? "completed"
+                    : ev.subKind === "followup_running"
+                      ? "running"
+                      : ev.subKind === "followup_queued"
+                        ? "queued"
+                        : ev.subKind === "followup_failed"
+                          ? "failed"
+                          : ev.subKind === "followup_stopped"
+                            ? "stopped"
+                            : "interrupted"
+              ) as BackgroundTask["status"];
+              const followupRunSummary = ev.taskId ? runsByTask[ev.taskId] : undefined;
+              const followupRun = followupRunSummary ? matterRunSummaryToRun(followupRunSummary) : undefined;
+              const followupLogs = followupRunSummary ? logsByRun[followupRunSummary.runId] : undefined;
+              const followupDurationLabel = followupRun ? formatRunElapsedDuration(followupRun) : undefined;
+              const followupDisplayAt = typeof ev.metadata?.displayAt === "number" ? ev.metadata.displayAt : ev.at;
+              const followupError = typeof ev.metadata?.error === "string" ? ev.metadata.error : followupRunSummary?.error;
+              const followupBody = ev.body.trim();
+              const isFollowupActive = followupStatus === "queued" || followupStatus === "running";
+              const isFollowupInterrupted = followupStatus === "interrupted";
+              const isFollowupStopped = followupStatus === "stopped";
+              const isFollowupFailed = followupStatus === "failed";
+              const isFollowupIncompleteTerminal = isFollowupInterrupted || isFollowupStopped || isFollowupFailed;
+              const followupScene: PartnerCompanionScene = followupStatus === "queued"
+                ? "thinking"
+                : followupStatus === "running"
+                  ? (followupBody ? "responding" : "tooling")
+                  : isFollowupFailed
+                    ? "failed"
+                    : isFollowupStopped || isFollowupInterrupted
+                      ? "interrupted"
+                      : "idle";
+              const followupPill = followupStatus === "queued"
+                ? { label: "排队中", tone: "muted" as const }
+                : followupStatus === "running" && !followupRun
+                  ? { label: "执行中", tone: "accent" as const }
+                  : isFollowupInterrupted && followupBody
+                    ? { label: "中断前进展", tone: "warn" as const }
+                    : isFollowupStopped && followupBody
+                      ? { label: "终止前输出", tone: "muted" as const }
+                      : isFollowupFailed && followupBody
+                        ? { label: "失败前输出", tone: "error" as const }
+                        : null;
+              const followupArtifacts = (ev.artifactIds ?? [])
+                .map((id) => artifactsById.get(id))
+                .filter((a): a is Artifact => Boolean(a));
+              const followupHeader = (
+                <>
+                  <PartnerAvatar
+                    agent={followupAgent}
+                    size={isFollowupActive ? "sm" : "xs"}
+                    animated={isFollowupActive}
+                    scene={followupScene}
+                    fallbackLabel="PM"
+                  />
+                  <strong className="pp-assistant-name">{followupAgent?.name ?? owner?.name ?? matter.ownerAgentId}</strong>
+                  {followupPill && (
+                    <span className="pp-handoff-kind-pill" data-tone={followupPill.tone}>
+                      {followupPill.label}
+                    </span>
+                  )}
+                </>
+              );
+
+              return (
+                <article key={ev.id} className="pp-assistant-msg" aria-label={`${followupAgent?.name ?? "负责人"}跟进回复`}>
+                  {followupRun ? (
+                    <RunExecutionTrace
+                      run={followupRun}
+                      cliLogs={followupLogs}
+                      finalReplyText={followupBody || undefined}
+                      hasVisibleReply={Boolean(followupBody)}
+                      onLoadLogs={onLoadLogs}
+                      onOpenLink={onOpenLink}
+                      headerLeading={followupHeader}
+                    />
+                  ) : (
+                    <div className="pp-assistant-header">{followupHeader}</div>
+                  )}
+                  {followupBody ? (
+                    <div className="pp-assistant-body">
+                      <AgentMarkdown text={ev.body} incomplete={isFollowupActive} onOpenLink={onOpenLink} />
+                      {isFollowupIncompleteTerminal && (
+                        <p className="pp-assistant-terminal-note" role="status">
+                          {followupError?.trim() || (
+                            isFollowupInterrupted
+                              ? "跟进因应用关闭或重启而中断，以上为中断前的阶段进展，可点击重试继续。"
+                              : isFollowupStopped
+                                ? "已停止此次跟进。"
+                                : "跟进未能完成，以上为失败前的阶段输出。"
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  ) : isFollowupActive && !followupRun ? (
+                    <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                      {followupStatus === "queued" ? "已收到补充要求，排队等待执行…" : "正在处理你的补充要求…"}
+                    </div>
+                  ) : isFollowupIncompleteTerminal ? (
+                    <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                      {followupError?.trim() || (
+                        isFollowupStopped
+                          ? "已停止此次跟进"
+                          : isFollowupFailed
+                            ? "跟进响应未能完成"
+                            : "运行已中断"
+                      )}
+                    </div>
+                  ) : null}
+                  {followupArtifacts.length > 0 && (
+                    <div className="agent-artifacts">
+                      {followupArtifacts.map((art) => (
+                        <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
+                      ))}
+                    </div>
+                  )}
+                  {!isFollowupActive && (
+                    <div className="pp-assistant-foot">
+                      <div className="pp-assistant-actions">
+                        {followupBody && (
+                          <button
+                            type="button"
+                            className="pp-msg-action-btn pp-msg-icon-btn"
+                            data-copied={copiedId === ev.id || undefined}
+                            aria-label={copiedId === ev.id ? "已复制" : "复制正文"}
+                            title={copiedId === ev.id ? "已复制" : "复制正文"}
+                            onClick={() => { void handleCopyText(ev.id, ev.body); }}
+                          >
+                            <CopyActionIcon copied={copiedId === ev.id} />
+                          </button>
+                        )}
+                        {isFollowupIncompleteTerminal && ev.taskId && (
+                          <button
+                            type="button"
+                            className="pp-xray-mini-btn"
+                            onClick={() => onRetryTask(ev.taskId!)}
+                          >
+                            重试
+                          </button>
+                        )}
+                      </div>
+                      <div className="pp-msg-meta">
+                        <time className="pp-msg-rel-time">{formatThreadTime(followupDisplayAt)}</time>
+                        {followupDurationLabel && (
+                          <span className="pp-msg-duration">· 耗时 {followupDurationLabel}</span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            }
+
+            const fromAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : owner;
+            const toAgent = ev.toAgentId ? agentsById.get(ev.toAgentId) : undefined;
+            const kindMeta = TIMELINE_SUBKIND_META[ev.subKind] ?? { label: ev.subKind, tone: "muted" as const };
+            const linkedArtifacts = (ev.artifactIds ?? [])
+              .map((id) => artifactsById.get(id))
+              .filter((a): a is Artifact => Boolean(a));
+            const linkedRunSummary = ev.taskId && ev.taskId !== matter.task.id
+              ? runsByTask[ev.taskId]
+              : undefined;
+            const linkedRun = linkedRunSummary ? matterRunSummaryToRun(linkedRunSummary) : undefined;
+            const linkedLogs = linkedRunSummary ? logsByRun[linkedRunSummary.runId] : undefined;
+            const bodyText = ev.body || ev.title;
+            const actorHeader = (
+              <>
+                <PartnerAvatar agent={fromAgent} size="xs" fallbackLabel="AI" />
+                <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? "伙伴"}</strong>
+                {toAgent && (
+                  <span className="pp-thread-to-chip">→ {toAgent.name}</span>
+                )}
+                <span className="pp-handoff-kind-pill" data-tone={kindMeta.tone}>
+                  {kindMeta.label}
+                </span>
+              </>
+            );
+            return (
+              <article key={ev.id} className="pp-assistant-msg" aria-label={fromAgent?.name ?? "伙伴"}>
+                {linkedRun && (linkedRun.tools.length > 0 || (linkedRun.cliLogCount ?? 0) > 0) ? (
+                  <RunExecutionTrace
+                    run={linkedRun}
+                    cliLogs={linkedLogs}
+                    finalReplyText={bodyText}
+                    hasVisibleReply={Boolean(bodyText.trim())}
+                    onLoadLogs={onLoadLogs}
+                    onOpenLink={onOpenLink}
+                    headerLeading={actorHeader}
+                  />
+                ) : (
+                  <div className="pp-assistant-header">{actorHeader}</div>
+                )}
+                {ev.title && ev.body && ev.title !== ev.body && (
+                  <div className="pp-thread-item-title">{ev.title}</div>
+                )}
+                <div className="pp-assistant-body">
+                  <AgentMarkdown text={bodyText} incomplete={false} onOpenLink={onOpenLink} />
+                </div>
+                {linkedArtifacts.length > 0 && (
+                  <div className="pp-handoff-artifacts">
+                    {linkedArtifacts.map((art) => (
+                      <button
+                        key={art.id}
+                        type="button"
+                        className="pp-xray-mini-btn"
+                        onClick={() => setPreviewArtifact(art)}
+                      >
+                        📎 {art.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="pp-assistant-foot">
+                  <div className="pp-assistant-actions">
+                    <button
+                      type="button"
+                      className="pp-msg-action-btn pp-msg-icon-btn"
+                      data-copied={copiedId === ev.id || undefined}
+                      aria-label={copiedId === ev.id ? "已复制" : "复制"}
+                      title={copiedId === ev.id ? "已复制" : "复制"}
+                      onClick={() => { void handleCopyText(ev.id, bodyText); }}
+                    >
+                      <CopyActionIcon copied={copiedId === ev.id} />
+                    </button>
+                  </div>
+                  <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Pinned Thread Composer */}
+      <div className="pp-task-thread-composer">
+        <div className="pp-task-composer-shell">
+          <textarea
+            rows={2}
+            className="pp-task-composer-input"
+            value={instructionText}
+            placeholder={matter.matterPhase === "cancelled"
+              ? `发送新指示给 ${owner?.name ?? "负责人"}，继续推进此任务…`
+              : `回复 ${owner?.name ?? "负责人"}，补充要求或调整方向…`}
+            onChange={(e) => setInstructionText(e.target.value)}
+            onCompositionStart={followupIme.onCompositionStart}
+            onCompositionEnd={followupIme.onCompositionEnd}
+            onBlur={followupIme.onBlur}
+            onKeyDown={(e) => {
+              if (followupIme.shouldIgnoreKeyDown(e)) return;
+              if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
+                e.preventDefault();
+                void sendInstruction();
+              }
+            }}
+          />
+          <div className="pp-task-composer-bar">
+            <span className="pp-task-composer-hint">Enter 发送 · Shift+Enter 换行</span>
+            <button
+              type="button"
+              className="pp-btn-primary"
+              disabled={!instructionText.trim() || instructing}
+              onClick={() => { void sendInstruction(); }}
+            >
+              {instructing ? "发送中…" : "发送"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  const previewModalNode = previewArtifact ? (
+    <Modal
+      open
+      className="agent-artifact-modal agent-preview-modal"
+      title={previewArtifact.name}
+      onCancel={() => setPreviewArtifact(null)}
+    >
+      <AgentArtifactPreview
+        artifact={previewArtifact}
+        onClose={() => setPreviewArtifact(null)}
+        onOpenLink={onOpenLink}
+      />
+    </Modal>
+  ) : null;
+
+  if (embedded) {
+    return (
+      <div className="pp-xray-embedded" aria-label={`任务详情：${matter.task.title}`}>
+        <header className="pp-xray-embedded-head">
+          <div className="pp-xray-embedded-head-main">
+            {onBack && (
+              <Tooltip content="返回任务列表" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-ws-preview-back"
+                  aria-label="返回任务列表"
+                  onClick={onBack}
+                >
+                  <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
+                    stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12.5 8H3.8M7.5 4.2 3.7 8l3.8 3.8" />
+                  </svg>
+                </button>
+              )} />
+            )}
+            <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
+            <h3 className="pp-xray-embedded-title" title={matter.task.title}>{matter.task.title}</h3>
+            {viewerRole && (
+              <span className="pp-ws-role-badge" data-role={viewerRole}>
+                {viewerRole === "owner" ? "负责人" : "参与"}
+              </span>
+            )}
+          </div>
+          <div className="pp-xray-embedded-head-actions">
+            {(matterDocs.length > 0 || docSidebarOpen) && (
+              <button
+                type="button"
+                className="pp-xray-mini-btn"
+                data-active={docSidebarOpen || undefined}
+                onClick={() => setDocSidebarOpen((v) => !v)}
+              >
+                {docSidebarOpen ? "返回进展" : `文档 (${matterDocs.length})`}
+              </button>
+            )}
+            {isActiveMatter && (
+              <button
+                type="button"
+                className="pp-xray-mini-btn"
+                data-destructive=""
+                onClick={() => onStopTask(matter.task.id)}
+              >
+                停止
+              </button>
+            )}
+            {canRetryMatter && (
+              <button
+                type="button"
+                className="pp-xray-mini-btn"
+                onClick={() => onRetryTask(matter.task.id)}
+              >
+                重启
+              </button>
+            )}
+            {onOpenFullPage && (
+              <Tooltip content="在任务页打开" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-ws-icon-btn"
+                  aria-label="在任务页打开"
+                  onClick={() => onOpenFullPage(matter.task.id)}
+                >
+                  <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
+                    stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9.5 3h3.5v3.5M13 3l-5.5 5.5M11.5 9.2v2.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 11.8V5.7a1.2 1.2 0 0 1 1.2-1.2h2.6" />
+                  </svg>
+                </button>
+              )} />
+            )}
+          </div>
+        </header>
+
+        <div className="pp-xray-embedded-meta">
+          <span className="pp-xray-embedded-meta-item">
+            <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
+              <span>{phaseMeta.label}</span>
+            </span>
+          </span>
+          <span className="pp-xray-embedded-meta-item">
+            负责：{owner?.name ?? matter.ownerAgentId}
+          </span>
+          {collaborators.length > 0 && (
+            <span className="pp-xray-embedded-meta-item">
+              协助：{collaborators.map((ag) => ag.name).join("、")}
+            </span>
+          )}
+          {rootRunSummary && (
+            <span className="pp-xray-embedded-meta-item pp-mono">
+              {formatDurationMs(rootRunSummary.durationMs)}
+            </span>
+          )}
+          {subtasks.length > 0 && (
+            <button
+              type="button"
+              className="pp-xray-embedded-sub-toggle"
+              aria-expanded={embeddedSubtasksOpen}
+              onClick={() => setEmbeddedSubtasksOpen((v) => !v)}
+            >
+              <span>子任务 {subtasks.filter((s) => s.status === "completed").length}/{subtasks.length}</span>
+              <span className="pp-xray-embedded-sub-chev" data-open={embeddedSubtasksOpen || undefined} aria-hidden="true">›</span>
+            </button>
+          )}
+        </div>
+
+        {subtasks.length > 0 && embeddedSubtasksOpen && (
+          <div className="pp-xray-embedded-subtasks">
+            {renderSubtaskAccordionList()}
+          </div>
+        )}
+
+        {docSidebarOpen ? (
+          <div className="pp-xray-embedded-doc-pane">
+            <DocumentSidebar
+              embedded
+              documents={matterDocs}
+              activeDocId={activeDocId}
+              agentsById={agentsById}
+              defaultChannelId={matter.task.channelId}
+              defaultRootTaskId={matter.task.id}
+              onSelectDoc={setActiveDocId}
+              onClose={() => setDocSidebarOpen(false)}
+              onDocumentChanged={(saved) => {
+                setActiveDocId(saved.id);
+                onRefresh(matter.task.id);
+              }}
+              onOpenLink={onOpenLink}
+            />
+          </div>
+        ) : (
+          threadColumnNode
+        )}
+
+        {previewModalNode}
+      </div>
+    );
+  }
 
   return (
     <div className="pp-view-shell">
       <DeskHeader
-        leading={(
+        leading={onBack ? (
           <Button variant="glass" onClick={onBack} title="返回任务列表 (Esc)">
             ← 任务
           </Button>
-        )}
+        ) : undefined}
         title={matter.task.title}
         badge={(
           <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
@@ -501,532 +1286,7 @@ export function MatterXrayView({
             style={{ "--pp-task-rail-width": `${taskPaneLayout.rightWidth}px` } as CSSProperties}
           >
             {/* Main Column: Unified Conversational Task Thread + Composer */}
-            <div className="pp-task-thread-col">
-              <div ref={threadStreamRef} className="pp-task-thread-stream" role="region" aria-label="任务对话与进展记录">
-                <div className="pp-task-thread-inner">
-                  {pendingDecisions.length > 0 && (
-                    <div className="pp-decision-stack">
-                      {pendingDecisions.map((ap) => (
-                        <DecisionCard
-                          key={ap.id}
-                          approval={ap}
-                          agent={agentsById.get(ap.agentId)}
-                          onResolve={onResolveApproval}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  {matterDocs.length > 0 && (
-                    <div className="pp-inline-doc-stack" aria-label="任务关联的计划与文档">
-                      {matterDocs.map((doc) => (
-                        doc.kind === "plan" ? (
-                          <InlinePlanSidebarButton
-                            key={doc.id}
-                            doc={doc}
-                            active={docSidebarOpen && activeDocId === doc.id}
-                            onOpen={openMatterDoc}
-                          />
-                        ) : (
-                          <InlineDocAttachmentCard
-                            key={doc.id}
-                            doc={doc}
-                            active={docSidebarOpen && activeDocId === doc.id}
-                            onOpen={openMatterDoc}
-                          />
-                        )
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Initial User Prompt */}
-                  <article className="pp-user-msg-wrap" aria-label="任务要求">
-                    <div className="pp-chat-user-bubble">
-                      <p className="pp-user-bubble-text">{matter.task.text}</p>
-                    </div>
-                    <div className="pp-user-foot">
-                      {matter.task.text.trim() && (
-                        <div className="pp-user-actions">
-                          <button
-                            type="button"
-                            className="pp-msg-action-btn pp-msg-icon-btn"
-                            data-copied={copiedId === "task-brief" || undefined}
-                            aria-label={copiedId === "task-brief" ? "已复制" : "复制"}
-                            title={copiedId === "task-brief" ? "已复制" : "复制"}
-                            onClick={() => { void handleCopyText("task-brief", matter.task.text); }}
-                          >
-                            <CopyActionIcon copied={copiedId === "task-brief"} />
-                          </button>
-                        </div>
-                      )}
-                      <time className="pp-msg-rel-time">{formatThreadTime(matter.task.createdAt)}</time>
-                    </div>
-                  </article>
-
-                  {/* Unified Chronological Thread Stream (Collaboration + Root Turn + User Follow-ups + Follow-up Replies) */}
-                  {threadModel.entries.map((entry) => {
-                    if (entry.kind === "root_interim") {
-                      return (
-                        <article key={entry.id} className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
-                          {rootRun ? (
-                            <RunExecutionTrace
-                              run={rootRun}
-                              cliLogs={rootLogs}
-                              hasVisibleReply={false}
-                              onLoadLogs={onLoadLogs}
-                              onOpenLink={onOpenLink}
-                              headerLeading={interimOwnerHeaderLeading}
-                            />
-                          ) : (
-                            <div className="pp-assistant-header">
-                              {interimOwnerHeaderLeading}
-                              <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
-                                <span>{phaseMeta.label}</span>
-                              </span>
-                            </div>
-                          )}
-                          {matter.bossSummary && (
-                            <div className="pp-assistant-body">
-                              <AgentMarkdown
-                                text={matter.bossSummary}
-                                incomplete={isActiveMatter}
-                                onOpenLink={onOpenLink}
-                              />
-                            </div>
-                          )}
-                          {!isActiveMatter && (
-                            <div className="pp-assistant-foot">
-                              <div className="pp-msg-meta">
-                                <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
-                                {rootDurationLabel && (
-                                  <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </article>
-                      );
-                    }
-
-                    if (entry.kind === "root_terminal") {
-                      return (
-                        <article key={entry.id} className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
-                          {rootRun ? (
-                            <RunExecutionTrace
-                              run={rootRun}
-                              cliLogs={rootLogs}
-                              hasVisibleReply={false}
-                              onLoadLogs={onLoadLogs}
-                              onOpenLink={onOpenLink}
-                              headerLeading={rootReportHeaderLeading}
-                            />
-                          ) : (
-                            <div className="pp-assistant-header">{rootReportHeaderLeading}</div>
-                          )}
-                          <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                            {matter.task.error?.trim() || (
-                              isRootStopped
-                                ? "已停止"
-                                : isRootFailed
-                                  ? "任务未能完成"
-                                  : "运行已中断"
-                            )}
-                          </div>
-                          <div className="pp-assistant-foot">
-                            <div className="pp-msg-meta">
-                              <time className="pp-msg-rel-time">{formatThreadTime(threadModel.rootReportAt)}</time>
-                              {rootDurationLabel && (
-                                <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
-                              )}
-                            </div>
-                          </div>
-                        </article>
-                      );
-                    }
-
-                    if (entry.kind === "root_report" && matter.task.result?.text) {
-                      return (
-                        <article
-                          key={entry.id}
-                          className={threadModel.prevBeforeRootIsCollab ? "pp-assistant-msg pp-thread-final-report" : "pp-assistant-msg"}
-                          aria-label={`${owner?.name ?? "负责人"}回复`}
-                        >
-                          {rootRun ? (
-                            <RunExecutionTrace
-                              run={rootRun}
-                              cliLogs={rootLogs}
-                              finalReplyText={matter.task.result.text}
-                              hasVisibleReply
-                              onLoadLogs={onLoadLogs}
-                              onOpenLink={onOpenLink}
-                              headerLeading={(
-                                <>
-                                  {rootReportHeaderLeading}
-                                  {rootResultPill && (
-                                    <span className="pp-handoff-kind-pill" data-tone={rootResultPill.tone}>{rootResultPill.label}</span>
-                                  )}
-                                </>
-                              )}
-                            />
-                          ) : (
-                            <div className="pp-assistant-header">
-                              {rootReportHeaderLeading}
-                              {rootResultPill && (
-                                <span className="pp-handoff-kind-pill" data-tone={rootResultPill.tone}>{rootResultPill.label}</span>
-                              )}
-                            </div>
-                          )}
-                          <div className="pp-assistant-body">
-                            <AgentMarkdown text={matter.task.result.text} incomplete={false} onOpenLink={onOpenLink} />
-                            {isRootIncompleteTerminal && (
-                              <p className="pp-assistant-terminal-note" role="status">
-                                {matter.task.error?.trim() || (
-                                  isRootInterrupted
-                                    ? "任务因应用关闭或重启而中断，以上为中断前的阶段进展，可点击右侧「重启任务」继续。"
-                                    : isRootStopped
-                                      ? "任务已停止，未完成最终交付。"
-                                      : "任务未能完成，以上为失败前的阶段输出。"
-                                )}
-                              </p>
-                            )}
-                          </div>
-                          {rootReportArtifacts.length > 0 && (
-                            <div className="agent-artifacts">
-                              {rootReportArtifacts.map((art) => (
-                                <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
-                              ))}
-                            </div>
-                          )}
-                          <div className="pp-assistant-foot">
-                            <div className="pp-assistant-actions">
-                              <button
-                                type="button"
-                                className="pp-msg-action-btn pp-msg-icon-btn"
-                                data-copied={copiedId === "final-report" || undefined}
-                                aria-label={copiedId === "final-report" ? "已复制" : "复制正文"}
-                                title={copiedId === "final-report" ? "已复制" : "复制正文"}
-                                onClick={() => { void handleCopyText("final-report", matter.task.result?.text ?? ""); }}
-                              >
-                                <CopyActionIcon copied={copiedId === "final-report"} />
-                              </button>
-                            </div>
-                            <div className="pp-msg-meta">
-                              <time className="pp-msg-rel-time">{formatThreadTime(threadModel.rootReportAt)}</time>
-                              {rootDurationLabel && (
-                                <span className="pp-msg-duration">· 耗时 {rootDurationLabel}</span>
-                              )}
-                            </div>
-                          </div>
-                        </article>
-                      );
-                    }
-
-                    if (entry.kind !== "timeline") return null;
-                    const ev = entry.item;
-
-                    if (isBossInstructionItem(ev)) {
-                      const bossText = ev.body || ev.title;
-                      return (
-                        <article key={ev.id} className="pp-user-msg-wrap" aria-label="补充说明">
-                          <div className="pp-chat-user-bubble">
-                            <p className="pp-user-bubble-text">{bossText}</p>
-                          </div>
-                          <div className="pp-user-foot">
-                            {bossText.trim() && (
-                              <div className="pp-user-actions">
-                                <button
-                                  type="button"
-                                  className="pp-msg-action-btn pp-msg-icon-btn"
-                                  data-copied={copiedId === ev.id || undefined}
-                                  aria-label={copiedId === ev.id ? "已复制" : "复制"}
-                                  title={copiedId === ev.id ? "已复制" : "复制"}
-                                  onClick={() => { void handleCopyText(ev.id, bossText); }}
-                                >
-                                  <CopyActionIcon copied={copiedId === ev.id} />
-                                </button>
-                              </div>
-                            )}
-                            <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
-                          </div>
-                        </article>
-                      );
-                    }
-
-                    if (ev.kind === "followup") {
-                      const followupAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : owner;
-                      const followupStatus = (
-                        typeof ev.metadata?.status === "string"
-                          ? ev.metadata.status
-                          : ev.subKind === "followup_completed"
-                            ? "completed"
-                            : ev.subKind === "followup_running"
-                              ? "running"
-                              : ev.subKind === "followup_queued"
-                                ? "queued"
-                                : ev.subKind === "followup_failed"
-                                  ? "failed"
-                                  : ev.subKind === "followup_stopped"
-                                    ? "stopped"
-                                    : "interrupted"
-                      ) as BackgroundTask["status"];
-                      const followupRunSummary = ev.taskId ? runsByTask[ev.taskId] : undefined;
-                      const followupRun = followupRunSummary ? matterRunSummaryToRun(followupRunSummary) : undefined;
-                      const followupLogs = followupRunSummary ? logsByRun[followupRunSummary.runId] : undefined;
-                      const followupDurationLabel = followupRun ? formatRunElapsedDuration(followupRun) : undefined;
-                      const followupDisplayAt = typeof ev.metadata?.displayAt === "number" ? ev.metadata.displayAt : ev.at;
-                      const followupError = typeof ev.metadata?.error === "string" ? ev.metadata.error : followupRunSummary?.error;
-                      const followupBody = ev.body.trim();
-                      const isFollowupActive = followupStatus === "queued" || followupStatus === "running";
-                      const isFollowupInterrupted = followupStatus === "interrupted";
-                      const isFollowupStopped = followupStatus === "stopped";
-                      const isFollowupFailed = followupStatus === "failed";
-                      const isFollowupIncompleteTerminal = isFollowupInterrupted || isFollowupStopped || isFollowupFailed;
-                      const followupScene: PartnerCompanionScene = followupStatus === "queued"
-                        ? "thinking"
-                        : followupStatus === "running"
-                          ? (followupBody ? "responding" : "tooling")
-                          : isFollowupFailed
-                            ? "failed"
-                            : isFollowupStopped || isFollowupInterrupted
-                              ? "interrupted"
-                              : "idle";
-                      const followupPill = followupStatus === "queued"
-                        ? { label: "排队中", tone: "muted" as const }
-                        : followupStatus === "running" && !followupRun
-                          ? { label: "执行中", tone: "accent" as const }
-                          : isFollowupInterrupted && followupBody
-                            ? { label: "中断前进展", tone: "warn" as const }
-                            : isFollowupStopped && followupBody
-                              ? { label: "终止前输出", tone: "muted" as const }
-                              : isFollowupFailed && followupBody
-                                ? { label: "失败前输出", tone: "error" as const }
-                                : null;
-                      const followupArtifacts = (ev.artifactIds ?? [])
-                        .map((id) => artifactsById.get(id))
-                        .filter((a): a is Artifact => Boolean(a));
-                      const followupHeader = (
-                        <>
-                          <PartnerAvatar
-                            agent={followupAgent}
-                            size={isFollowupActive ? "sm" : "xs"}
-                            animated={isFollowupActive}
-                            scene={followupScene}
-                            fallbackLabel="PM"
-                          />
-                          <strong className="pp-assistant-name">{followupAgent?.name ?? owner?.name ?? matter.ownerAgentId}</strong>
-                          {followupPill && (
-                            <span className="pp-handoff-kind-pill" data-tone={followupPill.tone}>
-                              {followupPill.label}
-                            </span>
-                          )}
-                        </>
-                      );
-
-                      return (
-                        <article key={ev.id} className="pp-assistant-msg" aria-label={`${followupAgent?.name ?? "负责人"}跟进回复`}>
-                          {followupRun ? (
-                            <RunExecutionTrace
-                              run={followupRun}
-                              cliLogs={followupLogs}
-                              finalReplyText={followupBody || undefined}
-                              hasVisibleReply={Boolean(followupBody)}
-                              onLoadLogs={onLoadLogs}
-                              onOpenLink={onOpenLink}
-                              headerLeading={followupHeader}
-                            />
-                          ) : (
-                            <div className="pp-assistant-header">{followupHeader}</div>
-                          )}
-                          {followupBody ? (
-                            <div className="pp-assistant-body">
-                              <AgentMarkdown text={ev.body} incomplete={isFollowupActive} onOpenLink={onOpenLink} />
-                              {isFollowupIncompleteTerminal && (
-                                <p className="pp-assistant-terminal-note" role="status">
-                                  {followupError?.trim() || (
-                                    isFollowupInterrupted
-                                      ? "跟进因应用关闭或重启而中断，以上为中断前的阶段进展，可点击重试继续。"
-                                      : isFollowupStopped
-                                        ? "已停止此次跟进。"
-                                        : "跟进未能完成，以上为失败前的阶段输出。"
-                                  )}
-                                </p>
-                              )}
-                            </div>
-                          ) : isFollowupActive && !followupRun ? (
-                            <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                              {followupStatus === "queued" ? "已收到补充要求，排队等待执行…" : "正在处理你的补充要求…"}
-                            </div>
-                          ) : isFollowupIncompleteTerminal ? (
-                            <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                              {followupError?.trim() || (
-                                isFollowupStopped
-                                  ? "已停止此次跟进"
-                                  : isFollowupFailed
-                                    ? "跟进响应未能完成"
-                                    : "运行已中断"
-                              )}
-                            </div>
-                          ) : null}
-                          {followupArtifacts.length > 0 && (
-                            <div className="agent-artifacts">
-                              {followupArtifacts.map((art) => (
-                                <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
-                              ))}
-                            </div>
-                          )}
-                          {!isFollowupActive && (
-                            <div className="pp-assistant-foot">
-                              <div className="pp-assistant-actions">
-                                {followupBody && (
-                                  <button
-                                    type="button"
-                                    className="pp-msg-action-btn pp-msg-icon-btn"
-                                    data-copied={copiedId === ev.id || undefined}
-                                    aria-label={copiedId === ev.id ? "已复制" : "复制正文"}
-                                    title={copiedId === ev.id ? "已复制" : "复制正文"}
-                                    onClick={() => { void handleCopyText(ev.id, ev.body); }}
-                                  >
-                                    <CopyActionIcon copied={copiedId === ev.id} />
-                                  </button>
-                                )}
-                                {isFollowupIncompleteTerminal && ev.taskId && (
-                                  <button
-                                    type="button"
-                                    className="pp-xray-mini-btn"
-                                    onClick={() => onRetryTask(ev.taskId!)}
-                                  >
-                                    重试
-                                  </button>
-                                )}
-                              </div>
-                              <div className="pp-msg-meta">
-                                <time className="pp-msg-rel-time">{formatThreadTime(followupDisplayAt)}</time>
-                                {followupDurationLabel && (
-                                  <span className="pp-msg-duration">· 耗时 {followupDurationLabel}</span>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </article>
-                      );
-                    }
-
-                    const fromAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : owner;
-                    const toAgent = ev.toAgentId ? agentsById.get(ev.toAgentId) : undefined;
-                    const kindMeta = TIMELINE_SUBKIND_META[ev.subKind] ?? { label: ev.subKind, tone: "muted" as const };
-                    const linkedArtifacts = (ev.artifactIds ?? [])
-                      .map((id) => artifactsById.get(id))
-                      .filter((a): a is Artifact => Boolean(a));
-                    const linkedRunSummary = ev.taskId && ev.taskId !== matter.task.id
-                      ? runsByTask[ev.taskId]
-                      : undefined;
-                    const linkedRun = linkedRunSummary ? matterRunSummaryToRun(linkedRunSummary) : undefined;
-                    const linkedLogs = linkedRunSummary ? logsByRun[linkedRunSummary.runId] : undefined;
-                    const bodyText = ev.body || ev.title;
-                    const actorHeader = (
-                      <>
-                        <PartnerAvatar agent={fromAgent} size="xs" fallbackLabel="AI" />
-                        <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? "伙伴"}</strong>
-                        {toAgent && (
-                          <span className="pp-thread-to-chip">→ {toAgent.name}</span>
-                        )}
-                        <span className="pp-handoff-kind-pill" data-tone={kindMeta.tone}>
-                          {kindMeta.label}
-                        </span>
-                      </>
-                    );
-                    return (
-                      <article key={ev.id} className="pp-assistant-msg" aria-label={fromAgent?.name ?? "伙伴"}>
-                        {linkedRun && (linkedRun.tools.length > 0 || (linkedRun.cliLogCount ?? 0) > 0) ? (
-                          <RunExecutionTrace
-                            run={linkedRun}
-                            cliLogs={linkedLogs}
-                            finalReplyText={bodyText}
-                            hasVisibleReply={Boolean(bodyText.trim())}
-                            onLoadLogs={onLoadLogs}
-                            onOpenLink={onOpenLink}
-                            headerLeading={actorHeader}
-                          />
-                        ) : (
-                          <div className="pp-assistant-header">{actorHeader}</div>
-                        )}
-                        {ev.title && ev.body && ev.title !== ev.body && (
-                          <div className="pp-thread-item-title">{ev.title}</div>
-                        )}
-                        <div className="pp-assistant-body">
-                          <AgentMarkdown text={bodyText} incomplete={false} onOpenLink={onOpenLink} />
-                        </div>
-                        {linkedArtifacts.length > 0 && (
-                          <div className="pp-handoff-artifacts">
-                            {linkedArtifacts.map((art) => (
-                              <button
-                                key={art.id}
-                                type="button"
-                                className="pp-xray-mini-btn"
-                                onClick={() => setPreviewArtifact(art)}
-                              >
-                                📎 {art.name}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        <div className="pp-assistant-foot">
-                          <div className="pp-assistant-actions">
-                            <button
-                              type="button"
-                              className="pp-msg-action-btn pp-msg-icon-btn"
-                              data-copied={copiedId === ev.id || undefined}
-                              aria-label={copiedId === ev.id ? "已复制" : "复制"}
-                              title={copiedId === ev.id ? "已复制" : "复制"}
-                              onClick={() => { void handleCopyText(ev.id, bodyText); }}
-                            >
-                              <CopyActionIcon copied={copiedId === ev.id} />
-                            </button>
-                          </div>
-                          <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Pinned Thread Composer */}
-              <div className="pp-task-thread-composer">
-                <div className="pp-task-composer-shell">
-                  <textarea
-                    rows={2}
-                    className="pp-task-composer-input"
-                    value={instructionText}
-                    placeholder={matter.matterPhase === "cancelled"
-                      ? `发送新指示给 ${owner?.name ?? "负责人"}，继续推进此任务…`
-                      : `回复 ${owner?.name ?? "负责人"}，补充要求或调整方向…`}
-                    onChange={(e) => setInstructionText(e.target.value)}
-                    onCompositionStart={followupIme.onCompositionStart}
-                    onCompositionEnd={followupIme.onCompositionEnd}
-                    onBlur={followupIme.onBlur}
-                    onKeyDown={(e) => {
-                      if (followupIme.shouldIgnoreKeyDown(e)) return;
-                      if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
-                        e.preventDefault();
-                        void sendInstruction();
-                      }
-                    }}
-                  />
-                  <div className="pp-task-composer-bar">
-                    <span className="pp-task-composer-hint">Enter 发送 · Shift+Enter 换行</span>
-                    <button
-                      type="button"
-                      className="pp-btn-primary"
-                      disabled={!instructionText.trim() || instructing}
-                      onClick={() => { void sendInstruction(); }}
-                    >
-                      {instructing ? "发送中…" : "发送"}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
+            {threadColumnNode}
 
             {/* Right Properties Rail: Task Info, Optional Subtasks List, Workspace & Deliverables */}
             <div
@@ -1105,68 +1365,7 @@ export function MatterXrayView({
                     <span>子任务</span>
                     <span className="pp-mono">{subtasks.filter((s) => s.status === "completed").length}/{subtasks.length}</span>
                   </div>
-                  <div className="pp-subtask-side-list">
-                    {subtasks.map((sub) => {
-                      const stMeta = SUBTASK_STATUS_META[sub.status] ?? SUBTASK_STATUS_META.queued;
-                      const assignee = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : undefined;
-                      const subRunSummary = runsByTask[sub.id];
-                      const subRun = subRunSummary ? matterRunSummaryToRun(subRunSummary) : undefined;
-                      const subLogs = subRunSummary ? logsByRun[subRunSummary.runId] : undefined;
-                      const expanded = expandedSubtaskId === sub.id;
-                      return (
-                        <div key={sub.id} className="pp-subtask-side-item" data-expanded={expanded || undefined}>
-                          <button
-                            type="button"
-                            className="pp-subtask-side-head"
-                            aria-expanded={expanded}
-                            onClick={() => setExpandedSubtaskId(expanded ? null : sub.id)}
-                          >
-                            <span className="pp-dot" data-state={stMeta.tone === "muted" ? "offline" : stMeta.tone} />
-                            <span className="pp-subtask-side-title">{sub.title}</span>
-                            <span className="pp-subtask-side-meta">
-                              {assignee?.name ?? stMeta.label}
-                            </span>
-                          </button>
-                          {expanded && (
-                            <div className="pp-subtask-side-body">
-                              <div className="pp-subtask-side-status">
-                                <span>{stMeta.label}</span>
-                                {subRunSummary && (
-                                  <span className="pp-mono">{formatDurationMs(subRunSummary.durationMs)}</span>
-                                )}
-                              </div>
-                              {sub.text && <p className="pp-subtask-side-desc">{sub.text}</p>}
-                              {sub.error && (
-                                <p className="pp-subtask-side-err">{sub.error}</p>
-                              )}
-                              {subRun && (subRun.tools.length > 0 || (subRun.cliLogCount ?? 0) > 0) && (
-                                <RunExecutionTrace
-                                  run={subRun}
-                                  cliLogs={subLogs}
-                                  onLoadLogs={onLoadLogs}
-                                  onOpenLink={onOpenLink}
-                                />
-                              )}
-                              {(sub.status === "running" || sub.status === "failed" || sub.status === "stopped" || sub.status === "interrupted") && (
-                                <div className="pp-subtask-side-actions">
-                                  {sub.status === "running" && (
-                                    <Button variant="glass" size="small" data-destructive="" onClick={() => onStopTask(sub.id)}>
-                                      停止
-                                    </Button>
-                                  )}
-                                  {(sub.status === "failed" || sub.status === "stopped" || sub.status === "interrupted") && (
-                                    <Button variant="glass" size="small" onClick={() => onRetryTask(sub.id)}>
-                                      重试
-                                    </Button>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                  {renderSubtaskAccordionList()}
                 </div>
               )}
 
@@ -1252,20 +1451,7 @@ export function MatterXrayView({
         )}
       </div>
 
-      {previewArtifact && (
-        <Modal
-          open
-          className="agent-artifact-modal agent-preview-modal"
-          title={previewArtifact.name}
-          onCancel={() => setPreviewArtifact(null)}
-        >
-          <AgentArtifactPreview
-            artifact={previewArtifact}
-            onClose={() => setPreviewArtifact(null)}
-            onOpenLink={onOpenLink}
-          />
-        </Modal>
-      )}
+      {previewModalNode}
     </div>
   );
 }
