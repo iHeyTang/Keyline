@@ -65,6 +65,7 @@ interface ConnectorFormState {
   dmPolicy: "owner_only" | "allowlist" | "open";
   groupReplyChoice: ConnectorGroupReplyMode | "disabled";
   groupScope: "all" | "allowlist";
+  typingReaction: boolean;
   allowChatIds: string;
   outboundPolicy: ConnectorOutboundPolicy;
   allowInternalCollab: boolean;
@@ -278,6 +279,7 @@ function createEmptyForm(platform: ConnectorPlatform, agentName: string): Connec
     dmPolicy: "open",
     groupReplyChoice: "mention_only",
     groupScope: "all",
+    typingReaction: true,
     allowChatIds: "",
     outboundPolicy: "require_approval",
     allowInternalCollab: true,
@@ -319,6 +321,7 @@ function formFromRecord(record: PartnerConnectorRecord): ConnectorFormState {
       ? "disabled"
       : resolveUiGroupReplyMode(binding.scope),
     groupScope: binding.scope.groupPolicy === "allowlist" ? "allowlist" : "all",
+    typingReaction: binding.scope.typingReaction ?? true,
     allowChatIds: (binding.scope.allowChatIds ?? []).join(", "),
     outboundPolicy: binding.outboundPolicy,
     allowInternalCollab: binding.relayPolicy.allowInternalCollab,
@@ -571,6 +574,7 @@ export function PartnerConnectorsSection({
               ? "all_messages"
               : "mention_only") as ConnectorGroupPolicy,
         groupReplyMode: form.groupReplyChoice === "smart_judge" ? "smart_judge" : "mention_only",
+        typingReaction: form.typingReaction,
         allowChatIds,
         subreddits,
         keywords,
@@ -1350,6 +1354,18 @@ export function PartnerConnectorsSection({
                         <option value="read_only">{OUTBOUND_POLICY_LABELS.read_only}</option>
                       </CapsuleSelect>
                     </div>
+                    {form.platform === "feishu" && (
+                      <div className="pp-set-row">
+                        <div className="pp-set-copy">
+                          <span className="pp-set-label">正在敲键盘状态反馈</span>
+                          <span className="pp-set-desc">接到消息开始工作时，自动给原消息挂上「正在敲键盘」表情，处理完成后取消</span>
+                        </div>
+                        <Switch
+                          checked={form.typingReaction}
+                          onChange={(e) => setForm((prev) => ({ ...prev, typingReaction: e.target.checked }))}
+                        />
+                      </div>
+                    )}
                   </>
                 )}
 
@@ -1499,6 +1515,18 @@ export function PartnerConnectorsSection({
                             <option value="read_only">{OUTBOUND_POLICY_LABELS.read_only}</option>
                           </CapsuleSelect>
                         </div>
+                        {form.platform === "feishu" && (
+                          <div className="pp-set-row">
+                            <div className="pp-set-copy">
+                              <span className="pp-set-label">正在敲键盘状态反馈</span>
+                              <span className="pp-set-desc">接到消息开始工作时，自动给原消息挂上「正在敲键盘」表情，处理完成后取消</span>
+                            </div>
+                            <Switch
+                              checked={form.typingReaction}
+                              onChange={(e) => setForm((prev) => ({ ...prev, typingReaction: e.target.checked }))}
+                            />
+                          </div>
+                        )}
                       </>
                     )}
 

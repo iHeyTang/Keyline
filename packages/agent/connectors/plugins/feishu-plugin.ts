@@ -703,4 +703,67 @@ export const feishuPlugin: ConnectorPlugin = {
         memberType: item.member_id_type ?? "open_id",
       }));
   },
+
+  async beginTypingIndicator(ctx, target) {
+    if (!target.externalMessageId?.trim()) return null;
+    try {
+      const { domain } = getAppCredentials(ctx);
+      const token = await fetchTenantAccessToken(ctx);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4_000);
+      try {
+        const res = await fetch(
+          `${domain}/open-apis/im/v1/messages/${encodeURIComponent(target.externalMessageId)}/reactions`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json; charset=utf-8",
+            },
+            body: JSON.stringify({
+              reaction_type: { emoji_type: "Typing" },
+            }),
+            signal: controller.signal,
+          },
+        );
+        const data = await res.json().catch(() => ({})) as {
+          code?: number;
+          data?: { reaction_id?: string };
+        };
+        if (!res.ok || (data.code !== undefined && data.code !== 0)) return null;
+        const reactionId = typeof data.data?.reaction_id === "string" ? data.data.reaction_id.trim() : "";
+        return reactionId || null;
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      return null;
+    }
+  },
+
+  async endTypingIndicator(ctx, target) {
+    if (!target.externalMessageId?.trim() || !target.handle?.trim()) return;
+    try {
+      const { domain } = getAppCredentials(ctx);
+      const token = await fetchTenantAccessToken(ctx);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4_000);
+      try {
+        await fetch(
+          `${domain}/open-apis/im/v1/messages/${encodeURIComponent(target.externalMessageId)}/reactions/${encodeURIComponent(target.handle)}`,
+          {
+            method: "DELETE",
+            headers: {
+              authorization: `Bearer ${token}`,
+            },
+            signal: controller.signal,
+          },
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // Non-fatal: e.g. message was recalled or permission unavailable
+    }
+  },
 };
