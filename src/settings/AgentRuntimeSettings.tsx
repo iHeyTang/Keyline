@@ -11,16 +11,12 @@ import type {
   RuntimeUpdateInfo,
 } from "../../packages/agent/protocol.ts";
 import { RUNTIME_ENGINE_CATALOG, type RuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
+import { providerDisplayLabel } from "../panels/runtime-provider-picker";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
-import { SettingsGroup, SettingsRow } from "./controls";
+import { SettingsGroup } from "./controls";
 import { errorMessage } from "./Preferences";
 import "../../packages/ui/modal.css";
 import "./agent-runtime-settings.css";
-
-const RUNTIME_KIND_LABELS: Record<Exclude<RuntimeKind, "builtin_api">, string> = {
-  cli_process: "CLI 进程",
-  acp_local: "ACP 协议",
-};
 
 type ExternalRuntimeKind = Exclude<RuntimeKind, "builtin_api">;
 type CatalogKindFilter = "all" | "cli_process" | "acp_local";
@@ -59,14 +55,34 @@ function isAutoInstallable(entry: RuntimeCatalogEntry): boolean {
     || (manager === "script" && Boolean(entry.packageSpec?.scriptUrl));
 }
 
+function formatShortVersion(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  const match = /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/.exec(trimmed);
+  return match?.[1] ?? trimmed;
+}
+
+function MoreDotsIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="3.5" cy="8" r="1.25" />
+      <circle cx="8" cy="8" r="1.25" />
+      <circle cx="12.5" cy="8" r="1.25" />
+    </svg>
+  );
+}
+
 export default function AgentRuntimeSettings() {
   const [providers, setProviders] = useState<RuntimeProviderRecord[]>([]);
   const [updatesById, setUpdatesById] = useState<Record<string, RuntimeUpdateInfo>>({});
   const [authById, setAuthById] = useState<Record<string, RuntimeAuthStateInfo>>({});
+  const [scanning, setScanning] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+
+  // Overflow popover menu key: `installed:<id>` | `catalog:<id>`
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
 
   // Catalog browsing
   const [catalogKind, setCatalogKind] = useState<CatalogKindFilter>("all");
@@ -93,24 +109,38 @@ export default function AgentRuntimeSettings() {
   const [loginError, setLoginError] = useState("");
   const openedAuthUrlRef = useRef<string>("");
 
-  const refreshMetadata = useCallback(async (force = false) => {
-    setCheckingUpdates(true);
-    try {
-      const [updates, auths] = await Promise.all([
-        workspaceRpc<RuntimeUpdateInfo[]>("runtime_check_updates", { force }).catch(() => [] as RuntimeUpdateInfo[]),
-        workspaceRpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { force }).catch(() => [] as RuntimeAuthStateInfo[]),
-      ]);
-      const nextUpdates: Record<string, RuntimeUpdateInfo> = {};
-      for (const item of updates) nextUpdates[item.providerId] = item;
-      setUpdatesById(nextUpdates);
+  // Close overflow menu on outside click or Escape
+  useEffect(() => {
+    if (!openMenuKey) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("[data-rt-menu-root]")) return;
+      setOpenMenuKey(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenMenuKey(null);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuKey]);
 
-      const nextAuth: Record<string, RuntimeAuthStateInfo> = {};
-      for (const item of auths) nextAuth[item.providerId] = item;
-      setAuthById(nextAuth);
-      return { updates, auths };
-    } finally {
-      setCheckingUpdates(false);
-    }
+  const refreshMetadata = useCallback(async (force = false) => {
+    const [updates, auths] = await Promise.all([
+      workspaceRpc<RuntimeUpdateInfo[]>("runtime_check_updates", { force }).catch(() => [] as RuntimeUpdateInfo[]),
+      workspaceRpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { force }).catch(() => [] as RuntimeAuthStateInfo[]),
+    ]);
+    const nextUpdates: Record<string, RuntimeUpdateInfo> = {};
+    for (const item of updates) nextUpdates[item.providerId] = item;
+    setUpdatesById(nextUpdates);
+
+    const nextAuth: Record<string, RuntimeAuthStateInfo> = {};
+    for (const item of auths) nextAuth[item.providerId] = item;
+    setAuthById(nextAuth);
+    return { updates, auths };
   }, []);
 
   const load = useCallback(async (refreshMeta = false, forceMeta = false) => {
@@ -217,18 +247,26 @@ export default function AgentRuntimeSettings() {
     return list;
   }, [providers, updatesById]);
 
+  // Section 2 strictly shows engines NOT yet installed & available in Section 1
+  const availableToAddCatalog = useMemo(() => (
+    RUNTIME_ENGINE_CATALOG.filter((entry) => {
+      const installed = configuredByKey.get(entry.id) ?? configuredByKey.get(`preset:${entry.preset}`);
+      return !installed?.available;
+    })
+  ), [configuredByKey]);
+
   const cliCount = useMemo(
-    () => RUNTIME_ENGINE_CATALOG.filter((e) => e.kind === "cli_process").length,
-    [],
+    () => availableToAddCatalog.filter((e) => e.kind === "cli_process").length,
+    [availableToAddCatalog],
   );
   const acpCount = useMemo(
-    () => RUNTIME_ENGINE_CATALOG.filter((e) => e.kind === "acp_local").length,
-    [],
+    () => availableToAddCatalog.filter((e) => e.kind === "acp_local").length,
+    [availableToAddCatalog],
   );
 
   const visibleCatalog = useMemo(() => {
     const q = catalogQuery.trim().toLowerCase();
-    return RUNTIME_ENGINE_CATALOG.filter((entry) => {
+    return availableToAddCatalog.filter((entry) => {
       if (catalogKind !== "all" && entry.kind !== catalogKind) return false;
       if (!q) return true;
       return [
@@ -241,47 +279,55 @@ export default function AgentRuntimeSettings() {
         entry.description,
       ].join(" ").toLowerCase().includes(q);
     });
-  }, [catalogKind, catalogQuery]);
+  }, [availableToAddCatalog, catalogKind, catalogQuery]);
 
-  function copyText(key: string, text: string) {
+  const queryMatchesInstalled = useMemo(() => {
+    const q = catalogQuery.trim().toLowerCase();
+    if (!q || visibleCatalog.length > 0) return false;
+    return providers.some((p) => {
+      const entry = findCatalogForProvider(p);
+      return [p.name, p.command ?? "", p.preset ?? "", entry?.shortName ?? "", entry?.vendor ?? ""]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [catalogQuery, providers, visibleCatalog.length]);
+
+  function copyText(key: string, text: string, feedback?: string) {
     void navigator.clipboard?.writeText(text).then(() => {
       setCopiedKey(key);
+      if (feedback) setStatus(feedback);
       window.setTimeout(() => {
         setCopiedKey((cur) => (cur === key ? "" : cur));
       }, 1600);
     }).catch(() => {});
   }
 
-  async function discover() {
-    setBusy(true);
+  async function scanAndCheck() {
+    setScanning(true);
     setError("");
     setStatus("");
     try {
       const list = (await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover"))
         .filter((p) => p.kind !== "builtin_api");
       setProviders(list);
-      setStatus(`已扫描 ${RUNTIME_ENGINE_CATALOG.length} 款主流引擎，本机可用 ${list.filter((p) => p.available).length} 个。`);
-      void refreshMetadata(true);
+      const { updates } = await refreshMetadata(true);
+      const readyCount = list.filter((p) => p.available).length;
+      const outdatedCount = updates.filter((u) => u.updateAvailable).length;
+      setStatus(
+        outdatedCount > 0
+          ? `本机可用 ${readyCount} 款引擎，其中 ${outdatedCount} 款有新版本。`
+          : `已扫描并检查版本，本机可用 ${readyCount} 款引擎，当前均为最新。`,
+      );
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
-      setBusy(false);
+      setScanning(false);
     }
   }
 
-  async function checkUpdatesNow() {
-    setError("");
-    setStatus("");
-    const res = await refreshMetadata(true);
-    const outdatedCount = res.updates.filter((u) => u.updateAvailable).length;
-    setStatus(
-      outdatedCount > 0
-        ? `检测到 ${outdatedCount} 款本地引擎有可用新版本。`
-        : "已检查本机引擎版本与登录状态，当前均为最新。",
-    );
-  }
-
   async function startInstallOrUpgrade(entry: RuntimeCatalogEntry) {
+    setOpenMenuKey(null);
     setInstallEntry(entry);
     setError("");
     setStatus("");
@@ -336,6 +382,7 @@ export default function AgentRuntimeSettings() {
   }
 
   async function openLoginModal(entry: RuntimeCatalogEntry, provider?: RuntimeProviderRecord) {
+    setOpenMenuKey(null);
     setLoginTarget({ entry, provider });
     setLoginJob(null);
     setLoginError("");
@@ -405,7 +452,7 @@ export default function AgentRuntimeSettings() {
           return;
         }
         if (found?.status === "unauthenticated") {
-          setLoginError("尚未检测到有效登录态，请先完成终端内的授权流程后再点检测。");
+          setLoginError("尚未检测到有效登录态，请先完成授权流程后再点检测。");
           return;
         }
       }
@@ -417,6 +464,7 @@ export default function AgentRuntimeSettings() {
   }
 
   function openCatalogPathModal(entry: RuntimeCatalogEntry, existing?: RuntimeProviderRecord) {
+    setOpenMenuKey(null);
     setPathTarget({
       id: existing?.id ?? entry.id,
       name: existing?.name ?? entry.name,
@@ -432,6 +480,7 @@ export default function AgentRuntimeSettings() {
   }
 
   function openProviderPathModal(provider: RuntimeProviderRecord) {
+    setOpenMenuKey(null);
     const matched = findCatalogForProvider(provider);
     if (matched) {
       openCatalogPathModal(matched, provider);
@@ -521,7 +570,7 @@ export default function AgentRuntimeSettings() {
 
       await load(true, true);
       setStatus(
-        `已更新「${pathTarget.shortName}」路径并校验通过${checked.detectedVersion ? `（${checked.detectedVersion}）` : ""}。`,
+        `已更新「${pathTarget.shortName}」路径并校验通过${checked.detectedVersion ? `（${formatShortVersion(checked.detectedVersion)}）` : ""}。`,
       );
       setPathTarget(null);
       setPathInput("");
@@ -534,6 +583,7 @@ export default function AgentRuntimeSettings() {
   }
 
   async function removeProvider(id: string) {
+    setOpenMenuKey(null);
     setBusy(true);
     setError("");
     try {
@@ -558,240 +608,315 @@ export default function AgentRuntimeSettings() {
 
   return (
     <div className="settings-form">
-      <SettingsGroup title="已接入的本地引擎">
-        <SettingsRow
-          label="探测与版本追踪"
-          tooltip={`自动扫描 ${RUNTIME_ENGINE_CATALOG.length} 款主流 Agent CLI 与 ACP 引擎（Codex、Claude Code、Gemini、Cursor、Copilot、OpenCode、DeepSeek、Qwen、Kimi、CodeBuddy / WorkBuddy、豆包工作、Trae、Qoder、iFlow 等），支持检测新版本与一键更新。`}
-        >
-          <div className="settings-inline-controls">
-            <Button variant="capsule" disabled={busy} onClick={() => { void discover(); }}>
-              {busy ? "扫描中…" : "扫描本机引擎"}
-            </Button>
-            {providers.length > 0 && (
-              <Button variant="text" disabled={checkingUpdates || busy} onClick={() => { void checkUpdatesNow(); }}>
-                {checkingUpdates ? "检查中…" : "检查更新"}
-              </Button>
-            )}
+      <SettingsGroup
+        title={`已接入（${providers.length}）`}
+        className="rt-group-card"
+        actions={(
+          <div className="rt-section-actions">
             {outdatedEntries.length > 1 && (
-              <Button variant="text" disabled={Boolean(installJob?.status === "running")} onClick={startUpgradeAll}>
+              <button
+                type="button"
+                className="rt-header-link"
+                data-tone="accent"
+                disabled={installJob?.status === "running"}
+                onClick={startUpgradeAll}
+              >
                 全部更新 ({outdatedEntries.length})
-              </Button>
+              </button>
             )}
-            <Button variant="text" onClick={() => { void invoke("agent_workspace_open").catch(() => {}); }}>
-              在独立窗口打开
-            </Button>
+            <button
+              type="button"
+              className="rt-header-link"
+              disabled={scanning || busy}
+              onClick={() => { void scanAndCheck(); }}
+            >
+              {scanning ? "检查中…" : "扫描与检查"}
+            </button>
           </div>
-        </SettingsRow>
+        )}
+      >
         {providers.length === 0 ? (
-          <SettingsRow
-            label="尚未检测到本地执行引擎"
-            description="点击上方「扫描本机引擎」自动探测，或在下方目录直接点击「一键安装」。"
-          >
-            <span style={{ color: "var(--settings-muted)" }}>空</span>
-          </SettingsRow>
+          <div className="rt-empty-state">
+            <span>尚未检测到本地执行引擎，点击右上角「扫描与检查」或从下方直接一键安装。</span>
+          </div>
         ) : providers.map((provider) => {
           const catalogEntry = findCatalogForProvider(provider);
+          const displayTitle = catalogEntry?.shortName ?? providerDisplayLabel(provider);
           const updateInfo = updatesById[provider.id];
           const authInfo = authById[provider.id];
+          const shortVer = formatShortVersion(provider.detectedVersion);
+          const kindLabel = provider.kind === "acp_local" ? "ACP" : "CLI";
           const isUnauthenticated = provider.available && authInfo?.status === "unauthenticated";
           const hasUpdate = Boolean(provider.available && updateInfo?.updateAvailable && updateInfo.canAutoUpgrade);
-          const canLogin = Boolean(provider.available && catalogEntry?.authSpec && authInfo?.status !== "authenticated");
+          const menuKey = `installed:${provider.id}`;
+          const menuOpen = openMenuKey === menuKey;
+
+          const subtitleParts: string[] = [];
+          if (shortVer) subtitleParts.push(`v${shortVer}`);
+          subtitleParts.push(kindLabel);
+          if (provider.available && updateInfo?.latestVersion && !hasUpdate) {
+            subtitleParts.push("已是最新");
+          } else if (!provider.available && provider.command) {
+            subtitleParts.push(provider.command);
+          }
 
           return (
-            <SettingsRow
-              key={provider.id}
-              label={(
-                <span className="rt-provider-label">
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      color: provider.available ? undefined : "var(--settings-muted)",
-                    }}
-                  >
-                    <RuntimeEngineIcon provider={provider} size={15} monochrome={!provider.available} />
-                  </span>
-                  <span>
-                    {provider.name}
-                    {provider.kind !== "builtin_api" ? ` · ${RUNTIME_KIND_LABELS[provider.kind]}` : ""}
-                  </span>
-                  {hasUpdate && updateInfo?.latestVersion && (
-                    <span className="rt-catalog-badge" data-tone="update">
-                      新版 {updateInfo.latestVersion}
-                    </span>
-                  )}
-                </span>
-              )}
-              description={provider.command
-                ? `${provider.command}${provider.detectedVersion ? ` · ${provider.detectedVersion}` : ""}`
-                : "本地 CLI 执行引擎"}
-            >
-              <div className="settings-inline-controls">
-                {!provider.available ? (
-                  <span style={{ color: "var(--settings-muted)" }}>未检测到</span>
-                ) : isUnauthenticated ? (
-                  <span className="rt-status-pill" data-tone="warn">待登录</span>
-                ) : (
-                  <span style={{ color: "var(--settings-positive)" }}>可用</span>
-                )}
-                {hasUpdate && catalogEntry && (
-                  <Button
-                    variant="text"
-                    disabled={busy || installJob?.status === "running"}
-                    onClick={() => { void startInstallOrUpgrade(catalogEntry); }}
-                  >
-                    更新
-                  </Button>
-                )}
-                {canLogin && catalogEntry && (
-                  <Button
-                    variant="text"
-                    disabled={busy}
-                    onClick={() => { void openLoginModal(catalogEntry, provider); }}
-                  >
-                    登录
-                  </Button>
-                )}
-                <Button variant="text" disabled={busy} onClick={() => openProviderPathModal(provider)}>
-                  修改路径
-                </Button>
-                <Button variant="text" disabled={busy} onClick={() => { void removeProvider(provider.id); }}>
-                  删除
-                </Button>
+            <div key={provider.id} className="rt-installed-row">
+              <div className="rt-installed-icon" data-muted={!provider.available || undefined}>
+                <RuntimeEngineIcon provider={provider} size={18} monochrome={!provider.available} />
               </div>
-            </SettingsRow>
-          );
-        })}
-      </SettingsGroup>
 
-      <SettingsGroup title={`支持的引擎目录（${RUNTIME_ENGINE_CATALOG.length}）`}>
-        <div className="rt-catalog-toolbar">
-          <div className="rt-catalog-tabs" role="tablist" aria-label="按协议筛选引擎">
-            {([
-              ["all", `全部 ${RUNTIME_ENGINE_CATALOG.length}`],
-              ["cli_process", `CLI ${cliCount}`],
-              ["acp_local", `ACP ${acpCount}`],
-            ] as const).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                className="rt-catalog-tab"
-                aria-selected={catalogKind === key}
-                onClick={() => setCatalogKind(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <input
-            type="search"
-            className="rt-catalog-search"
-            value={catalogQuery}
-            placeholder="搜索引擎名称或命令…"
-            aria-label="搜索引擎"
-            onChange={(e) => setCatalogQuery(e.target.value)}
-          />
-        </div>
-        <div className="rt-catalog-grid">
-          {visibleCatalog.map((entry) => {
-            const installed = configuredByKey.get(entry.id) ?? configuredByKey.get(`preset:${entry.preset}`);
-            const isReady = Boolean(installed?.available);
-            const updateInfo = installed ? updatesById[installed.id] : undefined;
-            const authInfo = installed ? authById[installed.id] : undefined;
-            const hasUpdate = Boolean(isReady && updateInfo?.updateAvailable && updateInfo.canAutoUpgrade);
-            const needsLogin = Boolean(isReady && entry.authSpec && authInfo?.status === "unauthenticated");
-            const autoInstall = isAutoInstallable(entry);
-
-            return (
-              <div key={entry.id} className="rt-catalog-item" data-ready={isReady || undefined}>
-                <div className="rt-catalog-item-head">
-                  <RuntimeEngineIcon
-                    provider={{ id: entry.id, preset: entry.preset, kind: entry.kind, name: entry.name, command: entry.command }}
-                    size={18}
-                    monochrome={!isReady}
-                  />
-                  <div className="rt-catalog-item-title-col">
-                    <span className="rt-catalog-item-name">{entry.shortName}</span>
-                    <span className="rt-catalog-item-vendor">{entry.vendor} · {entry.command}</span>
-                  </div>
-                  {hasUpdate && updateInfo?.latestVersion ? (
-                    <span className="rt-catalog-badge" data-tone="update">可更新 {updateInfo.latestVersion}</span>
-                  ) : needsLogin ? (
-                    <span className="rt-catalog-badge" data-tone="warn">待登录</span>
-                  ) : isReady ? (
-                    <span className="rt-catalog-badge" data-tone="ready">已就绪</span>
-                  ) : (
-                    <span className="rt-catalog-badge" data-tone={entry.kind === "acp_local" ? "acp" : "cli"}>
-                      {entry.kind === "acp_local" ? "ACP" : "CLI"}
-                    </span>
+              <div className="rt-installed-copy" title={provider.command || undefined}>
+                <div className="rt-installed-title-line">
+                  <span className="rt-installed-name">{displayTitle}</span>
+                  {!provider.available && (
+                    <span className="rt-badge" data-tone="muted">未检测到</span>
+                  )}
+                  {isUnauthenticated && (
+                    <span className="rt-badge" data-tone="warn">待登录</span>
+                  )}
+                  {hasUpdate && updateInfo?.latestVersion && (
+                    <span className="rt-badge" data-tone="update">新版 {updateInfo.latestVersion}</span>
                   )}
                 </div>
-                <p className="rt-catalog-item-desc">{entry.description}</p>
-                <div className="rt-catalog-item-caps">
-                  {entry.supportsMcp && <span className="rt-catalog-cap">MCP 注入</span>}
-                  {entry.supportsResume && <span className="rt-catalog-cap">多轮续接</span>}
-                  {entry.packageSpec?.manager === "app" && <span className="rt-catalog-cap">随应用更新</span>}
+                <div className="rt-installed-meta">
+                  {subtitleParts.join(" · ")}
                 </div>
-                <div className="rt-catalog-item-foot">
-                  <span className="rt-catalog-cmd" title={isReady && installed?.command ? installed.command : entry.installHint}>
-                    {isReady && installed?.detectedVersion ? installed.detectedVersion : entry.installHint}
-                  </span>
-                  <div className="rt-catalog-actions">
-                    {!isReady && autoInstall && (
+              </div>
+
+              <div className="rt-installed-actions">
+                {!provider.available ? (
+                  <button
+                    type="button"
+                    className="rt-pill-btn"
+                    onClick={() => openProviderPathModal(provider)}
+                  >
+                    修改路径
+                  </button>
+                ) : (
+                  <>
+                    {isUnauthenticated && catalogEntry && (
                       <button
                         type="button"
-                        className="rt-catalog-mini-btn"
-                        data-tone="primary"
-                        disabled={installJob?.status === "running"}
-                        onClick={() => { void startInstallOrUpgrade(entry); }}
-                      >
-                        一键安装
-                      </button>
-                    )}
-                    {!isReady && (
-                      <button
-                        type="button"
-                        className="rt-catalog-mini-btn"
-                        onClick={() => copyText(`install:${entry.id}`, entry.installHint)}
-                      >
-                        {copiedKey === `install:${entry.id}` ? "已复制" : autoInstall ? "复制" : "复制安装"}
-                      </button>
-                    )}
-                    {hasUpdate && (
-                      <button
-                        type="button"
-                        className="rt-catalog-mini-btn"
-                        data-tone="primary"
-                        disabled={installJob?.status === "running"}
-                        onClick={() => { void startInstallOrUpgrade(entry); }}
-                      >
-                        更新
-                      </button>
-                    )}
-                    {needsLogin && (
-                      <button
-                        type="button"
-                        className="rt-catalog-mini-btn"
+                        className="rt-pill-btn"
                         data-tone="warn"
-                        onClick={() => { void openLoginModal(entry, installed); }}
+                        disabled={busy}
+                        onClick={() => { void openLoginModal(catalogEntry, provider); }}
                       >
                         登录
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="rt-catalog-mini-btn"
-                      onClick={() => openCatalogPathModal(entry, installed)}
-                    >
-                      {isReady ? "修改路径" : "指定路径"}
-                    </button>
-                  </div>
+                    {hasUpdate && catalogEntry && (
+                      <button
+                        type="button"
+                        className="rt-pill-btn"
+                        data-tone="primary"
+                        disabled={busy || installJob?.status === "running"}
+                        onClick={() => { void startInstallOrUpgrade(catalogEntry); }}
+                      >
+                        更新
+                      </button>
+                    )}
+                    {!isUnauthenticated && !hasUpdate && (
+                      <span className="rt-ready-indicator">
+                        <span className="rt-ready-dot" aria-hidden="true" />
+                        已就绪
+                      </span>
+                    )}
+                  </>
+                )}
+
+                <div className="rt-menu-anchor" data-rt-menu-root>
+                  <button
+                    type="button"
+                    className="rt-icon-btn"
+                    aria-label={`${displayTitle} 更多操作`}
+                    aria-expanded={menuOpen}
+                    onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
+                  >
+                    <MoreDotsIcon />
+                  </button>
+                  {menuOpen && (
+                    <div className="rt-menu-popover" role="menu">
+                      {provider.available && catalogEntry?.authSpec && !isUnauthenticated && (
+                        <button
+                          type="button"
+                          className="rt-menu-item"
+                          role="menuitem"
+                          onClick={() => { void openLoginModal(catalogEntry, provider); }}
+                        >
+                          登录 / 重新授权
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="rt-menu-item"
+                        role="menuitem"
+                        onClick={() => openProviderPathModal(provider)}
+                      >
+                        修改路径…
+                      </button>
+                      {provider.command && (
+                        <button
+                          type="button"
+                          className="rt-menu-item"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenuKey(null);
+                            copyText(`path:${provider.id}`, provider.command!, `已复制 ${displayTitle} 路径。`);
+                          }}
+                        >
+                          复制路径
+                        </button>
+                      )}
+                      <div className="rt-menu-sep" role="separator" />
+                      <button
+                        type="button"
+                        className="rt-menu-item"
+                        data-tone="danger"
+                        role="menuitem"
+                        onClick={() => { void removeProvider(provider.id); }}
+                      >
+                        移除
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
-            );
-          })}
-        </div>
+            </div>
+          );
+        })}
       </SettingsGroup>
+
+      {availableToAddCatalog.length > 0 && (
+        <SettingsGroup title={`可添加的引擎（${availableToAddCatalog.length}）`} className="rt-group-card">
+          <div className="rt-catalog-toolbar">
+            <div className="rt-catalog-tabs" role="tablist" aria-label="按协议筛选引擎">
+              {([
+                ["all", `全部 ${availableToAddCatalog.length}`],
+                ["cli_process", `CLI ${cliCount}`],
+                ["acp_local", `ACP ${acpCount}`],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  className="rt-catalog-tab"
+                  aria-selected={catalogKind === key}
+                  onClick={() => setCatalogKind(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <input
+              type="search"
+              className="rt-catalog-search"
+              value={catalogQuery}
+              placeholder="搜索引擎…"
+              aria-label="搜索引擎"
+              onChange={(e) => setCatalogQuery(e.target.value)}
+            />
+          </div>
+
+          {visibleCatalog.length === 0 ? (
+            <div className="rt-empty-state">
+              <span>
+                {queryMatchesInstalled
+                  ? "该引擎已在上方「已接入」列表中。"
+                  : "没有匹配的未接入引擎。"}
+              </span>
+            </div>
+          ) : (
+            <div className="rt-catalog-grid">
+              {visibleCatalog.map((entry) => {
+                const existing = configuredByKey.get(entry.id) ?? configuredByKey.get(`preset:${entry.preset}`);
+                const autoInstall = isAutoInstallable(entry);
+                const menuKey = `catalog:${entry.id}`;
+                const menuOpen = openMenuKey === menuKey;
+
+                return (
+                  <div key={entry.id} className="rt-catalog-item">
+                    <div className="rt-catalog-item-head">
+                      <RuntimeEngineIcon
+                        provider={{ id: entry.id, preset: entry.preset, kind: entry.kind, name: entry.name, command: entry.command }}
+                        size={19}
+                        monochrome
+                      />
+                      <div className="rt-catalog-item-title-col">
+                        <span className="rt-catalog-item-name">{entry.shortName}</span>
+                        <span className="rt-catalog-item-vendor">
+                          {entry.vendor} · {entry.kind === "acp_local" ? "ACP" : "CLI"}
+                        </span>
+                      </div>
+                      <div className="rt-catalog-head-actions">
+                        {autoInstall ? (
+                          <button
+                            type="button"
+                            className="rt-pill-btn"
+                            data-tone="primary"
+                            disabled={installJob?.status === "running"}
+                            onClick={() => { void startInstallOrUpgrade(entry); }}
+                          >
+                            一键安装
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="rt-pill-btn"
+                            onClick={() => openCatalogPathModal(entry, existing)}
+                          >
+                            指定路径
+                          </button>
+                        )}
+                        <div className="rt-menu-anchor" data-rt-menu-root>
+                          <button
+                            type="button"
+                            className="rt-icon-btn"
+                            aria-label={`${entry.shortName} 更多选项`}
+                            aria-expanded={menuOpen}
+                            onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
+                          >
+                            <MoreDotsIcon />
+                          </button>
+                          {menuOpen && (
+                            <div className="rt-menu-popover" role="menu">
+                              {autoInstall && (
+                                <button
+                                  type="button"
+                                  className="rt-menu-item"
+                                  role="menuitem"
+                                  onClick={() => openCatalogPathModal(entry, existing)}
+                                >
+                                  指定已有路径…
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="rt-menu-item"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  copyText(`install:${entry.id}`, entry.installHint, `已复制 ${entry.shortName} 安装命令。`);
+                                }}
+                              >
+                                复制安装命令
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <p className="rt-catalog-item-desc" title={entry.description}>
+                      {entry.description}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </SettingsGroup>
+      )}
 
       {status && <div className="settings-note">{status}</div>}
       {error && <div className="settings-error" role="alert">{error}</div>}
@@ -969,7 +1094,7 @@ export default function AgentRuntimeSettings() {
           <div className="rt-job-body">
             {installJob.status === "succeeded" && (
               <div className="rt-job-banner" data-tone="ok">
-                已就绪{installJob.detectedVersion ? ` · ${installJob.detectedVersion}` : ""}
+                已就绪{installJob.detectedVersion ? ` · v${formatShortVersion(installJob.detectedVersion)}` : ""}
                 {installJob.installedPath ? `（${installJob.installedPath}）` : ""}
               </div>
             )}
