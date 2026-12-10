@@ -120,6 +120,7 @@ export function MatterXrayView({
   onInstructMatter,
   onStopTask,
   onRetryTask,
+  onDeleteTask,
   onLoadLogs,
   onOpenLink,
   onSaveAsPlaybook,
@@ -147,6 +148,7 @@ export function MatterXrayView({
   ) => Promise<void> | void;
   onStopTask: (taskId: string) => Promise<void> | void;
   onRetryTask: (taskId: string) => void;
+  onDeleteTask?: (matter: MatterSummary) => void;
   onLoadLogs: (runId: string) => void;
   onOpenLink: (url: string) => void;
   onSaveAsPlaybook?: (title: string, prompt: string, agentId?: string) => void;
@@ -1542,6 +1544,22 @@ export function MatterXrayView({
                 重启
               </button>
             )}
+            {onDeleteTask && (
+              <Tooltip content="删除任务" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-ws-icon-btn pp-ws-icon-btn-destructive"
+                  aria-label="删除任务"
+                  onClick={() => onDeleteTask(matter)}
+                >
+                  <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
+                    stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 4.2h10M6.2 4.2V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.2l.6 8.3a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1l.6-8.3" />
+                  </svg>
+                </button>
+              )} />
+            )}
             {onOpenFullPage && (
               <Tooltip content="在任务页打开" placement="down" renderAnchor={(props) => (
                 <button
@@ -1778,7 +1796,7 @@ export function MatterXrayView({
                     <span className="pp-kv-val pp-mono">{formatDurationMs(rootRunSummary.durationMs)}</span>
                   </div>
                 )}
-                {(isActiveMatter || canRetryMatter) && (
+                {(isActiveMatter || canRetryMatter || onDeleteTask) && (
                   <div className="pp-insp-actions" style={{ marginTop: 12, marginBottom: 0 }}>
                     {isActiveMatter && (
                       <Button
@@ -1794,6 +1812,15 @@ export function MatterXrayView({
                       <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
                         重启任务
                       </button>
+                    )}
+                    {onDeleteTask && (
+                      <Button
+                        variant="glass"
+                        data-destructive=""
+                        onClick={() => onDeleteTask(matter)}
+                      >
+                        删除任务
+                      </Button>
                     )}
                   </div>
                 )}

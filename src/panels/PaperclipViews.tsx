@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { lazy, Suspense, useMemo, useState } from "react";
-import { Button, CapsuleSelect, Switch } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Switch, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
@@ -291,6 +291,7 @@ export function TasksView({
   agentFilter = "all",
   onAgentFilterChange,
   onOpenMatterXray,
+  onDeleteMatter,
   onResolveApproval,
   onCreateTask,
   onCreateSchedule,
@@ -314,6 +315,7 @@ export function TasksView({
   agentFilter?: string;
   onAgentFilterChange?: (agentId: string) => void;
   onOpenMatterXray: (rootTaskId: string) => void;
+  onDeleteMatter?: (matter: MatterSummary) => void;
   onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
   onCreateTask: (assigneeId?: string) => void;
   onCreateSchedule: () => void;
@@ -782,6 +784,7 @@ export function TasksView({
                   <div className="pp-task-table-head-right">
                     <span>负责人</span>
                     <span style={{ minWidth: 34, textAlign: "right" }}>更新</span>
+                    {onDeleteMatter && <span className="pp-matter-delete-head-spacer" />}
                   </div>
                 </div>
                 <div className="pp-task-list-body">
@@ -830,6 +833,25 @@ export function TasksView({
                               </div>
                             </div>
                           </button>
+                          {onDeleteMatter && (
+                            <Tooltip content="删除任务" placement="down" renderAnchor={(props) => (
+                              <button
+                                {...props}
+                                type="button"
+                                className="pp-matter-row-delete"
+                                aria-label={`删除任务 ${matter.task.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onDeleteMatter(matter);
+                                }}
+                              >
+                                <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
+                                  stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M3 4.2h10M6.2 4.2V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.2l.6 8.3a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1l.6-8.3" />
+                                </svg>
+                              </button>
+                            )} />
+                          )}
                         </div>
 
                         {isExpanded && (

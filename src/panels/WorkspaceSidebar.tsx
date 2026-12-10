@@ -106,6 +106,7 @@ export interface WorkspaceSidebarProps {
   onRefreshTasks?: () => void;
   onRefreshShared?: () => void;
   onCreateTask?: (assigneeId?: string) => void;
+  onDeleteTask?: (matter: MatterSummary) => void;
   renderTaskDetail?: (
     taskId: string,
     opts: {
@@ -299,6 +300,7 @@ export function WorkspaceSidebar({
   onRefreshTasks,
   onRefreshShared,
   onCreateTask,
+  onDeleteTask,
   renderTaskDetail,
   width,
   minWidth = 280,
@@ -1560,6 +1562,25 @@ export function WorkspaceSidebar({
                     </span>
                   </button>
                   <div className="pp-ws-row-trail">
+                    {onDeleteTask && (
+                      <Tooltip content="删除任务" placement="down" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="pp-ws-row-action pp-ws-row-action-destructive"
+                          aria-label={`删除任务 ${matter.task.title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteTask(matter);
+                          }}
+                        >
+                          <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
+                            stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M3 4.2h10M6.2 4.2V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.2l.6 8.3a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1l.6-8.3" />
+                          </svg>
+                        </button>
+                      )} />
+                    )}
                     <button
                       type="button"
                       className="pp-ws-file-chevron-btn"
