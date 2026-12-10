@@ -13,11 +13,37 @@ export function isTopicChannel(ch: Pick<Channel, "id" | "kind">): boolean {
 }
 
 /**
- * A canonical 1:1 direct chat belonging exclusively to the "伙伴" list.
- * Never appears in "独立对话" and never jumps between sections when clicked.
+ * An external IM conversation channel synced from Feishu / DingTalk / Reddit (`ext:...`).
+ * Lives nested under its bound partner and NEVER hijacks the partner's local 1:1 primary chat.
+ */
+export function isExternalChannel(ch: Pick<Channel, "id">): boolean {
+  return ch.id.startsWith("ext:");
+}
+
+/**
+ * A canonical 1:1 local direct chat belonging exclusively to the "伙伴" list.
+ * Never includes topic threads (`channel:topic:*`) or external platform chats (`ext:*`).
  */
 export function isPrimaryDirectChannel(ch: Pick<Channel, "id" | "kind">): boolean {
-  return ch.kind === "direct" && !isTopicChannel(ch);
+  return ch.kind === "direct" && !isTopicChannel(ch) && !isExternalChannel(ch);
+}
+
+/**
+ * External platform conversations (`ext:*`) sorted by most recent activity.
+ */
+export function selectExternalChannels(
+  channels: readonly Channel[],
+  agentsById: ReadonlyMap<string, AgentProfile>,
+  query: string,
+): Channel[] {
+  const normalized = query.trim().toLowerCase();
+  const list = channels.filter((ch) => !ch.archived && isExternalChannel(ch));
+  list.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  if (!normalized) return list;
+  return list.filter((ch) => {
+    const ag = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
+    return `${ch.title} ${ch.description ?? ""} ${ag?.name ?? ""}`.toLowerCase().includes(normalized);
+  });
 }
 
 /**
@@ -89,6 +115,13 @@ export function isTopicSelected(
   channelId: string,
 ): boolean {
   return Boolean(currentChannel && isTopicChannel(currentChannel) && currentChannel.id === channelId);
+}
+
+export function isExternalChannelSelected(
+  currentChannel: Pick<Channel, "id"> | undefined,
+  channelId: string,
+): boolean {
+  return Boolean(currentChannel && isExternalChannel(currentChannel) && currentChannel.id === channelId);
 }
 
 export function isExpertDirectSelected(

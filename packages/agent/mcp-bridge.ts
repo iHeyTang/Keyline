@@ -85,6 +85,17 @@ export interface McpBridgeCallbacks {
     activeRelay?: RelayRuntimeContext;
     rootHumanMessageId?: string;
   }) => Promise<unknown>;
+  onConnectorQrBegin?: (params: { platform: "feishu" | "dingtalk"; feishuRegion?: "feishu" | "lark" }) => Promise<unknown>;
+  onConnectorQrPoll?: (params: { sessionId: string; agentId: string; label?: string }) => Promise<unknown>;
+  onConnectorUpdateBinding?: (params: {
+    bindingId: string;
+    enabled?: boolean;
+    modes?: string[];
+    scope?: Record<string, unknown>;
+    outboundPolicy?: string;
+    relayPolicy?: Record<string, unknown>;
+    triagePolicy?: Record<string, unknown>;
+  }) => Promise<unknown>;
 }
 
 interface McpToolAnnotations {
@@ -117,6 +128,8 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "keyline_list_extensions",
   "skill_list",
   "mcp_server_list",
+  "connector_list",
+  "connector_list_chats",
 ]);
 
 const MCP_OPEN_WORLD_TOOLS = new Set([
@@ -442,7 +455,7 @@ export class LocalMcpBridge {
         },
         {
           name: "team_escalate_to_boss",
-          description: "Escalate a blocked Matter to the Boss with 1 clean structured Decision Card containing summary, attempted recovery steps, and clickable options.",
+          description: "Escalate a blocked Matter to the Boss with 1 clean structured Decision Card containing summary, attempted recovery steps, and clickable options. IMPORTANT: After calling this tool, summarize what the Boss needs to confirm and FINISH your current turn immediately — do NOT keep polling or clicking UI; once the Boss clicks an option, Keyline will automatically wake you with their decision.",
           inputSchema: {
             type: "object",
             properties: {
@@ -964,6 +977,106 @@ export class LocalMcpBridge {
             additionalProperties: false,
           },
         },
+        {
+          name: "connector_list",
+          description: "List Keyline's native external platform connectors (Feishu / Lark, DingTalk, Reddit) with binding policies, live connection status, and channel counts. Secrets are redacted. Always use this instead of querying SQLite or inspecting UI.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              agentId: { type: "string", description: "Optional filter by partner agentId." },
+              platform: { type: "string", enum: ["feishu", "dingtalk", "reddit"] },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "connector_qr_begin",
+          description: "Start Keyline's native QR device-authorization onboarding flow for Feishu / Lark or DingTalk. Returns sessionId and verificationUri so the user can scan/authorize without manual UI clicking.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              platform: { type: "string", enum: ["feishu", "dingtalk"] },
+              feishuRegion: { type: "string", enum: ["feishu", "lark"] },
+            },
+            required: ["platform"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "connector_qr_poll",
+          description: "Poll an active QR onboarding session and automatically save & start the partner connector binding once the user finishes scanning on mobile.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              sessionId: { type: "string" },
+              agentId: { type: "string" },
+              label: { type: "string" },
+            },
+            required: ["sessionId", "agentId"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "connector_update_binding",
+          description: "Update a partner's existing native external connector binding (enable/disable, modes, DM/group scope, allowChatIds, ownerCanonicalIds, outboundPolicy, relayPolicy, triagePolicy) cleanly without touching SQLite or UI.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              bindingId: { type: "string" },
+              enabled: { type: "boolean" },
+              modes: { type: "array", items: { type: "string", enum: ["interactive", "observe_and_digest", "draft_and_approve"] } },
+              outboundPolicy: { type: "string", enum: ["read_only", "require_approval", "auto_in_allowlist"] },
+              scope: {
+                type: "object",
+                properties: {
+                  allowDm: { type: "boolean" },
+                  dmPolicy: { type: "string", enum: ["owner_only", "allowlist", "open"] },
+                  ownerCanonicalIds: { type: "array", items: { type: "string" } },
+                  allowSenderIds: { type: "array", items: { type: "string" } },
+                  groupPolicy: { type: "string", enum: ["disabled", "mention_only", "allowlist", "all_messages"] },
+                  allowChatIds: { type: "array", items: { type: "string" } },
+                  pollIntervalSec: { type: "integer" },
+                },
+                additionalProperties: false,
+              },
+              relayPolicy: {
+                type: "object",
+                properties: {
+                  allowInternalCollab: { type: "boolean" },
+                  allowInGroupRelay: { type: "boolean" },
+                  maxGroupRelayHops: { type: "integer" },
+                },
+                additionalProperties: false,
+              },
+              triagePolicy: {
+                type: "object",
+                properties: {
+                  enabled: { type: "boolean" },
+                  notifyOnUrgency: { type: "string", enum: ["P0", "P1", "P2"] },
+                  urgentKeywords: { type: "array", items: { type: "string" } },
+                },
+                additionalProperties: false,
+              },
+            },
+            required: ["bindingId"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "connector_list_chats",
+          description: "Inspect a partner's discovered external chats/groups (externalChatId, channelId, sourceKind, title, trustScope) and recent inbound events to verify connectivity or find group chat IDs.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              agentId: { type: "string" },
+              platform: { type: "string", enum: ["feishu", "dingtalk", "reddit"] },
+              includeRecentEvents: { type: "boolean" },
+              limit: { type: "integer" },
+            },
+            required: ["agentId"],
+            additionalProperties: false,
+          },
+        },
       );
     }
 
@@ -1326,9 +1439,13 @@ export class LocalMcpBridge {
         const options = Array.isArray(args.options) ? args.options as DecisionOption[] : undefined;
         const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : grant.taskId;
         if (this.callbacks.onEscalateToBoss) {
-          return this.callbacks.onEscalateToBoss({
+          const escalated = this.callbacks.onEscalateToBoss({
             rootTaskId, taskId, ownerAgentId: grant.agentId, title, summary, attempted, options,
           });
+          return {
+            ...(escalated && typeof escalated === "object" ? escalated as Record<string, unknown> : { approval: escalated }),
+            instruction: "决策卡已呈报给老板。请立即简短说明待确认事项并结束本轮运行；老板拍板后系统会自动唤醒你继续推进，切勿在等待期间继续轮询或重复操作。",
+          };
         }
         const approval = ws.createApproval({
           channelId: grant.channelId,
@@ -2363,6 +2480,125 @@ export class LocalMcpBridge {
           chatLink,
           configLink,
           cardSnippet,
+        };
+      }
+
+      case "connector_list": {
+        if (!grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能查看组织连接器目录。");
+        }
+        const agentFilter = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
+        const platformFilter = typeof args.platform === "string" && args.platform.trim() ? args.platform.trim() : undefined;
+        const list = this.store.connectors.listPartnerConnectors(agentFilter)
+          .filter((item) => !platformFilter || item.endpoint.platform === platformFilter)
+          .map((item) => ({
+            bindingId: item.binding.id,
+            agentId: item.binding.agentId,
+            endpointId: item.endpoint.id,
+            platform: item.endpoint.platform,
+            label: item.endpoint.label,
+            status: item.endpoint.status,
+            lastError: item.endpoint.lastError,
+            externalAppId: item.endpoint.externalAppId,
+            externalActorName: item.endpoint.externalActorName,
+            enabled: item.binding.enabled,
+            modes: item.binding.modes,
+            scope: item.binding.scope,
+            outboundPolicy: item.binding.outboundPolicy,
+            relayPolicy: item.binding.relayPolicy,
+            triagePolicy: item.binding.triagePolicy,
+            channelCount: item.channelCount,
+            undigestedCount: item.undigestedCount,
+            configLink: `keyline://agent/${item.binding.agentId}/config`,
+          }));
+        return { connectors: list };
+      }
+
+      case "connector_qr_begin": {
+        if (!grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能发起外部平台扫码接入。");
+        }
+        if (!this.callbacks.onConnectorQrBegin) {
+          throw new Error("当前运行时未启用扫码接入回调。");
+        }
+        const platform = args.platform === "feishu" || args.platform === "dingtalk" ? args.platform : null;
+        if (!platform) throw new Error("platform 仅支持 feishu 或 dingtalk。");
+        const feishuRegion = args.feishuRegion === "lark" ? "lark" : "feishu";
+        return this.callbacks.onConnectorQrBegin({ platform, feishuRegion });
+      }
+
+      case "connector_qr_poll": {
+        if (!grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能轮询扫码接入结果。");
+        }
+        if (!this.callbacks.onConnectorQrPoll) {
+          throw new Error("当前运行时未启用扫码轮询回调。");
+        }
+        const sessionId = String(args.sessionId ?? "").trim();
+        const agentId = String(args.agentId ?? "").trim();
+        if (!sessionId || !agentId) throw new Error("请提供 sessionId 与 agentId。");
+        const label = typeof args.label === "string" && args.label.trim() ? args.label.trim().slice(0, 80) : undefined;
+        return this.callbacks.onConnectorQrPoll({ sessionId, agentId, ...(label ? { label } : {}) });
+      }
+
+      case "connector_update_binding": {
+        if (!grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能更新外部平台连接配置。");
+        }
+        if (!this.callbacks.onConnectorUpdateBinding) {
+          throw new Error("当前运行时未启用连接配置更新回调。");
+        }
+        const bindingId = String(args.bindingId ?? "").trim();
+        if (!bindingId) throw new Error("请提供 bindingId。");
+        return this.callbacks.onConnectorUpdateBinding({
+          bindingId,
+          ...(typeof args.enabled === "boolean" ? { enabled: args.enabled } : {}),
+          ...(Array.isArray(args.modes) ? { modes: args.modes.map(String) } : {}),
+          ...(args.scope && typeof args.scope === "object" ? { scope: args.scope as Record<string, unknown> } : {}),
+          ...(typeof args.outboundPolicy === "string" ? { outboundPolicy: args.outboundPolicy } : {}),
+          ...(args.relayPolicy && typeof args.relayPolicy === "object" ? { relayPolicy: args.relayPolicy as Record<string, unknown> } : {}),
+          ...(args.triagePolicy && typeof args.triagePolicy === "object" ? { triagePolicy: args.triagePolicy as Record<string, unknown> } : {}),
+        });
+      }
+
+      case "connector_list_chats": {
+        if (!grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能诊断外部平台会话与事件。");
+        }
+        const agentId = String(args.agentId ?? "").trim();
+        if (!agentId) throw new Error("请提供 agentId。");
+        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit"
+          ? args.platform
+          : undefined;
+        const links = this.store.connectors.listChannelLinksForAgent(agentId, platform);
+        const bindings = this.store.connectors.listBindingsForAgent(agentId);
+        const limit = typeof args.limit === "number" ? Math.max(1, Math.min(30, Math.floor(args.limit))) : 15;
+        const recentEvents = args.includeRecentEvents === false
+          ? []
+          : bindings.flatMap((b) =>
+              this.store.connectors.listEvents({ endpointId: b.endpointId, limit }).map((ev) => ({
+                id: ev.id,
+                endpointId: ev.endpointId,
+                sourceKind: ev.sourceKind,
+                senderName: ev.senderName,
+                textPreview: ev.text.slice(0, 180),
+                triageLevel: ev.triageLevel,
+                handledAt: ev.handledAt ?? null,
+                createdAt: ev.createdAt,
+              })),
+            ).sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
+        return {
+          chats: links.map((l) => ({
+            channelId: l.channelId,
+            endpointId: l.endpointId,
+            platform: l.platform,
+            externalChatId: l.externalChatId,
+            sourceKind: l.sourceKind,
+            trustScope: l.trustScope,
+            externalTitle: l.externalTitle,
+            lastMessageAt: l.lastMessageAt,
+          })),
+          recentEvents,
         };
       }
 

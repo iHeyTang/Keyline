@@ -524,15 +524,19 @@ export class ConnectorManager {
   ): ExternalChannelLink {
     const threadKey = effectiveSourceKind === "forum_thread" ? (event.externalThreadId ?? "") : "";
     const channelId = stableChannelId(event.platform, endpoint.id, event.externalChatId, threadKey);
+    const existingLink = this.store.findChannelLinkByChannelId(channelId);
     const platLabel = platformDisplayName(event.platform);
+    const existingTitle = existingLink?.externalTitle?.trim();
+    const existingIsPlaceholder = !existingTitle
+      || /^(?:\[[^\]]+\]\s*)?(?:群聊\s+(?:oc_|chat_)?[a-zA-Z0-9_-]{4,}|(?:ou_|on_|oc_)[a-zA-Z0-9_-]{4,})$/i.test(existingTitle);
     const title = event.externalTitle?.trim()
-      || (effectiveSourceKind === "owner_dm"
+      || (!existingIsPlaceholder ? existingTitle! : (effectiveSourceKind === "owner_dm"
         ? `[${platLabel}] 我的单聊`
         : effectiveSourceKind === "peer_dm"
           ? `[${platLabel}] ${event.senderName || event.senderOpenId || "私聊"}`
           : effectiveSourceKind === "group"
             ? `[${platLabel}] 群聊 ${event.externalChatId.slice(0, 12)}`
-            : `[${platLabel}] ${event.externalChatId}`);
+            : `[${platLabel}] ${event.externalChatId}`));
     const orgId = this.deps.getAgentOrgId(binding.agentId);
     this.deps.ensureChannelRecord({
       id: channelId,

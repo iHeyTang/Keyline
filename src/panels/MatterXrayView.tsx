@@ -675,8 +675,10 @@ export function MatterXrayView({
 
   const rootReportArtifacts = artifacts.filter((art) => !threadModel.followupArtifactIds.has(art.id));
   const hasRunningSubtask = subtasks.some((s) => s.status === "running" || s.status === "queued");
+  const hasRunningTurn = Object.values(runsByTask).some((r) => r.status === "running");
   const isStoppingRoot = stoppingTaskId === matter.task.id;
-  const canRetryMatter = !isActiveMatter && !isRootActive && !hasRunningSubtask && matter.matterPhase !== "completed" && (
+  const canRetryMatter = !isActiveMatter && !isRootActive && !hasRunningSubtask && !hasRunningTurn
+    && pendingDecisions.length === 0 && matter.matterPhase !== "completed" && (
     matter.matterPhase === "cancelled"
     || matter.matterPhase === "interrupted"
     || isRootFailed

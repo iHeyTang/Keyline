@@ -3,10 +3,13 @@ import test from "node:test";
 import {
   findCanonicalDirectChannel,
   isExpertDirectSelected,
+  isExternalChannel,
+  isExternalChannelSelected,
   isPrimaryDirectChannel,
   isTopicChannel,
   isTopicSelected,
   resolveActiveDirectChannel,
+  selectExternalChannels,
   selectTopicChannels,
 } from "./chat-channel-model.ts";
 
@@ -118,4 +121,40 @@ test("strict global single-selection invariant holds for every 1:1 direct and to
     const selectedExperts = agents.filter((ag) => isExpertDirectSelected(ch, ag.id)).length;
     assert.equal(selectedTopics + selectedExperts, 1, `Expected exactly 1 selection for ${ch.id}, got topics=${selectedTopics}, experts=${selectedExperts}`);
   }
+});
+
+test("external Feishu DM and group channels appear in selectExternalChannels and NEVER hijack partner's local direct chat", () => {
+  const feishuDm = makeChannel({
+    id: "ext:feishu:dm1234567890ab",
+    kind: "direct",
+    title: "[飞书] 我的单聊",
+    primaryAgentId: "agent:coder",
+    lastActivityAt: 9999,
+  });
+  const feishuGroup = makeChannel({
+    id: "ext:feishu:grp1234567890a",
+    kind: "direct",
+    title: "[飞书] 研发核心群",
+    primaryAgentId: "agent:coder",
+    lastActivityAt: 10000,
+  });
+  const all = [...sampleChannels, feishuDm, feishuGroup];
+
+  assert.equal(isExternalChannel(feishuDm), true);
+  assert.equal(isExternalChannel(feishuGroup), true);
+  assert.equal(isPrimaryDirectChannel(feishuDm), false);
+  assert.equal(isPrimaryDirectChannel(feishuGroup), false);
+
+  // Even though Feishu chats have much newer lastActivityAt, partner's canonical local direct chat is preserved!
+  const canonical = findCanonicalDirectChannel(all, "agent:coder");
+  assert.equal(canonical?.id, "channel:direct-coder");
+
+  // External chats are cleanly surfaced by selectExternalChannels (newest first), not mixed into local topic channels.
+  const exts = selectExternalChannels(all, agentsById, "");
+  assert.deepEqual(exts.map((c) => c.id), [feishuGroup.id, feishuDm.id]);
+  assert.equal(selectTopicChannels(all, agentsById, "").some((c) => c.id.startsWith("ext:")), false);
+
+  // Selecting an external group does not highlight the local partner row as active.
+  assert.equal(isExternalChannelSelected(feishuGroup, feishuGroup.id), true);
+  assert.equal(isExpertDirectSelected(feishuGroup, "agent:coder"), false);
 });

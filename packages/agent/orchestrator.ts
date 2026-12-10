@@ -179,8 +179,8 @@ export class TeamOrchestrator {
       recoveryAttempts: 0,
       matterPhase: "running",
       bossSummary: note?.trim()
-        ? `已按你的指示重启推进：${boundText(note.trim(), 110)}`
-        : "已收到你的拍板确认，负责人正在继续推进",
+        ? `已按你的指示继续推进：${boundText(note.trim(), 110)}`
+        : `已收到你的拍板（${chosenLabel}），负责人正在继续推进`,
     });
     if (resolved.taskId) {
       const target = this.store.background.findTask(resolved.taskId);
@@ -193,6 +193,36 @@ export class TeamOrchestrator {
         this.callbacks.scheduleTick();
         return;
       }
+    }
+    // When an agent escalated mid-run (so the target task is already completed or wrapping up),
+    // automatically enqueue a serialized follow-up turn carrying the Boss's exact decision so execution never stalls.
+    if (resolved.actionKind === "owner_escalation") {
+      const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
+      const decisionPrompt = [
+        `针对任务「${matter.title}」（rootTaskId: ${rootId}）的决策卡「${resolved.title}」，老板已拍板：`,
+        `- 老板选择：${chosenLabel}（optionId: ${choice}）`,
+        ...(note?.trim() ? [`- 老板补充说明：${note.trim()}`] : []),
+        `---`,
+        `原始任务要求：\n${boundText(matter.text, 2_000)}`,
+        ...(docs.length > 0
+          ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
+          : []),
+        `请直接承接老板拍板结果继续推进剩余步骤，切勿重复创建已建好的智能体或重做已完成步骤；如需再次等待老板提供外部信息，请调用 team_escalate_to_boss 后立刻结束本轮。`,
+      ].join("\n\n");
+      this.store.createBackgroundTask({
+        ...(matter.orgId ? { orgId: matter.orgId } : {}),
+        requestId: `decision:${resolved.id}`,
+        title: `承接拍板：${resolved.title}`,
+        text: decisionPrompt,
+        channelId: resolved.channelId,
+        assigneeAgentId: ownerAgentId,
+        parentTaskId: rootId,
+        rootTaskId: rootId,
+        taskKind: "followup",
+        workspaceMode: matter.workspaceMode ?? "isolated_dir",
+        ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
+        priority: (matter.priority ?? 0) + 5,
+      });
     }
     this.callbacks.scheduleTick();
   }
@@ -273,7 +303,11 @@ export class TeamOrchestrator {
       },
     }, followup.createdAt);
 
+    // If the root matter was previously interrupted/failed/stopped, cleanly close its stale
+    // interrupted status because this follow-up turn is now taking over execution on the Matter.
+    const supersedeStaleRoot = matter.status === "interrupted" || matter.status === "failed" || matter.status === "stopped";
     this.store.updateMatterMeta(rootId, {
+      ...(supersedeStaleRoot ? { status: "completed" as const, finishedAt: matter.finishedAt ?? followup.createdAt } : {}),
       matterPhase: "running",
       bossSummary: `已收到你的指示：${boundText(displayBody, 100)}`,
     });
@@ -460,15 +494,18 @@ export class TeamOrchestrator {
     const chosen: { task: BackgroundTask; attachments: string[] }[] = [];
     const agentLoads: Record<string, number> = { ...activeCounts.byAgent };
 
-    const chosenFollowupRoots = new Set<string>();
+    const chosenMatterRoots = new Set<string>();
 
     for (const candidate of candidates) {
       if (chosen.length >= slots) break;
       if (!this.store.workspace.areDependenciesMet(candidate.task.id)) continue;
-      // Serialize follow-up turns within the same Matter so back-to-back messages execute in order without racing.
-      if (candidate.task.taskKind === "followup" && candidate.task.rootTaskId) {
-        const rootKey = candidate.task.rootTaskId;
-        if (chosenFollowupRoots.has(rootKey) || this.store.hasRunningFollowup(rootKey)) continue;
+      // Enforce strict single-flight execution for lead-owner turns (matter / followup / recovery)
+      // within the same Matter so root + follow-ups never race, duplicate agents, or fight over UI.
+      const kind = candidate.task.taskKind ?? "matter";
+      const isLeadTurn = kind === "matter" || kind === "followup" || kind === "recovery";
+      const rootKey = kind === "matter" ? candidate.task.id : (candidate.task.rootTaskId ?? candidate.task.id);
+      if (isLeadTurn && rootKey) {
+        if (chosenMatterRoots.has(rootKey) || this.store.hasActiveMatterTurn(rootKey)) continue;
       }
       const agentId = candidate.task.assigneeAgentId ?? "agent:general";
       let maxAgent = 2;
@@ -479,8 +516,8 @@ export class TeamOrchestrator {
       }
       if ((agentLoads[agentId] ?? 0) >= maxAgent) continue;
       agentLoads[agentId] = (agentLoads[agentId] ?? 0) + 1;
-      if (candidate.task.taskKind === "followup" && candidate.task.rootTaskId) {
-        chosenFollowupRoots.add(candidate.task.rootTaskId);
+      if (isLeadTurn && rootKey) {
+        chosenMatterRoots.add(rootKey);
       }
       chosen.push(candidate);
     }
@@ -658,8 +695,14 @@ export class TeamOrchestrator {
       const subtasks = this.store.listSubtasksForMatter(task.id, false).filter((s) => s.taskKind === "subtask");
       const activeFollowups = this.store.listFollowupsForMatter(task.id, true)
         .filter((f) => f.status === "queued" || f.status === "running");
+      const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: task.id, status: "pending", limit: 1 });
       this.store.recomputeMatterProgress(task.id);
-      if ((subtasks.length > 0 && !subtasks.every((s) => s.status === "completed")) || activeFollowups.length > 0) {
+      if (pendingDecisions.length > 0) {
+        // Never overwrite an active Boss Decision Card back to running/completed when the escalating run wraps up.
+        this.store.updateMatterMeta(task.id, {
+          matterPhase: "needs_boss",
+        });
+      } else if ((subtasks.length > 0 && !subtasks.every((s) => s.status === "completed")) || activeFollowups.length > 0) {
         const done = subtasks.filter((s) => s.status === "completed").length;
         this.store.updateMatterMeta(task.id, {
           matterPhase: "running",

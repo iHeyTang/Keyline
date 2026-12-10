@@ -197,6 +197,136 @@ export function parseFeishuReceiveEvent(
   };
 }
 
+const FEISHU_META_CACHE_TTL_MS = 10 * 60 * 1000;
+const FEISHU_META_MISS_TTL_MS = 5 * 60 * 1000;
+const feishuChatTitleCache = new Map<string, { value: string | null; expiresAt: number }>();
+const feishuUserNameCache = new Map<string, { value: string | null; expiresAt: number }>();
+const feishuMemberSyncCache = new Map<string, number>();
+
+async function fetchFeishuJsonWithTimeout(url: string, token: string, timeoutMs = 2_000): Promise<Record<string, unknown> | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    return await res.json() as Record<string, unknown>;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveFeishuChatName(
+  ctx: ConnectorPluginContext,
+  domain: string,
+  token: string,
+  chatId: string,
+): Promise<string | undefined> {
+  const cacheKey = `${ctx.endpoint.id}:${chatId}`;
+  const now = Date.now();
+  const cached = feishuChatTitleCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.value ?? undefined;
+  }
+  const data = await fetchFeishuJsonWithTimeout(
+    `${domain}/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`,
+    token,
+  );
+  const name = typeof (data?.data as { name?: unknown } | undefined)?.name === "string"
+    ? (data!.data as { name: string }).name.trim()
+    : "";
+  feishuChatTitleCache.set(cacheKey, {
+    value: name || null,
+    expiresAt: now + (name ? FEISHU_META_CACHE_TTL_MS : FEISHU_META_MISS_TTL_MS),
+  });
+  return name || undefined;
+}
+
+async function resolveFeishuSenderName(
+  ctx: ConnectorPluginContext,
+  domain: string,
+  token: string,
+  chatId: string,
+  sourceKind: NormalizedInboundEvent["sourceKind"],
+  senderOpenId: string,
+): Promise<string | undefined> {
+  const userKey = `${ctx.endpoint.id}:${senderOpenId}`;
+  const now = Date.now();
+  const cached = feishuUserNameCache.get(userKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.value ?? undefined;
+  }
+
+  // For group chats, prime the cache for all members in one call using im:chat:readonly.
+  if (sourceKind === "group") {
+    const syncKey = `${ctx.endpoint.id}:${chatId}`;
+    const lastSync = feishuMemberSyncCache.get(syncKey) ?? 0;
+    if (lastSync <= now) {
+      feishuMemberSyncCache.set(syncKey, now + FEISHU_META_CACHE_TTL_MS);
+      const data = await fetchFeishuJsonWithTimeout(
+        `${domain}/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members?member_id_type=open_id&page_size=100`,
+        token,
+      );
+      const items = (data?.data as { items?: Array<{ member_id?: string; name?: string }> } | undefined)?.items;
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (item.member_id && item.name?.trim()) {
+            feishuUserNameCache.set(`${ctx.endpoint.id}:${item.member_id}`, {
+              value: item.name.trim(),
+              expiresAt: now + FEISHU_META_CACHE_TTL_MS,
+            });
+          }
+        }
+      }
+      const populated = feishuUserNameCache.get(userKey);
+      if (populated && populated.value) return populated.value;
+    }
+  }
+
+  // Fallback to contact user lookup if permitted.
+  const userData = await fetchFeishuJsonWithTimeout(
+    `${domain}/open-apis/contact/v3/users/${encodeURIComponent(senderOpenId)}?user_id_type=open_id`,
+    token,
+  );
+  const userObj = (userData?.data as { user?: { name?: string; en_name?: string } } | undefined)?.user;
+  const resolved = (userObj?.name || userObj?.en_name || "").trim();
+  feishuUserNameCache.set(userKey, {
+    value: resolved || null,
+    expiresAt: now + (resolved ? FEISHU_META_CACHE_TTL_MS : FEISHU_META_MISS_TTL_MS),
+  });
+  return resolved || undefined;
+}
+
+async function enrichFeishuInboundEvent(
+  ctx: ConnectorPluginContext,
+  event: NormalizedInboundEvent,
+): Promise<NormalizedInboundEvent> {
+  const needsChatTitle = event.sourceKind === "group" && !event.externalTitle;
+  const needsSenderName = event.senderType === "user" && !event.senderName && Boolean(event.senderOpenId);
+  if (!needsChatTitle && !needsSenderName) return event;
+  try {
+    const { domain } = getAppCredentials(ctx);
+    const token = await fetchTenantAccessToken(ctx);
+    const [chatName, senderName] = await Promise.all([
+      needsChatTitle ? resolveFeishuChatName(ctx, domain, token, event.externalChatId) : Promise.resolve(undefined),
+      needsSenderName && event.senderOpenId
+        ? resolveFeishuSenderName(ctx, domain, token, event.externalChatId, event.sourceKind, event.senderOpenId)
+        : Promise.resolve(undefined),
+    ]);
+    return {
+      ...event,
+      ...(chatName ? { externalTitle: chatName } : {}),
+      ...(senderName ? { senderName } : {}),
+    };
+  } catch {
+    return event;
+  }
+}
+
 export const feishuPlugin: ConnectorPlugin = {
   platform: "feishu",
   label: "飞书 / Lark",
@@ -376,7 +506,9 @@ export const feishuPlugin: ConnectorPlugin = {
               const envelope = JSON.parse(Buffer.from(assembled).toString("utf8")) as Record<string, unknown>;
               const normalized = parseFeishuReceiveEvent(ctx.endpoint.id, ctx.endpoint.externalActorId, envelope);
               if (normalized) {
-                void Promise.resolve(emit(normalized)).catch(() => { /* logged in manager */ });
+                void enrichFeishuInboundEvent(ctx, normalized)
+                  .then((enriched) => emit(enriched))
+                  .catch(() => { /* logged in manager */ });
               }
             }
           }
