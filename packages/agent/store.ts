@@ -2803,6 +2803,92 @@ export class AgentStore {
     }));
   }
 
+  workspaceFulltextSearch(rawQuery: string, orgId?: string, limit = 10) {
+    const query = rawQuery.trim();
+    if (query.length < 2) {
+      return { messages: [], memories: [] };
+    }
+    const cap = Math.max(1, Math.min(20, Math.floor(limit)));
+    const escaped = query.replace(/[\\%_]/g, "\\$&");
+    const likePattern = `%${escaped}%`;
+
+    const msgSql = orgId
+      ? `SELECT m.id AS messageId, m.run_id AS runId, m.channel_id AS channelId,
+                COALESCE(m.sender_agent_id, r.agent_id) AS agentId,
+                m.role AS role, m.text AS text, m.created_at AS createdAt,
+                COALESCE(c.title, '') AS channelTitle
+         FROM messages m
+         JOIN runs r ON r.id = m.run_id
+         LEFT JOIN channels c ON c.id = m.channel_id
+         WHERE (c.org_id = ? OR c.org_id IS NULL)
+           AND r.background_task_id IS NULL
+           AND m.text LIKE ? ESCAPE '\\'
+         ORDER BY m.created_at DESC
+         LIMIT ?`
+      : `SELECT m.id AS messageId, m.run_id AS runId, m.channel_id AS channelId,
+                COALESCE(m.sender_agent_id, r.agent_id) AS agentId,
+                m.role AS role, m.text AS text, m.created_at AS createdAt,
+                COALESCE(c.title, '') AS channelTitle
+         FROM messages m
+         JOIN runs r ON r.id = m.run_id
+         LEFT JOIN channels c ON c.id = m.channel_id
+         WHERE r.background_task_id IS NULL
+           AND m.text LIKE ? ESCAPE '\\'
+         ORDER BY m.created_at DESC
+         LIMIT ?`;
+
+    const rawMsgs = (orgId
+      ? this.db.prepare(msgSql).all(orgId, likePattern, cap)
+      : this.db.prepare(msgSql).all(likePattern, cap)) as Array<{
+      messageId: string;
+      runId: string;
+      channelId: string | null;
+      agentId: string | null;
+      role: string;
+      text: string;
+      createdAt: number;
+      channelTitle: string;
+    }>;
+
+    const lowerQ = query.toLowerCase();
+    const buildExcerpt = (full: string): string => {
+      const flat = full.replace(/\s+/g, " ").trim();
+      const idx = flat.toLowerCase().indexOf(lowerQ);
+      if (idx < 0) return boundText(flat, 110);
+      const start = Math.max(0, idx - 26);
+      const end = Math.min(flat.length, idx + query.length + 72);
+      return `${start > 0 ? "…" : ""}${flat.slice(start, end)}${end < flat.length ? "…" : ""}`;
+    };
+
+    const messages = rawMsgs.map((row) => ({
+      messageId: row.messageId,
+      runId: row.runId,
+      channelId: row.channelId ?? DEFAULT_CHANNEL_ID,
+      ...(row.agentId ? { agentId: row.agentId } : {}),
+      channelTitle: row.channelTitle,
+      role: row.role,
+      snippet: buildExcerpt(row.text),
+      createdAt: Number(row.createdAt),
+    }));
+
+    const memories = this.listMemory()
+      .filter((mem) =>
+        mem.key.toLowerCase().includes(lowerQ)
+        || mem.value.toLowerCase().includes(lowerQ)
+        || mem.scope.toLowerCase().includes(lowerQ),
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, cap)
+      .map((mem) => ({
+        scope: mem.scope,
+        key: mem.key,
+        value: boundText(mem.value, 140),
+        updatedAt: mem.updatedAt,
+      }));
+
+    return { messages, memories };
+  }
+
   close() {
     this.db.close();
   }

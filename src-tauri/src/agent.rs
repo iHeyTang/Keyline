@@ -1073,6 +1073,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_workspace_discard",
     "context_quick_run",
     "context_quick_abort",
+    "workspace_fulltext_search",
 ];
 
 fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>) {

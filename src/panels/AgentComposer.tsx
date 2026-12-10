@@ -40,7 +40,26 @@ export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
 
-type ResourceCategoryTab = "all" | "file" | "agent" | "skill" | "doc" | "command";
+type ResourceCategoryTab = "all" | "file" | "agent" | "skill" | "doc" | "note" | "clipboard" | "command";
+
+interface QuickNoteSummary {
+  id: string;
+  uid: string;
+  title: string;
+  text: string;
+  tags: string[];
+  updatedAt: number;
+  createdAt: number;
+}
+
+interface QuickClipboardItem {
+  id: string;
+  kind: "text" | "image";
+  text?: string;
+  width?: number;
+  height?: number;
+  createdAt: number;
+}
 
 type PaletteItem =
   | { kind: "upload"; key: string; group: string; disabled: boolean }
@@ -49,7 +68,9 @@ type PaletteItem =
   | { kind: "skill"; key: string; group: string; skill: ComposerSkillItem }
   | { kind: "agent"; key: string; group: string; agent: MentionableAgent }
   | { kind: "file"; key: string; group: string; entry: WorkspaceFileEntry }
-  | { kind: "doc"; key: string; group: string; doc: ComposerDocumentItem };
+  | { kind: "doc"; key: string; group: string; doc: ComposerDocumentItem }
+  | { kind: "note"; key: string; group: string; note: QuickNoteSummary }
+  | { kind: "clipboard"; key: string; group: string; clip: QuickClipboardItem };
 
 const UPLOAD_KEYWORDS = ["附件", "上传", "本地", "文件", "图片", "照片", "upload", "attach", "file", "image"];
 
@@ -257,6 +278,8 @@ export function AgentComposer({
   const [plusQuery, setPlusQuery] = useState("");
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileEntry[]>([]);
   const [searchingFiles, setSearchingFiles] = useState(false);
+  const [quickNotes, setQuickNotes] = useState<QuickNoteSummary[]>([]);
+  const [quickClipboard, setQuickClipboard] = useState<QuickClipboardItem[]>([]);
 
   const mainIme = useImeCompositionGuard();
   const plusIme = useImeCompositionGuard();
@@ -391,6 +414,28 @@ export function AgentComposer({
     return () => window.clearTimeout(timer);
   }, [shouldSearchFiles, activeQuery, onSearchWorkspaceFiles]);
 
+  // Load recent Notes & Clipboard entries whenever `+` or `@` resource palette is open
+  const shouldLoadExtResources = paletteMode === "plus" || paletteMode === "@";
+  useEffect(() => {
+    if (!shouldLoadExtResources) return;
+    let active = true;
+    const delay = activeQuery.length === 0 ? 0 : 120;
+    const timer = window.setTimeout(() => {
+      void Promise.all([
+        invoke<QuickNoteSummary[]>("quick_list_notes", { query: activeQuery || null, limit: 12 }).catch(() => []),
+        invoke<QuickClipboardItem[]>("quick_list_clipboard", { query: activeQuery || null, limit: 12 }).catch(() => []),
+      ]).then(([notes, clips]) => {
+        if (!active) return;
+        setQuickNotes(Array.isArray(notes) ? notes : []);
+        setQuickClipboard(Array.isArray(clips) ? clips : []);
+      });
+    }, delay);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [shouldLoadExtResources, activeQuery]);
+
   // Build flat grouped list of real concrete resources & commands
   const paletteItems = useMemo<PaletteItem[]>(() => {
     if (!paletteMode) return [];
@@ -510,6 +555,28 @@ export function AgentComposer({
       }
     }
 
+    if ((isAll || activeTab === "note") && quickNotes.length > 0) {
+      for (const note of quickNotes.slice(0, isAll ? 3 : 10)) {
+        out.push({
+          kind: "note",
+          key: `note:${note.uid}`,
+          group: "笔记",
+          note,
+        });
+      }
+    }
+
+    if ((isAll || activeTab === "clipboard") && quickClipboard.length > 0) {
+      for (const clip of quickClipboard.slice(0, isAll ? 3 : 10)) {
+        out.push({
+          kind: "clipboard",
+          key: `clip:${clip.id}`,
+          group: "最近剪贴板",
+          clip,
+        });
+      }
+    }
+
     if ((isAll || activeTab === "skill") && availableSkills.length > 0) {
       const skills = availableSkills
         .map((skill) => ({ skill, rank: matchSkillQuery(skill, q) }))
@@ -568,6 +635,8 @@ export function AgentComposer({
     onSearchWorkspaceFiles,
     workspaceFiles,
     mentionDocuments,
+    quickNotes,
+    quickClipboard,
     pending,
     picking,
     draft.attachments.length,
@@ -776,6 +845,41 @@ export function AgentComposer({
         };
       });
       focusCaret(nextCaret);
+      return;
+    }
+
+    if (item.kind === "note") {
+      const noteBlock = `【笔记：${item.note.title}】\n${item.note.text.slice(0, 4_000)}\n`;
+      const { nextText, nextCaret } = applyTextInsertion(noteBlock);
+      setCaret(nextCaret);
+      onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+      focusCaret(nextCaret);
+      return;
+    }
+
+    if (item.kind === "clipboard") {
+      if (item.clip.kind === "text" && item.clip.text) {
+        const { nextText, nextCaret } = applyTextInsertion(`${item.clip.text}\n`);
+        setCaret(nextCaret);
+        onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+        focusCaret(nextCaret);
+        return;
+      }
+      if (item.clip.kind === "image") {
+        const { nextText, nextCaret } = applyTextInsertion("");
+        setCaret(nextCaret);
+        onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+        void invoke<string>("quick_read_clipboard_image", { recordId: item.clip.id })
+          .then((base64) => {
+            const bin = atob(base64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+            const file = new File([bytes], `clipboard-${item.clip.id.slice(0, 6)}.png`, { type: "image/png" });
+            addFiles([file]);
+          })
+          .catch(() => setError("无法读取剪贴板图片记录。"));
+        focusCaret(nextCaret);
+      }
     }
   };
 
@@ -867,6 +971,8 @@ export function AgentComposer({
       ? [
           { id: "all", label: "全部" },
           { id: "file", label: "文件" },
+          ...(quickClipboard.length > 0 ? [{ id: "clipboard" as const, label: "剪贴板" }] : []),
+          ...(quickNotes.length > 0 ? [{ id: "note" as const, label: "笔记" }] : []),
           ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: "伙伴" }] : []),
           ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: "技能" }] : []),
           ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: "文档" }] : []),
@@ -877,6 +983,8 @@ export function AgentComposer({
             { id: "all", label: "全部" },
             ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: "伙伴" }] : []),
             ...(onSearchWorkspaceFiles ? [{ id: "file" as const, label: "文件" }] : []),
+            ...(quickNotes.length > 0 ? [{ id: "note" as const, label: "笔记" }] : []),
+            ...(quickClipboard.length > 0 ? [{ id: "clipboard" as const, label: "剪贴板" }] : []),
             ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: "文档" }] : []),
             ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: "技能" }] : []),
           ]
@@ -1210,6 +1318,46 @@ export function AgentComposer({
                             <span className="agent-cmd-tag">
                               {item.doc.kind === "plan" ? "计划" : "文档"}
                             </span>
+                          </>
+                        )}
+
+                        {item.kind === "note" && (
+                          <>
+                            <span className="agent-cmd-glyph" data-kind="doc" aria-hidden="true">
+                              <DocGlyph isPlan={false} />
+                            </span>
+                            <span className="agent-cmd-copy">
+                              <span className="agent-cmd-title-row">
+                                <span className="agent-cmd-name">{item.note.title}</span>
+                              </span>
+                              <span className="agent-cmd-sub">
+                                {item.note.text.replace(/\s+/g, " ").trim().slice(0, 72)}
+                              </span>
+                            </span>
+                            <span className="agent-cmd-tag">笔记</span>
+                          </>
+                        )}
+
+                        {item.kind === "clipboard" && (
+                          <>
+                            <span className="agent-cmd-glyph" data-kind="file" aria-hidden="true">
+                              {item.clip.kind === "image" ? "🖼" : "📋"}
+                            </span>
+                            <span className="agent-cmd-copy">
+                              <span className="agent-cmd-title-row">
+                                <span className="agent-cmd-name">
+                                  {item.clip.kind === "image"
+                                    ? `剪贴板图片${item.clip.width && item.clip.height ? ` (${item.clip.width}×${item.clip.height})` : ""}`
+                                    : (item.clip.text?.replace(/\s+/g, " ").trim().slice(0, 48) || "剪贴板文本")}
+                                </span>
+                              </span>
+                              {item.clip.kind === "text" && item.clip.text && (
+                                <span className="agent-cmd-sub">
+                                  {item.clip.text.replace(/\s+/g, " ").trim().slice(0, 80)}
+                                </span>
+                              )}
+                            </span>
+                            <span className="agent-cmd-tag">剪贴板</span>
                           </>
                         )}
                       </button>

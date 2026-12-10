@@ -608,3 +608,232 @@
   background: rgba(239, 68, 68, 0.14);
   color: #ef4444;
 }
+
+/* ── Inline Approvals & Drop-to-Act Feed on Desktop Pet ──────────────────── */
+
+.dp-pet-stage[data-drag-over] {
+  transform: scale(1.08);
+  filter: drop-shadow(0 0 12px rgba(37, 99, 235, 0.52));
+  transition: transform 150ms ease, filter 150ms ease;
+}
+
+.dp-drag-badge {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
+  pointer-events: none;
+  z-index: 12;
+}
+
+.dp-mini-notice {
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: rgba(5, 150, 105, 0.12);
+  color: #059669;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.dp-drop-card,
+.dp-approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  border: 1px solid rgba(20, 20, 19, 0.1);
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.dp-drop-card {
+  border-color: rgba(37, 99, 235, 0.32);
+  background: rgba(37, 99, 235, 0.06);
+}
+
+.dp-drop-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dp-drop-card-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #2563eb;
+}
+
+.dp-drop-clear-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 4px;
+}
+
+.dp-drop-clear-btn:hover {
+  opacity: 1;
+}
+
+.dp-drop-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dp-drop-file-pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(20, 20, 19, 0.06);
+}
+
+.dp-drop-text-excerpt {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: rgba(23, 24, 28, 0.8);
+  word-break: break-word;
+}
+
+.dp-approval-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.dp-approval-head .dp-status-dot {
+  margin-top: 5px;
+}
+
+.dp-approval-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dp-approval-copy strong {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.dp-approval-copy span {
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(23, 24, 28, 0.62);
+}
+
+.dp-drop-actions,
+.dp-approval-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dp-inline-btn {
+  appearance: none;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(20, 20, 19, 0.14);
+  background: rgba(255, 255, 255, 0.9);
+  color: #17181c;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, opacity 110ms ease;
+}
+
+.dp-inline-btn:hover:not(:disabled) {
+  background: rgba(20, 20, 19, 0.06);
+}
+
+.dp-inline-btn.is-primary {
+  border-color: transparent;
+  background: #17181c;
+  color: #ffffff;
+}
+
+.dp-inline-btn.is-primary:hover:not(:disabled) {
+  background: #2c2e35;
+}
+
+.dp-inline-btn.is-danger {
+  border-color: rgba(220, 38, 38, 0.28);
+  background: rgba(220, 38, 38, 0.08);
+  color: #dc2626;
+}
+
+.dp-inline-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dp-inline-link {
+  margin-left: auto;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: rgba(23, 24, 28, 0.56);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.dp-inline-link:hover {
+  color: #17181c;
+}
+
+@media (prefers-color-scheme: dark) {
+  .dp-approval-card {
+    border-color: rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .dp-drop-card {
+    border-color: rgba(96, 165, 250, 0.36);
+    background: rgba(37, 99, 235, 0.14);
+  }
+  .dp-drop-card-title {
+    color: #93c5fd;
+  }
+  .dp-drop-file-pill {
+    background: rgba(255, 255, 255, 0.1);
+  }
+  .dp-drop-text-excerpt,
+  .dp-approval-copy span,
+  .dp-inline-link {
+    color: rgba(242, 242, 245, 0.68);
+  }
+  .dp-inline-btn {
+    border-color: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.08);
+    color: #f2f2f5;
+  }
+  .dp-inline-btn.is-primary {
+    background: #f2f2f5;
+    color: #17181c;
+  }
+  .dp-inline-btn.is-danger {
+    color: #f87171;
+  }
+}

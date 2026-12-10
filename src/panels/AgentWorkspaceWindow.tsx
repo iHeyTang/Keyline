@@ -379,6 +379,7 @@ export function AgentWorkspaceWindow({
   const [sidebarTaskOpenSeq, setSidebarTaskOpenSeq] = useState(0);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [savedNoteMsgId, setSavedNoteMsgId] = useState<string | null>(null);
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(false);
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
@@ -1175,6 +1176,27 @@ export function AgentWorkspaceWindow({
     }
     const rendered = applyPlaybookVariables(template, {}, trimmed);
     void runRenderedPlaybook(rendered, playbook.defaultMode === "task" ? "task" : "chat", playbook);
+  };
+
+  const handleSaveMessageToNote = async (id: string, text: string, fallbackTitle?: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    try {
+      const titleLine = clean.split(/\r?\n/).find((l) => l.trim())?.replace(/^[#>*\-\d.\s]+/, "").trim() || fallbackTitle || "对话笔记";
+      await invoke("quick_save_note", {
+        title: titleLine.slice(0, 48),
+        text: clean,
+        tags: ["Keyline"],
+        image: null,
+      });
+      setSavedNoteMsgId(id);
+      showDotWhisper("已存入「笔记」");
+      window.setTimeout(() => {
+        setSavedNoteMsgId((curr) => (curr === id ? null : curr));
+      }, 1800);
+    } catch (failure) {
+      setError(errorText(failure));
+    }
   };
 
   const openSavePlaybookEditor = (title: string, promptTemplate: string, agentId?: string, defaultMode: QuickActionRunMode = "chat") => {
@@ -3039,6 +3061,19 @@ export function AgentWorkspaceWindow({
                                           >
                                             <CopyActionIcon copied={copiedMsgId === msg.id} />
                                           </button>
+                                          <button
+                                            type="button"
+                                            className="pp-msg-action-btn pp-msg-icon-btn"
+                                            data-copied={savedNoteMsgId === msg.id || undefined}
+                                            aria-label={savedNoteMsgId === msg.id ? "已存入笔记" : "存入笔记"}
+                                            title={savedNoteMsgId === msg.id ? "已存入笔记" : "一键存入「笔记」"}
+                                            onClick={() => { void handleSaveMessageToNote(msg.id, msg.text, runAgent?.name); }}
+                                          >
+                                            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                              <path d="M3.5 2.4h6.3l2.7 2.7v8.5a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1Z" />
+                                              <path d="M5.5 8h5M5.5 10.7h3.5" />
+                                            </svg>
+                                          </button>
                                         </div>
                                         <div className="pp-msg-meta">
                                           <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
@@ -3565,6 +3600,28 @@ export function AgentWorkspaceWindow({
         onSelectSchedule={() => {
           setXrayMatterId(null);
           setSection("tasks");
+        }}
+        onSelectMessage={(hit) => {
+          setSection("chat");
+          setPartnerConfigMode(null);
+          setXrayMatterId(null);
+          const targetAgent = hit.agentId ? agentsById.get(hit.agentId) : undefined;
+          if (hit.channelId) {
+            setChannelId(hit.channelId);
+          } else if (targetAgent) {
+            void ensureDirectChannel(targetAgent);
+          }
+        }}
+        onSelectMemory={(hit) => {
+          setSection("chat");
+          setPartnerConfigMode(null);
+          setXrayMatterId(null);
+          if (hit.scope.startsWith("agent:")) {
+            const targetAgent = agentsById.get(hit.scope.slice(6));
+            if (targetAgent) void ensureDirectChannel(targetAgent);
+          }
+          setWorkspaceSidebarTab("memory");
+          setDocSidebarVisible(true);
         }}
         onNewTask={() => openNewTaskModal()}
         onNewPartner={() => openCreatePartner()}

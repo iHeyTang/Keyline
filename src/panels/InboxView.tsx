@@ -95,6 +95,7 @@ export function InboxView({
   const [selectedId, setSelectedId] = useState<string>("");
   const [dismissing, setDismissing] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [savedNoteId, setSavedNoteId] = useState<string | null>(null);
   const [previewArtifact, setPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [extraArtifactsByMatter, setExtraArtifactsByMatter] = useState<Record<string, Artifact[]>>({});
 
@@ -210,6 +211,21 @@ export function InboxView({
         setCopiedId((curr) => (curr === id ? null : curr));
       }, 1500);
     } catch { /* ignore clipboard errors */ }
+  };
+
+  const handleSaveReportToNote = async (id: string, title: string, text: string) => {
+    try {
+      await invoke("quick_save_note", {
+        title: title.slice(0, 48),
+        text,
+        tags: ["Keyline", "交付"],
+        image: null,
+      });
+      setSavedNoteId(id);
+      window.setTimeout(() => {
+        setSavedNoteId((curr) => (curr === id ? null : curr));
+      }, 1800);
+    } catch { /* non-fatal */ }
   };
 
   const handleDismiss = async (itemId: string) => {
@@ -646,6 +662,14 @@ export function InboxView({
                         : "已标记已阅归档"}
                     </span>
                     <div className="pp-inbox-action-btns">
+                      {reportMarkdown.trim() && (
+                        <Button
+                          variant="glass"
+                          onClick={() => { void handleSaveReportToNote(selected.id, matter.task.title, reportMarkdown); }}
+                        >
+                          {savedNoteId === selected.id ? "已存笔记" : "存入笔记"}
+                        </Button>
+                      )}
                       {isPending && (
                         <Button
                           variant="glass"
