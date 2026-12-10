@@ -965,91 +965,135 @@ export class ConnectorManager {
       if (!shouldWake) continue;
 
       const activeEndpoint = endpoint;
+      const shouldShowTyping = binding.scope.typingReaction !== false && Boolean(event.externalMessageId);
+      const typingHandlePromise = shouldShowTyping
+        ? this.startTypingIndicator(activeEndpoint, event.externalChatId, event.externalMessageId!)
+        : null;
       await this.enqueueChannelTask(channelLink.channelId, async () => {
-        if (this.closed) return;
-        const outcome = await this.deps.onTriggerPartnerTurn({
-          channelId: channelLink.channelId,
-          agentId: binding.agentId,
-          binding,
-          endpoint: activeEndpoint,
-          channelLink,
-          event: { ...event, sourceKind: effectiveSourceKind },
-          eventRecord: record,
-          relayContext,
-          sameGroupPeers,
-          ...(recentGroupEvents.length > 0 ? { recentGroupEvents } : {}),
-          ...(smartJudgeReason ? { smartJudgeReason } : {}),
-        });
-
-        this.store.markEventHandled(record.id);
-
-        const replyText = outcome?.replyText?.trim();
-        if (!replyText || outcome?.alreadySentExternally) return;
-
-        // Re-read binding so mid-turn outboundPolicy updates (e.g. approve_and_auto_send) take effect immediately
-        const latestBinding = this.store.getBinding(binding.id) ?? binding;
-
-        // 9. Outbound Policy Gate (read_only / require_approval / auto_in_allowlist)
-        // Owner 1:1 DM replies directly unless explicitly set to read_only;
-        // outbound approval applies only to non-owner destinations and is governed solely by outboundPolicy.
-        if (latestBinding.outboundPolicy === "read_only") return;
-
-        const isOwnerDm = effectiveSourceKind === "owner_dm";
-        const needsApproval = !isOwnerDm && latestBinding.outboundPolicy === "require_approval";
-
-        if (needsApproval) {
-          await this.deps.onRequestExternalSendApproval({
+        try {
+          if (this.closed) return;
+          const outcome = await this.deps.onTriggerPartnerTurn({
             channelId: channelLink.channelId,
-            agentId: latestBinding.agentId,
-            title: `确认发送${platformDisplayName(event.platform)}回复：${channelLink.externalTitle}`,
-            summary: replyText.slice(0, 500),
-            detail: {
-              endpointId: activeEndpoint.id,
-              bindingId: latestBinding.id,
-              channelLinkId: channelLink.id,
-              platform: event.platform,
-              externalChatId: event.externalChatId,
-              externalThreadId: event.externalThreadId,
-              replyToMessageId: event.externalMessageId,
-              sourceKind: effectiveSourceKind,
-              replyContext: event.replyContext ?? {},
-              text: replyText,
-              eventRecordId: record.id,
-            },
+            agentId: binding.agentId,
+            binding,
+            endpoint: activeEndpoint,
+            channelLink,
+            event: { ...event, sourceKind: effectiveSourceKind },
+            eventRecord: record,
+            relayContext,
+            sameGroupPeers,
+            ...(recentGroupEvents.length > 0 ? { recentGroupEvents } : {}),
+            ...(smartJudgeReason ? { smartJudgeReason } : {}),
           });
-        } else {
-          try {
-            await this.sendViaEndpoint(
-              activeEndpoint.id,
-              {
+
+          this.store.markEventHandled(record.id);
+
+          const replyText = outcome?.replyText?.trim();
+          if (!replyText || outcome?.alreadySentExternally) return;
+
+          // Re-read binding so mid-turn outboundPolicy updates (e.g. approve_and_auto_send) take effect immediately
+          const latestBinding = this.store.getBinding(binding.id) ?? binding;
+
+          // 9. Outbound Policy Gate (read_only / require_approval / auto_in_allowlist)
+          // Owner 1:1 DM replies directly unless explicitly set to read_only;
+          // outbound approval applies only to non-owner destinations and is governed solely by outboundPolicy.
+          if (latestBinding.outboundPolicy === "read_only") return;
+
+          const isOwnerDm = effectiveSourceKind === "owner_dm";
+          const needsApproval = !isOwnerDm && latestBinding.outboundPolicy === "require_approval";
+
+          if (needsApproval) {
+            await this.deps.onRequestExternalSendApproval({
+              channelId: channelLink.channelId,
+              agentId: latestBinding.agentId,
+              title: `确认发送${platformDisplayName(event.platform)}回复：${channelLink.externalTitle}`,
+              summary: replyText.slice(0, 500),
+              detail: {
+                endpointId: activeEndpoint.id,
+                bindingId: latestBinding.id,
+                channelLinkId: channelLink.id,
+                platform: event.platform,
                 externalChatId: event.externalChatId,
                 externalThreadId: event.externalThreadId,
                 replyToMessageId: event.externalMessageId,
                 sourceKind: effectiveSourceKind,
-                replyContext: event.replyContext,
+                replyContext: event.replyContext ?? {},
+                text: replyText,
+                eventRecordId: record.id,
               },
-              { text: replyText, format: "markdown" },
-            );
-          } catch (err) {
-            const errMsg = err instanceof Error ? err.message : String(err);
-            console.error(`[connectors] outbound send failed (${activeEndpoint.id}):`, err);
-            this.deps.onNotifyUser?.({
-              kind: "connector_alert",
-              agentId: latestBinding.agentId,
-              endpointId: activeEndpoint.id,
-              platform: event.platform,
-              channelId: channelLink.channelId,
-              title: `${this.deps.getAgentName(latestBinding.agentId)} · ${platformDisplayName(event.platform)}发送失败`,
-              body: errMsg,
-              urgency: "P0",
             });
-            throw err;
+          } else {
+            try {
+              await this.sendViaEndpoint(
+                activeEndpoint.id,
+                {
+                  externalChatId: event.externalChatId,
+                  externalThreadId: event.externalThreadId,
+                  replyToMessageId: event.externalMessageId,
+                  sourceKind: effectiveSourceKind,
+                  replyContext: event.replyContext,
+                },
+                { text: replyText, format: "markdown" },
+              );
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              console.error(`[connectors] outbound send failed (${activeEndpoint.id}):`, err);
+              this.deps.onNotifyUser?.({
+                kind: "connector_alert",
+                agentId: latestBinding.agentId,
+                endpointId: activeEndpoint.id,
+                platform: event.platform,
+                channelId: channelLink.channelId,
+                title: `${this.deps.getAgentName(latestBinding.agentId)} · ${platformDisplayName(event.platform)}发送失败`,
+                body: errMsg,
+                urgency: "P0",
+              });
+              throw err;
+            }
+          }
+        } finally {
+          if (typingHandlePromise) {
+            const handle = await typingHandlePromise;
+            if (handle) {
+              await this.clearTypingIndicator(activeEndpoint, event.externalChatId, event.externalMessageId!, handle);
+            }
           }
         }
       });
     }
 
     return anyInserted;
+  }
+
+  private async startTypingIndicator(
+    endpoint: PlatformEndpoint,
+    externalChatId: string,
+    externalMessageId: string,
+  ): Promise<string | null> {
+    const plugin = this.plugins.get(endpoint.platform);
+    if (!plugin?.beginTypingIndicator) return null;
+    try {
+      const ctx = await this.buildPluginContext(endpoint);
+      return await plugin.beginTypingIndicator(ctx, { externalChatId, externalMessageId });
+    } catch {
+      return null;
+    }
+  }
+
+  private async clearTypingIndicator(
+    endpoint: PlatformEndpoint,
+    externalChatId: string,
+    externalMessageId: string,
+    handle: string,
+  ): Promise<void> {
+    const plugin = this.plugins.get(endpoint.platform);
+    if (!plugin?.endTypingIndicator) return;
+    try {
+      const ctx = await this.buildPluginContext(endpoint);
+      await plugin.endTypingIndicator(ctx, { externalChatId, externalMessageId, handle });
+    } catch {
+      // Best-effort cleanup
+    }
   }
 
   /** Returns other Keyline partners currently sharing the same external group chat. */

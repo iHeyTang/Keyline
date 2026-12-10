@@ -1601,4 +1601,217 @@ describe("Partner Multi-Platform Connectors", () => {
       store.close();
     }
   });
+
+  it("attaches Feishu Typing reaction when starting work, clears it on finish or error, and respects typingReaction=false", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const secrets = new Map();
+    const apiEvents = [];
+    let reactionCounter = 0;
+    let shouldFailTurn = false;
+
+    const mockServer = await startMockServer(async (req, res, bodyText) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, tenant_access_token: "t-typing", expire: 7200 }));
+        return;
+      }
+      const addReactionMatch = url.pathname.match(/^\/open-apis\/im\/v1\/messages\/([^/]+)\/reactions$/);
+      if (req.method === "POST" && addReactionMatch) {
+        reactionCounter += 1;
+        const parsed = JSON.parse(bodyText);
+        const reactionId = `react_typing_${reactionCounter}`;
+        apiEvents.push({
+          op: "add_reaction",
+          messageId: decodeURIComponent(addReactionMatch[1]),
+          emojiType: parsed?.reaction_type?.emoji_type,
+          reactionId,
+        });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, data: { reaction_id: reactionId } }));
+        return;
+      }
+      const delReactionMatch = url.pathname.match(/^\/open-apis\/im\/v1\/messages\/([^/]+)\/reactions\/([^/]+)$/);
+      if (req.method === "DELETE" && delReactionMatch) {
+        apiEvents.push({
+          op: "delete_reaction",
+          messageId: decodeURIComponent(delReactionMatch[1]),
+          reactionId: decodeURIComponent(delReactionMatch[2]),
+        });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, data: {} }));
+        return;
+      }
+      if (req.method === "POST" && /^\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
+        apiEvents.push({ op: "send_reply", pathname: url.pathname });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, data: { message_id: "om_reply_typing" } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: (id) => store.workspace.getAgent(id).name,
+      getAgentOrgId: (id) => store.workspace.getAgent(id).orgId,
+      ensureChannelRecord: (input) => {
+        try {
+          store.workspace.getChannel(input.id);
+        } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            orgId: input.orgId,
+            kind: "direct",
+            title: input.title,
+            description: input.description,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      hostSecretGet: async (k) => secrets.get(k) ?? null,
+      hostSecretSet: async (k, v) => { secrets.set(k, v); },
+      hostSecretDelete: async (k) => { secrets.delete(k); },
+      onTriggerPartnerTurn: async (payload) => {
+        // Brief pause so concurrent add_reaction completes before reply
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (shouldFailTurn) throw new Error("simulated turn error");
+        return { replyText: `完成：${payload.event.text}` };
+      },
+      onRequestExternalSendApproval: async () => {},
+    });
+
+    try {
+      const org = store.workspace.upsertOrganization({ name: "Typing Org" });
+      const agent = store.workspace.upsertAgent({
+        orgId: org.id,
+        name: "飞书助理",
+        description: "测试敲键盘状态",
+      });
+
+      // Default config: typingReaction defaults to true
+      const conn = await manager.upsertPartnerConnector({
+        agentId: agent.id,
+        platform: "feishu",
+        identityKind: "bot",
+        label: "飞书机器人",
+        enabled: false,
+        externalAppId: "cli_typing",
+        config: { domain: mockServer.baseUrl, ownerOpenIds: ["ou_owner_t"] },
+        secrets: { appId: "cli_typing", appSecret: "sec_typing" },
+        modes: ["interactive"],
+        scope: { allowDm: true, dmPolicy: "open", groupPolicy: "mention_only" },
+        outboundPolicy: "auto_in_allowlist",
+      });
+      store.connectors.setBindingEnabled(conn.binding.id, true);
+      store.connectors.updateEndpointIdentity(conn.endpoint.id, { externalActorId: "ou_bot_t" });
+      assert.equal(conn.binding.scope.typingReaction, true, "typingReaction should default to true");
+
+      // 1. Normal owner DM -> add Typing reaction, send reply, then delete Typing reaction
+      const dmEvent = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_t", {
+        header: { event_id: "ev_type_1", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_owner_t" }, sender_type: "user" },
+          message: {
+            message_id: "om_typing_1",
+            chat_id: "oc_dm_t",
+            chat_type: "p2p",
+            message_type: "text",
+            content: JSON.stringify({ text: "帮我总结一下今天进展" }),
+          },
+        },
+      });
+      await manager.handleInboundEvent(dmEvent);
+      assert.deepEqual(
+        apiEvents.map((e) => e.op),
+        ["add_reaction", "send_reply", "delete_reaction"],
+      );
+      assert.equal(apiEvents[0].messageId, "om_typing_1");
+      assert.equal(apiEvents[0].emojiType, "Typing");
+      assert.equal(apiEvents[2].messageId, "om_typing_1");
+      assert.equal(apiEvents[2].reactionId, apiEvents[0].reactionId);
+
+      // 2. Non-@ group message in mention_only mode -> partner does not wake -> zero reaction calls
+      const countBeforeIgnored = apiEvents.length;
+      const ignoredGroup = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_t", {
+        header: { event_id: "ev_type_ignored", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_owner_t" }, sender_type: "user" },
+          message: {
+            message_id: "om_typing_ignored",
+            chat_id: "oc_group_t",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "只是随便聊聊" }),
+          },
+        },
+      });
+      await manager.handleInboundEvent({ ...ignoredGroup, externalTitle: "测试群" });
+      assert.equal(apiEvents.length, countBeforeIgnored, "Ignored group message must not add Typing reaction");
+
+      // 3. Turn error -> Typing reaction is STILL cleaned up in finally!
+      shouldFailTurn = true;
+      const errEvent = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_t", {
+        header: { event_id: "ev_type_err", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_owner_t" }, sender_type: "user" },
+          message: {
+            message_id: "om_typing_err",
+            chat_id: "oc_dm_t",
+            chat_type: "p2p",
+            message_type: "text",
+            content: JSON.stringify({ text: "触发错误测试" }),
+          },
+        },
+      });
+      await assert.rejects(() => manager.handleInboundEvent(errEvent), /simulated turn error/);
+      const errOps = apiEvents.slice(countBeforeIgnored);
+      assert.deepEqual(errOps.map((e) => e.op), ["add_reaction", "delete_reaction"]);
+      assert.equal(errOps[1].messageId, "om_typing_err");
+      assert.equal(errOps[1].reactionId, errOps[0].reactionId);
+
+      // 4. Disable typingReaction in config -> zero reaction API calls
+      shouldFailTurn = false;
+      await manager.upsertPartnerConnector({
+        endpointId: conn.endpoint.id,
+        agentId: agent.id,
+        platform: "feishu",
+        identityKind: "bot",
+        label: "飞书机器人",
+        enabled: false,
+        externalAppId: "cli_typing",
+        config: { domain: mockServer.baseUrl, ownerOpenIds: ["ou_owner_t"] },
+        modes: ["interactive"],
+        scope: { allowDm: true, dmPolicy: "open", groupPolicy: "mention_only", typingReaction: false },
+        outboundPolicy: "auto_in_allowlist",
+      });
+      store.connectors.setBindingEnabled(conn.binding.id, true);
+
+      const countBeforeDisabled = apiEvents.length;
+      const dmDisabled = parseFeishuReceiveEvent(conn.endpoint.id, "ou_bot_t", {
+        header: { event_id: "ev_type_off", event_type: "im.message.receive_v1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_owner_t" }, sender_type: "user" },
+          message: {
+            message_id: "om_typing_off",
+            chat_id: "oc_dm_t",
+            chat_type: "p2p",
+            message_type: "text",
+            content: JSON.stringify({ text: "关闭敲键盘后测试" }),
+          },
+        },
+      });
+      await manager.handleInboundEvent(dmDisabled);
+      const offOps = apiEvents.slice(countBeforeDisabled);
+      assert.deepEqual(offOps.map((e) => e.op), ["send_reply"]);
+    } finally {
+      manager.close();
+      store.close();
+      await mockServer.close();
+    }
+  });
 });

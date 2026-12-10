@@ -25,6 +25,11 @@ export interface ConnectorScopePolicy {
    * - `smart_judge`: always reply on @mention; evaluate non-@ messages to decide whether to reply
    */
   groupReplyMode?: ConnectorGroupReplyMode;
+  /**
+   * When enabled (default: true), attach a transient "Typing" (正在敲键盘) reaction
+   * to the inbound message while the partner is working, then clear it upon completion.
+   */
+  typingReaction?: boolean;
   allowChatIds?: string[];
   muteChatIds?: string[];
   subreddits?: string[];
@@ -330,12 +335,22 @@ export interface ConnectorPlugin {
     ctx: ConnectorPluginContext,
     externalChatId: string,
   ): Promise<string | undefined>;
+  beginTypingIndicator?(
+    ctx: ConnectorPluginContext,
+    target: { externalChatId: string; externalMessageId: string },
+  ): Promise<string | null>;
+  endTypingIndicator?(
+    ctx: ConnectorPluginContext,
+    target: { externalChatId: string; externalMessageId: string; handle: string },
+  ): Promise<void>;
 }
 
 export const DEFAULT_SCOPE_POLICY: ConnectorScopePolicy = {
   allowDm: true,
   dmPolicy: "owner_only",
   groupPolicy: "mention_only",
+  groupReplyMode: "mention_only",
+  typingReaction: true,
   pollIntervalSec: 120,
 };
 
@@ -403,6 +418,7 @@ export function normalizeScopePolicy(input?: Partial<ConnectorScopePolicy>): Con
     ...(cleanList(input?.allowSenderIds)?.length ? { allowSenderIds: cleanList(input?.allowSenderIds) } : {}),
     groupPolicy,
     groupReplyMode,
+    typingReaction: input?.typingReaction ?? DEFAULT_SCOPE_POLICY.typingReaction,
     ...(cleanList(input?.allowChatIds)?.length ? { allowChatIds: cleanList(input?.allowChatIds) } : {}),
     ...(cleanList(input?.muteChatIds)?.length ? { muteChatIds: cleanList(input?.muteChatIds) } : {}),
     ...(cleanList(input?.subreddits)?.length ? { subreddits: cleanList(input?.subreddits) } : {}),
