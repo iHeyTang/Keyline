@@ -769,7 +769,7 @@ export function DesktopPetWindow() {
         : kind === "summarize"
           ? "请提炼以下内容的核心要点、关键信息与可行动结论："
           : kind === "translate"
-            ? "请将以下内容进行自然地道的中英互译（中文译英文，外语译中文）："
+            ? "请自动识别以下内容的语种，默认将其翻译为自然、准确、流畅的简体中文（除非明确指定其他目标语言）："
             : "请分析处理以下内容并交付清晰结论：";
       const body = droppedFeed.text ? `${prefix}\n\n${droppedFeed.text}` : prefix;
       const titleSource = customInstruction?.trim()

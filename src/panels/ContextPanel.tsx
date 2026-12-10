@@ -55,7 +55,7 @@ function quickTweakSuggestions(action: InlineContextQuickAction): readonly strin
     return ["给完整代码", "再简短点", "补充排查步骤"];
   }
   if (action.id === "translate" || action.id === "translate_image") {
-    return ["更地道口语", "更正式书面", "对照原句"];
+    return ["翻成英文", "更地道口语", "对照原句"];
   }
   if (action.id === "ocr_image") {
     return ["整理成表格", "提炼要点", "翻译成中文"];

@@ -32,7 +32,7 @@ const ACTION_DEFS: Record<
   Exclude<InlineContextActionId, `playbook:${string}`>,
   InlineContextQuickAction
 > = {
-  translate: { id: "translate", label: "中英互译", replaceable: true, kind: "inline_ai" },
+  translate: { id: "translate", label: "译为中文", replaceable: true, kind: "inline_ai" },
   polish: { id: "polish", label: "润色表达", replaceable: true, kind: "inline_ai" },
   summarize: { id: "summarize", label: "提炼要点", replaceable: false, kind: "inline_ai" },
   explain_error: { id: "explain_error", label: "解释报错", replaceable: false, kind: "inline_ai" },
