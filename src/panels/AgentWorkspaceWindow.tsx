@@ -293,6 +293,7 @@ export function AgentWorkspaceWindow({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const taskComposerRef = useRef<HTMLTextAreaElement>(null);
   const taskModalBackdropDownRef = useRef(false);
+  const taskModalCloseTimerRef = useRef<number | null>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const chatMenuRef = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(true);
@@ -321,6 +322,7 @@ export function AgentWorkspaceWindow({
   const [taskDraft, setTaskDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [taskAssigneeId, setTaskAssigneeId] = useState("");
   const [submittingTask, setSubmittingTask] = useState(false);
+  const [taskModalClosing, setTaskModalClosing] = useState(false);
 
   // Schedule form state
   const [schedTitle, setSchedTitle] = useState("");
@@ -947,7 +949,7 @@ export function AgentWorkspaceWindow({
   );
 
   useLayoutEffect(() => {
-    if (modal === "task") {
+    if (modal === "task" && !taskModalClosing) {
       requestAnimationFrame(() => {
         const el = taskComposerRef.current;
         if (!el) return;
@@ -956,7 +958,14 @@ export function AgentWorkspaceWindow({
         el.setSelectionRange(end, end);
       });
     }
-  }, [modal]);
+  }, [modal, taskModalClosing]);
+
+  useEffect(() => () => {
+    if (taskModalCloseTimerRef.current !== null) {
+      window.clearTimeout(taskModalCloseTimerRef.current);
+      taskModalCloseTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if ((section !== "chat" || partnerConfigMode !== null) && modal !== "task") return;
@@ -1373,7 +1382,32 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode({ mode: "create" });
   };
 
+  const closeNewTaskModal = useCallback(() => {
+    if (submittingTask || taskModalClosing) return;
+    if (taskModalCloseTimerRef.current !== null) {
+      window.clearTimeout(taskModalCloseTimerRef.current);
+      taskModalCloseTimerRef.current = null;
+    }
+    const reducedMotion = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      setModal((current) => (current === "task" ? null : current));
+      return;
+    }
+    setTaskModalClosing(true);
+    taskModalCloseTimerRef.current = window.setTimeout(() => {
+      taskModalCloseTimerRef.current = null;
+      setModal((current) => (current === "task" ? null : current));
+      setTaskModalClosing(false);
+    }, 155);
+  }, [submittingTask, taskModalClosing]);
+
   const openNewTaskModal = (assigneeId?: string, initialText?: string) => {
+    if (taskModalCloseTimerRef.current !== null) {
+      window.clearTimeout(taskModalCloseTimerRef.current);
+      taskModalCloseTimerRef.current = null;
+    }
+    setTaskModalClosing(false);
     if (typeof initialText === "string" && initialText.trim().length > 0) {
       setTaskDraft((current) => ({
         ...current,
@@ -1541,6 +1575,11 @@ export function AgentWorkspaceWindow({
         ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
         ...(selectedTaskAssignee?.id ? { ownerAgentId: selectedTaskAssignee.id } : {}),
       });
+      if (taskModalCloseTimerRef.current !== null) {
+        window.clearTimeout(taskModalCloseTimerRef.current);
+        taskModalCloseTimerRef.current = null;
+      }
+      setTaskModalClosing(false);
       setTaskDraft(emptyAgentDraft());
       setTaskAssigneeId("");
       setModal(null);
@@ -2954,16 +2993,17 @@ export function AgentWorkspaceWindow({
         <Modal
           open
           className="pp-quick-task-modal"
+          data-state={taskModalClosing ? "closing" : "open"}
           title="新建任务"
-          onCancel={() => { if (!submittingTask) setModal(null); }}
+          onCancel={closeNewTaskModal}
           onPointerDown={(event) => {
             taskModalBackdropDownRef.current = event.target === event.currentTarget;
           }}
           onClick={(event) => {
             const clickedBackdrop = taskModalBackdropDownRef.current && event.target === event.currentTarget;
             taskModalBackdropDownRef.current = false;
-            if (clickedBackdrop && !submittingTask) {
-              setModal(null);
+            if (clickedBackdrop) {
+              closeNewTaskModal();
             }
           }}
         >

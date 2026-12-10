@@ -2277,6 +2277,18 @@ button.pp-list-row[aria-selected="true"],
   display: block;
 }
 
+.pp-quick-task-modal.keyline-modal[open]::backdrop {
+  animation: pp-quick-task-backdrop-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pp-quick-task-modal.keyline-modal[data-state="closing"] {
+  pointer-events: none;
+}
+
+.pp-quick-task-modal.keyline-modal[data-state="closing"]::backdrop {
+  animation: pp-quick-task-backdrop-out 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
 .pp-quick-task-modal .keyline-modal-heading {
   position: absolute;
   width: 1px;
@@ -2298,6 +2310,62 @@ button.pp-list-row[aria-selected="true"],
   width: 100%;
   margin: 0;
   padding: 0;
+  transform-origin: center 45%;
+  will-change: transform, opacity;
+  animation: pp-quick-task-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.pp-quick-task-modal[data-state="closing"] .pp-task-composer {
+  animation: pp-quick-task-exit 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+@keyframes pp-quick-task-enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pp-quick-task-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.965);
+  }
+}
+
+@keyframes pp-quick-task-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pp-quick-task-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-quick-task-modal.keyline-modal[open]::backdrop,
+  .pp-quick-task-modal.keyline-modal[data-state="closing"]::backdrop,
+  .pp-quick-task-modal .pp-task-composer,
+  .pp-quick-task-modal[data-state="closing"] .pp-task-composer {
+    animation: none;
+  }
 }
 
 .pp-quick-task-modal .pp-task-composer .agent-composer-notice {
