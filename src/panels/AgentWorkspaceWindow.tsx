@@ -3216,7 +3216,7 @@ export function AgentWorkspaceWindow({
                           <div key={ag.id} className="pp-partner-tree-item">
                             <div
                               className="pp-conv-row-wrap"
-                              data-has-ext-toggle={agentExts.length > 0 ? "true" : undefined}
+                              data-has-ext-toggle={agentExts.length > 0 ? (isExtExpanded ? "expanded" : "collapsed") : undefined}
                             >
                               <button
                                 type="button"
@@ -3258,9 +3258,11 @@ export function AgentWorkspaceWindow({
                                     }));
                                   }}
                                 >
-                                  <span>{agentExts.length}</span>
-                                  <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                    <path d="m3 4.5 3 3 3-3" />
+                                  {!isExtExpanded && (
+                                    <span className="pp-partner-ext-count">{agentExts.length}</span>
+                                  )}
+                                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="m3.5 4.5 2.5 2.75 2.5-2.75" />
                                   </svg>
                                 </button>
                               )}

@@ -1788,8 +1788,12 @@ button.pp-list-row[aria-selected="true"],
   padding-right: 26px;
 }
 
-.pp-conv-row-wrap[data-has-ext-toggle="true"] > .pp-conv-row {
-  padding-right: 48px;
+.pp-conv-row-wrap[data-has-ext-toggle="expanded"] > .pp-conv-row {
+  padding-right: 32px;
+}
+
+.pp-conv-row-wrap[data-has-ext-toggle="collapsed"] > .pp-conv-row {
+  padding-right: 42px;
 }
 
 .pp-conv-row:hover {
@@ -3940,23 +3944,35 @@ button.pp-list-row[aria-selected="true"],
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  justify-content: center;
+  gap: 1px;
+  min-width: 22px;
   height: 22px;
-  padding: 0 6px;
-  border: 1px solid var(--pp-line-soft, rgba(15, 23, 42, 0.08));
-  border-radius: 999px;
-  background: var(--pp-pill-bg, rgba(15, 23, 42, 0.05));
-  color: var(--keyline-text-secondary);
-  font-size: 10.5px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pp-ink-faint);
+  font-size: 11px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+  transition: background-color 110ms ease, color 110ms ease;
 }
 
-.pp-partner-ext-toggle:hover {
-  background: var(--pp-row-hover);
+.pp-partner-ext-toggle[data-expanded] {
+  width: 22px;
+  padding: 0;
+}
+
+.pp-partner-ext-toggle:hover,
+.pp-partner-ext-toggle:focus-visible {
+  background: var(--pp-row-selected);
   color: var(--keyline-text-primary);
+}
+
+.pp-partner-ext-count {
+  line-height: 1;
 }
 
 .pp-partner-ext-toggle svg {
@@ -4221,7 +4237,6 @@ button.pp-list-row[aria-selected="true"],
     border-color: rgba(255, 255, 255, 0.1);
   }
 
-  .pp-partner-ext-toggle,
   .pp-ext-switcher-trigger,
   .pp-ext-channel-banner {
     background: rgba(255, 255, 255, 0.06);
