@@ -931,6 +931,11 @@ export class BackgroundStore {
     return finished.changes === 1;
   }
 
+  hasTaskByRequestId(requestId: string): boolean {
+    const row = this.db.prepare("SELECT 1 FROM background_tasks WHERE request_id = ? LIMIT 1").get(requestId);
+    return Boolean(row);
+  }
+
   retry(id: string, at: number) {
     this.ensureQueueCapacity();
     let targetId = id;

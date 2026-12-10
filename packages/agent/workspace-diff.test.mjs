@@ -10,6 +10,7 @@ import {
   hasMeaningfulWorkspaceChanges,
   inspectWorkspaceDiff,
 } from "./workspace-diff.ts";
+import { prepareExecutionWorkspace } from "./workspace-isolation.ts";
 
 test("inspectWorkspaceDiff detects git worktree edits, ignores .agents/skills, and applies cleanly", () => {
   const root = mkdtempSync(join(tmpdir(), "keyline-diff-test-"));
@@ -66,6 +67,71 @@ test("inspectWorkspaceDiff detects git worktree edits, ignores .agents/skills, a
     assert.equal(discarded.discarded, true);
     assert.equal(discarded.removedWorktree, true);
     assert.equal(existsSync(wtDir), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("applyWorkspaceChanges detects target conflicts and supports committing cleanly to a new Git branch", () => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-diff-conflict-"));
+  const repoDir = join(root, "repo");
+  const wtDir = join(root, "worktrees", "run-conflict");
+  try {
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(join(root, "worktrees"), { recursive: true });
+    execFileSync("git", ["-C", repoDir, "init"], { stdio: "ignore" });
+    execFileSync("git", ["-C", repoDir, "config", "user.email", "test@keyline.local"], { stdio: "ignore" });
+    execFileSync("git", ["-C", repoDir, "config", "user.name", "Keyline Test"], { stdio: "ignore" });
+    writeFileSync(join(repoDir, "app.ts"), "export const v = 1;\n", "utf8");
+    execFileSync("git", ["-C", repoDir, "add", "."], { stdio: "ignore" });
+    execFileSync("git", ["-C", repoDir, "commit", "-m", "init"], { stdio: "ignore" });
+
+    execFileSync("git", ["-C", repoDir, "worktree", "add", "--detach", wtDir, "HEAD"], { stdio: "ignore" });
+    writeFileSync(join(wtDir, "app.ts"), "export const v = 2; // agent\n", "utf8");
+
+    // Simulate user editing app.ts in original repoDir concurrently
+    writeFileSync(join(repoDir, "app.ts"), "export const v = 99; // human local edit\n", "utf8");
+
+    // Default apply refuses blind overwrite and reports conflict
+    const conflictRes = applyWorkspaceChanges(wtDir, repoDir);
+    assert.deepEqual(conflictRes.conflicts, ["app.ts"]);
+    assert.equal(conflictRes.appliedFiles.length, 0);
+    assert.match(readFileSync(join(repoDir, "app.ts"), "utf8"), /human local edit/);
+
+    // Safe new-branch commit preserves user's dirty working tree while landing agent changes on a real Git branch
+    const branchRes = applyWorkspaceChanges(wtDir, repoDir, undefined, { branchName: "feat/agent-safe" });
+    assert.equal(branchRes.branchName, "feat/agent-safe");
+    assert.ok(branchRes.commitHash);
+    assert.deepEqual(branchRes.appliedFiles, ["app.ts"]);
+    assert.match(readFileSync(join(repoDir, "app.ts"), "utf8"), /human local edit/);
+    const committedContent = execFileSync("git", ["-C", repoDir, "show", "feat/agent-safe:app.ts"], { encoding: "utf8" });
+    assert.match(committedContent, /\/\/ agent/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("prepareExecutionWorkspace snapshots small non-Git directories into isolated_dir instead of leaving empty scratch", () => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-nongit-iso-"));
+  const stateDir = join(root, "state");
+  const wsRoot = join(root, "ws");
+  const projectDir = join(root, "plain-folder");
+  try {
+    mkdirSync(join(projectDir, "notes"), { recursive: true });
+    writeFileSync(join(projectDir, "notes", "spec.md"), "# Spec\nHello\n", "utf8");
+
+    const prepared = prepareExecutionWorkspace({
+      stateDir,
+      workspaceDir: wsRoot,
+      runId: "run-snap-1",
+      policy: "isolated_dir",
+      baseCwd: projectDir,
+      briefMarkdown: "# Brief",
+      attachments: [],
+    });
+    assert.notEqual(prepared.cwd, projectDir);
+    assert.equal(existsSync(join(prepared.cwd, "notes", "spec.md")), true);
+    assert.equal(readFileSync(join(prepared.cwd, "notes", "spec.md"), "utf8"), "# Spec\nHello\n");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

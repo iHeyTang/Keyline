@@ -89,6 +89,7 @@ export interface PreparedWorkspace {
   sharedDir?: string;
   mcpConfigPath: string;
   usedWorktree: boolean;
+  isolationWarning?: string;
   cleanup(): void;
 }
 
@@ -411,9 +412,63 @@ export function prepareExecutionWorkspace(options: {
     writeWorkspaceMcpConfig(mcpConfigPath, options.mcpEndpoint);
   }
 
+const SNAPSHOT_IGNORED_DIRS = new Set([".git", "node_modules", ".worktrees", "target", "dist", ".next", ".agents", "__pycache__"]);
+const MAX_SNAPSHOT_FILES = 200;
+const MAX_SNAPSHOT_BYTES = 20 * 1024 * 1024;
+
+function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: true } | { ok: false; reason: string } {
+  let fileCount = 0;
+  let totalBytes = 0;
+  const plan: { src: string; dst: string }[] = [];
+
+  const scan = (curSrc: string, curDst: string): string | null => {
+    let entries;
+    try {
+      entries = readdirSync(curSrc, { withFileTypes: true });
+    } catch {
+      return null;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (SNAPSHOT_IGNORED_DIRS.has(entry.name)) continue;
+        const err = scan(join(curSrc, entry.name), join(curDst, entry.name));
+        if (err) return err;
+      } else if (entry.isFile()) {
+        fileCount += 1;
+        if (fileCount > MAX_SNAPSHOT_FILES) {
+          return `目录文件数超过 ${MAX_SNAPSHOT_FILES}，已直接挂载原目录执行（未复制快照）。`;
+        }
+        try {
+          const st = statSync(join(curSrc, entry.name));
+          totalBytes += st.size;
+        } catch {
+          continue;
+        }
+        if (totalBytes > MAX_SNAPSHOT_BYTES) {
+          return "目录体积超过 20 MB，已直接挂载原目录执行（未复制快照）。";
+        }
+        plan.push({ src: join(curSrc, entry.name), dst: join(curDst, entry.name) });
+      }
+    }
+    return null;
+  };
+
+  const scanErr = scan(sourceDir, destDir);
+  if (scanErr) return { ok: false, reason: scanErr };
+
+  mkdirSync(destDir, { recursive: true, mode: 0o700 });
+  for (const item of plan) {
+    mkdirSync(dirname(item.dst), { recursive: true, mode: 0o700 });
+    copyFileSync(item.src, item.dst);
+  }
+  return { ok: true };
+}
+
   const normalizedBase = options.baseCwd && existsSync(options.baseCwd) ? resolve(options.baseCwd) : undefined;
   let cwd = join(effectiveWorkspaceDir, "scratch", options.runId);
   let usedWorktree = false;
+  let isolationWarning: string | undefined;
   let cleanup = () => {};
 
   if (options.policy === "shared" && normalizedBase) {
@@ -445,11 +500,30 @@ export function prepareExecutionWorkspace(options: {
     } catch {
       mkdirSync(cwd, { recursive: true, mode: 0o700 });
     }
+  } else if (
+    (options.policy === "isolated_dir" || options.policy === "git_worktree")
+    && normalizedBase
+  ) {
+    const snap = trySnapshotNonGitDirectory(normalizedBase, cwd);
+    if (!snap.ok) {
+      cwd = normalizedBase;
+      isolationWarning = snap.reason;
+    }
   } else {
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
   }
 
-  return { taskDir, cwd, inputsDir, outputsDir, ...(sharedDir ? { sharedDir } : {}), mcpConfigPath, usedWorktree, cleanup };
+  return {
+    taskDir,
+    cwd,
+    inputsDir,
+    outputsDir,
+    ...(sharedDir ? { sharedDir } : {}),
+    mcpConfigPath,
+    usedWorktree,
+    ...(isolationWarning ? { isolationWarning } : {}),
+    cleanup,
+  };
 }
 
 export function collectOutputArtifacts(

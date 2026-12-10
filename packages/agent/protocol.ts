@@ -1051,6 +1051,9 @@ export interface Memory {
   value: string;
   source: string;
   updatedAt: number;
+  kind?: MemoryKind;
+  validUntil?: number | null;
+  quote?: string | null;
 }
 
 export const MEMORY_KINDS = ["preference", "rule", "constraint", "fact", "goal", "situation"] as const;
@@ -1089,7 +1092,7 @@ export interface MemoryGraph {
   links: MemoryGraphLink[];
 }
 
-export interface MemoryGraphVersion extends Memory, MemoryAttributes {
+export interface MemoryGraphVersion extends Omit<Memory, "kind" | "validUntil" | "quote">, MemoryAttributes {
   version: number;
   validFrom: number | null;
   corrected: number;
@@ -1221,6 +1224,8 @@ export interface MatterRunSummary {
   agentId?: string;
   status: RunStatus;
   runtimeKind?: RuntimeKind;
+  runtimeModel?: string;
+  usage?: RunUsage;
   startedAt: number;
   updatedAt: number;
   finishedAt?: number;

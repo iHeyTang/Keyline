@@ -4,6 +4,7 @@ import { Button } from "../../packages/ui/index.js";
 import type { Run, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
   buildRunExecutionTrace,
+  formatCompactTokens,
   formatElapsedDuration,
   hasMeaningfulExecutionSteps,
   stripAnsi,
@@ -455,9 +456,20 @@ export function RunExecutionTrace({
   );
 
   const meaningful = hasMeaningfulExecutionSteps(trace, run.status);
-  const canExpand = visibleSteps.length > 0 || (showDiagnostics && trace.hasRawLogs);
+  const canExpand = visibleSteps.length > 0 || trace.hasRawLogs;
   const showTraceTrigger = showLiveWorking
-    || (canExpand && (showAnsweringPulse || (!running && (meaningful || (showDiagnostics && trace.hasRawLogs)))));
+    || (canExpand && (showAnsweringPulse || (!running && (meaningful || trace.hasRawLogs))));
+  const usageLabel = useMemo(() => {
+    const u = run.usage;
+    if (!u) return "";
+    const total = (u.inputTokens ?? 0) + (u.outputTokens ?? 0);
+    const parts: string[] = [];
+    if (total > 0) parts.push(`${formatCompactTokens(total)} tok`);
+    if (typeof u.costUsd === "number" && u.costUsd > 0) {
+      parts.push(u.costUsd < 0.01 ? `$${u.costUsd.toFixed(4)}` : `$${u.costUsd.toFixed(2)}`);
+    }
+    return parts.join(" · ");
+  }, [run.usage]);
 
   const effectiveRunForSummary = showLiveWorking
     ? (run.phase === "answer" ? { ...run, phase: "thinking" as const } : run)
@@ -497,7 +509,7 @@ export function RunExecutionTrace({
         </ol>
       )}
 
-      {showDiagnostics && trace.hasRawLogs && (
+      {trace.hasRawLogs && (
         <div className="pp-trace-diag">
           <button
             type="button"
@@ -546,6 +558,9 @@ export function RunExecutionTrace({
               >
                 {showLiveWorking && <span className="pp-trace-dot" aria-hidden="true" />}
                 <span className="pp-trace-summary">{summaryText}</span>
+                {!running && usageLabel && (
+                  <span className="pp-trace-summary" style={{ opacity: 0.72 }}>· {usageLabel}</span>
+                )}
                 <span className="pp-trace-chev" data-open={open || undefined} aria-hidden="true">›</span>
               </button>
             ) : (

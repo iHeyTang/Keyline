@@ -461,12 +461,63 @@ export class TeamOrchestrator {
       .some((f) => f.status === "queued" || f.status === "running");
 
     if (subtasks.length > 0 && subtasks.every((s) => s.status === "completed") && !hasActiveFollowups) {
-      this.store.updateMatterMeta(rootTaskId, {
-        matterPhase: "completed",
-        status: "completed",
-        finishedAt: Date.now(),
-        bossSummary: boundText(latestNote || `全部 ${subtasks.length} 项步骤已完成并汇总交付`, 140),
-      });
+      const finalizeRequestId = `finalize:${rootTaskId}`;
+      const alreadyFinalized = this.store.background.hasTaskByRequestId(finalizeRequestId);
+      const owner = updated.assigneeAgentId ? this.store.workspace.findAgent(updated.assigneeAgentId) : undefined;
+      const ownerProvider = owner?.runtimeProviderId
+        ? this.store.workspace.findProvider(owner.runtimeProviderId)
+        : undefined;
+
+      if (owner && ownerProvider?.available && !alreadyFinalized && updated.matterPhase !== "finalizing") {
+        const subtaskDigest = subtasks.map((sub, idx) => {
+          const assignee = sub.assigneeAgentId ? this.store.workspace.findAgent(sub.assigneeAgentId) : undefined;
+          const resultSummary = sub.result?.text?.trim() ? boundText(sub.result.text.trim(), 900) : "已完成（无额外文本摘要）";
+          return `${idx + 1}. 「${sub.title}」（负责人：${assignee?.name ?? sub.assigneeAgentId ?? "伙伴"}）\n${resultSummary}`;
+        }).join("\n\n");
+        const synthesisPrompt = [
+          `你负责的事项「${updated.title}」的全部 ${subtasks.length} 项子步骤均已完成，现在进入最终收官汇总阶段（finalizing）。`,
+          `原始需求：\n${updated.text}`,
+          `各子步骤成果汇总：\n${subtaskDigest}`,
+          `请检查共享工作区中的交付物，整合全部子步骤成果，为用户输出一份结构清晰、可直接落地的最终完整交付报告（如有产物文件请明确指出路径）。`,
+        ].join("\n\n");
+        const channelId = updated.channelId ?? "channel:general";
+        this.store.updateMatterMeta(rootTaskId, {
+          matterPhase: "finalizing",
+          bossSummary: `全部 ${subtasks.length} 项子步骤已完成，${owner.name} 正在汇总最终交付`,
+        });
+        this.store.workspace.sendMail({
+          channelId,
+          taskId: rootTaskId,
+          rootTaskId,
+          toAgentId: owner.id,
+          kind: "status",
+          subject: `进入最终汇总：${updated.title}`,
+          body: `全部 ${subtasks.length} 项子步骤已完成（最近完成：${latestNote}），请汇总最终交付。`,
+        });
+        this.store.createBackgroundTask({
+          requestId: finalizeRequestId,
+          title: `最终汇总交付：${updated.title}`,
+          text: synthesisPrompt,
+          channelId,
+          assigneeAgentId: owner.id,
+          creatorAgentId: owner.id,
+          parentTaskId: rootTaskId,
+          rootTaskId,
+          taskKind: "followup",
+          workspaceMode: updated.workspaceMode ?? "shared",
+          ...(updated.workspacePath ? { workspacePath: updated.workspacePath } : {}),
+          priority: (updated.priority ?? 0) + 10,
+        });
+        this.callbacks.onStateChange(channelId);
+        this.callbacks.scheduleTick();
+      } else {
+        this.store.updateMatterMeta(rootTaskId, {
+          matterPhase: "completed",
+          status: "completed",
+          finishedAt: Date.now(),
+          bossSummary: boundText(latestNote || `全部 ${subtasks.length} 项步骤已完成并汇总交付`, 140),
+        });
+      }
     } else if (subtasks.length > 0) {
       const done = updated.progressDone ?? 0;
       const total = updated.progressTotal ?? subtasks.length;

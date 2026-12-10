@@ -1,7 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
-import type { AgentProfile, Memory } from "../../packages/agent/protocol.ts";
+import type { AgentProfile, Memory, MemoryKind } from "../../packages/agent/protocol.ts";
+
+const MEMORY_KIND_LABELS: Record<MemoryKind, string> = {
+  preference: "偏好",
+  fact: "事实",
+  rule: "规则",
+  constraint: "约束",
+  goal: "目标",
+  situation: "情境",
+};
 
 type ScopeFilter = "all" | "partner" | "global" | "other";
 
@@ -65,6 +74,7 @@ export function PartnerMemoryPanel({
 
   const [adding, setAdding] = useState(false);
   const [newScope, setNewScope] = useState<"partner" | "global">("partner");
+  const [newKind, setNewKind] = useState<MemoryKind>("preference");
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
   const [savingNew, setSavingNew] = useState(false);
@@ -132,7 +142,7 @@ export function PartnerMemoryPanel({
     try {
       const targetScope = newScope === "partner" && agent?.id ? `agent:${agent.id}` : "global";
       const key = newKey.trim() || autoMemoryKey(value);
-      await workspaceRpc("memory_update", { scope: targetScope, key, value });
+      await workspaceRpc("memory_update", { scope: targetScope, key, value, kind: newKind });
       setNewKey("");
       setNewValue("");
       setAdding(false);
@@ -252,6 +262,19 @@ export function PartnerMemoryPanel({
                 所有伙伴共享（全局）
               </button>
             </div>
+            <div className="pp-set-pills" role="group" aria-label="记忆类型">
+              {(["preference", "rule", "fact", "constraint"] as const).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className="pp-set-pill"
+                  aria-pressed={newKind === k}
+                  onClick={() => setNewKind(k)}
+                >
+                  {MEMORY_KIND_LABELS[k]}
+                </button>
+              ))}
+            </div>
             <input
               type="text"
               className="pp-memory-key-input"
@@ -276,7 +299,7 @@ export function PartnerMemoryPanel({
             }}
           />
           <div className="pp-memory-add-actions">
-            <span className="pp-memory-hint">记住后会在后续对话与任务中自动生效</span>
+            <span className="pp-memory-hint">记住后会在后续对话与任务中自动生效 · 已存 {memories.length} / 1024</span>
             <Button
               variant="filled"
               size="small"
@@ -309,7 +332,17 @@ export function PartnerMemoryPanel({
                   <span className="pp-memory-scope-badge" data-scope={cls}>
                     {scopeDisplayLabel(memory.scope, agent?.id, agent?.name)}
                   </span>
+                  {memory.kind && (
+                    <span className="pp-memory-scope-badge" data-scope="other">
+                      {MEMORY_KIND_LABELS[memory.kind] ?? memory.kind}
+                    </span>
+                  )}
                   <span className="pp-memory-key-label">{memory.key}</span>
+                  {memory.validUntil != null && (
+                    <span className="pp-memory-time" title={`有效期至 ${new Date(memory.validUntil).toLocaleString()}`}>
+                      有效至 {formatMemoryTime(memory.validUntil)}
+                    </span>
+                  )}
                   <span className="pp-memory-time">{formatMemoryTime(memory.updatedAt)}</span>
                 </div>
 
@@ -347,6 +380,11 @@ export function PartnerMemoryPanel({
                 ) : (
                   <>
                     <p className="pp-memory-value">{memory.value}</p>
+                    {memory.quote && (
+                      <p className="pp-memory-hint" style={{ margin: "2px 0 6px", fontSize: 11.5 }} title="记忆来源摘录">
+                        来源：「{memory.quote.slice(0, 88)}{memory.quote.length > 88 ? "…" : ""}」
+                      </p>
+                    )}
                     <div className="pp-memory-card-actions">
                       <button
                         type="button"

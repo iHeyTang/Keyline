@@ -228,6 +228,7 @@ interface PartnerDraft {
   systemPrompt: string;
   workspacePolicy: WorkspacePolicy;
   executionSafetyMode: ExecutionSafetyMode;
+  monthlyBudgetUsd: string;
   memoryMode: AgentMemoryMode;
   defaultCwd: string;
   skillIds: string[];
@@ -264,6 +265,7 @@ function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): Partne
     systemPrompt: agent.systemPrompt ?? "",
     workspacePolicy: agent.workspacePolicy === "shared" ? "shared" : "isolated_dir",
     executionSafetyMode: agent.executionSafetyMode ?? "workspace_write",
+    monthlyBudgetUsd: typeof agent.monthlyBudgetUsd === "number" ? String(agent.monthlyBudgetUsd) : "",
     memoryMode: agent.memoryMode ?? "read_global_write_private",
     defaultCwd: agent.defaultCwd ?? "",
     skillIds: [...(agent.skillIds ?? [])],
@@ -292,6 +294,7 @@ function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDr
     systemPrompt: "",
     workspacePolicy: "isolated_dir",
     executionSafetyMode: "workspace_write",
+    monthlyBudgetUsd: "",
     memoryMode: "read_global_write_private",
     defaultCwd: "",
     skillIds: isFirstAgent ? [...FIRST_AGENT_DEFAULT_SKILLS] : [],
@@ -320,6 +323,7 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
     && a.systemPrompt === b.systemPrompt
     && a.workspacePolicy === b.workspacePolicy
     && a.executionSafetyMode === b.executionSafetyMode
+    && a.monthlyBudgetUsd === b.monthlyBudgetUsd
     && a.memoryMode === b.memoryMode
     && a.defaultCwd === b.defaultCwd
     && a.mcpTeam === b.mcpTeam
@@ -472,6 +476,7 @@ export interface PartnerSavePayload {
     defaultCwd?: string;
     workspacePolicy: WorkspacePolicy;
     executionSafetyMode?: ExecutionSafetyMode;
+    monthlyBudgetUsd?: number | null;
     memoryMode: AgentMemoryMode;
     systemPrompt: string;
     skillIds: string[];
@@ -594,6 +599,19 @@ export function PartnerSettingsView({
 
   // Add / Edit Shared External MCP Server Modal
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
+  const [mcpTesting, setMcpTesting] = useState(false);
+  const [mcpTestResult, setMcpTestResult] = useState<{
+    ok: boolean;
+    latencyMs: number;
+    tools: { name: string; description?: string }[];
+    message: string;
+  } | null>(null);
+  const [monthlySpendByAgent, setMonthlySpendByAgent] = useState<Record<string, {
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+    runCount: number;
+  }>>({});
   const [editingMcpId, setEditingMcpId] = useState<string | null>(null);
   const [mcpIdInput, setMcpIdInput] = useState("");
   const [mcpNameInput, setMcpNameInput] = useState("");
@@ -651,6 +669,11 @@ export function PartnerSettingsView({
       .catch(() => {
         if (!cancelled) setConnectorCount(0);
       });
+    void workspaceRpc<{ byAgent?: Record<string, { inputTokens: number; outputTokens: number; estimatedCostUsd: number; runCount: number }> }>("usage_summary")
+      .then((res) => {
+        if (!cancelled && res?.byAgent) setMonthlySpendByAgent(res.byAgent);
+      })
+      .catch(() => {});
     return () => { cancelled = true; };
   }, [creating, selectedAgent?.id, selectedAgent?.updatedAt]);
 
@@ -998,6 +1021,9 @@ export function PartnerSettingsView({
           defaultCwd: draft.defaultCwd.trim() || undefined,
           workspacePolicy: draft.workspacePolicy,
           executionSafetyMode: draft.executionSafetyMode,
+          monthlyBudgetUsd: draft.monthlyBudgetUsd.trim() !== "" && Number.isFinite(Number(draft.monthlyBudgetUsd))
+            ? Math.max(0, Number(draft.monthlyBudgetUsd))
+            : null,
           memoryMode: draft.memoryMode,
           systemPrompt: draft.systemPrompt.trim(),
           skillIds: draft.skillIds,
@@ -1155,6 +1181,7 @@ export function PartnerSettingsView({
     setMcpEnvInput("");
     setMcpHeadersInput("");
     setMcpModalError(null);
+    setMcpTestResult(null);
     setMcpModalOpen(true);
   };
 
@@ -1169,7 +1196,45 @@ export function PartnerSettingsView({
     setMcpEnvInput(formatKeyValueLines(srv.env, "="));
     setMcpHeadersInput(formatKeyValueLines(srv.headers, ":"));
     setMcpModalError(null);
+    setMcpTestResult(null);
     setMcpModalOpen(true);
+  };
+
+  const handleTestMcpServer = async () => {
+    if (mcpTesting) return;
+    setMcpTesting(true);
+    setMcpTestResult(null);
+    setMcpModalError(null);
+    try {
+      const res = await workspaceRpc<{
+        ok: boolean;
+        latencyMs: number;
+        tools: { name: string; description?: string }[];
+        message: string;
+      }>("mcp_server_test", {
+        transport: mcpTransportInput,
+        ...(mcpTransportInput === "stdio"
+          ? {
+              command: mcpCommandInput.trim(),
+              args: parseCliArgsText(mcpArgsInput),
+              env: parseKeyValueLines(mcpEnvInput, "="),
+            }
+          : {
+              url: mcpUrlInput.trim(),
+              headers: parseKeyValueLines(mcpHeadersInput, ":"),
+            }),
+      });
+      setMcpTestResult(res);
+    } catch (failure) {
+      setMcpTestResult({
+        ok: false,
+        latencyMs: 0,
+        tools: [],
+        message: typeof failure === "string" ? failure : "测试连接失败。",
+      });
+    } finally {
+      setMcpTesting(false);
+    }
   };
 
   const handleSaveMcpServer = async () => {
@@ -1873,6 +1938,31 @@ export function PartnerSettingsView({
                     </div>
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
+                        <label className="pp-set-label" htmlFor="partner-monthly-budget">月度预算上限（USD）</label>
+                        <SettingsInfoTip content="设置后，当该伙伴本月累计成本达到上限时，系统会在运行前自动弹出审批卡征得你同意；留空表示不设上限。" />
+                      </div>
+                      <div className="pp-set-control" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        {selectedAgent && monthlySpendByAgent[selectedAgent.id] && (
+                          <span className="pp-set-hint">
+                            本月已用 ${monthlySpendByAgent[selectedAgent.id]!.estimatedCostUsd.toFixed(2)}
+                            （{monthlySpendByAgent[selectedAgent.id]!.runCount} 次）
+                          </span>
+                        )}
+                        <input
+                          id="partner-monthly-budget"
+                          type="number"
+                          min={0}
+                          step={0.5}
+                          className="pp-set-input pp-set-input-mono"
+                          style={{ width: 110 }}
+                          value={draft.monthlyBudgetUsd}
+                          placeholder="不限"
+                          onChange={(e) => setDraft((prev) => ({ ...prev, monthlyBudgetUsd: e.target.value }))}
+                        />
+                      </div>
+                    </div>
+                    <div className="pp-set-row">
+                      <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-mcp-team">允许参与团队协作</label>
                         <SettingsInfoTip content="支持拆解子任务、向其他伙伴移交工作并在协作线程中沟通。" />
                       </div>
@@ -2293,6 +2383,9 @@ export function PartnerSettingsView({
             <Button variant="text" disabled={mcpSaving} onClick={() => setMcpModalOpen(false)}>
               取消
             </Button>
+            <Button variant="glass" disabled={mcpSaving || mcpTesting} onClick={() => { void handleTestMcpServer(); }}>
+              {mcpTesting ? "测试中…" : "测试连接"}
+            </Button>
             <Button
               variant="filled"
               className="agent-modal-primary"
@@ -2401,6 +2494,30 @@ export function PartnerSettingsView({
                 />
               </label>
             </>
+          )}
+          <p className="pp-set-hint" style={{ margin: "2px 0 0" }}>
+            环境变量与请求头密钥会自动存入系统钥匙串（Keychain），不在本地数据库明文落盘。
+          </p>
+          {mcpTestResult && (
+            <div
+              style={{
+                padding: "8px 10px",
+                borderRadius: 8,
+                fontSize: 12,
+                background: mcpTestResult.ok ? "rgba(16, 185, 129, 0.1)" : "rgba(239, 68, 68, 0.1)",
+              }}
+            >
+              <div>
+                <strong>{mcpTestResult.ok ? "✓ 连接成功" : "✗ 连接失败"}</strong>
+                {mcpTestResult.latencyMs > 0 ? ` (${mcpTestResult.latencyMs}ms)` : ""}：{mcpTestResult.message}
+              </div>
+              {mcpTestResult.tools.length > 0 && (
+                <div style={{ marginTop: 4, color: "var(--muted)" }}>
+                  工具预览：{mcpTestResult.tools.slice(0, 8).map((t) => t.name).join("、")}
+                  {mcpTestResult.tools.length > 8 ? ` 等 ${mcpTestResult.tools.length} 个` : ""}
+                </div>
+              )}
+            </div>
           )}
           {mcpModalError && <p className="pp-modal-error" role="alert">{mcpModalError}</p>}
         </div>

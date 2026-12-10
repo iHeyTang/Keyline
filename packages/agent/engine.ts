@@ -6,7 +6,7 @@ import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALI
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterPhase, type McpServerInput, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterPhase, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
@@ -37,7 +37,9 @@ import {
   clearLoginShellPathCache,
   discoverKnownLocalProviders,
   discoverRuntimeModels,
+  extendedEnv,
   probeLocalProvider,
+  resolveExecutable,
 } from "./runtime-adapter.ts";
 import { GEMINI_CLI_FALLBACK_MODELS } from "./runtime-catalog.ts";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
@@ -788,14 +790,95 @@ export class AgentEngine {
       case "mcp_servers_list":
         return this.store.workspace.listMcpServers(Boolean(args.enabledOnly));
       case "mcp_server_upsert": {
-        const saved = this.store.workspace.upsertMcpServer(args as unknown as McpServerInput);
-        this.publish(this.snapshot());
-        return saved;
+        return this.saveMcpServerWithSecrets(args as unknown as McpServerInput);
       }
       case "mcp_server_delete": {
-        const res = this.store.workspace.deleteMcpServer(validation(args.id, "MCP 服务标识", 64));
+        const targetId = validation(args.id, "MCP 服务标识", 64);
+        const res = this.store.workspace.deleteMcpServer(targetId);
+        void this.host("connector.secret_delete", { key: `mcp:${targetId}:secrets` }).catch(() => {});
         this.publish(this.snapshot());
         return res;
+      }
+      case "mcp_server_test": {
+        return this.testMcpServerConnection(args);
+      }
+      case "usage_summary": {
+        return {
+          byAgent: this.store.workspace.listMonthlySpendByAgent(),
+        };
+      }
+      case "subtask_reassign": {
+        const taskId = validation(args.taskId, "子任务标识", 64);
+        const assigneeAgentId = validation(args.assigneeAgentId, "目标伙伴标识", 64);
+        const assignee = this.store.workspace.getAgent(assigneeAgentId);
+        const detail = this.store.backgroundDetail(taskId, false).task;
+        if (detail.status === "running") {
+          throw new Error("请先停止当前正在执行的子步骤，再改派伙伴。");
+        }
+        this.store.background.reassignTask(taskId, assignee.id, undefined, Date.now());
+        const rootId = detail.rootTaskId ?? detail.id;
+        this.store.workspace.sendMail({
+          channelId: detail.channelId ?? "channel:general",
+          taskId,
+          rootTaskId: rootId,
+          toAgentId: assignee.id,
+          kind: "handoff",
+          subject: `步骤已改派给 ${assignee.name}：${detail.title}`,
+          body: `用户已将子步骤「${detail.title}」改派由 ${assignee.name} 接手继续推进。`,
+        });
+        this.publish(this.snapshot(undefined, detail.channelId));
+        this.tickBackground();
+        return this.store.getMatterXray(rootId);
+      }
+      case "subtask_skip": {
+        const taskId = validation(args.taskId, "子任务标识", 64);
+        const detail = this.store.backgroundDetail(taskId, false).task;
+        if (detail.status === "running") {
+          throw new Error("请先停止正在运行的子步骤，再跳过。");
+        }
+        const now = Date.now();
+        this.store.background.markSkipped(taskId, "用户已跳过此步骤", now);
+        const rootId = detail.rootTaskId ?? detail.id;
+        this.orchestrator.onTaskRunFinished(taskId, "completed", "（用户已跳过此步骤）");
+        this.publish(this.snapshot(undefined, detail.channelId));
+        this.tickBackground();
+        return this.store.getMatterXray(rootId);
+      }
+      case "subtask_add": {
+        const rootTaskId = validation(args.rootTaskId, "顶层事项标识", 64);
+        const title = validation(args.title, "子步骤标题", 160).trim();
+        const text = validation(args.text ?? title, "子步骤说明", 4_000).trim();
+        const root = this.store.backgroundDetail(rootTaskId, false).task;
+        const assigneeAgentId = typeof args.assigneeAgentId === "string" && args.assigneeAgentId.trim()
+          ? this.store.workspace.getAgent(args.assigneeAgentId.trim()).id
+          : (root.assigneeAgentId ?? this.store.workspace.listAgents(false)[0]?.id);
+        const created = this.store.createBackgroundTask({
+          requestId: `subtask:${rootTaskId}:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`,
+          title,
+          text,
+          channelId: root.channelId ?? "channel:general",
+          assigneeAgentId,
+          creatorAgentId: root.assigneeAgentId,
+          parentTaskId: rootTaskId,
+          rootTaskId,
+          taskKind: "subtask",
+          workspaceMode: root.workspaceMode ?? "isolated_dir",
+          ...(root.workspacePath ? { workspacePath: root.workspacePath } : {}),
+        });
+        const deps = Array.isArray(args.dependsOnTaskIds)
+          ? args.dependsOnTaskIds.filter((id): id is string => typeof id === "string" && Boolean(id.trim()))
+          : [];
+        for (const depId of deps) {
+          this.store.workspace.addDependency(created.id, depId);
+        }
+        this.store.recomputeMatterProgress(rootTaskId);
+        this.store.updateMatterMeta(rootTaskId, {
+          matterPhase: "running",
+          bossSummary: `已追加子步骤「${title}」并加入执行队列`,
+        });
+        this.publish(this.snapshot(undefined, root.channelId));
+        this.tickBackground();
+        return this.store.getMatterXray(rootTaskId);
       }
       case "connectors_list": {
         const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
@@ -1883,9 +1966,18 @@ export class AgentEngine {
         const selectedPaths = Array.isArray(args.paths)
           ? args.paths.filter((p): p is string => typeof p === "string" && Boolean(p.trim()))
           : undefined;
-        const result = applyWorkspaceChanges(workspaceDir, targetDir, selectedPaths);
-        // If all files were applied from a detached worktree, clean it up cleanly
-        if (args.cleanupWorktree !== false && (!selectedPaths || selectedPaths.length === 0)) {
+        const result = applyWorkspaceChanges(workspaceDir, targetDir, selectedPaths, {
+          force: args.force === true,
+          ...(typeof args.branchName === "string" && args.branchName.trim() ? { branchName: args.branchName.trim() } : {}),
+          ...(typeof args.commitMessage === "string" && args.commitMessage.trim() ? { commitMessage: args.commitMessage.trim() } : {}),
+        });
+        // Only auto-clean detached worktree when applied directly without conflicts and without creating a branch
+        if (
+          !result.conflicts?.length
+          && !result.branchName
+          && args.cleanupWorktree !== false
+          && (!selectedPaths || selectedPaths.length === 0)
+        ) {
           const remaining = inspectWorkspaceDiff(workspaceDir, targetDir);
           if (remaining.isGitWorktree) {
             discardWorkspaceChanges(workspaceDir, targetDir);
@@ -2620,6 +2712,9 @@ export class AgentEngine {
     let publishTimer: NodeJS.Timeout | undefined;
     let workspaceCleanup = () => {};
     let mcpToken: string | undefined;
+    let externalUsage: RunUsage | undefined;
+    let resolvedRootTaskId: string | undefined = rootTaskIdEarly;
+    const runStartedAt = Date.now();
 
     const publish = () => {
       clearTimeout(publishTimer);
@@ -2635,13 +2730,14 @@ export class AgentEngine {
       const orgWorkspaceDir = this.store.orgWorkspaceRoot(orgId);
       const agentDirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
       const rootTaskId = task?.rootTaskId ?? (task?.taskKind === "matter" ? task.id : undefined);
+      resolvedRootTaskId = rootTaskId;
       const sharedDir = rootTaskId ? ensureMatterSharedDir(orgWorkspaceDir, rootTaskId) : undefined;
       const orgSharedDir = org ? join(orgWorkspaceDir, "shared") : undefined;
       const baseCwd = explicitBaseCwd
         ?? (rootTaskId && policy === "shared" ? sharedDir : (agentDirs?.workspaceDir ?? orgWorkspaceDir));
       const v2Guidance = this.v2PromptLines(agent, Boolean(backgroundTaskId), backgroundTaskId, channel.id);
       const boundSkills = this.resolveAgentBoundSkills(agent);
-      const extraMcpServers = this.store.workspace.resolveAgentMcpServers(agent);
+      const extraMcpServers = await this.resolveAgentMcpServersWithSecrets(agent);
 
       // Prepare separated execution directories:
       // - stateDir/runs/<runId> holds Keyline internal runtime files (brief.md, mcp.json, inputs, outputs)
@@ -2682,6 +2778,7 @@ export class AgentEngine {
         trustScope: effectiveTrustScope,
         memories: this.store.listMemory(),
         memoryUpdatesPath,
+        query: request.text,
       });
       const briefLines = [
         `# Keyline Task Brief`,
@@ -2741,9 +2838,36 @@ export class AgentEngine {
       let thinkingOrdinal = 1;
       let openThinkingOrdinal: number | undefined = thinkingOrdinal;
       const toolNamesById = new Map<string, string>();
-      let externalUsage: RunUsage | undefined = configuredModel ? { model: configuredModel } : undefined;
+      externalUsage = configuredModel ? { model: configuredModel } : undefined;
       this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
       publish();
+
+      // Monthly budget governance: require explicit boss approval if agent exceeded its configured monthly USD cap
+      if (typeof agent.monthlyBudgetUsd === "number" && agent.monthlyBudgetUsd > 0) {
+        const monthlySpend = this.store.workspace.getMonthlyAgentSpend(agent.id);
+        if (monthlySpend.estimatedCostUsd >= agent.monthlyBudgetUsd) {
+          const budgetDecision = await this.orchestrator.requestApproval({
+            channelId: channel.id,
+            taskId: backgroundTaskId,
+            runId,
+            agentId: agent.id,
+            actionKind: "budget_override",
+            title: `「${agent.name}」本月消费已达预算上限（\$${monthlySpend.estimatedCostUsd.toFixed(2)} / \$${agent.monthlyBudgetUsd.toFixed(2)}）`,
+            detail: {
+              spentUsd: monthlySpend.estimatedCostUsd,
+              budgetUsd: agent.monthlyBudgetUsd,
+              inputTokens: monthlySpend.inputTokens,
+              outputTokens: monthlySpend.outputTokens,
+              runCount: monthlySpend.runCount,
+            },
+          }, active.externalAbort!.signal);
+          if (budgetDecision !== "approved") {
+            status = "failed";
+            failure = `已超出「${agent.name}」本月预算上限（\$${agent.monthlyBudgetUsd.toFixed(2)}），本次执行已取消。`;
+            return;
+          }
+        }
+      }
 
       const closeOpenThinking = (detail?: string) => {
         if (openThinkingOrdinal === undefined) return;
@@ -2963,6 +3087,20 @@ export class AgentEngine {
         submission, request.text, finalText, failure ? [failure] : [],
         [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${provider.kind}: ${status}`]));
       this.store.finish(runId, status, failure);
+      try {
+        this.store.workspace.recordUsageLedger({
+          runId,
+          rootTaskId: resolvedRootTaskId,
+          agentId: agent.id,
+          providerId: provider.id,
+          inputTokens: externalUsage?.inputTokens ?? 0,
+          outputTokens: externalUsage?.outputTokens ?? 0,
+          estimatedCostUsd: externalUsage?.costUsd ?? 0,
+          durationMs: Math.max(0, Date.now() - runStartedAt),
+        });
+      } catch {
+        // Non-fatal usage ledger accounting
+      }
       this.releaseForegroundRun(active.channelId, active);
       this.backgroundRuns.delete(active.id);
       const extMetaDone = this.externalRunMeta.get(runId);
@@ -3715,6 +3853,250 @@ export class AgentEngine {
     ).catch(() => {
       // Best-effort external push; never crashes background runner
     });
+  }
+
+  private async saveMcpServerWithSecrets(input: McpServerInput): Promise<McpServerRecord> {
+    const rawEnv = input.env ?? {};
+    const rawHeaders = input.headers ?? {};
+    const KEYCHAIN_PLACEHOLDER = "__keychain__";
+
+    // First compute/save the record with redacted secret values if host keychain is available
+    let storedInKeychain = false;
+    const probeId = typeof input.id === "string" && input.id.trim()
+      ? input.id.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "")
+      : (input.name ?? "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+    const existing = probeId ? this.store.workspace.findMcpServer(probeId) : undefined;
+    const existingSecrets = existing ? await this.loadMcpServerSecrets(existing.id) : { env: {}, headers: {} };
+
+    const mergedEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawEnv)) {
+      mergedEnv[k] = v === KEYCHAIN_PLACEHOLDER ? (existingSecrets.env[k] ?? "") : v;
+    }
+    const mergedHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      mergedHeaders[k] = v === KEYCHAIN_PLACEHOLDER ? (existingSecrets.headers[k] ?? "") : v;
+    }
+
+    const hasSecrets = Object.keys(mergedEnv).length > 0 || Object.keys(mergedHeaders).length > 0;
+    const saved = this.store.workspace.upsertMcpServer({
+      ...input,
+      env: mergedEnv,
+      headers: mergedHeaders,
+    });
+
+    if (hasSecrets) {
+      try {
+        await this.host("connector.secret_set", {
+          key: `mcp:${saved.id}:secrets`,
+          value: JSON.stringify({ env: mergedEnv, headers: mergedHeaders }),
+        });
+        storedInKeychain = true;
+      } catch {
+        // Headless/test environments without OS keychain fall back cleanly to local DB
+      }
+    }
+
+    if (storedInKeychain) {
+      const redactedEnv: Record<string, string> = {};
+      for (const k of Object.keys(mergedEnv)) redactedEnv[k] = KEYCHAIN_PLACEHOLDER;
+      const redactedHeaders: Record<string, string> = {};
+      for (const k of Object.keys(mergedHeaders)) redactedHeaders[k] = KEYCHAIN_PLACEHOLDER;
+      const redacted = this.store.workspace.upsertMcpServer({
+        ...input,
+        id: saved.id,
+        env: redactedEnv,
+        headers: redactedHeaders,
+      });
+      this.publish(this.snapshot());
+      return redacted;
+    }
+
+    this.publish(this.snapshot());
+    return saved;
+  }
+
+  private async loadMcpServerSecrets(serverId: string): Promise<{ env: Record<string, string>; headers: Record<string, string> }> {
+    try {
+      const res = await this.host("connector.secret_get", { key: `mcp:${serverId}:secrets` }) as { value?: string | null } | string | null;
+      const raw = typeof res === "string" ? res : (typeof res?.value === "string" ? res.value : null);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { env?: Record<string, string>; headers?: Record<string, string> };
+        return {
+          env: parsed.env && typeof parsed.env === "object" ? parsed.env : {},
+          headers: parsed.headers && typeof parsed.headers === "object" ? parsed.headers : {},
+        };
+      }
+    } catch {
+      // ignore unavailable keychain
+    }
+    return { env: {}, headers: {} };
+  }
+
+  private async resolveAgentMcpServersWithSecrets(agent: AgentProfile): Promise<AgentMcpServerConfig[]> {
+    const resolved = this.store.workspace.resolveAgentMcpServers(agent);
+    const out: AgentMcpServerConfig[] = [];
+    for (const server of resolved) {
+      const needsEnv = server.env && Object.values(server.env).some((v) => v === "__keychain__");
+      const needsHeaders = server.headers && Object.values(server.headers).some((v) => v === "__keychain__");
+      if (!needsEnv && !needsHeaders) {
+        out.push(server);
+        continue;
+      }
+      const secrets = await this.loadMcpServerSecrets(server.id);
+      const nextEnv = server.env
+        ? Object.fromEntries(Object.entries(server.env).map(([k, v]) => [k, v === "__keychain__" ? (secrets.env[k] ?? "") : v]))
+        : undefined;
+      const nextHeaders = server.headers
+        ? Object.fromEntries(Object.entries(server.headers).map(([k, v]) => [k, v === "__keychain__" ? (secrets.headers[k] ?? "") : v]))
+        : undefined;
+      out.push({
+        ...server,
+        ...(nextEnv ? { env: nextEnv } : {}),
+        ...(nextHeaders ? { headers: nextHeaders } : {}),
+      });
+    }
+    return out;
+  }
+
+  private async testMcpServerConnection(args: Record<string, unknown>): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    tools: { name: string; description?: string }[];
+    message: string;
+  }> {
+    const started = Date.now();
+    const transport = args.transport === "streamable_http" || args.transport === "sse" ? args.transport : "stdio";
+    if (transport === "stdio") {
+      const rawCommand = typeof args.command === "string" ? args.command.trim() : "";
+      if (!rawCommand) {
+        return { ok: false, latencyMs: 0, tools: [], message: "请先填写 stdio 启动命令。" };
+      }
+      const executable = resolveExecutable(rawCommand);
+      if (!executable) {
+        return { ok: false, latencyMs: Date.now() - started, tools: [], message: `未在 PATH 中找到命令：${rawCommand}` };
+      }
+      const cmdArgs = Array.isArray(args.args)
+        ? args.args.filter((v): v is string => typeof v === "string")
+        : [];
+      const envObj = args.env && typeof args.env === "object" && !Array.isArray(args.env)
+        ? Object.fromEntries(Object.entries(args.env as Record<string, unknown>).map(([k, v]) => [k, String(v ?? "")]))
+        : {};
+      const { spawn } = await import("node:child_process");
+      const { createInterface } = await import("node:readline");
+      return await new Promise((resolvePromise) => {
+        let settled = false;
+        const finish = (result: { ok: boolean; tools: { name: string; description?: string }[]; message: string }) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          try { rl.close(); } catch { /* ignore */ }
+          try { child.kill("SIGTERM"); } catch { /* ignore */ }
+          resolvePromise({ ...result, latencyMs: Date.now() - started });
+        };
+        const child = spawn(executable, cmdArgs, {
+          env: extendedEnv(envObj),
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let stderrText = "";
+        child.stderr.on("data", (buf) => {
+          stderrText = boundText(stderrText + String(buf), 400);
+        });
+        const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+        const timer = setTimeout(() => {
+          finish({ ok: false, tools: [], message: stderrText ? `连接超时：${stderrText}` : "连接 MCP 服务超时（3.5s）。" });
+        }, 3_500);
+        timer.unref();
+        child.once("error", (err) => finish({ ok: false, tools: [], message: `启动失败：${errorMessage(err)}` }));
+        child.once("exit", (code) => {
+          if (!settled) {
+            finish({ ok: false, tools: [], message: stderrText || `进程提前退出（退出码 ${code ?? "unknown"}）。` });
+          }
+        });
+        rl.on("line", (line) => {
+          let msg: Record<string, unknown>;
+          try {
+            msg = JSON.parse(line) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+          if (msg.id === 1 && msg.result) {
+            try {
+              child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+              child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
+            } catch {
+              finish({ ok: true, tools: [], message: "握手成功（未能读取工具列表）。" });
+            }
+            return;
+          }
+          if (msg.id === 2) {
+            const res = msg.result as { tools?: unknown[] } | undefined;
+            const tools = (Array.isArray(res?.tools) ? res.tools : [])
+              .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === "object" && typeof (t as Record<string, unknown>).name === "string"))
+              .slice(0, 40)
+              .map((t) => ({
+                name: String(t.name),
+                ...(typeof t.description === "string" && t.description.trim() ? { description: boundText(t.description.trim(), 120) } : {}),
+              }));
+            finish({ ok: true, tools, message: `连接成功，发现 ${tools.length} 个 MCP 工具。` });
+          }
+        });
+        try {
+          child.stdin.write(`${JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2024-11-05",
+              capabilities: {},
+              clientInfo: { name: "keyline", version: "0.4.0" },
+            },
+          })}\n`);
+        } catch (err) {
+          finish({ ok: false, tools: [], message: `写入握手帧失败：${errorMessage(err)}` });
+        }
+      });
+    }
+
+    const url = typeof args.url === "string" ? args.url.trim() : "";
+    if (!/^https?:\/\/\S+$/i.test(url)) {
+      return { ok: false, latencyMs: 0, tools: [], message: "MCP 服务地址必须以 http:// 或 https:// 开头。" };
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    };
+    if (args.headers && typeof args.headers === "object" && !Array.isArray(args.headers)) {
+      for (const [k, v] of Object.entries(args.headers as Record<string, unknown>)) {
+        if (k.trim() && v !== "__keychain__") headers[k.trim()] = String(v ?? "");
+      }
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3_500);
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2024-11-05",
+            capabilities: {},
+            clientInfo: { name: "keyline", version: "0.4.0" },
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        return { ok: false, latencyMs: Date.now() - started, tools: [], message: `HTTP ${response.status} ${response.statusText}` };
+      }
+      return { ok: true, latencyMs: Date.now() - started, tools: [], message: `连接可达（HTTP ${response.status}）。` };
+    } catch (err) {
+      return { ok: false, latencyMs: Date.now() - started, tools: [], message: `连接失败：${errorMessage(err)}` };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   close() {

@@ -405,11 +405,76 @@ function assertSafeRelativePath(rootDir: string, relPath: string): string {
   return fullPath;
 }
 
+export interface ApplyWorkspaceChangesOptions {
+  force?: boolean;
+  branchName?: string;
+  commitMessage?: string;
+}
+
+export interface ApplyWorkspaceChangesResult {
+  appliedFiles: string[];
+  targetDir: string;
+  conflicts?: string[];
+  branchName?: string;
+  commitHash?: string;
+}
+
+function gitStdout(cwd: string, args: string[]): string | undefined {
+  try {
+    return execFileSync("git", ["-C", cwd, ...args], {
+      timeout: 8_000,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).replace(/[\r\n]+$/, "");
+  } catch {
+    return undefined;
+  }
+}
+
+function detectGitTargetConflicts(
+  resolvedWs: string,
+  resolvedTarget: string,
+  candidatePaths: readonly string[],
+): string[] {
+  const isTargetGit = gitStdout(resolvedTarget, ["rev-parse", "--is-inside-work-tree"]) === "true";
+  if (!isTargetGit || candidatePaths.length === 0) return [];
+  const candidateSet = new Set(candidatePaths);
+  const conflicts = new Set<string>();
+
+  // 1. Any target file with uncommitted local edits
+  const statusOut = gitStdout(resolvedTarget, ["status", "--porcelain", "-uall"]);
+  if (statusOut) {
+    for (const line of statusOut.split(/\r?\n/)) {
+      if (line.length < 4) continue;
+      let pathPart = line.slice(3).trim();
+      const arrow = pathPart.indexOf(" -> ");
+      if (arrow >= 0) pathPart = pathPart.slice(arrow + 4).trim();
+      pathPart = pathPart.replace(/^"|"$/g, "");
+      if (candidateSet.has(pathPart)) conflicts.add(pathPart);
+    }
+  }
+
+  // 2. Any target file modified by commits landed after the worktree forked from base HEAD
+  const wsHead = gitStdout(resolvedWs, ["rev-parse", "HEAD"]);
+  const targetHead = gitStdout(resolvedTarget, ["rev-parse", "HEAD"]);
+  if (wsHead && targetHead && wsHead !== targetHead) {
+    const divergedOut = gitStdout(resolvedTarget, ["diff", "--name-only", `${wsHead}..${targetHead}`]);
+    if (divergedOut) {
+      for (const rel of divergedOut.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+        if (candidateSet.has(rel)) conflicts.add(rel);
+      }
+    }
+  }
+
+  return [...conflicts].sort();
+}
+
 export function applyWorkspaceChanges(
   workspaceDir: string,
   targetDir: string,
   selectedPaths?: readonly string[],
-): { appliedFiles: string[]; targetDir: string } {
+  options?: ApplyWorkspaceChangesOptions,
+): ApplyWorkspaceChangesResult {
   if (!workspaceDir || !existsSync(workspaceDir)) {
     throw new Error("隔离工作区目录不存在，无法应用改动。");
   }
@@ -430,6 +495,64 @@ export function applyWorkspaceChanges(
 
   if (toApply.length === 0) {
     throw new Error("没有选中的可应用文件改动。");
+  }
+
+  // Option A: Commit selected worktree changes onto a brand-new Git branch (zero overwrite of user's working tree)
+  const rawBranch = options?.branchName?.trim();
+  if (rawBranch) {
+    if (!/^[a-zA-Z0-9._/-]{2,80}$/.test(rawBranch) || rawBranch.includes("..") || rawBranch.startsWith("-")) {
+      throw new Error("新分支名称不合法，请使用字母、数字、/、-、_。");
+    }
+    const isWsGit = gitStdout(resolvedWs, ["rev-parse", "--is-inside-work-tree"]) === "true";
+    if (!isWsGit) {
+      throw new Error("当前隔离工作区不是 Git 仓库，无法创建新分支提交。");
+    }
+    const existingBranch = gitStdout(resolvedTarget, ["rev-parse", "--verify", "--quiet", `refs/heads/${rawBranch}`]);
+    if (existingBranch) {
+      throw new Error(`分支「${rawBranch}」已存在，请更换分支名。`);
+    }
+    execFileSync("git", ["-C", resolvedWs, "checkout", "-b", rawBranch], {
+      timeout: 10_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const appliedFiles: string[] = [];
+    for (const file of toApply) {
+      assertSafeRelativePath(resolvedWs, file.path);
+      execFileSync("git", ["-C", resolvedWs, "add", "--", file.path], {
+        timeout: 10_000,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      appliedFiles.push(file.path);
+    }
+    const commitMsg = options?.commitMessage?.trim() || `feat: apply Keyline agent changes (${appliedFiles.length} files)`;
+    execFileSync("git", [
+      "-C", resolvedWs,
+      "-c", "user.name=Keyline Agent",
+      "-c", "user.email=agent@keyline.local",
+      "commit", "-m", commitMsg,
+    ], {
+      timeout: 15_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const commitHash = gitStdout(resolvedWs, ["rev-parse", "--short", "HEAD"]);
+    return {
+      appliedFiles,
+      targetDir: resolvedTarget,
+      branchName: rawBranch,
+      ...(commitHash ? { commitHash } : {}),
+    };
+  }
+
+  // Option B: Conflict-checked apply into target working directory
+  if (!options?.force) {
+    const conflicts = detectGitTargetConflicts(resolvedWs, resolvedTarget, toApply.map((f) => f.path));
+    if (conflicts.length > 0) {
+      return {
+        appliedFiles: [],
+        targetDir: resolvedTarget,
+        conflicts,
+      };
+    }
   }
 
   const appliedFiles: string[] = [];
