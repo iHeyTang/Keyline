@@ -769,16 +769,20 @@ export default function AgentRuntimeSettings() {
                           复制路径
                         </button>
                       )}
-                      <div className="rt-menu-sep" role="separator" />
-                      <button
-                        type="button"
-                        className="rt-menu-item"
-                        data-tone="danger"
-                        role="menuitem"
-                        onClick={() => { void removeProvider(provider.id); }}
-                      >
-                        移除
-                      </button>
+                      {!provider.available && (
+                        <>
+                          <div className="rt-menu-sep" role="separator" />
+                          <button
+                            type="button"
+                            className="rt-menu-item"
+                            data-tone="danger"
+                            role="menuitem"
+                            onClick={() => { void removeProvider(provider.id); }}
+                          >
+                            移除失效记录
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
