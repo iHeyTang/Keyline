@@ -2030,14 +2030,20 @@ fn launch_app(id: usize, window: WebviewWindow, catalog: State<'_, Catalog>) -> 
 }
 
 #[tauri::command]
-fn resize_launcher(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+fn resize_launcher(
+    window: WebviewWindow,
+    width: f64,
+    height: f64,
+    animate: Option<bool>,
+) -> Result<(), String> {
     if window.label() != "launcher" || !width.is_finite() || !height.is_finite() {
         return Err("Keyline 窗口尺寸无效。".into());
     }
     let launcher = window.clone();
+    let should_animate = animate.unwrap_or(false);
     window
         .run_on_main_thread(move || {
-            if let Err(error) = geometry::resize(&launcher, width, height) {
+            if let Err(error) = geometry::resize(&launcher, width, height, should_animate) {
                 eprintln!("Could not resize launcher: {error}");
             }
         })

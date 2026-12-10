@@ -24,6 +24,7 @@ use objc2_foundation::{
 };
 
 use objc2_core_graphics::{CGBlendMode, CGContext, CGPath};
+use objc2_quartz_core::CAMediaTimingFunction;
 
 use super::{AppEntry, CONTEXT_SHADOW_INSET, LAUNCHER_SHADOW_INSET};
 
@@ -473,6 +474,42 @@ pub fn set_panel_frame(
         if let Some(shadow) = panel_shadow_window(window) {
             shadow.setFrame_display(frame, true);
         }
+    }
+    Ok(())
+}
+
+pub fn animate_panel_frame(
+    window: &tauri::WebviewWindow,
+    origin: tauri::PhysicalPosition<i32>,
+    size: tauri::LogicalSize<f64>,
+    scale: f64,
+    duration: Duration,
+) -> tauri::Result<()> {
+    if reduce_panel_motion() || duration.is_zero() {
+        return set_panel_frame(window, origin, size, scale);
+    }
+    let marker = MainThreadMarker::new()
+        .ok_or_else(|| std::io::Error::other("panel frame must be set on the main thread"))?;
+    let Some(top_left) = cocoa_top_left(marker, origin.to_logical::<f64>(scale)) else {
+        return Ok(());
+    };
+    let pointer = window.ns_window()?;
+    let window = unsafe { &*pointer.cast::<NSWindow>() };
+    let frame = NSRect::new(
+        NSPoint::new(top_left.x, top_left.y - size.height),
+        NSSize::new(size.width, size.height),
+    );
+    if window.frame() != frame {
+        NSAnimationContext::beginGrouping();
+        let context = NSAnimationContext::currentContext();
+        context.setDuration(duration.as_secs_f64());
+        let timing = CAMediaTimingFunction::functionWithControlPoints(0.22, 1.0, 0.36, 1.0);
+        context.setTimingFunction(Some(&timing));
+        window.animator().setFrame_display(frame, true);
+        if let Some(shadow) = panel_shadow_window(window) {
+            shadow.animator().setFrame_display(frame, true);
+        }
+        NSAnimationContext::endGrouping();
     }
     Ok(())
 }

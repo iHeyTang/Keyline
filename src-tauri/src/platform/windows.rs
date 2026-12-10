@@ -67,6 +67,16 @@ pub fn set_panel_frame(
     Ok(())
 }
 
+pub fn animate_panel_frame(
+    window: &tauri::WebviewWindow,
+    origin: tauri::PhysicalPosition<i32>,
+    size: tauri::LogicalSize<f64>,
+    scale: f64,
+    _duration: std::time::Duration,
+) -> tauri::Result<()> {
+    set_panel_frame(window, origin, size, scale)
+}
+
 pub fn reduce_panel_motion() -> bool {
     let mut enabled = 0i32;
     let read = unsafe {
