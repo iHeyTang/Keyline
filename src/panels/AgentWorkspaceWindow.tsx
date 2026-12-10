@@ -292,6 +292,7 @@ export function AgentWorkspaceWindow({
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const taskComposerRef = useRef<HTMLTextAreaElement>(null);
+  const taskModalBackdropDownRef = useRef(false);
   const historyRef = useRef<HTMLDivElement>(null);
   const chatMenuRef = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(true);
@@ -947,7 +948,13 @@ export function AgentWorkspaceWindow({
 
   useLayoutEffect(() => {
     if (modal === "task") {
-      requestAnimationFrame(() => taskComposerRef.current?.focus({ preventScroll: true }));
+      requestAnimationFrame(() => {
+        const el = taskComposerRef.current;
+        if (!el) return;
+        el.focus({ preventScroll: true });
+        const end = el.value.length;
+        el.setSelectionRange(end, end);
+      });
     }
   }, [modal]);
 
@@ -1366,9 +1373,17 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode({ mode: "create" });
   };
 
-  const openNewTaskModal = (assigneeId?: string, initialText = "") => {
-    setTaskDraft({ ...emptyAgentDraft(), text: initialText });
-    setTaskAssigneeId(assigneeId ?? "");
+  const openNewTaskModal = (assigneeId?: string, initialText?: string) => {
+    if (typeof initialText === "string" && initialText.trim().length > 0) {
+      setTaskDraft((current) => ({
+        ...current,
+        text: initialText,
+        requestId: crypto.randomUUID(),
+      }));
+    }
+    if (assigneeId) {
+      setTaskAssigneeId(assigneeId);
+    }
     setSubmittingTask(false);
     setModal("task");
   };
@@ -1524,9 +1539,10 @@ export function AgentWorkspaceWindow({
         text: composedText,
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
-        ...(taskAssigneeId ? { ownerAgentId: taskAssigneeId } : {}),
+        ...(selectedTaskAssignee?.id ? { ownerAgentId: selectedTaskAssignee.id } : {}),
       });
       setTaskDraft(emptyAgentDraft());
+      setTaskAssigneeId("");
       setModal(null);
       setSelectedTaskId(created.task.id);
       setXrayMatterId(created.task.id);
@@ -2933,13 +2949,23 @@ export function AgentWorkspaceWindow({
         </Modal>
       )}
 
-      {/* Unified Quick Task Modal (Shares the exact same AgentComposer as Partner Chat) */}
+      {/* Frameless Quick Task Composer Overlay (Shares AgentComposer directly without outer modal chrome) */}
       {modal === "task" && (
         <Modal
           open
-          className="agent-form-modal pp-quick-task-modal"
+          className="pp-quick-task-modal"
           title="新建任务"
           onCancel={() => { if (!submittingTask) setModal(null); }}
+          onPointerDown={(event) => {
+            taskModalBackdropDownRef.current = event.target === event.currentTarget;
+          }}
+          onClick={(event) => {
+            const clickedBackdrop = taskModalBackdropDownRef.current && event.target === event.currentTarget;
+            taskModalBackdropDownRef.current = false;
+            if (clickedBackdrop && !submittingTask) {
+              setModal(null);
+            }
+          }}
         >
           <AgentComposer
             className="pp-task-composer"
@@ -2970,18 +2996,13 @@ export function AgentWorkspaceWindow({
                 variant="compact"
                 aria-label="负责伙伴"
                 selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : "自动指派"}
-                value={taskAssigneeId}
+                value={selectedTaskAssignee ? taskAssigneeId : ""}
                 onChange={(e) => setTaskAssigneeId(e.target.value)}
               >
                 <option value="">自动指派</option>
                 {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
               </CapsuleSelect>
             ) : undefined}
-            runActions={(
-              <Button variant="text" disabled={submittingTask} onClick={() => setModal(null)}>
-                取消
-              </Button>
-            )}
           />
         </Modal>
       )}
