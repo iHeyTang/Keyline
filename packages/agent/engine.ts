@@ -66,6 +66,11 @@ import { BACKGROUND_TASK_LOOKUP, BACKGROUND_TASK_SCHEDULE, BACKGROUND_TASK_START
 import { routeWork } from "./work-routing.ts";
 import { selectBestOwnerLocally, selectTaskOwnerWithModel, type TaskRoutingDecision } from "./task-router.ts";
 import {
+  buildPartnerArchitectPrompt,
+  draftPartnerLocally,
+  mergeArchitectAiOutput,
+} from "./partner-architect.ts";
+import {
   MEMORY_UPDATES_FILENAME,
   applyCliMemoryUpdatesFile,
   buildUnifiedMemoryPrompt,
@@ -1670,6 +1675,8 @@ export class AgentEngine {
         const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 16;
         return this.store.scheduleHistory(scheduleId, limit);
       }
+      case "partner_architect_draft":
+        return this.handlePartnerArchitectDraft(args);
       case "restart": {
         const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
         if (this.foregroundRuns.has(channelId)) throw new Error("请等待当前回复结束后再重新开始。");
@@ -5239,6 +5246,51 @@ export class AgentEngine {
         return textReply(JSON.stringify({ output, artifacts: artifacts.map(withPreviewLink) }));
       },
     };
+  }
+
+  private async handlePartnerArchitectDraft(args: Record<string, unknown>) {
+    const brief = validation(args.brief, "伙伴描述", 2_000, true);
+    const installedSkills = this.store.skills
+      .list()
+      .filter((s) => s.enabled)
+      .map((s) => ({ id: s.id, name: s.name, description: s.description }));
+    const fallback = draftPartnerLocally(brief, installedSkills);
+    const rawConn = args.connection as Connection | undefined;
+    if (!rawConn || typeof rawConn.provider !== "string" || typeof rawConn.model !== "string") {
+      return fallback;
+    }
+    try {
+      const api = connect(rawConn);
+      const budget = tokenLimit(api.model);
+      const result = await api.models.completeSimple(api.model, {
+        systemPrompt: "你是 Keyline 伙伴配置架构师。严格输出合法 JSON 对象，不输出 Markdown 代码块和多余文字。",
+        messages: [{
+          role: "user",
+          timestamp: Date.now(),
+          content: buildPartnerArchitectPrompt(brief, installedSkills),
+        }],
+      }, {
+        apiKey: api.apiKey,
+        fetch: api.transport,
+        identity: { attribution: null },
+        signal: AbortSignal.timeout(8_000),
+        maxRetries: 0,
+        maxTokens: 900,
+        onPayload: (payload) => enforceProviderBudget(payload, budget.input),
+      });
+      if (result.stopReason === "stop") {
+        const rawText = result.content
+          .flatMap((part) => (part.type === "text" ? [part.text] : []))
+          .join("")
+          .trim();
+        if (rawText) {
+          return mergeArchitectAiOutput(rawText, fallback, installedSkills);
+        }
+      }
+    } catch {
+      // Gracefully fall back to deterministic local partner architect draft
+    }
+    return fallback;
   }
 
   close() {

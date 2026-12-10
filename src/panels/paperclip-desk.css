@@ -11135,3 +11135,384 @@ button.pp-list-row[aria-selected="true"],
   font-size: 11.5px;
   flex: none;
 }
+
+
+/* ============================================================================
+   Wave 2: One-Sentence Partner Architect, Collapsible Advanced Nav, & Memory UI
+   ============================================================================ */
+
+.pp-partner-nav-collapse-btn {
+  width: 100%;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  border-radius: 7px;
+  padding-right: 6px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.pp-partner-nav-collapse-btn:hover {
+  background: var(--pp-surface-hover);
+  color: var(--keyline-text-primary);
+}
+
+.pp-partner-nav-collapse-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pp-partner-nav-chev {
+  font-size: 13px;
+  line-height: 1;
+  color: var(--pp-ink-faint);
+  transition: transform 160ms ease;
+  display: inline-block;
+}
+
+.pp-partner-nav-chev[data-open] {
+  transform: rotate(90deg);
+}
+
+.pp-architect-card {
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--keyline-accent, #0071e3) 22%, var(--pp-hairline));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--keyline-accent, #0071e3) 5%, var(--pp-paper-bg)),
+    var(--pp-paper-bg)
+  );
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.pp-architect-title-wrap {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-architect-spark {
+  color: var(--keyline-accent, #0071e3);
+  font-size: 13px;
+}
+
+.pp-architect-title {
+  font-size: 13.5px;
+  font-weight: var(--keyline-font-weight-semibold, 600);
+  color: var(--keyline-text-primary);
+}
+
+.pp-architect-sub {
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-architect-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-architect-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pp-architect-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-architect-chip {
+  appearance: none;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.3;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pp-architect-chip:hover:not(:disabled) {
+  background: var(--pp-surface-hover);
+  border-color: var(--pp-hairline-strong);
+  color: var(--keyline-text-primary);
+}
+
+.pp-architect-chip:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.pp-architect-feedback {
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.pp-architect-feedback.is-error {
+  color: var(--keyline-status-error, #dc2626);
+}
+
+.pp-architect-skills {
+  color: var(--keyline-accent, #0071e3);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+/* Partner Memory Panel ("TA 记住的事") */
+.pp-memory-modal {
+  width: min(640px, 92vw);
+}
+
+.pp-memory-panel {
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-paper-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pp-memory-panel[data-compact] {
+  margin-top: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.pp-memory-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pp-memory-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.pp-memory-filter-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  padding: 4px 10px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.pp-memory-filter-pill:hover {
+  background: var(--pp-surface-hover);
+  color: var(--keyline-text-primary);
+}
+
+.pp-memory-filter-pill[aria-selected="true"] {
+  background: var(--pp-surface-subtle);
+  border-color: var(--pp-hairline);
+  color: var(--keyline-text-primary);
+}
+
+.pp-memory-filter-count {
+  font-size: 10.5px;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-memory-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 200px;
+}
+
+.pp-memory-search {
+  width: 170px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.pp-memory-search:focus {
+  border-color: var(--keyline-accent, #0071e3);
+  background: var(--pp-paper-bg);
+}
+
+.pp-memory-add-card {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pp-memory-add-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pp-memory-key-input {
+  width: 180px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-paper-bg);
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.pp-memory-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 54px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 8px 10px;
+}
+
+.pp-memory-add-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pp-memory-hint {
+  font-size: 11.5px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-memory-empty {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--pp-ink-faint);
+  line-height: 1.55;
+  border-radius: 10px;
+  background: var(--pp-surface-subtle);
+}
+
+.pp-memory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.pp-memory-card {
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--pp-hairline);
+  background: color-mix(in srgb, var(--pp-surface-subtle) 50%, var(--pp-paper-bg));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-memory-card-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.pp-memory-scope-badge {
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  flex: none;
+}
+
+.pp-memory-scope-badge[data-scope="partner"] {
+  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 12%, transparent);
+  color: var(--keyline-accent, #0071e3);
+}
+
+.pp-memory-scope-badge[data-scope="global"] {
+  background: color-mix(in srgb, #10b981 12%, transparent);
+  color: #059669;
+}
+
+.pp-memory-key-label {
+  font-size: 11.5px;
+  font-family: var(--keyline-font-mono);
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-memory-time {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  flex: none;
+}
+
+.pp-memory-value {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--keyline-text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pp-memory-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.pp-memory-edit-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
