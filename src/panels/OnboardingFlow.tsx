@@ -3,6 +3,7 @@ import { Button, Modal } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RuntimeModelSelect } from "./RuntimeModelSelect";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
 import {
   MAX_INLINE_RUNTIME_SLOTS,
   filterRuntimeProviders,
@@ -1150,6 +1151,7 @@ export function OrgEditModal({
   const [confirmNameInput, setConfirmNameInput] = useState("");
   const [saving, setSaving] = useState(false);
   const confirmInputRef = useRef<HTMLInputElement | null>(null);
+  const confirmIme = useImeCompositionGuard();
 
   useEffect(() => {
     if (open && organization) {
@@ -1402,9 +1404,14 @@ export function OrgEditModal({
               value={confirmNameInput}
               placeholder={`输入「${organization.name}」`}
               onChange={(e) => setConfirmNameInput(e.target.value)}
+              onCompositionStart={confirmIme.onCompositionStart}
+              onCompositionEnd={confirmIme.onCompositionEnd}
+              onBlur={confirmIme.onBlur}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
-                  e.preventDefault();
+                if (confirmIme.shouldIgnoreKeyDown(e, { keys: ["Enter"] })) {
+                  if (e.key === "Enter" && !e.defaultPrevented && !confirmIme.isComposing(e)) {
+                    e.preventDefault();
+                  }
                 }
               }}
             />
