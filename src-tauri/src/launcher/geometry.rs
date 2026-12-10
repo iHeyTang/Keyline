@@ -5,8 +5,8 @@ use tauri::{AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewW
 
 use crate::{extensions, platform};
 
-const DEFAULT_WIDTH: f64 = 680.0;
-const DEFAULT_HEIGHT: f64 = 116.0;
+const DEFAULT_WIDTH: f64 = 640.0;
+const DEFAULT_HEIGHT: f64 = 110.0;
 const MIN_WIDTH: f64 = 520.0;
 const MIN_HEIGHT: f64 = 84.0;
 const SAVE_INTERVAL: Duration = Duration::from_millis(250);
