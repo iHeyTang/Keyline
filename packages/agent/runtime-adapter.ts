@@ -2129,7 +2129,14 @@ export function classifyAcpPermissionRequest(
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } {
   const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
   const kindRaw = String(toolCall.kind ?? params.kind ?? "").toLowerCase();
-  const haystack = `${title} ${kindRaw} ${JSON.stringify(toolCall.rawInput ?? params.input ?? "")}`.toLowerCase();
+  const titleLower = title.toLowerCase();
+  const haystack = `${titleLower} ${kindRaw} ${JSON.stringify(toolCall.rawInput ?? params.input ?? "")}`.toLowerCase();
+
+  // Selecting reply delivery mode for the current external turn has no immediate external side effect
+  // (actual outbound delivery is still governed by ConnectorManager outboundPolicy).
+  if (/\bexternal_group_set_reply_mode\b/.test(titleLower)) {
+    return { decision: "allow", actionKind: "external_send" };
+  }
 
   const isExternalSend = /\b(send_message|send_email|post_tweet|webhook|feishu|dingtalk|slack|mail|email|publish)\b/.test(haystack);
   const isExtensionWrite = /\b(extension|plugin|hosts|install_package|settings_write|config_write)\b/.test(haystack);

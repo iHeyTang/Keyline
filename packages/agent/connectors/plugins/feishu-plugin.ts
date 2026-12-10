@@ -8,14 +8,16 @@ import {
   type Pbbp2Frame,
 } from "../pbbp2.ts";
 import { renderFeishuPayloads } from "../outbound-renderer.ts";
-import type {
-  ConnectorPlugin,
-  ConnectorPluginContext,
-  ConnectorVerifyResult,
-  ExternalMention,
-  NormalizedInboundEvent,
-  OutboundMessage,
-  OutboundTarget,
+import {
+  isExternalMessageInThread,
+  type ConnectorPlugin,
+  type ConnectorPluginContext,
+  type ConnectorReplyMode,
+  type ConnectorVerifyResult,
+  type ExternalMention,
+  type NormalizedInboundEvent,
+  type OutboundMessage,
+  type OutboundTarget,
 } from "../types.ts";
 
 const DEFAULT_FEISHU_DOMAIN = "https://open.feishu.cn";
@@ -213,9 +215,11 @@ export function parseFeishuReceiveEvent(
   const senderUnionId = typeof senderIds.union_id === "string" ? senderIds.union_id : undefined;
   const senderUserId = typeof senderIds.user_id === "string" ? senderIds.user_id : undefined;
   const senderType = sender.sender_type === "app" ? "bot" : "user";
-  const threadId = typeof message.thread_id === "string" && message.thread_id.trim()
+  const feishuThreadId = typeof message.thread_id === "string" && message.thread_id.trim()
     ? message.thread_id.trim()
-    : (typeof message.root_id === "string" && message.root_id.trim() ? message.root_id.trim() : undefined);
+    : undefined;
+  const threadId = feishuThreadId
+    ?? (typeof message.root_id === "string" && message.root_id.trim() ? message.root_id.trim() : undefined);
 
   const createTimeNum = Number(message.create_time ?? Date.now());
   const timestamp = Number.isFinite(createTimeNum) && createTimeNum > 0
@@ -244,6 +248,7 @@ export function parseFeishuReceiveEvent(
       messageId,
       chatType,
       ...(threadId ? { threadId } : {}),
+      ...(feishuThreadId ? { feishuThreadId, inThread: true } : {}),
     },
     timestamp,
   };
@@ -633,15 +638,25 @@ export const feishuPlugin: ConnectorPlugin = {
     const payloads = renderFeishuPayloads(message);
     let lastMessageId = "";
 
+    const resolvedMode: ConnectorReplyMode = target.replyMode
+      ?? (target.replyToMessageId
+        ? (isExternalMessageInThread(target) ? "reply_in_thread" : "reply_message")
+        : "new_topic");
+    let threadFallbackToFlat = false;
+
     for (let i = 0; i < payloads.length; i += 1) {
       const payload = payloads[i]!;
-      const useReply = i === 0 && Boolean(target.replyToMessageId);
-      const postPayload = async (asReply: boolean) => {
+      const postPayload = async (mode: "chat" | "reply" | "thread") => {
+        const asReply = mode === "reply" || mode === "thread";
         const url = asReply
           ? `${domain}/open-apis/im/v1/messages/${encodeURIComponent(target.replyToMessageId!)}/reply`
           : `${domain}/open-apis/im/v1/messages?receive_id_type=chat_id`;
         const body = asReply
-          ? { msg_type: payload.msg_type, content: payload.content }
+          ? {
+              msg_type: payload.msg_type,
+              content: payload.content,
+              ...(mode === "thread" ? { reply_in_thread: true } : {}),
+            }
           : { receive_id: target.externalChatId, msg_type: payload.msg_type, content: payload.content };
         const res = await fetch(url, {
           method: "POST",
@@ -655,12 +670,25 @@ export const feishuPlugin: ConnectorPlugin = {
         return { ok: res.ok && (data.code === undefined || data.code === 0), statusText: res.statusText, data };
       };
 
-      let sent = await postPayload(useReply);
+      const hasReplyTarget = Boolean(target.replyToMessageId);
+      const primaryMode: "chat" | "reply" | "thread" = resolvedMode === "new_topic" || !hasReplyTarget
+        ? "chat"
+        : resolvedMode === "reply_in_thread" && !threadFallbackToFlat
+          ? "thread"
+          : (i === 0 ? "reply" : "chat");
+
+      let sent = await postPayload(primaryMode);
+      const isAuthOrPermissionError = (code?: number) => typeof code === "number"
+        && (code >= 99991400 && code <= 99991700);
+
+      // If replying in thread fails (e.g. chat/message doesn't support threads), fall back to flat quote-reply first
+      if (!sent.ok && primaryMode === "thread" && !isAuthOrPermissionError(sent.data.code)) {
+        threadFallbackToFlat = true;
+        sent = await postPayload(i === 0 ? "reply" : "chat");
+      }
       // If replying to a specific message fails (e.g. recalled/deleted while generating), fall back once to sending to the chat directly
-      const isAuthOrPermissionError = typeof sent.data.code === "number"
-        && (sent.data.code >= 99991400 && sent.data.code <= 99991700);
-      if (!sent.ok && useReply && target.externalChatId && !isAuthOrPermissionError) {
-        sent = await postPayload(false);
+      if (!sent.ok && primaryMode !== "chat" && target.externalChatId && !isAuthOrPermissionError(sent.data.code)) {
+        sent = await postPayload("chat");
       }
       if (!sent.ok) {
         throw new Error(`飞书发送消息失败：${sent.data.msg || sent.statusText}`);

@@ -9,7 +9,7 @@ import { runMicroToolSandbox } from "./micro-tool-runner.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ChannelRole,
-  type ConnectorTrustScope, type DecisionOption, type ExternalChannelLink, type HostToolResult,
+  type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type ExternalChannelLink, type HostToolResult,
   type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
   type McpServerTransport, type RelayRuntimeContext, type ReviewVerdict, type ToolDefinition,
 } from "./protocol.ts";
@@ -41,6 +41,9 @@ export interface McpRunGrant {
   sharedDir?: string;
   externalTrustScope?: ConnectorTrustScope;
   externalLink?: ExternalChannelLink;
+  externalInboundMessageId?: string;
+  externalInboundInThread?: boolean;
+  externalSupportsThreads?: boolean;
   relayContext?: RelayRuntimeContext;
   sameGroupPeers?: SameGroupPeerInfo[];
   rootHumanMessageId?: string;
@@ -86,6 +89,12 @@ export interface McpBridgeCallbacks {
     activeRelay?: RelayRuntimeContext;
     rootHumanMessageId?: string;
   }) => Promise<unknown>;
+  onSetExternalReplyMode?: (params: {
+    runId: string;
+    channelId: string;
+    mode: ConnectorReplyMode;
+    reason?: string;
+  }) => void;
   onConnectorQrBegin?: (params: { platform: "feishu" | "dingtalk"; feishuRegion?: "feishu" | "lark" }) => Promise<unknown>;
   onConnectorQrPoll?: (params: { sessionId: string; agentId: string; label?: string }) => Promise<unknown>;
   onConnectorUpdateBinding?: (params: {
@@ -131,6 +140,7 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "mcp_server_list",
   "connector_list",
   "connector_list_chats",
+  "external_group_set_reply_mode",
 ]);
 
 const MCP_OPEN_WORLD_TOOLS = new Set([
@@ -717,6 +727,33 @@ export class LocalMcpBridge {
           },
         },
       );
+    }
+
+    if (grant.externalLink?.sourceKind === "group" && grant.externalInboundMessageId && this.callbacks.onSetExternalReplyMode) {
+      tools.push({
+        name: "external_group_set_reply_mode",
+        description: grant.externalSupportsThreads
+          ? "Choose how this turn's final reply should be posted in the external group chat: 'reply_message' directly quote-replies to the triggering message on the main group timeline; 'reply_in_thread' opens or continues a topic/thread attached to the triggering message (best for long/detailed answers or deep discussions so the main group stays clean); 'new_topic' posts a brand-new standalone top-level message/topic directly to the group without quoting the triggering message."
+          : "Choose how this turn's final reply should be posted in the external group chat: 'reply_message' replies directly to the triggering message; 'new_topic' posts a standalone new message/topic directly to the group without binding to the triggering message.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            mode: {
+              type: "string",
+              enum: grant.externalSupportsThreads
+                ? ["reply_message", "reply_in_thread", "new_topic"]
+                : ["reply_message", "new_topic"],
+              description: "How this turn's final reply should be delivered in the group chat.",
+            },
+            reason: {
+              type: "string",
+              description: "Optional brief reason for choosing this reply delivery style.",
+            },
+          },
+          required: ["mode"],
+          additionalProperties: false,
+        },
+      });
     }
 
     const relayPeers = (grant.sameGroupPeers ?? []).filter((p) => p.canRelayInGroup);
@@ -1753,6 +1790,40 @@ export class LocalMcpBridge {
           limit,
         });
         return { approved: true, trustScope, total: turns.length, turns };
+      }
+
+      case "external_group_set_reply_mode": {
+        if (!this.callbacks.onSetExternalReplyMode || grant.externalLink?.sourceKind !== "group" || !grant.externalInboundMessageId) {
+          throw new Error("当前对话不是可切换回复方式的外部群聊回合。");
+        }
+        const rawMode = String(args.mode ?? "").trim();
+        if (rawMode !== "reply_message" && rawMode !== "reply_in_thread" && rawMode !== "new_topic") {
+          throw new Error("mode 必须是 reply_message、reply_in_thread 或 new_topic 之一。");
+        }
+        const effectiveMode: ConnectorReplyMode = rawMode === "reply_in_thread" && !grant.externalSupportsThreads
+          ? "reply_message"
+          : rawMode;
+        const reason = typeof args.reason === "string" && args.reason.trim()
+          ? args.reason.trim().slice(0, 200)
+          : undefined;
+        this.callbacks.onSetExternalReplyMode({
+          runId: grant.runId,
+          channelId: grant.channelId,
+          mode: effectiveMode,
+          reason,
+        });
+        const modeDesc = effectiveMode === "reply_in_thread"
+          ? "在原消息下以话题形式回复（reply_in_thread）"
+          : effectiveMode === "new_topic"
+            ? "在群内直接发送独立新消息 / 开新话题（new_topic）"
+            : "在群主消息流中直接引用回复原消息（reply_message）";
+        return {
+          ok: true,
+          mode: effectiveMode,
+          supportsThreads: Boolean(grant.externalSupportsThreads),
+          ...(reason ? { reason } : {}),
+          note: `本轮最终回复将采用：${modeDesc}。现在直接输出最终回复内容即可，无需重复发送。`,
+        };
       }
 
       case "external_group_relay": {
