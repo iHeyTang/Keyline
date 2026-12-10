@@ -28,6 +28,7 @@ interface PartnerChannelThreadItem {
   platform: "desktop" | ConnectorPlatform;
   sourceKind: string;
   trustScope: string;
+  endpointId?: string;
   externalChatId?: string;
   turnCount: number;
   lastActivityAt: number;
@@ -224,17 +225,6 @@ function resolveUiGroupReplyMode(scope: Pick<ConnectorScopePolicy, "groupPolicy"
   return scope.groupPolicy === "all_messages" ? "smart_judge" : "mention_only";
 }
 
-function formatGroupPolicySummary(scope: ConnectorScopePolicy): string {
-  if (scope.groupPolicy === "disabled") return "群聊已禁用";
-  const replyText = resolveUiGroupReplyMode(scope) === "smart_judge"
-    ? "群内智能判断回复"
-    : "群内仅 @ 回复";
-  if (scope.groupPolicy === "allowlist") {
-    return `${replyText}（白名单 ${scope.allowChatIds?.length ?? 0} 群）`;
-  }
-  return replyText;
-}
-
 const DM_POLICY_LABELS: Record<"owner_only" | "allowlist" | "open", string> = {
   owner_only: "仅本人私聊",
   open: "允许所有私聊",
@@ -245,12 +235,6 @@ const OUTBOUND_POLICY_LABELS: Record<ConnectorOutboundPolicy, string> = {
   require_approval: "对外发送需审批（本人单聊直发）",
   auto_in_allowlist: "允许自动发送（免审批）",
   read_only: "仅观察只读（禁止外发）",
-};
-
-const OUTBOUND_POLICY_SHORT: Record<ConnectorOutboundPolicy, string> = {
-  require_approval: "对外需审批",
-  auto_in_allowlist: "自动发送",
-  read_only: "仅只读",
 };
 
 const CONFIGURABLE_MODES: readonly ConnectorMode[] = ["interactive", "observe_and_digest"];
@@ -395,6 +379,7 @@ export function PartnerConnectorsSection({
   const [digestModal, setDigestModal] = useState<DigestPreview | null>(null);
   const [busyBindingId, setBusyBindingId] = useState<string | null>(null);
   const [setupMode, setSetupMode] = useState<"qr" | "manual">("qr");
+  const [editTab, setEditTab] = useState<"settings" | "sessions">("settings");
   const [feishuRegion, setFeishuRegion] = useState<"feishu" | "lark">("feishu");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [qrState, setQrState] = useState<QrUiState>({ phase: "idle" });
@@ -507,6 +492,7 @@ export function PartnerConnectorsSection({
   const openCreateModal = (platform: ConnectorPlatform) => {
     setForm(createEmptyForm(platform, agentName || "伙伴"));
     setSetupMode(platform === "feishu" || platform === "dingtalk" ? "qr" : "manual");
+    setEditTab("settings");
     setFeishuRegion("feishu");
     setAdvancedOpen(false);
     setQrNonce((n) => n + 1);
@@ -515,9 +501,10 @@ export function PartnerConnectorsSection({
     setModalOpen(true);
   };
 
-  const openEditModal = (record: PartnerConnectorRecord) => {
+  const openEditModal = (record: PartnerConnectorRecord, initialTab: "settings" | "sessions" = "settings") => {
     setForm(formFromRecord(record));
     setSetupMode("manual");
+    setEditTab(initialTab);
     setAdvancedOpen(false);
     setTestResult(null);
     setModalError(null);
@@ -731,6 +718,14 @@ export function PartnerConnectorsSection({
     () => PLATFORM_CATALOG.filter((item) => (connectedCountByPlatform.get(item.platform) ?? 0) === 0),
     [connectedCountByPlatform],
   );
+  const getThreadsForConnection = useCallback((endpointId: string | undefined, platform: ConnectorPlatform) => (
+    threads.filter((th) => (th.endpointId && endpointId ? th.endpointId === endpointId : th.platform === platform))
+  ), [threads]);
+  const activeModalThreads = useMemo(
+    () => (form.bindingId ? getThreadsForConnection(form.endpointId, form.platform) : []),
+    [form.bindingId, form.endpointId, form.platform, getThreadsForConnection],
+  );
+  const showSessionsTab = Boolean(form.bindingId) && (form.platform !== "webhook" || activeModalThreads.length > 0);
 
   const renderPlatformTile = (item: ConnectorPlatformCatalogItem, connectedCount = 0) => {
     const disabled = !agentId;
@@ -829,20 +824,7 @@ export function PartnerConnectorsSection({
               const platformShort = PLATFORM_SHORT[record.endpoint.platform];
               const labelIncludesPlatform = record.endpoint.label.toLowerCase().includes(platformShort.toLowerCase());
               const isChatPlatform = record.endpoint.platform !== "reddit" && record.endpoint.platform !== "webhook";
-              const metaChips: string[] = [
-                normalizeConnectorModes(record.binding.modes).map((m) => MODE_LABELS[m]).join(" · "),
-                ...(isChatPlatform ? [formatGroupPolicySummary(record.binding.scope)] : []),
-                ...(record.endpoint.platform === "webhook" && record.endpoint.config.webhookFormat
-                  ? [`格式：${record.endpoint.config.webhookFormat.toUpperCase()}`]
-                  : []),
-                OUTBOUND_POLICY_SHORT[record.binding.outboundPolicy],
-                ...(isChatPlatform && record.binding.relayPolicy.allowInGroupRelay
-                  ? [`同群接力 ≤ ${record.binding.relayPolicy.maxGroupRelayHops} 跳`]
-                  : []),
-                ...(record.endpoint.platform === "feishu" && record.binding.scope.typingReaction !== false
-                  ? ["敲键盘提示"]
-                  : []),
-              ];
+              const connThreads = getThreadsForConnection(record.endpoint.id, record.endpoint.platform);
               return (
                 <div key={record.binding.id} className="pp-conn-live-item">
                   <div className="pp-conn-live-top">
@@ -865,6 +847,18 @@ export function PartnerConnectorsSection({
                           <span className="pp-conn-status-text" data-state={liveState}>
                             {record.binding.enabled ? st.label : "已停用"}
                           </span>
+                          {connThreads.length > 0 && (
+                            <>
+                              <span className="pp-conn-live-stat" aria-hidden="true">·</span>
+                              <button
+                                type="button"
+                                className="pp-conn-live-stat-btn"
+                                onClick={() => openEditModal(record, "sessions")}
+                              >
+                                {connThreads.length} 个会话
+                              </button>
+                            </>
+                          )}
                           {record.undigestedCount > 0 && (
                             <span className="pp-conn-live-stat">· {record.undigestedCount} 条待汇总</span>
                           )}
@@ -908,12 +902,6 @@ export function PartnerConnectorsSection({
                     </div>
                   </div>
 
-                  <div className="pp-conn-live-meta">
-                    {metaChips.map((chip) => (
-                      <span key={chip} className="pp-conn-meta-chip">{chip}</span>
-                    ))}
-                  </div>
-
                   {record.binding.enabled && isChatPlatform && record.binding.scope.groupPolicy === "disabled" && (
                     <div className="pp-conn-warn-banner">
                       当前群聊回复已禁用，拉入群内 @ 机器人不会触发回复，可在「配置」中开启。
@@ -932,71 +920,6 @@ export function PartnerConnectorsSection({
                 </div>
               );
             })}
-
-            {threads.length > 0 && (
-              <div className="pp-conn-threads-section">
-                <div className="pp-conn-threads-head">
-                  <span className="pp-conn-threads-title">外部会话</span>
-                  <span className="pp-set-count-tag">{threads.length}</span>
-                </div>
-                <div className="pp-conn-threads-grid">
-                  {threads.slice(0, 12).map((th) => {
-                    const badge = formatExternalChannelBadge(
-                      { id: th.channelId, title: th.title },
-                      th.platform !== "desktop"
-                        ? {
-                            id: th.channelId,
-                            channelId: th.channelId,
-                            agentId: agentId ?? "",
-                            endpointId: "",
-                            platform: th.platform,
-                            externalChatId: th.externalChatId ?? "",
-                            sourceKind: th.sourceKind as ConnectorSourceKind,
-                            trustScope: th.trustScope as ConnectorTrustScope,
-                            externalTitle: th.title,
-                            metadata: {},
-                            createdAt: 0,
-                            updatedAt: th.lastActivityAt,
-                            lastMessageAt: th.lastActivityAt,
-                          }
-                        : undefined,
-                    );
-                    const logoUrl = th.platform !== "desktop" ? PLATFORM_LOGOS[th.platform] : undefined;
-                    return (
-                      <button
-                        key={th.channelId}
-                        type="button"
-                        className="pp-conn-thread-card"
-                        onClick={() => onOpenChannel?.(th.channelId)}
-                        title={`${badge.tooltip} · ${th.turnCount} 轮对话`}
-                      >
-                        {logoUrl && (
-                          <img
-                            src={logoUrl}
-                            alt=""
-                            width={15}
-                            height={15}
-                            className="pp-conn-thread-logo"
-                            draggable={false}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className="pp-conn-thread-name">{badge.cleanTitle}</span>
-                        <span
-                          className="pp-conv-scope-tag"
-                          data-platform={badge.platformKey}
-                          data-scope={badge.scopeKind}
-                        >
-                          {badge.channelScopeLabel}
-                        </span>
-                        <span className="pp-conn-thread-turns">{th.turnCount} 轮</span>
-                        <span className="pp-conn-thread-chev" aria-hidden="true">›</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -1047,17 +970,19 @@ export function PartnerConnectorsSection({
         onCancel={() => setModalOpen(false)}
       >
         <div className="pp-conn-modal-body">
-          {/* Header summary strip with official logo & mode switch for new connections */}
+          {/* Header summary strip with official logo & view tabs */}
           <div className="pp-conn-modal-top">
             <div className="pp-conn-modal-brand">
               <span className="pp-conn-brand-icon" data-platform={form.platform}>
                 {renderPlatformIcon(form.platform)}
               </span>
               <div className="pp-conn-tile-titles">
-                <span className="pp-conn-tile-name">{PLATFORM_LABELS[form.platform]}</span>
+                <span className="pp-conn-tile-name">
+                  {form.bindingId ? (form.label.trim() || PLATFORM_LABELS[form.platform]) : PLATFORM_LABELS[form.platform]}
+                </span>
                 <span className="pp-conn-tile-cat">
                   {form.bindingId
-                    ? "调整该连接的策略与凭证"
+                    ? (editTab === "sessions" ? "该连接下已接入的群聊与私聊" : "调整该连接的策略与凭证")
                     : form.platform === "reddit"
                       ? "输入子版块即可免登录订阅动态"
                       : form.platform === "webhook"
@@ -1066,6 +991,31 @@ export function PartnerConnectorsSection({
                 </span>
               </div>
             </div>
+
+            {showSessionsTab && (
+              <div className="pp-set-pills" role="tablist" aria-label="连接设置视图">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editTab === "settings"}
+                  className="pp-set-pill"
+                  aria-pressed={editTab === "settings"}
+                  onClick={() => setEditTab("settings")}
+                >
+                  连接配置
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editTab === "sessions"}
+                  className="pp-set-pill"
+                  aria-pressed={editTab === "sessions"}
+                  onClick={() => setEditTab("sessions")}
+                >
+                  {activeModalThreads.length > 0 ? `外部会话 (${activeModalThreads.length})` : "外部会话"}
+                </button>
+              </div>
+            )}
 
             {!form.bindingId && (form.platform === "feishu" || form.platform === "dingtalk") && (
               <div className="pp-set-pills" role="tablist" aria-label="接入方式">
@@ -1125,8 +1075,92 @@ export function PartnerConnectorsSection({
             )}
           </div>
 
-          {/* QR-First View (Default for Feishu & DingTalk new onboarding) */}
-          {!form.bindingId && (form.platform === "feishu" || form.platform === "dingtalk") && setupMode === "qr" ? (
+          {/* Dedicated External Sessions View inside Edit Modal */}
+          {form.bindingId && editTab === "sessions" ? (
+            <div className="pp-conn-modal-sessions">
+              {activeModalThreads.length === 0 ? (
+                <div className="pp-set-card">
+                  <div className="pp-conn-modal-threads-empty">
+                    <span className="pp-set-label">暂无外部会话</span>
+                    <span className="pp-set-desc">
+                      在{PLATFORM_SHORT[form.platform]}私聊或群内与该连接产生对话后，对应的会话会自动出现在这里。
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="pp-conn-modal-threads-hint">
+                    各渠道独立上下文，共享长期记忆。点击任意会话直接进入对话。
+                  </div>
+                  <div className="pp-set-card pp-conn-modal-threads-card">
+                    <div className="pp-conn-modal-threads-list">
+                      {activeModalThreads.map((th) => {
+                        const badge = formatExternalChannelBadge(
+                          { id: th.channelId, title: th.title },
+                          th.platform !== "desktop"
+                            ? {
+                                id: th.channelId,
+                                channelId: th.channelId,
+                                agentId: agentId ?? "",
+                                endpointId: th.endpointId ?? form.endpointId ?? "",
+                                platform: th.platform,
+                                externalChatId: th.externalChatId ?? "",
+                                sourceKind: th.sourceKind as ConnectorSourceKind,
+                                trustScope: th.trustScope as ConnectorTrustScope,
+                                externalTitle: th.title,
+                                metadata: {},
+                                createdAt: 0,
+                                updatedAt: th.lastActivityAt,
+                                lastMessageAt: th.lastActivityAt,
+                              }
+                            : undefined,
+                        );
+                        const logoUrl = th.platform !== "desktop" ? PLATFORM_LOGOS[th.platform] : undefined;
+                        return (
+                          <button
+                            key={th.channelId}
+                            type="button"
+                            className="pp-conn-modal-thread-row"
+                            onClick={() => {
+                              setModalOpen(false);
+                              onOpenChannel?.(th.channelId);
+                            }}
+                            title={`${badge.tooltip}${th.externalChatId ? ` (${th.externalChatId})` : ""} · ${th.turnCount} 轮对话`}
+                          >
+                            {logoUrl && (
+                              <img
+                                src={logoUrl}
+                                alt=""
+                                width={16}
+                                height={16}
+                                className="pp-conn-thread-logo"
+                                draggable={false}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="pp-conn-thread-name">{badge.cleanTitle}</span>
+                            <span
+                              className="pp-conv-scope-tag"
+                              data-platform={badge.platformKey}
+                              data-scope={badge.scopeKind}
+                            >
+                              {badge.channelScopeLabel}
+                            </span>
+                            <span className="pp-conn-thread-turns">{th.turnCount} 轮</span>
+                            <span className="pp-conn-thread-chev" aria-hidden="true">›</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <div className="pp-conn-modal-actions pp-conn-modal-actions-end">
+                <Button variant="text" onClick={() => setModalOpen(false)}>关闭</Button>
+              </div>
+            </div>
+          ) : !form.bindingId && (form.platform === "feishu" || form.platform === "dingtalk") && setupMode === "qr" ? (
             <div className="pp-conn-qr-stage">
               <div className="pp-conn-qr-frame" data-phase={qrState.phase}>
                 {qrState.phase === "loading" || qrState.phase === "idle" ? (
@@ -1481,22 +1515,6 @@ export function PartnerConnectorsSection({
                 {/* When editing an existing connection, expose core behavior settings directly */}
                 {form.bindingId && (
                   <>
-                    <div className="pp-set-row">
-                      <span className="pp-set-label">工作模式</span>
-                      <div className="pp-set-pills">
-                        {CONFIGURABLE_MODES.map((mode) => (
-                          <button
-                            key={mode}
-                            type="button"
-                            className="pp-set-pill"
-                            aria-pressed={form.modes.includes(mode)}
-                            onClick={() => toggleMode(mode)}
-                          >
-                            {MODE_LABELS[mode]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
                     {form.platform !== "reddit" && form.platform !== "webhook" && (
                       <>
                         <div className="pp-set-row">
@@ -1642,24 +1660,25 @@ export function PartnerConnectorsSection({
                       </>
                     )}
 
+                    <div className="pp-set-row">
+                      <span className="pp-set-label">工作模式</span>
+                      <div className="pp-set-pills">
+                        {CONFIGURABLE_MODES.map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            className="pp-set-pill"
+                            aria-pressed={form.modes.includes(mode)}
+                            onClick={() => toggleMode(mode)}
+                          >
+                            {MODE_LABELS[mode]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     {!form.bindingId && (
                       <>
-                        <div className="pp-set-row">
-                          <span className="pp-set-label">工作模式</span>
-                          <div className="pp-set-pills">
-                            {CONFIGURABLE_MODES.map((mode) => (
-                              <button
-                                key={mode}
-                                type="button"
-                                className="pp-set-pill"
-                                aria-pressed={form.modes.includes(mode)}
-                                onClick={() => toggleMode(mode)}
-                              >
-                                {MODE_LABELS[mode]}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
                         {form.platform !== "reddit" && form.platform !== "webhook" && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
