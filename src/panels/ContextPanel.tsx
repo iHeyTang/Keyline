@@ -4,12 +4,13 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, 
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
-import type { AgentProfile, Channel, QuickAction } from "../../packages/agent/protocol.ts";
+import type { AgentProfile, Channel, QuickAction, ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
 import { matchContextAgents, type MatchedContextAgent } from "../shared/agent-context-routing";
 import {
   selectInlineContextActions,
   type InlineContextQuickAction,
 } from "../shared/context-quick-actions";
+import { inspectClipboardPreview } from "../shared/quick-tools";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
@@ -86,6 +87,8 @@ export function ContextPanel() {
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [playbooks, setPlaybooks] = useState<QuickAction[]>([]);
+  const [microTools, setMicroTools] = useState<ToolRegistryRecord[]>([]);
+  const [instantCopied, setInstantCopied] = useState(false);
   const [activeOrgLabel, setActiveOrgLabel] = useState<string>("");
   const [orgCount, setOrgCount] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -100,6 +103,7 @@ export function ContextPanel() {
   const panel = useRef<HTMLElement>(null);
   const panelHeader = useRef<HTMLElement>(null);
   const quickStrip = useRef<HTMLDivElement>(null);
+  const instantStrip = useRef<HTMLDivElement>(null);
   const playbookStrip = useRef<HTMLDivElement>(null);
   const actionList = useRef<HTMLDivElement>(null);
   const actionItems = useRef<HTMLDivElement>(null);
@@ -208,6 +212,7 @@ export function ContextPanel() {
       setError("");
       setInlineRun(null);
       setTweakText("");
+      setInstantCopied(false);
       pointer.current = null;
       if (passiveHoverEl.current) {
         passiveHoverEl.current.removeAttribute("data-passive-hover");
@@ -227,17 +232,19 @@ export function ContextPanel() {
         const next = await invoke<ContextSnapshot | null>("context_snapshot");
         if (!isCurrent() || !next) return;
         setSnapshot(next);
-        const [agentList, channelList, quickActionList, routingSnap, orgList] = await Promise.all([
+        const [agentList, channelList, quickActionList, routingSnap, orgList, toolList] = await Promise.all([
           invoke<AgentProfile[]>("agent_workspace_rpc", { method: "agents_list", args: {} }).catch(() => []),
           invoke<Channel[]>("agent_workspace_rpc", { method: "channels_list", args: {} }).catch(() => []),
           invoke<QuickAction[]>("agent_workspace_rpc", { method: "quick_actions_list", args: {} }).catch(() => []),
           invoke<{ orgName?: string }>("agent_workspace_rpc", { method: "quick_action_routing_get", args: {} }).catch(() => null),
           invoke<unknown[]>("agent_workspace_rpc", { method: "organizations_list", args: {} }).catch(() => []),
+          invoke<ToolRegistryRecord[]>("agent_workspace_rpc", { method: "tools_list", args: {} }).catch(() => []),
         ]);
         if (!isCurrent()) return;
         if (Array.isArray(agentList)) setAgents(agentList);
         if (Array.isArray(channelList)) setChannels(channelList);
         if (Array.isArray(quickActionList)) setPlaybooks(quickActionList);
+        if (Array.isArray(toolList)) setMicroTools(toolList.filter((t) => t.enabled && t.sourceKind !== "builtin"));
         setActiveOrgLabel(routingSnap?.orgName?.trim() || "");
         setOrgCount(Array.isArray(orgList) ? orgList.length : 0);
       } catch (failure) {
@@ -301,6 +308,45 @@ export function ContextPanel() {
     [inlineActions],
   );
 
+  // 0-Token Instant Local Detection on highlighted text (color / math / timestamp / JSON)
+  const instantSuggestion = useMemo(() => {
+    const raw = snapshot?.selectedText?.trim();
+    if (!raw) return null;
+    const hit = inspectClipboardPreview({ sequence: 0, kind: "text", text: raw });
+    if (hit && (hit.kind === "color" || hit.kind === "math" || hit.kind === "timestamp" || hit.kind === "json") && hit.copyText) {
+      return hit;
+    }
+    return null;
+  }, [snapshot?.selectedText]);
+
+  // 0-Token Vibe Micro-Tools compatible with highlighted text or selected files
+  const matchedMicroTools = useMemo(() => {
+    if (!snapshot || microTools.length === 0) return [];
+    const hasText = Boolean(snapshot.selectedText?.trim());
+    const hasFiles = Boolean(snapshot.selectedFiles?.length);
+    if (!hasText && !hasFiles) return [];
+    const textLower = (snapshot.selectedText ?? "").toLowerCase();
+    return microTools.filter((tool) => {
+      if (tool.contextRules?.enabled === false) return false;
+      if (tool.contextRules?.resources?.length) {
+        if (!tool.contextRules.resources.some((r) => detected.resources.includes(r))) return false;
+      }
+      if (tool.contextRules?.keywords?.length && hasText) {
+        if (!tool.contextRules.keywords.some((kw) => textLower.includes(kw.toLowerCase()))) return false;
+      }
+      const props = (tool.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
+      const keys = Object.keys(props);
+      if (keys.length === 0) return hasText;
+      if (hasText && keys.some((k) => /^(?:text|input|content|json|code|query|raw|source)$/i.test(k) || props[k]?.type === "string")) {
+        return true;
+      }
+      if (hasFiles && keys.some((k) => /^(?:path|filepath|file|dir|folder)$/i.test(k))) {
+        return true;
+      }
+      return false;
+    }).slice(0, 3);
+  }, [detected.resources, microTools, snapshot]);
+
   const choices = useMemo(() => matches.map((m) => m.id), [matches]);
   const count = choices.length;
   const active = choices.indexOf(activeId ?? "");
@@ -336,9 +382,13 @@ export function ContextPanel() {
           maxY = Math.max(maxY, r.bottom - menuRect.top);
         };
         const head = panelHeader.current;
+        const instStrip = instantStrip.current;
         const pbStrip = playbookStrip.current;
         if (head && head.querySelector("button[data-quick-id]:enabled")) {
           includeRect(head);
+        }
+        if (instStrip && instStrip.querySelector("button[data-quick-id]:enabled")) {
+          includeRect(instStrip);
         }
         if (strip && strip.querySelector("button[data-quick-id]:enabled")) {
           includeRect(strip);
@@ -366,6 +416,7 @@ export function ContextPanel() {
     });
     observer.observe(menu);
     if (panelHeader.current) observer.observe(panelHeader.current);
+    if (instantStrip.current) observer.observe(instantStrip.current);
     if (quickStrip.current) observer.observe(quickStrip.current);
     if (playbookStrip.current) observer.observe(playbookStrip.current);
     if (actionList.current) observer.observe(actionList.current);
@@ -374,7 +425,7 @@ export function ContextPanel() {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [snapshot, busy, matches.length, inlineActions.length, loading, inlineRun?.status, inlineRun?.output.length]);
+  }, [snapshot, busy, matches.length, inlineActions.length, matchedMicroTools.length, instantSuggestion?.title, loading, inlineRun?.status, inlineRun?.output.length]);
 
   function setPassiveHoverTarget(next: HTMLElement | null) {
     if (passiveHoverEl.current === next) return;
@@ -456,6 +507,74 @@ export function ContextPanel() {
         setBusy(false);
       }
     });
+  }
+
+  async function runContextMicroTool(tool: ToolRegistryRecord) {
+    if (!snapshot) return;
+    const selectedText = snapshot.selectedText?.trim() ?? "";
+    const firstFile = snapshot.selectedFiles?.[0];
+    const props = (tool.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
+    const input: Record<string, unknown> = {};
+    const textKey = Object.keys(props).find((k) => /^(?:text|input|content|json|code|query|raw|source)$/i.test(k))
+      ?? Object.keys(props).find((k) => props[k]?.type === "string");
+    if (selectedText) {
+      if (textKey) input[textKey] = selectedText;
+      else input.text = selectedText;
+    }
+    if (firstFile?.name) {
+      input.fileName = firstFile.name;
+    }
+
+    abortActiveStream();
+    const request = generation.current;
+    const isCurrent = () => generation.current === request;
+    const streamId = crypto.randomUUID();
+    const syntheticAction: InlineContextQuickAction = {
+      id: `microtool:${tool.id}`,
+      label: tool.title,
+      kind: "inline_ai",
+      replaceable: Boolean(selectedText),
+    };
+    setError("");
+    setTweakText("");
+    void invoke("focus_context_detail", { contextId: snapshot.contextId }).catch(() => {});
+    setInlineRun({
+      action: syntheticAction,
+      streamId,
+      agentName: "0 Token · 本地微工具",
+      status: "running",
+      output: "",
+      history: [],
+    });
+
+    try {
+      const res = await invoke<ToolRunResult>("agent_workspace_rpc", {
+        method: "tool_run",
+        args: { toolId: tool.id, input, actor: "human" },
+      });
+      if (!isCurrent()) return;
+      const rendered = typeof res.output === "string"
+        ? res.output
+        : JSON.stringify(res.output, null, 2);
+      setInlineRun({
+        action: syntheticAction,
+        streamId,
+        agentName: `0 Token · ${res.durationMs}ms`,
+        status: "done",
+        output: rendered?.trim() || "执行完成（无文本输出）。",
+        history: [],
+      });
+    } catch (failure) {
+      if (!isCurrent()) return;
+      setInlineRun({
+        action: syntheticAction,
+        streamId,
+        agentName: "0 Token · 本地微工具",
+        status: "error",
+        output: errorMessage(failure),
+        history: [],
+      });
+    }
   }
 
   async function runInlineAction(action: InlineContextQuickAction) {
@@ -790,6 +909,7 @@ export function ContextPanel() {
     inlineRun
     && inlineRun.status === "done"
     && inlineRun.action.kind !== "background_task"
+    && !inlineRun.action.id.startsWith("microtool:")
     && inlineRun.output.trim(),
   );
 
@@ -982,6 +1102,85 @@ export function ContextPanel() {
               </button>
             )}
           </header>
+
+          {(instantSuggestion || matchedMicroTools.length > 0) && (
+            <div ref={instantStrip} style={{ padding: "4px 10px 6px", display: "flex", flexDirection: "column", gap: 6 }}>
+              {instantSuggestion && (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "6px 8px",
+                    borderRadius: 8,
+                    background: "rgba(99, 102, 241, 0.08)",
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
+                    {instantSuggestion.swatch && (
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 12,
+                          height: 12,
+                          borderRadius: 3,
+                          flexShrink: 0,
+                          background: instantSuggestion.swatch,
+                          border: "1px solid rgba(128,128,128,0.35)",
+                        }}
+                      />
+                    )}
+                    <span style={{ fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {instantSuggestion.title}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="context-head-action"
+                    data-quick-id="instant:local-copy"
+                    data-hovered={hoveredQuickId === "instant:local-copy" ? "true" : undefined}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (!instantSuggestion.copyText) return;
+                      void invoke("copy_text", { text: instantSuggestion.copyText })
+                        .then(() => {
+                          setInstantCopied(true);
+                          window.setTimeout(() => setInstantCopied(false), 1200);
+                        })
+                        .catch(() => {});
+                    }}
+                  >
+                    {instantCopied ? "已复制" : "0 Token 复制"}
+                  </button>
+                </div>
+              )}
+              {matchedMicroTools.length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="toolbar" aria-label="本地微工具">
+                  {matchedMicroTools.map((tool) => {
+                    const qid = `microtool:${tool.id}`;
+                    return (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        className="context-quick-tile"
+                        style={{ flex: "0 1 auto", padding: "5px 9px", fontSize: 12 }}
+                        data-quick-id={qid}
+                        data-hovered={hoveredQuickId === qid ? "true" : undefined}
+                        disabled={busy}
+                        title={`${tool.title}（0 Token 本地微工具）`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => { void runContextMicroTool(tool); }}
+                      >
+                        ✦ {tool.title}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {quickAiActions.length > 0 && (
             <div ref={quickStrip} className="context-quick-grid" role="toolbar" aria-label="原地快办">

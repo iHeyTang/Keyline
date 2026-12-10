@@ -1,12 +1,24 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentStore } from "./store.ts";
-import { runMicroToolSandbox, testMicroToolDraft } from "./micro-tool-runner.ts";
+import { AgentEngine } from "./engine.ts";
+import {
+  exportMicroToolPackage,
+  importMicroToolBundleJson,
+  runMicroToolSandbox,
+  testMicroToolDraft,
+} from "./micro-tool-runner.ts";
 import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
-import { FolderWatcherService, matchesWatcherExtensions, shouldIgnoreWatchFileName } from "./folder-watcher.ts";
+import {
+  FolderWatcherService,
+  matchesWatcherExtensions,
+  matchesWatcherGlob,
+  shouldIgnoreWatchFileName,
+} from "./folder-watcher.ts";
+import { buildWebhookPayload, signWebhookBody } from "./connectors/plugins/webhook-plugin.ts";
 
 test("vibe micro-tool draft, publish, and sandbox execution round-trip", async () => {
   const root = mkdtempSync(join(tmpdir(), "keyline-vibe-tool-test-"));
@@ -195,4 +207,144 @@ test("folder watcher seeds existing files without triggering and fires once on n
     store.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("folder watcher supports recursive subdirectories, glob patterns, and ignores node_modules/.git", () => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-watcher-recursive-"));
+  const store = new AgentStore(join(root, "data"));
+  try {
+    const watchDir = join(root, "docs");
+    mkdirSync(join(watchDir, "2026", "q1"), { recursive: true });
+    mkdirSync(join(watchDir, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(join(watchDir, "2026", "q1", "seed-invoice.pdf"), "seed");
+
+    assert.equal(matchesWatcherGlob("2026/q1/invoice-01.pdf", "invoice-01.pdf", "invoice-*.pdf"), true);
+    assert.equal(matchesWatcherGlob("2026/q1/notes.pdf", "notes.pdf", "invoice-*.pdf"), false);
+    assert.equal(matchesWatcherGlob("2026/q1/report.csv", "report.csv", "**/q1/*.csv"), true);
+
+    const watcher = store.background.createWatcher({
+      title: "递归发票监听",
+      folderPath: watchDir,
+      extensions: [".pdf"],
+      recursive: true,
+      globPattern: "invoice-*.pdf",
+      promptTemplate: "",
+    }, Date.now());
+    assert.equal(watcher.recursive, true);
+    assert.equal(watcher.globPattern, "invoice-*.pdf");
+
+    const triggered = [];
+    const svc = new FolderWatcherService({
+      listEnabled: () => store.background.listWatchers().filter((w) => w.enabled),
+      isProcessed: (id, sig) => store.background.isWatcherFileProcessed(id, sig),
+      markProcessed: (id, sig, name, inc) => store.background.markWatcherFileProcessed(id, sig, name, inc, Date.now()),
+      onNewFile: (ev) => triggered.push(ev),
+    });
+    try {
+      svc.sync();
+      assert.equal(triggered.length, 0);
+
+      // Ignored: inside node_modules
+      writeFileSync(join(watchDir, "node_modules", "pkg", "invoice-99.pdf"), "ignore-me");
+      // Ignored: fails glob
+      writeFileSync(join(watchDir, "2026", "q1", "receipt-01.pdf"), "ignore-me");
+      // Matched: nested subdir + matching glob
+      writeFileSync(join(watchDir, "2026", "q1", "invoice-02.pdf"), "real-invoice");
+
+      assert.equal(svc.scanWatcherNow(watcher.id), 1);
+      assert.equal(triggered.length, 1);
+      assert.equal(triggered[0].fileName, "invoice-02.pdf");
+      assert.equal(triggered[0].relativePath, "2026/q1/invoice-02.pdf");
+    } finally {
+      svc.close();
+    }
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("kltool bundle export/import round-trip and pure 0-token schedule execution work without any AI provider", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-kltool-zero-token-"));
+  const store = new AgentStore(join(root, "data"));
+  const engine = new AgentEngine(store, async () => null, () => {});
+  try {
+    const published = await engine.handle("micro_tool_publish", {
+      slug: "daily-counter",
+      title: "零 Token 计数器",
+      description: "测试 0-Token 导出导入与定时执行",
+      permissions: [],
+      inputSchema: { type: "object", properties: { label: { type: "string" } } },
+      code: `export default async function run(input) {
+        return { output: { summary: "0-TOKEN-OK:" + (input.label || "default"), __html: "<h1>OK</h1>" } };
+      }`,
+      showInLauncher: true,
+    });
+
+    // Export & import into another slug via .kltool JSON
+    const exported = exportMicroToolPackage(published);
+    assert.equal(exported.filename, "daily-counter.kltool.json");
+    const parsedBundle = JSON.parse(exported.json);
+    parsedBundle.manifest.slug = "daily-counter-copy";
+    parsedBundle.manifest.id = "tool:daily-counter-copy";
+    const importedInput = importMicroToolBundleJson(JSON.stringify(parsedBundle), join(root, "imported-tools"));
+    assert.equal(importedInput.slug, "daily-counter-copy");
+
+    // tool_run returns sandboxed viewHtml from output.__html
+    const ran = await engine.handle("tool_run", { toolId: published.id, input: { label: "ping" }, actor: "human" });
+    assert.equal(ran.viewHtml, "<h1>OK</h1>");
+
+    // Pure 0-token schedule (empty text, toolId bound, no external AI provider needed)
+    const sched = await engine.handle("schedule_create", {
+      requestId: "req-zero-token-sched",
+      title: "零 Token 定时检查",
+      text: "",
+      toolId: published.id,
+      toolInputJson: JSON.stringify({ label: "cron-job" }),
+      startsAt: Date.now() + 60_000,
+      timeZone: "Asia/Shanghai",
+      cadence: "daily",
+    });
+    assert.equal(sched.toolId, published.id);
+
+    const spawned = await engine.handle("schedule_run_now", { scheduleId: sched.id });
+    // Wait briefly for async 0-token tool execution to complete
+    for (let i = 0; i < 40; i += 1) {
+      const current = store.background.task(spawned.id);
+      if (current.status === "completed" || current.status === "failed") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const finished = store.background.task(spawned.id);
+    assert.equal(finished.status, "completed");
+    assert.ok(finished.bossSummary?.includes("0-TOKEN-OK:cron-job"));
+  } finally {
+    engine.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("webhook connector builds platform payloads and valid HMAC-SHA256 signatures", () => {
+  const generic = buildWebhookPayload("generic", { externalChatId: "webhook:default" }, {
+    title: "日报",
+    text: "一切正常",
+    format: "markdown",
+  });
+  assert.equal(generic.event, "keyline.message");
+  assert.equal(generic.title, "日报");
+  assert.equal(generic.text, "一切正常");
+
+  const slack = buildWebhookPayload("slack", { externalChatId: "webhook:default" }, { title: "日报", text: "OK" });
+  assert.equal(slack.text, "*日报*\nOK");
+
+  const discord = buildWebhookPayload("discord", { externalChatId: "webhook:default" }, { title: "日报", text: "OK" });
+  assert.equal(discord.content, "**日报**\nOK");
+
+  const wecom = buildWebhookPayload("wecom", { externalChatId: "webhook:default" }, { title: "日报", text: "OK" });
+  assert.equal(wecom.msgtype, "markdown");
+  assert.equal(wecom.markdown.content, "### 日报\nOK");
+
+  const sig = signWebhookBody('{"hello":"world"}', "top-secret");
+  assert.match(sig, /^sha256=[0-9a-f]{64}$/);
+  assert.equal(sig, signWebhookBody('{"hello":"world"}', "top-secret"));
 });

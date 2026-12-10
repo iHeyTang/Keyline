@@ -1,4 +1,4 @@
-export type ConnectorPlatform = "feishu" | "dingtalk" | "reddit";
+export type ConnectorPlatform = "feishu" | "dingtalk" | "reddit" | "webhook";
 export type ConnectorIdentityKind = "bot" | "user_oauth" | "feed_public";
 export type ConnectorMode =
   | "interactive"
@@ -55,6 +55,9 @@ export interface ConnectorSecretPayload {
   redditRefreshToken?: string;
   redditAccessToken?: string;
   redditUsername?: string;
+  // Generic Webhook (Slack / Discord / WeCom / n8n / Custom HTTP)
+  webhookUrl?: string;
+  webhookSecret?: string;
 }
 
 export interface PlatformEndpointConfig {
@@ -70,6 +73,10 @@ export interface PlatformEndpointConfig {
   keywords?: string[];
   pollIntervalSec?: number;
   userAgent?: string;
+  webhookUrl?: string;
+  webhookFormat?: "generic" | "slack" | "discord" | "wecom";
+  webhookHeaders?: Record<string, string>;
+  pollUrl?: string;
 }
 
 export interface PlatformEndpoint {

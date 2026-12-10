@@ -694,12 +694,9 @@ export function MatterXrayView({
   );
   const viewerRole = viewerAgentId ? resolveAgentMatterRole(matter, viewerAgentId) : null;
 
-  const dagLayout = useMemo(
-    () => computeMatterDagLayout(subtasks, xray?.edges ?? []),
-    [subtasks, xray?.edges],
-  );
+  const dagLayout = computeMatterDagLayout(subtasks, xray?.edges ?? []);
 
-  const matterUsageTotals = useMemo(() => {
+  const matterUsageTotals = (() => {
     let input = 0;
     let output = 0;
     let cost = 0;
@@ -710,7 +707,7 @@ export function MatterXrayView({
       cost += runSum.usage.costUsd ?? 0;
     }
     return { totalTokens: input + output, costUsd: cost };
-  }, [runsByTask]);
+  })();
 
   const handleReassignSubtask = async (taskId: string, assigneeAgentId: string) => {
     if (!assigneeAgentId || subtaskActionBusy) return;

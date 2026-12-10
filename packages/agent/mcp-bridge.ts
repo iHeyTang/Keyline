@@ -695,7 +695,7 @@ export class LocalMcpBridge {
           inputSchema: {
             type: "object",
             properties: {
-              platform: { type: "string", enum: ["desktop", "feishu", "dingtalk", "reddit"] },
+              platform: { type: "string", enum: ["desktop", "feishu", "dingtalk", "reddit", "webhook"] },
             },
             additionalProperties: false,
           },
@@ -707,7 +707,7 @@ export class LocalMcpBridge {
             type: "object",
             properties: {
               query: { type: "string", description: "Keyword or phrase to search for; leave empty for most recent turns." },
-              platform: { type: "string", enum: ["desktop", "feishu", "dingtalk", "reddit"] },
+              platform: { type: "string", enum: ["desktop", "feishu", "dingtalk", "reddit", "webhook"] },
               channelId: { type: "string", description: "Optional specific channelId from partner_list_channel_threads." },
               includeOtherChannels: { type: "boolean", description: "Set true to search channels other than the current conversation." },
               limit: { type: "integer" },
@@ -984,7 +984,7 @@ export class LocalMcpBridge {
             type: "object",
             properties: {
               agentId: { type: "string", description: "Optional filter by partner agentId." },
-              platform: { type: "string", enum: ["feishu", "dingtalk", "reddit"] },
+              platform: { type: "string", enum: ["feishu", "dingtalk", "reddit", "webhook"] },
             },
             additionalProperties: false,
           },
@@ -1069,7 +1069,7 @@ export class LocalMcpBridge {
             type: "object",
             properties: {
               agentId: { type: "string" },
-              platform: { type: "string", enum: ["feishu", "dingtalk", "reddit"] },
+              platform: { type: "string", enum: ["feishu", "dingtalk", "reddit", "webhook"] },
               includeRecentEvents: { type: "boolean" },
               limit: { type: "integer" },
             },
@@ -1673,7 +1673,7 @@ export class LocalMcpBridge {
       case "partner_list_channel_threads": {
         const trustScope = grant.externalTrustScope ?? "owner";
         const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit")
+          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit" || args.platform === "webhook")
           ? args.platform
           : undefined;
         const allThreads = this.store.listPartnerChannelThreads(grant.agentId, platform);
@@ -1693,7 +1693,7 @@ export class LocalMcpBridge {
         const trustScope = grant.externalTrustScope ?? "owner";
         const query = typeof args.query === "string" ? args.query.trim() : "";
         const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit")
+          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit" || args.platform === "webhook")
           ? args.platform
           : undefined;
         const requestedChannelId = typeof args.channelId === "string" && args.channelId.trim()
@@ -2587,7 +2587,7 @@ export class LocalMcpBridge {
         }
         const agentId = String(args.agentId ?? "").trim();
         if (!agentId) throw new Error("请提供 agentId。");
-        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit"
+        const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit" || args.platform === "webhook"
           ? args.platform
           : undefined;
         const links = this.store.connectors.listChannelLinksForAgent(agentId, platform);

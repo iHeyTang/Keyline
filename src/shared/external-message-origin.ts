@@ -36,6 +36,8 @@ const KNOWN_PLATFORMS: Record<string, ConnectorPlatform> = {
   "钉钉": "dingtalk",
   dingtalk: "dingtalk",
   reddit: "reddit",
+  webhook: "webhook",
+  "通用 webhook": "webhook",
 };
 
 const OPAQUE_ID_RE = /^(?:ou_|on_|oc_|cli_|om_|union_|open_|user_|staff_|chat_)[a-zA-Z0-9_-]{4,}$|^[0-9a-f]{16,}$|^[0-9a-f]{8}-[0-9a-f-]{12,}$/i;
@@ -59,7 +61,7 @@ export function cleanExternalChannelTitle(rawTitle?: string | null, platformLabe
 }
 
 function resolvePlatformKey(platform?: string, platformLabel?: string): ConnectorPlatform | "external" {
-  if (platform === "feishu" || platform === "dingtalk" || platform === "reddit") return platform;
+  if (platform === "feishu" || platform === "dingtalk" || platform === "reddit" || platform === "webhook") return platform;
   const key = (platformLabel ?? platform ?? "").trim().toLowerCase();
   return KNOWN_PLATFORMS[key] ?? KNOWN_PLATFORMS[(platformLabel ?? "").trim()] ?? "external";
 }
@@ -68,6 +70,7 @@ function platformLabelFromId(channelId?: string): { platformKey: ConnectorPlatfo
   if (channelId?.startsWith("ext:feishu:")) return { platformKey: "feishu", platformLabel: "飞书" };
   if (channelId?.startsWith("ext:dingtalk:")) return { platformKey: "dingtalk", platformLabel: "钉钉" };
   if (channelId?.startsWith("ext:reddit:")) return { platformKey: "reddit", platformLabel: "Reddit" };
+  if (channelId?.startsWith("ext:webhook:")) return { platformKey: "webhook", platformLabel: "Webhook" };
   return { platformKey: "external", platformLabel: "外部" };
 }
 
@@ -83,7 +86,7 @@ function isGenericChatTitle(title: string, sourceKind: ConnectorSourceKind): boo
 
 function buildBadgeFromOrigin(origin: MessageExternalOrigin): ExternalOriginBadge {
   const platformKey = resolvePlatformKey(origin.platform, origin.platformLabel);
-  const platformLabel = origin.platformLabel || (platformKey === "feishu" ? "飞书" : platformKey === "dingtalk" ? "钉钉" : platformKey === "reddit" ? "Reddit" : "外部");
+  const platformLabel = origin.platformLabel || (platformKey === "feishu" ? "飞书" : platformKey === "dingtalk" ? "钉钉" : platformKey === "reddit" ? "Reddit" : platformKey === "webhook" ? "Webhook" : "外部");
   const cleanTitle = cleanExternalChannelTitle(origin.chatTitle, platformLabel);
 
   if (origin.relayFromAgentName) {
@@ -261,7 +264,9 @@ export function formatExternalChannelBadge(
       ? "钉钉"
       : platformKey === "reddit"
         ? "Reddit"
-        : fromId.platformLabel;
+        : platformKey === "webhook"
+          ? "Webhook"
+          : fromId.platformLabel;
   const cleanTitle = cleanExternalChannelTitle(channelLink?.externalTitle || channel.title, platformLabel)
     || channel.title;
   const sourceKind = channelLink?.sourceKind ?? inferSourceKindFromLegacyTitle(cleanTitle);

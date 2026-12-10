@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills, type AgentSkill } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
@@ -24,7 +25,14 @@ import type {
   RelayRuntimeContext,
 } from "./connectors/types.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
-import { importMicroToolPackage, runMicroToolSandbox, testMicroToolDraft } from "./micro-tool-runner.ts";
+import {
+  exportMicroToolPackage,
+  importMicroToolBundleJson,
+  importMicroToolPackage,
+  readMicroToolViewHtml,
+  runMicroToolSandbox,
+  testMicroToolDraft,
+} from "./micro-tool-runner.ts";
 import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
@@ -133,7 +141,11 @@ function submissionAttachments(attachments: Send["attachments"], text: string) {
 
 function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
   const title = validation(args.title, "任务名称", 320).trim();
-  const text = validation(args.text, "任务内容", MAX_TEXT_BYTES).trim();
+  const toolId = typeof args.toolId === "string" && args.toolId.trim() ? args.toolId.trim() : undefined;
+  const toolInputJson = typeof args.toolInputJson === "string" && args.toolInputJson.trim()
+    ? boundText(args.toolInputJson.trim(), 32_000)
+    : undefined;
+  const text = validation(args.text ?? "", "任务内容", MAX_TEXT_BYTES, Boolean(toolId)).trim();
   const timeZone = validation(args.timeZone, "时区", 100);
   const { startsAt, cadence } = args;
   if (typeof startsAt !== "number" || !Number.isSafeInteger(startsAt) || startsAt < 1 ||
@@ -167,6 +179,8 @@ function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
     ...(workflowMode ? { workflowMode } : {}),
     ...(requireApprovalOnWrite !== undefined ? { requireApprovalOnWrite } : {}),
     ...(typeof args.playbookId === "string" && args.playbookId.trim() ? { playbookId: args.playbookId.trim() } : {}),
+    ...(toolId ? { toolId } : {}),
+    ...(toolInputJson ? { toolInputJson } : {}),
     ...(typeof args.notifyConnectorBindingId === "string" && args.notifyConnectorBindingId.trim()
       ? { notifyConnectorBindingId: args.notifyConnectorBindingId.trim() } : {}),
     ...(typeof args.notifyExternalChatId === "string" && args.notifyExternalChatId.trim()
@@ -190,13 +204,21 @@ function watcherInput(args: Record<string, unknown>): FolderWatcherInput {
     : typeof args.extensions === "string"
       ? args.extensions.split(/[,，\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean).slice(0, 24)
       : [];
+  const recursive = args.recursive === true;
+  const globPattern = typeof args.globPattern === "string" && args.globPattern.trim()
+    ? boundText(args.globPattern.trim(), 240)
+    : undefined;
+  const toolId = typeof args.toolId === "string" && args.toolId.trim() ? args.toolId.trim() : undefined;
   return {
     ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
     title,
     folderPath,
     extensions,
+    ...(recursive ? { recursive: true } : { recursive: false }),
+    ...(globPattern ? { globPattern } : {}),
     promptTemplate,
     ...(typeof args.playbookId === "string" && args.playbookId.trim() ? { playbookId: args.playbookId.trim() } : {}),
+    ...(toolId ? { toolId } : {}),
     ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
     ...(typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? { targetAgentId: args.targetAgentId.trim() } : {}),
     ...(typeof args.notifyConnectorBindingId === "string" && args.notifyConnectorBindingId.trim()
@@ -204,6 +226,50 @@ function watcherInput(args: Record<string, unknown>): FolderWatcherInput {
     ...(typeof args.notifyExternalChatId === "string" && args.notifyExternalChatId.trim()
       ? { notifyExternalChatId: args.notifyExternalChatId.trim() } : {}),
   };
+}
+
+function formatDateTokens(now = new Date()): { date: string; time: string; datetime: string } {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  return { date, time, datetime: `${date} ${time}` };
+}
+
+function interpolateAutomationTemplate(template: string, vars: Record<string, string>): { text: string; usedKeys: Set<string> } {
+  const usedKeys = new Set<string>();
+  const lowerMap = new Map<string, string>();
+  for (const [k, v] of Object.entries(vars)) lowerMap.set(k.toLowerCase(), v);
+  const text = template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, rawKey: string) => {
+    const key = rawKey.toLowerCase();
+    if (!lowerMap.has(key)) return match;
+    usedKeys.add(key);
+    return lowerMap.get(key) ?? "";
+  });
+  return { text, usedKeys };
+}
+
+function formatMicroToolOutputText(output: unknown): string {
+  if (output === null || output === undefined) return "";
+  if (typeof output === "string") return output.trim();
+  if (typeof output === "object" && !Array.isArray(output)) {
+    const rec = output as Record<string, unknown>;
+    if (typeof rec.summary === "string" && rec.summary.trim()) return rec.summary.trim();
+    if (typeof rec.text === "string" && rec.text.trim()) return rec.text.trim();
+    if (typeof rec.result === "string" && rec.result.trim()) return rec.result.trim();
+  }
+  try {
+    return JSON.stringify(output, null, 2);
+  } catch {
+    return String(output);
+  }
+}
+
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function inferWatchFileMime(fileName: string): string {
@@ -250,6 +316,7 @@ export class AgentEngine {
   private readonly qrOnboarding = new QrOnboardingService();
   private readonly pendingExternalMeta = new Map<string, ExternalRunMeta>();
   private readonly externalRunMeta = new Map<string, ExternalRunMeta>();
+  private readonly runningZeroTokenTaskIds = new Set<string>();
   private memoryJob?: NodeJS.Immediate;
   private closed = false;
 
@@ -423,7 +490,7 @@ export class AgentEngine {
         this.store.background.markWatcherFileProcessed(watcherId, signature, fileName, countIncrement, Date.now());
       },
       onNewFile: (event) => {
-        this.handleWatcherNewFile(event);
+        void this.handleWatcherNewFile(event);
       },
     });
     this.scheduleMemoryJobs();
@@ -942,7 +1009,7 @@ export class AgentEngine {
       case "connector_channels_list": {
         const agentId = validation(args.agentId, "伙伴标识", 120);
         const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit")
+          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit" || args.platform === "webhook")
           ? args.platform
           : undefined;
         return this.store.listPartnerChannelThreads(agentId, platform);
@@ -962,7 +1029,7 @@ export class AgentEngine {
       case "connector_channel_history_search": {
         const agentId = validation(args.agentId, "伙伴标识", 120);
         const platform = typeof args.platform === "string"
-          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit")
+          && (args.platform === "desktop" || args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "reddit" || args.platform === "webhook")
           ? args.platform
           : undefined;
         const threads = this.store.listPartnerChannelThreads(agentId, platform);
@@ -1376,6 +1443,25 @@ export class AgentEngine {
         const saved = this.store.workspace.upsertTool(input);
         this.publish(this.snapshot());
         return saved;
+      }
+      case "tool_import_kltool": {
+        const rawJson = validation(args.rawJson, ".kltool 工具包内容", 8 * 1024 * 1024);
+        const rootToolsDir = join(this.store.dataDir, "micro-tools");
+        const input = importMicroToolBundleJson(rawJson, rootToolsDir, "community_package");
+        const saved = this.store.workspace.upsertTool(input);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "tool_export_package": {
+        const toolId = validation(args.toolId ?? args.id, "工具标识", 120);
+        const tool = this.store.workspace.getTool(toolId);
+        const exported = exportMicroToolPackage(tool);
+        return {
+          toolId: tool.id,
+          slug: tool.slug,
+          filename: exported.filename,
+          json: exported.json,
+        };
       }
       case "micro_tool_draft": {
         const brief = validation(args.brief, "小工具描述", 4_000).trim();
@@ -1921,6 +2007,8 @@ export class AgentEngine {
       }
       case "partner_architect_draft":
         return this.handlePartnerArchitectDraft(args);
+      case "partner_sandbox_test":
+        return this.handlePartnerSandboxTest(args);
       case "context_quick_run":
         return this.handleContextQuickRun(args);
       case "quick_action_routing_get":
@@ -2456,10 +2544,30 @@ export class AgentEngine {
     if (!runnable.length) return { needsConnection: false };
 
     for (const { task, attachments } of runnable) {
+      if (this.runningZeroTokenTaskIds.has(task.id)) continue;
       const channelId = task.channelId ?? DEFAULT_CHANNEL_ID;
       const channel = this.store.workspace.getChannel(channelId);
       const agentId = task.assigneeAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
       const agent = this.store.workspace.getAgent(agentId);
+
+      // Scheduled tasks support dynamic Playbook resolution and 0-token Micro-Tool pipelines.
+      if (task.scheduleId) {
+        let schedule;
+        try {
+          schedule = this.store.background.schedule(task.scheduleId);
+        } catch {
+          schedule = undefined;
+        }
+        if (schedule && (schedule.toolId || schedule.playbookId)) {
+          this.runningZeroTokenTaskIds.add(task.id);
+          void this.executeScheduledPipelineTask(task, schedule, attachments, channelId, agent)
+            .finally(() => {
+              this.runningZeroTokenTaskIds.delete(task.id);
+            });
+          continue;
+        }
+      }
+
       const provider = this.store.workspace.findProvider(agent.runtimeProviderId);
       if (!provider) {
         // Leave queued until the partner is bound to an external CLI / ACP runtime.
@@ -3266,12 +3374,31 @@ export class AgentEngine {
           return { ...saved, previewLink: `keyline://artifact/${saved.id}` };
         });
         this.store.workspace.recordToolRun(tool.id, params.actor, null);
+        let viewHtml: string | undefined;
+        if (ran.output && typeof ran.output === "object" && !Array.isArray(ran.output)) {
+          const inlineHtml = (ran.output as Record<string, unknown>).__html;
+          if (typeof inlineHtml === "string" && inlineHtml.trim()) {
+            viewHtml = inlineHtml.slice(0, 512 * 1024);
+          }
+        }
+        if (!viewHtml && tool.hasCustomView) {
+          const template = readMicroToolViewHtml(tool);
+          if (template) {
+            const outText = formatMicroToolOutputText(ran.output);
+            const outJson = (() => { try { return JSON.stringify(ran.output, null, 2); } catch { return ""; } })();
+            viewHtml = template
+              .replace(/\{\{\s*output\s*\}\}/gi, escapeHtmlText(outText))
+              .replace(/\{\{\s*json\s*\}\}/gi, escapeHtmlText(outJson))
+              .slice(0, 512 * 1024);
+          }
+        }
         return {
           toolId: tool.id,
           slug: tool.slug,
           actor: params.actor,
           output: ran.output,
           artifacts,
+          ...(viewHtml ? { viewHtml } : {}),
           durationMs: ran.durationMs,
         };
       } catch (err) {
@@ -3690,27 +3817,311 @@ export class AgentEngine {
     };
   }
 
-  private handleWatcherNewFile(event: DetectedWatcherFile) {
+  private async executeScheduledPipelineTask(
+    task: ReturnType<AgentStore["background"]["task"]>,
+    schedule: ReturnType<AgentStore["background"]["schedule"]>,
+    attachments: Send["attachments"],
+    channelId: string,
+    agent: AgentProfile,
+  ) {
+    const tokens = formatDateTokens();
+    let toolOutputText = "";
+    let toolTitle = "";
+    if (schedule.toolId) {
+      let parsedInput: Record<string, unknown> = {};
+      if (schedule.toolInputJson?.trim()) {
+        try {
+          const raw = JSON.parse(schedule.toolInputJson) as unknown;
+          if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+            parsedInput = raw as Record<string, unknown>;
+          }
+        } catch {
+          parsedInput = { text: schedule.toolInputJson };
+        }
+      }
+      try {
+        const toolRecord = this.store.workspace.getTool(schedule.toolId);
+        toolTitle = toolRecord.title;
+        const ran = await this.executeRegisteredTool({
+          toolId: schedule.toolId,
+          input: { ...parsedInput, date: tokens.date, time: tokens.time },
+          actor: "agent",
+        });
+        toolOutputText = formatMicroToolOutputText(ran.output);
+      } catch (err) {
+        const msg = `定时小工具执行失败：${errorMessage(err)}`;
+        this.store.failQueuedBackgroundTask(task.id, msg);
+        this.handleAutomationTaskFinished(task.id, "failed", msg);
+        this.publish(this.snapshot(undefined, channelId));
+        return;
+      }
+    }
+
+    const playbook = schedule.playbookId
+      ? this.store.workspace.listQuickActions().find((q) => q.id === schedule.playbookId)
+      : undefined;
+    const rawPrompt = [
+      playbook?.promptTemplate?.trim() || "",
+      schedule.text.trim() && schedule.text.trim() !== playbook?.promptTemplate?.trim() ? schedule.text.trim() : "",
+    ].filter(Boolean).join("\n\n");
+
+    // Pure 0-token schedule: micro-tool only, no Agent prompt / Playbook needed.
+    if (schedule.toolId && !rawPrompt) {
+      const now = Date.now();
+      const summary = toolOutputText || `本地微工具「${toolTitle || schedule.toolId}」已于 ${tokens.datetime} 执行完成（0 Token）。`;
+      this.store.background.updateMatterMeta(task.id, {
+        status: "completed",
+        matterPhase: "completed",
+        bossSummary: boundText(summary, 320),
+        finishedAt: now,
+      }, now);
+      this.handleAutomationTaskFinished(task.id, "completed", summary);
+      this.publish(this.snapshot(undefined, channelId));
+      return;
+    }
+
+    const interpolated = interpolateAutomationTemplate(rawPrompt || task.text, {
+      date: tokens.date,
+      time: tokens.time,
+      datetime: tokens.datetime,
+      toolOutput: toolOutputText,
+    });
+    let finalPrompt = interpolated.text.trim();
+    if (toolOutputText && !interpolated.usedKeys.has("tooloutput")) {
+      finalPrompt = `${finalPrompt}\n\n【本地小工具预处理结果（${toolTitle || schedule.toolId} · 0 Token）】\n${toolOutputText}`.trim();
+    }
+
+    const provider = this.store.workspace.findProvider(agent.runtimeProviderId);
+    if (!provider) {
+      return;
+    }
+    try {
+      this.startExternalRun({
+        requestId: `background:${task.id}:${crypto.randomUUID()}`,
+        text: finalPrompt,
+        attachments,
+        connection: { provider: "compatible", model: "local-cli", apiKey: null, baseUrl: "http://127.0.0.1:1/v1" },
+        channelId,
+        agentId: agent.id,
+      }, agent, provider, task.id);
+    } catch (error) {
+      this.store.failQueuedBackgroundTask(task.id, errorMessage(error));
+      this.publish(this.snapshot(undefined, channelId));
+    }
+  }
+
+  private async handlePartnerSandboxTest(args: Record<string, unknown>) {
+    const prompt = validation(args.prompt, "测试输入", 8_000).trim();
+    const providerId = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
+      ? args.runtimeProviderId.trim()
+      : undefined;
+    const existingAgent = typeof args.agentId === "string" && args.agentId.trim()
+      ? this.store.workspace.findAgent(args.agentId.trim())
+      : undefined;
+    const provider = this.store.workspace.findProvider(providerId ?? existingAgent?.runtimeProviderId);
+    if (!provider) {
+      throw new Error("请先为该伙伴选择一个已就绪的外部执行引擎（CLI / ACP）。");
+    }
+
+    const name = typeof args.name === "string" && args.name.trim()
+      ? args.name.trim().slice(0, 64)
+      : (existingAgent?.name ?? "沙盒测试伙伴");
+    const roleTitle = typeof args.roleTitle === "string" && args.roleTitle.trim()
+      ? args.roleTitle.trim().slice(0, 64)
+      : (existingAgent?.roleTitle ?? "");
+    const systemPrompt = typeof args.systemPrompt === "string"
+      ? args.systemPrompt.trim()
+      : (existingAgent?.systemPrompt ?? "");
+    const runtimeModel = typeof args.runtimeModel === "string" && args.runtimeModel.trim()
+      ? args.runtimeModel.trim()
+      : (typeof existingAgent?.runtimeOverride?.model === "string" && existingAgent.runtimeOverride.model.trim()
+        ? existingAgent.runtimeOverride.model.trim()
+        : (typeof provider.config?.model === "string" ? provider.config.model.trim() : ""));
+
+    const sandboxAgent: AgentProfile = {
+      ...(existingAgent ?? this.store.workspace.getAgent(DEFAULT_AGENT_ID)),
+      id: existingAgent?.id ?? "sandbox:preview",
+      name,
+      roleTitle,
+      systemPrompt,
+      runtimeProviderId: provider.id,
+      ...(runtimeModel ? { runtimeOverride: { ...(existingAgent?.runtimeOverride ?? {}), model: runtimeModel } } : {}),
+      executionSafetyMode: "readonly",
+      mcpPolicy: {
+        team: false,
+        artifacts: false,
+        extensions: false,
+        memoryRead: false,
+        memoryWrite: false,
+        partnerAdmin: false,
+      },
+    };
+
+    const sandboxDir = mkdtempSync(join(tmpdir(), "keyline-partner-sandbox-"));
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60_000);
+    timer.unref?.();
+
+    try {
+      const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+      let streamed = "";
+      let finalText = "";
+      let runtimeFailure: string | undefined;
+      let usage: RunUsage | undefined;
+      const sysParts = [
+        `你是「${name}」${roleTitle ? `（${roleTitle}）` : ""}。`,
+        systemPrompt,
+        "当前为 Keyline 伙伴设定沙盒试跑模式：请直接回答用户测试问题，不修改文件，不写长期记忆。",
+      ].filter(Boolean);
+
+      await adapter.run({
+        runId: `sandbox:${randomUUID()}`,
+        channelId: DEFAULT_CHANNEL_ID,
+        agent: sandboxAgent,
+        provider,
+        cwd: sandboxDir,
+        prompt,
+        systemContext: sysParts.join("\n\n"),
+        attachments: [],
+        quickMode: true,
+        taskDir: sandboxDir,
+        timeoutMs: 60_000,
+        signal: controller.signal,
+      }, (event) => {
+        if (event.type === "text_delta" && event.text) streamed += event.text;
+        else if (event.type === "usage") usage = event.usage;
+        else if (event.type === "completed") {
+          finalText = event.finalText;
+        } else if (event.type === "failed") {
+          runtimeFailure = event.error;
+        }
+      });
+
+      if (runtimeFailure) throw new Error(runtimeFailure);
+      const output = (finalText || streamed).trim();
+      if (!output) throw new Error("执行引擎未返回有效内容，请检查 CLI 登录状态或模型设置。");
+      return {
+        output,
+        durationMs: Math.max(1, Date.now() - startedAt),
+        providerLabel: provider.name,
+        model: runtimeModel,
+        ...(usage ? { usage } : {}),
+      };
+    } finally {
+      clearTimeout(timer);
+      try { rmSync(sandboxDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
+  private async handleWatcherNewFile(event: DetectedWatcherFile) {
     if (this.closed) return;
-    const { watcher, filePath, fileName } = event;
+    const { watcher, filePath, fileName, relativePath } = event;
+    const tokens = formatDateTokens();
     const playbook = watcher.playbookId
       ? this.store.workspace.listQuickActions().find((q) => q.id === watcher.playbookId)
       : undefined;
 
+    let toolOutputText = "";
+    let toolTitle = "";
+    if (watcher.toolId) {
+      try {
+        const toolRecord = this.store.workspace.getTool(watcher.toolId);
+        toolTitle = toolRecord.title;
+        const ran = await this.executeRegisteredTool({
+          toolId: watcher.toolId,
+          input: {
+            filePath,
+            fileName,
+            relativePath,
+            folderPath: watcher.folderPath,
+            size: event.size,
+          },
+          actor: "agent",
+        });
+        toolOutputText = formatMicroToolOutputText(ran.output);
+      } catch (err) {
+        const targetAgentId = watcher.targetAgentId ?? playbook?.agentId ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
+        const channelId = watcher.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID;
+        try {
+          const failedTask = this.store.createBackgroundTask({
+            orgId: watcher.orgId,
+            requestId: `watcher:${watcher.id}:${Date.now()}:${randomUUID().slice(0, 6)}`,
+            title: `${watcher.title} · ${fileName}`.slice(0, 120),
+            text: `【文件夹监听 · 本地微工具异常】${filePath}`,
+            channelId,
+            assigneeAgentId: targetAgentId,
+            ownerAgentId: targetAgentId,
+          });
+          this.store.failQueuedBackgroundTask(failedTask.id, `本地小工具执行失败：${errorMessage(err)}`);
+          this.publish(this.snapshot(undefined, channelId));
+        } catch { /* ignore */ }
+        return;
+      }
+    }
+
+    const hasAgentStep = Boolean(playbook?.promptTemplate?.trim() || watcher.promptTemplate.trim());
+    const targetAgentId = watcher.targetAgentId ?? playbook?.agentId ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
+    const channelId = watcher.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID;
+
+    // Pure 0-token folder watcher: micro-tool ran deterministically, complete immediately with zero LLM cost.
+    if (watcher.toolId && !hasAgentStep) {
+      try {
+        const now = Date.now();
+        const summary = toolOutputText || `本地微工具「${toolTitle || watcher.toolId}」已完成处理：${fileName}（0 Token）。`;
+        const task = this.store.createBackgroundTask({
+          orgId: watcher.orgId,
+          requestId: `watcher:${watcher.id}:${now}:${randomUUID().slice(0, 6)}`,
+          title: `${watcher.title} · ${fileName}`.slice(0, 120),
+          text: `【文件夹监听 · 0 Token 微工具】${filePath}`,
+          channelId,
+          assigneeAgentId: targetAgentId,
+          ownerAgentId: targetAgentId,
+        });
+        this.store.background.updateMatterMeta(task.id, {
+          status: "completed",
+          matterPhase: "completed",
+          bossSummary: boundText(summary, 320),
+          finishedAt: now,
+        }, now);
+        this.handleAutomationTaskFinished(task.id, "completed", summary);
+        this.publish(this.snapshot(undefined, task.channelId ?? channelId));
+      } catch { /* ignore */ }
+      return;
+    }
+
+    const templateVars: Record<string, string> = {
+      filePath,
+      fileName,
+      relativePath,
+      date: tokens.date,
+      time: tokens.time,
+      datetime: tokens.datetime,
+      toolOutput: toolOutputText,
+    };
+
+    let usedToolOutputToken = false;
     const instructionParts: string[] = [];
     if (playbook?.promptTemplate?.trim()) {
-      instructionParts.push(playbook.promptTemplate.trim());
+      const rendered = interpolateAutomationTemplate(playbook.promptTemplate.trim(), templateVars);
+      if (rendered.usedKeys.has("tooloutput")) usedToolOutputToken = true;
+      instructionParts.push(rendered.text);
     }
     if (watcher.promptTemplate.trim()) {
-      instructionParts.push(watcher.promptTemplate.trim());
+      const rendered = interpolateAutomationTemplate(watcher.promptTemplate.trim(), templateVars);
+      if (rendered.usedKeys.has("tooloutput")) usedToolOutputToken = true;
+      instructionParts.push(rendered.text);
     }
     if (instructionParts.length === 0) {
       instructionParts.push("请阅读并整理这份新落地文件，提炼核心要点、关键数据和待办事项，给出简洁清晰的中文汇报。");
     }
+    if (toolOutputText && !usedToolOutputToken) {
+      instructionParts.push(`【本地小工具预处理结果（${toolTitle || watcher.toolId} · 0 Token）】\n${toolOutputText}`);
+    }
 
     const promptText = [
       `【文件夹自动监听 · ${watcher.title}】`,
-      `监测到新文件落地：${fileName}`,
+      `监测到新文件落地：${relativePath || fileName}`,
       `文件路径：${filePath}`,
       "",
       ...instructionParts,
@@ -3731,8 +4142,6 @@ export class AgentEngine {
       // If file cannot be attached directly, the agent still has the exact file path
     }
 
-    const targetAgentId = watcher.targetAgentId ?? playbook?.agentId ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
-    const channelId = watcher.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID;
     try {
       const task = this.store.createBackgroundTask({
         orgId: watcher.orgId,
@@ -3838,7 +4247,8 @@ export class AgentEngine {
     const externalChatId = params.explicitChatId?.trim()
       || matchedLink?.externalChatId
       || record.endpoint.config.ownerOpenIds?.[0]
-      || record.endpoint.config.ownerCanonicalIds?.[0];
+      || record.endpoint.config.ownerCanonicalIds?.[0]
+      || (record.endpoint.platform === "webhook" ? "webhook:default" : undefined);
     if (!externalChatId) return;
 
     const cleanBody = params.body.trim().slice(0, 3_600) || "已完成处理，可在 Keyline 工作台查看完整详情。";

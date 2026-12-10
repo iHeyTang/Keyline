@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Button, Modal, Switch, TextField } from "../../packages/ui/index.js";
 import type {
   ToolRegistryRecord,
@@ -54,7 +54,29 @@ export function VibeMicroToolCreateModal({
   const [testInputJson, setTestInputJson] = useState("{}");
   const [testOutput, setTestOutput] = useState<string | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
+  const importInputRef = useRef<HTMLInputElement>(null);
+
+  const handleImportKltoolFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || importing) return;
+    setImporting(true);
+    setError("");
+    try {
+      const rawJson = await file.text();
+      const saved = await invoke<ToolRegistryRecord>("agent_workspace_rpc", {
+        method: "tool_import_kltool",
+        args: { rawJson },
+      });
+      onPublished(saved);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "导入 .kltool 工具包失败。");
+    } finally {
+      setImporting(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -187,6 +209,21 @@ export function VibeMicroToolCreateModal({
       onCancel={onClose}
       actions={(
         <>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,.kltool"
+            style={{ display: "none" }}
+            onChange={(e) => { void handleImportKltoolFile(e); }}
+          />
+          <Button
+            variant="glass"
+            type="button"
+            disabled={importing || generating || publishing}
+            onClick={() => importInputRef.current?.click()}
+          >
+            {importing ? "导入中…" : "导入 .kltool"}
+          </Button>
           <Button variant="text" onClick={onClose}>取消</Button>
           {draft ? (
             <Button
@@ -377,6 +414,7 @@ export function MicroToolRunnerModal({
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busyMeta, setBusyMeta] = useState(false);
+  const [exportNotice, setExportNotice] = useState("");
 
   useEffect(() => {
     setRunning(false);
@@ -384,6 +422,7 @@ export function MicroToolRunnerModal({
     setError(null);
     setConfirmDelete(false);
     setBusyMeta(false);
+    setExportNotice("");
   }, [tool?.id]);
 
   if (!tool) return null;
@@ -404,6 +443,7 @@ export function MicroToolRunnerModal({
       setResult({
         output: res.output,
         artifacts: res.artifacts,
+        ...(res.viewHtml ? { viewHtml: res.viewHtml } : {}),
         durationMs: res.durationMs,
       });
       onChanged?.();
@@ -425,6 +465,33 @@ export function MicroToolRunnerModal({
       onChanged?.();
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "更新闪派展示状态失败。");
+    } finally {
+      setBusyMeta(false);
+    }
+  };
+
+  const handleExportKltool = async () => {
+    if (busyMeta) return;
+    setBusyMeta(true);
+    setError(null);
+    try {
+      const res = await invoke<{ filename: string; json: string }>("agent_workspace_rpc", {
+        method: "tool_export_package",
+        args: { toolId: tool.id },
+      });
+      const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = res.filename || `${tool.slug}.kltool.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setExportNotice(`已导出 ${res.filename}`);
+      window.setTimeout(() => setExportNotice(""), 2400);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "导出 .kltool 工具包失败。");
     } finally {
       setBusyMeta(false);
     }
@@ -460,37 +527,47 @@ export function MicroToolRunnerModal({
       onCancel={onClose}
       actions={(
         <div className="pp-vibe-runner-footer">
-          <div className="pp-vibe-runner-footer-left">
+          <div className="pp-vibe-runner-footer-left" style={{ display: "inline-flex", alignItems: "center", gap: 12 }}>
             {tool.sourceKind !== "builtin" && (
-              confirmDelete ? (
-                <>
+              <>
+                <button
+                  type="button"
+                  className="pp-text-link"
+                  disabled={busyMeta}
+                  onClick={() => { void handleExportKltool(); }}
+                >
+                  {exportNotice || "导出 .kltool"}
+                </button>
+                {confirmDelete ? (
+                  <>
+                    <button
+                      type="button"
+                      className="pp-text-link"
+                      data-destructive="true"
+                      disabled={busyMeta}
+                      onClick={() => { void handleDelete(); }}
+                    >
+                      确认删除
+                    </button>
+                    <button
+                      type="button"
+                      className="pp-text-link"
+                      onClick={() => setConfirmDelete(false)}
+                    >
+                      取消
+                    </button>
+                  </>
+                ) : (
                   <button
                     type="button"
                     className="pp-text-link"
                     data-destructive="true"
-                    disabled={busyMeta}
-                    onClick={() => { void handleDelete(); }}
+                    onClick={() => setConfirmDelete(true)}
                   >
-                    确认删除
+                    删除小工具
                   </button>
-                  <button
-                    type="button"
-                    className="pp-text-link"
-                    onClick={() => setConfirmDelete(false)}
-                  >
-                    取消
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="pp-text-link"
-                  data-destructive="true"
-                  onClick={() => setConfirmDelete(true)}
-                >
-                  删除小工具
-                </button>
-              )
+                )}
+              </>
             )}
           </div>
           <Button variant="text" onClick={onClose}>关闭</Button>
