@@ -42,6 +42,7 @@ export const ALL_RUNTIME_PRESETS: readonly RuntimePreset[] = [
   "qwen",
   "kimi",
   "codebuddy",
+  "doubao",
   "trae",
   "qoder",
   "iflow",
@@ -379,19 +380,37 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
   {
     id: "rt:codebuddy",
     preset: "codebuddy",
-    name: "CodeBuddy CLI",
-    shortName: "CodeBuddy",
+    name: "CodeBuddy / WorkBuddy CLI",
+    shortName: "CodeBuddy / WorkBuddy",
     vendor: "腾讯云",
     region: "china",
     kind: "cli_process",
     command: "codebuddy",
-    description: "腾讯云代码助手 CLI，支持 stream-json、多轮续接与 --mcp-config 完整 MCP 注入。",
+    fallbackCommands: ["cbc", "codebuddy-code"],
+    description: "腾讯 WorkBuddy 同源官方终端代理（CodeBuddy CLI），账号与积分互通，支持 stream-json、多轮续接与完整 MCP 注入。",
     installHint: "npm i -g @tencent-ai/codebuddy-code",
     supportsResume: true,
     supportsMcp: true,
     modelPlaceholder: "例如：deepseek-v3、hunyuan-turbos、claude-sonnet（留空沿用默认）",
     modelSuggestions: ["deepseek-v3", "hunyuan-turbos"],
     modelHint: "运行时自动附加 --model <模型名> 与 --mcp-config。",
+  },
+  {
+    id: "rt:doubao",
+    preset: "doubao",
+    name: "Doubao CLI",
+    shortName: "豆包工作",
+    vendor: "字节跳动",
+    region: "china",
+    kind: "cli_process",
+    command: "doubao",
+    description: "字节跳动豆包工作官方终端代理（Doubao CLI），支持非交互任务执行、会话续接与 Keyline 统一记忆同步。",
+    installHint: "npm i -g @bytedance/doubao-cli --foreground-scripts",
+    supportsResume: true,
+    supportsMcp: false,
+    modelPlaceholder: "留空沿用本机豆包 CLI 默认模型配置",
+    modelSuggestions: [],
+    modelHint: "首次使用请先在终端运行 doubao login 扫码授权，模型可通过 doubao 交互终端 /model 切换。",
   },
   {
     id: "rt:trae",
@@ -484,7 +503,9 @@ export function findRuntimeCatalogEntry(provider?: {
         nameLower.includes(entry.preset)
         || nameLower.includes(entry.shortName.toLowerCase())
         || (entry.preset === "dsh" && nameLower.includes("deepseek"))
-        || (entry.preset === "agy" && nameLower.includes("antigravity")),
+        || (entry.preset === "agy" && nameLower.includes("antigravity"))
+        || (entry.preset === "codebuddy" && nameLower.includes("workbuddy"))
+        || (entry.preset === "doubao" && (nameLower.includes("豆包") || nameLower.includes("doubao"))),
     );
   }
   return undefined;

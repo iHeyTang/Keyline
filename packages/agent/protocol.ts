@@ -32,6 +32,7 @@ export type RuntimePreset =
   | "qwen"
   | "kimi"
   | "codebuddy"
+  | "doubao"
   | "trae"
   | "qoder"
   | "iflow"
