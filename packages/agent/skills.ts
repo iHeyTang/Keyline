@@ -603,15 +603,18 @@ export class SkillStore {
 
   /**
    * Migrates existing `agent_skill_sources` tables created before `skillhub` kind existed.
+   * Uses a SAVEPOINT so it succeeds both inside `AgentStore`'s outer startup transaction
+   * and when `SkillStore.initialize()` is invoked standalone.
    */
   private ensureSkillSourcesKindSchema() {
     const schemaRow = this.db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_skill_sources'")
       .get() as { sql?: string } | undefined;
     if (!schemaRow?.sql || schemaRow.sql.includes("'skillhub'")) return;
-    this.db.exec("BEGIN IMMEDIATE");
+    this.db.exec("SAVEPOINT skill_sources_kind_migration");
     try {
       this.db.exec(`
+        DROP TABLE IF EXISTS agent_skill_sources_v2;
         CREATE TABLE agent_skill_sources_v2 (
           skill_id TEXT PRIMARY KEY,
           kind TEXT NOT NULL CHECK(kind IN ('github', 'git', 'skillhub')),
@@ -634,13 +637,28 @@ export class SkillStore {
           license TEXT,
           bundled_preset INTEGER NOT NULL DEFAULT 0 CHECK(bundled_preset IN (0, 1))
         ) STRICT;
-        INSERT INTO agent_skill_sources_v2 SELECT * FROM agent_skill_sources;
+        INSERT INTO agent_skill_sources_v2 (
+          skill_id, kind, repo_url, repo_slug, ref, subpath,
+          installed_tree_sha, installed_commit_sha, installed_commit_message, installed_updated_at,
+          installed_content_hash, installed_at,
+          upstream_tree_sha, upstream_commit_sha, upstream_commit_message, upstream_updated_at,
+          last_checked_at, last_check_error, license, bundled_preset
+        )
+        SELECT
+          skill_id, kind, repo_url, repo_slug, ref, subpath,
+          installed_tree_sha, installed_commit_sha, installed_commit_message, installed_updated_at,
+          installed_content_hash, installed_at,
+          upstream_tree_sha, upstream_commit_sha, upstream_commit_message, upstream_updated_at,
+          last_checked_at, last_check_error, license, bundled_preset
+        FROM agent_skill_sources;
         DROP TABLE agent_skill_sources;
         ALTER TABLE agent_skill_sources_v2 RENAME TO agent_skill_sources;
       `);
-      this.db.exec("COMMIT");
+      this.db.exec("RELEASE SAVEPOINT skill_sources_kind_migration");
     } catch (err) {
-      try { this.db.exec("ROLLBACK"); } catch { /* ignore */ }
+      try {
+        this.db.exec("ROLLBACK TO SAVEPOINT skill_sources_kind_migration; RELEASE SAVEPOINT skill_sources_kind_migration;");
+      } catch { /* ignore */ }
       throw err;
     }
   }

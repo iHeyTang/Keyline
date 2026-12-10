@@ -1983,12 +1983,44 @@ export function AgentWorkspaceWindow({
           />
         )}
 
+        {!bundle && section !== "settings" && (
+          <div
+            style={{
+              flex: 1,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 12,
+              padding: 32,
+              textAlign: "center",
+              color: "var(--text-secondary)",
+            }}
+          >
+            {error ? (
+              <>
+                <div style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)" }}>
+                  工作区未能完成连接
+                </div>
+                <div style={{ fontSize: 13, maxWidth: 420, lineHeight: 1.55 }}>
+                  {error}
+                </div>
+                <Button variant="filled" onClick={() => { void loadBundle(); }}>
+                  重新连接
+                </Button>
+              </>
+            ) : (
+              <div style={{ fontSize: 13 }}>正在加载工作区…</div>
+            )}
+          </div>
+        )}
+
         {section === "settings" && (
           <SettingsView
             page={settingsPage}
             onChangePage={setSettingsPage}
-            backLabel={needsFirstOrg ? "返回创建组织" : activeAgents.length === 0 ? "返回添加智能体" : undefined}
-            onBack={(needsFirstOrg || activeAgents.length === 0) ? () => setSection("chat") : undefined}
+            backLabel={needsFirstOrg ? "返回创建组织" : needsFirstAgent ? "返回添加智能体" : undefined}
+            onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
           />
         )}
 
