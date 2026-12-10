@@ -2,6 +2,7 @@ const uuidLink = /^keyline:\/\/(message|artifact)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4
 const taskLink = /^keyline:\/\/task\/([a-zA-Z0-9._:-]{1,120})$/u;
 const inboxLink = /^keyline:\/\/inbox\/?$/u;
 const agentLink = /^keyline:\/\/(?:agent|partner)\/([^/?#\s]+)(?:\/(chat|config))?(?:\?([^#\s]*))?(?:#(config))?$/u;
+const scheduleNewLink = /^keyline:\/\/schedule\/new(?:\?([^#\s]*))?$/u;
 
 export type AgentInternalLink =
   | { kind: "message"; id: string }
@@ -9,6 +10,15 @@ export type AgentInternalLink =
   | { kind: "task"; id: string }
   | { kind: "inbox" }
   | { kind: "agent"; id: string; view: "chat" | "config"; prefill?: string }
+  | {
+      kind: "schedule_new";
+      title?: string;
+      text?: string;
+      cadence?: "once" | "hourly" | "daily" | "weekdays" | "weekly";
+      time?: string;
+      weekday?: number;
+      agentId?: string;
+    }
   | { kind: "record"; id: string; extensionId: string };
 
 export function agentInternalLink(href: string): AgentInternalLink | undefined {
@@ -17,6 +27,32 @@ export function agentInternalLink(href: string): AgentInternalLink | undefined {
 
   if (inboxLink.test(trimmed)) {
     return { kind: "inbox" };
+  }
+
+  const schedMatch = scheduleNewLink.exec(trimmed);
+  if (schedMatch && schedMatch[0] === trimmed) {
+    const params = new URLSearchParams(schedMatch[1] ?? "");
+    const title = params.get("title")?.trim().slice(0, 160) || undefined;
+    const text = params.get("text")?.trim().slice(0, 1200) || undefined;
+    const rawCadence = params.get("cadence")?.trim().toLowerCase();
+    const cadence = rawCadence === "once" || rawCadence === "hourly" || rawCadence === "daily" || rawCadence === "weekdays" || rawCadence === "weekly"
+      ? rawCadence
+      : undefined;
+    const rawTime = params.get("time")?.trim();
+    const time = rawTime && /^\d{2}:\d{2}$/.test(rawTime) ? rawTime : undefined;
+    const rawWeekday = params.get("weekday");
+    const weekdayNum = rawWeekday !== null && rawWeekday !== "" ? Number(rawWeekday) : NaN;
+    const weekday = Number.isInteger(weekdayNum) && weekdayNum >= 0 && weekdayNum <= 6 ? weekdayNum : undefined;
+    const agentId = params.get("agentId")?.trim().slice(0, 120) || undefined;
+    return {
+      kind: "schedule_new",
+      ...(title ? { title } : {}),
+      ...(text ? { text } : {}),
+      ...(cadence ? { cadence } : {}),
+      ...(time ? { time } : {}),
+      ...(weekday !== undefined ? { weekday } : {}),
+      ...(agentId ? { agentId } : {}),
+    };
   }
 
   const record = /^keyline:\/\/extension\/([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)\/record\/([^/?#\s]+)$/u.exec(trimmed);

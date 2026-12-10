@@ -1292,7 +1292,18 @@ export interface WorkspaceResolvedTarget {
   mimeType: string;
 }
 
-export type TaskScheduleCadence = "once" | "daily" | "weekly";
+export type TaskScheduleCadence = "once" | "hourly" | "daily" | "weekdays" | "weekly";
+
+export interface ScheduleRunHistoryItem {
+  id: string;
+  title: string;
+  status: RunStatus;
+  matterPhase?: MatterPhase;
+  scheduledAt?: number;
+  createdAt: number;
+  finishedAt?: number;
+  error?: string;
+}
 
 export interface TaskScheduleInput {
   orgId?: string;

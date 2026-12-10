@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   type BackgroundTask, type MatterPhase, type RunStatus, type ScheduleWorkflowMode,
-  type TaskKind, type TaskSchedule, type TaskScheduleInput, type WorkspacePolicy,
+  type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
 
 export type BackgroundTaskInput = Pick<BackgroundTask,
@@ -179,8 +179,10 @@ function scheduleFromRow({
 
 const PAGE_SIZE = 48;
 const MAX_QUEUED_TASKS = 24;
-const MAX_SCHEDULES = 24;
+const MAX_SCHEDULES = 48;
+const HOUR = 60 * 60 * 1000;
 const DAY = 24 * 60 * 60 * 1000;
+const VALID_CADENCES = new Set<TaskScheduleCadence>(["once", "hourly", "daily", "weekdays", "weekly"]);
 
 function scheduleClock(timeZone: string) {
   const formatter = new Intl.DateTimeFormat("en-GB", {
@@ -202,7 +204,7 @@ function assertSchedule(input: ScheduleInput) {
   if (!Number.isSafeInteger(input.startsAt) || input.startsAt < 0 || input.startsAt > Date.UTC(9999, 0, 1)) {
     throw new Error("请选择有效的任务时间。");
   }
-  if (input.cadence !== "once" && input.cadence !== "daily" && input.cadence !== "weekly") {
+  if (!VALID_CADENCES.has(input.cadence)) {
     throw new Error("请选择有效的重复方式。");
   }
   try {
@@ -223,12 +225,47 @@ function instantForLocalTime(clock: ReturnType<typeof scheduleClock>, local: num
     .sort((left, right) => clock(left) - clock(right))[0]!;
 }
 
-function occurrences(schedule: ScheduleInput, now: number) {
+function isWeekdayLocal(localMs: number): boolean {
+  const dow = new Date(localMs).getUTCDay();
+  return dow >= 1 && dow <= 5;
+}
+
+export function computeScheduleOccurrences(
+  schedule: Pick<ScheduleInput, "startsAt" | "cadence" | "timeZone">,
+  now: number,
+): { dueAt?: number; nextAt?: number } {
   const { startsAt, cadence, timeZone } = schedule;
-  if (startsAt > now) return { nextAt: startsAt };
-  if (cadence === "once") return { dueAt: startsAt };
+  if (cadence === "once") {
+    return startsAt > now ? { nextAt: startsAt } : { dueAt: startsAt };
+  }
+  if (cadence === "hourly") {
+    if (startsAt > now) return { nextAt: startsAt };
+    const index = Math.max(0, Math.floor((now - startsAt) / HOUR));
+    return { dueAt: startsAt + index * HOUR, nextAt: startsAt + (index + 1) * HOUR };
+  }
   const clock = scheduleClock(timeZone);
   const anchor = clock(startsAt);
+  if (cadence === "weekdays") {
+    const occurrence = (dayIndex: number) =>
+      dayIndex === 0 ? startsAt : instantForLocalTime(clock, anchor + dayIndex * DAY);
+    if (startsAt > now) {
+      let dayIndex = 0;
+      while (!isWeekdayLocal(anchor + dayIndex * DAY) && dayIndex < 7) dayIndex += 1;
+      return { nextAt: occurrence(dayIndex) };
+    }
+    let dayIndex = Math.max(0, Math.floor((clock(now) - anchor) / DAY));
+    while (dayIndex > 0 && occurrence(dayIndex) > now) dayIndex -= 1;
+    while (occurrence(dayIndex + 1) <= now) dayIndex += 1;
+    let dueIndex = dayIndex;
+    while (dueIndex >= 0 && !isWeekdayLocal(anchor + dueIndex * DAY)) dueIndex -= 1;
+    let nextIndex = dayIndex + 1;
+    while (!isWeekdayLocal(anchor + nextIndex * DAY) && nextIndex < dayIndex + 10) nextIndex += 1;
+    return {
+      ...(dueIndex >= 0 ? { dueAt: occurrence(dueIndex) } : {}),
+      nextAt: occurrence(nextIndex),
+    };
+  }
+  if (startsAt > now) return { nextAt: startsAt };
   const interval = (cadence === "daily" ? 1 : 7) * DAY;
   const occurrence = (index: number) => index === 0 ? startsAt : instantForLocalTime(clock, anchor + index * interval);
   let index = Math.max(0, Math.floor((clock(now) - anchor) / interval));
@@ -236,6 +273,8 @@ function occurrences(schedule: ScheduleInput, now: number) {
   if (occurrence(index + 1) <= now) index++;
   return { dueAt: occurrence(index), nextAt: occurrence(index + 1) };
 }
+
+const occurrences = computeScheduleOccurrences;
 
 export class BackgroundStore {
   private readonly db: DatabaseSync;
@@ -869,11 +908,14 @@ export class BackgroundStore {
       const ag = this.db.prepare("SELECT org_id AS orgId FROM agents WHERE id = ?").get(targetAgentId) as { orgId: string | null } | undefined;
       if (ag?.orgId) resolvedOrgId = ag.orgId;
     }
+    const initialNextAt = cadence === "weekdays" && startsAt > at
+      ? (occurrences(input, at).nextAt ?? startsAt)
+      : startsAt;
     this.db.prepare(`INSERT INTO task_schedules
       (id, org_id, request_id, title, text, starts_at, time_zone, cadence, enabled, next_at,
        channel_id, target_agent_id, workflow_mode, require_approval_on_write, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
-      .run(randomUUID(), resolvedOrgId, requestId, title, text, startsAt, timeZone, cadence, startsAt,
+      .run(randomUUID(), resolvedOrgId, requestId, title, text, startsAt, timeZone, cadence, initialNextAt,
         channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite), at, at);
     const row = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE request_id = ?`).get(requestId) as ScheduleRow;
     return scheduleFromRow(row);
@@ -902,7 +944,14 @@ export class BackgroundStore {
     assertSchedule(input);
     const timingChanged = schedule.startsAt !== input.startsAt || schedule.timeZone !== input.timeZone ||
       schedule.cadence !== input.cadence;
-    const nextAt = schedule.enabled && timingChanged ? input.startsAt : schedule.nextAt;
+    let nextAt = schedule.nextAt;
+    if (schedule.enabled && timingChanged) {
+      if (input.cadence === "once") {
+        nextAt = input.startsAt;
+      } else {
+        nextAt = occurrences(input, at).nextAt ?? input.startsAt;
+      }
+    }
     const channelId = input.channelId ?? schedule.channelId ?? DEFAULT_CHANNEL_ID;
     const targetAgentId = input.targetAgentId !== undefined ? input.targetAgentId : schedule.targetAgentId;
     const workflowMode = input.workflowMode ?? schedule.workflowMode ?? "single";
@@ -914,6 +963,28 @@ export class BackgroundStore {
         channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
         nextAt ?? null, at, id);
     return this.schedule(id);
+  }
+
+  scheduleHistory(scheduleId: string, limit = 16): BackgroundTask[] {
+    this.schedule(scheduleId);
+    const cap = Math.max(1, Math.min(50, Math.round(limit)));
+    const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE schedule_id = ? AND ${HAS_VISIBLE_WORK}
+      ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(scheduleId, cap) as unknown as TaskRow[];
+    return rows.map(taskFromRow);
+  }
+
+  runScheduleNow(id: string, at: number): BackgroundTask {
+    const schedule = this.schedule(id);
+    return this.createTask({
+      orgId: schedule.orgId,
+      requestId: `schedule-manual:${schedule.id}:${at}:${randomUUID().slice(0, 8)}`,
+      title: schedule.title,
+      text: schedule.text,
+      channelId: schedule.channelId ?? DEFAULT_CHANNEL_ID,
+      assigneeAgentId: schedule.targetAgentId,
+      ownerAgentId: schedule.targetAgentId,
+    }, at, { id: schedule.id, at });
   }
 
   deleteSchedule(id: string) {

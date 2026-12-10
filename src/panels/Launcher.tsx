@@ -243,9 +243,24 @@ export function Launcher() {
   }, []);
 
   const launchToolInCenter = useCallback(async (tool: ToolRegistryRecord) => {
-    await openDesk({ section: "capabilities", toolId: tool.id });
-    dismiss();
-  }, [openDesk, dismiss]);
+    try {
+      const [ext] = await loadRegisteredExtensions(tool.id);
+      if (ext) {
+        const launch = await openExtensionWithInput(ext, { query: "" }).pinnedLaunch();
+        await invoke("open_pinned_extension", { launch });
+        void invoke("agent_workspace_rpc", {
+          method: "tool_record_human_run",
+          args: { toolId: tool.id },
+        }).catch(() => {});
+        dismiss();
+        return;
+      }
+      await invoke("show_extension_manager");
+      dismiss();
+    } catch (failure) {
+      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开扩展工具。" });
+    }
+  }, [dismiss]);
 
   const popOutToolWindow = useCallback(async (tool: ToolRegistryRecord) => {
     try {

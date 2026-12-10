@@ -4,10 +4,9 @@
 @import "../../packages/ui/disclosure.css";
 @import "../../packages/ui/tooltip.css";
 @import "./agent.css";
-@import "./agent-workbench.css";
 
 /* Standalone window bridges Keyline surface tokens to the agent glass tokens so all
-   native AgentView / AgentComposer / WorkbenchPanel classes adapt seamlessly in light & dark mode. */
+   native AgentComposer classes adapt seamlessly in light & dark mode. */
 :root[data-window="agent-workspace"] {
   --glass-label: var(--keyline-text-primary);
   --glass-secondary: var(--keyline-text-secondary);

@@ -139,6 +139,8 @@ pub(crate) struct ScheduleRequest {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScheduleDefinition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    org_id: Option<String>,
     title: String,
     text: String,
     starts_at: i64,
@@ -154,7 +156,9 @@ pub(crate) struct ScheduleDefinition {
 #[serde(rename_all = "lowercase")]
 enum ScheduleCadence {
     Once,
+    Hourly,
     Daily,
+    Weekdays,
     Weekly,
 }
 
@@ -710,8 +714,45 @@ impl Client {
                             let _ = client.app.emit_to(
                                 crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
                                 "agent-connector-event",
-                                args,
+                                args.clone(),
                             );
+                            let urgency = args
+                                .get("urgency")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            if matches!(urgency, "P0" | "P1") {
+                                let title = args
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or("收到外部紧急提醒");
+                                let body = args
+                                    .get("summary")
+                                    .or_else(|| args.get("body"))
+                                    .or_else(|| args.get("text"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("点击查看详情");
+                                let nid = args
+                                    .get("eventId")
+                                    .or_else(|| args.get("id"))
+                                    .and_then(Value::as_str)
+                                    .map(|id| format!("connector:{id}"))
+                                    .unwrap_or_else(|| format!("connector:{}", uuid::Uuid::new_v4()));
+                                let target = args
+                                    .get("channelId")
+                                    .and_then(Value::as_str)
+                                    .map(|cid| json!({ "section": "chat", "channelId": cid }))
+                                    .unwrap_or_else(|| json!({ "section": "inbox" }));
+                                crate::launcher::deliver_system_notification(
+                                    &client.app,
+                                    &nid,
+                                    title,
+                                    Some("外部消息提醒"),
+                                    body,
+                                    Some(target),
+                                    false,
+                                );
+                            }
                             Ok(json!({ "ok": true }))
                         }
                         _ => Err("未知连接器宿主操作。".into()),
@@ -997,6 +1038,12 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "organization_upsert",
     "organization_delete",
     "organization_set_active",
+    "schedule_create",
+    "schedule_update",
+    "schedule_set_enabled",
+    "schedule_delete",
+    "schedule_run_now",
+    "schedule_history",
 ];
 
 #[tauri::command]

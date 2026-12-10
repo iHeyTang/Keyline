@@ -11026,3 +11026,112 @@ button.pp-list-row[aria-selected="true"],
   color: #f87171;
   border-color: color-mix(in srgb, #f87171 30%, var(--pp-hairline));
 }
+
+/* ============================================================================
+   Wave 1: Enhanced Schedule Editor & Expandable Run History
+   ============================================================================ */
+
+.pp-sched-weekday-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-sched-weekday-pill {
+  appearance: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-paper-bg);
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.pp-sched-weekday-pill[aria-checked="true"] {
+  background: var(--keyline-text-primary);
+  border-color: var(--keyline-text-primary);
+  color: var(--pp-paper-bg);
+}
+
+.pp-sched-preview {
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+}
+
+.pp-sched-preview strong {
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pp-schedule-row-group + .pp-schedule-row-group {
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-schedule-history {
+  padding: 4px 16px 12px 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: color-mix(in srgb, var(--pp-surface-subtle) 55%, transparent);
+  border-top: 1px dashed var(--pp-hairline);
+}
+
+.pp-schedule-history-empty {
+  padding: 6px 0;
+  font-size: 12px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-schedule-history-row {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.pp-schedule-history-row:hover {
+  background: var(--pp-surface-hover);
+}
+
+.pp-schedule-history-time {
+  color: var(--keyline-text-secondary);
+  flex: none;
+}
+
+.pp-schedule-history-status {
+  font-weight: var(--keyline-font-weight-medium);
+  flex: none;
+}
+
+.pp-schedule-history-err {
+  flex: 1;
+  min-width: 0;
+  color: var(--keyline-status-error, #dc2626);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-schedule-history-open {
+  margin-left: auto;
+  color: var(--pp-ink-faint);
+  font-size: 11.5px;
+  flex: none;
+}

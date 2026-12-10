@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Condvar, Mutex},
     thread,
     time::{Duration, Instant},
@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, State, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
@@ -49,6 +49,237 @@ struct DesktopPetAnchorState {
 
 #[derive(Default)]
 struct DesktopPetAnchor(Mutex<DesktopPetAnchorState>);
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopNotificationSettings {
+    #[serde(default = "default_notifications_enabled")]
+    enabled: bool,
+}
+
+fn default_notifications_enabled() -> bool {
+    true
+}
+
+impl Default for DesktopNotificationSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Default)]
+struct NotificationDedup(Mutex<VecDeque<String>>);
+
+#[derive(Default)]
+struct TrayStatusState {
+    item: Option<MenuItem<tauri::Wry>>,
+    urgent_count: usize,
+    active_count: usize,
+    pending_inbox_count: usize,
+}
+
+#[derive(Default)]
+struct TrayLiveMenu(Mutex<TrayStatusState>);
+
+fn notification_settings_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    Ok(dir.join("notifications.json"))
+}
+
+fn load_notification_settings(app: &AppHandle) -> DesktopNotificationSettings {
+    let Ok(path) = notification_settings_path(app) else {
+        return DesktopNotificationSettings::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return DesktopNotificationSettings::default();
+    };
+    serde_json::from_str::<DesktopNotificationSettings>(&raw).unwrap_or_default()
+}
+
+fn store_notification_settings(
+    app: &AppHandle,
+    settings: DesktopNotificationSettings,
+) -> Result<DesktopNotificationSettings, String> {
+    let path = notification_settings_path(app)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let serialized = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    std::fs::write(&path, serialized).map_err(|e| e.to_string())?;
+    Ok(settings)
+}
+
+pub(crate) fn open_workspace_from_notification(
+    app: &AppHandle,
+    target: Option<Value>,
+) -> tauri::Result<()> {
+    show_agent_workspace_window(app, target)
+}
+
+pub(crate) fn deliver_system_notification(
+    app: &AppHandle,
+    id: &str,
+    title: &str,
+    subtitle: Option<&str>,
+    body: &str,
+    target: Option<Value>,
+    allow_when_focused: bool,
+) {
+    let clean_id = id.trim();
+    let clean_title = title.trim();
+    if clean_id.is_empty() || clean_title.is_empty() {
+        return;
+    }
+    if !load_notification_settings(app).enabled {
+        return;
+    }
+    if !allow_when_focused {
+        if let Some(ws) = app.get_webview_window(AGENT_WORKSPACE_WINDOW_LABEL) {
+            let visible = ws.is_visible().unwrap_or(false);
+            let focused = ws.is_focused().unwrap_or(false);
+            if visible && focused {
+                return;
+            }
+        }
+    }
+    let dedup = app.state::<NotificationDedup>();
+    {
+        let mut seen = dedup.0.lock().unwrap();
+        if seen.iter().any(|existing| existing == clean_id) {
+            return;
+        }
+        seen.push_back(clean_id.to_owned());
+        while seen.len() > 256 {
+            seen.pop_front();
+        }
+    }
+    let target_json = target.and_then(|v| serde_json::to_string(&v).ok());
+    platform::deliver_native_notification(
+        clean_id,
+        clean_title,
+        subtitle.filter(|s| !s.trim().is_empty()),
+        body.trim(),
+        target_json.as_deref(),
+    );
+}
+
+#[tauri::command]
+fn desktop_notify(
+    app: AppHandle,
+    id: String,
+    title: String,
+    body: String,
+    subtitle: Option<String>,
+    target: Option<Value>,
+    allow_when_focused: Option<bool>,
+) {
+    deliver_system_notification(
+        &app,
+        &id,
+        &title,
+        subtitle.as_deref(),
+        &body,
+        target,
+        allow_when_focused.unwrap_or(false),
+    );
+}
+
+#[tauri::command]
+fn desktop_notification_settings(app: AppHandle) -> DesktopNotificationSettings {
+    load_notification_settings(&app)
+}
+
+#[tauri::command]
+fn desktop_notification_set_enabled(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<DesktopNotificationSettings, String> {
+    let saved = store_notification_settings(&app, DesktopNotificationSettings { enabled })?;
+    if enabled {
+        platform::request_notification_permission();
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+fn desktop_notification_test(_app: AppHandle) -> Result<(), String> {
+    let id = format!("test:{}", uuid::Uuid::new_v4());
+    let target = serde_json::json!({ "section": "inbox" });
+    let target_json = serde_json::to_string(&target).ok();
+    platform::deliver_native_notification(
+        &id,
+        "Keyline 通知已就绪",
+        Some("系统提醒"),
+        "任务交付或需要拍板时会通过这里第一时间通知你。",
+        target_json.as_deref(),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+fn tray_update_status(
+    app: AppHandle,
+    active_count: usize,
+    urgent_count: usize,
+    pending_inbox_count: usize,
+) {
+    let (tray_title, tooltip, menu_label) = if urgent_count > 0 {
+        let mut detail = format!("{urgent_count} 项待拍板");
+        if active_count > 0 {
+            detail.push_str(&format!(" · {active_count} 项推进中"));
+        }
+        (
+            format!(" · {urgent_count}"),
+            format!("Keyline · {detail}"),
+            format!("收件箱：{detail}"),
+        )
+    } else if active_count > 0 {
+        let mut detail = format!("{active_count} 项推进中");
+        if pending_inbox_count > 0 {
+            detail.push_str(&format!(" · {pending_inbox_count} 项待验收"));
+        }
+        (
+            format!(" {active_count}"),
+            format!("Keyline · {detail}"),
+            format!("任务状态：{detail}"),
+        )
+    } else if pending_inbox_count > 0 {
+        (
+            format!(" · {pending_inbox_count}"),
+            format!("Keyline · {pending_inbox_count} 项待验收"),
+            format!("收件箱：{pending_inbox_count} 项待验收"),
+        )
+    } else {
+        (
+            String::new(),
+            "Keyline · 待命中".to_owned(),
+            "状态：全部空闲，待命中".to_owned(),
+        )
+    };
+
+    if let Some(tray) = app.tray_by_id(shortcut::TRAY_ID) {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = tray.set_title(if tray_title.is_empty() {
+                None
+            } else {
+                Some(tray_title.as_str())
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = tray_title;
+        let _ = tray.set_tooltip(Some(tooltip.as_str()));
+    }
+
+    let state = app.state::<TrayLiveMenu>();
+    let mut guard = state.0.lock().unwrap();
+    guard.urgent_count = urgent_count;
+    guard.active_count = active_count;
+    guard.pending_inbox_count = pending_inbox_count;
+    if let Some(item) = &guard.item {
+        let _ = item.set_text(&menu_label);
+    }
+}
 
 fn default_desktop_pet_name() -> String {
     "Keyline".to_owned()
@@ -1671,6 +1902,8 @@ pub fn run() {
         .manage(LauncherContext::default())
         .manage(AgentWorkspaceTarget::default())
         .manage(DesktopPetAnchor::default())
+        .manage(NotificationDedup::default())
+        .manage(TrayLiveMenu::default())
         .manage(extension_agent::PendingDraft::default())
         .manage(ClosingPanels::default())
         .manage(pinned::PinnedExtensions::default())
@@ -1752,6 +1985,11 @@ pub fn run() {
             desktop_pet_hide,
             desktop_pet_is_visible,
             desktop_pet_resize,
+            desktop_notify,
+            desktop_notification_settings,
+            desktop_notification_set_enabled,
+            desktop_notification_test,
+            tray_update_status,
             dismiss_settings,
             context::context_permission_status,
             context::open_context_permissions,
@@ -1889,6 +2127,14 @@ pub fn run() {
                 .build()?;
             platform::configure_window(&context_window)?;
 
+            let tray_status_item = MenuItem::with_id(
+                app,
+                "tray-status",
+                "状态：全部空闲，待命中",
+                true,
+                None::<&str>,
+            )?;
+            let tray_sep = PredefinedMenuItem::separator(app)?;
             let workspace_item = MenuItem::with_id(
                 app,
                 AGENT_WORKSPACE_WINDOW_LABEL,
@@ -1906,7 +2152,19 @@ pub fn run() {
             let open = MenuItem::with_id(app, "open", "唤出闪派指令框", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Keyline 设置…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 Keyline", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&workspace_item, &desktop_pet_item, &open, &settings, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &tray_status_item,
+                    &tray_sep,
+                    &workspace_item,
+                    &desktop_pet_item,
+                    &open,
+                    &settings,
+                    &quit,
+                ],
+            )?;
+            app.state::<TrayLiveMenu>().0.lock().unwrap().item = Some(tray_status_item);
             #[cfg(target_os = "macos")]
             let icon = tauri::include_image!("icons/status-template@2x.png");
             #[cfg(not(target_os = "macos"))]
@@ -1917,9 +2175,27 @@ pub fn run() {
             TrayIconBuilder::with_id(shortcut::TRAY_ID)
                 .icon(icon)
                 .icon_as_template(cfg!(target_os = "macos"))
+                .tooltip("Keyline · 待命中")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => request_show(app),
+                    "tray-status" => {
+                        let target = {
+                            let state = app.state::<TrayLiveMenu>();
+                            let guard = state.0.lock().unwrap();
+                            if guard.urgent_count > 0 || guard.pending_inbox_count > 0 {
+                                Some(serde_json::json!({ "section": "inbox" }))
+                            } else {
+                                Some(serde_json::json!({ "section": "tasks" }))
+                            }
+                        };
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(error) = agent_workspace_open(handle, target).await {
+                                eprintln!("Could not show status target: {error}");
+                            }
+                        });
+                    }
                     AGENT_WORKSPACE_WINDOW_LABEL => {
                         let handle = app.clone();
                         tauri::async_runtime::spawn(async move {
@@ -1979,6 +2255,7 @@ pub fn run() {
             platform::observe_system_colors(app.handle());
             #[cfg(target_os = "macos")]
             platform::install_pinned_window_shortcut(app.handle());
+            platform::setup_notifications(app.handle());
             if load_desktop_pet_settings(app.handle()).show_on_startup {
                 if let Err(error) = show_desktop_pet_window(app.handle()) {
                     eprintln!("Could not auto-show desktop pet on launch: {error}");

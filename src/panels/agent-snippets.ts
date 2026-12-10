@@ -36,9 +36,21 @@ export interface ActionSnippetCard {
   actions: ActionSnippetButton[];
 }
 
+export interface ScheduleSnippetCard {
+  type: "schedule";
+  title: string;
+  text: string;
+  cadence?: "once" | "hourly" | "daily" | "weekdays" | "weekly";
+  time?: string;
+  weekday?: number;
+  agentId?: string;
+  actionLabel?: string;
+}
+
 export type AgentSnippetCardData =
   | PartnerSnippetCard
   | TaskSnippetCard
+  | ScheduleSnippetCard
   | ActionSnippetCard;
 
 const SNIPPET_LANGUAGES = new Set(["keyline-card", "keyline-snippet", "keyline"]);
@@ -105,6 +117,34 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
       taskId,
       ...(title ? { title } : {}),
       ...(summary ? { summary } : {}),
+      ...(actionLabel ? { actionLabel } : {}),
+    };
+  }
+
+  if (rawType === "schedule" || rawType === "cron" || rawType === "reminder") {
+    const title = cleanString(rec.title ?? rec.name, 160);
+    const text = cleanString(rec.text ?? rec.prompt ?? rec.instruction ?? rec.description, 1200);
+    if (!title && !text) return null;
+    const rawCadence = cleanString(rec.cadence ?? rec.repeat, 24)?.toLowerCase();
+    const cadence = rawCadence === "once" || rawCadence === "hourly" || rawCadence === "daily" || rawCadence === "weekdays" || rawCadence === "weekly"
+      ? rawCadence
+      : "daily";
+    const rawTime = cleanString(rec.time ?? rec.timeOfDay, 12);
+    const time = rawTime && /^\d{1,2}:\d{2}$/.test(rawTime)
+      ? rawTime.padStart(5, "0")
+      : undefined;
+    const rawWeekday = typeof rec.weekday === "number" ? rec.weekday : Number(rec.weekday);
+    const weekday = Number.isInteger(rawWeekday) && rawWeekday >= 0 && rawWeekday <= 6 ? rawWeekday : undefined;
+    const agentId = cleanString(rec.agentId ?? rec.targetAgentId, 120);
+    const actionLabel = cleanString(rec.actionLabel ?? rec.cta, 40);
+    return {
+      type: "schedule",
+      title: title || text!.slice(0, 36),
+      text: text || title!,
+      cadence,
+      ...(time ? { time } : {}),
+      ...(weekday !== undefined ? { weekday } : {}),
+      ...(agentId ? { agentId } : {}),
       ...(actionLabel ? { actionLabel } : {}),
     };
   }
