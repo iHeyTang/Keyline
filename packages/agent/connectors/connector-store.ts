@@ -565,6 +565,15 @@ export class ConnectorStore {
     return rows.map((r) => this.rowToChannelLink(r));
   }
 
+  listChannelLinksForEndpoint(endpointId: string): ExternalChannelLink[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM external_channel_links
+      WHERE endpoint_id = ?
+      ORDER BY last_message_at DESC
+    `).all(endpointId) as Record<string, unknown>[];
+    return rows.map((r) => this.rowToChannelLink(r));
+  }
+
   listChannelLinksByChannelIds(channelIds: string[]): ExternalChannelLink[] {
     const clean = [...new Set(channelIds.map((id) => id.trim()).filter(Boolean))];
     if (clean.length === 0) return [];

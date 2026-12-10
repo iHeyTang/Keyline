@@ -1768,6 +1768,8 @@ button.pp-list-row[aria-selected="true"],
 
 .pp-conv-row {
   appearance: none;
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   display: flex;
   align-items: center;
@@ -1784,6 +1786,10 @@ button.pp-list-row[aria-selected="true"],
 
 .pp-conv-row-wrap > .pp-conv-row {
   padding-right: 26px;
+}
+
+.pp-conv-row-wrap[data-has-ext-toggle="true"] > .pp-conv-row {
+  padding-right: 48px;
 }
 
 .pp-conv-row:hover {
@@ -3887,11 +3893,12 @@ button.pp-list-row[aria-selected="true"],
   flex: none;
   display: inline-flex;
   align-items: center;
-  padding: 0 5px;
+  padding: 0 6px;
   height: 16px;
   border-radius: 999px;
   font-size: 10px;
   font-weight: 500;
+  white-space: nowrap;
   color: var(--keyline-text-secondary);
   background: var(--pp-pill-bg, rgba(15, 23, 42, 0.06));
   border: 1px solid var(--pp-line-soft, rgba(15, 23, 42, 0.08));
@@ -3903,10 +3910,17 @@ button.pp-list-row[aria-selected="true"],
   border-color: rgba(14, 124, 123, 0.2);
 }
 
-.pp-conv-scope-tag[data-platform="feishu"][data-scope="dm"] {
+.pp-conv-scope-tag[data-platform="feishu"][data-scope="dm"],
+.pp-conv-scope-tag[data-platform="dingtalk"][data-scope="dm"] {
   color: #1668dc;
   background: rgba(22, 104, 220, 0.08);
   border-color: rgba(22, 104, 220, 0.16);
+}
+
+.pp-conv-scope-tag[data-platform="reddit"] {
+  color: #c2410c;
+  background: rgba(234, 88, 12, 0.08);
+  border-color: rgba(234, 88, 12, 0.18);
 }
 
 /* Option A: External platform conversations nested under each partner */
@@ -3917,6 +3931,11 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-partner-ext-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
   appearance: none;
   flex: none;
   display: inline-flex;
@@ -3924,10 +3943,9 @@ button.pp-list-row[aria-selected="true"],
   gap: 2px;
   height: 22px;
   padding: 0 6px;
-  margin-right: 4px;
   border: 1px solid var(--pp-line-soft, rgba(15, 23, 42, 0.08));
   border-radius: 999px;
-  background: var(--pp-pill-bg, rgba(15, 23, 42, 0.04));
+  background: var(--pp-pill-bg, rgba(15, 23, 42, 0.05));
   color: var(--keyline-text-secondary);
   font-size: 10.5px;
   font-weight: 500;
@@ -3993,12 +4011,19 @@ button.pp-list-row[aria-selected="true"],
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  opacity: 0.72;
+  opacity: 0.92;
 }
 
 .pp-partner-ext-icon[data-scope="group"] {
   color: #0e7c7b;
   opacity: 0.95;
+}
+
+.pp-partner-ext-logo {
+  display: block;
+  flex: none;
+  border-radius: 3px;
+  object-fit: contain;
 }
 
 .pp-partner-ext-title {
@@ -4163,7 +4188,8 @@ button.pp-list-row[aria-selected="true"],
   }
 
   .pp-origin-pill[data-platform="feishu"],
-  .pp-conv-scope-tag[data-platform="feishu"][data-scope="dm"] {
+  .pp-conv-scope-tag[data-platform="feishu"][data-scope="dm"],
+  .pp-conv-scope-tag[data-platform="dingtalk"][data-scope="dm"] {
     color: #7cc0ff;
     background: rgba(59, 130, 246, 0.16);
     border-color: rgba(96, 165, 250, 0.28);
@@ -4183,7 +4209,8 @@ button.pp-list-row[aria-selected="true"],
     border-color: rgba(96, 165, 250, 0.28);
   }
 
-  .pp-origin-pill[data-platform="reddit"] {
+  .pp-origin-pill[data-platform="reddit"],
+  .pp-conv-scope-tag[data-platform="reddit"] {
     color: #fdba74;
     background: rgba(251, 146, 60, 0.16);
     border-color: rgba(251, 146, 60, 0.28);

@@ -402,6 +402,70 @@ export class ConnectorManager {
     if (plugin.poll) {
       void this.runPollLoop(endpointId, state);
     }
+    if (plugin.getChatTitle) {
+      void this.backfillPlaceholderGroupTitles(endpointId);
+    }
+  }
+
+  /**
+   * Proactively resolves real group names for pre-existing placeholder links
+   * (e.g. `[飞书] 群聊 oc_09354df36`) when an endpoint connects on startup so
+   * users see actual group names without waiting for the next inbound message.
+   */
+  async backfillPlaceholderGroupTitles(endpointId: string): Promise<number> {
+    if (this.closed) return 0;
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (!endpoint) return 0;
+    const links = this.store.listChannelLinksForEndpoint(endpointId);
+    const platLabel = platformDisplayName(endpoint.platform);
+    let updatedCount = 0;
+    for (const link of links) {
+      if (this.closed) break;
+      if (link.sourceKind !== "group") continue;
+      if (!this.isPlaceholderExternalTitle(link.externalTitle)) continue;
+      const resolved = await this.resolveGroupTitle(endpoint, link.externalChatId, link.externalTitle);
+      if (!resolved || this.isPlaceholderExternalTitle(resolved) || resolved === link.externalTitle) {
+        continue;
+      }
+      const orgId = this.deps.getAgentOrgId(link.agentId);
+      this.deps.ensureChannelRecord({
+        id: link.channelId,
+        orgId,
+        title: resolved,
+        description: `${platLabel} 外部独立对话 (${endpoint.label})`,
+        primaryAgentId: link.agentId,
+      });
+      this.store.upsertChannelLink({
+        channelId: link.channelId,
+        agentId: link.agentId,
+        endpointId: link.endpointId,
+        platform: link.platform,
+        externalChatId: link.externalChatId,
+        ...(link.externalThreadId ? { externalThreadId: link.externalThreadId } : {}),
+        sourceKind: link.sourceKind,
+        trustScope: link.trustScope,
+        externalTitle: resolved,
+        metadata: link.metadata,
+        lastMessageAt: link.lastMessageAt,
+      });
+      this.deps.onNotifyUser?.({
+        kind: "connector_status",
+        endpointId: endpoint.id,
+        platform: endpoint.platform,
+        agentId: link.agentId,
+        channelId: link.channelId,
+        title: resolved,
+        body: "",
+      });
+      updatedCount += 1;
+    }
+    return updatedCount;
+  }
+
+  private isPlaceholderExternalTitle(title?: string | null): boolean {
+    const trimmed = (title ?? "").trim();
+    if (!trimmed) return true;
+    return /^(?:\[[^\]]+\]\s*)?(?:群聊\s+(?:oc_|chat_)?[a-zA-Z0-9_-]{4,}|(?:ou_|on_|oc_)[a-zA-Z0-9_-]{4,})$/i.test(trimmed);
   }
 
   private async runStreamLoop(endpointId: string, plugin: ConnectorPlugin, state: RunningEndpoint) {
@@ -536,8 +600,7 @@ export class ConnectorManager {
     externalChatId: string,
     existingTitle?: string,
   ): Promise<string | undefined> {
-    const isPlaceholder = !existingTitle || /^\[[^\]]+\]\s+群聊\s+/.test(existingTitle);
-    if (!isPlaceholder && existingTitle) return existingTitle;
+    if (existingTitle && !this.isPlaceholderExternalTitle(existingTitle)) return existingTitle;
     const plugin = this.plugins.get(endpoint.platform);
     if (!plugin?.getChatTitle) return undefined;
     const cacheKey = `${endpoint.id}:${externalChatId}`;
@@ -571,8 +634,7 @@ export class ConnectorManager {
     const existingLink = this.store.findChannelLinkByExternal(endpoint.id, event.externalChatId, threadKey)
       ?? this.store.findChannelLinkByChannelId(channelId);
     const existingTitle = existingLink?.externalTitle?.trim();
-    const existingIsPlaceholder = !existingTitle
-      || /^(?:\[[^\]]+\]\s*)?(?:群聊\s+(?:oc_|chat_)?[a-zA-Z0-9_-]{4,}|(?:ou_|on_|oc_)[a-zA-Z0-9_-]{4,})$/i.test(existingTitle);
+    const existingIsPlaceholder = this.isPlaceholderExternalTitle(existingTitle);
     const resolvedGroupTitle = effectiveSourceKind === "group" && !event.externalTitle?.trim()
       ? await this.resolveGroupTitle(endpoint, event.externalChatId, existingLink?.externalTitle)
       : undefined;

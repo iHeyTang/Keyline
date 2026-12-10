@@ -91,5 +91,58 @@ test("cleans external channel titles and labels group vs dm badges for sidebar/h
   );
   assert.equal(groupBadge.scopeKind, "group");
   assert.equal(groupBadge.scopeTag, "群聊");
+  assert.equal(groupBadge.channelScopeLabel, "飞书群聊");
   assert.equal(groupBadge.cleanTitle, "产品群");
+  assert.equal(groupBadge.isPlaceholderTitle, false);
+  assert.equal(groupBadge.tooltip, "飞书群聊 · 产品群");
+
+  const dmBadge = formatExternalChannelBadge(
+    { id: "ext:feishu:dm1", title: "[飞书] 我的单聊" },
+    {
+      id: "link:dm1",
+      channelId: "ext:feishu:dm1",
+      agentId: "agent:1",
+      endpointId: "ep:1",
+      platform: "feishu",
+      externalChatId: "oc_dm1",
+      sourceKind: "owner_dm",
+      trustScope: "owner",
+      externalTitle: "[飞书] 我的单聊",
+      metadata: {},
+      createdAt: 0,
+      lastMessageAt: 0,
+    },
+  );
+  assert.equal(dmBadge.scopeKind, "dm");
+  assert.equal(dmBadge.channelScopeLabel, "飞书私聊");
+  assert.equal(dmBadge.cleanTitle, "我的单聊");
+  assert.equal(dmBadge.isPlaceholderTitle, false);
+
+  const placeholderGroup = formatExternalChannelBadge(
+    { id: "ext:feishu:g2", title: "[飞书] 群聊 oc_09354df36" },
+    {
+      id: "link:g2",
+      channelId: "ext:feishu:g2",
+      agentId: "agent:1",
+      endpointId: "ep:1",
+      platform: "feishu",
+      externalChatId: "oc_09354df36c00c9948469acb0e45fcc88",
+      sourceKind: "group",
+      trustScope: "owner",
+      externalTitle: "[飞书] 群聊 oc_09354df36",
+      metadata: {},
+      createdAt: 0,
+      lastMessageAt: 0,
+    },
+  );
+  assert.equal(placeholderGroup.channelScopeLabel, "飞书群聊");
+  assert.equal(placeholderGroup.isPlaceholderTitle, true);
+  assert.match(placeholderGroup.tooltip, /oc_09354df36c00c9948469acb0e45fcc88/);
+
+  const dingtalkGroup = formatExternalChannelBadge(
+    { id: "ext:dingtalk:g1", title: "[钉钉] 项目讨论群" },
+  );
+  assert.equal(dingtalkGroup.platformKey, "dingtalk");
+  assert.equal(dingtalkGroup.channelScopeLabel, "钉钉群聊");
+  assert.equal(dingtalkGroup.cleanTitle, "项目讨论群");
 });

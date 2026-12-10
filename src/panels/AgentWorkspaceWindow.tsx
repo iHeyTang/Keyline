@@ -14,7 +14,10 @@ import type {
   QuickAction, QuickActionRunMode, Run, RuntimeProviderRecord, Snapshot, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
-import type { ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
+import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
+import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
+import feishuLogoUrl from "./assets/connectors/feishu.svg";
+import redditLogoUrl from "./assets/connectors/reddit.svg";
 import {
   formatExternalChannelBadge,
   resolveExternalMessageDisplay,
@@ -270,6 +273,37 @@ function starterPromptsFor(agent?: AgentProfile): string[] {
         "介绍一下你可以帮我处理哪些日常任务",
       ];
   }
+}
+
+const CONNECTOR_PLATFORM_LOGO_URLS: Record<ConnectorPlatform, string> = {
+  feishu: feishuLogoUrl,
+  dingtalk: dingtalkLogoUrl,
+  reddit: redditLogoUrl,
+};
+
+function ExternalPlatformIcon({
+  platformKey,
+  scopeKind,
+  size = 14,
+}: {
+  platformKey: ConnectorPlatform | "external";
+  scopeKind: ExternalOriginScopeKind;
+  size?: number;
+}) {
+  if (platformKey !== "external") {
+    return (
+      <img
+        src={CONNECTOR_PLATFORM_LOGO_URLS[platformKey]}
+        alt=""
+        width={size}
+        height={size}
+        className="pp-partner-ext-logo"
+        draggable={false}
+        aria-hidden="true"
+      />
+    );
+  }
+  return <ExternalOriginGlyph scopeKind={scopeKind} />;
 }
 
 function ExternalOriginGlyph({ scopeKind }: { scopeKind: ExternalOriginScopeKind }) {
@@ -2831,8 +2865,12 @@ export function AgentWorkspaceWindow({
                   >
                     {currentExternalHeaderBadge ? (
                       <>
-                        <ExternalOriginGlyph scopeKind={currentExternalHeaderBadge.scopeKind} />
-                        <span>{`${currentExternalHeaderBadge.platformLabel}${currentExternalHeaderBadge.scopeTag}`}</span>
+                        <ExternalPlatformIcon
+                          platformKey={currentExternalHeaderBadge.platformKey}
+                          scopeKind={currentExternalHeaderBadge.scopeKind}
+                          size={13}
+                        />
+                        <span>{currentExternalHeaderBadge.channelScopeLabel}</span>
                       </>
                     ) : (
                       <span>{`本地对话 · ${activePartnerExternalChannels.length} 个外部会话`}</span>
@@ -2870,22 +2908,25 @@ export function AgentWorkspaceWindow({
                             role="menuitem"
                             className="pp-ext-switcher-item"
                             data-active={isCur || undefined}
+                            title={info.tooltip}
                             onClick={() => {
                               setExtSwitcherOpen(false);
                               setPartnerConfigMode(null);
                               setChannelId(ch.id);
                             }}
                           >
+                            <span className="pp-partner-ext-icon" data-platform={info.platformKey} data-scope={info.scopeKind} aria-hidden="true">
+                              <ExternalPlatformIcon platformKey={info.platformKey} scopeKind={info.scopeKind} size={14} />
+                            </span>
                             <span className="pp-ext-switcher-item-copy">
                               <span className="pp-ext-switcher-item-title">{info.cleanTitle}</span>
-                              <span className="pp-ext-switcher-item-sub">{info.platformLabel}</span>
                             </span>
                             <span
                               className="pp-conv-scope-tag"
                               data-platform={info.platformKey}
                               data-scope={info.scopeKind}
                             >
-                              {info.scopeTag}
+                              {info.channelScopeLabel}
                             </span>
                           </button>
                         );
@@ -2900,8 +2941,12 @@ export function AgentWorkspaceWindow({
                     data-platform={currentExternalHeaderBadge.platformKey}
                     data-scope={currentExternalHeaderBadge.scopeKind}
                   >
-                    <ExternalOriginGlyph scopeKind={currentExternalHeaderBadge.scopeKind} />
-                    <span>{`${currentExternalHeaderBadge.platformLabel}${currentExternalHeaderBadge.scopeTag}`}</span>
+                    <ExternalPlatformIcon
+                      platformKey={currentExternalHeaderBadge.platformKey}
+                      scopeKind={currentExternalHeaderBadge.scopeKind}
+                      size={12}
+                    />
+                    <span>{currentExternalHeaderBadge.channelScopeLabel}</span>
                   </span>
                   {primaryAgent && <span className="pp-phase-pill">{primaryAgent.name}</span>}
                 </span>
@@ -3162,11 +3207,16 @@ export function AgentWorkspaceWindow({
                           || (userCollapsePref === undefined ? agentExts.length <= 5 : !userCollapsePref)
                         );
                         const extPlatSummary = agentExts.length > 0
-                          ? formatExternalChannelBadge(agentExts[0]!, externalChannelLinksById.get(agentExts[0]!.id)).platformLabel
+                          ? [...new Set(agentExts.map((ch) =>
+                              formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id)).platformLabel,
+                            ))].join(" / ")
                           : "";
                         return (
                           <div key={ag.id} className="pp-partner-tree-item">
-                            <div className="pp-conv-row-wrap">
+                            <div
+                              className="pp-conv-row-wrap"
+                              data-has-ext-toggle={agentExts.length > 0 ? "true" : undefined}
+                            >
                               <button
                                 type="button"
                                 className="pp-conv-row"
@@ -3226,14 +3276,23 @@ export function AgentWorkspaceWindow({
                                       type="button"
                                       className="pp-partner-ext-row"
                                       aria-current={isSelected ? "true" : undefined}
-                                      title={`${extInfo.platformLabel}${extInfo.scopeTag} · ${extInfo.cleanTitle}`}
+                                      title={extInfo.tooltip}
                                       onClick={() => {
                                         setPartnerConfigMode(null);
                                         setChannelId(ch.id);
                                       }}
                                     >
-                                      <span className="pp-partner-ext-icon" data-scope={extInfo.scopeKind} aria-hidden="true">
-                                        <ExternalOriginGlyph scopeKind={extInfo.scopeKind} />
+                                      <span
+                                        className="pp-partner-ext-icon"
+                                        data-platform={extInfo.platformKey}
+                                        data-scope={extInfo.scopeKind}
+                                        aria-hidden="true"
+                                      >
+                                        <ExternalPlatformIcon
+                                          platformKey={extInfo.platformKey}
+                                          scopeKind={extInfo.scopeKind}
+                                          size={14}
+                                        />
                                       </span>
                                       <span className="pp-partner-ext-title">{extInfo.cleanTitle}</span>
                                       <span
@@ -3241,7 +3300,7 @@ export function AgentWorkspaceWindow({
                                         data-platform={extInfo.platformKey}
                                         data-scope={extInfo.scopeKind}
                                       >
-                                        {extInfo.scopeTag}
+                                        {extInfo.channelScopeLabel}
                                       </span>
                                     </button>
                                   );
@@ -3268,13 +3327,18 @@ export function AgentWorkspaceWindow({
                               type="button"
                               className="pp-conv-row"
                               aria-current={isSelected ? "true" : undefined}
+                              title={extInfo.tooltip}
                               onClick={() => {
                                 setPartnerConfigMode(null);
                                 setChannelId(ch.id);
                               }}
                             >
                               <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                                <span>{extInfo.platformLabel.slice(0, 2)}</span>
+                                <ExternalPlatformIcon
+                                  platformKey={extInfo.platformKey}
+                                  scopeKind={extInfo.scopeKind}
+                                  size={16}
+                                />
                               </span>
                               <span className="pp-conv-copy">
                                 <span className="pp-conv-top">
@@ -3284,10 +3348,10 @@ export function AgentWorkspaceWindow({
                                     data-platform={extInfo.platformKey}
                                     data-scope={extInfo.scopeKind}
                                   >
-                                    {extInfo.scopeTag}
+                                    {extInfo.channelScopeLabel}
                                   </span>
                                 </span>
-                                <span className="pp-conv-sub">{`${extInfo.platformLabel} 独立对话`}</span>
+                                <span className="pp-conv-sub">{`${extInfo.channelScopeLabel} · 独立对话`}</span>
                               </span>
                             </button>
                           </div>

@@ -247,7 +247,11 @@ export function formatExternalChannelBadge(
   platformLabel: string;
   scopeKind: ExternalOriginScopeKind;
   scopeTag: string;
+  /** Combined channel + intra-channel type label, e.g. "飞书群聊" / "飞书私聊" / "钉钉群聊" / "Reddit 帖子" */
+  channelScopeLabel: string;
   cleanTitle: string;
+  isPlaceholderTitle: boolean;
+  tooltip: string;
 } {
   const fromId = platformLabelFromId(channel.id);
   const platformKey = channelLink?.platform ?? fromId.platformKey;
@@ -261,12 +265,35 @@ export function formatExternalChannelBadge(
   const cleanTitle = cleanExternalChannelTitle(channelLink?.externalTitle || channel.title, platformLabel)
     || channel.title;
   const sourceKind = channelLink?.sourceKind ?? inferSourceKindFromLegacyTitle(cleanTitle);
+  const isPlaceholderTitle = sourceKind === "group" && isGenericChatTitle(cleanTitle, "group");
 
+  let scopeKind: ExternalOriginScopeKind = "dm";
+  let scopeTag = "私聊";
   if (sourceKind === "group") {
-    return { platformKey, platformLabel, scopeKind: "group", scopeTag: "群聊", cleanTitle };
+    scopeKind = "group";
+    scopeTag = "群聊";
+  } else if (sourceKind === "forum_thread" || sourceKind === "feed") {
+    scopeKind = "forum";
+    scopeTag = "帖子";
   }
-  if (sourceKind === "forum_thread" || sourceKind === "feed") {
-    return { platformKey, platformLabel, scopeKind: "forum", scopeTag: "帖子", cleanTitle };
+
+  const channelScopeLabel = platformKey === "reddit"
+    ? `${platformLabel} ${scopeTag}`
+    : `${platformLabel}${scopeTag}`;
+
+  const tooltipParts = [channelScopeLabel, cleanTitle];
+  if (channelLink?.externalChatId && isPlaceholderTitle) {
+    tooltipParts.push(`群 ID：${channelLink.externalChatId}`);
   }
-  return { platformKey, platformLabel, scopeKind: "dm", scopeTag: "私聊", cleanTitle };
+
+  return {
+    platformKey,
+    platformLabel,
+    scopeKind,
+    scopeTag,
+    channelScopeLabel,
+    cleanTitle,
+    isPlaceholderTitle,
+    tooltip: tooltipParts.filter(Boolean).join(" · "),
+  };
 }

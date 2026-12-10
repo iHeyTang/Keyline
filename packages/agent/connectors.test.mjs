@@ -1287,4 +1287,122 @@ describe("Partner Multi-Platform Connectors", () => {
       await mockServer.close();
     }
   });
+
+  it("proactively backfills legacy placeholder Feishu group titles on startup including chats-list fallback", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+
+    const mockServer = await startMockServer(async (req, res) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, tenant_access_token: "t-backfill", expire: 7200 }));
+        return;
+      }
+      if (url.pathname === "/open-apis/im/v1/chats/oc_legacy_09354df36") {
+        // Simulate direct single-chat lookup failure so /open-apis/im/v1/chats list fallback is exercised
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 99991672, msg: "no permission" }));
+        return;
+      }
+      if (url.pathname === "/open-apis/im/v1/chats") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          code: 0,
+          data: {
+            items: [
+              { chat_id: "oc_legacy_09354df36", name: "Keyline 产品核心群" },
+            ],
+          },
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const secrets = new Map();
+    const notices = [];
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: (id) => store.workspace.getAgent(id).name,
+      getAgentOrgId: (id) => store.workspace.getAgent(id).orgId,
+      ensureChannelRecord: (input) => {
+        try {
+          const existing = store.workspace.getChannel(input.id);
+          if (existing.title !== input.title) {
+            store.workspace.updateChannel(input.id, { title: input.title });
+          }
+        } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            orgId: input.orgId,
+            kind: "direct",
+            title: input.title,
+            description: input.description,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      hostSecretGet: async (k) => secrets.get(k) ?? null,
+      hostSecretSet: async (k, v) => { secrets.set(k, v); },
+      hostSecretDelete: async (k) => { secrets.delete(k); },
+      onTriggerPartnerTurn: async () => ({ replyText: "ok" }),
+      onRequestExternalSendApproval: async () => {},
+      onNotifyUser: (notice) => notices.push(notice),
+    });
+
+    try {
+      const org = store.workspace.createOrganization({ name: "Test Org" });
+      const agent = store.workspace.upsertAgent({
+        orgId: org.id,
+        name: "飞书事务助理",
+        description: "测试",
+      });
+      const conn = await manager.upsertPartnerConnector({
+        agentId: agent.id,
+        platform: "feishu",
+        identityKind: "bot",
+        label: "飞书机器人",
+        externalAppId: "cli_backfill",
+        config: { domain: mockServer.baseUrl, connectionMode: "ws" },
+        secrets: { appSecret: "sec_backfill" },
+      });
+
+      const channelId = "ext:feishu:legacy-group-1";
+      store.workspace.createChannel({
+        id: channelId,
+        orgId: org.id,
+        kind: "direct",
+        title: "[飞书] 群聊 oc_legacy_0935",
+        description: "飞书 外部独立对话",
+        primaryAgentId: agent.id,
+      });
+      store.connectors.upsertChannelLink({
+        channelId,
+        agentId: agent.id,
+        endpointId: conn.endpoint.id,
+        platform: "feishu",
+        externalChatId: "oc_legacy_09354df36",
+        sourceKind: "group",
+        trustScope: "owner",
+        externalTitle: "[飞书] 群聊 oc_legacy_0935",
+        lastMessageAt: 1_796_900_000_000,
+      });
+
+      const updated = await manager.backfillPlaceholderGroupTitles(conn.endpoint.id);
+      assert.equal(updated, 1);
+
+      const linkAfter = store.connectors.findChannelLinkByChannelId(channelId);
+      assert.equal(linkAfter.externalTitle, "[飞书] Keyline 产品核心群");
+      assert.equal(linkAfter.lastMessageAt, 1_796_900_000_000, "Backfill must not disturb lastMessageAt ordering");
+      assert.equal(store.workspace.getChannel(channelId).title, "[飞书] Keyline 产品核心群");
+      assert.equal(notices.some((n) => n.channelId === channelId && n.title === "[飞书] Keyline 产品核心群"), true);
+    } finally {
+      manager.close();
+      store.close();
+      await mockServer.close();
+    }
+  });
 });
