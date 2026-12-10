@@ -343,9 +343,9 @@
 }
 
 .pp-shell-side-shell[data-open="true"] {
-  width: var(--pp-header-side-width, 340px);
+  width: var(--pp-header-side-width, 360px);
   border-left-color: var(--pp-hairline);
-  padding: 0 12px 0 14px;
+  padding: 0 12px 0 12px;
   opacity: 1;
   pointer-events: auto;
 }
@@ -369,12 +369,20 @@
 }
 
 .pp-shell-side-slot {
-  flex: 1 1 0;
-  min-width: calc(var(--pp-header-side-width, 340px) - 62px);
+  flex: 0 0 auto;
+  width: calc(var(--pp-header-side-width, 360px) - 58px);
+  min-width: 0;
   height: 100%;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+}
+
+.pp-shell-side-shell[data-open="true"] .pp-shell-side-slot {
+  flex: 1 1 0;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .pp-shell-side-shell[data-fullscreen="true"] .pp-shell-side-slot {
@@ -382,8 +390,8 @@
 }
 
 .pp-shell-side-slot .pp-shell-drag-spacer {
-  flex: 1 1 8px;
-  min-width: 6px;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .pp-shell-pinned-actions {
@@ -9700,7 +9708,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-shell-side-slot .pp-ws-bar-actions {
-  gap: 4px;
+  gap: 2px;
 }
 
 .pp-ws-root-menu {
@@ -9829,10 +9837,17 @@ button.pp-list-row[aria-selected="true"],
 .pp-ws-tabs {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 9px;
   padding: 0;
   min-width: 0;
-  flex: none;
+  flex: 0 1 auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.pp-ws-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .pp-shell-side-slot .pp-ws-tabs {
