@@ -17,7 +17,7 @@ function makeAgent(id, name, slug) {
     slug,
     description: `${name}简介`,
     systemPrompt: "",
-    runtimeProviderId: "builtin-api",
+    runtimeProviderId: "rt:codex",
     workspacePolicy: "isolated_dir",
     memoryMode: "read_global_write_private",
     skillIds: [],

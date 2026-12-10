@@ -1,6 +1,13 @@
-import type { RuntimeAuthSpec, RuntimeKind, RuntimePackageSpec, RuntimePreset } from "./protocol.ts";
+import type { RuntimeAuthSpec, RuntimeKind, RuntimeModelOption, RuntimePackageSpec, RuntimePreset } from "./protocol.ts";
 
 export type RuntimeRegion = "global" | "china";
+
+export const GEMINI_CLI_FALLBACK_MODELS: readonly RuntimeModelOption[] = [
+  { id: "gemini-2.5-pro", displayName: "Gemini 2.5 Pro", description: "1M 上下文 · 支持推理 · 图像" },
+  { id: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash", description: "1M 上下文 · 图像" },
+  { id: "gemini-2.5-flash-lite", displayName: "Gemini 2.5 Flash Lite", description: "1M 上下文 · 极速" },
+  { id: "gemini-2.0-flash", displayName: "Gemini 2.0 Flash", description: "1M 上下文 · 图像" },
+];
 
 export interface RuntimeCatalogEntry {
   id: string;
@@ -9,7 +16,7 @@ export interface RuntimeCatalogEntry {
   shortName: string;
   vendor: string;
   region: RuntimeRegion;
-  kind: Exclude<RuntimeKind, "builtin_api">;
+  kind: RuntimeKind;
   command: string;
   fallbackCommands?: readonly string[];
   description: string;

@@ -524,9 +524,6 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
 };
 
 export async function probeLocalProvider(provider: RuntimeProviderRecord): Promise<RuntimeProbeResult> {
-  if (provider.kind === "builtin_api") {
-    return { available: true, authState: "ready", message: "使用 Keyline AI 服务配置" };
-  }
   const command = provider.command?.trim();
   if (!command) return { available: false, authState: "unknown", message: "未配置可执行命令" };
   const resolvedPath = resolveExecutable(command, extraPathsForCommand(command, provider.preset));

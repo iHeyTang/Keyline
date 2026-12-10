@@ -6,9 +6,9 @@ export const MAX_INLINE_RUNTIME_SLOTS = 6;
 export type RuntimePickerFilterMode = "all" | "ready";
 
 export function isExternalRuntimeProvider(
-  provider: Pick<RuntimeProviderRecord, "kind">,
+  provider: Pick<RuntimeProviderRecord, "kind"> & { kind: string },
 ): boolean {
-  return provider.kind !== "builtin_api";
+  return provider.kind === "cli_process" || provider.kind === "acp_local";
 }
 
 export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind" | "name" | "preset" | "id" | "command"> | Pick<RuntimeProviderRecord, "kind" | "name">): string {

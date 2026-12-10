@@ -332,7 +332,7 @@ export class RuntimeLifecycleService {
   ): Promise<RuntimeUpdateInfo[]> {
     const now = Date.now();
     const targets = providers.filter((p) => {
-      if (p.kind === "builtin_api" || !p.available) return false;
+      if (!p.available) return false;
       if (options.providerId && p.id !== options.providerId) return false;
       return true;
     });
@@ -423,7 +423,7 @@ export class RuntimeLifecycleService {
   }
 
   async checkAuthStatuses(providers: readonly RuntimeProviderRecord[], force = false): Promise<RuntimeAuthStateInfo[]> {
-    const active = providers.filter((p) => p.kind !== "builtin_api" && p.available);
+    const active = providers.filter((p) => p.available);
     return Promise.all(active.map((p) => this.checkAuthStatus(p, force)));
   }
 

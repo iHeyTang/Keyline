@@ -12,9 +12,9 @@ import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaFor
 const PERMISSION_LABELS: Record<string, string> = {
   "fs:read": "只读本地文件",
   "fs:write": "写入本地文件",
-  "net": "网络请求",
-  "clipboard": "剪贴板读写",
-  "child_process": "本机命令执行",
+  "net:read": "只读网络请求",
+  "clipboard:write": "写入剪贴板",
+  "env:read": "读取环境变量（脱敏）",
 };
 
 const QUICK_TOOL_IDEAS = [
@@ -50,6 +50,10 @@ export function VibeMicroToolCreateModal({
   const [showInLauncher, setShowInLauncher] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testInputJson, setTestInputJson] = useState("{}");
+  const [testOutput, setTestOutput] = useState<string | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -63,6 +67,10 @@ export function VibeMicroToolCreateModal({
     setShowInLauncher(true);
     setGenerating(false);
     setPublishing(false);
+    setTesting(false);
+    setTestInputJson("{}");
+    setTestOutput(null);
+    setTestError(null);
     setError("");
   }, [open, seed]);
 
@@ -70,6 +78,47 @@ export function VibeMicroToolCreateModal({
     () => (draft ? extractSchemaFields(draft.inputSchema) : []),
     [draft],
   );
+
+  const buildSampleInputJson = (schema: Record<string, unknown>) => {
+    const fields = extractSchemaFields(schema);
+    const sample: Record<string, unknown> = {};
+    for (const f of fields) {
+      if (f.defaultValue !== undefined) sample[f.name] = f.defaultValue;
+      else if (f.enumValues?.length) sample[f.name] = f.enumValues[0];
+      else if (f.kind === "boolean") sample[f.name] = true;
+      else if (f.kind === "number" || f.kind === "integer") sample[f.name] = 10;
+      else sample[f.name] = f.name.toLowerCase().includes("json") ? '{"hello":"keyline"}' : "示例输入";
+    }
+    return JSON.stringify(sample, null, 2);
+  };
+
+  const handleTestDraft = async () => {
+    if (!draft || testing) return;
+    setTesting(true);
+    setTestError(null);
+    setTestOutput(null);
+    try {
+      const parsedInput = JSON.parse(testInputJson.trim() || "{}") as Record<string, unknown>;
+      const res = await invoke<{ output: unknown; durationMs: number; clipboardText?: string }>("agent_workspace_rpc", {
+        method: "micro_tool_test",
+        args: {
+          slug: slug.trim() || draft.slug,
+          title: title.trim() || draft.title,
+          description: description.trim(),
+          inputSchema: draft.inputSchema,
+          permissions: draft.permissions,
+          code,
+          input: parsedInput,
+        },
+      });
+      const text = typeof res.output === "string" ? res.output : JSON.stringify(res.output, null, 2);
+      setTestOutput(`✓ 试跑通过（${res.durationMs}ms）\n${text}`);
+    } catch (failure) {
+      setTestError(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "样例试跑失败。");
+    } finally {
+      setTesting(false);
+    }
+  };
 
   const handleGenerate = async (overrideBrief?: string) => {
     const clean = (overrideBrief ?? brief).trim();
@@ -88,6 +137,9 @@ export function VibeMicroToolCreateModal({
       setDraft(next);
       setTitle(next.title);
       setSlug(next.slug);
+      setTestInputJson(buildSampleInputJson(next.inputSchema));
+      setTestOutput(null);
+      setTestError(null);
       setDescription(next.description);
       setCode(next.code);
     } catch (failure) {
@@ -269,6 +321,36 @@ export function VibeMicroToolCreateModal({
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
               />
+            </details>
+
+            <details className="pp-vibe-code-details">
+              <summary>沙盒样例试跑（发布前验证）</summary>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+                <textarea
+                  className="keyline-input pp-schema-textarea pp-mono"
+                  rows={4}
+                  spellCheck={false}
+                  value={testInputJson}
+                  onChange={(e) => setTestInputJson(e.target.value)}
+                  placeholder='{"text": "测试内容"}'
+                />
+                <div>
+                  <Button
+                    variant="glass"
+                    type="button"
+                    disabled={testing || !code.trim()}
+                    onClick={() => { void handleTestDraft(); }}
+                  >
+                    {testing ? "沙盒试跑中…" : "运行样例测试"}
+                  </Button>
+                </div>
+                {testOutput && (
+                  <pre className="pp-mono" style={{ margin: 0, padding: 8, borderRadius: 8, background: "rgba(34,197,94,0.08)", fontSize: 12, maxHeight: 160, overflow: "auto", whiteSpace: "pre-wrap" }}>
+                    {testOutput}
+                  </pre>
+                )}
+                {testError && <div className="pp-schema-err">{testError}</div>}
+              </div>
             </details>
           </>
         )}

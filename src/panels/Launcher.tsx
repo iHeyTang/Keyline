@@ -279,6 +279,28 @@ export function Launcher() {
     },
   });
 
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+
+  useEffect(() => {
+    const stopVoiceOnHide = () => {
+      if (document.hidden && voiceRef.current.listening) {
+        voiceRef.current.stop();
+      }
+    };
+    const stopVoiceOnBlur = () => {
+      if (voiceRef.current.listening) {
+        voiceRef.current.stop();
+      }
+    };
+    document.addEventListener("visibilitychange", stopVoiceOnHide);
+    window.addEventListener("blur", stopVoiceOnBlur);
+    return () => {
+      document.removeEventListener("visibilitychange", stopVoiceOnHide);
+      window.removeEventListener("blur", stopVoiceOnBlur);
+    };
+  }, []);
+
   useEffect(() => {
     if (voice.error) {
       setFeedback({
@@ -398,6 +420,9 @@ export function Launcher() {
     const resetBar = () => {
       if (!mounted) return;
       abortQuickPeekStream();
+      if (voiceRef.current.listening) {
+        voiceRef.current.stop();
+      }
       animateResizeReadyRef.current = false;
       lastTargetHeightRef.current = null;
       lastPointerRef.current = null;
@@ -552,7 +577,7 @@ export function Launcher() {
             id: `ag:${ag.id}`,
             title: ag.name,
             subtitle: ag.roleTitle || ag.description,
-            badge: p && p.kind !== "builtin_api" ? (p.preset?.toUpperCase() ?? "CLI") : "CLI",
+            badge: p ? (p.preset?.toUpperCase() ?? "CLI") : "未绑定",
             agent: ag,
             agentId: ag.id,
           },
@@ -855,6 +880,9 @@ export function Launcher() {
 
   const dismiss = useCallback(() => {
     abortQuickPeekStream();
+    if (voiceRef.current.listening) {
+      voiceRef.current.stop();
+    }
     void invoke("dismiss_launcher").catch(() => {});
   }, [abortQuickPeekStream]);
 
@@ -1028,7 +1056,9 @@ export function Launcher() {
         ? {
             ...prev,
             status: "error",
-            output: typeof failure === "string" ? failure : "快答失败，请检查设置 → AI 服务连接。",
+            output: typeof failure === "string"
+              ? failure
+              : "快答失败，请检查伙伴绑定的本地 CLI / ACP 执行引擎是否已安装并完成登录。",
           }
         : prev));
     }

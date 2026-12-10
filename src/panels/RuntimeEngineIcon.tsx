@@ -3,7 +3,6 @@ import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 
 export type RuntimeEngineBrand =
-  | "builtin_api"
   | "codex"
   | "claude"
   | "gemini"
@@ -34,7 +33,6 @@ export type RuntimeEngineBrand =
 type RuntimeIconSource = Pick<RuntimeProviderRecord, "kind" | "preset" | "id" | "name" | "command">;
 
 export function resolveRuntimeEngineBrand(provider: RuntimeIconSource): RuntimeEngineBrand {
-  if (provider.kind === "builtin_api" || provider.id === "builtin-api") return "builtin_api";
   const catalogEntry = findRuntimeCatalogEntry(provider);
   if (catalogEntry) return catalogEntry.preset;
   if (provider.preset === "acp" || provider.kind === "acp_local") return "acp";
@@ -318,33 +316,6 @@ export function RuntimeEngineIcon({
           <circle cx="17.5" cy="6.5" r="3" />
           <circle cx="17.5" cy="17.5" r="3" />
           <path d="M9.2 10.6 14.8 7.9M9.2 13.4l5.6 2.7" />
-        </svg>
-      );
-
-    case "builtin_api":
-      return (
-        <svg
-          className={className}
-          width={size}
-          height={size}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke={monochrome ? "currentColor" : `url(#${gradId})`}
-          strokeWidth="1.95"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          {!monochrome && (
-            <defs>
-              <linearGradient id={gradId} gradientUnits="userSpaceOnUse" x1="4" y1="3" x2="20" y2="21">
-                <stop offset="0%" stopColor="#007aff" />
-                <stop offset="100%" stopColor="#0ea5e9" />
-              </linearGradient>
-            </defs>
-          )}
-          <path d="M12 3.2 19.6 7.6v8.8L12 20.8l-7.6-4.4V7.6L12 3.2Z" />
-          <path d="M12 8.2v7.6M8.7 10.1l6.6 3.8M15.3 10.1l-6.6 3.8" strokeWidth="1.65" />
         </svg>
       );
 

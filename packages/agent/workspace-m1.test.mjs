@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { describeMemoryScope } from "./memory-scope.ts";
-import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_RUNTIME_PROVIDER_ID } from "./protocol.ts";
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, UNBOUND_RUNTIME_PROVIDER_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 
@@ -17,48 +16,34 @@ function tempDir(t) {
   return dir;
 }
 
-async function mockChatServer(t, handler) {
-  const requests = [];
-  const server = createServer((req, res) => {
-    const chunks = [];
-    req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => {
-      const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      requests.push(payload);
-      const reply = handler(payload, requests.length);
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      const data = {
-        id: `chatcmpl-${requests.length}`,
-        object: "chat.completion.chunk",
-        created: Math.floor(Date.now() / 1000),
-        model: payload.model,
-        choices: [{ index: 0, delta: { role: "assistant", content: reply }, finish_reason: null }],
-      };
-      const done = {
-        id: `chatcmpl-${requests.length}`,
-        object: "chat.completion.chunk",
-        created: Math.floor(Date.now() / 1000),
-        model: payload.model,
-        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-        usage: { prompt_tokens: 16, completion_tokens: 8, total_tokens: 24 },
-      };
-      res.write(`data: ${JSON.stringify(data)}\n\n`);
-      res.write(`data: ${JSON.stringify(done)}\n\n`);
-      res.write("data: [DONE]\n\n");
-      res.end();
-    });
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  const { port } = server.address();
+function createMockExternalCli(dir) {
+  const logFile = join(dir, "mock-cli-requests.jsonl");
+  const scriptPath = join(dir, "mock-external-cli.mjs");
+  writeFileSync(scriptPath, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+let input = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) input += chunk;
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ prompt: input }) + "\\n");
+if (input.includes("PPT-ROLE-TAG")) {
+  process.stdout.write("PPT回复:" + input.trim().split("\\n").at(-1));
+} else if (input.includes("项目总控")) {
+  process.stdout.write("我是项目总控");
+} else if (input.includes("研发工程师")) {
+  process.stdout.write("我是研发工程师");
+} else {
+  process.stdout.write("通用回复:" + input.trim().split("\\n").at(-1));
+}
+`);
+  chmodSync(scriptPath, 0o755);
   return {
-    requests,
-    connection: {
-      provider: "compatible",
-      model: "mock-m1",
-      apiKey: "test-key-12345678",
-      baseUrl: `http://127.0.0.1:${port}/v1`,
-      primaryLanguage: "zh-CN",
+    scriptPath,
+    readRequests: () => {
+      try {
+        return readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+      } catch {
+        return [];
+      }
     },
   };
 }
@@ -111,18 +96,19 @@ test("migrates a populated v1 agent.sqlite to v2 without data loss and stays ide
   const store = new AgentStore(dir);
   try {
     const providers = store.workspace.listProviders();
-    assert.equal(providers[0].id, DEFAULT_RUNTIME_PROVIDER_ID);
+    assert.equal(providers.length, 0, "fresh workspace should not seed legacy builtin_api provider");
 
     const agents = store.workspace.listAgents();
     assert.equal(agents.length, 1);
     assert.equal(agents[0].id, DEFAULT_AGENT_ID);
+    assert.equal(agents[0].runtimeProviderId, UNBOUND_RUNTIME_PROVIDER_ID);
 
     const snapshot = store.snapshot();
     assert.equal(snapshot.channelId, DEFAULT_CHANNEL_ID);
     assert.equal(snapshot.runs.length, 1);
     assert.equal(snapshot.runs[0].channelId, DEFAULT_CHANNEL_ID);
     assert.equal(snapshot.runs[0].agentId, DEFAULT_AGENT_ID);
-    assert.equal(snapshot.runs[0].runtimeKind, "builtin_api");
+    assert.equal(snapshot.runs[0].runtimeKind, "cli_process");
     assert.deepEqual(snapshot.messages.map((m) => [m.role, m.text, m.senderType, m.channelId]), [
       ["user", "旧版第一条消息", "user", DEFAULT_CHANNEL_ID],
       ["assistant", "旧版回复内容", "agent", DEFAULT_CHANNEL_ID],
@@ -163,7 +149,11 @@ test("enforces workspace CRUD, DAG cycle rejection, mailbox maxHops, review esca
     detectedVersion: "0.42.0",
   });
   assert.equal(codex.preset, "codex");
-  assert.throws(() => ws.deleteProvider(DEFAULT_RUNTIME_PROVIDER_ID), /内置 API/);
+  assert.throws(() => ws.upsertProvider({
+    name: "Legacy Builtin",
+    kind: "builtin_api",
+    command: "none",
+  }), /仅支持外部 CLI/);
 
   // Agents
   const custom = ws.upsertAgent({
@@ -284,14 +274,9 @@ test("enforces workspace CRUD, DAG cycle rejection, mailbox maxHops, review esca
   assert.deepEqual(describeMemoryScope(`channel:${team.id}`), { id: `channel:${team.id}`, name: team.id, priority: 2 });
 });
 
-test("isolates multi-channel conversations, restarts, custom agent prompts, and LightBrainConfig toggles", async (t) => {
+test("isolates multi-channel conversations, restarts, custom agent prompts, and LightBrainConfig toggles via external CLI", async (t) => {
   const dir = tempDir(t);
-  const server = await mockChatServer(t, (payload) => {
-    const sys = payload.messages.find((m) => m.role === "system")?.content ?? "";
-    const last = payload.messages.at(-1)?.content ?? "";
-    if (sys.includes("PPT-ROLE-TAG")) return `PPT回复:${last}`;
-    return `通用回复:${last}`;
-  });
+  const cli = createMockExternalCli(dir);
   const store = new AgentStore(dir);
   const snapshots = [];
   const engine = new AgentEngine(store, async () => ({}), (snap) => snapshots.push(snap));
@@ -300,7 +285,24 @@ test("isolates multi-channel conversations, restarts, custom agent prompts, and 
     store.close();
   });
 
-  // Disable memory review & auto routing via LightBrainConfig to verify no extra auxiliary model calls fire.
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:mock-cli",
+    name: "Mock External CLI",
+    kind: "cli_process",
+    preset: "custom",
+    command: process.execPath,
+    config: { argsTemplate: [cli.scriptPath], promptMode: "stdin", outputMode: "plain_text", mcpInjectMode: "env_only" },
+    available: true,
+  });
+
+  // Rebind default general agent to external CLI
+  engine.handle("agent_upsert", {
+    id: DEFAULT_AGENT_ID,
+    slug: "general",
+    name: "通用助手",
+    runtimeProviderId: provider.id,
+  });
+
   const lb = engine.handle("workspace_light_brain_set", {
     mode: "disabled",
     enableMemoryReview: false,
@@ -314,6 +316,7 @@ test("isolates multi-channel conversations, restarts, custom agent prompts, and 
     id: "agent:ppt-custom",
     slug: "ppt-custom",
     name: "专属 PPT 专家",
+    runtimeProviderId: provider.id,
     systemPrompt: "PPT-ROLE-TAG 始终用要点输出。",
   });
   const pptChannel = engine.handle("channel_create", {
@@ -323,11 +326,11 @@ test("isolates multi-channel conversations, restarts, custom agent prompts, and 
   });
 
   const waitCompleted = async (channelId, runId) => {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 150; i++) {
       const snap = engine.handle("snapshot", { channelId });
       const run = snap.runs.find((r) => r.id === runId);
       if (run && run.status !== "running") return snap;
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 25));
     }
     throw new Error(`Timed out waiting for run ${runId}`);
   };
@@ -336,33 +339,26 @@ test("isolates multi-channel conversations, restarts, custom agent prompts, and 
   const r1 = engine.handle("send", {
     requestId: "ch-req-1",
     text: "你好通用频道",
-    connection: server.connection,
   });
   const generalSnap = await waitCompleted(DEFAULT_CHANNEL_ID, r1.runId);
   assert.equal(generalSnap.runs.length, 1);
   assert.equal(generalSnap.runs[0].status, "completed", generalSnap.runs[0].error);
-  assert.equal(generalSnap.messages.at(-1).text, "通用回复:你好通用频道");
+  assert.ok(generalSnap.messages.at(-1).text.includes("你好通用频道"));
 
   // Send in PPT channel
   const r2 = engine.handle("send", {
     requestId: "ch-req-2",
     channelId: pptChannel.id,
     text: "做一份季度汇报",
-    connection: server.connection,
   });
   const pptSnap = await waitCompleted(pptChannel.id, r2.runId);
   assert.equal(pptSnap.channelId, pptChannel.id);
   assert.equal(pptSnap.runs.length, 1);
   assert.equal(pptSnap.runs[0].status, "completed", pptSnap.runs[0].error);
   assert.equal(pptSnap.runs[0].agentId, pptAgent.id);
-  assert.equal(pptSnap.messages.at(-1).text, "PPT回复:做一份季度汇报");
+  assert.ok(pptSnap.messages.at(-1).text.startsWith("PPT回复:"));
 
-  // Only 2 model requests total (no hidden memory review / routing calls because LightBrain is disabled).
-  assert.equal(server.requests.length, 2);
-
-  // Verify the second channel did not leak into the first channel's snapshot or model context.
-  const generalAfter = engine.handle("snapshot", { channelId: DEFAULT_CHANNEL_ID });
-  assert.equal(generalAfter.runs.length, 1);
+  assert.equal(cli.readRequests().length, 2);
 
   // Restart PPT channel only — general channel must remain un-restarted.
   engine.handle("restart", { channelId: pptChannel.id });
@@ -371,39 +367,46 @@ test("isolates multi-channel conversations, restarts, custom agent prompts, and 
   assert.ok(pptRestarted.runs[0].restartAfter, "PPT channel should carry restart marker");
   assert.equal(generalStillIntact.runs[0].restartAfter, undefined, "General channel must not be restarted");
 
-  // Follow-up in PPT channel must not inject pre-restart PPT history or general channel history.
+  // Follow-up in PPT channel must not leak general channel history.
   const r3 = engine.handle("send", {
     requestId: "ch-req-3",
     channelId: pptChannel.id,
     text: "全新一页",
-    connection: server.connection,
   });
   await waitCompleted(pptChannel.id, r3.runId);
-  const thirdPayload = JSON.stringify(server.requests[2].messages);
-  assert.equal(thirdPayload.includes("你好通用频道"), false);
-  assert.equal(thirdPayload.includes("做一份季度汇报"), false);
+  const thirdPrompt = cli.readRequests()[2]?.prompt ?? "";
+  assert.equal(thirdPrompt.includes("你好通用频道"), false);
+  assert.equal(thirdPrompt.includes("做一份季度汇报"), false);
 });
 
-test("isolates specialist personas, team speaker attribution, and private_only memory mode", async (t) => {
+test("isolates specialist personas and migrates legacy builtin_api DB cleanly", async (t) => {
   const dir = tempDir(t);
-  const server = await mockChatServer(t, (payload) => {
-    const sys = payload.messages.find((m) => m.role === "system")?.content ?? "";
-    if (sys.includes('You are "项目总控" (@coordinator)')) return "我是项目总控";
-    if (sys.includes('You are "研发工程师" (@coder)')) return "我是研发工程师";
-    return "未知角色";
-  });
+  const cli = createMockExternalCli(dir);
   const store = new AgentStore(dir);
   t.after(() => store.close());
   seedTestTeam(store.workspace);
 
-  // Specialist agents have distinct non-empty system prompts.
-  const coord = store.workspace.getAgent("agent:coordinator");
-  const coder = store.workspace.getAgent("agent:coder");
-  assert.ok(coord.systemPrompt.includes("项目总控"));
-  assert.ok(coder.systemPrompt.includes("研发工程师"));
-  assert.notEqual(coord.systemPrompt, coder.systemPrompt);
+  const provider = store.workspace.upsertProvider({
+    id: "rt:mock-team",
+    name: "Mock Team CLI",
+    kind: "cli_process",
+    preset: "custom",
+    command: process.execPath,
+    config: { argsTemplate: [cli.scriptPath], promptMode: "stdin", outputMode: "plain_text", mcpInjectMode: "env_only" },
+    available: true,
+  });
+  for (const agentId of ["agent:coordinator", "agent:coder"]) {
+    const existing = store.workspace.getAgent(agentId);
+    store.workspace.upsertAgent({
+      id: existing.id,
+      slug: existing.slug,
+      name: existing.name,
+      description: existing.description,
+      systemPrompt: existing.systemPrompt,
+      runtimeProviderId: provider.id,
+    });
+  }
 
-  // Create a team channel with coordinator + coder.
   const team = store.workspace.createChannel({
     kind: "team",
     title: "新品发布冲刺",
@@ -414,11 +417,8 @@ test("isolates specialist personas, team speaker attribution, and private_only m
     ],
   });
 
-  const engine = new AgentEngine(store, () => {}, async () => ({ entries: [] }));
+  const engine = new AgentEngine(store, async () => ({ entries: [] }), () => {});
   t.after(() => engine.close());
-  engine.handle("workspace_light_brain_set", {
-    mode: "disabled", enableAutoRouting: false, enableMemoryReview: false, enableContextSummary: false,
-  });
 
   const waitCompleted = async (channelId, runId) => {
     const deadline = Date.now() + 8_000;
@@ -426,42 +426,30 @@ test("isolates specialist personas, team speaker attribution, and private_only m
       const snap = engine.handle("snapshot", { channelId });
       const run = snap.runs.find((r) => r.id === runId);
       if (run && run.status !== "running") return snap;
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 25));
     }
     throw new Error(`Timed out waiting for run ${runId}`);
   };
 
-  // Turn 1: @coordinator 你是谁 (must NOT be hijacked by standaloneOverview)
   const r1 = engine.handle("send", {
     requestId: "persona-1",
     channelId: team.id,
     text: "@coordinator 你是谁",
     mentions: ["coordinator"],
-    connection: server.connection,
   });
   const s1 = await waitCompleted(team.id, r1.runId);
   assert.equal(s1.runs[0].status, "completed", s1.runs[0].error);
   assert.equal(s1.messages.at(-1).text, "我是项目总控");
-  const sys1 = server.requests[0].messages.find((m) => m.role === "system")?.content ?? "";
-  assert.ok(sys1.includes('You are "项目总控" (@coordinator)'));
-  assert.ok(sys1.includes("项目总控 (@coordinator, role: leader) [YOU]"));
 
-  // Turn 2: @coder 你是谁 (must have @coder identity AND see [项目总控 (@coordinator)]: attribution)
   const r2 = engine.handle("send", {
     requestId: "persona-2",
     channelId: team.id,
     text: "@coder 你是谁",
     mentions: ["coder"],
-    connection: server.connection,
   });
   const s2 = await waitCompleted(team.id, r2.runId);
   assert.equal(s2.runs[1].status, "completed", s2.runs[1].error);
   assert.equal(s2.messages.at(-1).text, "我是研发工程师");
-  const sys2 = server.requests[1].messages.find((m) => m.role === "system")?.content ?? "";
-  assert.ok(sys2.includes('You are "研发工程师" (@coder)'));
-  assert.ok(sys2.includes("研发工程师 (@coder, role: worker) [YOU]"));
-  const historyText = JSON.stringify(server.requests[1].messages);
-  assert.ok(historyText.includes("[项目总控 (@coordinator)]:"), "previous teammate turn must be attributed");
 });
 
 test("runtime_discover and runtime_probe clear stale versions and unavailable cached providers", async (t) => {

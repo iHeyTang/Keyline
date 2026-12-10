@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Button, CapsuleSelect, Switch, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
@@ -81,7 +81,7 @@ export function agentTone(agent?: AgentProfile): string {
 }
 
 function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
-  if (!provider || provider.kind === "builtin_api") return "未绑定引擎";
+  if (!provider) return "未绑定引擎";
   const ver = provider.detectedVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0];
   if (provider.preset === "codex") return ver ? `Codex ${ver}` : "Codex CLI";
   if (provider.preset === "claude") return ver ? `Claude ${ver}` : "Claude Code";
@@ -191,6 +191,18 @@ export function DecisionCard({
 }) {
   const [note, setNote] = useState("");
   const isExternalSend = approval.actionKind === "external_send";
+  const initialDraftText = isExternalSend && typeof approval.detail?.text === "string"
+    ? approval.detail.text.trim()
+    : "";
+  const [editingDraft, setEditingDraft] = useState(false);
+  const [draftText, setDraftText] = useState(initialDraftText);
+
+  useEffect(() => {
+    setDraftText(initialDraftText);
+    setEditingDraft(false);
+    setNote("");
+  }, [approval.id, initialDraftText]);
+
   const baseOptions: DecisionOption[] = approval.options?.length
     ? approval.options
     : [
@@ -209,15 +221,32 @@ export function DecisionCard({
         ...baseOptions.filter((opt) => opt.tone === "destructive" || opt.id === "reject"),
       ]
     : baseOptions;
-  const externalDraftText = isExternalSend && !compact && typeof approval.detail?.text === "string" && approval.detail.text.trim()
-    ? approval.detail.text.trim()
-    : undefined;
+  const externalDraftText = isExternalSend && !compact && initialDraftText ? initialDraftText : undefined;
   const summaryText = externalDraftText ?? approval.summary;
+
+  const detailMetaLines: string[] = [];
+  if (!compact && approval.detail && typeof approval.detail === "object") {
+    const d = approval.detail as Record<string, unknown>;
+    if (approval.actionKind === "destructive_command") {
+      if (typeof d.command === "string" && d.command.trim()) detailMetaLines.push(`命令：${d.command.trim()}`);
+      if (typeof d.cwd === "string" && d.cwd.trim()) detailMetaLines.push(`目录：${d.cwd.trim()}`);
+    } else if (approval.actionKind === "cross_channel_history") {
+      if (typeof d.requestedPlatform === "string") detailMetaLines.push(`目标渠道：${d.requestedPlatform}`);
+      if (typeof d.query === "string" && d.query.trim()) detailMetaLines.push(`检索词：${d.query.trim()}`);
+    } else if (approval.actionKind === "extension_write") {
+      if (typeof d.extensionId === "string") detailMetaLines.push(`扩展：${d.extensionId}`);
+      if (typeof d.command === "string") detailMetaLines.push(`命令：${d.command}`);
+    }
+  }
 
   const triggerOption = (opt: DecisionOption) => {
     const isReject = opt.id === "cancel" || opt.id === "reject" || opt.tone === "destructive";
-    onResolve(approval.id, isReject ? "rejected" : "approved", opt.id, note.trim() || undefined);
+    const resolvedNote = isExternalSend
+      ? (editingDraft && draftText.trim() && draftText.trim() !== initialDraftText ? draftText.trim() : undefined)
+      : (note.trim() || undefined);
+    onResolve(approval.id, isReject ? "rejected" : "approved", opt.id, resolvedNote);
     setNote("");
+    setEditingDraft(false);
   };
 
   return (
@@ -239,8 +268,38 @@ export function DecisionCard({
         </div>
       </div>
 
-      {summaryText && (
-        <p className="pp-decision-summary">{summaryText}</p>
+      {isExternalSend && !compact ? (
+        <div className="pp-decision-draft-box">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 4 }}>
+            <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 500 }}>即将发送的外部正文</span>
+            <button
+              type="button"
+              className="pp-text-link"
+              onClick={() => setEditingDraft((v) => !v)}
+            >
+              {editingDraft ? "完成编辑" : "编辑发送正文"}
+            </button>
+          </div>
+          {editingDraft ? (
+            <textarea
+              className="keyline-input pp-decision-note-input"
+              rows={4}
+              value={draftText}
+              onChange={(e) => setDraftText(e.target.value)}
+              style={{ width: "100%", resize: "vertical", fontFamily: "inherit", lineHeight: 1.5 }}
+            />
+          ) : (
+            <p className="pp-decision-summary">{draftText || summaryText}</p>
+          )}
+        </div>
+      ) : (
+        summaryText && <p className="pp-decision-summary">{summaryText}</p>
+      )}
+
+      {detailMetaLines.length > 0 && (
+        <div className="pp-mono" style={{ fontSize: 11.5, color: "var(--muted)", padding: "6px 8px", borderRadius: 8, background: "var(--surface-soft, rgba(127,127,127,0.08))", display: "flex", flexDirection: "column", gap: 2 }}>
+          {detailMetaLines.map((line, idx) => <span key={idx}>{line}</span>)}
+        </div>
       )}
 
       {!compact && approval.attempted && approval.attempted.length > 0 && (
@@ -254,14 +313,12 @@ export function DecisionCard({
         </details>
       )}
 
-      {!compact && (
+      {!compact && !isExternalSend && (
         <input
           type="text"
           className="pp-decision-note-input"
           value={note}
-          placeholder={isExternalSend
-            ? "可选：填写将直接替换发送正文（留空按上方草稿发送）…"
-            : "可选：附一句补充要求…"}
+          placeholder="可选：附一句补充要求…"
           onChange={(e) => setNote(e.target.value)}
         />
       )}

@@ -22,7 +22,6 @@ export function providerSupportsKeylineMcp(
 ): boolean {
   if (!provider) return false;
   if (provider.kind === "acp_local") return true;
-  if (provider.kind === "builtin_api") return false;
   return findRuntimeCatalogEntry(provider)?.supportsMcp === true;
 }
 

@@ -1776,23 +1776,41 @@ export class LocalMcpBridge {
         const allowAll = grant.agent.extensionIds.includes("*");
         if (allowAll || !result || typeof result !== "object") return result;
         const allowedSet = new Set(grant.agent.extensionIds);
-        const list = (result as { extensions?: { id?: string }[] }).extensions;
-        if (Array.isArray(list)) {
-          return { ...result, extensions: list.filter((ext) => ext.id && allowedSet.has(ext.id)) };
+        const record = result as {
+          items?: { id?: string }[];
+          extensions?: { id?: string }[];
+          total?: number;
+        };
+        if (Array.isArray(record.items)) {
+          const filtered = record.items.filter((ext) => ext.id && allowedSet.has(ext.id));
+          return { ...result, items: filtered, total: filtered.length };
+        }
+        if (Array.isArray(record.extensions)) {
+          const filtered = record.extensions.filter((ext) => ext.id && allowedSet.has(ext.id));
+          return { ...result, extensions: filtered };
         }
         return result;
       }
 
       case "keyline_run_extension": {
         const extensionId = String(args.extensionId ?? "").trim();
-        const command = String(args.command ?? "").trim();
-        if (!extensionId || !command) throw new Error("请提供扩展标识和命令名称。");
+        const rawCommand = String(args.command ?? "").trim();
+        if (!extensionId || !rawCommand) throw new Error("请提供扩展标识和命令名称。");
         const allowAll = grant.agent.extensionIds.includes("*");
         if (!allowAll && !grant.agent.extensionIds.includes(extensionId)) {
           throw new Error(`当前智能体未被授权使用扩展：${extensionId}`);
         }
         const definitions = await this.callbacks.hostCall("tool.list", { runId: grant.runId, extensionId }) as ToolDefinition[];
-        const target = Array.isArray(definitions) ? definitions.find((tool) => tool.name === command) : undefined;
+        const normalizedReq = rawCommand.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+        const target = Array.isArray(definitions)
+          ? definitions.find((tool) => {
+              if (tool.name === rawCommand || tool.label === rawCommand) return true;
+              const shortFromHash = tool.name.replace(/^ext_[^_]+_/, "").replace(/_[0-9a-f]{12}$/, "");
+              if (shortFromHash === rawCommand || shortFromHash === normalizedReq) return true;
+              return tool.name.endsWith(`_${normalizedReq}`) || tool.name.includes(`_${normalizedReq}_`);
+            })
+          : undefined;
+        const resolvedCommand = target?.name ?? rawCommand;
         const isReadOnly = target ? target.sideEffect === "read" : false;
         if (!isReadOnly) {
           const decision = await this.callbacks.requestApproval({
@@ -1801,13 +1819,13 @@ export class LocalMcpBridge {
             runId: grant.runId,
             agentId: grant.agentId,
             actionKind: "extension_write",
-            title: `执行扩展写操作：${extensionId}.${command}`,
-            detail: { extensionId, command, arguments: args.arguments ?? {} },
+            title: `执行扩展写操作：${extensionId}.${rawCommand}`,
+            detail: { extensionId, command: resolvedCommand, requestedCommand: rawCommand, arguments: args.arguments ?? {} },
           });
           if (decision !== "approved") throw new Error("用户拒绝了此扩展写操作。");
         }
         const reply = await this.callbacks.hostCall("tool.call", {
-          name: command,
+          name: resolvedCommand,
           extensionId,
           arguments: args.arguments ?? {},
           runId: grant.runId,
@@ -2240,14 +2258,16 @@ export class LocalMcpBridge {
         if (!runtimeProviderId) {
           const allProviders = ws.listProviders();
           const callerProvider = allProviders.find((p) => p.id === grant.agent.runtimeProviderId);
-          if (callerProvider && callerProvider.kind !== "builtin_api" && callerProvider.available) {
+          if (callerProvider && callerProvider.available) {
             runtimeProviderId = callerProvider.id;
           } else {
-            const readyExternal = allProviders.find((p) => p.kind !== "builtin_api" && p.available);
+            const readyExternal = allProviders.find((p) => p.available);
             runtimeProviderId = readyExternal?.id ?? grant.agent.runtimeProviderId;
           }
         }
-        ws.getProvider(runtimeProviderId);
+        if (runtimeProviderId) {
+          ws.getProvider(runtimeProviderId);
+        }
 
         const modelOverride = typeof args.model === "string" ? args.model.trim() : undefined;
         let runtimeOverride: Record<string, unknown> | undefined = existing?.runtimeOverride;

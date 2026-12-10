@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
-import { requiresPartnerAdmin, selectBestOwnerLocally, selectTaskOwnerWithModel } from "./task-router.ts";
+import { requiresPartnerAdmin, selectBestOwnerLocally, selectTaskOwnerWithRunner } from "./task-router.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 
 function makeTempDir(prefix) {
@@ -122,27 +122,14 @@ test("selectTaskOwnerWithModel uses LLM decision when valid and falls back clean
     });
     const agents = store.workspace.listAgents(false);
 
-    // Mock API returning valid JSON choosing custom opsBot + coder collaborator
-    const fakeApiValid = {
-      model: { contextWindow: 128_000, maxTokens: 4096 },
-      apiKey: "test-key",
-      transport: fetch,
-      models: {
-        completeSimple: async () => ({
-          stopReason: "stop",
-          content: [{
-            type: "text",
-            text: JSON.stringify({
-              ownerAgentId: opsBot.id,
-              collaboratorIds: ["agent:coder"],
-              reason: "涉及容器部署与日志排查，由运维小助手牵头最合适",
-            }),
-          }],
-        }),
-      },
-    };
-    const llmDecision = await selectTaskOwnerWithModel(
-      fakeApiValid,
+    // Mock runner returning valid JSON choosing custom opsBot + coder collaborator
+    const fakeRunnerValid = async () => JSON.stringify({
+      ownerAgentId: opsBot.id,
+      collaboratorIds: ["agent:coder"],
+      reason: "涉及容器部署与日志排查，由运维小助手牵头最合适",
+    });
+    const llmDecision = await selectTaskOwnerWithRunner(
+      fakeRunnerValid,
       agents,
       "线上容器内存飙升排查",
       "定位生产环境容器 OOM 原因并修复",
@@ -152,17 +139,10 @@ test("selectTaskOwnerWithModel uses LLM decision when valid and falls back clean
     assert.deepEqual(llmDecision.collaboratorIds, ["agent:coder"]);
     assert.match(llmDecision.reason, /运维小助手/);
 
-    // Mock API failing -> gracefully falls back to local heuristic router
-    const fakeApiBroken = {
-      model: { contextWindow: 128_000, maxTokens: 4096 },
-      apiKey: "test-key",
-      transport: fetch,
-      models: {
-        completeSimple: async () => { throw new Error("network timeout"); },
-      },
-    };
-    const fallbackDecision = await selectTaskOwnerWithModel(
-      fakeApiBroken,
+    // Mock runner failing -> gracefully falls back to local heuristic router
+    const fakeRunnerBroken = async () => { throw new Error("network timeout"); };
+    const fallbackDecision = await selectTaskOwnerWithRunner(
+      fakeRunnerBroken,
       agents,
       "排查 Docker 部署与监控告警",
       "服务器容器日志报错需要处理",
@@ -333,25 +313,12 @@ test("partner creation routes to partnerAdmin and incidental single-word overlap
 
     // 4. LLM router hard guard overrides unprivileged pick on partner-creation tasks
     const agents = store.workspace.listAgents(false, org.id);
-    const misroutedLlm = {
-      model: { contextWindow: 128_000, maxTokens: 4096 },
-      apiKey: "test-key",
-      transport: fetch,
-      models: {
-        completeSimple: async () => ({
-          stopReason: "stop",
-          content: [{
-            type: "text",
-            text: JSON.stringify({
-              ownerAgentId: motionDirector.id,
-              collaboratorIds: [],
-              reason: "提到了代码",
-            }),
-          }],
-        }),
-      },
-    };
-    const guarded = await selectTaskOwnerWithModel(
+    const misroutedLlm = async () => JSON.stringify({
+      ownerAgentId: motionDirector.id,
+      collaboratorIds: [],
+      reason: "提到了代码",
+    });
+    const guarded = await selectTaskOwnerWithRunner(
       misroutedLlm,
       agents,
       "创建一个新的伙伴",

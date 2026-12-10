@@ -1097,6 +1097,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "quick_action_routing_update",
     "workspace_fulltext_search",
     "micro_tool_draft",
+    "micro_tool_test",
     "micro_tool_publish",
     "watcher_list",
     "watcher_create",

@@ -7,10 +7,8 @@ import { ConnectorStore } from "./connectors/connector-store.ts";
 import { SkillSyncService } from "./skill-sync.ts";
 import { SkillStore, resolveDefaultCuratedSkillsDir } from "./skills.ts";
 import { WorkspaceStore } from "./workspace-store.ts";
-import { makeCheckpoint } from "./context.ts";
 import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.ts";
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
-import type { TopicEvidence } from "./topic-resolution.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
@@ -22,6 +20,30 @@ import {
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
+
+export function makeCheckpoint(
+  ids: { userId: string; assistantId: string },
+  request: string,
+  completedText: string,
+  unresolved: string[],
+  artifacts: Artifact[],
+  completedTools: string[] = [],
+): Checkpoint {
+  const lines = request.split(/[\n。！？?!]/u).filter((part) => part.trim().length > 0);
+  const likelyConstraints = lines.filter((part) =>
+    /必须|只|需要|请|不要|避免|保持|\b(?:must|only|always|never|keep|required|please|avoid)\b/i.test(part));
+  const exactValues = [...request.matchAll(/`[^`\n]{1,160}`|https?:\/\/[^\s<>()]+|[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%?/g)]
+    .map(([value]) => value);
+  return {
+    range: { start: ids.userId, end: ids.assistantId },
+    constraints: [...new Set([...lines.slice(0, 2), ...likelyConstraints])].slice(0, 5)
+      .map((line) => boundText(line.trim(), 256)),
+    exactValues: [...new Set(exactValues)].slice(0, 14).map((value) => boundText(value, 164)),
+    completed: [boundText(completedText.trim(), 512), ...completedTools.slice(-8)].filter(Boolean),
+    unresolved: unresolved.slice(0, 4).map((text) => boundText(text, 240)),
+    refs: [...new Set(artifacts.map(({ id }) => id))].slice(-16),
+  };
+}
 
 interface ArtifactRecord extends Artifact {
   runId: string | null;
@@ -273,6 +295,7 @@ export class AgentStore {
     `);
     this.workspace.ensurePerOrgAgentSlugSchema();
     this.workspace.ensureApprovalActionKindsSchema();
+    this.workspace.ensureExternalOnlyRuntimeSchema();
     this.db.exec(`
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS runs (
@@ -393,7 +416,7 @@ export class AgentStore {
         const at = Date.now();
         this.workspace.seedDefaults(at);
         this.db.prepare(`UPDATE runs SET channel_id = COALESCE(channel_id, ?),
-          agent_id = COALESCE(agent_id, ?), runtime_kind = COALESCE(runtime_kind, 'builtin_api')
+          agent_id = COALESCE(agent_id, ?), runtime_kind = COALESCE(runtime_kind, 'cli_process')
           WHERE channel_id IS NULL OR agent_id IS NULL OR runtime_kind IS NULL`)
           .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
         this.db.prepare(`UPDATE messages SET channel_id = COALESCE(channel_id, ?),
@@ -690,7 +713,7 @@ export class AgentStore {
         const channel = this.workspace.getChannel(channelId);
         const agentId = request.agentId ?? backgroundTask?.assigneeAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
         const agent = this.workspace.getAgent(agentId);
-        const provider = this.workspace.getProvider(agent.runtimeProviderId);
+        const provider = this.workspace.findProvider(agent.runtimeProviderId);
         const mentions = Array.isArray(request.mentions)
           ? [...new Set(request.mentions.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).map((item) => item.trim()))]
           : [];
@@ -706,7 +729,7 @@ export class AgentStore {
            channel_id, agent_id, runtime_kind, workspace_path)
           VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(id, request.requestId, userId, assistantId, at, at, backgroundTaskId ?? null, Number(Boolean(backgroundTaskId)),
-            topic?.id ?? null, topicId, channel.id, agent.id, provider.kind, workspacePath);
+            topic?.id ?? null, topicId, channel.id, agent.id, provider?.kind ?? "cli_process", workspacePath);
         if (backgroundTaskId) this.background.start(backgroundTaskId, id, at);
         if (topic?.discussionOnly) this.background.recordDiscussionActivity(topic.id, at);
         else if (topic?.mode === "foreground") this.background.continueForegroundTask(topic.id, id, at);
@@ -1737,41 +1760,6 @@ export class AgentStore {
     return this.background.searchWork(query.trim()).map((task) => this.withTaskResults(task, true));
   }
 
-  topicEvidence(runId: string, text: string): TopicEvidence {
-    const selected = new Map<string, TopicEvidence["candidates"][number]>();
-    const addTopic = ({ id, title, text }: BackgroundTask) => {
-      if (selected.size < 8 && !CREDENTIAL_IN_MEMORY.test(title) && !CREDENTIAL_IN_MEMORY.test(text)) {
-        selected.set(id, { id, title: boundText(title, 180), description: boundText(text, 320) });
-      }
-    };
-    const matches = this.background.searchWork(boundText(text.trim(), 640));
-    matches.slice(0, 4).forEach(addTopic);
-    const previous = this.db.prepare(`
-      SELECT r.id, COALESCE(r.foreground_task_id, r.background_task_id) AS taskId, r.topic_id AS topicId,
-        CASE WHEN r.topic_id IS NULL THEN u.text ELSE '' END AS request,
-        CASE WHEN r.topic_id IS NULL AND r.background_task_id IS NULL THEN a.text END AS reply
-      FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
-      WHERE r.background_only = 0 AND r.rowid > ? AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
-        AND ${REINJECTABLE_RUN} ORDER BY r.rowid DESC LIMIT 4
-    `).all(this.contextStart(runId), runId, Date.now()) as unknown as {
-      id: string; taskId: string | null; topicId: string | null; request: string; reply: string | null;
-    }[];
-    const recent = previous.filter(({ request, reply }) =>
-      !CREDENTIAL_IN_MEMORY.test(request) && !CREDENTIAL_IN_MEMORY.test(reply ?? ""))
-      .map(({ id, taskId, topicId, request, reply }) => {
-        const topics = topicId ? [] : this.background.fromSourceRun(id);
-        const attached = taskId ? this.background.visibleTask(taskId) : undefined;
-        if (attached) topics.unshift(attached);
-        topics.forEach(addTopic);
-        return {
-          taskIds: [...new Set(topics.map(({ id }) => id))].filter((id) => selected.has(id)),
-          request: boundText(request, 280), reply: boundText(reply ?? "", 280),
-        };
-      }).reverse();
-    matches.slice(4).forEach(addTopic);
-    return { candidates: [...selected.values()], recent };
-  }
-
   historyAnchor(messageId: string): Snapshot {
     const message = this.messageReference(messageId);
     const run = this.taskRun(message.runId);
@@ -2758,9 +2746,7 @@ export class AgentStore {
       } = timeline(activityByRun.all(run.id) as unknown as ActivityEvent[]);
       const cliCountRow = cliLogCountByRun.get(run.id) as { count?: number } | undefined;
       const cliLogCount = typeof cliCountRow?.count === "number" ? cliCountRow.count : 0;
-      const resolvedProviderId = runtimeKind === "builtin_api"
-        ? "builtin-api"
-        : runtimeProviderId;
+      const resolvedProviderId = runtimeProviderId;
       const tools = (byRun.all(...WEB_SEARCH_HISTORY_NAMES, INLINE_SEARCH_OUTPUT_BYTES, run.id) as unknown as
           (ToolExecution & { deferred: number | null })[])
         .map(({ error, label, input, output, deferred, ...tool }) => ({

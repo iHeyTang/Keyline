@@ -1,7 +1,11 @@
-import { enforceProviderBudget, tokenLimit } from "./context.ts";
 import { matchMentionTextInBody } from "./agent-mention.ts";
-import type { connect } from "./model.ts";
 import { boundText, type AgentProfile } from "./protocol.ts";
+
+export type LightTextCompleter = (
+  systemPrompt: string,
+  userPrompt: string,
+  signal?: AbortSignal,
+) => Promise<string | null>;
 
 export interface TaskRoutingDecision {
   owner: AgentProfile;
@@ -318,8 +322,8 @@ const ROUTER_SYSTEM_PROMPT = [
   'Return strict JSON only: {"ownerAgentId":"<id>","collaboratorIds":["<id>"],"reason":"<concise Chinese reason within 36 chars>"}',
 ].join("\n");
 
-export async function selectTaskOwnerWithModel(
-  api: ReturnType<typeof connect>,
+export async function selectTaskOwnerWithRunner(
+  completeText: LightTextCompleter,
   agents: AgentProfile[],
   title: string,
   text: string,
@@ -356,37 +360,23 @@ export async function selectTaskOwnerWithModel(
   }));
 
   try {
-    const budget = tokenLimit(api.model);
-    const timeout = AbortSignal.timeout(6_000);
+    const timeout = AbortSignal.timeout(12_000);
     const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const result = await api.models.completeSimple(api.model, {
-      systemPrompt: ROUTER_SYSTEM_PROMPT,
-      messages: [{
-        role: "user",
-        timestamp: Date.now(),
-        content: JSON.stringify({
-          title: boundText(title, 240),
-          request: boundText(text, 2_400),
-          agents: roster,
-        }),
-      }],
-    }, {
-      apiKey: api.apiKey,
-      fetch: api.transport,
-      identity: { attribution: null },
-      signal: combinedSignal,
-      maxRetries: 0,
-      maxTokens: 256,
-      onPayload: (payload) => enforceProviderBudget(payload, budget.input),
-    });
+    const raw = (await completeText(
+      ROUTER_SYSTEM_PROMPT,
+      JSON.stringify({
+        title: boundText(title, 240),
+        request: boundText(text, 2_400),
+        agents: roster,
+      }),
+      combinedSignal,
+    ))?.trim() ?? "";
 
-    if (result.stopReason === "stop") {
-      const raw = result.content
-        .flatMap((part) => (part.type === "text" ? [part.text] : []))
-        .join("")
-        .trim();
+    if (raw) {
       const jsonText = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/i)?.[1] ?? raw;
-      const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+      const start = jsonText.indexOf("{");
+      const end = jsonText.lastIndexOf("}");
+      const parsed = JSON.parse(start >= 0 && end > start ? jsonText.slice(start, end + 1) : jsonText) as Record<string, unknown>;
       const ownerId = typeof parsed?.ownerAgentId === "string" ? parsed.ownerAgentId.trim() : "";
       const owner = byId.get(ownerId);
       if (owner) {

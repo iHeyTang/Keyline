@@ -7,7 +7,7 @@ import { deriveInternalAgentSlug, resolveMentionToken } from "./agent-mention.ts
 import { normalizeQuickActionRouting, type QuickActionRoutingConfig } from "./quick-action-routing.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
 import {
-  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_RUNTIME_PROVIDER_ID,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, UNBOUND_RUNTIME_PROVIDER_ID,
   DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, boundText,
   type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
   type AgentMcpPolicy, type AgentMcpServerConfig, type AgentMemoryMode, type AgentMofliConfig, type AgentProfile, type AgentProfileInput,
@@ -15,7 +15,7 @@ import {
   type BuiltinToolSyncItem,
   type Channel, type ChannelGuardrails, type ChannelInput, type ChannelKind, type ChannelMember,
   type ChannelMemberInput, type ChannelRole, type ChannelSession, type ChannelSessionStatus,
-  type DecisionOption,
+  type DecisionOption, type ExecutionSafetyMode,
   type LightBrainConfig, type LightBrainMode, type MailboxKind, type MailboxMessage, type MailboxMessageInput,
   type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentRevision, type MatterDocumentStatus, type MatterEdge,
@@ -26,7 +26,8 @@ import {
   type TaskReview, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind, type WorkspacePolicy,
 } from "./protocol.ts";
 
-const RUNTIME_KINDS: RuntimeKind[] = ["builtin_api", "acp_local", "cli_process"];
+const RUNTIME_KINDS: RuntimeKind[] = ["acp_local", "cli_process"];
+const SAFETY_MODES: ExecutionSafetyMode[] = ["readonly", "workspace_write", "approve_high_risk", "full_auto"];
 const RUNTIME_PRESETS: readonly RuntimePreset[] = ALL_RUNTIME_PRESETS;
 const WORKSPACE_POLICIES: WorkspacePolicy[] = ["shared", "isolated_dir", "git_worktree"];
 const MEMORY_MODES: AgentMemoryMode[] = ["shared_global", "private_only", "read_global_write_private"];
@@ -393,6 +394,7 @@ type AgentRow = {
   default_cwd: string | null; workspace_policy: WorkspacePolicy; skill_ids_json: string;
   extension_ids_json: string; mcp_policy_json: string; context_rules_json?: string | null;
   memory_mode: AgentMemoryMode;
+  execution_safety_mode?: ExecutionSafetyMode | null;
   max_concurrency: number; is_secretary?: number; monthly_budget_usd?: number | null;
   is_builtin: number; archived: number; created_at: number; updated_at: number;
 };
@@ -493,6 +495,9 @@ function agentFromRow(row: AgentRow): AgentProfile {
     mcpPolicy: normalizeMcpPolicy(parseJson<Partial<AgentMcpPolicy>>(row.mcp_policy_json, {}), Boolean(row.is_secretary)),
     ...(contextRules ? { contextRules } : {}),
     memoryMode: row.memory_mode,
+    executionSafetyMode: row.execution_safety_mode && SAFETY_MODES.includes(row.execution_safety_mode)
+      ? row.execution_safety_mode
+      : "approve_high_risk",
     maxConcurrency: row.max_concurrency,
     ...(row.is_secretary ? { isSecretary: true } : {}),
     ...(typeof row.monthly_budget_usd === "number" ? { monthlyBudgetUsd: row.monthly_budget_usd } : {}),
@@ -840,7 +845,7 @@ export class WorkspaceStore {
       CREATE TABLE IF NOT EXISTS runtime_providers (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK(kind IN ('builtin_api', 'acp_local', 'cli_process')),
+        kind TEXT NOT NULL CHECK(kind IN ('acp_local', 'cli_process')),
         preset TEXT,
         command TEXT,
         config_json TEXT NOT NULL,
@@ -857,7 +862,7 @@ export class WorkspaceStore {
         name TEXT NOT NULL,
         description TEXT NOT NULL,
         avatar_json TEXT NOT NULL,
-        runtime_provider_id TEXT NOT NULL REFERENCES runtime_providers(id),
+        runtime_provider_id TEXT NOT NULL DEFAULT '',
         runtime_override_json TEXT,
         system_prompt TEXT NOT NULL DEFAULT '',
         default_cwd TEXT,
@@ -868,6 +873,8 @@ export class WorkspaceStore {
         mcp_policy_json TEXT NOT NULL,
         memory_mode TEXT NOT NULL DEFAULT 'shared_global'
           CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
+        execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'
+          CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'full_auto')),
         max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
         is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
@@ -1251,6 +1258,128 @@ export class WorkspaceStore {
       SET status = 'draft'
       WHERE kind != 'plan' AND status IN ('proposed', 'approved', 'changes_requested');
     `);
+    const agentSafetyCols = this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[];
+    if (!agentSafetyCols.some(({ name }) => name === "execution_safety_mode")) {
+      this.db.exec("ALTER TABLE agents ADD COLUMN execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'");
+    }
+  }
+
+  /**
+   * Rebuilds legacy `runtime_providers` and `agents` tables to drop `builtin_api`
+   * and allow unbound `runtime_provider_id = ''` on agents without FK breakage.
+   * Must be called with `PRAGMA foreign_keys = OFF` outside an active transaction.
+   */
+  ensureExternalOnlyRuntimeSchema() {
+    const provDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runtime_providers'").get() as { sql?: string } | undefined)?.sql ?? "");
+    if (provDdl && provDdl.includes("builtin_api")) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_sessions'").get()) {
+          this.db.exec("DELETE FROM channel_sessions WHERE runtime_provider_id = 'builtin-api'");
+        }
+        this.db.exec(`
+          CREATE TABLE runtime_providers_v12 (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('acp_local', 'cli_process')),
+            preset TEXT,
+            command TEXT,
+            config_json TEXT NOT NULL,
+            available INTEGER NOT NULL DEFAULT 0 CHECK(available IN (0, 1)),
+            detected_version TEXT,
+            last_checked_at INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          ) STRICT;
+          INSERT INTO runtime_providers_v12 (
+            id, name, kind, preset, command, config_json, available, detected_version, last_checked_at, created_at, updated_at
+          )
+          SELECT
+            id, name, kind, preset, command, config_json, available, detected_version, last_checked_at, created_at, updated_at
+          FROM runtime_providers
+          WHERE kind IN ('acp_local', 'cli_process') AND id != 'builtin-api';
+          DROP TABLE runtime_providers;
+          ALTER TABLE runtime_providers_v12 RENAME TO runtime_providers;
+        `);
+        this.db.exec("COMMIT");
+      } catch (error) {
+        this.db.exec("ROLLBACK");
+        throw error;
+      }
+    }
+
+    const agentsDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get() as { sql?: string } | undefined)?.sql ?? "");
+    if (agentsDdl && /REFERENCES\s+runtime_providers\s*\(\s*id\s*\)/i.test(agentsDdl)) {
+      const cols = (this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[]).map((c) => c.name);
+      const has = (name: string) => cols.includes(name);
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        this.db.exec(`
+          CREATE TABLE agents_v12 (
+            id TEXT PRIMARY KEY,
+            slug TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            avatar_json TEXT NOT NULL,
+            runtime_provider_id TEXT NOT NULL DEFAULT '',
+            runtime_override_json TEXT,
+            system_prompt TEXT NOT NULL DEFAULT '',
+            default_cwd TEXT,
+            workspace_policy TEXT NOT NULL DEFAULT 'isolated_dir'
+              CHECK(workspace_policy IN ('shared', 'isolated_dir', 'git_worktree')),
+            skill_ids_json TEXT NOT NULL DEFAULT '[]',
+            extension_ids_json TEXT NOT NULL DEFAULT '[]',
+            mcp_policy_json TEXT NOT NULL,
+            memory_mode TEXT NOT NULL DEFAULT 'shared_global'
+              CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
+            execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'
+              CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'full_auto')),
+            max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
+            is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
+            archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            role_title TEXT NOT NULL DEFAULT '',
+            reports_to_agent_id TEXT,
+            context_rules_json TEXT NOT NULL DEFAULT '{}',
+            is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1)),
+            monthly_budget_usd REAL,
+            org_id TEXT
+          ) STRICT;
+          INSERT INTO agents_v12 (
+            id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
+            system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
+            mcp_policy_json, memory_mode, execution_safety_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
+            role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd, org_id
+          )
+          SELECT
+            id, slug, name, description, avatar_json,
+            CASE WHEN runtime_provider_id = 'builtin-api' THEN '' ELSE runtime_provider_id END,
+            runtime_override_json,
+            system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
+            mcp_policy_json, memory_mode,
+            ${has("execution_safety_mode") ? "execution_safety_mode" : "'approve_high_risk'"},
+            max_concurrency, is_builtin, archived, created_at, updated_at,
+            ${has("role_title") ? "role_title" : "''"},
+            ${has("reports_to_agent_id") ? "reports_to_agent_id" : "NULL"},
+            ${has("context_rules_json") ? "context_rules_json" : "'{}'"},
+            ${has("is_secretary") ? "is_secretary" : "0"},
+            ${has("monthly_budget_usd") ? "monthly_budget_usd" : "NULL"},
+            ${has("org_id") ? "org_id" : "NULL"}
+          FROM agents;
+          DROP TABLE agents;
+          ALTER TABLE agents_v12 RENAME TO agents;
+          CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
+          CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
+        `);
+        this.db.exec("COMMIT");
+      } catch (error) {
+        this.db.exec("ROLLBACK");
+        throw error;
+      }
+    } else if (agentsDdl) {
+      this.db.exec("UPDATE agents SET runtime_provider_id = '' WHERE runtime_provider_id = 'builtin-api'");
+    }
   }
 
   /**
@@ -1406,11 +1535,6 @@ export class WorkspaceStore {
   }
 
   seedDefaults(at: number) {
-    this.db.prepare(`INSERT OR IGNORE INTO runtime_providers
-      (id, name, kind, preset, command, config_json, available, created_at, updated_at)
-      VALUES (?, 'Keyline 内置 API', 'builtin_api', NULL, NULL, '{}', 1, ?, ?)`)
-      .run(DEFAULT_RUNTIME_PROVIDER_ID, at, at);
-
     const builtinAgents: {
       id: string; slug: string; name: string; description: string; systemPrompt: string; avatar: AgentAvatar;
       workspacePolicy: WorkspacePolicy; skillIds: string[]; extensionIds: string[];
@@ -1437,7 +1561,7 @@ export class WorkspaceStore {
     for (const agent of builtinAgents) {
       insertAgent.run(
         agent.id, agent.slug, agent.name, agent.description, JSON.stringify(agent.avatar),
-        DEFAULT_RUNTIME_PROVIDER_ID, agent.systemPrompt, agent.workspacePolicy, JSON.stringify(agent.skillIds),
+        UNBOUND_RUNTIME_PROVIDER_ID, agent.systemPrompt, agent.workspacePolicy, JSON.stringify(agent.skillIds),
         JSON.stringify(agent.extensionIds), JSON.stringify(DEFAULT_MCP_POLICY),
         agent.memoryMode, at, at,
       );
@@ -1813,28 +1937,35 @@ export class WorkspaceStore {
   // --- Runtime Providers ---
 
   listProviders(): RuntimeProviderRecord[] {
-    const rows = this.db.prepare("SELECT * FROM runtime_providers ORDER BY (id = ?) DESC, created_at ASC")
-      .all(DEFAULT_RUNTIME_PROVIDER_ID) as unknown as ProviderRow[];
+    const rows = this.db.prepare("SELECT * FROM runtime_providers ORDER BY available DESC, created_at ASC")
+      .all() as unknown as ProviderRow[];
     return rows.map(providerFromRow);
+  }
+
+  findProvider(id: string | undefined | null): RuntimeProviderRecord | undefined {
+    const clean = typeof id === "string" ? id.trim() : "";
+    if (!clean) return undefined;
+    const row = this.db.prepare("SELECT * FROM runtime_providers WHERE id = ?").get(clean) as ProviderRow | undefined;
+    return row ? providerFromRow(row) : undefined;
   }
 
   getProvider(id: string): RuntimeProviderRecord {
     const row = this.db.prepare("SELECT * FROM runtime_providers WHERE id = ?").get(assertId(id, "执行器标识")) as ProviderRow | undefined;
-    if (!row) throw new Error("找不到这个执行器。");
+    if (!row) throw new Error("找不到这个外部执行器。");
     return providerFromRow(row);
   }
 
   upsertProvider(input: RuntimeProviderInput, at = Date.now()): RuntimeProviderRecord {
     const id = input.id ? assertId(input.id, "执行器标识") : `rt:${randomUUID().slice(0, 12)}`;
     const name = assertText(input.name, "执行器名称", 120);
-    if (!RUNTIME_KINDS.includes(input.kind)) throw new Error("执行器类型无效。");
+    if (!RUNTIME_KINDS.includes(input.kind)) throw new Error("仅支持外部 CLI 或 ACP 执行器。");
     if (input.preset !== undefined && !RUNTIME_PRESETS.includes(input.preset)) throw new Error("执行器预设无效。");
-    if (input.kind !== "builtin_api" && (!input.command || !input.command.trim())) {
-      throw new Error("本地执行器需要填写可执行命令。");
+    if (!input.command || !input.command.trim()) {
+      throw new Error("外部执行器需要填写可执行命令。");
     }
-    const command = input.kind === "builtin_api" ? null : assertOptionalPath(input.command, "执行命令");
+    const command = assertOptionalPath(input.command, "执行命令");
     const config = normalizeJsonObject(input.config, "执行器配置");
-    const available = input.available ?? (input.kind === "builtin_api");
+    const available = input.available ?? false;
     const detectedVersion = input.detectedVersion ? assertText(input.detectedVersion, "版本号", 128) : null;
     const lastCheckedAt = input.lastCheckedAt ?? null;
 
@@ -1861,7 +1992,6 @@ export class WorkspaceStore {
 
   deleteProvider(id: string): { id: string } {
     const providerId = assertId(id, "执行器标识");
-    if (providerId === DEFAULT_RUNTIME_PROVIDER_ID) throw new Error("内置 API 执行器不能删除。");
     const agentInUse = this.db.prepare("SELECT 1 FROM agents WHERE runtime_provider_id = ? LIMIT 1").get(providerId);
     if (agentInUse) {
       throw new Error("仍有智能体绑定了这个执行器，请先切换它们的执行器后再删除。");
@@ -1941,12 +2071,33 @@ export class WorkspaceStore {
     const id = input.id ? assertId(input.id, "智能体标识") : `agent:${randomUUID().slice(0, 12)}`;
     const name = assertText(input.name, "智能体名称", 120);
     const description = assertText(input.description ?? "", "智能体简介", 1_024, true);
-    const runtimeProviderId = assertId(input.runtimeProviderId ?? DEFAULT_RUNTIME_PROVIDER_ID, "执行器标识");
-    this.getProvider(runtimeProviderId);
+    const existingRow = this.db.prepare(
+      "SELECT org_id, slug, role_title, reports_to_agent_id, avatar_json, runtime_provider_id, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, execution_safety_mode, is_secretary, monthly_budget_usd FROM agents WHERE id = ?",
+    )
+      .get(id) as {
+        org_id?: string | null; slug?: string; role_title?: string | null; reports_to_agent_id?: string | null;
+        avatar_json?: string; runtime_provider_id?: string; skill_ids_json?: string; extension_ids_json?: string; mcp_policy_json?: string;
+        context_rules_json?: string | null; execution_safety_mode?: ExecutionSafetyMode | null; is_secretary?: number; monthly_budget_usd?: number | null;
+      } | undefined;
+    const rawProviderId = input.runtimeProviderId !== undefined
+      ? input.runtimeProviderId.trim()
+      : (existingRow?.runtime_provider_id ?? UNBOUND_RUNTIME_PROVIDER_ID);
+    const runtimeProviderId = rawProviderId && rawProviderId !== "builtin-api"
+      ? assertId(rawProviderId, "执行器标识")
+      : UNBOUND_RUNTIME_PROVIDER_ID;
+    if (runtimeProviderId) {
+      this.getProvider(runtimeProviderId);
+    }
     const workspacePolicy = input.workspacePolicy ?? "isolated_dir";
     if (!WORKSPACE_POLICIES.includes(workspacePolicy)) throw new Error("工作目录策略无效。");
     const memoryMode = input.memoryMode ?? "shared_global";
     if (!MEMORY_MODES.includes(memoryMode)) throw new Error("记忆模式无效。");
+    const executionSafetyMode: ExecutionSafetyMode = input.executionSafetyMode !== undefined
+      ? input.executionSafetyMode
+      : (existingRow?.execution_safety_mode && SAFETY_MODES.includes(existingRow.execution_safety_mode)
+        ? existingRow.execution_safety_mode
+        : "approve_high_risk");
+    if (!SAFETY_MODES.includes(executionSafetyMode)) throw new Error("安全执行档位无效。");
     const maxConcurrency = input.maxConcurrency ?? 2;
     if (!Number.isSafeInteger(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 8) {
       throw new Error("并发上限需在 1 到 8 之间。");
@@ -1958,14 +2109,6 @@ export class WorkspaceStore {
       : null;
     const defaultCwd = assertOptionalPath(input.defaultCwd, "默认工作目录");
     const runtimeOverride = input.runtimeOverride ? JSON.stringify(normalizeJsonObject(input.runtimeOverride, "执行器覆盖参数")) : null;
-    const existingRow = this.db.prepare(
-      "SELECT org_id, slug, role_title, reports_to_agent_id, avatar_json, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, is_secretary, monthly_budget_usd FROM agents WHERE id = ?",
-    )
-      .get(id) as {
-        org_id?: string | null; slug?: string; role_title?: string | null; reports_to_agent_id?: string | null;
-        avatar_json?: string; skill_ids_json?: string; extension_ids_json?: string; mcp_policy_json?: string;
-        context_rules_json?: string | null; is_secretary?: number; monthly_budget_usd?: number | null;
-      } | undefined;
     const existingAvatar = existingRow?.avatar_json
       ? parseJson<AgentAvatar>(existingRow.avatar_json, { icon: "sparkles" })
       : undefined;
@@ -2064,9 +2207,9 @@ export class WorkspaceStore {
 
     this.db.prepare(`INSERT INTO agents
       (id, org_id, slug, name, role_title, reports_to_agent_id, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
-       default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, memory_mode,
+       default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, memory_mode, execution_safety_mode,
        max_concurrency, is_secretary, monthly_budget_usd, is_builtin, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         org_id = COALESCE(excluded.org_id, agents.org_id),
         slug = excluded.slug, name = excluded.name, role_title = excluded.role_title,
@@ -2076,12 +2219,13 @@ export class WorkspaceStore {
         default_cwd = excluded.default_cwd, workspace_policy = excluded.workspace_policy,
         skill_ids_json = excluded.skill_ids_json, extension_ids_json = excluded.extension_ids_json,
         mcp_policy_json = excluded.mcp_policy_json, context_rules_json = excluded.context_rules_json,
-        memory_mode = excluded.memory_mode, max_concurrency = excluded.max_concurrency,
+        memory_mode = excluded.memory_mode, execution_safety_mode = excluded.execution_safety_mode,
+        max_concurrency = excluded.max_concurrency,
         is_secretary = excluded.is_secretary, monthly_budget_usd = excluded.monthly_budget_usd,
         updated_at = excluded.updated_at`)
       .run(id, finalOrgId, slug, name, finalRoleTitle, finalReportsTo, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
         systemPrompt, defaultCwd, workspacePolicy, JSON.stringify(skillIds), JSON.stringify(extensionIds),
-        JSON.stringify(mcpPolicy), finalContextRulesJson, memoryMode, maxConcurrency, finalIsSecretary, finalMonthlyBudget, at, at);
+        JSON.stringify(mcpPolicy), finalContextRulesJson, memoryMode, executionSafetyMode, maxConcurrency, finalIsSecretary, finalMonthlyBudget, at, at);
     const saved = this.getAgent(id);
     if (saved.orgId) {
       const org = this.findOrganization(saved.orgId);

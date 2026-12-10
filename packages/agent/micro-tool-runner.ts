@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { boundText, MAX_UPLOAD_BYTES, type ToolRegistryInput, type ToolRegistryRecord } from "./protocol.ts";
 
 export const MICRO_TOOL_MANIFEST_FILE = "manifest.json";
 export const MICRO_TOOL_ALLOWED_PERMISSIONS = new Set([
   "fs:read",
+  "fs:write",
   "net:read",
   "clipboard:write",
   "env:read",
@@ -44,6 +46,7 @@ export interface MicroToolArtifactOutput {
 export interface MicroToolExecutionOutput {
   output: unknown;
   artifacts: MicroToolArtifactOutput[];
+  clipboardText?: string;
   durationMs: number;
 }
 
@@ -295,30 +298,105 @@ function validateArtifacts(raw: unknown): MicroToolArtifactOutput[] {
   return out;
 }
 
+const SENSITIVE_PATH_SEGMENTS = new Set([
+  ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".npmrc", ".netrc", ".env",
+  "Keychains", "Application Support/Google/Chrome",
+]);
+const SECRET_ENV_KEY_RE = /(?:KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|AUTH|COOKIE|PRIVATE)/i;
+
+function isSensitiveHostPath(targetPath: string): boolean {
+  const normalized = targetPath.replace(/\\/g, "/");
+  for (const seg of SENSITIVE_PATH_SEGMENTS) {
+    if (normalized.includes(`/${seg}/`) || normalized.endsWith(`/${seg}`)) return true;
+  }
+  if (/^\/etc\/(?:shadow|sudoers|master\.passwd)/i.test(normalized)) return true;
+  return false;
+}
+
+function collectInputPaths(value: unknown, out: Set<string>, depth = 0): void {
+  if (depth > 3 || out.size >= 8) return;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 512) return;
+    let candidate: string | null = null;
+    if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+      candidate = join(homedir(), trimmed.slice(trimmed === "~" ? 1 : 2));
+    } else if (trimmed.startsWith("/") || /^[A-Za-z]:[\\/]/.test(trimmed)) {
+      candidate = trimmed;
+    }
+    if (!candidate) return;
+    const resolved = resolve(candidate);
+    if (isSensitiveHostPath(resolved)) return;
+    if (existsSync(resolved)) {
+      out.add(resolved);
+      try { out.add(realpathSync(resolved)); } catch { /* ignore */ }
+    } else {
+      const parent = dirname(resolved);
+      if (parent && parent !== resolved && existsSync(parent) && !isSensitiveHostPath(parent)) {
+        out.add(parent);
+        try { out.add(realpathSync(parent)); } catch { /* ignore */ }
+      }
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value.slice(0, 16)) collectInputPaths(item, out, depth + 1);
+  } else if (value && typeof value === "object") {
+    for (const item of Object.values(value as Record<string, unknown>).slice(0, 24)) {
+      collectInputPaths(item, out, depth + 1);
+    }
+  }
+}
+
 const HARNESS_CODE = `
 import { pathToFileURL } from "node:url";
 
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
 const payload = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+const perms = new Set(Array.isArray(payload.permissions) ? payload.permissions : []);
+
+if (!perms.has("net:read")) {
+  const blockedFetch = async () => {
+    throw new Error("此微工具未声明 net:read 权限，禁止发起网络请求。");
+  };
+  try {
+    Object.defineProperty(globalThis, "fetch", { value: blockedFetch, configurable: false, writable: false });
+  } catch {
+    globalThis.fetch = blockedFetch;
+  }
+}
+
+let clipboardText;
+const ctx = {
+  toolId: payload.toolId,
+  slug: payload.slug,
+  actor: payload.actor,
+  permissions: [...perms],
+  clipboard: {
+    writeText: async (text) => {
+      if (!perms.has("clipboard:write")) {
+        throw new Error("此微工具未声明 clipboard:write 权限，禁止写入剪贴板。");
+      }
+      clipboardText = String(text ?? "").slice(0, 262_144);
+    },
+  },
+};
+
 const entryUrl = pathToFileURL(payload.entryPath).href;
 const mod = await import(entryUrl);
 const fn = typeof mod.default === "function" ? mod.default : typeof mod.run === "function" ? mod.run : null;
 if (!fn) {
   throw new Error("Micro-tool entry must export a default function or named run(input, ctx) function.");
 }
-const rawResult = await fn(payload.input ?? {}, {
-  toolId: payload.toolId,
-  slug: payload.slug,
-  actor: payload.actor,
-});
+const rawResult = await fn(payload.input ?? {}, ctx);
 let output = rawResult;
 let artifacts = [];
 if (rawResult && typeof rawResult === "object" && !Array.isArray(rawResult) && ("output" in rawResult || "artifacts" in rawResult)) {
   output = "output" in rawResult ? rawResult.output : null;
   artifacts = Array.isArray(rawResult.artifacts) ? rawResult.artifacts : [];
 }
-process.stdout.write(JSON.stringify({ ok: true, output, artifacts }));
+process.stdout.write(JSON.stringify({ ok: true, output, artifacts, ...(clipboardText !== undefined ? { clipboardText } : {}) }));
 `;
 
 export async function runMicroToolSandbox(
@@ -328,6 +406,8 @@ export async function runMicroToolSandbox(
     actor?: "human" | "agent";
     timeoutMs?: number;
     nodePath?: string;
+    allowReadDirs?: string[];
+    allowWriteDirs?: string[];
   } = {},
 ): Promise<MicroToolExecutionOutput> {
   if (!tool.packageDir) {
@@ -343,15 +423,60 @@ export async function runMicroToolSandbox(
     throw new Error("微工具入口脚本越界。");
   }
 
+  const declaredPermissions = new Set<string>(manifest.permissions.filter((p) => MICRO_TOOL_ALLOWED_PERMISSIONS.has(p)));
   const nodePath = options.nodePath ?? process.execPath;
   const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, 60_000));
   const usePermission = await supportsNodePermission(nodePath);
+  if (!usePermission) {
+    throw new Error("当前 Node 运行时不支持 --permission 权限沙盒，已拒绝非隔离执行微工具。");
+  }
 
-  const nodeArgs: string[] = ["--max-old-space-size=64"];
-  if (usePermission) {
-    nodeArgs.push("--permission", `--allow-fs-read=${resolvedDir}`);
+  const readPaths = new Set<string>([resolvedDir]);
+  if (declaredPermissions.has("fs:read")) {
+    collectInputPaths(input, readPaths);
+    for (const dir of options.allowReadDirs ?? []) {
+      const resolved = resolve(dir);
+      if (!isSensitiveHostPath(resolved) && existsSync(resolved)) {
+        try { readPaths.add(realpathSync(resolved)); } catch { readPaths.add(resolved); }
+      }
+    }
+  }
+  const writePaths = new Set<string>();
+  if (declaredPermissions.has("fs:write")) {
+    collectInputPaths(input, writePaths);
+    for (const dir of options.allowWriteDirs ?? []) {
+      const resolved = resolve(dir);
+      if (!isSensitiveHostPath(resolved) && existsSync(resolved)) {
+        try { writePaths.add(realpathSync(resolved)); } catch { writePaths.add(resolved); }
+      }
+    }
+  }
+
+  const nodeArgs: string[] = [
+    "--max-old-space-size=64",
+    "--permission",
+  ];
+  for (const dir of readPaths) {
+    nodeArgs.push(`--allow-fs-read=${dir}`);
+  }
+  for (const dir of writePaths) {
+    nodeArgs.push(`--allow-fs-write=${dir}`);
   }
   nodeArgs.push("--input-type=module", "-e", HARNESS_CODE);
+
+  const childEnv: Record<string, string> = { NODE_NO_WARNINGS: "1" };
+  if (declaredPermissions.has("env:read")) {
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined && !SECRET_ENV_KEY_RE.test(k)) {
+        childEnv[k] = v;
+      }
+    }
+  } else {
+    if (process.env.HOME) childEnv.HOME = process.env.HOME;
+    if (process.env.USERPROFILE) childEnv.USERPROFILE = process.env.USERPROFILE;
+    if (process.env.LANG) childEnv.LANG = process.env.LANG;
+    if (process.env.TZ) childEnv.TZ = process.env.TZ;
+  }
 
   const startedAt = Date.now();
   const payload = JSON.stringify({
@@ -360,12 +485,13 @@ export async function runMicroToolSandbox(
     toolId: tool.id,
     slug: tool.slug,
     actor: options.actor ?? "human",
+    permissions: [...declaredPermissions],
   });
 
   return new Promise<MicroToolExecutionOutput>((resolveRun, rejectRun) => {
     const child = spawn(nodePath, nodeArgs, {
       cwd: resolvedDir,
-      env: { NODE_NO_WARNINGS: "1" },
+      env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -423,13 +549,24 @@ export async function runMicroToolSandbox(
         return;
       }
       try {
-        const parsed = JSON.parse(rawOut) as { ok?: boolean; output?: unknown; artifacts?: unknown; error?: string };
+        const parsed = JSON.parse(rawOut) as {
+          ok?: boolean;
+          output?: unknown;
+          artifacts?: unknown;
+          clipboardText?: unknown;
+          error?: string;
+        };
         if (parsed.error) {
           finish(new Error(parsed.error));
           return;
         }
         const artifacts = validateArtifacts(parsed.artifacts);
-        finish(null, { output: parsed.output ?? null, artifacts, durationMs });
+        finish(null, {
+          output: parsed.output ?? null,
+          artifacts,
+          ...(typeof parsed.clipboardText === "string" ? { clipboardText: parsed.clipboardText } : {}),
+          durationMs,
+        });
       } catch (err) {
         finish(new Error(`微工具返回结果解析失败：${err instanceof Error ? err.message : String(err)}`));
       }
@@ -437,6 +574,59 @@ export async function runMicroToolSandbox(
 
     child.stdin.end(payload);
   });
+}
+
+export async function testMicroToolDraft(options: {
+  slug: string;
+  title: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+  permissions?: string[];
+  code: string;
+  input: Record<string, unknown>;
+  timeoutMs?: number;
+}): Promise<MicroToolExecutionOutput> {
+  const manifest = validateMicroToolManifest({
+    slug: options.slug || "draft-preview",
+    title: options.title || "草稿试跑",
+    description: options.description ?? "",
+    version: "1.0.0",
+    entry: "command.mjs",
+    inputSchema: options.inputSchema ?? { type: "object", properties: {} },
+    outputSchema: {},
+    permissions: (options.permissions ?? []).filter((p) => MICRO_TOOL_ALLOWED_PERMISSIONS.has(p)),
+    showInLauncher: false,
+  });
+  const stagingDir = mkdtempSync(join(tmpdir(), "keyline-vibe-test-"));
+  try {
+    writeFileSync(join(stagingDir, MICRO_TOOL_MANIFEST_FILE), JSON.stringify(manifest, null, 2), "utf8");
+    writeFileSync(join(stagingDir, "command.mjs"), `${options.code.trim()}\n`, "utf8");
+    const mockTool: ToolRegistryRecord = {
+      id: `draft:${manifest.slug}`,
+      slug: manifest.slug,
+      title: manifest.title,
+      description: manifest.description,
+      sourceKind: "agent_authored",
+      version: manifest.version,
+      packageDir: stagingDir,
+      hasCustomView: false,
+      inputSchema: manifest.inputSchema,
+      outputSchema: {},
+      permissions: manifest.permissions,
+      showInLauncher: false,
+      enabled: true,
+      humanRunCount: 0,
+      agentRunCount: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    return await runMicroToolSandbox(mockTool, options.input, {
+      actor: "human",
+      timeoutMs: options.timeoutMs ?? 10_000,
+    });
+  } finally {
+    try { rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
 }
 
 export function buildMicroToolPreviewUrl(packageDir: string, viewRelativePath: string): string {

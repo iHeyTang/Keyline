@@ -6,13 +6,14 @@ export const MAX_ARTIFACT_READ_BYTES = 1024 * 1024;
 export const MAX_COMMAND_IMAGE_BYTES = 12 * 1024 * 1024;
 export const WEB_SEARCH_TOOL_NAME = "web_search";
 export const CONTENT_FILTER_REASON = "provider finish_reason: content_filter";
-export const DEFAULT_RUNTIME_PROVIDER_ID = "builtin-api";
+export const UNBOUND_RUNTIME_PROVIDER_ID = "";
 export const DEFAULT_AGENT_ID = "agent:general";
 export const DEFAULT_SECRETARY_AGENT_ID = "agent:coordinator";
 export const DEFAULT_CHANNEL_ID = "channel:general";
 export const DEFAULT_SECRETARY_CHANNEL_ID = "channel:secretary";
 
-export type RuntimeKind = "builtin_api" | "acp_local" | "cli_process";
+export type RuntimeKind = "acp_local" | "cli_process";
+export type ExecutionSafetyMode = "readonly" | "workspace_write" | "approve_high_risk" | "full_auto";
 export type RuntimePreset =
   | "codex"
   | "claude"
@@ -681,6 +682,7 @@ export interface AgentProfile {
   mcpPolicy: AgentMcpPolicy;
   contextRules?: AgentContextRules;
   memoryMode: AgentMemoryMode;
+  executionSafetyMode?: ExecutionSafetyMode;
   maxConcurrency: number;
   isSecretary?: boolean;
   monthlyBudgetUsd?: number;
@@ -709,6 +711,7 @@ export interface AgentProfileInput {
   mcpPolicy?: Partial<AgentMcpPolicy>;
   contextRules?: AgentContextRules;
   memoryMode?: AgentMemoryMode;
+  executionSafetyMode?: ExecutionSafetyMode;
   maxConcurrency?: number;
   isSecretary?: boolean;
   monthlyBudgetUsd?: number;
@@ -1028,7 +1031,7 @@ export interface Run {
   topicId?: string;
   channelId?: string;
   agentId?: string;
-  runtimeKind?: RuntimeKind;
+  runtimeKind?: RuntimeKind | "builtin_api";
   runtimeProviderId?: string;
   runtimeModel?: string;
   externalSessionId?: string;
