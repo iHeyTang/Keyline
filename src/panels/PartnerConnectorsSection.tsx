@@ -956,11 +956,12 @@ export function PartnerConnectorsSection({
                             externalTitle: th.title,
                             metadata: {},
                             createdAt: 0,
+                            updatedAt: th.lastActivityAt,
                             lastMessageAt: th.lastActivityAt,
                           }
                         : undefined,
                     );
-                    const logoUrl = th.platform !== "desktop" ? PLATFORM_LOGO_URLS[th.platform] : undefined;
+                    const logoUrl = th.platform !== "desktop" ? PLATFORM_LOGOS[th.platform] : undefined;
                     return (
                       <button
                         key={th.channelId}
