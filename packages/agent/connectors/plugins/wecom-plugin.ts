@@ -396,6 +396,7 @@ export const wecomPlugin: ConnectorPlugin = {
               // Counted by missedHeartbeats
             });
           }, HEARTBEAT_INTERVAL_MS);
+          heartbeatTimer.unref?.();
         }).catch((err) => {
           try { ws.close(1000, "subscribe error"); } catch { /* ignore */ }
           finish(err instanceof Error ? err : new Error(String(err)));

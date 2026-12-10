@@ -2386,69 +2386,71 @@ describe("Partner Multi-Platform Connectors", () => {
       const receivedEvents = [];
       const streamPromise = wecomPlugin.startStream(ctx, (ev) => receivedEvents.push(ev), abort.signal);
 
-      // Wait for open + subscribe ack
-      await new Promise((r) => setTimeout(r, 25));
-      assert.equal(sentFrames[0]?.cmd, "aibot_subscribe");
-      assert.equal(sentFrames[0]?.body?.bot_id, "aibot_test_1");
+      try {
+        // Wait for open + subscribe ack
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(sentFrames[0]?.cmd, "aibot_subscribe");
+        assert.equal(sentFrames[0]?.body?.bot_id, "aibot_test_1");
 
-      // Push inbound callback event from server
-      lastSocket.emit("message", {
-        data: JSON.stringify({
-          cmd: "aibot_msg_callback",
-          headers: { req_id: "cb_req_99" },
-          body: {
-            msgid: "wc_in_99",
-            chattype: "single",
-            from: { userid: "Boss01" },
-            msgtype: "text",
-            text: { content: "发我日报" },
-          },
-        }),
-      });
-      assert.equal(receivedEvents.length, 1);
-      assert.equal(receivedEvents[0].replyContext?.wecomReqId, "cb_req_99");
+        // Push inbound callback event from server
+        lastSocket.emit("message", {
+          data: JSON.stringify({
+            cmd: "aibot_msg_callback",
+            headers: { req_id: "cb_req_99" },
+            body: {
+              msgid: "wc_in_99",
+              chattype: "single",
+              from: { userid: "Boss01" },
+              msgtype: "text",
+              text: { content: "发我日报" },
+            },
+          }),
+        });
+        assert.equal(receivedEvents.length, 1);
+        assert.equal(receivedEvents[0].replyContext?.wecomReqId, "cb_req_99");
 
-      // Verify while active reuses live connection (no duplicate subscribe)
-      const beforeVerifyCount = sentFrames.length;
-      const verified = await wecomPlugin.verify(ctx);
-      assert.equal(verified.ok, true);
-      assert.equal(sentFrames.length, beforeVerifyCount);
+        // Verify while active reuses live connection (no duplicate subscribe)
+        const beforeVerifyCount = sentFrames.length;
+        const verified = await wecomPlugin.verify(ctx);
+        assert.equal(verified.ok, true);
+        assert.equal(sentFrames.length, beforeVerifyCount);
 
-      // Typing indicator starts a stream (finish: false), then send completes it (finish: true)
-      const streamId = await wecomPlugin.beginTypingIndicator(ctx, {
-        externalChatId: "Boss01",
-        externalMessageId: "wc_in_99",
-        replyContext: { wecomReqId: "cb_req_99" },
-      });
-      assert.ok(streamId);
+        // Typing indicator starts a stream (finish: false), then send completes the same stream (finish: true)
+        const typingHandle = await wecomPlugin.beginTypingIndicator(ctx, {
+          externalChatId: "Boss01",
+          externalMessageId: "wc_in_99",
+          replyContext: { wecomReqId: "cb_req_99" },
+        });
+        assert.equal(typingHandle, "cb_req_99");
 
-      await wecomPlugin.send(
-        ctx,
-        { externalChatId: "Boss01", sourceKind: "owner_dm", replyContext: { wecomReqId: "cb_req_99" } },
-        { text: "今日日报已完成", format: "markdown" },
-      );
+        await wecomPlugin.send(
+          ctx,
+          { externalChatId: "Boss01", sourceKind: "owner_dm", replyContext: { wecomReqId: "cb_req_99" } },
+          { text: "今日日报已完成", format: "markdown" },
+        );
 
-      const respondFrames = sentFrames.filter((f) => f.cmd === "aibot_respond_msg");
-      assert.equal(respondFrames.length, 2);
-      assert.equal(respondFrames[0].body.stream.id, streamId);
-      assert.equal(respondFrames[0].body.stream.finish, false);
-      assert.equal(respondFrames[1].body.stream.id, streamId);
-      assert.equal(respondFrames[1].body.stream.finish, true);
-      assert.equal(respondFrames[1].body.stream.content, "今日日报已完成");
+        const respondFrames = sentFrames.filter((f) => f.cmd === "aibot_respond_msg");
+        assert.equal(respondFrames.length, 2);
+        assert.ok(respondFrames[0].body.stream.id);
+        assert.equal(respondFrames[0].body.stream.finish, false);
+        assert.equal(respondFrames[1].body.stream.id, respondFrames[0].body.stream.id);
+        assert.equal(respondFrames[1].body.stream.finish, true);
+        assert.equal(respondFrames[1].body.stream.content, "今日日报已完成");
 
-      // Proactive send without replyContext uses aibot_send_msg
-      await wecomPlugin.send(
-        ctx,
-        { externalChatId: "wrGroup001", sourceKind: "group" },
-        { text: "定时告警推送", format: "markdown" },
-      );
-      const proactiveFrame = sentFrames.find((f) => f.cmd === "aibot_send_msg");
-      assert.ok(proactiveFrame);
-      assert.equal(proactiveFrame.body.chatid, "wrGroup001");
-      assert.equal(proactiveFrame.body.markdown.content, "定时告警推送");
-
-      abort.abort();
-      await streamPromise;
+        // Proactive send without replyContext uses aibot_send_msg
+        await wecomPlugin.send(
+          ctx,
+          { externalChatId: "wrGroup001", sourceKind: "group" },
+          { text: "定时告警推送", format: "markdown" },
+        );
+        const proactiveFrame = sentFrames.find((f) => f.cmd === "aibot_send_msg");
+        assert.ok(proactiveFrame);
+        assert.equal(proactiveFrame.body.chatid, "wrGroup001");
+        assert.equal(proactiveFrame.body.markdown.content, "定时告警推送");
+      } finally {
+        abort.abort();
+        await streamPromise;
+      }
     } finally {
       globalThis.WebSocket = OriginalWebSocket;
     }
