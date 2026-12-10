@@ -288,9 +288,35 @@ async function resolveFeishuChatName(
     `${domain}/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`,
     token,
   );
-  const name = typeof (data?.data as { name?: unknown } | undefined)?.name === "string"
+  const directOk = data && (data.code === undefined || data.code === 0);
+  let name = directOk && typeof (data?.data as { name?: unknown } | undefined)?.name === "string"
     ? (data!.data as { name: string }).name.trim()
     : "";
+
+  // Fallback: list chats the bot belongs to (succeeds with im:chat:readonly even if
+  // direct single-chat lookup is rejected or omits name, and warms cache for sibling chats).
+  if (!name) {
+    const listData = await fetchFeishuJsonWithTimeout(
+      `${domain}/open-apis/im/v1/chats?page_size=100`,
+      token,
+      3_000,
+    );
+    const items = (listData?.data as { items?: Array<{ chat_id?: string; name?: string }> } | undefined)?.items;
+    if (Array.isArray(items)) {
+      for (const item of items) {
+        const cid = typeof item.chat_id === "string" ? item.chat_id.trim() : "";
+        const cname = typeof item.name === "string" ? item.name.trim() : "";
+        if (cid && cname) {
+          feishuChatTitleCache.set(`${ctx.endpoint.id}:${cid}`, {
+            value: cname,
+            expiresAt: now + FEISHU_META_CACHE_TTL_MS,
+          });
+          if (cid === chatId) name = cname;
+        }
+      }
+    }
+  }
+
   feishuChatTitleCache.set(cacheKey, {
     value: name || null,
     expiresAt: now + (name ? FEISHU_META_CACHE_TTL_MS : FEISHU_META_MISS_TTL_MS),
@@ -649,17 +675,7 @@ export const feishuPlugin: ConnectorPlugin = {
     try {
       const { domain } = getAppCredentials(ctx);
       const token = await fetchTenantAccessToken(ctx);
-      const res = await fetch(
-        `${domain}/open-apis/im/v1/chats/${encodeURIComponent(externalChatId)}`,
-        { headers: { authorization: `Bearer ${token}` } },
-      );
-      const data = await res.json().catch(() => ({})) as {
-        code?: number;
-        data?: { name?: string };
-      };
-      if (!res.ok || (data.code !== undefined && data.code !== 0)) return undefined;
-      const name = typeof data.data?.name === "string" ? data.data.name.trim() : "";
-      return name || undefined;
+      return await resolveFeishuChatName(ctx, domain, token, externalChatId);
     } catch {
       return undefined;
     }
