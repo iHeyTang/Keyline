@@ -29,10 +29,43 @@ export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind
   return trimmed;
 }
 
+export type RuntimeAuthStatusMap = Record<string, { status?: string } | undefined>;
+
 export function isRuntimeProviderReady(
   provider: Pick<RuntimeProviderRecord, "kind" | "available">,
 ): boolean {
   return isExternalRuntimeProvider(provider) && provider.available;
+}
+
+/**
+ * Readiness priority for displaying configured runtimes:
+ * 0 = available and ready to run (authenticated or no separate login required)
+ * 1 = available on disk, but explicitly waiting for login/auth
+ * 2 = unavailable / binary not found
+ */
+export function runtimeProviderReadinessRank(
+  provider: Pick<RuntimeProviderRecord, "id" | "available">,
+  authById?: RuntimeAuthStatusMap,
+): number {
+  if (!provider.available) return 2;
+  if (authById?.[provider.id]?.status === "unauthenticated") return 1;
+  return 0;
+}
+
+export function sortRuntimeProvidersByReadiness<
+  T extends Pick<RuntimeProviderRecord, "id" | "available">,
+>(
+  providers: readonly T[],
+  authById?: RuntimeAuthStatusMap,
+): T[] {
+  return providers
+    .map((provider, index) => ({
+      provider,
+      index,
+      rank: runtimeProviderReadinessRank(provider, authById),
+    }))
+    .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
+    .map((item) => item.provider);
 }
 
 export function selectVisibleRuntimeProviders<
@@ -42,15 +75,13 @@ export function selectVisibleRuntimeProviders<
   selectedId: string | undefined,
   maxSlots: number = MAX_INLINE_RUNTIME_SLOTS,
 ): { visible: T[]; overflowCount: number } {
-  const external = providers.filter(isExternalRuntimeProvider);
+  const external = sortRuntimeProvidersByReadiness(providers.filter(isExternalRuntimeProvider));
   if (external.length <= maxSlots) {
-    return { visible: [...external], overflowCount: 0 };
+    return { visible: external, overflowCount: 0 };
   }
 
   const visibleSlots = Math.max(1, maxSlots - 1);
-  const ranked = [...external].sort((a, b) => Number(b.available) - Number(a.available));
-
-  const visible = ranked.slice(0, visibleSlots);
+  const visible = external.slice(0, visibleSlots);
   if (selectedId && !visible.some((item) => item.id === selectedId)) {
     const selected = external.find((item) => item.id === selectedId);
     if (selected) {

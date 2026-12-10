@@ -11,7 +11,7 @@ import type {
   RuntimeUpdateInfo,
 } from "../../packages/agent/protocol.ts";
 import { RUNTIME_ENGINE_CATALOG, type RuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
-import { providerDisplayLabel } from "../panels/runtime-provider-picker";
+import { providerDisplayLabel, sortRuntimeProvidersByReadiness } from "../panels/runtime-provider-picker";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { SettingsGroup } from "./controls";
 import { errorMessage } from "./Preferences";
@@ -236,16 +236,21 @@ export default function AgentRuntimeSettings() {
     return map;
   }, [providers]);
 
+  const sortedProviders = useMemo(
+    () => sortRuntimeProvidersByReadiness(providers, authById),
+    [providers, authById],
+  );
+
   const outdatedEntries = useMemo(() => {
     const list: RuntimeCatalogEntry[] = [];
-    for (const p of providers) {
+    for (const p of sortedProviders) {
       const update = updatesById[p.id];
       if (!update?.updateAvailable || !update.canAutoUpgrade) continue;
       const entry = findCatalogForProvider(p);
       if (entry) list.push(entry);
     }
     return list;
-  }, [providers, updatesById]);
+  }, [sortedProviders, updatesById]);
 
   // Section 2 strictly shows engines NOT yet installed & available in Section 1
   const availableToAddCatalog = useMemo(() => (
@@ -635,11 +640,11 @@ export default function AgentRuntimeSettings() {
           </div>
         )}
       >
-        {providers.length === 0 ? (
+        {sortedProviders.length === 0 ? (
           <div className="rt-empty-state">
             <span>尚未检测到本地执行引擎，点击右上角「扫描与检查」或从下方直接一键安装。</span>
           </div>
-        ) : providers.map((provider) => {
+        ) : sortedProviders.map((provider) => {
           const catalogEntry = findCatalogForProvider(provider);
           const displayTitle = catalogEntry?.shortName ?? providerDisplayLabel(provider);
           const updateInfo = updatesById[provider.id];
