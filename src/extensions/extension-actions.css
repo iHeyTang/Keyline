@@ -56,6 +56,8 @@
   place-items: center;
   padding: var(--keyline-space-24);
   background: var(--keyline-surface-scrim);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
 }
 .extension-confirmation {
   width: min(100%, 360px);

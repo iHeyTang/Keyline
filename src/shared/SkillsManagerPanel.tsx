@@ -1032,6 +1032,7 @@ export function SkillsManagerPanel({
       {confirmDialog && (
         <ConfirmModal
           open
+          destructive={confirmDialog.kind === "remove"}
           title={
             confirmDialog.kind === "remove"
               ? `移除「${confirmDialog.skill.name}」？`

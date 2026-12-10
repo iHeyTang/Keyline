@@ -40,8 +40,11 @@
     --keyline-surface-editor: rgb(255 255 255 / 38%);
     --keyline-surface-control: rgb(255 255 255 / 34%);
     --keyline-surface-popover: rgb(244 244 246 / 94%);
-    --keyline-surface-dialog: #f7f7f8;
-    --keyline-surface-scrim: rgb(14 14 17 / 12%);
+    --keyline-surface-dialog: #ffffff;
+    --keyline-surface-scrim: rgb(15 17 21 / 30%);
+    --keyline-dialog-border: rgb(15 17 21 / 8%);
+    --keyline-shadow-dialog: 0 24px 64px rgb(15 17 21 / 18%), 0 6px 20px rgb(15 17 21 / 9%), 0 1px 3px rgb(15 17 21 / 6%);
+    --keyline-destructive-fill: #d93025;
     --keyline-surface-canvas: #fcfcfc;
     --keyline-surface-sidebar: #f1f1f1;
     --keyline-text-selection: color-mix(in srgb, var(--keyline-accent) 28%, transparent);
@@ -66,8 +69,11 @@
     --keyline-dark-surface-editor: rgb(12 12 15 / 19%);
     --keyline-dark-surface-control: rgb(255 255 255 / 8%);
     --keyline-dark-surface-popover: rgb(43 43 48 / 96%);
-    --keyline-dark-surface-dialog: #26262b;
-    --keyline-dark-surface-scrim: rgb(0 0 0 / 24%);
+    --keyline-dark-surface-dialog: #28282d;
+    --keyline-dark-surface-scrim: rgb(0 0 0 / 54%);
+    --keyline-dark-dialog-border: rgb(255 255 255 / 11%);
+    --keyline-dark-shadow-dialog: inset 0 0.5px 0 rgb(255 255 255 / 12%), 0 28px 72px rgb(0 0 0 / 58%), 0 8px 24px rgb(0 0 0 / 36%);
+    --keyline-dark-destructive-fill: #dc3c39;
     --keyline-dark-surface-canvas: #1d1d20;
     --keyline-dark-surface-sidebar: #262629;
     --keyline-dark-switch-track: #5e5e61;
@@ -95,6 +101,9 @@
       --keyline-surface-popover: var(--keyline-dark-surface-popover);
       --keyline-surface-dialog: var(--keyline-dark-surface-dialog);
       --keyline-surface-scrim: var(--keyline-dark-surface-scrim);
+      --keyline-dialog-border: var(--keyline-dark-dialog-border);
+      --keyline-shadow-dialog: var(--keyline-dark-shadow-dialog);
+      --keyline-destructive-fill: var(--keyline-dark-destructive-fill);
       --keyline-surface-canvas: var(--keyline-dark-surface-canvas);
       --keyline-surface-sidebar: var(--keyline-dark-surface-sidebar);
       --keyline-switch-track: var(--keyline-dark-switch-track);
@@ -119,6 +128,9 @@
     --keyline-surface-popover: var(--keyline-dark-surface-popover);
     --keyline-surface-dialog: var(--keyline-dark-surface-dialog);
     --keyline-surface-scrim: var(--keyline-dark-surface-scrim);
+    --keyline-dialog-border: var(--keyline-dark-dialog-border);
+    --keyline-shadow-dialog: var(--keyline-dark-shadow-dialog);
+    --keyline-destructive-fill: var(--keyline-dark-destructive-fill);
     --keyline-surface-canvas: var(--keyline-dark-surface-canvas);
     --keyline-surface-sidebar: var(--keyline-dark-surface-sidebar);
     --keyline-switch-track: var(--keyline-dark-switch-track);
