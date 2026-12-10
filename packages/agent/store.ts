@@ -16,7 +16,7 @@ import {
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
   type ExtensionHandoff, type InboxItem, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterXray,
-  type Memory, type MessageReference, type Run,
+  type Memory, type MessageExternalOrigin, type MessageReference, type Run,
   type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskReview,
   type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
@@ -92,17 +92,18 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const INLINE_SEARCH_OUTPUT_BYTES = 6_144;
 const CONVERSATION_PAGE_SIZE = 24;
 
-type MessageRow = Omit<ConversationMessage, "attachments" | "replyTo" | "channelId" | "senderType" | "senderAgentId" | "mentions"> & {
+type MessageRow = Omit<ConversationMessage, "attachments" | "replyTo" | "channelId" | "senderType" | "senderAgentId" | "mentions" | "externalOrigin"> & {
   attachments: string;
   replyTo: string | null;
   channelId: string | null;
   senderType: "user" | "agent" | "system" | null;
   senderAgentId: string | null;
   mentions: string | null;
+  externalOrigin: string | null;
 };
 
 const messageColumns = `m.id, m.run_id AS runId, m.role, m.text, m.attachments, m.created_at AS createdAt, m.reply_to AS replyTo,
-  m.channel_id AS channelId, m.sender_type AS senderType, m.sender_agent_id AS senderAgentId, m.mentions_json AS mentions`;
+  m.channel_id AS channelId, m.sender_type AS senderType, m.sender_agent_id AS senderAgentId, m.mentions_json AS mentions, m.external_origin_json AS externalOrigin`;
 
 const REINJECTABLE_RUN = `r.reinject = 1 AND r.status != 'running' AND NOT EXISTS (
   SELECT 1 FROM run_memory_versions rv LEFT JOIN memory_versions mv ON mv.version = rv.version
@@ -361,6 +362,7 @@ export class AgentStore {
         ["sender_type", "TEXT NOT NULL DEFAULT 'user'"],
         ["sender_agent_id", "TEXT REFERENCES agents(id)"],
         ["mentions_json", "TEXT NOT NULL DEFAULT '[]'"],
+        ["external_origin_json", "TEXT"],
       ];
       for (const [col, def] of messagesV2Columns) {
         if (!messageColumns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${col} ${def}`);
@@ -714,9 +716,19 @@ export class AgentStore {
           throw new Error("请输入消息或添加附件。");
         }
         this.db.prepare(`INSERT INTO messages
-          (id, run_id, role, text, attachments, created_at, reply_to, channel_id, sender_type, mentions_json)
-          VALUES (?, ?, 'user', ?, ?, ?, ?, ?, 'user', ?)`)
-          .run(userId, id, text, JSON.stringify(attachments), at, replyTo ?? null, channel.id, JSON.stringify(mentions));
+          (id, run_id, role, text, attachments, created_at, reply_to, channel_id, sender_type, mentions_json, external_origin_json)
+          VALUES (?, ?, 'user', ?, ?, ?, ?, ?, 'user', ?, ?)`)
+          .run(
+            userId,
+            id,
+            text,
+            JSON.stringify(attachments),
+            at,
+            replyTo ?? null,
+            channel.id,
+            JSON.stringify(mentions),
+            request.externalOrigin ? JSON.stringify(request.externalOrigin) : null,
+          );
         this.workspace.touchChannel(channel.id, at);
         this.event(id, "submitted", { userId, channelId: channel.id, agentId: agent.id, attachments: attachments.map(({ id }) => id) });
         return { artifacts: attachments, channelId: channel.id, agentId: agent.id, ...(topicId ? { topicId } : {}) };
@@ -1592,19 +1604,26 @@ export class AgentStore {
     return !!run && hasFilteredReply(run.status, run.error);
   }
 
-  private presentMessage({ attachments, replyTo, channelId, senderType, senderAgentId, mentions, ...message }: MessageRow, filtered?: boolean): ConversationMessage {
+  private presentMessage({ attachments, replyTo, channelId, senderType, senderAgentId, mentions, externalOrigin, ...message }: MessageRow, filtered?: boolean): ConversationMessage {
     const reference = replyTo ? unpack<MessageReference>(replyTo) : undefined;
     if (reference?.role === "assistant" && this.isFilteredMessage(reference.id)) {
       reference.excerpt = "此回答已被模型服务过滤";
     }
     const hideText = message.role === "assistant" && (filtered ?? this.isFilteredMessage(message.id));
     const parsedMentions = mentions ? unpack<string[]>(mentions) : [];
+    let parsedOrigin: MessageExternalOrigin | undefined;
+    if (externalOrigin) {
+      try {
+        parsedOrigin = unpack<MessageExternalOrigin>(externalOrigin);
+      } catch { /* ignore malformed origin */ }
+    }
     return { ...message, text: hideText ? "" : message.text, attachments: unpack<Artifact[]>(attachments),
       ...(reference ? { replyTo: reference } : {}),
       ...(channelId ? { channelId } : {}),
       ...(senderType ? { senderType } : {}),
       ...(senderAgentId ? { senderAgentId } : {}),
       ...(parsedMentions.length ? { mentions: parsedMentions } : {}),
+      ...(parsedOrigin ? { externalOrigin: parsedOrigin } : {}),
     };
   }
 
