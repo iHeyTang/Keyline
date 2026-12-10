@@ -1584,10 +1584,10 @@ export class WorkspaceStore {
       {
         id: "qa:translate-polish",
         title: "翻译并润色",
-        description: "中英自动互译并让表达更自然地道",
+        description: "自动识别语种并默认翻译润色为自然流畅的中文",
         kind: "agent_prompt",
         agentId: DEFAULT_AGENT_ID,
-        promptTemplate: "请将以下内容自然翻译为中文（若原文已是中文则译为地道英文），并顺手润色表达：\n\n{{input}}",
+        promptTemplate: "请自动识别以下内容的语种，默认将其翻译并润色为自然、准确、流畅的简体中文（除非明确指定其他目标语言；若原文已是中文则直接润色表达）：\n\n{{input}}",
         autoSend: true,
         openInWindow: false,
         showInLauncher: true,
