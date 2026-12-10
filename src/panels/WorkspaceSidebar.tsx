@@ -16,7 +16,7 @@ import type { WorkspaceFileTarget } from "./agent-image";
 import {
   detectArtifactPreviewKind, formatArtifactDetails, formatArtifactSize, type ArtifactPreviewKind,
 } from "./artifact-preview-model";
-import { DOC_STATUS_META, DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
+import { DocumentSidebar, formatRelativeDay, getVisibleDocStatusMeta } from "./DocumentSidebar";
 import { MATTER_PHASE_META } from "./PaperclipViews";
 import { PartnerMemoryPanel } from "./PartnerMemoryPanel";
 
@@ -1287,7 +1287,7 @@ export function WorkspaceSidebar({
                   const { doc } = entry;
                   const authorAgent = doc.authorAgentId ? agentsById.get(doc.authorAgentId) : undefined;
                   const authorLabel = doc.authorType === "user" ? "我创建" : (authorAgent?.name ?? "伙伴");
-                  const statusMeta = doc.status !== "draft" ? (DOC_STATUS_META[doc.status] ?? null) : null;
+                  const statusMeta = getVisibleDocStatusMeta(doc);
                   const metaText = `${DOC_KIND_ZH[doc.kind]} v${doc.currentRevision} · ${authorLabel} · ${formatRelativeDay(doc.updatedAt || doc.createdAt)}`;
                   return (
                     <li key={entry.key} className="pp-ws-file-row" data-selected={isSelected || undefined}>

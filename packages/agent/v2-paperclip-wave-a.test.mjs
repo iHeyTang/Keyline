@@ -91,6 +91,27 @@ test("versioned matter_documents: optimistic concurrency, revision history, and 
     assert.equal(approved.status, "approved");
     const mail = store.workspace.listMail({ rootTaskId: matter.task.id, limit: 20 });
     assert.ok(mail.some((m) => m.kind === "boss_instruction" && m.body.includes("优先保证流式内存可控")));
+
+    // 7. Non-plan documents (review / spec / doc) must never enter approval workflow statuses
+    const reviewDoc = await engine.handle("doc_upsert", {
+      channelId: "channel:secretary",
+      rootTaskId: matter.task.id,
+      docKey: "review.md",
+      title: "代码审查报告",
+      kind: "review",
+      status: "proposed",
+      content: "# Review\n\n建议暂缓合并。",
+      authorType: "agent",
+      authorAgentId: "agent:coder",
+    });
+    assert.equal(reviewDoc.kind, "review");
+    assert.equal(reviewDoc.status, "draft");
+    assert.throws(
+      () => store.workspace.setDocumentStatus(reviewDoc.id, "proposed"),
+      /仅执行计划/,
+    );
+    const archivedReview = store.workspace.setDocumentStatus(reviewDoc.id, "archived");
+    assert.equal(archivedReview.status, "archived");
   } finally {
     engine.close();
     store.close();
