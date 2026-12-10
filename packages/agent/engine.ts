@@ -57,6 +57,12 @@ import {
   prepareExecutionWorkspace, syncAgentSkillsToWorkspace, writeWorkspaceMcpConfig,
 } from "./workspace-isolation.ts";
 import {
+  applyWorkspaceChanges,
+  discardWorkspaceChanges,
+  hasMeaningfulWorkspaceChanges,
+  inspectWorkspaceDiff,
+} from "./workspace-diff.ts";
+import {
   countVisibleWorkspaceEntries, listWorkspaceDirectory, readWorkspaceFileSlice,
   resolveWorkspaceTargetInfo, searchWorkspaceFiles,
 } from "./workspace-files.ts";
@@ -1677,6 +1683,36 @@ export class AgentEngine {
       }
       case "partner_architect_draft":
         return this.handlePartnerArchitectDraft(args);
+      case "matter_workspace_diff": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const { workspaceDir, targetDir } = this.resolveMatterDiffDirs(taskId);
+        return inspectWorkspaceDiff(workspaceDir, targetDir);
+      }
+      case "matter_workspace_apply": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const { workspaceDir, targetDir: resolvedTarget } = this.resolveMatterDiffDirs(taskId);
+        const targetDir = typeof args.targetDir === "string" && args.targetDir.trim()
+          ? args.targetDir.trim()
+          : resolvedTarget;
+        if (!targetDir) throw new Error("未找到可应用改动的目标目录。");
+        const selectedPaths = Array.isArray(args.paths)
+          ? args.paths.filter((p): p is string => typeof p === "string" && Boolean(p.trim()))
+          : undefined;
+        const result = applyWorkspaceChanges(workspaceDir, targetDir, selectedPaths);
+        // If all files were applied from a detached worktree, clean it up cleanly
+        if (args.cleanupWorktree !== false && (!selectedPaths || selectedPaths.length === 0)) {
+          const remaining = inspectWorkspaceDiff(workspaceDir, targetDir);
+          if (remaining.isGitWorktree) {
+            discardWorkspaceChanges(workspaceDir, targetDir);
+          }
+        }
+        return result;
+      }
+      case "matter_workspace_discard": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const { workspaceDir, targetDir } = this.resolveMatterDiffDirs(taskId);
+        return discardWorkspaceChanges(workspaceDir, targetDir);
+      }
       case "restart": {
         const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
         if (this.foregroundRuns.has(channelId)) throw new Error("请等待当前回复结束后再重新开始。");
@@ -2563,7 +2599,13 @@ export class AgentEngine {
           readBytes: () => this.store.readArtifactBytes(artifact.id),
         })),
       });
-      workspaceCleanup = executionWorkspace.cleanup;
+      workspaceCleanup = () => {
+        if (executionWorkspace.usedWorktree && hasMeaningfulWorkspaceChanges(executionWorkspace.cwd)) {
+          // Keep dirty isolated git worktree alive so the user can review Diff & apply/discard cleanly
+          return;
+        }
+        executionWorkspace.cleanup();
+      };
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
 
       const syncedSkills = syncAgentSkillsToWorkspace(executionWorkspace.cwd, boundSkills);
@@ -5246,6 +5288,41 @@ export class AgentEngine {
         return textReply(JSON.stringify({ output, artifacts: artifacts.map(withPreviewLink) }));
       },
     };
+  }
+
+  private resolveMatterDiffDirs(taskId: string): { workspaceDir: string; targetDir?: string } {
+    const target = this.store.background.task(taskId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = this.store.background.task(rootId);
+    let targetDir = rootTask.workspacePath?.trim() || undefined;
+    if (!targetDir && rootTask.channelId) {
+      try {
+        targetDir = this.store.workspace.getChannel(rootTask.channelId).defaultCwd?.trim() || undefined;
+      } catch { /* ignore */ }
+    }
+    const ownerId = rootTask.ownerAgentId ?? rootTask.assigneeAgentId;
+    if (!targetDir && ownerId) {
+      try {
+        targetDir = this.store.workspace.getAgent(ownerId).defaultCwd?.trim() || undefined;
+      } catch { /* ignore */ }
+    }
+
+    const runWorkspaces = this.store.listMatterRunWorkspaces(rootTask.id);
+    // Prefer the latest existing run workspace that actually has changes
+    for (const rw of runWorkspaces) {
+      if (rw.workspacePath && existsSync(rw.workspacePath) && hasMeaningfulWorkspaceChanges(rw.workspacePath)) {
+        return { workspaceDir: rw.workspacePath, targetDir };
+      }
+    }
+    for (const rw of runWorkspaces) {
+      if (rw.workspacePath && existsSync(rw.workspacePath)) {
+        return { workspaceDir: rw.workspacePath, targetDir };
+      }
+    }
+    if (rootTask.workspacePath && existsSync(rootTask.workspacePath)) {
+      return { workspaceDir: rootTask.workspacePath, targetDir };
+    }
+    return { workspaceDir: "", targetDir };
   }
 
   private async handlePartnerArchitectDraft(args: Record<string, unknown>) {

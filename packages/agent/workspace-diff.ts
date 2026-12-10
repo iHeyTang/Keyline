@@ -1,0 +1,497 @@
+import { execFileSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+export type WorkspaceDiffFileStatus = "added" | "modified" | "deleted" | "renamed";
+
+export interface WorkspaceDiffFile {
+  path: string;
+  status: WorkspaceDiffFileStatus;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+  diff: string;
+  truncated?: boolean;
+}
+
+export interface WorkspaceDiffSummary {
+  workspacePath: string;
+  targetDir?: string;
+  isGitWorktree: boolean;
+  canApply: boolean;
+  canDiscard: boolean;
+  files: WorkspaceDiffFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
+const MAX_FILES_PER_INSPECT = 60;
+const MAX_DIFF_CHARS_PER_FILE = 20_000;
+const MAX_DIFF_LINES_PER_FILE = 260;
+const MAX_READ_BYTES_PER_FILE = 512 * 1024;
+const IGNORED_DIRS = new Set([".git", "node_modules", ".next", "dist", "target", ".agents"]);
+
+export function isManagedKeylinePath(relPath: string): boolean {
+  const normalized = relPath.replaceAll("\\", "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+  if (!normalized) return true;
+  if (normalized === ".git" || normalized.startsWith(".git/")) return true;
+  if (normalized === ".agents" || normalized.startsWith(".agents/")) return true;
+  if (normalized === ".DS_Store" || normalized.endsWith("/.DS_Store")) return true;
+  if (normalized.endsWith("/.keyline-skill-managed") || normalized === ".keyline-skill-managed") return true;
+  return false;
+}
+
+function realpathSafe(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return resolve(dir);
+  }
+}
+
+export function isGitWorkingDir(dir: string): boolean {
+  if (!dir || !existsSync(dir)) return false;
+  try {
+    const out = execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], {
+      timeout: 4_000,
+      stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8",
+    });
+    return out.trim() === "true";
+  } catch {
+    return false;
+  }
+}
+
+function isBinaryBuffer(buf: Buffer): boolean {
+  const sampleLen = Math.min(buf.length, 4096);
+  for (let i = 0; i < sampleLen; i += 1) {
+    if (buf[i] === 0) return true;
+  }
+  return false;
+}
+
+function capDiffText(diff: string): { diff: string; truncated: boolean } {
+  const lines = diff.split("\n");
+  let truncated = false;
+  let sliced = lines;
+  if (lines.length > MAX_DIFF_LINES_PER_FILE) {
+    sliced = lines.slice(0, MAX_DIFF_LINES_PER_FILE);
+    truncated = true;
+  }
+  let joined = sliced.join("\n");
+  if (joined.length > MAX_DIFF_CHARS_PER_FILE) {
+    joined = joined.slice(0, MAX_DIFF_CHARS_PER_FILE);
+    truncated = true;
+  }
+  return { diff: joined, truncated };
+}
+
+function countDiffStats(diff: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("+")) additions += 1;
+    else if (line.startsWith("-")) deletions += 1;
+  }
+  return { additions, deletions };
+}
+
+function buildAddedFileDiff(fullPath: string, relPath: string): {
+  additions: number;
+  binary: boolean;
+  diff: string;
+  truncated: boolean;
+} {
+  try {
+    const stat = statSync(fullPath);
+    if (!stat.isFile()) {
+      return { additions: 0, binary: false, diff: "", truncated: false };
+    }
+    if (stat.size > MAX_READ_BYTES_PER_FILE) {
+      return {
+        additions: 0,
+        binary: true,
+        diff: `--- /dev/null\n+++ b/${relPath}\n（文件较大：${Math.round(stat.size / 1024)} KB，暂不展开文本预览）`,
+        truncated: true,
+      };
+    }
+    const buf = readFileSync(fullPath);
+    if (isBinaryBuffer(buf)) {
+      return {
+        additions: 0,
+        binary: true,
+        diff: `Binary file ${relPath} (${Math.max(1, Math.round(buf.length / 1024))} KB)`,
+        truncated: false,
+      };
+    }
+    const text = buf.toString("utf8");
+    const lines = text.split(/\r?\n/);
+    const additions = text.length === 0 ? 0 : lines.length;
+    const body = lines.slice(0, MAX_DIFF_LINES_PER_FILE).map((l) => `+${l}`).join("\n");
+    const raw = `--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,${additions} @@\n${body}`;
+    const capped = capDiffText(raw);
+    return {
+      additions,
+      binary: false,
+      diff: capped.diff,
+      truncated: capped.truncated || lines.length > MAX_DIFF_LINES_PER_FILE,
+    };
+  } catch {
+    return { additions: 0, binary: false, diff: "", truncated: false };
+  }
+}
+
+interface ParsedGitStatusEntry {
+  path: string;
+  status: WorkspaceDiffFileStatus;
+  untracked: boolean;
+}
+
+function parseGitStatusPorcelainZ(raw: string): ParsedGitStatusEntry[] {
+  const entries: ParsedGitStatusEntry[] = [];
+  const tokens = raw.split("\0");
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token || token.length < 4) continue;
+    const xy = token.slice(0, 2);
+    let filePath = token.slice(3);
+    // In porcelain -z, rename/copy produces two paths: new\0old
+    if (xy.includes("R") || xy.includes("C")) {
+      i += 1;
+    }
+    filePath = filePath.replaceAll("\\", "/").replace(/\/+$/, "");
+    if (!filePath || isManagedKeylinePath(filePath)) continue;
+
+    let status: WorkspaceDiffFileStatus = "modified";
+    let untracked = false;
+    if (xy === "??") {
+      status = "added";
+      untracked = true;
+    } else if (xy.includes("R")) {
+      status = "renamed";
+    } else if (xy.includes("D")) {
+      status = "deleted";
+    } else if (xy.includes("A")) {
+      status = "added";
+    }
+    entries.push({ path: filePath, status, untracked });
+  }
+  return entries;
+}
+
+export function hasMeaningfulWorkspaceChanges(workspaceDir: string): boolean {
+  if (!workspaceDir || !existsSync(workspaceDir)) return false;
+  if (!isGitWorkingDir(workspaceDir)) return false;
+  try {
+    const raw = execFileSync("git", ["-C", workspaceDir, "status", "--porcelain=v1", "-uall", "-z"], {
+      timeout: 6_000,
+      stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8",
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    return parseGitStatusPorcelainZ(raw).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function collectFilesRecursive(rootDir: string, currentDir: string, depth: number, out: string[]) {
+  if (depth > 6 || out.length >= MAX_FILES_PER_INSPECT) return;
+  let entries;
+  try {
+    entries = readdirSync(currentDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (out.length >= MAX_FILES_PER_INSPECT) break;
+    if (entry.isSymbolicLink()) continue;
+    if (IGNORED_DIRS.has(entry.name) || entry.name === ".DS_Store") continue;
+    const full = join(currentDir, entry.name);
+    const rel = relative(rootDir, full).replaceAll("\\", "/");
+    if (isManagedKeylinePath(rel)) continue;
+    if (entry.isDirectory()) {
+      collectFilesRecursive(rootDir, full, depth + 1, out);
+    } else if (entry.isFile()) {
+      out.push(rel);
+    }
+  }
+}
+
+export function inspectWorkspaceDiff(
+  workspaceDir: string,
+  targetDir?: string,
+): WorkspaceDiffSummary {
+  const cleanWorkspace = workspaceDir?.trim() || "";
+  const cleanTarget = targetDir?.trim() || undefined;
+  const resolvedTarget = cleanTarget && existsSync(cleanTarget) ? realpathSafe(cleanTarget) : undefined;
+  if (!cleanWorkspace || !existsSync(cleanWorkspace)) {
+    return {
+      workspacePath: cleanWorkspace,
+      targetDir: resolvedTarget,
+      isGitWorktree: false,
+      canApply: false,
+      canDiscard: false,
+      files: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+    };
+  }
+
+  const resolvedWs = realpathSafe(cleanWorkspace);
+  const isGit = isGitWorkingDir(resolvedWs);
+  const files: WorkspaceDiffFile[] = [];
+
+  if (isGit) {
+    let rawStatus = "";
+    try {
+      rawStatus = execFileSync("git", ["-C", resolvedWs, "status", "--porcelain=v1", "-uall", "-z"], {
+        timeout: 8_000,
+        stdio: ["ignore", "pipe", "ignore"],
+        encoding: "utf8",
+        maxBuffer: 8 * 1024 * 1024,
+      });
+    } catch {
+      rawStatus = "";
+    }
+
+    const entries = parseGitStatusPorcelainZ(rawStatus).slice(0, MAX_FILES_PER_INSPECT);
+    for (const entry of entries) {
+      if (entry.untracked) {
+        const added = buildAddedFileDiff(join(resolvedWs, entry.path), entry.path);
+        files.push({
+          path: entry.path,
+          status: "added",
+          additions: added.additions,
+          deletions: 0,
+          binary: added.binary,
+          diff: added.diff,
+          ...(added.truncated ? { truncated: true } : {}),
+        });
+        continue;
+      }
+
+      let diffRaw = "";
+      try {
+        diffRaw = execFileSync("git", ["-C", resolvedWs, "diff", "--no-color", "HEAD", "--", entry.path], {
+          timeout: 6_000,
+          stdio: ["ignore", "pipe", "ignore"],
+          encoding: "utf8",
+          maxBuffer: 4 * 1024 * 1024,
+        });
+      } catch {
+        try {
+          diffRaw = execFileSync("git", ["-C", resolvedWs, "diff", "--no-color", "--", entry.path], {
+            timeout: 6_000,
+            stdio: ["ignore", "pipe", "ignore"],
+            encoding: "utf8",
+            maxBuffer: 4 * 1024 * 1024,
+          });
+        } catch {
+          diffRaw = "";
+        }
+      }
+
+      if (!diffRaw.trim() && entry.status === "added") {
+        const added = buildAddedFileDiff(join(resolvedWs, entry.path), entry.path);
+        files.push({
+          path: entry.path,
+          status: "added",
+          additions: added.additions,
+          deletions: 0,
+          binary: added.binary,
+          diff: added.diff,
+          ...(added.truncated ? { truncated: true } : {}),
+        });
+        continue;
+      }
+
+      const binary = /^Binary files /m.test(diffRaw) || /^GIT binary patch$/m.test(diffRaw);
+      const stats = binary ? { additions: 0, deletions: 0 } : countDiffStats(diffRaw);
+      const capped = capDiffText(diffRaw.trimEnd());
+      files.push({
+        path: entry.path,
+        status: entry.status,
+        additions: stats.additions,
+        deletions: stats.deletions,
+        binary,
+        diff: capped.diff,
+        ...(capped.truncated ? { truncated: true } : {}),
+      });
+    }
+  } else {
+    const relFiles: string[] = [];
+    collectFilesRecursive(resolvedWs, resolvedWs, 0, relFiles);
+    for (const rel of relFiles.sort()) {
+      const srcPath = join(resolvedWs, rel);
+      const dstPath = resolvedTarget ? join(resolvedTarget, rel) : undefined;
+      if (dstPath && existsSync(dstPath)) {
+        try {
+          const srcBuf = readFileSync(srcPath);
+          const dstBuf = readFileSync(dstPath);
+          if (srcBuf.equals(dstBuf)) continue;
+        } catch { /* treat as changed */ }
+      }
+      const preview = buildAddedFileDiff(srcPath, rel);
+      files.push({
+        path: rel,
+        status: dstPath && existsSync(dstPath) ? "modified" : "added",
+        additions: preview.additions,
+        deletions: 0,
+        binary: preview.binary,
+        diff: preview.diff,
+        ...(preview.truncated ? { truncated: true } : {}),
+      });
+    }
+  }
+
+  let totalAdditions = 0;
+  let totalDeletions = 0;
+  for (const file of files) {
+    totalAdditions += file.additions;
+    totalDeletions += file.deletions;
+  }
+
+  const distinctTarget = Boolean(resolvedTarget && resolvedTarget !== resolvedWs);
+  return {
+    workspacePath: resolvedWs,
+    targetDir: resolvedTarget,
+    isGitWorktree: isGit && distinctTarget,
+    canApply: distinctTarget && files.length > 0,
+    canDiscard: files.length > 0,
+    files,
+    totalAdditions,
+    totalDeletions,
+  };
+}
+
+function assertSafeRelativePath(rootDir: string, relPath: string): string {
+  const normalized = relPath.replaceAll("\\", "/").trim();
+  if (!normalized || isAbsolute(normalized) || normalized.startsWith("/") || normalized.includes("\0")) {
+    throw new Error(`非法文件路径：${relPath}`);
+  }
+  if (isManagedKeylinePath(normalized)) {
+    throw new Error(`不允许覆盖系统保留路径：${relPath}`);
+  }
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.some((s) => s === "." || s === "..")) {
+    throw new Error(`路径不能包含上级目录跳转：${relPath}`);
+  }
+  const resolvedRoot = realpathSafe(rootDir);
+  const fullPath = resolve(resolvedRoot, ...segments);
+  if (fullPath !== resolvedRoot && !fullPath.startsWith(resolvedRoot + sep)) {
+    throw new Error(`路径越出了允许的目标目录：${relPath}`);
+  }
+  let cursor = resolvedRoot;
+  for (const seg of segments) {
+    cursor = join(cursor, seg);
+    if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) {
+      throw new Error(`安全校验失败：路径包含符号链接（${seg}）。`);
+    }
+  }
+  return fullPath;
+}
+
+export function applyWorkspaceChanges(
+  workspaceDir: string,
+  targetDir: string,
+  selectedPaths?: readonly string[],
+): { appliedFiles: string[]; targetDir: string } {
+  if (!workspaceDir || !existsSync(workspaceDir)) {
+    throw new Error("隔离工作区目录不存在，无法应用改动。");
+  }
+  if (!targetDir || !existsSync(targetDir)) {
+    throw new Error("目标原目录不存在，请先确认伙伴或任务目录有效。");
+  }
+  const resolvedWs = realpathSafe(workspaceDir);
+  const resolvedTarget = realpathSafe(targetDir);
+  if (resolvedWs === resolvedTarget) {
+    throw new Error("当前工作区已在原目录中，无需重复应用。");
+  }
+
+  const summary = inspectWorkspaceDiff(resolvedWs, resolvedTarget);
+  const selectedSet = selectedPaths && selectedPaths.length > 0 ? new Set(selectedPaths) : null;
+  const toApply = selectedSet
+    ? summary.files.filter((f) => selectedSet.has(f.path))
+    : summary.files;
+
+  if (toApply.length === 0) {
+    throw new Error("没有选中的可应用文件改动。");
+  }
+
+  const appliedFiles: string[] = [];
+  for (const file of toApply) {
+    const destPath = assertSafeRelativePath(resolvedTarget, file.path);
+    if (file.status === "deleted") {
+      if (existsSync(destPath)) {
+        unlinkSync(destPath);
+      }
+      appliedFiles.push(file.path);
+      continue;
+    }
+    const srcPath = assertSafeRelativePath(resolvedWs, file.path);
+    if (!existsSync(srcPath) || !statSync(srcPath).isFile()) continue;
+    mkdirSync(dirname(destPath), { recursive: true });
+    copyFileSync(srcPath, destPath);
+    appliedFiles.push(file.path);
+  }
+
+  return { appliedFiles, targetDir: resolvedTarget };
+}
+
+export function discardWorkspaceChanges(
+  workspaceDir: string,
+  targetDir?: string,
+): { discarded: boolean; removedWorktree: boolean } {
+  if (!workspaceDir || !existsSync(workspaceDir)) {
+    return { discarded: false, removedWorktree: false };
+  }
+  const resolvedWs = realpathSafe(workspaceDir);
+  const resolvedTarget = targetDir && existsSync(targetDir) ? realpathSafe(targetDir) : undefined;
+  const isDetachedManagedWorktree = resolvedWs.includes(`${sep}worktrees${sep}`)
+    && Boolean(resolvedTarget && resolvedTarget !== resolvedWs);
+
+  if (isDetachedManagedWorktree && resolvedTarget) {
+    try {
+      execFileSync("git", ["-C", resolvedTarget, "worktree", "remove", "--force", resolvedWs], {
+        timeout: 10_000,
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+      return { discarded: true, removedWorktree: true };
+    } catch {
+      rmSync(resolvedWs, { recursive: true, force: true });
+      return { discarded: true, removedWorktree: true };
+    }
+  }
+
+  if (isGitWorkingDir(resolvedWs)) {
+    try {
+      execFileSync("git", ["-C", resolvedWs, "checkout", "--", "."], {
+        timeout: 8_000,
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+    } catch { /* ignore if no tracked commits */ }
+    try {
+      execFileSync("git", ["-C", resolvedWs, "clean", "-fd", "-e", ".agents"], {
+        timeout: 8_000,
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+    } catch { /* ignore */ }
+    return { discarded: true, removedWorktree: false };
+  }
+
+  return { discarded: false, removedWorktree: false };
+}

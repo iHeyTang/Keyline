@@ -11,7 +11,7 @@ import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
   BackgroundTask, Channel, ExtensionHandoff, InboxItem, LightBrainConfig,
   MailboxMessage, MatterDocument, MatterSummary, MatterXray, Organization,
-  Run, RuntimeProviderRecord, Snapshot, TaskSchedule, TaskScheduleCadence,
+  QuickAction, QuickActionRunMode, Run, RuntimeProviderRecord, Snapshot, TaskSchedule, TaskScheduleCadence,
   WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import {
@@ -26,7 +26,9 @@ import {
 import { extractMentionTokens, matchAgentMentionQuery, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
+  applyPlaybookVariables,
   composeComposerPrompt,
+  extractPlaybookVariables,
   parseLeadingSlashInput,
   type ComposerDocumentItem,
   type ComposerSkillItem,
@@ -51,6 +53,12 @@ import { MatterXrayView } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerMemoryPanel } from "./PartnerMemoryPanel";
+import { CommandPaletteModal } from "./CommandPaletteModal";
+import {
+  PlaybookEditorModal,
+  PlaybookRunParamsModal,
+  type PlaybookInitialDraft,
+} from "./PlaybookModal";
 import { ChatConversationStage } from "./CompanionStageTransition";
 import {
   formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
@@ -108,6 +116,7 @@ interface WorkspaceBundle {
   schedules?: TaskSchedule[];
   activity?: ActivityFeedItem[];
   documents?: MatterDocument[];
+  quickActions?: QuickAction[];
   inbox?: InboxItem[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   snapshot: Snapshot;
@@ -322,6 +331,9 @@ export function AgentWorkspaceWindow({
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
   const [modal, setModal] = useState<"task" | "schedule" | "memory" | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [playbookEditorDraft, setPlaybookEditorDraft] = useState<PlaybookInitialDraft | null>(null);
+  const [pendingPlaybookRun, setPendingPlaybookRun] = useState<{ playbook: QuickAction; trailingBody: string } | null>(null);
 
   // Partner configuration panel inside unified Chat view (edit active partner or create new partner)
   const [partnerConfigMode, setPartnerConfigMode] = useState<
@@ -1100,6 +1112,77 @@ export function AgentWorkspaceWindow({
     }
   };
 
+  const agentPlaybooks = useMemo(
+    () => (bundle?.quickActions ?? []).filter((qa) => qa.kind === "agent_prompt" && Boolean(qa.promptTemplate?.trim())),
+    [bundle?.quickActions],
+  );
+
+  const runRenderedPlaybook = async (
+    renderedText: string,
+    mode: QuickActionRunMode,
+    playbook: QuickAction,
+  ) => {
+    const cleanText = renderedText.trim();
+    if (!cleanText) return;
+    const targetAgent = playbook.agentId ? agentsById.get(playbook.agentId) : primaryAgent;
+    if (mode === "task") {
+      try {
+        const created = await workspaceRpc<MatterSummary>("matter_create", {
+          ...(activeOrgId ? { orgId: activeOrgId } : {}),
+          requestId: crypto.randomUUID(),
+          title: playbook.title.slice(0, 60),
+          text: cleanText,
+          ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
+          ...(targetAgent?.id ? { ownerAgentId: targetAgent.id } : {}),
+        });
+        setSelectedTaskId(created.task.id);
+        setXrayMatterId(created.task.id);
+        setSection("tasks");
+        await loadBundle();
+        await loadMatterXray(created.task.id);
+      } catch (failure) {
+        setError(errorText(failure));
+      }
+      return;
+    }
+
+    setSection("chat");
+    setPartnerConfigMode(null);
+    let targetChannelId = currentChannel?.id;
+    if (targetAgent && targetAgent.id !== primaryAgent?.id) {
+      try {
+        const chId = await ensureDirectChannel(targetAgent);
+        if (chId) targetChannelId = chId;
+      } catch (failure) {
+        setError(errorText(failure));
+        return;
+      }
+    }
+    if (!targetChannelId) return;
+    await sendPayload({ ...emptyAgentDraft(), text: cleanText }, targetChannelId);
+  };
+
+  const triggerPlaybook = (playbook: QuickAction, trailingBody = "") => {
+    const template = playbook.promptTemplate ?? "";
+    const vars = extractPlaybookVariables(template);
+    const trimmed = trailingBody.trim();
+    if (vars.length > 1 || (vars.length === 1 && !trimmed)) {
+      setPendingPlaybookRun({ playbook, trailingBody: trimmed });
+      return;
+    }
+    const rendered = applyPlaybookVariables(template, {}, trimmed);
+    void runRenderedPlaybook(rendered, playbook.defaultMode === "task" ? "task" : "chat", playbook);
+  };
+
+  const openSavePlaybookEditor = (title: string, promptTemplate: string, agentId?: string, defaultMode: QuickActionRunMode = "chat") => {
+    setPlaybookEditorDraft({
+      title: title.trim().slice(0, 40),
+      promptTemplate: promptTemplate.trim(),
+      agentId,
+      defaultMode,
+    });
+  };
+
   const handleComposerSubmit = async (submission: AgentDraft) => {
     if (sending || !currentChannel) return;
 
@@ -1107,9 +1190,23 @@ export function AgentWorkspaceWindow({
     let activeSkills = [...(submission.skills ?? [])];
     let bodyText = submission.text;
 
-    // Support direct keyboard typing of `/command [body]` or `/<skill-id> [body]` even when menu was dismissed
+    // Support direct keyboard typing of `/command [body]`, `/<playbook-slug> [body]`, or `/<skill-id> [body]`
     if (!activeCommand && bodyText.trim().startsWith("/")) {
       const parsed = parseLeadingSlashInput(bodyText, availableComposerSkills, BUILTIN_SLASH_COMMANDS);
+      if (!parsed) {
+        const pbMatch = bodyText.trim().match(/^\/([^\s/]+)(?:\s+([\s\S]*))?$/u);
+        if (pbMatch?.[1]) {
+          const token = pbMatch[1].trim().toLowerCase();
+          const matchedPb = agentPlaybooks.find(
+            (pb) => pb.slashSlug?.trim().toLowerCase() === token || pb.title.trim().toLowerCase() === token,
+          );
+          if (matchedPb) {
+            updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
+            triggerPlaybook(matchedPb, (pbMatch[2] ?? "").trim());
+            return;
+          }
+        }
+      }
       if (parsed?.kind === "builtin") {
         if (parsed.command.kind === "action") {
           updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
@@ -1947,19 +2044,12 @@ export function AgentWorkspaceWindow({
         setSection("chat");
       } else if (key === "k") {
         event.preventDefault();
-        setSection("chat");
-        openPartnerListRail();
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            convSearchRef.current?.focus();
-            convSearchRef.current?.select();
-          });
-        });
+        setCommandPaletteOpen((open) => !open);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, showFirstAgentOnboarding, showOrgOnboarding, setSection, openPartnerListRail]);
+  }, [modal, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   const isOnboardingCard = showOrgOnboarding || showFirstAgentOnboarding;
@@ -2170,6 +2260,7 @@ export function AgentWorkspaceWindow({
             }}
             onLoadLogs={(runId) => { void loadRunLogs(runId); }}
             onOpenLink={openExternalLink}
+            onSaveAsPlaybook={(title, prompt, agentId) => openSavePlaybookEditor(title, prompt, agentId, "task")}
           />
         )}
 
@@ -2867,6 +2958,22 @@ export function AgentWorkspaceWindow({
                                       >
                                         <CopyActionIcon copied={copiedMsgId === msg.id} />
                                       </button>
+                                      <button
+                                        type="button"
+                                        className="pp-msg-action-btn pp-msg-icon-btn"
+                                        aria-label="存为常用流程"
+                                        title="存为常用流程（/指令）"
+                                        onClick={() => openSavePlaybookEditor(
+                                          msg.text.trim().split(/\r?\n/)[0]?.slice(0, 24) || "常用流程",
+                                          msg.text.trim(),
+                                          primaryAgent?.id,
+                                          "chat",
+                                        )}
+                                      >
+                                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                          <path d="M8.8 2.2 4.3 8.6h3.5l-.6 5.2 4.5-6.4H8.2l.6-5.2Z" />
+                                        </svg>
+                                      </button>
                                     </div>
                                   )}
                                   <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
@@ -3081,10 +3188,12 @@ export function AgentWorkspaceWindow({
                 mentionAgents={activeAgents}
                 mentionPartnerMap={agentsById}
                 slashCommands={BUILTIN_SLASH_COMMANDS}
+                playbooks={agentPlaybooks}
                 availableSkills={availableComposerSkills}
                 mentionDocuments={composerMentionDocs}
                 onSearchWorkspaceFiles={primaryAgent ? handleSearchWorkspaceFiles : undefined}
                 onExecuteSlashAction={executeSlashAction}
+                onSelectPlaybook={(playbook, remainingText) => triggerPlaybook(playbook, remainingText)}
                 showCommandButtons
                 label="消息"
                 placeholder={`给 ${primaryAgent?.name ?? "智能体"} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…`}
@@ -3406,6 +3515,74 @@ export function AgentWorkspaceWindow({
         </Modal>
         );
       })()}
+
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        agents={bundle?.agents ?? []}
+        matters={matters}
+        documents={channelDocs}
+        playbooks={agentPlaybooks}
+        schedules={bundle?.schedules ?? []}
+        petOpen={desktopPetVisible}
+        onSelectAgent={(agentId) => {
+          const target = agentsById.get(agentId);
+          if (!target) return;
+          setSection("chat");
+          setPartnerConfigMode(null);
+          void ensureDirectChannel(target)
+            .then(() => requestAnimationFrame(() => composerRef.current?.focus()))
+            .catch((failure) => setError(errorText(failure)));
+        }}
+        onSelectMatter={(taskId) => openMatterXray(taskId)}
+        onSelectDocument={(doc) => {
+          setSection("chat");
+          setPartnerConfigMode(null);
+          setActiveDocId(doc.id);
+          setWorkspaceSidebarTab("docs");
+          setDocSidebarVisible(true);
+        }}
+        onRunPlaybook={(playbook) => triggerPlaybook(playbook)}
+        onSelectSchedule={() => {
+          setXrayMatterId(null);
+          setSection("tasks");
+        }}
+        onNewTask={() => openNewTaskModal()}
+        onNewPartner={() => {
+          setSection("chat");
+          setPartnerConfigMode({ mode: "create" });
+        }}
+        onNewSchedule={() => openNewScheduleModal()}
+        onNewPlaybook={() => openSavePlaybookEditor("", "", primaryAgent?.id, "chat")}
+        onNavigate={(nextSection) => {
+          setPartnerConfigMode(null);
+          setXrayMatterId(null);
+          setSection(nextSection);
+        }}
+        onTogglePet={() => { void handleToggleDesktopPet(); }}
+      />
+
+      <PlaybookEditorModal
+        open={Boolean(playbookEditorDraft)}
+        initial={playbookEditorDraft}
+        agents={bundle?.agents ?? []}
+        onClose={() => setPlaybookEditorDraft(null)}
+        onSaved={() => {
+          void loadBundle();
+          showDotWhisper("常用流程已保存，可在输入框输入 / 或按 ⌘K 唤起");
+        }}
+        onDeleted={() => { void loadBundle(); }}
+      />
+
+      <PlaybookRunParamsModal
+        playbook={pendingPlaybookRun?.playbook ?? null}
+        trailingBody={pendingPlaybookRun?.trailingBody ?? ""}
+        onCancel={() => setPendingPlaybookRun(null)}
+        onRun={(renderedText, mode, pb) => {
+          setPendingPlaybookRun(null);
+          void runRenderedPlaybook(renderedText, mode, pb);
+        }}
+      />
 
       <Modal
         open={modal === "memory" && Boolean(primaryAgent)}

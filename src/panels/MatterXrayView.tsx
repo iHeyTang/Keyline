@@ -18,6 +18,7 @@ import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview"
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
+import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { DeskHeader } from "./DeskHeader";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
@@ -109,6 +110,7 @@ export function MatterXrayView({
   onRetryTask,
   onLoadLogs,
   onOpenLink,
+  onSaveAsPlaybook,
 }: {
   xray?: MatterXray;
   fallbackMatter?: MatterSummary;
@@ -129,6 +131,7 @@ export function MatterXrayView({
   onRetryTask: (taskId: string) => void;
   onLoadLogs: (runId: string) => void;
   onOpenLink: (url: string) => void;
+  onSaveAsPlaybook?: (title: string, prompt: string, agentId?: string) => void;
 }) {
   const [instructionText, setInstructionText] = useState("");
   const [instructing, setInstructing] = useState(false);
@@ -1057,6 +1060,16 @@ export function MatterXrayView({
       </div>
 
       {/* Pinned Thread Composer */}
+      <WorkspaceDiffPanel
+        taskId={matter.task.id}
+        refreshSeq={workspaceRefreshSeq}
+        compact={embedded}
+        onApplied={() => {
+          setWorkspaceRefreshSeq((n) => n + 1);
+          onRefresh(matter.task.id);
+        }}
+      />
+
       <div className="pp-task-thread-composer">
         <div className="pp-task-composer-shell">
           <textarea
@@ -1430,6 +1443,14 @@ export function MatterXrayView({
                 onClick={() => setDocSidebarOpen((v) => !v)}
               >
                 {docSidebarOpen ? "收起文档" : `文档 (${matterDocs.length})`}
+              </Button>
+            )}
+            {onSaveAsPlaybook && (
+              <Button
+                variant="glass"
+                onClick={() => onSaveAsPlaybook(matter.task.title, matter.task.text, matter.ownerAgentId)}
+              >
+                存为流程
               </Button>
             )}
             <Button
