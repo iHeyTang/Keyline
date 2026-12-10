@@ -2134,7 +2134,7 @@ export function classifyAcpPermissionRequest(
 
   // Selecting reply delivery mode for the current external turn has no immediate external side effect
   // (actual outbound delivery is still governed by ConnectorManager outboundPolicy).
-  if (/\bexternal_group_set_reply_mode\b/.test(titleLower)) {
+  if (titleLower.includes("external_group_set_reply_mode")) {
     return { decision: "allow", actionKind: "external_send" };
   }
 
