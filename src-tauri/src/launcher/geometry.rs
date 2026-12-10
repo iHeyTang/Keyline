@@ -115,6 +115,15 @@ fn remembered_monitor(window: &WebviewWindow, saved: &Geometry) -> tauri::Result
 }
 
 fn apply(window: &WebviewWindow, monitor: &Monitor, placement: Placement) -> tauri::Result<()> {
+    apply_with_animation(window, monitor, placement, false)
+}
+
+fn apply_with_animation(
+    window: &WebviewWindow,
+    monitor: &Monitor,
+    placement: Placement,
+    animate: bool,
+) -> tauri::Result<()> {
     let scale = monitor.scale_factor();
     let inset = platform::LAUNCHER_SHADOW_INSET;
     let area = monitor.work_area();
@@ -127,12 +136,22 @@ fn apply(window: &WebviewWindow, monitor: &Monitor, placement: Placement) -> tau
             .y
             .saturating_add(to_physical(placement.y - inset)),
     );
-    platform::set_panel_frame(
-        window,
-        origin,
-        outer_size(placement.width, placement.height),
-        scale,
-    )
+    if animate {
+        platform::animate_panel_frame(
+            window,
+            origin,
+            outer_size(placement.width, placement.height),
+            scale,
+            Duration::from_millis(210),
+        )
+    } else {
+        platform::set_panel_frame(
+            window,
+            origin,
+            outer_size(placement.width, placement.height),
+            scale,
+        )
+    }
 }
 
 pub(super) fn restore(window: &WebviewWindow) -> tauri::Result<()> {
@@ -188,7 +207,12 @@ fn offsets(window: &WebviewWindow, monitor: &Monitor) -> tauri::Result<(f64, f64
     ))
 }
 
-pub(super) fn resize(window: &WebviewWindow, width: f64, height: f64) -> tauri::Result<()> {
+pub(super) fn resize(
+    window: &WebviewWindow,
+    width: f64,
+    height: f64,
+    animate: bool,
+) -> tauri::Result<()> {
     if !window.is_visible()? {
         return Ok(());
     }
@@ -210,7 +234,7 @@ pub(super) fn resize(window: &WebviewWindow, width: f64, height: f64) -> tauri::
         width: width.clamp(width_min, (available.width - x).max(width_min)),
         height: height.clamp(height_min, (available.height - y).max(height_min)),
     };
-    apply(window, &monitor, placement)
+    apply_with_animation(window, &monitor, placement, animate)
 }
 
 fn current(window: &WebviewWindow) -> tauri::Result<Option<Geometry>> {

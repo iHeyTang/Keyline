@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
@@ -40,10 +50,31 @@ interface MentionOption {
   channelId?: string;
 }
 
+interface DrawerSnapshot {
+  kind: "partners" | "tools";
+  mentions: MentionOption[];
+  tools: ToolRegistryRecord[];
+  state: "open" | "closing";
+}
+
+interface AttachmentSnapshot {
+  image: File;
+  source: "screenshot" | "paste" | null;
+  state: "open" | "closing";
+}
+
+interface HighlightMetrics {
+  top: number;
+  height: number;
+  visible: boolean;
+  animate: boolean;
+}
+
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 const COMPACT_HEIGHT = 110;
 const ATTACHMENT_EXTRA_HEIGHT = 54;
 const MAX_EXPANDED_HEIGHT = 356;
+const DRAWER_CLOSE_MS = 200;
 
 function toBase64(buffer: ArrayBuffer) {
   const bytes = new Uint8Array(buffer);
@@ -57,10 +88,12 @@ function toBase64(buffer: ArrayBuffer) {
 function ImageAttachmentBar({
   image,
   source,
+  state,
   onRemove,
 }: {
   image: File;
   source: "screenshot" | "paste" | null;
+  state: "open" | "closing";
   onRemove: () => void;
 }) {
   const [url, setUrl] = useState("");
@@ -75,7 +108,7 @@ function ImageAttachmentBar({
     : "已附带图片 · 回车即可发送给伙伴";
 
   return (
-    <div className="dispatch-attachment-bar">
+    <div className="dispatch-attachment-bar" data-state={state}>
       <div className="dispatch-attachment-thumb">
         {url ? <img src={url} alt="" draggable={false} /> : <span>图</span>}
       </div>
@@ -111,9 +144,20 @@ export function Launcher() {
   const [toolIdx, setToolIdx] = useState(-1);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+
+  const [renderedDrawer, setRenderedDrawer] = useState<DrawerSnapshot | null>(null);
+  const [renderedAttachment, setRenderedAttachment] = useState<AttachmentSnapshot | null>(null);
+  const [highlight, setHighlight] = useState<HighlightMetrics>({ top: 0, height: 0, visible: false, animate: false });
+
   const inputRef = useRef<HTMLInputElement>(null);
   const textRef = useRef(text);
   textRef.current = text;
+  const rowRefs = useRef<(HTMLElement | null)[]>([]);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const keyboardNavRef = useRef(false);
+  const prevHighlightDrawerKindRef = useRef<"partners" | "tools" | null>(null);
+  const lastTargetHeightRef = useRef<number | null>(null);
+  const animateResizeReadyRef = useRef(false);
   const launcherIme = useImeCompositionGuard();
   const mac = navigator.platform.startsWith("Mac");
 
@@ -189,9 +233,15 @@ export function Launcher() {
     };
     const resetBar = () => {
       if (!mounted) return;
+      animateResizeReadyRef.current = false;
+      lastTargetHeightRef.current = null;
+      lastPointerRef.current = null;
+      keyboardNavRef.current = false;
       setText("");
       setImage(undefined);
       setImageSource(null);
+      setRenderedAttachment(null);
+      setRenderedDrawer(null);
       setSelectedTarget({});
       setManualPickerOpen(false);
       setMentionIdx(0);
@@ -318,13 +368,45 @@ export function Launcher() {
 
   useEffect(() => {
     setMentionIdx(0);
+    keyboardNavRef.current = false;
   }, [mentionQuery, manualPickerOpen]);
 
   useEffect(() => {
     setToolIdx(-1);
+    keyboardNavRef.current = false;
   }, [text, toolsStripOpen]);
 
-  // Smoothly hug window height to compact / attachment / picker / tool strip content
+  // Keep drawer mounted with fade-out during animated native window collapse
+  useEffect(() => {
+    if (pickerOpen) {
+      setRenderedDrawer({ kind: "partners", mentions: mentionOptions, tools: [], state: "open" });
+      return;
+    }
+    if (toolsStripOpen) {
+      setRenderedDrawer({ kind: "tools", mentions: [], tools: toolMatches, state: "open" });
+      return;
+    }
+    setRenderedDrawer((prev) => (prev ? { ...prev, state: "closing" } : null));
+    const timer = window.setTimeout(() => {
+      setRenderedDrawer((prev) => (prev?.state === "closing" ? null : prev));
+    }, DRAWER_CLOSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [mentionOptions, pickerOpen, toolMatches, toolsStripOpen]);
+
+  // Keep attachment bar mounted briefly while fading out on removal
+  useEffect(() => {
+    if (image) {
+      setRenderedAttachment({ image, source: imageSource, state: "open" });
+      return;
+    }
+    setRenderedAttachment((prev) => (prev ? { ...prev, state: "closing" } : null));
+    const timer = window.setTimeout(() => {
+      setRenderedAttachment((prev) => (prev?.state === "closing" ? null : prev));
+    }, DRAWER_CLOSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [image, imageSource]);
+
+  // Animate native macOS window height smoothly on expand/collapse
   useEffect(() => {
     if (!isTauri()) return;
     const baseHeight = COMPACT_HEIGHT + (image ? ATTACHMENT_EXTRA_HEIGHT : 0);
@@ -333,9 +415,73 @@ export function Launcher() {
       : toolsStripOpen
         ? Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + toolMatches.length * 46)
         : baseHeight;
+    const shouldAnimate = animateResizeReadyRef.current
+      && lastTargetHeightRef.current !== null
+      && lastTargetHeightRef.current !== targetHeight;
+    lastTargetHeightRef.current = targetHeight;
+    animateResizeReadyRef.current = true;
     const width = Math.max(540, Math.min(820, window.innerWidth || 640));
-    void invoke("resize_launcher", { width, height: targetHeight }).catch(() => {});
+    void invoke("resize_launcher", { width, height: targetHeight, animate: shouldAnimate }).catch(() => {});
   }, [image, mentionOptions.length, pickerOpen, toolMatches.length, toolsStripOpen]);
+
+  // Measure active row for single smooth sliding highlight indicator
+  const activeDrawerKind = renderedDrawer?.state === "open" ? renderedDrawer.kind : null;
+  const activeHighlightIdx = activeDrawerKind === "partners"
+    ? mentionIdx
+    : activeDrawerKind === "tools"
+      ? toolIdx
+      : -1;
+  const activeItemCount = activeDrawerKind === "partners"
+    ? (renderedDrawer?.mentions.length ?? 0)
+    : activeDrawerKind === "tools"
+      ? (renderedDrawer?.tools.length ?? 0)
+      : 0;
+
+  useLayoutEffect(() => {
+    if (!activeDrawerKind || activeHighlightIdx < 0 || activeHighlightIdx >= activeItemCount) {
+      prevHighlightDrawerKindRef.current = activeDrawerKind;
+      setHighlight((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      return;
+    }
+    const el = rowRefs.current[activeHighlightIdx];
+    if (!el) return;
+    const sameDrawer = prevHighlightDrawerKindRef.current === activeDrawerKind;
+    prevHighlightDrawerKindRef.current = activeDrawerKind;
+    const nextTop = el.offsetTop;
+    const nextHeight = el.offsetHeight;
+    setHighlight((prev) => ({
+      top: nextTop,
+      height: nextHeight,
+      visible: true,
+      animate: sameDrawer && prev.visible,
+    }));
+    if (keyboardNavRef.current) {
+      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [activeDrawerKind, activeHighlightIdx, activeItemCount, renderedDrawer?.mentions, renderedDrawer?.tools]);
+
+  const handleRowPointerMove = useCallback(
+    (event: MouseEvent<HTMLElement>, idx: number, kind: "partners" | "tools") => {
+      const prev = lastPointerRef.current;
+      if (!prev) {
+        // Seed pointer position on the first event so a stationary cursor under
+        // a newly expanded drawer never steals keyboard selection.
+        lastPointerRef.current = { x: event.clientX, y: event.clientY };
+        return;
+      }
+      if (Math.abs(event.clientX - prev.x) < 2 && Math.abs(event.clientY - prev.y) < 2) {
+        return;
+      }
+      lastPointerRef.current = { x: event.clientX, y: event.clientY };
+      keyboardNavRef.current = false;
+      if (kind === "partners") {
+        setMentionIdx((current) => (current === idx ? current : idx));
+      } else {
+        setToolIdx((current) => (current === idx ? current : idx));
+      }
+    },
+    [],
+  );
 
   const openDesk = useCallback(async (target: Record<string, unknown> = {}) => {
     try {
@@ -558,11 +704,13 @@ export function Launcher() {
     if (pickerOpen) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
+        keyboardNavRef.current = true;
         setMentionIdx((i) => (i + 1) % mentionOptions.length);
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
+        keyboardNavRef.current = true;
         setMentionIdx((i) => (i - 1 + mentionOptions.length) % mentionOptions.length);
         return;
       }
@@ -576,11 +724,13 @@ export function Launcher() {
     if (toolsStripOpen) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
+        keyboardNavRef.current = true;
         setToolIdx((i) => (i + 1 >= toolMatches.length ? 0 : i + 1));
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
+        keyboardNavRef.current = true;
         setToolIdx((i) => (i <= 0 ? -1 : i - 1));
         return;
       }
@@ -637,7 +787,7 @@ export function Launcher() {
     <main className="launcher dispatch-bar" onKeyDown={handleKeyDown}>
       <div className="dispatch-input-row search-field">
         {selectedTarget.label ? (
-          <div className="dispatch-target-chip">
+          <div key={`chip:${selectedTarget.agentId ?? selectedTarget.label}`} className="dispatch-target-chip">
             <button
               type="button"
               className="dispatch-target-chip-main"
@@ -663,6 +813,7 @@ export function Launcher() {
           </div>
         ) : (
           <button
+            key="avatar-auto"
             type="button"
             className="dispatch-partner-btn"
             data-active={manualPickerOpen || undefined}
@@ -741,10 +892,11 @@ export function Launcher() {
         </div>
       </div>
 
-      {image && (
+      {renderedAttachment && (
         <ImageAttachmentBar
-          image={image}
-          source={imageSource}
+          image={renderedAttachment.image}
+          source={renderedAttachment.source}
+          state={renderedAttachment.state}
           onRemove={() => {
             setImage(undefined);
             setImageSource(null);
@@ -753,85 +905,102 @@ export function Launcher() {
         />
       )}
 
-      {pickerOpen && (
-        <div className="dispatch-popover-list" role="listbox" aria-label="选择伙伴">
+      {renderedDrawer && (
+        <div
+          className="dispatch-popover-list"
+          data-state={renderedDrawer.state}
+          role="listbox"
+          aria-label={renderedDrawer.kind === "partners" ? "选择伙伴" : "匹配的小工具"}
+        >
           <div className="dispatch-list-heading">
-            <span>选择伙伴</span>
-            <span className="dispatch-list-hint">↑↓ 选择 · ↵ 确认</span>
+            <span>{renderedDrawer.kind === "partners" ? "选择伙伴" : "小工具直达"}</span>
+            <span className="dispatch-list-hint">
+              {renderedDrawer.kind === "partners"
+                ? "↑↓ 选择 · ↵ 确认"
+                : "↓ 选择 · ↵ 打开 · 默认 ↵ 派发任务"}
+            </span>
           </div>
-          {mentionOptions.map((opt, idx) => (
-            <button
-              key={opt.id}
-              type="button"
-              role="option"
-              aria-selected={idx === mentionIdx}
-              className="dispatch-list-row"
-              onMouseEnter={() => setMentionIdx(idx)}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => pickMention(opt)}
-            >
-              {opt.kind === "auto" ? (
-                <span className="dispatch-auto-glyph" aria-hidden="true">
-                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6Z" />
-                  </svg>
-                </span>
-              ) : (
-                <PartnerAvatar agent={opt.agent} size="xs" fallbackLabel={opt.title.slice(0, 1)} />
-              )}
-              <span className="dispatch-list-copy">
-                <span className="dispatch-list-title">{opt.title}</span>
-                {opt.subtitle && <span className="dispatch-list-sub">{opt.subtitle}</span>}
-              </span>
-              <span className="dispatch-list-badge">{opt.badge}</span>
-            </button>
-          ))}
-        </div>
-      )}
 
-      {toolsStripOpen && (
-        <div className="dispatch-popover-list" role="listbox" aria-label="匹配的小工具">
-          <div className="dispatch-list-heading">
-            <span>小工具直达</span>
-            <span className="dispatch-list-hint">↓ 选择 · ↵ 打开 · 默认 ↵ 派发任务</span>
-          </div>
-          {toolMatches.map((tool, idx) => (
+          <div className="dispatch-list-items">
             <div
-              key={tool.id}
-              role="option"
-              aria-selected={idx === toolIdx}
-              className="dispatch-list-row"
-              onMouseEnter={() => setToolIdx(idx)}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => { void launchToolInCenter(tool); }}
-            >
-              <span className="dispatch-tool-icon" aria-hidden="true">
-                {tool.sourceKind === "agent_authored" ? "✦" : tool.sourceKind === "community_package" ? "◈" : "⌘"}
-              </span>
-              <span className="dispatch-list-copy">
-                <span className="dispatch-list-title">{tool.title}</span>
-                <span className="dispatch-list-sub">
-                  {tool.description || tool.slug}
-                </span>
-              </span>
-              {tool.hasCustomView && tool.sourceKind === "builtin" && (
-                <button
-                  type="button"
-                  className="dispatch-tool-pin-btn"
-                  title={`弹出置顶独立窗 (${mac ? "⌘↵" : "Ctrl+↵"})`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void popOutToolWindow(tool);
-                  }}
-                >
-                  独立窗
-                </button>
-              )}
-              <span className="dispatch-list-badge">
-                {tool.sourceKind === "builtin" ? "内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具"}
-              </span>
-            </div>
-          ))}
+              className="dispatch-list-highlight"
+              data-visible={highlight.visible || undefined}
+              data-animate={highlight.animate || undefined}
+              style={{
+                transform: `translate3d(0, ${highlight.top}px, 0)`,
+                height: `${highlight.height}px`,
+              }}
+              aria-hidden="true"
+            />
+
+            {renderedDrawer.kind === "partners"
+              ? renderedDrawer.mentions.map((opt, idx) => (
+                  <button
+                    key={opt.id}
+                    ref={(el) => { rowRefs.current[idx] = el; }}
+                    type="button"
+                    role="option"
+                    aria-selected={renderedDrawer.state === "open" && idx === mentionIdx}
+                    className="dispatch-list-row"
+                    onMouseMove={(e) => handleRowPointerMove(e, idx, "partners")}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => pickMention(opt)}
+                  >
+                    {opt.kind === "auto" ? (
+                      <span className="dispatch-auto-glyph" aria-hidden="true">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6Z" />
+                        </svg>
+                      </span>
+                    ) : (
+                      <PartnerAvatar agent={opt.agent} size="xs" fallbackLabel={opt.title.slice(0, 1)} />
+                    )}
+                    <span className="dispatch-list-copy">
+                      <span className="dispatch-list-title">{opt.title}</span>
+                      {opt.subtitle && <span className="dispatch-list-sub">{opt.subtitle}</span>}
+                    </span>
+                    <span className="dispatch-list-badge">{opt.badge}</span>
+                  </button>
+                ))
+              : renderedDrawer.tools.map((tool, idx) => (
+                  <div
+                    key={tool.id}
+                    ref={(el) => { rowRefs.current[idx] = el; }}
+                    role="option"
+                    aria-selected={renderedDrawer.state === "open" && idx === toolIdx}
+                    className="dispatch-list-row"
+                    onMouseMove={(e) => handleRowPointerMove(e, idx, "tools")}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => { void launchToolInCenter(tool); }}
+                  >
+                    <span className="dispatch-tool-icon" aria-hidden="true">
+                      {tool.sourceKind === "agent_authored" ? "✦" : tool.sourceKind === "community_package" ? "◈" : "⌘"}
+                    </span>
+                    <span className="dispatch-list-copy">
+                      <span className="dispatch-list-title">{tool.title}</span>
+                      <span className="dispatch-list-sub">
+                        {tool.description || tool.slug}
+                      </span>
+                    </span>
+                    {tool.hasCustomView && tool.sourceKind === "builtin" && (
+                      <button
+                        type="button"
+                        className="dispatch-tool-pin-btn"
+                        title={`弹出置顶独立窗 (${mac ? "⌘↵" : "Ctrl+↵"})`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void popOutToolWindow(tool);
+                        }}
+                      >
+                        独立窗
+                      </button>
+                    )}
+                    <span className="dispatch-list-badge">
+                      {tool.sourceKind === "builtin" ? "内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具"}
+                    </span>
+                  </div>
+                ))}
+          </div>
         </div>
       )}
 
@@ -843,6 +1012,7 @@ export function Launcher() {
             aria-label="派发方式（按 Tab 切换）"
             onMouseDown={(e) => e.preventDefault()}
           >
+            <span className="dispatch-mode-thumb" data-mode={mode} aria-hidden="true" />
             <button
               type="button"
               role="tab"
@@ -864,7 +1034,7 @@ export function Launcher() {
           </div>
           <kbd className="dispatch-kbd" aria-hidden="true">Tab</kbd>
           {feedback && (
-            <span className="dispatch-feedback" data-tone={feedback.tone} role="status">
+            <span key={feedback.text} className="dispatch-feedback" data-tone={feedback.tone} role="status">
               <span className="dispatch-feedback-dot" aria-hidden="true" />
               {feedback.text}
             </span>

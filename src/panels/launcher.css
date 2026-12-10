@@ -1,7 +1,7 @@
 /* ============================================================================
    Keyline Quick Dispatch Bar (闪派框)
    Unified with the main workspace's crisp opaque paper grammar (#ffffff / #1c1c1e),
-   restraint monochrome primary controls, Mofli partner identity, and calm keycaps.
+   smooth spring-out transitions, single sliding list highlight, and Mofli identity.
    ============================================================================ */
 
 :root[data-window="launcher"],
@@ -28,6 +28,7 @@
   --dl-err: #c93b3b;
   --dl-warn: #c47a13;
   --dl-live: #2563eb;
+  --dl-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   background: transparent;
 }
 
@@ -120,7 +121,8 @@
   border-radius: 10px;
   background: transparent;
   cursor: pointer;
-  transition: background-color 110ms ease, transform 120ms ease;
+  animation: dispatch-chip-in 180ms var(--dl-ease-out);
+  transition: background-color 140ms ease, transform 140ms var(--dl-ease-out);
 }
 
 .dispatch-partner-btn:hover,
@@ -129,7 +131,7 @@
 }
 
 .dispatch-partner-btn:active {
-  transform: scale(0.96);
+  transform: scale(0.95);
 }
 
 .dispatch-bar .pp-conv-avatar {
@@ -156,11 +158,12 @@
   display: inline-flex;
   align-items: center;
   height: 30px;
-  padding: 0 4px 0 4px;
+  padding: 0 4px;
   border-radius: 999px;
   background: var(--dl-control-bg);
   border: 1px solid var(--dl-hairline);
   gap: 2px;
+  animation: dispatch-chip-in 190ms var(--dl-ease-out);
 }
 
 .dispatch-target-chip-main {
@@ -205,7 +208,7 @@
   background: transparent;
   color: var(--dl-ink-secondary);
   cursor: pointer;
-  transition: background-color 100ms ease, color 100ms ease;
+  transition: background-color 110ms ease, color 110ms ease;
 }
 
 .dispatch-target-chip-clear:hover {
@@ -256,12 +259,16 @@
   background: transparent;
   color: var(--dl-ink-secondary);
   cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--dl-ease-out);
 }
 
 .dispatch-icon-btn:hover:not(:disabled) {
   background: var(--dl-hover-bg);
   color: var(--dl-ink);
+}
+
+.dispatch-icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
 }
 
 .dispatch-icon-btn:disabled {
@@ -289,7 +296,11 @@
   background: var(--dl-control-bg);
   color: var(--dl-ink-secondary);
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease, transform 100ms ease, opacity 120ms ease;
+  transition:
+    background-color 180ms var(--dl-ease-out),
+    color 180ms var(--dl-ease-out),
+    transform 150ms var(--dl-ease-out),
+    opacity 150ms ease;
 }
 
 .dispatch-send-btn:hover:not(:disabled) {
@@ -308,7 +319,7 @@
 }
 
 .dispatch-send-btn:active:not(:disabled) {
-  transform: scale(0.95);
+  transform: scale(0.93);
 }
 
 .dispatch-send-btn:disabled {
@@ -328,6 +339,14 @@
   border-radius: 10px;
   background: var(--dl-subtle-bg);
   border: 1px solid var(--dl-hairline);
+  animation: dispatch-drawer-in 200ms var(--dl-ease-out);
+  transition: opacity 150ms ease, transform 160ms var(--dl-ease-out);
+}
+
+.dispatch-attachment-bar[data-state="closing"] {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.985);
+  pointer-events: none;
 }
 
 .dispatch-attachment-thumb {
@@ -390,7 +409,7 @@
   background: transparent;
   color: var(--dl-ink-secondary);
   cursor: pointer;
-  transition: background-color 100ms ease, color 100ms ease;
+  transition: background-color 110ms ease, color 110ms ease;
 }
 
 .dispatch-attachment-remove:hover {
@@ -398,7 +417,7 @@
   color: var(--dl-ink);
 }
 
-/* ── Partner Picker & Tools Popover List (Unified with CommandPaletteModal) ── */
+/* ── Partner Picker & Tools Popover List ───────────────────────────────────── */
 
 .dispatch-popover-list {
   flex: 1;
@@ -411,6 +430,14 @@
   gap: 2px;
   scrollbar-width: thin;
   scrollbar-color: var(--dl-hairline-strong) transparent;
+  animation: dispatch-drawer-in 200ms var(--dl-ease-out);
+  transition: opacity 150ms ease, transform 170ms var(--dl-ease-out);
+}
+
+.dispatch-popover-list[data-state="closing"] {
+  opacity: 0;
+  transform: translateY(-5px);
+  pointer-events: none;
 }
 
 .dispatch-list-heading {
@@ -428,7 +455,42 @@
   font-weight: var(--keyline-font-weight-regular);
 }
 
+.dispatch-list-items {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Single smooth sliding selection backdrop — zero double-selection conflict */
+.dispatch-list-highlight {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 0;
+  border-radius: 9px;
+  background: var(--dl-row-selected);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, height;
+  transition: opacity 120ms ease;
+}
+
+.dispatch-list-highlight[data-visible] {
+  opacity: 1;
+}
+
+.dispatch-list-highlight[data-animate] {
+  transition:
+    transform 170ms var(--dl-ease-out),
+    height 170ms var(--dl-ease-out),
+    opacity 120ms ease;
+}
+
 .dispatch-list-row {
+  position: relative;
+  z-index: 1;
   appearance: none;
   display: flex;
   align-items: center;
@@ -442,12 +504,6 @@
   color: var(--dl-ink);
   text-align: left;
   cursor: pointer;
-  transition: background-color 80ms ease;
-}
-
-.dispatch-list-row[aria-selected="true"],
-.dispatch-list-row:hover {
-  background: var(--dl-row-selected);
 }
 
 .dispatch-auto-glyph,
@@ -519,7 +575,7 @@
   color: var(--dl-ink);
 }
 
-/* ── Footer Bar (Calm Tinted Strip, Unified with CommandPaletteModal) ──────── */
+/* ── Footer Bar (Calm Tinted Strip + Smooth Sliding Mode Thumb) ────────────── */
 
 .dispatch-footer.launcher-status-bar {
   flex: none;
@@ -543,19 +599,39 @@
 }
 
 .dispatch-mode-tabs {
+  position: relative;
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   padding: 2px;
   border-radius: 8px;
   background: var(--dl-track-bg);
 }
 
+.dispatch-mode-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(50% - 2px);
+  border-radius: 6px;
+  background: var(--dl-tab-active-bg);
+  box-shadow: var(--dl-tab-active-shadow);
+  pointer-events: none;
+  will-change: transform;
+  transition: transform 220ms var(--dl-ease-out);
+}
+
+.dispatch-mode-thumb[data-mode="chat"] {
+  transform: translateX(100%);
+}
+
 .dispatch-mode-tab {
+  position: relative;
+  z-index: 1;
   appearance: none;
   height: 24px;
-  padding: 0 9px;
+  padding: 0 10px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -563,7 +639,8 @@
   font-size: 12px;
   font-weight: var(--keyline-font-weight-medium);
   cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
+  white-space: nowrap;
+  transition: color 180ms ease;
 }
 
 .dispatch-mode-tab:hover:not([aria-selected="true"]) {
@@ -571,9 +648,7 @@
 }
 
 .dispatch-mode-tab[aria-selected="true"] {
-  background: var(--dl-tab-active-bg);
   color: var(--dl-ink);
-  box-shadow: var(--dl-tab-active-shadow);
 }
 
 .dispatch-kbd {
@@ -604,6 +679,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  animation: dispatch-feedback-in 180ms var(--dl-ease-out);
 }
 
 .dispatch-feedback[data-tone="error"] {
@@ -633,7 +709,7 @@
   font-size: 11.5px;
   font-weight: var(--keyline-font-weight-medium);
   cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
 .dispatch-live-pill:hover {
@@ -669,7 +745,7 @@
   font-size: 12px;
   font-weight: var(--keyline-font-weight-medium);
   cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
 .dispatch-desk-btn:hover {
@@ -677,7 +753,58 @@
   color: var(--dl-ink);
 }
 
+/* ── Keyframes & Reduced Motion ────────────────────────────────────────────── */
+
+@keyframes dispatch-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes dispatch-chip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes dispatch-feedback-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 @keyframes dispatch-mic-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.58; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dispatch-partner-btn,
+  .dispatch-target-chip,
+  .dispatch-attachment-bar,
+  .dispatch-popover-list,
+  .dispatch-feedback,
+  .dispatch-list-highlight,
+  .dispatch-mode-thumb,
+  .dispatch-mode-tab,
+  .dispatch-send-btn,
+  .dispatch-icon-btn {
+    animation: none !important;
+    transition: none !important;
+  }
 }
