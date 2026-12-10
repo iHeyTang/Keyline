@@ -1,0 +1,280 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { AgentStore } from "./store.ts";
+import {
+  MEMORY_UPDATES_FILENAME,
+  applyCliMemoryUpdatesFile,
+  buildUnifiedMemoryPrompt,
+  providerSupportsKeylineMcp,
+} from "./unified-memory.ts";
+
+function makeTempDir(t, prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeAgent(overrides = {}) {
+  return {
+    id: "agent:demo",
+    slug: "demo",
+    name: "测试伙伴",
+    description: "测试用",
+    avatar: { kind: "preset", value: "mofli" },
+    runtimeProviderId: "rt:codex",
+    systemPrompt: "",
+    workspacePolicy: "isolated_dir",
+    skillIds: [],
+    extensionIds: [],
+    mcpPolicy: {
+      team: true,
+      artifacts: true,
+      memoryRead: true,
+      memoryWrite: true,
+      extensions: false,
+    },
+    memoryMode: "read_global_write_private",
+    maxConcurrency: 2,
+    isBuiltin: false,
+    archived: false,
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  };
+}
+
+test("buildUnifiedMemoryPrompt adapts to MCP vs non-MCP engines, memoryMode, and trustScope", () => {
+  const now = Date.now();
+  const memories = [
+    { scope: "global", key: "reply_style", value: "先说结论再展开细节", source: "user", updatedAt: now },
+    { scope: "agent:agent:demo", key: "repo_root", value: "/Users/me/superun", source: "agent:agent:demo", updatedAt: now - 10 },
+    { scope: "agent:agent:other", key: "secret_other", value: "不应泄露给其他伙伴", source: "agent:agent:other", updatedAt: now },
+    { scope: "channel:ch-1", key: "sprint", value: "本周目标 v2.4", source: "user", updatedAt: now - 20 },
+  ];
+
+  const codexProvider = { id: "rt:codex", preset: "codex", kind: "cli_process", name: "Codex CLI", command: "codex" };
+  const geminiProvider = { id: "rt:gemini", preset: "gemini", kind: "cli_process", name: "Gemini CLI", command: "gemini" };
+  const acpProvider = { id: "rt:kimi", preset: "kimi", kind: "acp_local", name: "Kimi Code CLI", command: "kimi" };
+
+  assert.equal(providerSupportsKeylineMcp(codexProvider), true);
+  assert.equal(providerSupportsKeylineMcp(acpProvider), true);
+  assert.equal(providerSupportsKeylineMcp(geminiProvider), false);
+
+  // 1. MCP-capable engine in owner session reads global + agent + channel, gets MCP instructions
+  const codexLines = buildUnifiedMemoryPrompt({
+    agent: makeAgent({ memoryMode: "shared_global" }),
+    provider: codexProvider,
+    channelId: "ch-1",
+    trustScope: "owner",
+    memories,
+    memoryUpdatesPath: "/tmp/run/memory-updates.json",
+  }).join("\n");
+  assert.match(codexLines, /\[全局共享\] reply_style: 先说结论再展开细节/);
+  assert.match(codexLines, /\[伙伴私有\] repo_root: \/Users\/me\/superun/);
+  assert.match(codexLines, /\[当前频道\] sprint: 本周目标 v2\.4/);
+  assert.doesNotMatch(codexLines, /secret_other/);
+  assert.match(codexLines, /memory_propose/);
+  assert.match(codexLines, /memory_forget/);
+  assert.doesNotMatch(codexLines, /memory-updates\.json/);
+
+  // 2. Non-MCP CLI engine gets file sync path instructions
+  const geminiLines = buildUnifiedMemoryPrompt({
+    agent: makeAgent({ memoryMode: "read_global_write_private" }),
+    provider: geminiProvider,
+    channelId: "ch-1",
+    trustScope: "owner",
+    memories,
+    memoryUpdatesPath: "/tmp/run/memory-updates.json",
+  }).join("\n");
+  assert.match(geminiLines, /memory-updates\.json/);
+  assert.match(geminiLines, /\[全局共享\] reply_style/);
+
+  // 3. private_only excludes global
+  const privateLines = buildUnifiedMemoryPrompt({
+    agent: makeAgent({ memoryMode: "private_only" }),
+    provider: codexProvider,
+    channelId: "ch-1",
+    trustScope: "owner",
+    memories,
+    memoryUpdatesPath: "/tmp/run/memory-updates.json",
+  }).join("\n");
+  assert.doesNotMatch(privateLines, /reply_style/);
+  assert.match(privateLines, /repo_root/);
+
+  // 4. untrusted_external chat excludes global AND disables write instructions
+  const untrustedLines = buildUnifiedMemoryPrompt({
+    agent: makeAgent({ memoryMode: "shared_global" }),
+    provider: codexProvider,
+    channelId: "ch-1",
+    trustScope: "untrusted_external",
+    memories,
+    memoryUpdatesPath: "/tmp/run/memory-updates.json",
+  }).join("\n");
+  assert.doesNotMatch(untrustedLines, /reply_style/);
+  assert.doesNotMatch(untrustedLines, /memory_propose/);
+  assert.match(untrustedLines, /禁止写入或修改记忆/);
+});
+
+test("applyCliMemoryUpdatesFile syncs save/forget, enforces scopes, blocks secrets, and cleans up", (t) => {
+  const dir = makeTempDir(t, "keyline-mem-sync-");
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const agentShared = makeAgent({ id: "agent:shared", memoryMode: "shared_global" });
+  const agentPrivateWrite = makeAgent({ id: "agent:priv", memoryMode: "read_global_write_private" });
+  const updatesFile = join(dir, MEMORY_UPDATES_FILENAME);
+
+  // Owner + shared_global: saves global, saves agent, rejects credential
+  writeFileSync(updatesFile, JSON.stringify([
+    { op: "save", scope: "global", key: "lang", value: "使用简体中文回复" },
+    { op: "save", scope: "agent", key: "style", value: "代码审查优先指出安全风险" },
+    { op: "save", scope: "global", key: "api_key", value: "sk-proj-1234567890abcdef1234567890" },
+  ]));
+  const res1 = applyCliMemoryUpdatesFile({
+    filePath: updatesFile,
+    agent: agentShared,
+    channelId: "ch-1",
+    trustScope: "owner",
+    store,
+  });
+  assert.deepEqual(res1, { applied: 2, forgotten: 0, rejected: 1 });
+  assert.equal(existsSync(updatesFile), false);
+
+  const list1 = store.listMemory();
+  assert.equal(list1.find((m) => m.scope === "global" && m.key === "lang")?.value, "使用简体中文回复");
+  assert.equal(list1.find((m) => m.scope === "agent:agent:shared" && m.key === "style")?.value, "代码审查优先指出安全风险");
+  assert.equal(list1.some((m) => m.key === "api_key"), false);
+
+  // read_global_write_private downgrades global save to agent scope and blocks deleting global
+  writeFileSync(updatesFile, JSON.stringify([
+    { op: "save", scope: "global", key: "habit", value: "喜欢先看 diff" },
+    { op: "forget", scope: "global", key: "lang" },
+  ]));
+  const res2 = applyCliMemoryUpdatesFile({
+    filePath: updatesFile,
+    agent: agentPrivateWrite,
+    channelId: "ch-1",
+    trustScope: "owner",
+    store,
+  });
+  assert.deepEqual(res2, { applied: 1, forgotten: 0, rejected: 1 });
+  assert.equal(store.listMemory().find((m) => m.scope === "agent:agent:priv" && m.key === "habit")?.value, "喜欢先看 diff");
+  assert.equal(store.listMemory().find((m) => m.scope === "global" && m.key === "lang")?.value, "使用简体中文回复");
+
+  // External non-owner chat cannot write or delete
+  writeFileSync(updatesFile, JSON.stringify([
+    { op: "forget", scope: "global", key: "lang" },
+  ]));
+  const res3 = applyCliMemoryUpdatesFile({
+    filePath: updatesFile,
+    agent: agentShared,
+    channelId: "ch-1",
+    trustScope: "trusted_external",
+    store,
+  });
+  assert.deepEqual(res3, { applied: 0, forgotten: 0, rejected: 1 });
+  assert.equal(existsSync(updatesFile), false);
+  assert.equal(store.listMemory().find((m) => m.scope === "global" && m.key === "lang")?.value, "使用简体中文回复");
+
+  // Owner + shared_global can forget global entry cleanly
+  writeFileSync(updatesFile, JSON.stringify([
+    { op: "forget", scope: "global", key: "lang" },
+  ]));
+  const res4 = applyCliMemoryUpdatesFile({
+    filePath: updatesFile,
+    agent: agentShared,
+    channelId: "ch-1",
+    trustScope: "owner",
+    store,
+  });
+  assert.deepEqual(res4, { applied: 0, forgotten: 1, rejected: 0 });
+  assert.equal(store.listMemory().some((m) => m.scope === "global" && m.key === "lang"), false);
+});
+
+test("LocalMcpBridge exposes memory_propose and memory_forget and enforces scopes", async (t) => {
+  const dir = makeTempDir(t, "keyline-mcp-mem-");
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const mcp = new LocalMcpBridge(store, {
+    delegateTask: () => { throw new Error("unused"); },
+    createMatter: () => { throw new Error("unused"); },
+    handoffTask: () => { throw new Error("unused"); },
+    requestApproval: async () => "approved",
+    reviewSubtask: () => { throw new Error("unused"); },
+  });
+  t.after(() => mcp.close());
+
+  const agent = makeAgent({ id: "agent:mcp-mem", memoryMode: "shared_global" });
+  const ownerIssued = await mcp.issueToken({
+    runId: "run-1",
+    channelId: "ch-1",
+    agentId: agent.id,
+    role: "leader",
+    agent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+
+  const rpc = async (token, method, params = {}) => {
+    const res = await fetch(ownerIssued.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    return await res.json();
+  };
+
+  const listed = await rpc(ownerIssued.token, "tools/list");
+  const toolNames = listed.result.tools.map((tool) => tool.name);
+  assert.ok(toolNames.includes("memory_search"));
+  assert.ok(toolNames.includes("memory_propose"));
+  assert.ok(toolNames.includes("memory_forget"));
+
+  // Propose -> search -> forget
+  const saveRes = await rpc(ownerIssued.token, "tools/call", {
+    name: "memory_propose",
+    arguments: { scope: "global", key: "preferred_editor", value: "Cursor + Keyline" },
+  });
+  assert.equal(saveRes.result.isError, undefined);
+
+  const searchRes = await rpc(ownerIssued.token, "tools/call", {
+    name: "memory_search",
+    arguments: { query: "Cursor" },
+  });
+  const searchData = JSON.parse(searchRes.result.content[0].text);
+  assert.equal(searchData.items.length, 1);
+  assert.equal(searchData.items[0].key, "preferred_editor");
+
+  const forgetRes = await rpc(ownerIssued.token, "tools/call", {
+    name: "memory_forget",
+    arguments: { scope: "global", key: "preferred_editor" },
+  });
+  const forgetData = JSON.parse(forgetRes.result.content[0].text);
+  assert.equal(forgetData.forgotten, true);
+  assert.equal(store.listMemory().some((m) => m.key === "preferred_editor"), false);
+
+  // External non-owner session does NOT get memory_propose or memory_forget
+  const extIssued = await mcp.issueToken({
+    runId: "run-2",
+    channelId: "ch-ext",
+    agentId: agent.id,
+    role: "leader",
+    agent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "trusted_external",
+  });
+  const extTools = (await rpc(extIssued.token, "tools/list")).result.tools.map((tool) => tool.name);
+  assert.ok(extTools.includes("memory_search"));
+  assert.equal(extTools.includes("memory_propose"), false);
+  assert.equal(extTools.includes("memory_forget"), false);
+});

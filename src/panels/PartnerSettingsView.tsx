@@ -1792,7 +1792,7 @@ export function PartnerSettingsView({
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-memory">记忆模式</label>
-                        <SettingsInfoTip content="控制是否读取全局偏好以及沉淀该伙伴的私有记忆。" />
+                        <SettingsInfoTip content="控制伙伴启动时读取哪些统一记忆，以及由 CLI / ACP 引擎自主提炼写入 Keyline 统一记忆库的作用域（跨引擎与跨渠道共享）。" />
                       </div>
                       <div className="pp-set-control">
                         <CapsuleSelect

@@ -1,10 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
-import type { LightBrainConfig, RuntimeKind, RuntimePreset, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import type { RuntimeKind, RuntimePreset, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { RUNTIME_ENGINE_CATALOG, type RuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
-import { SettingsGroup, SettingsRow, SettingsSwitch } from "./controls";
+import { SettingsGroup, SettingsRow } from "./controls";
 import { errorMessage } from "./Preferences";
 import "../../packages/ui/modal.css";
 import "./agent-runtime-settings.css";
@@ -40,7 +40,6 @@ function findCatalogForProvider(provider: RuntimeProviderRecord): RuntimeCatalog
 
 export default function AgentRuntimeSettings() {
   const [providers, setProviders] = useState<RuntimeProviderRecord[]>([]);
-  const [lightBrain, setLightBrain] = useState<LightBrainConfig | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -59,12 +58,8 @@ export default function AgentRuntimeSettings() {
 
   const load = useCallback(async () => {
     try {
-      const [list, lb] = await Promise.all([
-        workspaceRpc<RuntimeProviderRecord[]>("runtime_providers_list"),
-        workspaceRpc<LightBrainConfig>("workspace_light_brain_get"),
-      ]);
+      const list = await workspaceRpc<RuntimeProviderRecord[]>("runtime_providers_list");
       setProviders(list.filter((p) => p.kind !== "builtin_api"));
-      setLightBrain(lb);
       setError("");
     } catch (failure) {
       setError(errorMessage(failure));
@@ -254,35 +249,6 @@ export default function AgentRuntimeSettings() {
     }).catch(() => {});
   }
 
-  async function toggleAutomation(
-    key: "enableAutoRouting" | "enableMemoryReview" | "enableContextSummary",
-    enabled: boolean,
-  ) {
-    if (!lightBrain) return;
-    const isActive = lightBrain.mode !== "disabled";
-    const next = {
-      enableAutoRouting: isActive && lightBrain.enableAutoRouting,
-      enableMemoryReview: isActive && lightBrain.enableMemoryReview,
-      enableContextSummary: isActive && lightBrain.enableContextSummary,
-      [key]: enabled,
-    };
-    const anyEnabled = next.enableAutoRouting || next.enableMemoryReview || next.enableContextSummary;
-    setBusy(true);
-    setError("");
-    try {
-      const updated = await workspaceRpc<LightBrainConfig>("workspace_light_brain_set", {
-        ...next,
-        mode: anyEnabled ? "auto" : "disabled",
-      });
-      setLightBrain(updated);
-      setStatus("后台辅助设置已保存。");
-    } catch (failure) {
-      setError(errorMessage(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function removeProvider(id: string) {
     setBusy(true);
     setError("");
@@ -445,47 +411,6 @@ export default function AgentRuntimeSettings() {
           })}
         </div>
       </SettingsGroup>
-
-      {lightBrain && (
-        <SettingsGroup title="后台智能辅助">
-          <SettingsRow
-            label="自动分派与后台转任务"
-            htmlFor="lb-auto-routing"
-            tooltip="未指定伙伴时自动匹配负责人，并将复杂耗时请求拆为后台任务。"
-          >
-            <SettingsSwitch
-              id="lb-auto-routing"
-              checked={lightBrain.mode !== "disabled" && lightBrain.enableAutoRouting}
-              disabled={busy}
-              onChange={(e) => { void toggleAutomation("enableAutoRouting", e.target.checked); }}
-            />
-          </SettingsRow>
-          <SettingsRow
-            label="自动整理长期记忆"
-            htmlFor="lb-memory-review"
-            tooltip="每轮回复后自动提炼你的偏好与约束（纯本地 CLI 场景可关闭以减少额外调用）。"
-          >
-            <SettingsSwitch
-              id="lb-memory-review"
-              checked={lightBrain.mode !== "disabled" && lightBrain.enableMemoryReview}
-              disabled={busy}
-              onChange={(e) => { void toggleAutomation("enableMemoryReview", e.target.checked); }}
-            />
-          </SettingsRow>
-          <SettingsRow
-            label="长对话自动摘要"
-            htmlFor="lb-context-summary"
-            tooltip="对话接近上下文上限时自动压缩早期轮次。"
-          >
-            <SettingsSwitch
-              id="lb-context-summary"
-              checked={lightBrain.mode !== "disabled" && lightBrain.enableContextSummary}
-              disabled={busy}
-              onChange={(e) => { void toggleAutomation("enableContextSummary", e.target.checked); }}
-            />
-          </SettingsRow>
-        </SettingsGroup>
-      )}
 
       {status && <div className="settings-note">{status}</div>}
       {error && <div className="settings-error" role="alert">{error}</div>}
