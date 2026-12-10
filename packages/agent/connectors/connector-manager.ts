@@ -4,6 +4,7 @@ import { platformDisplayName } from "./outbound-renderer.ts";
 import { dingtalkPlugin } from "./plugins/dingtalk-plugin.ts";
 import { feishuPlugin } from "./plugins/feishu-plugin.ts";
 import { redditPlugin } from "./plugins/reddit-plugin.ts";
+import { webhookPlugin } from "./plugins/webhook-plugin.ts";
 import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts";
 import {
   MAX_HARD_GROUP_RELAY_HOPS,
@@ -133,7 +134,7 @@ export class ConnectorManager {
   constructor(deps: ConnectorManagerDeps) {
     this.store = deps.store;
     this.deps = deps;
-    const defaults: ConnectorPlugin[] = deps.plugins ?? [feishuPlugin, dingtalkPlugin, redditPlugin];
+    const defaults: ConnectorPlugin[] = deps.plugins ?? [feishuPlugin, dingtalkPlugin, redditPlugin, webhookPlugin];
     for (const plugin of defaults) {
       this.plugins.set(plugin.platform, plugin);
     }

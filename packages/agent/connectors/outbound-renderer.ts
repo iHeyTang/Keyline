@@ -85,5 +85,6 @@ export function platformDisplayName(platform: ConnectorPlatform): string {
     case "feishu": return "飞书";
     case "dingtalk": return "钉钉";
     case "reddit": return "Reddit";
+    case "webhook": return "Webhook";
   }
 }

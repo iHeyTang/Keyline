@@ -69,7 +69,7 @@ type TaskRow = Omit<BackgroundTask,
 
 type ScheduleRow = Omit<TaskSchedule,
   | "orgId" | "enabled" | "nextAt" | "channelId" | "targetAgentId" | "workflowMode" | "requireApprovalOnWrite"
-  | "playbookId" | "notifyConnectorBindingId" | "notifyExternalChatId" | "onlyNotifyOnChange"
+  | "playbookId" | "toolId" | "toolInputJson" | "notifyConnectorBindingId" | "notifyExternalChatId" | "onlyNotifyOnChange"
   | "lastResultHash" | "lastSkippedUnchangedAt"
 > & {
   orgId: string | null;
@@ -80,6 +80,8 @@ type ScheduleRow = Omit<TaskSchedule,
   workflowMode: ScheduleWorkflowMode | null;
   requireApprovalOnWrite: number | null;
   playbookId: string | null;
+  toolId: string | null;
+  toolInputJson: string | null;
   notifyConnectorBindingId: string | null;
   notifyExternalChatId: string | null;
   onlyNotifyOnChange: number | null;
@@ -93,8 +95,11 @@ type WatcherRow = {
   title: string;
   folderPath: string;
   extensionsJson: string;
+  recursive: number | null;
+  globPattern: string | null;
   promptTemplate: string;
   playbookId: string | null;
+  toolId: string | null;
   targetAgentId: string | null;
   channelId: string | null;
   notifyConnectorBindingId: string | null;
@@ -133,14 +138,16 @@ const HAS_VISIBLE_WORK = `NOT (
 const scheduleColumns = `id, org_id AS orgId, title, text, starts_at AS startsAt, time_zone AS timeZone, cadence, enabled,
   channel_id AS channelId, target_agent_id AS targetAgentId, workflow_mode AS workflowMode,
   require_approval_on_write AS requireApprovalOnWrite,
-  playbook_id AS playbookId, notify_connector_binding_id AS notifyConnectorBindingId,
+  playbook_id AS playbookId, tool_id AS toolId, tool_input_json AS toolInputJson,
+  notify_connector_binding_id AS notifyConnectorBindingId,
   notify_external_chat_id AS notifyExternalChatId, only_notify_on_change AS onlyNotifyOnChange,
   last_result_hash AS lastResultHash, last_skipped_unchanged_at AS lastSkippedUnchangedAt,
   next_at AS nextAt, created_at AS createdAt, updated_at AS updatedAt`;
 
 const watcherColumns = `id, org_id AS orgId, title, folder_path AS folderPath,
-  extensions_json AS extensionsJson, prompt_template AS promptTemplate,
-  playbook_id AS playbookId, target_agent_id AS targetAgentId, channel_id AS channelId,
+  extensions_json AS extensionsJson, recursive, glob_pattern AS globPattern,
+  prompt_template AS promptTemplate,
+  playbook_id AS playbookId, tool_id AS toolId, target_agent_id AS targetAgentId, channel_id AS channelId,
   notify_connector_binding_id AS notifyConnectorBindingId, notify_external_chat_id AS notifyExternalChatId,
   enabled, trigger_count AS triggerCount, last_triggered_at AS lastTriggeredAt,
   last_file_name AS lastFileName, created_at AS createdAt, updated_at AS updatedAt`;
@@ -202,7 +209,7 @@ function taskFromRow({
 
 function scheduleFromRow({
   orgId, enabled, nextAt, channelId, targetAgentId, workflowMode, requireApprovalOnWrite,
-  playbookId, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
+  playbookId, toolId, toolInputJson, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
   lastResultHash, lastSkippedUnchangedAt, ...schedule
 }: ScheduleRow): TaskSchedule {
   return {
@@ -214,6 +221,8 @@ function scheduleFromRow({
     ...(workflowMode ? { workflowMode } : {}),
     ...(requireApprovalOnWrite !== null ? { requireApprovalOnWrite: Boolean(requireApprovalOnWrite) } : {}),
     ...(playbookId ? { playbookId } : {}),
+    ...(toolId ? { toolId } : {}),
+    ...(toolInputJson ? { toolInputJson } : {}),
     ...(notifyConnectorBindingId ? { notifyConnectorBindingId } : {}),
     ...(notifyExternalChatId ? { notifyExternalChatId } : {}),
     ...(onlyNotifyOnChange ? { onlyNotifyOnChange: true } : {}),
@@ -230,8 +239,11 @@ function watcherFromRow(row: WatcherRow): FolderWatcher {
     title: row.title,
     folderPath: row.folderPath,
     extensions: parseStringList(row.extensionsJson),
+    ...(row.recursive ? { recursive: true } : {}),
+    ...(row.globPattern ? { globPattern: row.globPattern } : {}),
     promptTemplate: row.promptTemplate,
     ...(row.playbookId ? { playbookId: row.playbookId } : {}),
+    ...(row.toolId ? { toolId: row.toolId } : {}),
     ...(row.targetAgentId ? { targetAgentId: row.targetAgentId } : {}),
     ...(row.channelId ? { channelId: row.channelId } : {}),
     ...(row.notifyConnectorBindingId ? { notifyConnectorBindingId: row.notifyConnectorBindingId } : {}),
@@ -408,6 +420,8 @@ export class BackgroundStore {
       ["require_approval_on_write", "INTEGER NOT NULL DEFAULT 1"],
       ["org_id", "TEXT"],
       ["playbook_id", "TEXT"],
+      ["tool_id", "TEXT"],
+      ["tool_input_json", "TEXT"],
       ["notify_connector_binding_id", "TEXT"],
       ["notify_external_chat_id", "TEXT"],
       ["only_notify_on_change", "INTEGER NOT NULL DEFAULT 0"],
@@ -424,8 +438,11 @@ export class BackgroundStore {
         title TEXT NOT NULL,
         folder_path TEXT NOT NULL,
         extensions_json TEXT NOT NULL DEFAULT '[]',
+        recursive INTEGER NOT NULL DEFAULT 0,
+        glob_pattern TEXT,
         prompt_template TEXT NOT NULL,
         playbook_id TEXT,
+        tool_id TEXT,
         target_agent_id TEXT,
         channel_id TEXT,
         notify_connector_binding_id TEXT,
@@ -440,6 +457,15 @@ export class BackgroundStore {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS folder_watchers_org_idx ON folder_watchers(org_id, enabled, updated_at DESC);
     `);
+    const watcherCols = this.db.prepare("PRAGMA table_info(folder_watchers)").all();
+    const watcherV2Columns: [string, string][] = [
+      ["recursive", "INTEGER NOT NULL DEFAULT 0"],
+      ["glob_pattern", "TEXT"],
+      ["tool_id", "TEXT"],
+    ];
+    for (const [col, def] of watcherV2Columns) {
+      if (!watcherCols.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE folder_watchers ADD COLUMN ${col} ${def}`);
+    }
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS background_tasks_org_idx ON background_tasks(org_id, task_kind, updated_at DESC);
       CREATE INDEX IF NOT EXISTS background_tasks_channel_idx ON background_tasks(channel_id, status, updated_at);
@@ -1044,18 +1070,20 @@ export class BackgroundStore {
       ? (occurrences(input, at).nextAt ?? startsAt)
       : startsAt;
     const playbookId = input.playbookId?.trim() || null;
+    const toolId = input.toolId?.trim() || null;
+    const toolInputJson = input.toolInputJson?.trim() || null;
     const notifyConnectorBindingId = input.notifyConnectorBindingId?.trim() || null;
     const notifyExternalChatId = input.notifyExternalChatId?.trim() || null;
     const onlyNotifyOnChange = input.onlyNotifyOnChange === true ? 1 : 0;
     this.db.prepare(`INSERT INTO task_schedules
       (id, org_id, request_id, title, text, starts_at, time_zone, cadence, enabled, next_at,
        channel_id, target_agent_id, workflow_mode, require_approval_on_write,
-       playbook_id, notify_connector_binding_id, notify_external_chat_id, only_notify_on_change,
+       playbook_id, tool_id, tool_input_json, notify_connector_binding_id, notify_external_chat_id, only_notify_on_change,
        created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
       .run(randomUUID(), resolvedOrgId, requestId, title, text, startsAt, timeZone, cadence, initialNextAt,
         channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
-        playbookId, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange, at, at);
+        playbookId, toolId, toolInputJson, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange, at, at);
     const row = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE request_id = ?`).get(requestId) as ScheduleRow;
     return scheduleFromRow(row);
   }
@@ -1098,6 +1126,12 @@ export class BackgroundStore {
     const playbookId = input.playbookId !== undefined
       ? (input.playbookId?.trim() || null)
       : (schedule.playbookId ?? null);
+    const toolId = input.toolId !== undefined
+      ? (input.toolId?.trim() || null)
+      : (schedule.toolId ?? null);
+    const toolInputJson = input.toolInputJson !== undefined
+      ? (input.toolInputJson?.trim() || null)
+      : (schedule.toolInputJson ?? null);
     const notifyConnectorBindingId = input.notifyConnectorBindingId !== undefined
       ? (input.notifyConnectorBindingId?.trim() || null)
       : (schedule.notifyConnectorBindingId ?? null);
@@ -1109,11 +1143,11 @@ export class BackgroundStore {
       : Number(Boolean(schedule.onlyNotifyOnChange));
     this.db.prepare(`UPDATE task_schedules SET title = ?, text = ?, starts_at = ?, time_zone = ?, cadence = ?,
       channel_id = ?, target_agent_id = ?, workflow_mode = ?, require_approval_on_write = ?,
-      playbook_id = ?, notify_connector_binding_id = ?, notify_external_chat_id = ?, only_notify_on_change = ?,
+      playbook_id = ?, tool_id = ?, tool_input_json = ?, notify_connector_binding_id = ?, notify_external_chat_id = ?, only_notify_on_change = ?,
       next_at = ?, updated_at = ? WHERE id = ?`)
       .run(input.title, input.text, input.startsAt, input.timeZone, input.cadence,
         channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
-        playbookId, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
+        playbookId, toolId, toolInputJson, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
         nextAt ?? null, at, id);
     return this.schedule(id);
   }
@@ -1160,18 +1194,21 @@ export class BackgroundStore {
       .filter(Boolean)
       .map((s) => (s.startsWith(".") ? s : `.${s}`));
     this.db.prepare(`INSERT INTO folder_watchers
-      (id, org_id, title, folder_path, extensions_json, prompt_template, playbook_id,
+      (id, org_id, title, folder_path, extensions_json, recursive, glob_pattern, prompt_template, playbook_id, tool_id,
        target_agent_id, channel_id, notify_connector_binding_id, notify_external_chat_id,
        enabled, processed_files_json, trigger_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', 0, ?, ?)`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', 0, ?, ?)`)
       .run(
         id,
         input.orgId?.trim() || null,
         input.title.trim(),
         input.folderPath.trim(),
         JSON.stringify([...new Set(exts)]),
+        input.recursive ? 1 : 0,
+        input.globPattern?.trim() || null,
         (input.promptTemplate ?? "").trim(),
         input.playbookId?.trim() || null,
+        input.toolId?.trim() || null,
         input.targetAgentId?.trim() || null,
         input.channelId?.trim() || DEFAULT_CHANNEL_ID,
         input.notifyConnectorBindingId?.trim() || null,
@@ -1189,19 +1226,23 @@ export class BackgroundStore {
       .filter(Boolean)
       .map((s) => (s.startsWith(".") ? s : `.${s}`));
     const folderChanged = existing.folderPath.trim() !== input.folderPath.trim();
+    const recursiveChanged = Boolean(existing.recursive) !== Boolean(input.recursive ?? existing.recursive);
     this.db.prepare(`UPDATE folder_watchers SET
-      title = ?, folder_path = ?, extensions_json = ?, prompt_template = ?,
-      playbook_id = ?, target_agent_id = ?, channel_id = ?,
+      title = ?, folder_path = ?, extensions_json = ?, recursive = ?, glob_pattern = ?, prompt_template = ?,
+      playbook_id = ?, tool_id = ?, target_agent_id = ?, channel_id = ?,
       notify_connector_binding_id = ?, notify_external_chat_id = ?,
-      ${folderChanged ? "processed_files_json = '{}'," : ""}
+      ${folderChanged || recursiveChanged ? "processed_files_json = '{}'," : ""}
       updated_at = ?
       WHERE id = ?`)
       .run(
         input.title.trim(),
         input.folderPath.trim(),
         JSON.stringify([...new Set(exts)]),
+        input.recursive !== undefined ? (input.recursive ? 1 : 0) : (existing.recursive ? 1 : 0),
+        input.globPattern !== undefined ? (input.globPattern?.trim() || null) : (existing.globPattern ?? null),
         (input.promptTemplate ?? "").trim(),
         input.playbookId !== undefined ? (input.playbookId?.trim() || null) : (existing.playbookId ?? null),
+        input.toolId !== undefined ? (input.toolId?.trim() || null) : (existing.toolId ?? null),
         input.targetAgentId !== undefined ? (input.targetAgentId?.trim() || null) : (existing.targetAgentId ?? null),
         input.channelId?.trim() || existing.channelId || DEFAULT_CHANNEL_ID,
         input.notifyConnectorBindingId !== undefined

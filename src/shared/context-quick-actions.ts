@@ -12,7 +12,8 @@ export type InlineContextActionId =
   | "explain_image"
   | "summarize_file"
   | "to_task"
-  | `playbook:${string}`;
+  | `playbook:${string}`
+  | `microtool:${string}`;
 
 export interface InlineContextQuickAction {
   id: InlineContextActionId;
@@ -29,7 +30,7 @@ export interface InlineContextSelectionOptions {
 }
 
 const ACTION_DEFS: Record<
-  Exclude<InlineContextActionId, `playbook:${string}`>,
+  Exclude<InlineContextActionId, `playbook:${string}` | `microtool:${string}`>,
   InlineContextQuickAction
 > = {
   translate: { id: "translate", label: "译为中文", replaceable: true, kind: "inline_ai" },

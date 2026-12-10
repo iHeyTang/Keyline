@@ -8,3 +8,4 @@ export * from "./qr-onboarding.ts";
 export * from "./plugins/feishu-plugin.ts";
 export * from "./plugins/dingtalk-plugin.ts";
 export * from "./plugins/reddit-plugin.ts";
+export * from "./plugins/webhook-plugin.ts";

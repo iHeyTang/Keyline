@@ -58,6 +58,11 @@ interface ConnectorFormState {
   subreddits: string;
   keywords: string;
   pollIntervalSec: number;
+  // Webhook
+  webhookUrl: string;
+  webhookSecret: string;
+  webhookFormat: "generic" | "slack" | "discord" | "wecom";
+  webhookPollUrl: string;
   // Policies
   ownerCanonicalIds: string;
   modes: ConnectorMode[];
@@ -106,12 +111,24 @@ const PLATFORM_CATALOG: readonly ConnectorPlatformCatalogItem[] = [
     tagline: "支持免凭证 RSS 监听子版块与关键词动态，或通过 OAuth 授权交互",
     capabilities: ["子版块监听", "关键词筛选", "RSS / OAuth"],
   },
+  {
+    platform: "webhook",
+    name: "通用 Webhook",
+    category: "开放集成",
+    tagline: "推送定时汇报与监听结果到 Slack、Discord、企业微信、n8n 或任意 HTTP 服务，支持 HMAC-SHA256 签名",
+    capabilities: ["Slack / Discord / 企微", "HMAC 签名", "定时/监听直推"],
+  },
 ];
+
+const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#4F46E5"/><path d="M12 6a2.3 2.3 0 1 0 0 4.6A2.3 2.3 0 0 0 12 6Zm0 4.6v2.1m0 0-3.4 3.6m3.4-3.6 3.4 3.6M7.2 15.8a1.9 1.9 0 1 0 2.6.6m7-0.6a1.9 1.9 0 1 1-2.6.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+)}`;
 
 const PLATFORM_LOGOS: Record<ConnectorPlatform, string> = {
   feishu: feishuLogoUrl,
   dingtalk: dingtalkLogoUrl,
   reddit: redditLogoUrl,
+  webhook: WEBHOOK_LOGO_DATA_URL,
 };
 
 const REDDIT_QUICK_SUBS = ["LocalLLaMA", "MachineLearning", "ClaudeAI", "programming"] as const;
@@ -152,6 +169,7 @@ const PLATFORM_LABELS: Record<ConnectorPlatform, string> = {
   feishu: "飞书 / Lark",
   dingtalk: "钉钉",
   reddit: "Reddit",
+  webhook: "通用 Webhook",
 };
 
 const PLATFORM_SHORT: Record<"desktop" | ConnectorPlatform, string> = {
@@ -159,6 +177,7 @@ const PLATFORM_SHORT: Record<"desktop" | ConnectorPlatform, string> = {
   feishu: "飞书",
   dingtalk: "钉钉",
   reddit: "Reddit",
+  webhook: "Webhook",
 };
 
 const STATUS_META: Record<ConnectorEndpointStatus, { label: string; state: "ready" | "busy" | "warn" | "offline" }> = {
@@ -254,7 +273,9 @@ function createEmptyForm(platform: ConnectorPlatform, agentName: string): Connec
     ? `${agentName} · 飞书机器人`
     : platform === "dingtalk"
       ? `${agentName} · 钉钉机器人`
-      : `${agentName} · Reddit 监听`;
+      : platform === "webhook"
+        ? `${agentName} · Webhook 推送`
+        : `${agentName} · Reddit 监听`;
   return {
     platform,
     label: defaultLabel,
@@ -272,14 +293,18 @@ function createEmptyForm(platform: ConnectorPlatform, agentName: string): Connec
     subreddits: "LocalLLaMA",
     keywords: "",
     pollIntervalSec: 120,
+    webhookUrl: "",
+    webhookSecret: "",
+    webhookFormat: "generic",
+    webhookPollUrl: "",
     ownerCanonicalIds: "",
-    modes: platform === "reddit" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"],
+    modes: platform === "reddit" || platform === "webhook" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"],
     allowDm: true,
     dmPolicy: "open",
     groupReplyChoice: "mention_only",
     groupScope: "all",
     allowChatIds: "",
-    outboundPolicy: "require_approval",
+    outboundPolicy: platform === "webhook" ? "auto_in_allowlist" : "require_approval",
     allowInternalCollab: true,
     allowInGroupRelay: true,
     maxGroupRelayHops: 2,
@@ -311,6 +336,10 @@ function formFromRecord(record: PartnerConnectorRecord): ConnectorFormState {
     subreddits: (endpoint.config.subreddits ?? binding.scope.subreddits ?? []).join(", "),
     keywords: (binding.scope.keywords ?? endpoint.config.keywords ?? []).join(", "),
     pollIntervalSec: binding.scope.pollIntervalSec ?? endpoint.config.pollIntervalSec ?? 120,
+    webhookUrl: endpoint.config.webhookUrl ?? "",
+    webhookSecret: "",
+    webhookFormat: endpoint.config.webhookFormat ?? "generic",
+    webhookPollUrl: endpoint.config.pollUrl ?? "",
     ownerCanonicalIds: (binding.scope.ownerCanonicalIds ?? endpoint.config.ownerCanonicalIds ?? []).join(", "),
     modes: normalizeConnectorModes(binding.modes),
     allowDm: binding.scope.allowDm,
@@ -525,13 +554,16 @@ export function PartnerConnectorsSection({
       if (form.redditClientId.trim()) secrets.redditClientId = form.redditClientId.trim();
       if (form.redditClientSecret.trim()) secrets.redditClientSecret = form.redditClientSecret.trim();
       if (form.redditRefreshToken.trim()) secrets.redditRefreshToken = form.redditRefreshToken.trim();
+    } else if (form.platform === "webhook") {
+      if (form.webhookUrl.trim()) secrets.webhookUrl = form.webhookUrl.trim();
+      if (form.webhookSecret.trim()) secrets.webhookSecret = form.webhookSecret.trim();
     }
 
     const externalAppId = form.platform === "feishu"
       ? form.appId.trim()
       : form.platform === "dingtalk"
         ? form.clientId.trim()
-        : form.redditMode === "oauth"
+        : form.platform === "reddit" && form.redditMode === "oauth"
           ? form.redditClientId.trim()
           : undefined;
 
@@ -553,6 +585,12 @@ export function PartnerConnectorsSection({
           useRssFallback: form.redditMode === "rss",
           subreddits,
           keywords,
+          pollIntervalSec: form.pollIntervalSec,
+        } : {}),
+        ...(form.platform === "webhook" ? {
+          ...(form.webhookUrl.trim() ? { webhookUrl: form.webhookUrl.trim() } : {}),
+          webhookFormat: form.webhookFormat,
+          ...(form.webhookPollUrl.trim() ? { pollUrl: form.webhookPollUrl.trim() } : {}),
           pollIntervalSec: form.pollIntervalSec,
         } : {}),
         ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
@@ -795,22 +833,25 @@ export function PartnerConnectorsSection({
                       </div>
                       <span className="pp-set-desc">
                         {normalizeConnectorModes(record.binding.modes).map((m) => MODE_LABELS[m]).join(" / ")}
-                        {record.endpoint.platform !== "reddit"
+                        {record.endpoint.platform !== "reddit" && record.endpoint.platform !== "webhook"
                           ? ` · ${formatGroupPolicySummary(record.binding.scope)}`
                           : ""}
+                        {record.endpoint.platform === "webhook" && record.endpoint.config.webhookFormat
+                          ? ` · 格式：${record.endpoint.config.webhookFormat.toUpperCase()}`
+                          : ""}
                         {" · "}{OUTBOUND_POLICY_LABELS[record.binding.outboundPolicy]}
-                        {record.endpoint.platform !== "reddit" && record.binding.relayPolicy.allowInGroupRelay
+                        {record.endpoint.platform !== "reddit" && record.endpoint.platform !== "webhook" && record.binding.relayPolicy.allowInGroupRelay
                           ? ` · 同群接力 ≤ ${record.binding.relayPolicy.maxGroupRelayHops} 跳`
                           : ""}
                         {record.channelCount > 0 ? ` · ${record.channelCount} 个独立会话` : ""}
                         {record.undigestedCount > 0 ? ` · ${record.undigestedCount} 条待汇总` : ""}
                       </span>
-                      {record.binding.enabled && record.endpoint.platform !== "reddit" && record.binding.scope.groupPolicy === "disabled" && (
+                      {record.binding.enabled && record.endpoint.platform !== "reddit" && record.endpoint.platform !== "webhook" && record.binding.scope.groupPolicy === "disabled" && (
                         <span className="pp-conn-warn-text">
                           当前群聊策略为「禁用群聊」，拉入群内 @ 机器人不会触发回复，可在「配置」中开启。
                         </span>
                       )}
-                      {record.binding.enabled && record.endpoint.platform !== "reddit" && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
+                      {record.binding.enabled && record.endpoint.platform !== "reddit" && record.endpoint.platform !== "webhook" && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
                         <span className="pp-conn-warn-text">
                           当前为「仅允许白名单群」但尚未填写任何群 ID，所有群消息都会被忽略。
                         </span>
@@ -943,7 +984,9 @@ export function PartnerConnectorsSection({
                     ? "调整该连接的策略与凭证"
                     : form.platform === "reddit"
                       ? "输入子版块即可免登录订阅动态"
-                      : "手机扫码即可自动创建机器人并连接"}
+                      : form.platform === "webhook"
+                        ? "粘贴目标 Webhook URL 即可接收定时汇报与自动推送"
+                        : "手机扫码即可自动创建机器人并连接"}
                 </span>
               </div>
             </div>
@@ -1183,6 +1226,77 @@ export function PartnerConnectorsSection({
                   </>
                 )}
 
+                {form.platform === "webhook" && (
+                  <>
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="conn-wh-url">Webhook URL</label>
+                        <span className="pp-set-desc">支持 Slack / Discord / 企业微信 / n8n / 自定义 HTTP 接收地址</span>
+                      </div>
+                      <input
+                        id="conn-wh-url"
+                        type="url"
+                        className="pp-set-input pp-set-input-mono"
+                        placeholder="https://hooks.slack.com/services/..."
+                        value={form.webhookUrl}
+                        onChange={(e) => setForm((prev) => ({ ...prev, webhookUrl: e.target.value }))}
+                      />
+                    </div>
+                    <div className="pp-set-row">
+                      <label className="pp-set-label" htmlFor="conn-wh-format">消息载荷格式</label>
+                      <CapsuleSelect
+                        id="conn-wh-format"
+                        className="pp-set-select"
+                        variant="compact"
+                        selectedLabel={
+                          form.webhookFormat === "slack" ? "Slack Incoming Webhook"
+                            : form.webhookFormat === "discord" ? "Discord Webhook"
+                              : form.webhookFormat === "wecom" ? "企业微信群机器人"
+                                : "通用 JSON（n8n / 自建）"
+                        }
+                        value={form.webhookFormat}
+                        onChange={(e) => setForm((prev) => ({
+                          ...prev,
+                          webhookFormat: e.target.value as ConnectorFormState["webhookFormat"],
+                        }))}
+                      >
+                        <option value="generic">通用 JSON（n8n / 自建）</option>
+                        <option value="slack">Slack Incoming Webhook</option>
+                        <option value="discord">Discord Webhook</option>
+                        <option value="wecom">企业微信群机器人</option>
+                      </CapsuleSelect>
+                    </div>
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="conn-wh-secret">签名密钥（可选）</label>
+                        <span className="pp-set-desc">填写后请求头自动附加 X-Keyline-Signature (HMAC-SHA256)，加密存入系统钥匙串</span>
+                      </div>
+                      <input
+                        id="conn-wh-secret"
+                        type="password"
+                        className="pp-set-input pp-set-input-mono"
+                        placeholder={form.hasExistingSecret ? "已保存在系统钥匙串（留空不变）" : "留空不签名"}
+                        value={form.webhookSecret}
+                        onChange={(e) => setForm((prev) => ({ ...prev, webhookSecret: e.target.value }))}
+                      />
+                    </div>
+                    <div className="pp-set-row">
+                      <div className="pp-set-copy">
+                        <label className="pp-set-label" htmlFor="conn-wh-poll">可选订阅源 URL（JSON 列表）</label>
+                        <span className="pp-set-desc">留空仅作推送通道；填写后按轮询间隔自动拉取外部动态</span>
+                      </div>
+                      <input
+                        id="conn-wh-poll"
+                        type="url"
+                        className="pp-set-input pp-set-input-mono"
+                        placeholder="可选，例如 https://example.com/feed.json"
+                        value={form.webhookPollUrl}
+                        onChange={(e) => setForm((prev) => ({ ...prev, webhookPollUrl: e.target.value }))}
+                      />
+                    </div>
+                  </>
+                )}
+
                 {form.platform === "reddit" && (
                   <>
                     {form.bindingId && (
@@ -1307,7 +1421,7 @@ export function PartnerConnectorsSection({
                         ))}
                       </div>
                     </div>
-                    {form.platform !== "reddit" && (
+                    {form.platform !== "reddit" && form.platform !== "webhook" && (
                       <>
                         <div className="pp-set-row">
                           <div className="pp-set-copy">
@@ -1458,7 +1572,7 @@ export function PartnerConnectorsSection({
                             ))}
                           </div>
                         </div>
-                        {form.platform !== "reddit" && (
+                        {form.platform !== "reddit" && form.platform !== "webhook" && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <label className="pp-set-label" htmlFor="conn-group-policy-adv">群聊回复</label>
@@ -1502,7 +1616,7 @@ export function PartnerConnectorsSection({
                       </>
                     )}
 
-                    {form.platform !== "reddit" && (
+                    {form.platform !== "reddit" && form.platform !== "webhook" && (
                       <>
                         {form.groupReplyChoice !== "disabled" && (
                           <div className="pp-set-row">
@@ -1614,7 +1728,7 @@ export function PartnerConnectorsSection({
                       />
                     </div>
 
-                    {form.platform === "reddit" && (
+                    {(form.platform === "reddit" || (form.platform === "webhook" && Boolean(form.webhookPollUrl.trim()))) && (
                       <div className="pp-set-row">
                         <label className="pp-set-label" htmlFor="conn-poll-sec">轮询间隔（秒）</label>
                         <input

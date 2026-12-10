@@ -632,3 +632,117 @@ export async function testMicroToolDraft(options: {
 export function buildMicroToolPreviewUrl(packageDir: string, viewRelativePath: string): string {
   return pathToFileURL(join(packageDir, viewRelativePath)).href;
 }
+
+export interface KltoolBundleV1 {
+  format: "keyline.kltool.v1";
+  exportedAt: string;
+  manifest: MicroToolManifest;
+  files: Record<string, string>;
+}
+
+const MAX_VIEW_HTML_BYTES = 512 * 1024;
+
+export function readMicroToolViewHtml(tool: ToolRegistryRecord): string | undefined {
+  if (!tool.packageDir || !existsSync(tool.packageDir)) return undefined;
+  try {
+    const manifest = readMicroToolManifest(tool.packageDir);
+    if (!manifest.view) return undefined;
+    const viewPath = join(tool.packageDir, manifest.view);
+    if (!existsSync(viewPath)) return undefined;
+    const st = lstatSync(viewPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_VIEW_HTML_BYTES) return undefined;
+    return readFileSync(viewPath, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+export function exportMicroToolPackage(tool: ToolRegistryRecord): { filename: string; bundle: KltoolBundleV1; json: string } {
+  if (!tool.packageDir || !existsSync(tool.packageDir)) {
+    throw new Error(`微工具「${tool.title}」没有可导出的本地包目录。`);
+  }
+  const resolvedDir = realpathSync(tool.packageDir);
+  inspectPackageDirectory(resolvedDir);
+  const manifest = readMicroToolManifest(resolvedDir);
+  const files: Record<string, string> = {};
+  const collect = (dir: string, prefix: string, depth: number) => {
+    if (depth > MAX_PACKAGE_DEPTH) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === ".DS_Store" || entry.name === MICRO_TOOL_MANIFEST_FILE) continue;
+      const full = join(dir, entry.name);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (st.isDirectory()) {
+        collect(full, rel, depth + 1);
+      } else if (st.isFile() && safeRelativePath(rel) && st.size <= 512 * 1024) {
+        files[rel] = readFileSync(full, "utf8");
+      }
+    }
+  };
+  collect(resolvedDir, "", 0);
+  const bundle: KltoolBundleV1 = {
+    format: "keyline.kltool.v1",
+    exportedAt: new Date().toISOString(),
+    manifest,
+    files,
+  };
+  return {
+    filename: `${manifest.slug}.kltool.json`,
+    bundle,
+    json: JSON.stringify(bundle, null, 2),
+  };
+}
+
+export function importMicroToolBundleJson(
+  rawJson: string,
+  rootToolsDir: string,
+  sourceKind: "community_package" | "agent_authored" = "community_package",
+  authorAgentId?: string,
+): ToolRegistryInput {
+  if (!rawJson || rawJson.length > MAX_PACKAGE_BYTES) {
+    throw new Error("导入的 .kltool 文件为空或超出大小限制。");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error("导入内容不是合法的 JSON（.kltool）格式。");
+  }
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.manifest) || !isPlainObject(parsed.files)) {
+    throw new Error(".kltool 包格式无效：缺少 manifest 或 files 字段。");
+  }
+  const manifest = validateMicroToolManifest(parsed.manifest);
+  const rawFiles = parsed.files as Record<string, unknown>;
+  const fileEntries = Object.entries(rawFiles);
+  if (fileEntries.length === 0 || fileEntries.length > MAX_PACKAGE_FILES) {
+    throw new Error(".kltool 包文件数量无效。");
+  }
+  if (typeof rawFiles[manifest.entry] !== "string") {
+    throw new Error(`.kltool 包缺少入口脚本：${manifest.entry}`);
+  }
+
+  const stagingDir = mkdtempSync(join(tmpdir(), "keyline-kltool-import-"));
+  try {
+    writeFileSync(join(stagingDir, MICRO_TOOL_MANIFEST_FILE), JSON.stringify(manifest, null, 2), "utf8");
+    let totalBytes = 0;
+    for (const [relPath, content] of fileEntries) {
+      if (!safeRelativePath(relPath) || typeof content !== "string") {
+        throw new Error(`安全校验失败：非法包内文件路径 ${relPath}`);
+      }
+      totalBytes += Buffer.byteLength(content, "utf8");
+      if (totalBytes > MAX_PACKAGE_BYTES) {
+        throw new Error(".kltool 包内容超出 8 MiB 上限。");
+      }
+      const targetPath = resolve(stagingDir, relPath);
+      if (!targetPath.startsWith(resolve(stagingDir) + sep)) {
+        throw new Error(`安全校验失败：路径越界 ${relPath}`);
+      }
+      mkdirSync(dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, content, "utf8");
+    }
+    return importMicroToolPackage(stagingDir, rootToolsDir, sourceKind, authorAgentId);
+  } finally {
+    try { rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}

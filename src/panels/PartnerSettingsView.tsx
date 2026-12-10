@@ -624,6 +624,46 @@ export function PartnerSettingsView({
   const [mcpSaving, setMcpSaving] = useState(false);
   const [mcpModalError, setMcpModalError] = useState<string | null>(null);
 
+  // Inline Partner Sandbox Quick-Test (isolated readonly test without writing chat or memory)
+  const [sandboxPrompt, setSandboxPrompt] = useState("");
+  const [sandboxRunning, setSandboxRunning] = useState(false);
+  const [sandboxResult, setSandboxResult] = useState<{
+    output: string;
+    durationMs: number;
+    providerLabel: string;
+    model: string;
+  } | null>(null);
+  const [sandboxError, setSandboxError] = useState<string | null>(null);
+
+  const handleRunPartnerSandboxTest = async () => {
+    const clean = sandboxPrompt.trim();
+    if (!clean || sandboxRunning) return;
+    setSandboxRunning(true);
+    setSandboxError(null);
+    setSandboxResult(null);
+    try {
+      const res = await workspaceRpc<{
+        output: string;
+        durationMs: number;
+        providerLabel: string;
+        model: string;
+      }>("partner_sandbox_test", {
+        ...(selectedAgent?.id ? { agentId: selectedAgent.id } : {}),
+        name: draft.name.trim() || selectedAgent?.name || "沙盒伙伴",
+        roleTitle: draft.roleTitle.trim(),
+        systemPrompt: draft.systemPrompt,
+        runtimeProviderId: draft.providerId,
+        ...(draft.cliModel.trim() ? { runtimeModel: draft.cliModel.trim() } : {}),
+        prompt: clean,
+      });
+      setSandboxResult(res);
+    } catch (err) {
+      setSandboxError(typeof err === "string" ? err : err instanceof Error ? err.message : "沙盒试跑失败。");
+    } finally {
+      setSandboxRunning(false);
+    }
+  };
+
   const selectedAgent = useMemo(
     () => (creating ? undefined : agents.find((a) => a.id === selectedId) ?? agents[0]),
     [agents, creating, selectedId],
@@ -1694,18 +1734,81 @@ export function PartnerSettingsView({
 
               {/* Section 3: 专属角色提示词 */}
               {activeSection === "prompt" && (
-                <div className="pp-set-section">
-                  <div className="pp-set-card pp-set-card-editor">
-                    <textarea
-                      id="partner-prompt"
-                      className="pp-set-prompt"
-                      rows={14}
-                      value={draft.systemPrompt}
-                      placeholder="定义这位伙伴的身份、沟通风格与执行原则…"
-                      onChange={(e) => setDraft((prev) => ({ ...prev, systemPrompt: e.target.value }))}
-                    />
+                <>
+                  <div className="pp-set-section">
+                    <div className="pp-set-card pp-set-card-editor">
+                      <textarea
+                        id="partner-prompt"
+                        className="pp-set-prompt"
+                        rows={12}
+                        value={draft.systemPrompt}
+                        placeholder="定义这位伙伴的身份、沟通风格与执行原则…"
+                        onChange={(e) => setDraft((prev) => ({ ...prev, systemPrompt: e.target.value }))}
+                      />
+                    </div>
                   </div>
-                </div>
+
+                  <div className="pp-set-section">
+                    <div className="pp-set-section-head">
+                      <h3>沙盒试跑</h3>
+                      <span className="pp-set-hint">用当前未保存的设定在只读临时目录中试答，不污染会话与记忆</span>
+                    </div>
+                    <div className="pp-set-card">
+                      <div className="pp-set-row pp-set-row-stack">
+                        <textarea
+                          className="pp-schema-textarea"
+                          rows={2}
+                          value={sandboxPrompt}
+                          placeholder="输入一句测试问题，例如：用 3 句话说明你的工作原则并帮我审视一段需求…"
+                          onChange={(e) => setSandboxPrompt(e.target.value)}
+                          onKeyDown={(e) => {
+                            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                              e.preventDefault();
+                              void handleRunPartnerSandboxTest();
+                            }
+                          }}
+                        />
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                          <span className="pp-set-hint">
+                            当前测试引擎：{selectedProvider?.name ?? "未选择"}
+                            {draft.cliModel.trim() ? ` · ${draft.cliModel.trim()}` : ""}
+                          </span>
+                          <Button
+                            variant="glass"
+                            size="small"
+                            disabled={sandboxRunning || !sandboxPrompt.trim() || !selectedProvider?.available}
+                            onClick={() => { void handleRunPartnerSandboxTest(); }}
+                          >
+                            {sandboxRunning ? "沙盒试跑中…" : "沙盒试跑"}
+                          </Button>
+                        </div>
+                        {sandboxError && (
+                          <div className="pp-cwd-error" role="alert">{sandboxError}</div>
+                        )}
+                        {sandboxResult && (
+                          <div
+                            style={{
+                              padding: "10px 12px",
+                              borderRadius: 10,
+                              background: "var(--pp-surface-subtle, rgba(128,128,128,0.08))",
+                              border: "1px solid var(--keyline-border, rgba(128,128,128,0.16))",
+                              fontSize: 13,
+                              lineHeight: 1.6,
+                              whiteSpace: "pre-wrap",
+                              maxHeight: 240,
+                              overflow: "auto",
+                            }}
+                          >
+                            <div className="pp-set-hint" style={{ marginBottom: 6 }}>
+                              ✓ {sandboxResult.providerLabel}{sandboxResult.model ? ` · ${sandboxResult.model}` : ""} · {(sandboxResult.durationMs / 1000).toFixed(1)}s（沙盒隔离）
+                            </div>
+                            {sandboxResult.output}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </>
               )}
 
               {/* Section 4: 技能（Skills） */}

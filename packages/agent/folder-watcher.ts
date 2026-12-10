@@ -1,12 +1,13 @@
 import { existsSync, lstatSync, readdirSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import type { FolderWatcher } from "./protocol.ts";
 
 export interface DetectedWatcherFile {
   watcher: FolderWatcher;
   filePath: string;
   fileName: string;
+  relativePath: string;
   size: number;
   mtimeMs: number;
   signature: string;
@@ -14,6 +15,9 @@ export interface DetectedWatcherFile {
 
 const IGNORED_PREFIXES = [".", "~$"];
 const IGNORED_SUFFIXES = [".tmp", ".part", ".crdownload", ".download", ".partial"];
+const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "target", ".worktrees", ".next", "__pycache__"]);
+const MAX_RECURSIVE_DEPTH = 6;
+const MAX_SCAN_FILES = 2_000;
 const DEBOUNCE_MS = 1_400;
 const POLL_INTERVAL_MS = 12_000;
 
@@ -27,8 +31,10 @@ export function expandWatchFolderPath(raw: string): string {
 
 export function shouldIgnoreWatchFileName(name: string): boolean {
   if (!name || name === ".DS_Store") return true;
-  if (IGNORED_PREFIXES.some((p) => name.startsWith(p))) return true;
-  const lower = name.toLowerCase();
+  const base = basename(name);
+  if (!base || base === ".DS_Store") return true;
+  if (IGNORED_PREFIXES.some((p) => base.startsWith(p))) return true;
+  const lower = base.toLowerCase();
   return IGNORED_SUFFIXES.some((s) => lower.endsWith(s));
 }
 
@@ -41,6 +47,75 @@ export function matchesWatcherExtensions(fileName: string, extensions: readonly 
     if (!clean) return false;
     return (clean.startsWith(".") ? clean : `.${clean}`) === ext;
   });
+}
+
+function globToRegExp(pattern: string): RegExp {
+  let out = "^";
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        i += 1;
+        if (pattern[i + 1] === "/") {
+          i += 1;
+          out += "(?:.*/)?";
+        } else {
+          out += ".*";
+        }
+      } else {
+        out += "[^/]*";
+      }
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+  out += "$";
+  return new RegExp(out, "i");
+}
+
+export function matchesWatcherGlob(relativePath: string, fileName: string, globPattern?: string): boolean {
+  const raw = globPattern?.trim();
+  if (!raw) return true;
+  const normalizedRel = relativePath.replace(/\\/g, "/");
+  const patterns = raw.split(/[,，\n]+/).map((p) => p.trim()).filter(Boolean);
+  if (patterns.length === 0) return true;
+  return patterns.some((pat) => {
+    const re = globToRegExp(pat.replace(/\\/g, "/"));
+    return re.test(normalizedRel) || (!pat.includes("/") && re.test(fileName));
+  });
+}
+
+function collectWatchCandidateRelPaths(rootDir: string, recursive: boolean): string[] {
+  const results: string[] = [];
+  const walk = (currentDir: string, prefix: string, depth: number) => {
+    if (results.length >= MAX_SCAN_FILES) return;
+    let entries;
+    try {
+      entries = readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (results.length >= MAX_SCAN_FILES) return;
+      const name = entry.name;
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (!recursive || depth >= MAX_RECURSIVE_DEPTH) continue;
+        if (name.startsWith(".") || IGNORED_DIRS.has(name)) continue;
+        const nextPrefix = prefix ? `${prefix}/${name}` : name;
+        walk(join(currentDir, name), nextPrefix, depth + 1);
+      } else if (entry.isFile()) {
+        if (shouldIgnoreWatchFileName(name)) continue;
+        results.push(prefix ? `${prefix}/${name}` : name);
+      }
+    }
+  };
+  walk(rootDir, "", 0);
+  return results;
 }
 
 export class FolderWatcherService {
@@ -101,15 +176,27 @@ export class FolderWatcherService {
       }
 
       if (!this.fsWatchers.has(watcher.id)) {
-        try {
-          const handle = watch(dir, { persistent: false }, (_eventType, fileName) => {
+        const attachWatch = (useRecursive: boolean) => watch(
+          dir,
+          { persistent: false, ...(useRecursive ? { recursive: true } : {}) },
+          (_eventType, fileName) => {
             if (this.closed) return;
             if (typeof fileName === "string" && fileName) {
-              this.scheduleInspect(watcher.id, dir, fileName);
+              const normalizedRel = fileName.replace(/\\/g, "/");
+              if (!watcher.recursive && normalizedRel.includes("/")) return;
+              this.scheduleInspect(watcher.id, dir, normalizedRel);
             } else {
               this.scanSingle(watcher, false);
             }
-          });
+          },
+        );
+        try {
+          let handle: FSWatcher;
+          try {
+            handle = attachWatch(Boolean(watcher.recursive));
+          } catch {
+            handle = attachWatch(false);
+          }
           handle.on("error", () => {
             try { handle.close(); } catch { /* ignore */ }
             this.fsWatchers.delete(watcher.id);
@@ -131,26 +218,27 @@ export class FolderWatcherService {
 
   private seedDirectory(watcher: FolderWatcher, dir: string) {
     try {
-      const entries = readdirSync(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isFile() || shouldIgnoreWatchFileName(entry.name)) continue;
-        if (!matchesWatcherExtensions(entry.name, watcher.extensions)) continue;
-        const full = join(dir, entry.name);
+      const relPaths = collectWatchCandidateRelPaths(dir, Boolean(watcher.recursive));
+      for (const relPath of relPaths) {
+        const fileName = basename(relPath);
+        if (!matchesWatcherExtensions(fileName, watcher.extensions)) continue;
+        if (!matchesWatcherGlob(relPath, fileName, watcher.globPattern)) continue;
+        const full = join(dir, relPath);
         try {
           const st = lstatSync(full);
           if (st.isSymbolicLink() || !st.isFile()) continue;
-          const sig = `${entry.name}:${st.size}:${Math.floor(st.mtimeMs)}`;
+          const sig = `${relPath}:${st.size}:${Math.floor(st.mtimeMs)}`;
           if (!this.isProcessed(watcher.id, sig)) {
-            this.markProcessed(watcher.id, sig, entry.name, false);
+            this.markProcessed(watcher.id, sig, relPath, false);
           }
         } catch { /* ignore */ }
       }
     } catch { /* ignore */ }
   }
 
-  private scheduleInspect(watcherId: string, dir: string, fileName: string) {
-    if (shouldIgnoreWatchFileName(fileName)) return;
-    const key = `${watcherId}:${fileName}`;
+  private scheduleInspect(watcherId: string, dir: string, relPath: string) {
+    if (shouldIgnoreWatchFileName(relPath)) return;
+    const key = `${watcherId}:${relPath}`;
     const existing = this.pendingTimers.get(key);
     if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
@@ -158,7 +246,7 @@ export class FolderWatcherService {
       if (this.closed) return;
       const watcher = this.listEnabled().find((w) => w.id === watcherId);
       if (!watcher) return;
-      this.inspectFile(watcher, dir, fileName);
+      this.inspectFile(watcher, dir, relPath);
     }, DEBOUNCE_MS);
     timer.unref?.();
     this.pendingTimers.set(key, timer);
@@ -173,16 +261,15 @@ export class FolderWatcherService {
   private scanSingle(watcher: FolderWatcher, seedOnly: boolean): number {
     const dir = expandWatchFolderPath(watcher.folderPath);
     if (!dir || !existsSync(dir)) return 0;
+    if (seedOnly) {
+      this.seedDirectory(watcher, dir);
+      return 0;
+    }
     let triggered = 0;
     try {
-      const entries = readdirSync(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isFile() || shouldIgnoreWatchFileName(entry.name)) continue;
-        if (seedOnly) {
-          this.seedDirectory(watcher, dir);
-          return 0;
-        }
-        if (this.inspectFile(watcher, dir, entry.name)) {
+      const relPaths = collectWatchCandidateRelPaths(dir, Boolean(watcher.recursive));
+      for (const relPath of relPaths) {
+        if (this.inspectFile(watcher, dir, relPath)) {
           triggered += 1;
         }
       }
@@ -190,20 +277,28 @@ export class FolderWatcherService {
     return triggered;
   }
 
-  private inspectFile(watcher: FolderWatcher, dir: string, fileName: string): boolean {
+  private inspectFile(watcher: FolderWatcher, dir: string, relPath: string): boolean {
+    const normalizedRel = relPath.replace(/\\/g, "/");
+    const segments = normalizedRel.split("/");
+    if (segments.some((seg) => !seg || seg === "." || seg === ".." || IGNORED_DIRS.has(seg) || seg.startsWith("."))) {
+      return false;
+    }
+    const fileName = basename(normalizedRel);
     if (shouldIgnoreWatchFileName(fileName)) return false;
     if (!matchesWatcherExtensions(fileName, watcher.extensions)) return false;
-    const filePath = join(dir, fileName);
+    if (!matchesWatcherGlob(normalizedRel, fileName, watcher.globPattern)) return false;
+    const filePath = join(dir, normalizedRel);
     try {
       const st = lstatSync(filePath);
       if (st.isSymbolicLink() || !st.isFile() || st.size === 0) return false;
-      const signature = `${fileName}:${st.size}:${Math.floor(st.mtimeMs)}`;
+      const signature = `${normalizedRel}:${st.size}:${Math.floor(st.mtimeMs)}`;
       if (this.isProcessed(watcher.id, signature)) return false;
-      this.markProcessed(watcher.id, signature, fileName, true);
+      this.markProcessed(watcher.id, signature, normalizedRel, true);
       this.onNewFile({
         watcher,
         filePath,
         fileName,
+        relativePath: normalizedRel,
         size: st.size,
         mtimeMs: st.mtimeMs,
         signature,

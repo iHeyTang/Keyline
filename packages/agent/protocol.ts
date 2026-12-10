@@ -156,6 +156,7 @@ export interface ToolRunResult {
   actor: "human" | "agent";
   output: unknown;
   artifacts: (Artifact & { previewLink?: string })[];
+  viewHtml?: string;
   durationMs: number;
 }
 
@@ -1347,6 +1348,8 @@ export interface TaskScheduleInput {
   workflowMode?: ScheduleWorkflowMode;
   requireApprovalOnWrite?: boolean;
   playbookId?: string;
+  toolId?: string;
+  toolInputJson?: string;
   notifyConnectorBindingId?: string;
   notifyExternalChatId?: string;
   onlyNotifyOnChange?: boolean;
@@ -1367,8 +1370,11 @@ export interface FolderWatcherInput {
   title: string;
   folderPath: string;
   extensions?: string[];
+  recursive?: boolean;
+  globPattern?: string;
   promptTemplate: string;
   playbookId?: string;
+  toolId?: string;
   targetAgentId?: string;
   channelId?: string;
   notifyConnectorBindingId?: string;

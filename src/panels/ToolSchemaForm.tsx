@@ -10,6 +10,7 @@ import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview"
 export interface ToolExecutionDisplayResult {
   output: unknown;
   artifacts?: (Artifact & { previewLink?: string })[];
+  viewHtml?: string;
   durationMs?: number;
 }
 
@@ -292,11 +293,28 @@ export function ToolSchemaForm({
             )}
           </div>
 
+          {result.viewHtml && (
+            <iframe
+              sandbox=""
+              srcDoc={result.viewHtml}
+              title="微工具视图预览"
+              style={{
+                width: "100%",
+                minHeight: 220,
+                maxHeight: 360,
+                border: "1px solid var(--keyline-border, rgba(128,128,128,0.22))",
+                borderRadius: 10,
+                background: "#fff",
+                marginBottom: 8,
+              }}
+            />
+          )}
+
           {formattedOutput && formattedOutput.kind !== "empty" ? (
             <pre className="pp-tool-output-pre">{formattedOutput.text}</pre>
-          ) : (
+          ) : !result.viewHtml ? (
             <div className="pp-empty-note" style={{ padding: "8px 0" }}>执行完成（无文本输出）。</div>
-          )}
+          ) : null}
 
           {result.artifacts && result.artifacts.length > 0 && (
             <div className="pp-tool-artifacts">

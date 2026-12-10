@@ -32,6 +32,12 @@ import {
   playbookSlashLabel,
 } from "../../packages/agent/composer-commands.ts";
 import { getClipboardImage } from "../shared/clipboard-image";
+import {
+  inspectClipboardPreview,
+  type ClipboardPreview,
+  type ClipboardQuickSuggestion,
+} from "../shared/quick-tools";
+import { syncBuiltinExtensionsToToolRegistry } from "../shared/sync-builtin-tools";
 import { loadRegisteredExtensions, matchExtensionInput, openExtensionWithInput } from "../extensions/registry";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
@@ -240,6 +246,9 @@ export function Launcher() {
   } | null>(null);
   const [quickPeek, setQuickPeek] = useState<QuickPeekState | null>(null);
   const [peekContentHeight, setPeekContentHeight] = useState(0);
+  const [clipboardPreview, setClipboardPreview] = useState<ClipboardPreview | null>(null);
+  const [dismissedClipboardSeq, setDismissedClipboardSeq] = useState<number | null>(null);
+  const [instantCopied, setInstantCopied] = useState(false);
   const [footerRevealedByTab, setFooterRevealedByTab] = useState(false);
   const [resumeSyncNonce, setResumeSyncNonce] = useState(0);
   const [pendingPlaybookVars, setPendingPlaybookVars] = useState<{
@@ -351,6 +360,13 @@ export function Launcher() {
         args: {},
       });
       setOverview(next);
+      if (!(next.tools ?? []).some((t) => t.sourceKind === "builtin")) {
+        void syncBuiltinExtensionsToToolRegistry().then((synced) => {
+          if (synced?.length) {
+            setOverview((prev) => (prev ? { ...prev, tools: synced } : prev));
+          }
+        });
+      }
     } catch { /* non-fatal */ }
   }, []);
 
@@ -448,8 +464,16 @@ export function Launcher() {
       setPlaybookIdx(0);
       setToolIdx(-1);
       setFeedback(null);
+      setInstantCopied(false);
       setBusy(false);
       void refreshOverview();
+      void invoke<ClipboardPreview>("launcher_clipboard_preview")
+        .then((preview) => {
+          if (mounted) setClipboardPreview(preview ?? null);
+        })
+        .catch(() => {
+          if (mounted) setClipboardPreview(null);
+        });
       consumePendingScreenshot();
       requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     };
@@ -662,6 +686,51 @@ export function Launcher() {
 
   const toolsStripOpen = !pickerOpen && !playbooksDrawerOpen && toolMatches.length > 0;
 
+  // 0-Token Instant Local Layer: instant math / timestamp / color / JSON on typed input OR clipboard preview when empty
+  const instantLocalResult = useMemo<{ source: "typed" | "clipboard"; item: ClipboardQuickSuggestion } | null>(() => {
+    if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || quickPeek || attachments.length > 0) {
+      return null;
+    }
+    const clean = text.trim();
+    if (clean) {
+      if (clean.startsWith("@") || clean.startsWith("/")) return null;
+      const hit = inspectClipboardPreview({ sequence: 0, kind: "text", text: clean });
+      if (hit && (hit.kind === "math" || hit.kind === "timestamp" || hit.kind === "color" || hit.kind === "json") && hit.copyText) {
+        return { source: "typed", item: hit };
+      }
+      return null;
+    }
+    if (clipboardPreview && clipboardPreview.sequence !== dismissedClipboardSeq) {
+      const hit = inspectClipboardPreview(clipboardPreview);
+      if (hit && (hit.kind === "math" || hit.kind === "timestamp" || hit.kind === "color" || hit.kind === "json") && hit.copyText) {
+        return { source: "clipboard", item: hit };
+      }
+    }
+    return null;
+  }, [
+    attachments.length,
+    clipboardPreview,
+    dismissedClipboardSeq,
+    pendingPlaybookVars,
+    pickerOpen,
+    playbooksDrawerOpen,
+    quickPeek,
+    text,
+  ]);
+
+  const handleCopyInstantResult = useCallback(async () => {
+    const copyText = instantLocalResult?.item.copyText;
+    if (!copyText) return;
+    try {
+      await invoke("copy_text", { text: copyText });
+    } catch {
+      try { await navigator.clipboard.writeText(copyText); } catch { /* ignore */ }
+    }
+    setInstantCopied(true);
+    setFeedback({ tone: "ok", text: `已复制：${copyText.slice(0, 48)}` });
+    window.setTimeout(() => setInstantCopied(false), 1400);
+  }, [instantLocalResult]);
+
   // Zero-typing chips for screenshot / image / dropped files
   const attachmentChips = useMemo<QuickChipSpec[]>(() => {
     if (attachments.length === 0 || quickPeek || pendingPlaybookVars) return [];
@@ -755,7 +824,8 @@ export function Launcher() {
       : singleImageAttachment
         ? (quickPeek ? 36 : SINGLE_IMAGE_EXTRA_HEIGHT)
         : (quickPeek ? 40 : MULTI_FILES_EXTRA_HEIGHT);
-    const baseHeight = COMPACT_HEIGHT + attachExtra;
+    const instantExtra = instantLocalResult ? 44 : 0;
+    const baseHeight = COMPACT_HEIGHT + attachExtra + instantExtra;
     let targetHeight = baseHeight;
     if (pendingPlaybookVars) {
       targetHeight = Math.min(
@@ -804,6 +874,7 @@ export function Launcher() {
   }, [
     attachments.length,
     feedback,
+    instantLocalResult,
     isCleanScreenshotMode,
     mentionOptions.length,
     peekContentHeight,
@@ -1697,6 +1768,83 @@ export function Launcher() {
           </button>
         </div>
       </div>
+
+      {/* 0-Token Instant Local Result Strip (Math / Timestamp / Color / JSON / Clipboard) */}
+      {instantLocalResult && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            padding: "6px 14px",
+            borderTop: "1px solid var(--keyline-border, rgba(128,128,128,0.14))",
+            background: "rgba(99, 102, 241, 0.06)",
+            fontSize: 12,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
+            <span
+              style={{
+                flexShrink: 0,
+                padding: "1px 6px",
+                borderRadius: 999,
+                fontSize: 10.5,
+                fontWeight: 600,
+                background: "rgba(99, 102, 241, 0.16)",
+                color: "var(--keyline-accent, #6366f1)",
+              }}
+            >
+              {instantLocalResult.source === "clipboard" ? `剪贴板 · ${instantLocalResult.item.badge}` : `0 Token · ${instantLocalResult.item.badge}`}
+            </span>
+            {instantLocalResult.item.swatch && (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 14,
+                  height: 14,
+                  borderRadius: 4,
+                  flexShrink: 0,
+                  background: instantLocalResult.item.swatch,
+                  border: "1px solid rgba(128,128,128,0.35)",
+                }}
+              />
+            )}
+            <span
+              style={{
+                fontWeight: 600,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+              title={instantLocalResult.item.title}
+            >
+              {instantLocalResult.item.title}
+            </span>
+          </div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="dispatch-zero-chip"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { void handleCopyInstantResult(); }}
+            >
+              {instantCopied ? "✓ 已复制" : (instantLocalResult.item.copyLabel || "复制结果")}
+            </button>
+            {instantLocalResult.source === "clipboard" && clipboardPreview && (
+              <button
+                type="button"
+                className="dispatch-shot-rm"
+                aria-label="忽略此剪贴板预览"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setDismissedClipboardSeq(clipboardPreview.sequence)}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Unified Minimal Screenshot / Attachment Strip */}
       {attachments.length > 0 && (
