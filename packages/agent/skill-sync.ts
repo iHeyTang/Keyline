@@ -6,7 +6,6 @@ import { basename, dirname, join, posix, relative, resolve, sep } from "node:pat
 import { promisify } from "node:util";
 import { inflateRawSync } from "node:zlib";
 import type {
-  CuratedSkillRepo,
   RemoteSkillBrowseResult,
   RemoteSkillCatalogEntry,
   SkillBatchSyncResult,
@@ -287,49 +286,6 @@ interface SkillHubDetailRaw {
     sanbu?: { status?: string; statusText?: string };
   };
 }
-
-export const CURATED_SKILL_REPOS: readonly CuratedSkillRepo[] = [
-  {
-    id: "anthropic-official",
-    label: "Anthropic 官方",
-    repoSlug: "anthropics/skills",
-    repoUrl: "https://github.com/anthropics/skills",
-    ref: "main",
-    skillsRoot: "skills",
-    description: "Anthropic 官方技能库：办公文档套件（PDF/DOCX/PPTX/XLSX）、前端设计、文档协作与技能构建器",
-    license: "Apache-2.0 / 详见各技能 LICENSE",
-  },
-  {
-    id: "obra-superpowers",
-    label: "Superpowers 研发",
-    repoSlug: "obra/superpowers",
-    repoUrl: "https://github.com/obra/superpowers",
-    ref: "main",
-    skillsRoot: "skills",
-    description: "软件工程最佳实践：系统排错、代码审查、方案拆解、TDD 与交付前验证工作流",
-    license: "MIT",
-  },
-  {
-    id: "openai-curated",
-    label: "OpenAI 精选",
-    repoSlug: "openai/skills",
-    repoUrl: "https://github.com/openai/skills",
-    ref: "main",
-    skillsRoot: "skills/.curated",
-    description: "OpenAI 官方精选目录：安全审计、Playwright 自动化、GitHub CI 修复、Figma 与 Notion 协作",
-    license: "Apache-2.0 / 详见各技能 LICENSE",
-  },
-  {
-    id: "vercel-agent-skills",
-    label: "Vercel 前端",
-    repoSlug: "vercel-labs/agent-skills",
-    repoUrl: "https://github.com/vercel-labs/agent-skills",
-    ref: "main",
-    skillsRoot: "skills",
-    description: "Vercel Labs 官方前端与文案规范：React 最佳实践、Web 设计指南、组件模式与写作规范",
-    license: "MIT",
-  },
-];
 
 export interface ParsedGitSkillLocation {
   kind: "github" | "git";
@@ -905,10 +861,6 @@ export class SkillSyncService {
     throw new Error(`无法识别技能来源「${target}」，请提供 GitHub 链接、SkillHub 标识或本地文件夹路径。`);
   }
 
-  listCuratedRepos(): CuratedSkillRepo[] {
-    return CURATED_SKILL_REPOS.map((repo) => ({ ...repo }));
-  }
-
   private async withRepoLock<T>(key: string, task: () => Promise<T>): Promise<T> {
     const prev = this.repoLocks.get(key) ?? Promise.resolve();
     let release!: () => void;
@@ -1140,7 +1092,6 @@ export class SkillSyncService {
     subpath?: string;
     replace?: boolean;
     license?: string;
-    bundledPreset?: boolean;
   }): Promise<AgentSkill | { conflict: { id: string; name: string } }> {
     const parsed = parseGitSkillLocation(input.repoUrl, { allowFileScheme: this.allowFileScheme });
     const requestedRef = validateRef(input.ref) ?? parsed.ref;
@@ -1185,7 +1136,6 @@ export class SkillSyncService {
         installedContentHash: contentHash,
         installedAt: Date.now(),
         license: input.license,
-        bundledPreset: input.bundledPreset,
       });
 
       return this.store.get(imported.id) ?? imported;
@@ -1394,7 +1344,6 @@ export class SkillSyncService {
           subpath: upstream.subpath,
           replace: true,
           license: upstream.license,
-          bundledPreset: upstream.bundledPreset,
         });
     if ("conflict" in synced) {
       throw new Error("同步技能时发生标识冲突。");

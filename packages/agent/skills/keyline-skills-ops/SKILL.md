@@ -26,4 +26,11 @@ metadata:
 
 具备 `partnerAdmin` 权限时：
 - `skill_upsert`：直接创建/更新共享技能包（传 `sourceDir` 导入完整目录，或传 `id` + `description` + `instructions` + 可选 `files`）。
-- `skill_manage`：全局启用、停用或删除自定义共享技能（删除需主人审批；内置技能仅支持启用/停用，不可删除）。
+- `skill_manage`：全局启用、停用或删除自定义共享技能（删除需主人审批；系统内置技能默认开启且只读，不可停用、修改或删除）。
+
+### 编写高质量 Skill 的规范
+
+创建或优化自定义技能时，遵循以下结构与约定：
+- **目录结构**：根目录必需 `SKILL.md`，附属资源按需放入 `scripts/`（可执行脚本）、`references/`（参考规范/Schema，按需读取）、`assets/`（模板或静态资源）。
+- **Frontmatter**：`SKILL.md` 顶部使用 YAML frontmatter 声明小写连字符 `name`（即技能 ID）与清晰的 `description`（写清「做什么」以及「什么触发场景下使用」，可选 `metadata.display-name` 提供中文展示名）。
+- **渐进披露**：`SKILL.md` 正文保持简洁（只保留核心流程、红线与触发判断），长参考资料与示例拆入 `references/`，避免把大量模板直接塞进主文档。

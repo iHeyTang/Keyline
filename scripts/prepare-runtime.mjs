@@ -120,12 +120,8 @@ rmSync(builtinSkillsDest, { recursive: true, force: true });
 if (existsSync(builtinSkillsSrc)) {
   cpSync(builtinSkillsSrc, builtinSkillsDest, { recursive: true, force: true });
 }
-const curatedSkillsSrc = path.join("packages", "agent", "curated-skills");
-const curatedSkillsDest = path.join(resources, "curated-skills");
-rmSync(curatedSkillsDest, { recursive: true, force: true });
-if (existsSync(curatedSkillsSrc)) {
-  cpSync(curatedSkillsSrc, curatedSkillsDest, { recursive: true, force: true });
-}
+// Clean up any stale curated-skills folder left over from older builds.
+rmSync(path.join(resources, "curated-skills"), { recursive: true, force: true });
 
 const packages = new Set(["node_modules/tinyld"]);
 for (const input of compiled.flatMap((result) => Object.keys(result.metafile.inputs))) {

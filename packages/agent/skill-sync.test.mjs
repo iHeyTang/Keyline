@@ -9,7 +9,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { SkillSyncService, extractZipSafely, parseGitSkillLocation, parseSkillHubLocation } from "./skill-sync.ts";
-import { SkillStore, resolveDefaultCuratedSkillsDir } from "./skills.ts";
+import { SkillStore } from "./skills.ts";
 import { AgentStore } from "./store.ts";
 
 /** Minimal valid ZIP builder (Deflate) for deterministic cross-platform offline tests. */
@@ -250,21 +250,18 @@ test("SkillSyncService tracks per-subpath Tree SHAs without monorepo false posit
   assert.match(readFileSync(join(managedSkillsDir, "beta-skill", "references", "spec.md"), "utf8"), /Spec v2/);
 });
 
-test("SkillStore seeds the 8 bundled curated GitHub skills with provenance and respects user deletions", (t) => {
+test("SkillStore ships only Keyline built-in skills by default and preserves pre-existing personal skills", (t) => {
   const root = tempDir(t);
   const managedDir = join(root, "skills");
-  const curatedDir = resolveDefaultCuratedSkillsDir();
-  assert.ok(curatedDir && existsSync(join(curatedDir, "manifest.json")), "bundled curated-skills should exist");
 
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
 
-  const store = new SkillStore(db, managedDir, { curatedSkillsDir: curatedDir });
+  const store = new SkillStore(db, managedDir);
   store.initialize();
 
   const list = store.list();
-  const ids = new Set(list.map((s) => s.id));
-  for (const expected of [
+  const expectedBuiltins = [
     "data-charts",
     "mermaid-diagrams",
     "feishu-liaison",
@@ -275,39 +272,50 @@ test("SkillStore seeds the 8 bundled curated GitHub skills with provenance and r
     "keyline-browser",
     "keyline-skills-ops",
     "keyline-ui-cards",
-    "systematic-debugging",
-    "requesting-code-review",
-    "verification-before-completion",
-    "security-best-practices",
-    "frontend-design",
-    "doc-coauthoring",
-    "skill-creator",
-    "writing-guidelines",
-  ]) {
-    assert.ok(ids.has(expected), `expected skill ${expected} to be seeded`);
-  }
+  ];
+  assert.equal(list.length, expectedBuiltins.length, "fresh install should not auto-seed third-party curated skills");
+  assert.deepEqual(
+    list.map((s) => s.id).sort(),
+    [...expectedBuiltins].sort(),
+  );
+  assert.ok(list.every((s) => s.source === "builtin" && s.enabled === true));
 
-  const skillCreator = store.get("skill-creator");
-  assert.equal(skillCreator.name, "技能创建器");
-  assert.ok(skillCreator.fileCount >= 10);
-  assert.ok(skillCreator.resourceSummary.scripts >= 5);
-  assert.equal(skillCreator.upstream?.repoSlug, "anthropics/skills");
-  assert.equal(skillCreator.upstream?.bundledPreset, true);
-  assert.equal(skillCreator.upstream?.localModified, false);
-  assert.equal(skillCreator.upstream?.updateAvailable, false);
+  // Existing user DBs that previously had seeded custom skills (with legacy bundled_preset = 1)
+  // continue loading cleanly as editable personal custom skills with upstream tracking intact.
+  const personalDir = join(root, "legacy-personal");
+  mkdirSync(personalDir, { recursive: true });
+  writeFileSync(
+    join(personalDir, "SKILL.md"),
+    skillDoc("systematic-debugging", "systematic-debugging", "Root cause debugging workflow", "Investigate before fixing."),
+  );
+  const imported = store.importDirectory(personalDir, false);
+  assert.ok(!("conflict" in imported));
+  store.setUpstreamSource(imported.id, {
+    kind: "github",
+    repoUrl: "https://github.com/obra/superpowers",
+    repoSlug: "obra/superpowers",
+    ref: "main",
+    subpath: "skills/systematic-debugging",
+    installedTreeSha: "tree-legacy",
+    installedCommitSha: "commit-legacy",
+    installedContentHash: "hash-legacy",
+    installedAt: 1700000000000,
+    license: "MIT",
+  });
+  db.prepare("UPDATE agent_skill_sources SET bundled_preset = 1 WHERE skill_id = ?").run(imported.id);
 
-  const security = store.get("security-best-practices");
-  assert.equal(security.name, "安全最佳实践");
-  assert.ok(security.resourceSummary.references >= 5);
-  assert.equal(security.upstream?.repoSlug, "openai/skills");
+  const reloaded = new SkillStore(db, managedDir);
+  reloaded.initialize();
+  const personal = reloaded.get("systematic-debugging");
+  assert.equal(personal?.source, "custom");
+  assert.equal(personal?.upstream?.repoSlug, "obra/superpowers");
+  assert.equal("bundledPreset" in (personal?.upstream ?? {}), false);
 
-  // User deletes one curated preset -> re-initializing does NOT re-add it
-  store.remove("writing-guidelines");
-  assert.equal(store.get("writing-guidelines"), undefined);
-
-  const storeReloaded = new SkillStore(db, managedDir, { curatedSkillsDir: curatedDir });
-  storeReloaded.initialize();
-  assert.equal(storeReloaded.get("writing-guidelines"), undefined);
+  // User can freely disable or remove personal skills.
+  const disabled = reloaded.setEnabled("systematic-debugging", false);
+  assert.equal(disabled.enabled, false);
+  reloaded.remove("systematic-debugging");
+  assert.equal(reloaded.get("systematic-debugging"), undefined);
 });
 
 test("attachDetectedLocalProvenance automatically recognizes GitHub/Git origin from locally imported folders", async (t) => {
@@ -563,7 +571,6 @@ test("AgentStore migrates legacy agent_skill_sources schema inside its startup t
     installedCommitSha: "1.0.0",
     installedContentHash: "hash2",
     installedAt: 1700000001000,
-    bundledPreset: false,
   });
   const hubRow = agentStore.skills.getUpstreamSource("new-hub-skill");
   assert.equal(hubRow?.kind, "skillhub");

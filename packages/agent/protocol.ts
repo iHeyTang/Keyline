@@ -768,7 +768,6 @@ export interface SkillUpstreamSource {
   lastCheckedAt?: number;
   lastCheckError?: string;
   license?: string;
-  bundledPreset?: boolean;
   /** Populated when `kind === "skillhub"`. */
   skillhubSlug?: string;
   /** Installed semver string when `kind === "skillhub"`. */
@@ -777,17 +776,6 @@ export interface SkillUpstreamSource {
   upstreamVersion?: string;
   updateAvailable: boolean;
   localModified: boolean;
-}
-
-export interface CuratedSkillRepo {
-  id: string;
-  label: string;
-  repoSlug: string;
-  repoUrl: string;
-  ref: string;
-  skillsRoot: string;
-  description: string;
-  license: string;
 }
 
 export interface RemoteSkillCatalogEntry {

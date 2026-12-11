@@ -6,7 +6,7 @@ import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from ".
 import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 import { ConnectorStore } from "./connectors/connector-store.ts";
 import { SkillSyncService } from "./skill-sync.ts";
-import { SkillStore, resolveDefaultCuratedSkillsDir } from "./skills.ts";
+import { SkillStore } from "./skills.ts";
 import { WorkspaceStore } from "./workspace-store.ts";
 import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.ts";
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
@@ -282,9 +282,7 @@ export class AgentStore {
     this.db = new DatabaseSync(join(directory, "agent.sqlite"));
     this.db.function("history_safe", { deterministic: true }, (text) => Number(!CREDENTIAL_IN_MEMORY.test(String(text ?? ""))));
     this.memory = new MemoryStore(this.db);
-    this.skills = new SkillStore(this.db, join(directory, "skills"), {
-      curatedSkillsDir: resolveDefaultCuratedSkillsDir(),
-    });
+    this.skills = new SkillStore(this.db, join(directory, "skills"));
     this.skillSync = new SkillSyncService(this.skills, join(directory, "skill-sources"));
     this.background = new BackgroundStore(this.db);
     this.workspace = new WorkspaceStore(this.db, directory);

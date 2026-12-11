@@ -42,7 +42,7 @@ export interface AgentSkill {
   resourceSummary: SkillResourceSummary;
   /** Sorted relative file list inside the skill package. */
   files: SkillPackageFile[];
-  /** Upstream GitHub/Git provenance & update tracking metadata, when installed from Git or curated presets. */
+  /** Upstream GitHub/Git/SkillHub provenance & update tracking metadata. */
   upstream?: SkillUpstreamSource;
 }
 
@@ -263,18 +263,6 @@ export function computeSkillPackageContentHash(dirPath: string): string {
     hash.update("\n");
   }
   return hash.digest("hex");
-}
-
-/**
- * Resolves the bundled curated-skills directory relative to the current module
- * (works both in source/test mode and in bundled `raycast-runtime/agent-runner.mjs`).
- */
-export function resolveDefaultCuratedSkillsDir(): string | undefined {
-  try {
-    const candidate = join(dirname(fileURLToPath(import.meta.url)), "curated-skills");
-    if (existsSync(join(candidate, "manifest.json"))) return candidate;
-  } catch { /* ignore */ }
-  return undefined;
 }
 
 /**
@@ -530,7 +518,7 @@ export function isBuiltinAdminOnlySkill(id: string): boolean {
 /**
  * Resolves the effective active skills for a partner:
  * all applicable built-in skills (always enabled for every partner; admin-only host skills
- * included when `partnerAdmin` is enabled) plus any enabled custom/curated skills in `agent.skillIds`.
+ * included when `partnerAdmin` is enabled) plus any enabled custom skills in `agent.skillIds`.
  */
 export function resolveEffectiveAgentSkills(
   allSkills: readonly AgentSkill[],
@@ -627,35 +615,13 @@ export interface SkillUpstreamSourceInput {
   installedContentHash: string;
   installedAt?: number;
   license?: string;
-  bundledPreset?: boolean;
-}
-
-interface CuratedPresetManifestEntry {
-  id: string;
-  displayName?: string;
-  displayDescription?: string;
-  repoSlug: string;
-  repoUrl: string;
-  ref: string;
-  subpath: string;
-  treeSha: string;
-  commitSha: string;
-  commitMessage?: string;
-  updatedAt?: string;
-  license?: string;
 }
 
 export class SkillStore {
-  private readonly curatedSkillsDir?: string;
-  private readonly presetDisplay = new Map<string, { name?: string; description?: string }>();
-
   constructor(
     private readonly db: DatabaseSync,
     readonly skillsDir?: string,
-    options?: { curatedSkillsDir?: string },
-  ) {
-    this.curatedSkillsDir = options?.curatedSkillsDir;
-  }
+  ) {}
 
   initialize() {
     // NULL document fields store only a preference for a bundled skill, whose text ships with Keyline.
@@ -688,11 +654,6 @@ export class SkillStore {
 
     this.ensureSkillSourcesKindSchema();
 
-    this.db.exec(`CREATE TABLE IF NOT EXISTS agent_skill_seeded (
-      skill_id TEXT PRIMARY KEY,
-      seeded_at INTEGER NOT NULL
-    ) STRICT`);
-
     // Built-in skills are read-only and always enabled for every partner.
     const clearPromotedDoc = this.db.prepare(
       "UPDATE agent_skills SET name = NULL, description = NULL, instructions = NULL, enabled = 1 WHERE id = ?",
@@ -718,8 +679,6 @@ export class SkillStore {
           instructions: row.instructions,
         });
       }
-
-      this.seedCuratedPresets();
     }
   }
 
@@ -785,71 +744,6 @@ export class SkillStore {
     }
   }
 
-  private seedCuratedPresets() {
-    if (!this.skillsDir || !this.curatedSkillsDir) return;
-    const manifestPath = join(this.curatedSkillsDir, "manifest.json");
-    if (!existsSync(manifestPath)) return;
-    let entries: CuratedPresetManifestEntry[] = [];
-    try {
-      const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
-      if (Array.isArray(parsed)) entries = parsed as CuratedPresetManifestEntry[];
-    } catch {
-      return;
-    }
-
-    const now = Date.now();
-    for (const entry of entries) {
-      if (!entry?.id || !validId.test(entry.id) || builtins.has(entry.id)) continue;
-      if (entry.displayName || entry.displayDescription) {
-        this.presetDisplay.set(entry.id, {
-          name: entry.displayName,
-          description: entry.displayDescription,
-        });
-      }
-      const alreadySeeded = this.db
-        .prepare("SELECT 1 FROM agent_skill_seeded WHERE skill_id = ?")
-        .get(entry.id);
-      if (alreadySeeded) continue;
-
-      const existing = this.db
-        .prepare("SELECT id FROM agent_skills WHERE id = ?")
-        .get(entry.id);
-      if (existing) {
-        this.db.prepare("INSERT OR IGNORE INTO agent_skill_seeded (skill_id, seeded_at) VALUES (?, ?)")
-          .run(entry.id, now);
-        continue;
-      }
-
-      const sourceDir = join(this.curatedSkillsDir, entry.id);
-      if (!existsSync(sourceDir)) continue;
-      try {
-        const imported = this.importDirectory(sourceDir, false);
-        if (!("conflict" in imported) && imported.packageDir) {
-          const contentHash = computeSkillPackageContentHash(imported.packageDir);
-          this.setUpstreamSource(imported.id, {
-            kind: "github",
-            repoUrl: entry.repoUrl,
-            repoSlug: entry.repoSlug,
-            ref: entry.ref,
-            subpath: entry.subpath,
-            installedTreeSha: entry.treeSha,
-            installedCommitSha: entry.commitSha,
-            installedCommitMessage: entry.commitMessage,
-            installedUpdatedAt: entry.updatedAt,
-            installedContentHash: contentHash,
-            installedAt: now,
-            license: entry.license,
-            bundledPreset: true,
-          });
-        }
-        this.db.prepare("INSERT OR IGNORE INTO agent_skill_seeded (skill_id, seeded_at) VALUES (?, ?)")
-          .run(entry.id, now);
-      } catch {
-        // Non-fatal: skip broken preset entry without blocking startup
-      }
-    }
-  }
-
   private rowToUpstream(row: SkillSourceRow, packageDir?: string): SkillUpstreamSource {
     let localModified = false;
     if (packageDir && existsSync(packageDir)) {
@@ -882,7 +776,6 @@ export class SkillStore {
       ...(row.last_checked_at !== null ? { lastCheckedAt: row.last_checked_at } : {}),
       ...(row.last_check_error ? { lastCheckError: row.last_check_error } : {}),
       ...(row.license ? { license: row.license } : {}),
-      ...(row.bundled_preset ? { bundledPreset: true } : {}),
       ...(row.kind === "skillhub" ? {
         skillhubSlug: row.subpath,
         installedVersion: row.installed_tree_sha,
@@ -961,7 +854,7 @@ export class SkillStore {
       input.installedUpdatedAt ?? null,
       now,
       input.license ?? null,
-      input.bundledPreset ? 1 : 0,
+      0,
     );
 
     const dir = this.skillDirPath(id);
@@ -1092,13 +985,10 @@ export class SkillStore {
       try {
         const scanned = scanSkillPackageDirectory(dir);
         const upstream = this.getUpstreamSource(row.id);
-        const displayOverride = upstream?.bundledPreset && !upstream.localModified
-          ? this.presetDisplay.get(row.id)
-          : undefined;
         return {
           id: row.id,
-          name: displayOverride?.name || name,
-          description: displayOverride?.description || description,
+          name,
+          description,
           instructions,
           source: "custom",
           enabled,
@@ -1114,13 +1004,10 @@ export class SkillStore {
     }
 
     const upstream = this.getUpstreamSource(row.id);
-    const displayOverride = upstream?.bundledPreset && !upstream.localModified
-      ? this.presetDisplay.get(row.id)
-      : undefined;
     return {
       id: row.id,
-      name: displayOverride?.name || name,
-      description: displayOverride?.description || description,
+      name,
+      description,
       instructions,
       source: "custom",
       enabled,

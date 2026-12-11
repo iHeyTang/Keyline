@@ -1128,8 +1128,6 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return removed;
       }
-      case "skills_curated_sources":
-        return this.store.skillSync.listCuratedRepos();
       case "skills_remote_browse": {
         const repoUrl = validation(args.repoUrl, "远程仓库地址或搜索关键词", 1_024, true);
         const ref = validation(args.ref, "分支或标签", 128, true) || undefined;

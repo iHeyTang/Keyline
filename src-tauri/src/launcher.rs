@@ -2542,7 +2542,6 @@ pub fn run() {
             agent::agent_skills_list,
             agent::agent_skills_discover_local,
             agent::agent_skills_reload,
-            agent::agent_skills_curated_sources,
             agent::agent_skills_remote_browse,
             agent::agent_skill_install_remote,
             agent::agent_skills_check_updates,
