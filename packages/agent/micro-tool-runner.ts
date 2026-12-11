@@ -40,6 +40,9 @@ import {
 } from "./protocol.ts";
 
 export const MICRO_TOOL_MANIFEST_FILE = "manifest.json";
+export const MICRO_TOOL_SOURCES_DIR_NAME = "micro-tool-sources";
+export const MICRO_TOOL_PACKAGES_DIR_NAME = "micro-tools";
+export const MICRO_TOOL_DATA_DIR_NAME = "micro-tools-data";
 export const MICRO_TOOL_ALLOWED_PERMISSIONS = new Set([
   "storage",
   "fs:read",
@@ -316,6 +319,27 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
   };
 }
 
+const LOCAL_IGNORED_PACKAGE_ENTRIES = new Set([
+  ".DS_Store",
+  "Thumbs.db",
+  "desktop.ini",
+  ".git",
+  ".svn",
+  ".hg",
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  ".venv",
+]);
+
+function shouldCopyPackageEntry(rootDir: string, srcPath: string): boolean {
+  if (srcPath === rootDir) return true;
+  const rel = srcPath.startsWith(rootDir + sep) ? srcPath.slice(rootDir.length + 1) : srcPath;
+  const segments = rel.split(sep).filter(Boolean);
+  return !segments.some((seg) => LOCAL_IGNORED_PACKAGE_ENTRIES.has(seg));
+}
+
 function inspectPackageDirectory(dir: string) {
   const stats = { files: 0, bytes: 0 };
   const walk = (current: string, depth: number) => {
@@ -325,15 +349,15 @@ function inspectPackageDirectory(dir: string) {
     const entries = readdirSync(current, { withFileTypes: true });
     for (const entry of entries) {
       const name = entry.name;
-      if (name === ".DS_Store") continue;
+      if (LOCAL_IGNORED_PACKAGE_ENTRIES.has(name)) continue;
       const fullPath = join(current, name);
       const stat = lstatSync(fullPath);
       if (stat.isSymbolicLink()) {
         throw new Error(`安全校验失败：微工具包不允许包含符号链接（${name}）。`);
       }
       if (stat.isDirectory()) {
-        if (name === "node_modules" || name === ".git") {
-          throw new Error(`微工具包不允许包含 ${name} 目录。`);
+        if (name === "node_modules") {
+          throw new Error("微工具包不允许包含 node_modules 目录（仅允许零外部依赖）。");
         }
         walk(fullPath, depth + 1);
       } else if (stat.isFile()) {
@@ -410,6 +434,36 @@ export function readMicroToolIconDataUrl(packageDir: string, manifest?: MicroToo
     // ignore invalid/missing icon
   }
   return undefined;
+}
+
+/* ============================================================================
+ * Host-Managed Custom Tool Source Directory (<keylineDataDir>/micro-tool-sources/<slug>)
+ * ============================================================================ */
+
+export function ensureToolSourcesRoot(dataDir: string): string {
+  const root = join(dataDir, MICRO_TOOL_SOURCES_DIR_NAME);
+  mkdirSync(root, { recursive: true });
+  return realpathSync(root);
+}
+
+export function resolveToolSourceDir(rootSourcesDir: string, slug: string): string {
+  const cleanSlug = String(slug ?? "").trim().toLowerCase();
+  if (!SLUG_RE.test(cleanSlug)) {
+    throw new Error(`无效的小工具源码目录标识：${slug}`);
+  }
+  mkdirSync(rootSourcesDir, { recursive: true });
+  const resolvedRoot = realpathSync(rootSourcesDir);
+  const target = resolve(resolvedRoot, cleanSlug);
+  if (!target.startsWith(resolvedRoot + sep)) {
+    throw new Error("小工具源码路径越界。");
+  }
+  return target;
+}
+
+export function ensureToolSourceDir(rootSourcesDir: string, slug: string): string {
+  const target = resolveToolSourceDir(rootSourcesDir, slug);
+  mkdirSync(target, { recursive: true });
+  return realpathSync(target);
 }
 
 /* ============================================================================
@@ -523,6 +577,7 @@ export function importMicroToolPackage(
   rootToolsDir: string,
   sourceKind: "community_package" | "agent_authored" = "community_package",
   authorAgentId?: string,
+  options?: { sourceRef?: string | null },
 ): ToolRegistryInput {
   const trimmed = sourceDir.trim();
   if (!trimmed || !existsSync(trimmed)) {
@@ -553,9 +608,13 @@ export function importMicroToolPackage(
     cpSync(resolvedSource, destDir, {
       recursive: true,
       dereference: false,
-      filter: (src) => !src.endsWith(`${sep}.DS_Store`),
+      filter: (src) => shouldCopyPackageEntry(resolvedSource, src),
     });
   }
+
+  const resolvedSourceRef = options && "sourceRef" in options
+    ? (options.sourceRef ?? undefined)
+    : resolvedSource;
 
   return {
     id: manifest.id,
@@ -565,7 +624,7 @@ export function importMicroToolPackage(
     sourceKind,
     version: manifest.version,
     ...(authorAgentId ? { authorAgentId } : {}),
-    sourceRef: resolvedSource,
+    ...(resolvedSourceRef ? { sourceRef: resolvedSourceRef } : {}),
     packageDir: destDir,
     hasCustomView: Boolean(manifest.ui === "a2ui" || manifest.view),
     inputSchema: manifest.inputSchema,
@@ -758,13 +817,13 @@ export function exportMicroToolPackage(tool: ToolRegistryRecord): ExportedKltool
     if (depth > MAX_PACKAGE_DEPTH) return;
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (entry.name === ".DS_Store" || entry.name === KLTOOL_CHECKSUMS_FILE) continue;
+      if (LOCAL_IGNORED_PACKAGE_ENTRIES.has(entry.name) || entry.name === KLTOOL_CHECKSUMS_FILE) continue;
       const full = join(dir, entry.name);
       const st = lstatSync(full);
       if (st.isSymbolicLink()) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (st.isDirectory()) {
-        if (entry.name === "node_modules" || entry.name === ".git") continue;
+        if (entry.name === "node_modules") continue;
         collect(full, rel, depth + 1);
       } else if (st.isFile() && safeRelativePath(rel) && st.size <= MAX_SINGLE_FILE_BYTES) {
         zipEntries.push({
@@ -806,7 +865,7 @@ export function importMicroToolBundleJson(
 ): ToolRegistryInput {
   const staged = stageLegacyJsonBundleToDir(rawJson);
   try {
-    return importMicroToolPackage(staged.stagingDir, rootToolsDir, sourceKind, authorAgentId);
+    return importMicroToolPackage(staged.stagingDir, rootToolsDir, sourceKind, authorAgentId, { sourceRef: null });
   } finally {
     try { rmSync(staged.stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
@@ -822,7 +881,7 @@ export function importMicroToolArchive(
   if (isZipBuffer(buffer)) {
     const staged = stageZipEntriesToDir(buffer);
     try {
-      return importMicroToolPackage(staged.stagingDir, rootToolsDir, sourceKind, authorAgentId);
+      return importMicroToolPackage(staged.stagingDir, rootToolsDir, sourceKind, authorAgentId, { sourceRef: null });
     } finally {
       try { rmSync(staged.stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
@@ -1825,6 +1884,123 @@ export async function testMicroToolDraft(options: {
       rootDataDir: stagingDataRoot,
       timeoutMs: options.timeoutMs ?? 8_000,
     });
+  } finally {
+    try { rmSync(stagingRoot, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+export async function testMicroToolPackageDir(options: {
+  sourceDir: string;
+  input?: Record<string, unknown>;
+  mode?: "auto" | "schema" | "a2ui";
+  testAction?: {
+    actionName: string;
+    sourceComponentId?: string;
+    context?: Record<string, unknown>;
+    dataModel?: Record<string, unknown>;
+  };
+  timeoutMs?: number;
+}): Promise<MicroToolExecutionOutput & {
+  manifest: MicroToolManifest;
+  testedMode: "schema" | "a2ui";
+  a2ui?: A2UIResponse;
+  actionResult?: A2UIResponse;
+}> {
+  const trimmed = options.sourceDir.trim();
+  if (!trimmed || !existsSync(trimmed)) {
+    throw new Error("所选微工具文件夹不存在。");
+  }
+  const rootStat = lstatSync(trimmed);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error("请选择普通本地文件夹（不支持符号链接）。");
+  }
+  const resolvedSource = realpathSync(trimmed);
+  inspectPackageDirectory(resolvedSource);
+  const manifest = readMicroToolManifest(resolvedSource);
+  if (manifest.os && manifest.os.length > 0 && !manifest.os.includes(currentPlatformTag())) {
+    throw new Error(`该插件仅支持 ${manifest.os.join(" / ")}，与当前系统不兼容。`);
+  }
+
+  const testedMode: "schema" | "a2ui" = options.mode === "a2ui"
+    ? "a2ui"
+    : options.mode === "schema"
+      ? "schema"
+      : (manifest.ui === "a2ui" ? "a2ui" : "schema");
+
+  const stagingRoot = mkdtempSync(join(tmpdir(), "keyline-pkg-test-"));
+  const stagingDir = join(stagingRoot, "pkg");
+  const stagingDataRoot = join(stagingRoot, "data");
+  mkdirSync(stagingDataRoot, { recursive: true });
+  try {
+    cpSync(resolvedSource, stagingDir, {
+      recursive: true,
+      dereference: false,
+      filter: (src) => shouldCopyPackageEntry(resolvedSource, src),
+    });
+    const mockTool: ToolRegistryRecord = {
+      id: manifest.id ?? `tool:${manifest.slug}`,
+      slug: manifest.slug,
+      title: manifest.title,
+      description: manifest.description,
+      sourceKind: "agent_authored",
+      version: manifest.version,
+      sourceRef: resolvedSource,
+      packageDir: stagingDir,
+      hasCustomView: testedMode === "a2ui",
+      inputSchema: manifest.inputSchema,
+      outputSchema: manifest.outputSchema,
+      permissions: manifest.permissions,
+      showInLauncher: manifest.showInLauncher ?? true,
+      enabled: true,
+      humanRunCount: 0,
+      agentRunCount: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const sampleInput = options.input ?? {};
+    if (testedMode === "a2ui") {
+      const started = Date.now();
+      const sessions = new MicroToolA2UISessionManager(process.execPath, stagingDataRoot);
+      try {
+        const initRes = await sessions.initSession(mockTool, sampleInput);
+        let actionResult: A2UIResponse | undefined;
+        if (options.testAction?.actionName && initRes.sessionId) {
+          actionResult = await sessions.dispatchAction(initRes.sessionId, {
+            surfaceId: initRes.sessionId,
+            actionName: options.testAction.actionName,
+            sourceComponentId: options.testAction.sourceComponentId ?? "test",
+            context: options.testAction.context ?? {},
+            dataModel: options.testAction.dataModel ?? {},
+          });
+        }
+        return {
+          output: {
+            ok: true,
+            ui: "a2ui",
+            initMessages: initRes.messages.length,
+            ...(actionResult ? { actionMessages: actionResult.messages.length } : {}),
+          },
+          artifacts: [],
+          manifest,
+          testedMode,
+          a2ui: initRes,
+          ...(actionResult ? { actionResult } : {}),
+          durationMs: Date.now() - started,
+        };
+      } finally {
+        sessions.closeAll();
+      }
+    }
+    const res = await runMicroToolSandbox(mockTool, sampleInput, {
+      actor: "human",
+      rootDataDir: stagingDataRoot,
+      timeoutMs: options.timeoutMs ?? 15_000,
+    });
+    return {
+      ...res,
+      manifest,
+      testedMode,
+    };
   } finally {
     try { rmSync(stagingRoot, { recursive: true, force: true }); } catch { /* ignore */ }
   }

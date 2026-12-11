@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  ensureToolSourceDir,
   importMicroToolPackage,
   MICRO_TOOL_ALLOWED_PERMISSIONS,
   MICRO_TOOL_MANIFEST_FILE,
@@ -284,6 +285,7 @@ export function detectMicroToolUiMode(code: string, explicitUi?: string): "schem
 
 export function publishVibeMicroTool(options: {
   rootToolsDir: string;
+  rootSourcesDir?: string;
   slug: string;
   title: string;
   description?: string;
@@ -312,6 +314,7 @@ export function publishVibeMicroTool(options: {
   }
 
   const manifest = validateMicroToolManifest({
+    schemaVersion: 2,
     slug,
     title,
     description: options.description ?? "",
@@ -324,15 +327,25 @@ export function publishVibeMicroTool(options: {
     showInLauncher: options.showInLauncher !== false,
   });
 
+  const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`;
+  const codeBody = `${code}\n`;
+  let persistedSourceDir: string | null = null;
+  if (options.rootSourcesDir) {
+    persistedSourceDir = ensureToolSourceDir(options.rootSourcesDir, slug);
+    writeFileSync(join(persistedSourceDir, MICRO_TOOL_MANIFEST_FILE), manifestJson, "utf8");
+    writeFileSync(join(persistedSourceDir, "command.mjs"), codeBody, "utf8");
+  }
+
   const stagingDir = mkdtempSync(join(tmpdir(), "keyline-vibe-tool-"));
   try {
-    writeFileSync(join(stagingDir, MICRO_TOOL_MANIFEST_FILE), JSON.stringify(manifest, null, 2), "utf8");
-    writeFileSync(join(stagingDir, "command.mjs"), `${code}\n`, "utf8");
+    writeFileSync(join(stagingDir, MICRO_TOOL_MANIFEST_FILE), manifestJson, "utf8");
+    writeFileSync(join(stagingDir, "command.mjs"), codeBody, "utf8");
     return importMicroToolPackage(
       stagingDir,
       options.rootToolsDir,
       "agent_authored",
       options.authorAgentId,
+      { sourceRef: persistedSourceDir },
     );
   } finally {
     try { rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }

@@ -40,11 +40,14 @@ import type { BrowserNativeEvent, BrowserNavigateAction } from "./browser/types.
 import {
   clearToolDataDir,
   ensureToolDataDir,
+  ensureToolSourcesRoot,
   exportMicroToolPackage,
   importMicroToolArchive,
   importMicroToolPackage,
   inspectMicroToolImport,
   inspectToolDataDir,
+  MICRO_TOOL_DATA_DIR_NAME,
+  MICRO_TOOL_PACKAGES_DIR_NAME,
   MicroToolA2UISessionManager,
   readMicroToolViewHtml,
   removeToolPackageDir,
@@ -884,14 +887,15 @@ export class AgentEngine {
 
     const enabledMcpServers = resolvedMcpServers.filter((s) => s.enabled !== false);
     const hasCustomTools = agent.mcpPolicy.extensions !== false && agent.extensionIds.length > 0;
+    const toolSourcesRoot = ensureToolSourcesRoot(this.store.dataDir);
     if (enabledMcpServers.length > 0 || hasCustomTools) {
       const toolLines: string[] = ["【已绑定的工具与 MCP 能力】"];
       if (hasCustomTools) {
         const allowAll = agent.extensionIds.includes("*");
         toolLines.push(
           allowAll
-            ? "- Keyline 0-Token 微工具与插件包：已授权全部可用微工具（可通过 MCP 工具 `keyline_list_tools` / `keyline_run_tool` 查看并调用，通过 `keyline_test_micro_tool` / `keyline_save_micro_tool` 构建单文件微工具，通过 `keyline_inspect_tool_package` / `keyline_import_tool_package` / `keyline_export_tool_package` / `keyline_manage_tool` 校验、原生导入、导出和管理多文件目录或 `.kltool` 插件包）。"
-            : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用，亦可按需使用 keyline_inspect_tool_package / keyline_import_tool_package / keyline_save_micro_tool 构建或导入工具）。`,
+            ? "- Keyline 0-Token 微工具与插件包：已授权全部可用微工具（可通过 `keyline_get_micro_tool_guide` 获取开发规范与目录，通过 `keyline_list_tools` / `keyline_run_tool` 查看并调用，通过 `keyline_test_micro_tool` 沙箱自测单文件或多文件 `sourceDir`，通过 `keyline_save_micro_tool` / `keyline_inspect_tool_package` / `keyline_import_tool_package` / `keyline_export_tool_package` / `keyline_manage_tool` 安装、升级、导出和管理工具）。"
+            : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用，亦可按需使用 keyline_get_micro_tool_guide / keyline_test_micro_tool / keyline_inspect_tool_package / keyline_import_tool_package / keyline_save_micro_tool 构建或导入工具）。`,
         );
       }
       if (enabledMcpServers.length > 0) {
@@ -909,9 +913,9 @@ export class AgentEngine {
     sections.push(
       [
         "【Keyline 原生宿主能力与操作红线】所有涉及 Keyline 自身资源与配置的操作，必须且只能通过 Keyline 原生 MCP 工具完成：",
-        "- 微工具与 `.kltool` 插件包：单文件 0-Token 微工具使用 `keyline_test_micro_tool` + `keyline_save_micro_tool`；多文件目录、含 `process:exec` / `exec.scripts` / `exec.commands` 白名单或 `.kltool` 压缩包，必须先调用 `keyline_inspect_tool_package` 校验，再调用 `keyline_import_tool_package` 直接安装/升级（含敏感权限时会自动触发 Keyline 原生审批卡让用户一键确认），最后在回复里附上返回的 `cardSnippet` 或 `[工具名](keyline://tool/<id>)` 链接；导出与启停/删除使用 `keyline_export_tool_package` / `keyline_manage_tool`。",
+        `- 微工具与 \`.kltool\` 插件包开发规范：动手制作或迭代任何 Keyline 小工具前，**必须先调用 \`keyline_get_micro_tool_guide\`** 获取完整规范与路径（迭代已有工具前先用 \`keyline_list_tools\` 查其 \`sourceDir\`）。自定义小工具源码全局统一存放在 \`${toolSourcesRoot}/<slug>/\`（除非用户显式指定外部仓库；可在 \`<slug>/\` 内自由 \`git init\` 和写测试；**严禁将小工具源码写进无关业务仓库或 Keyline 本体源码仓**）。工具持久化状态必须使用 \`ctx.storage\` / \`ctx.dataDir\` / \`KEYLINE_TOOL_DATA_DIR\`（严禁私自在宿主其他路径建库）。开发后必须先调 \`keyline_test_micro_tool\`（支持单文件与多文件 \`sourceDir\`）自测通过；单文件用 \`keyline_save_micro_tool\` 上架（会自动同步源码至 \`${toolSourcesRoot}/<slug>/\`），多文件或含 \`process:exec\` / \`.kltool\` 包用 \`keyline_inspect_tool_package\` 校验后再调 \`keyline_import_tool_package\` 原生安装/升级（含敏感权限时会自动触发 Keyline 原生审批卡），最后回复附上 \`cardSnippet\` 或 \`[工具名](keyline://tool/<id>)\`；导出与启停/删除用 \`keyline_export_tool_package\` / \`keyline_manage_tool\`。`,
         "- 自动化、快捷指令与项目：管理定时任务用 `schedule_list` / `schedule_upsert` / `schedule_manage`（支持直接绑定 0-Token 微工具 `toolId`），管理文件夹监听用 `watcher_list` / `watcher_upsert` / `watcher_manage`，管理闪派快捷指令/Playbook 用 `quick_action_list` / `quick_action_upsert` / `quick_action_delete`，管理项目用 `project_list` / `project_upsert`。",
-        "- 绝对禁令：严禁使用任何桌面操控或界面模拟工具（如 Computer Use、`cua_repl`、模拟鼠标键盘点击、唤起 Finder 选择文件/文件夹、`osascript` UI 脚本）去操作 Keyline 自身窗口、菜单或设置界面，严禁直接读写 `agent.sqlite` 或绕过接口手动修改 Keyline 内部数据目录。如遇尚无原生工具支持的 Keyline 宿主操作，直接向用户说明并提供文件/路径或操作指引，绝不绕道桌面操控。",
+        `- 绝对禁令：严禁使用任何桌面操控或界面模拟工具（如 Computer Use、\`cua_repl\`、模拟鼠标键盘点击、唤起 Finder 选择文件/文件夹、\`osascript\` UI 脚本）去操作 Keyline 自身窗口、菜单或设置界面；除上述授权的自定义小工具源码目录 \`${toolSourcesRoot}/\` 外，严禁直接读写 \`agent.sqlite\`、\`micro-tools/\` 已安装运行槽或绕过接口手动修改 Keyline 内部运行态目录。如遇尚无原生工具支持的 Keyline 宿主操作，直接向用户说明并提供文件/路径或操作指引，绝不绕道桌面操控。`,
       ].join("\n"),
       "【技能接入与更新】若用户要求搜索、安装、绑定或更新 Skill（包括直接转发 SkillHub 安装提示词如 `@namespace/slug` / `skillhub.cn`，或贴出 GitHub 技能链接），请直接调用 Keyline MCP 工具 `skill_search_remote` / `skill_install` / `skill_bind` / `skill_check_updates` / `skill_sync` 将技能接入 Keyline 技能库并同步到你的 `.agents/skills/` 工作区，无需执行外部 `curl | bash` 安装第三方 CLI。",
       "【内置浏览器与人工接管】需要代办网页操作（如填表、查询、后台操作）时，可调用 Keyline MCP 工具 `browser_open` / `browser_list_tabs` / `browser_switch_tab` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_scroll` / `browser_navigate` / `browser_screenshot` / `browser_close`。每个任务与伙伴会自动分配独立的内置浏览器页签，互不干扰。凡遇到扫码登录、密码登录、人机验证码、支付或最终高风险提交确认，必须调用 `browser_request_takeover` 将当前页签交由用户手动接管，待用户点击「已完成，交还伙伴继续」后再继续推进。",
@@ -1926,8 +1930,28 @@ export class AgentEngine {
         if (tool.sourceKind === "builtin") {
           throw new Error("内置工具没有独立的插件数据目录。");
         }
-        const path = ensureToolDataDir(join(this.store.dataDir, "micro-tools-data"), tool.slug);
+        const path = ensureToolDataDir(join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME), tool.slug);
         return { path };
+      }
+      case "tool_source_resolve_dir": {
+        const rawToolId = typeof (args.toolId ?? args.id) === "string"
+          ? String(args.toolId ?? args.id).trim()
+          : "";
+        if (!rawToolId) {
+          return { path: ensureToolSourcesRoot(this.store.dataDir), kind: "root" };
+        }
+        const toolId = validation(rawToolId, "工具标识", 120);
+        const tool = this.store.workspace.getTool(toolId);
+        if (tool.sourceKind === "builtin") {
+          throw new Error("内置工具没有本地源码目录。");
+        }
+        if (tool.sourceRef && existsSync(tool.sourceRef) && lstatSync(tool.sourceRef).isDirectory()) {
+          return { path: realpathSync(tool.sourceRef), kind: "source" };
+        }
+        if (tool.packageDir && existsSync(tool.packageDir) && lstatSync(tool.packageDir).isDirectory()) {
+          return { path: realpathSync(tool.packageDir), kind: "package" };
+        }
+        throw new Error("找不到该小工具对应的本地源码或包目录。");
       }
       case "micro_tool_draft": {
         const brief = validation(args.brief, "小工具描述", 4_000).trim();
@@ -1970,9 +1994,11 @@ export class AgentEngine {
         const authorAgentId = typeof args.authorAgentId === "string" && args.authorAgentId.trim()
           ? args.authorAgentId.trim() : undefined;
         const showInLauncher = args.showInLauncher !== false;
-        const rootToolsDir = join(this.store.dataDir, "micro-tools");
+        const rootToolsDir = join(this.store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME);
+        const rootSourcesDir = ensureToolSourcesRoot(this.store.dataDir);
         const input = publishVibeMicroTool({
           rootToolsDir,
+          rootSourcesDir,
           slug,
           title,
           description,

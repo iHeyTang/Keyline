@@ -26,7 +26,7 @@ function document(id, body = "Use approved facts.") {
 
 test("reads Agent Skills frontmatter and protects built-ins, existing imports and preferences", (t) => {
   const skills = registry(t);
-  assert.deepEqual(skills.list().map(({ id }) => id), ["data-charts", "mermaid-diagrams", "feishu-liaison"]);
+  assert.deepEqual(skills.list().map(({ id }) => id), ["data-charts", "mermaid-diagrams", "feishu-liaison", "micro-tool-dev"]);
   const body = "a".repeat(4095) + "😀结束";
   const added = skills.import("\uFEFF" + document("reconcile", body).replaceAll("\n", "\r\n"));
   assert.equal(added.name, "财务核对");

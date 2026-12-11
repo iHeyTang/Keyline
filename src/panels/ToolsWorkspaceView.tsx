@@ -396,6 +396,19 @@ export function ToolsWorkspaceView({
     }
   };
 
+  const handleRevealToolSource = async (tool?: ToolRegistryRecord) => {
+    setBusyMeta(true);
+    setError("");
+    try {
+      await invoke("agent_tool_source_reveal", { toolId: tool?.id ?? null });
+      setMenuOpen(false);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "无法打开小工具源码目录。");
+    } finally {
+      setBusyMeta(false);
+    }
+  };
+
   const handleClearToolData = async (tool: ToolRegistryRecord) => {
     setBusyMeta(true);
     setError("");
@@ -674,6 +687,15 @@ export function ToolsWorkspaceView({
                             role="menuitem"
                             className="tools-ws-menu-item"
                             disabled={busyMeta}
+                            onClick={() => { void handleRevealToolSource(selectedTool); }}
+                          >
+                            <span>打开源码目录</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="tools-ws-menu-item"
+                            disabled={busyMeta}
                             onClick={() => { void handleRevealToolData(selectedTool); }}
                           >
                             <span>打开数据目录</span>
@@ -737,6 +759,15 @@ export function ToolsWorkspaceView({
                     onClick={() => { void handleImportFolder(); }}
                   >
                     <span>导入工具文件夹…</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="tools-ws-menu-item"
+                    disabled={busyMeta}
+                    onClick={() => { void handleRevealToolSource(); }}
+                  >
+                    <span>打开小工具源码总目录</span>
                   </button>
                 </div>
               )}
