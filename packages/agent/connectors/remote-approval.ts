@@ -83,6 +83,29 @@ function formatDetailHighlights(approval: ApprovalRequest): string[] {
     lines.push(`路径：${truncateLine(targetPath, 180)}`);
   }
 
+  if (approval.actionKind === "browser_takeover") {
+    const reasonLabel = typeof detail.reasonLabel === "string" && detail.reasonLabel.trim()
+      ? detail.reasonLabel.trim()
+      : typeof detail.reason === "string" && detail.reason.trim()
+        ? detail.reason.trim()
+        : undefined;
+    if (reasonLabel && !summary.includes(reasonLabel)) {
+      lines.push(`接管原因：${truncateLine(reasonLabel, 80)}`);
+    }
+    const pageTitle = typeof detail.title === "string" && detail.title.trim()
+      ? detail.title.trim()
+      : undefined;
+    if (pageTitle && !summary.includes(pageTitle)) {
+      lines.push(`当前网页：${truncateLine(pageTitle, 140)}`);
+    }
+    const backendLabel = typeof detail.backendLabel === "string" && detail.backendLabel.trim()
+      ? detail.backendLabel.trim()
+      : undefined;
+    if (backendLabel) {
+      lines.push(`浏览器：${backendLabel}`);
+    }
+  }
+
   if (approval.actionKind === "external_send") {
     const draftText = typeof detail.text === "string" ? detail.text.trim() : "";
     if (draftText && draftText !== summary && !summary.startsWith(draftText.slice(0, 60))) {
@@ -138,7 +161,11 @@ export function formatRemoteApprovalPrompt(params: {
   });
 
   lines.push("");
-  lines.push(`直接回复「批准」「驳回」或序号「1」，多条可加编号如「${shortCode} 批准 备注」`);
+  if (approval.actionKind === "browser_takeover") {
+    lines.push(`在电脑受控浏览器完成操作后，直接回复「已完成」「继续」「批准」或序号「1」，也可回复「停止」终止（多条可加编号如「${shortCode} 已完成」）`);
+  } else {
+    lines.push(`直接回复「批准」「驳回」或序号「1」，多条可加编号如「${shortCode} 批准 备注」`);
+  }
   return lines.join("\n");
 }
 
@@ -215,6 +242,8 @@ const BARE_OPTION_RE = /^(\d+)(?:[。！!.~～]*$|(?:(?:\s*[:：,，、；;\-]\s
 const APPROVE_AND_AUTO_SEND_RE = /^(?:批准并自动发送|批准并以后自动发送|同意并自动发送|同意并以后自动发送|approve_and_auto_send)(?:[。！!.~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
 
 const STRONG_ZH_APPROVE_RE = /^(?:批准|同意|通过|允许|放行|确认|核准)(?:吧|了|啦|发送|执行|继续)?(?:[。！!~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
+const BROWSER_TAKEOVER_RESUME_RE = /^(?:已完成|完成了|好了|弄好了|登好了|登录好了|继续|交还|恢复)(?:吧|了|啦|继续)?(?:[。！!~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
+const BROWSER_TAKEOVER_STOP_RE = /^(?:停止|停下|算了|别做了)(?:吧|了|啦|操作)?(?:[。！!~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
 const STRONG_EN_APPROVE_RE = /^(?:approved?|yes|y)(?:[.!~]*$|(?:\s*[:：,，、！!；;\-]\s*|\s+)(.*))$/is;
 const SOFT_APPROVE_RE = /^(?:okay|ok|好的)(?:[。！!.~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
 
@@ -291,6 +320,35 @@ export function parseOwnerApprovalReply(
   }
 
   // 4. Reject words (check before approve so "不同意" / "不批准" never get misclassified)
+  if (approval.actionKind === "browser_takeover") {
+    const stopMatch = rest.match(BROWSER_TAKEOVER_STOP_RE);
+    if (stopMatch) {
+      const note = cleanOptionalNote(stopMatch[1]);
+      const opt = pickDefaultRejectOption(options);
+      return {
+        shortCode,
+        approvalId: approval.id,
+        status: "rejected",
+        ...(opt ? { chosenOptionId: opt.id, chosenLabel: opt.label } : {}),
+        ...(note ? { note } : {}),
+        matchedBy: "reject_keyword",
+      };
+    }
+    const resumeMatch = rest.match(BROWSER_TAKEOVER_RESUME_RE);
+    if (resumeMatch) {
+      const note = cleanOptionalNote(resumeMatch[1]);
+      const opt = pickDefaultApproveOption(options);
+      return {
+        shortCode,
+        approvalId: approval.id,
+        status: "approved",
+        ...(opt ? { chosenOptionId: opt.id, chosenLabel: opt.label } : {}),
+        ...(note ? { note } : {}),
+        matchedBy: "approve_keyword",
+      };
+    }
+  }
+
   const zhRejectMatch = rest.match(STRONG_ZH_REJECT_RE);
   if (zhRejectMatch) {
     const note = cleanOptionalNote(zhRejectMatch[1]);

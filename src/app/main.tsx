@@ -21,6 +21,9 @@ const AgentWorkspaceWindow = lazy(() =>
 const DesktopPetWindow = lazy(() =>
   import("../panels/DesktopPetWindow").then(({ DesktopPetWindow }) => ({ default: DesktopPetWindow })),
 );
+const ControlledBrowserWindow = lazy(() =>
+  import("../panels/ControlledBrowserWindow").then(({ ControlledBrowserWindow }) => ({ default: ControlledBrowserWindow })),
+);
 
 type PanelPhase = "opening" | "closing";
 
@@ -124,6 +127,7 @@ createRoot(root).render(
     {pinned ? <PinnedToolWindow /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
       label === "agent-workspace" ? <Suspense fallback={null}><AgentWorkspaceWindow /></Suspense> :
       label === "desktop-pet" ? <Suspense fallback={null}><DesktopPetWindow /></Suspense> :
+      label === "controlled-browser" ? <Suspense fallback={null}><ControlledBrowserWindow /></Suspense> :
       isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />}
   </WindowErrorBoundary>,
 );

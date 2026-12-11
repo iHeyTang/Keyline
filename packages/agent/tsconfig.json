@@ -9,5 +9,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["*.ts", "connectors/**/*.ts"]
+  "include": ["*.ts", "connectors/**/*.ts", "browser/**/*.ts"]
 }

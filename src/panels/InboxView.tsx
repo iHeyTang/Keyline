@@ -985,6 +985,19 @@ export function InboxView({
                         )}
                         {selectedSource?.target && (
                           <div className="pp-inbox-eyebrow-actions">
+                            {approval.actionKind === "browser_takeover" && isPending && (
+                              <Button
+                                type="button"
+                                variant="glass"
+                                size="small"
+                                onClick={() => {
+                                  void invoke("browser_open_hud").catch(() => {});
+                                  void invoke("agent_workspace_rpc", { method: "browser_focus_target", args: {} }).catch(() => {});
+                                }}
+                              >
+                                打开受控浏览器
+                              </Button>
+                            )}
                             <Button
                               type="button"
                               variant="glass"

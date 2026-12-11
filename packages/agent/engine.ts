@@ -5,7 +5,7 @@ import { extname, join } from "node:path";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills, type AgentSkill } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
-  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
+  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type BrowserBackendPreference, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterPhase, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
@@ -33,6 +33,8 @@ import {
 import { normalizeA2UIResponse, type A2UIUserAction } from "./a2ui.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { BROWSER_BACKEND_SETTING_KEY, ControlledBrowserManager } from "./browser/browser-manager.ts";
+import type { BrowserNavigateAction } from "./browser/types.ts";
 import {
   clearToolDataDir,
   ensureToolDataDir,
@@ -93,6 +95,12 @@ import {
   draftPartnerLocally,
   mergeArchitectAiOutput,
 } from "./partner-architect.ts";
+import {
+  computeScheduleStartsAt,
+  draftAutomationFromNaturalLanguage,
+  resolveValidTimeZone,
+  type AutomationDraft,
+} from "./automation-draft.ts";
 import {
   MEMORY_UPDATES_FILENAME,
   applyCliMemoryUpdatesFile,
@@ -405,6 +413,7 @@ export class AgentEngine {
   private readonly orchestrator: TeamOrchestrator;
   private readonly folderWatchers: FolderWatcherService;
   private readonly a2uiSessions: MicroToolA2UISessionManager;
+  private readonly browser: ControlledBrowserManager;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
   private readonly runtimeLifecycle: RuntimeLifecycleService;
@@ -557,8 +566,28 @@ export class AgentEngine {
         }
       },
     });
+    this.browser = new ControlledBrowserManager({
+      dataDir: store.dataDir,
+      hostCall: host,
+      loadPreference: () => store.workspace.getWorkspaceSettingJson<BrowserBackendPreference>(BROWSER_BACKEND_SETTING_KEY),
+      savePreference: (pref) => store.workspace.setWorkspaceSettingJson(BROWSER_BACKEND_SETTING_KEY, pref),
+      requestTakeoverApproval: (input, signal, onCreated) => this.orchestrator.requestApprovalDecision(input, signal, onCreated),
+      resolveApproval: (approvalId, status, note, chosenOptionId) =>
+        this.resolveApprovalWithSideEffects({
+          approvalId,
+          status,
+          note,
+          chosenOptionId,
+          source: "desktop",
+        }),
+      onStateChange: (snapshot) => {
+        this.emitCustomEvent?.("browser-state", snapshot);
+      },
+    });
     this.mcp = new LocalMcpBridge(store, {
       hostCall: host,
+      browser: this.browser,
+      getRunAbortSignal: (runId) => this.activeByRunId(runId)?.externalAbort?.signal,
       onTaskCreated: (_taskId, channelId) => {
         this.publish(this.snapshot(undefined, channelId));
         setImmediate(() => {
@@ -773,6 +802,7 @@ export class AgentEngine {
 
     sections.push(
       "【技能接入与更新】若用户要求搜索、安装、绑定或更新 Skill（包括直接转发 SkillHub 安装提示词如 `@namespace/slug` / `skillhub.cn`，或贴出 GitHub 技能链接），请直接调用 Keyline MCP 工具 `skill_search_remote` / `skill_install` / `skill_bind` / `skill_check_updates` / `skill_sync` 将技能接入 Keyline 技能库并同步到你的 `.agents/skills/` 工作区，无需执行外部 `curl | bash` 安装第三方 CLI。",
+      "【受控浏览器与人工接管】需要代办网页操作（如填表、查询、后台操作）时，可调用 Keyline MCP 工具 `browser_open` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_scroll` / `browser_navigate` / `browser_screenshot` / `browser_close`。凡遇到扫码登录、密码登录、人机验证码、支付或最终高风险提交确认，必须调用 `browser_request_takeover` 将受控浏览器交由用户手动接管，待用户点击「已完成，交还伙伴继续」后再继续推进。",
     );
     return sections;
   }
@@ -2386,6 +2416,57 @@ export class AgentEngine {
         if (triggered > 0) this.tickBackground();
         return { triggered };
       }
+      case "automation_draft_from_text":
+        return this.handleAutomationDraftFromText(args);
+      case "automation_apply_draft":
+        return this.handleAutomationApplyDraft(args);
+      case "browser_status":
+        return this.browser.getStatus();
+      case "browser_config_set": {
+        const pref = args.preference === "chrome_cdp" || args.preference === "builtin_webview" || args.preference === "auto"
+          ? args.preference
+          : null;
+        if (!pref) throw new Error("受控浏览器后端配置无效，仅支持 auto、chrome_cdp 或 builtin_webview。");
+        const config = this.browser.setPreference(pref);
+        return { session: this.browser.getSnapshot(), config };
+      }
+      case "browser_open_url": {
+        const url = validation(args.url, "网页地址", 2_048);
+        const backend = args.backend === "auto" || args.backend === "chrome_cdp" || args.backend === "builtin_webview"
+          ? (args.backend as BrowserBackendPreference)
+          : undefined;
+        return this.browser.open({
+          url,
+          ...(backend ? { backend } : {}),
+          visible: args.visible !== false,
+          context: { actor: "human" },
+        }).then((opened) => ({ ...opened, ...this.browser.getStatus() }));
+      }
+      case "browser_navigate": {
+        const rawAction = typeof args.action === "string" ? args.action : "reload";
+        const action: BrowserNavigateAction = rawAction === "url" || rawAction === "back" || rawAction === "forward" ? rawAction : "reload";
+        const url = typeof args.url === "string" && args.url.trim() ? args.url.trim() : undefined;
+        return this.browser.navigate({
+          action,
+          ...(url ? { url } : {}),
+          context: { actor: "human" },
+        }).then((loc) => ({ ...loc, ...this.browser.getStatus() }));
+      }
+      case "browser_refresh_preview":
+        return this.browser.refreshPreview().then(() => this.browser.getStatus());
+      case "browser_focus_target":
+        return this.browser.focusTarget();
+      case "browser_takeover_begin":
+        return this.browser.beginManualTakeover().then(() => this.browser.getStatus());
+      case "browser_takeover_resume": {
+        const note = typeof args.note === "string" && args.note.trim() ? args.note.trim() : undefined;
+        if (args.cancel === true) {
+          return this.browser.cancelTakeover(note).then(() => this.browser.getStatus());
+        }
+        return this.browser.resumeFromHuman(note).then(() => this.browser.getStatus());
+      }
+      case "browser_close":
+        return this.browser.close("human").then(() => this.browser.getStatus());
       case "partner_architect_draft":
         return this.handlePartnerArchitectDraft(args);
       case "partner_sandbox_test":
@@ -4438,6 +4519,158 @@ export class AgentEngine {
     return fallback;
   }
 
+  private async handleAutomationDraftFromText(args: Record<string, unknown>): Promise<AutomationDraft> {
+    const prompt = validation(args.prompt, "自动化描述", 2_000).trim();
+    const orgScope = typeof args.orgId === "string" && args.orgId.trim()
+      ? args.orgId.trim()
+      : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+    const activeProjectId = typeof args.projectId === "string" && args.projectId.trim()
+      ? args.projectId.trim()
+      : null;
+    const timeZone = typeof args.timeZone === "string" && args.timeZone.trim()
+      ? args.timeZone.trim()
+      : undefined;
+
+    const agents = this.store.workspace.listAgents(false, orgScope);
+    const projects = orgScope ? this.store.workspace.listProjects(false, orgScope) : [];
+    const playbooks = this.store.workspace
+      .listQuickActions()
+      .filter((q) => q.kind === "agent_prompt");
+    const connectors = this.store.connectors.listPartnerConnectors();
+    const channels = this.store.workspace.listChannels(false, orgScope);
+
+    // Collect external channel links from both org channels and registered connector endpoints
+    const linkById = new Map<string, ExternalChannelLink>();
+    for (const link of this.store.connectors.listChannelLinksByChannelIds(channels.map((c) => c.id))) {
+      linkById.set(link.id, link);
+    }
+    for (const conn of connectors) {
+      for (const link of this.store.connectors.listChannelLinksForEndpoint(conn.endpoint.id)) {
+        linkById.set(link.id, link);
+      }
+    }
+
+    const hasLightBrain = Boolean(this.pickLightExternalRuntime());
+    return draftAutomationFromNaturalLanguage({
+      prompt,
+      ctx: {
+        agents,
+        projects,
+        playbooks,
+        connectors,
+        externalChannelLinks: [...linkById.values()],
+        activeProjectId,
+        timeZone,
+      },
+      ...(hasLightBrain
+        ? {
+            completeText: (sys: string, usr: string, sig?: AbortSignal) =>
+              this.completeLightExternalText(sys, usr, sig),
+          }
+        : {}),
+    });
+  }
+
+  private handleAutomationApplyDraft(args: Record<string, unknown>) {
+    const rawDraft = args.draft;
+    if (!rawDraft || typeof rawDraft !== "object" || Array.isArray(rawDraft)) {
+      throw new Error("自动化方案数据无效。");
+    }
+    const draft = rawDraft as AutomationDraft;
+    if (draft.kind !== "schedule" && draft.kind !== "watcher") {
+      throw new Error("不支持的自动化类型。");
+    }
+
+    const orgId = typeof args.orgId === "string" && args.orgId.trim()
+      ? args.orgId.trim()
+      : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+    const channelId = typeof args.channelId === "string" && args.channelId.trim()
+      ? args.channelId.trim()
+      : DEFAULT_CHANNEL_ID;
+    const projectId = draft.projectId
+      ? draft.projectId
+      : (typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null);
+
+    if (draft.kind === "schedule") {
+      const sched = draft.schedule;
+      if (!sched || typeof sched !== "object") {
+        throw new Error("缺少定时计划配置。");
+      }
+      const timeZone = resolveValidTimeZone(sched.timeZone);
+      const nowMs = Date.now();
+      let startsAt = typeof sched.startsAt === "number" && Number.isSafeInteger(sched.startsAt) && sched.startsAt > 0
+        ? sched.startsAt
+        : 0;
+      if (!startsAt || (sched.cadence === "once" && startsAt <= nowMs)) {
+        startsAt = computeScheduleStartsAt({
+          cadence: sched.cadence,
+          hour: typeof sched.hour === "number" ? sched.hour : 9,
+          minute: typeof sched.minute === "number" ? sched.minute : 0,
+          weekdays: sched.weekdays,
+          timeZone,
+          nowMs,
+        }).startsAt;
+      }
+
+      const rawArgs: Record<string, unknown> = {
+        ...(orgId ? { orgId } : {}),
+        projectId,
+        title: draft.title,
+        text: sched.text,
+        startsAt,
+        timeZone,
+        cadence: sched.cadence,
+        channelId,
+        ...(draft.targetAgentId ? { targetAgentId: draft.targetAgentId } : {}),
+        workflowMode: sched.workflowMode ?? "single",
+        requireApprovalOnWrite: sched.requireApprovalOnWrite ?? true,
+        ...(draft.playbookId ? { playbookId: draft.playbookId } : {}),
+        ...(draft.notifyConnectorBindingId ? { notifyConnectorBindingId: draft.notifyConnectorBindingId } : {}),
+        ...(draft.notifyConnectorBindingId && draft.notifyExternalChatId
+          ? { notifyExternalChatId: draft.notifyExternalChatId }
+          : {}),
+        onlyNotifyOnChange: Boolean(sched.onlyNotifyOnChange),
+      };
+
+      const requestId = typeof args.requestId === "string" && args.requestId.trim()
+        ? validation(args.requestId, "发送标识", 128)
+        : randomUUID();
+      const hydrated = this.hydrateSchedulePlaybookArgs(rawArgs);
+      const schedule = this.store.createSchedule({ requestId, ...scheduleInput(hydrated) });
+      this.publish(this.snapshot());
+      return { kind: "schedule" as const, schedule };
+    }
+
+    const w = draft.watcher;
+    if (!w || typeof w !== "object") {
+      throw new Error("缺少文件夹监听配置。");
+    }
+    const rawWatcherArgs: Record<string, unknown> = {
+      ...(orgId ? { orgId } : {}),
+      projectId,
+      title: draft.title,
+      folderPath: w.folderPath,
+      extensions: Array.isArray(w.extensions) ? w.extensions : [],
+      recursive: Boolean(w.recursive),
+      ...(w.globPattern ? { globPattern: w.globPattern } : {}),
+      promptTemplate: w.promptTemplate ?? "",
+      ...(draft.playbookId ? { playbookId: draft.playbookId } : {}),
+      ...(draft.targetAgentId ? { targetAgentId: draft.targetAgentId } : {}),
+      channelId,
+      ...(draft.notifyConnectorBindingId ? { notifyConnectorBindingId: draft.notifyConnectorBindingId } : {}),
+      ...(draft.notifyConnectorBindingId && draft.notifyExternalChatId
+        ? { notifyExternalChatId: draft.notifyExternalChatId }
+        : {}),
+    };
+    const watcher = this.store.background.createWatcher(
+      { ...watcherInput(rawWatcherArgs), ...(orgId ? { orgId } : {}) },
+      Date.now(),
+    );
+    this.folderWatchers.sync();
+    this.publish(this.snapshot());
+    return { kind: "watcher" as const, watcher };
+  }
+
   private hydrateSchedulePlaybookArgs(args: Record<string, unknown>): Record<string, unknown> {
     const playbookId = typeof args.playbookId === "string" && args.playbookId.trim() ? args.playbookId.trim() : undefined;
     if (!playbookId) return args;
@@ -5163,6 +5396,7 @@ export class AgentEngine {
     this.quickRunControllers.clear();
     this.folderWatchers.close();
     this.a2uiSessions.closeAll();
+    void this.browser.close("agent");
     this.runtimeLifecycle.shutdown();
     this.cliAdapter.dispose();
     this.acpAdapter.dispose();

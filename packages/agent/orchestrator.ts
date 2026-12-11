@@ -34,8 +34,13 @@ export class TeamOrchestrator {
     this.callbacks = callbacks;
   }
 
-  requestApprovalDecision(input: ApprovalRequestInput, signal?: AbortSignal): Promise<ApprovalDecisionResult> {
+  requestApprovalDecision(
+    input: ApprovalRequestInput,
+    signal?: AbortSignal,
+    onCreated?: (approval: ApprovalRequest) => void,
+  ): Promise<ApprovalDecisionResult> {
     const approval = this.store.workspace.createApproval(input);
+    onCreated?.(approval);
     if (approval.rootTaskId) {
       this.store.updateMatterMeta(approval.rootTaskId, {
         matterPhase: "needs_boss",

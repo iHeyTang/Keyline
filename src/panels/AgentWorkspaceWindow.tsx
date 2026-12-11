@@ -28,12 +28,14 @@ import {
 import {
   computeStartsAtFromDraft,
   defaultScheduleDraftTiming,
+  formatLocalDateInput,
   formatNextRunLabel,
   SCHEDULE_CADENCE_LABELS,
   scheduleToDraftTiming,
   WEEKDAY_LABELS,
   type ScheduleDraftTiming,
 } from "../shared/schedule-helpers";
+import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import { extractMentionTokens, matchAgentMentionQuery, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -861,6 +863,7 @@ export function AgentWorkspaceWindow({
   const dotWhisperTimerRef = useRef<number | null>(null);
   const dotPokeCountRef = useRef(0);
   const [desktopPetVisible, setDesktopPetVisible] = useState(false);
+  const [browserState, setBrowserState] = useState<"idle" | "agent" | "awaiting_human" | "human">("idle");
 
   useEffect(() => {
     let mounted = true;
@@ -868,15 +871,23 @@ export function AgentWorkspaceWindow({
       if (mounted) setDesktopPetVisible(Boolean(visible));
     }).catch(() => {});
     let unlisten: (() => void) | undefined;
+    let unlistenBrowser: (() => void) | undefined;
     void listen<{ visible: boolean }>("desktop-pet-state", (event) => {
       if (mounted) setDesktopPetVisible(Boolean(event.payload?.visible));
     }).then((fn) => {
       if (mounted) unlisten = fn;
       else fn();
     }).catch(() => {});
+    void listen<{ controlState?: "idle" | "agent" | "awaiting_human" | "human" }>("browser-state", (event) => {
+      if (mounted && event.payload?.controlState) setBrowserState(event.payload.controlState);
+    }).then((fn) => {
+      if (mounted) unlistenBrowser = fn;
+      else fn();
+    }).catch(() => {});
     return () => {
       mounted = false;
       unlisten?.();
+      unlistenBrowser?.();
     };
   }, []);
 
@@ -2269,6 +2280,58 @@ export function AgentWorkspaceWindow({
     setModal("watcher");
   };
 
+  const openFineTuneAutomationDraft = (draft: AutomationDraft) => {
+    const validProjectId = draft.projectId && projects.some((p) => p.id === draft.projectId)
+      ? draft.projectId
+      : "";
+    const validAgentId = draft.targetAgentId && agentsById.has(draft.targetAgentId)
+      ? draft.targetAgentId
+      : (secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
+
+    if (draft.kind === "schedule" && draft.schedule) {
+      const s = draft.schedule;
+      const anchor = new Date(s.startsAt || Date.now() + 3_600_000);
+      const pad2 = (n: number) => String(Math.max(0, Math.floor(n))).padStart(2, "0");
+      setEditingScheduleId(null);
+      setSchedTitle(draft.title);
+      setSchedText(s.text);
+      setSchedTiming({
+        cadence: s.cadence,
+        timeOfDay: `${pad2(s.hour)}:${pad2(s.minute)}`,
+        dateStr: formatLocalDateInput(anchor),
+        weekday: s.weekdays?.[0] ?? anchor.getDay(),
+      });
+      setSchedProjectId(validProjectId);
+      setSchedAgentId(validAgentId);
+      setSchedPlaybookId(draft.playbookId ?? "");
+      setSchedToolId("");
+      setSchedToolInputJson("");
+      setSchedNotifyBindingId(draft.notifyConnectorBindingId ?? "");
+      setSchedNotifyChatId(draft.notifyExternalChatId ?? "");
+      setSchedOnlyOnChange(Boolean(s.onlyNotifyOnChange));
+      setModal("schedule");
+      return;
+    }
+
+    if (draft.kind === "watcher" && draft.watcher) {
+      const w = draft.watcher;
+      setEditingWatcherId(null);
+      setWatchTitle(draft.title);
+      setWatchFolderPath(w.folderPath);
+      setWatchExtensionsText(w.extensions.join(", "));
+      setWatchRecursive(Boolean(w.recursive));
+      setWatchGlobPattern(w.globPattern ?? "");
+      setWatchPrompt(w.promptTemplate);
+      setWatchPlaybookId(draft.playbookId ?? "");
+      setWatchToolId("");
+      setWatchProjectId(validProjectId);
+      setWatchAgentId(validAgentId);
+      setWatchNotifyBindingId(draft.notifyConnectorBindingId ?? "");
+      setWatchNotifyChatId(draft.notifyExternalChatId ?? "");
+      setModal("watcher");
+    }
+  };
+
   const pickWatcherDirectory = async () => {
     if (pickingWatchDir) return;
     setPickingWatchDir(true);
@@ -3101,8 +3164,27 @@ export function AgentWorkspaceWindow({
           </button>
         </nav>
 
-        {/* Bottom App Controls: Desktop Pet & System Settings */}
+        {/* Bottom App Controls: Controlled Browser, Desktop Pet & System Settings */}
         <div className="pp-sidebar-foot">
+          <button
+            type="button"
+            className="pp-nav-item"
+            title="打开 Keyline 受控浏览器（网页代办与人工接管）"
+            onClick={() => { void invoke("browser_open_hud").catch(() => {}); }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.6" />
+              <path d="M2.8 8h10.4M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6S9.6 12.1 8 13.6C6.4 12.1 5.6 10.2 5.6 8S6.4 3.9 8 2.4Z" />
+            </svg>
+            <span className="pp-nav-label">浏览器</span>
+            {browserState !== "idle" && (
+              <span
+                className="pp-dot"
+                data-state={browserState === "awaiting_human" ? "warn" : "ready"}
+                aria-label={browserState === "awaiting_human" ? "受控浏览器等待接管" : "受控浏览器运行中"}
+              />
+            )}
+          </button>
           <button
             type="button"
             className="pp-nav-item"
@@ -3321,6 +3403,9 @@ export function AgentWorkspaceWindow({
               }
             }}
             onPlaybookToSchedule={(playbook, projectId) => openScheduleFromPlaybook(playbook, projectId)}
+            activeChannelId={currentChannel?.id ?? DEFAULT_CHANNEL}
+            onAutomationApplied={async () => { await loadBundle(); }}
+            onFineTuneAutomationDraft={openFineTuneAutomationDraft}
           />
         )}
 

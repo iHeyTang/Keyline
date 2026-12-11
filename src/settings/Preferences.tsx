@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AgentProfile, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import type {
+  AgentProfile,
+  BrowserBackendPreference,
+  BrowserConfigState,
+  BrowserSessionSnapshot,
+  RuntimeProviderRecord,
+} from "../../packages/agent/protocol.ts";
 import {
   QUICK_ACTION_ROUTE_SPECS,
   QUICK_ACTION_SCENARIOS,
@@ -65,6 +71,32 @@ export function ContextPreferences({
   const [routingError, setRoutingError] = useState("");
   const [scenarioFilter, setScenarioFilter] = useState<QuickActionScenario | "all">("all");
   const noticeTimerRef = useRef<number | null>(null);
+  const [browserConfig, setBrowserConfig] = useState<BrowserConfigState | null>(null);
+  const [browserBusy, setBrowserBusy] = useState(false);
+
+  const loadBrowserConfig = useCallback(() => {
+    void invoke<{ session: BrowserSessionSnapshot; config: BrowserConfigState }>("agent_workspace_rpc", {
+      method: "browser_status",
+      args: {},
+    }).then((res) => {
+      if (res?.config) setBrowserConfig(res.config);
+    }).catch(() => {});
+  }, []);
+
+  const updateBrowserPreference = useCallback(async (preference: BrowserBackendPreference) => {
+    setBrowserBusy(true);
+    try {
+      const res = await invoke<{ config: BrowserConfigState }>("agent_workspace_rpc", {
+        method: "browser_config_set",
+        args: { preference },
+      });
+      if (res?.config) setBrowserConfig(res.config);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBrowserBusy(false);
+    }
+  }, []);
 
   const loadRouting = useCallback(() => {
     void invoke<QuickActionRoutingSnapshot>("agent_workspace_rpc", {
@@ -88,6 +120,7 @@ export function ContextPreferences({
         if (current && revision === statusRevision.current) setError(errorMessage(failure));
       });
       loadRouting();
+      loadBrowserConfig();
     };
     refresh();
     window.addEventListener("focus", refresh);
@@ -96,7 +129,7 @@ export function ContextPreferences({
       window.removeEventListener("focus", refresh);
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     };
-  }, [loadRouting]);
+  }, [loadRouting, loadBrowserConfig]);
 
   const flashRoutingNotice = useCallback((message: string) => {
     setRoutingNotice(message);
@@ -419,6 +452,68 @@ export function ContextPreferences({
           )}
         </>
       ) : !error && <p className="settings-note" role="status">正在读取手势状态…</p>}
+
+      <SettingsGroup
+        title="受控浏览器（网页代办）"
+        actions={(
+          <Button
+            variant="capsule"
+            size="small"
+            onClick={() => { void invoke("browser_open_hud").catch((failure: unknown) => setError(errorMessage(failure))); }}
+          >
+            打开控制窗
+          </Button>
+        )}
+      >
+        <SettingsRow
+          label="默认浏览器后端"
+          htmlFor="controlled-browser-backend"
+          description="伙伴执行网页代办时自动使用隔离 Profile，遇到登录、验证码或支付会自动交由你一键接管。"
+        >
+          <SettingsSelect
+            id="controlled-browser-backend"
+            disabled={browserBusy || !browserConfig}
+            value={browserConfig?.preference ?? "auto"}
+            selectedLabel={
+              browserConfig?.preference === "chrome_cdp"
+                ? "托管 Chrome/Edge (CDP)"
+                : browserConfig?.preference === "builtin_webview"
+                  ? "Keyline 原生内置窗口"
+                  : "自动（优先 Chrome/Edge）"
+            }
+            onChange={(event) => {
+              const next = event.target.value as BrowserBackendPreference;
+              void updateBrowserPreference(next);
+            }}
+          >
+            <option value="auto">自动（优先 Chrome/Edge，无则回退内置窗口）</option>
+            <option value="chrome_cdp">托管 Chrome/Edge (CDP)</option>
+            <option value="builtin_webview">Keyline 原生内置窗口</option>
+          </SettingsSelect>
+        </SettingsRow>
+        <SettingsRow
+          label="已检测到的可用浏览器"
+          description="Chrome/Edge 模式使用独立隔离的 Keyline Profile，不会影响你的个人日常浏览器。"
+        >
+          <div className="settings-inline-controls">
+            {browserConfig ? (
+              <>
+                {browserConfig.detectedCdpBrowsers.length > 0 ? (
+                  browserConfig.detectedCdpBrowsers.slice(0, 2).map((b) => (
+                    <ContextStatus key={b.executablePath} active>{`${b.name} ✓`}</ContextStatus>
+                  ))
+                ) : (
+                  <ContextStatus active={false}>未检测到 Chrome/Edge</ContextStatus>
+                )}
+                <ContextStatus active>Keyline 内置窗口 ✓</ContextStatus>
+              </>
+            ) : (
+              <span className="context-settings-status">检测中…</span>
+            )}
+          </div>
+        </SettingsRow>
+      </SettingsGroup>
+
       {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
     </section>
   );

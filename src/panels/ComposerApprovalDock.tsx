@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
 import type {
@@ -42,9 +43,15 @@ export function ApprovalDetailBlock({
     || (meta.reason && meta.reason !== approval.summary)
     || meta.toolInput
     || (approval.actionKind === "cross_channel_history" && (meta.requestedPlatform || meta.query))
-    || (approval.actionKind === "extension_write" && meta.extensionId),
+    || (approval.actionKind === "extension_write" && meta.extensionId)
+    || approval.actionKind === "browser_takeover",
   );
   if (!hasDetail) return null;
+
+  const handleOpenControlledBrowser = () => {
+    void invoke("browser_open_hud").catch(() => {});
+    void invoke("agent_workspace_rpc", { method: "browser_focus_target", args: {} }).catch(() => {});
+  };
 
   const handleCopyCommand = () => {
     if (!meta.command || !navigator.clipboard) return;
@@ -119,6 +126,35 @@ export function ApprovalDetailBlock({
         </div>
       )}
 
+      {approval.actionKind === "browser_takeover" && (
+        <>
+          {meta.browserTitle && (
+            <div className="pp-approval-detail-row">
+              <span className="pp-approval-detail-label">当前网页</span>
+              <span>{meta.browserTitle}</span>
+            </div>
+          )}
+          {meta.browserUrl && (
+            <div className="pp-approval-detail-row">
+              <span className="pp-approval-detail-label">页面地址</span>
+              <span className="pp-mono pp-approval-path">{meta.browserUrl}</span>
+            </div>
+          )}
+          {meta.browserBackendLabel && (
+            <div className="pp-approval-detail-row">
+              <span className="pp-approval-detail-label">浏览器</span>
+              <span>{meta.browserBackendLabel}</span>
+            </div>
+          )}
+          <div className="pp-approval-detail-row">
+            <span className="pp-approval-detail-label">快捷接管</span>
+            <button type="button" className="pp-text-link" onClick={handleOpenControlledBrowser}>
+              打开受控浏览器 ↗
+            </button>
+          </div>
+        </>
+      )}
+
       {meta.toolName && !meta.command && (
         <div className="pp-approval-detail-row">
           <span className="pp-approval-detail-label">调用工具</span>
@@ -126,7 +162,7 @@ export function ApprovalDetailBlock({
         </div>
       )}
 
-      {meta.reason && meta.reason !== approval.summary && (
+      {meta.reason && meta.reason !== approval.summary && approval.actionKind !== "browser_takeover" && (
         <div className="pp-approval-detail-row">
           <span className="pp-approval-detail-label">申请说明</span>
           <span>{meta.reason}</span>
@@ -384,6 +420,20 @@ export function ComposerApprovalDock({
             )}
 
             <div className="pp-approval-dock-actions">
+              {current.actionKind === "browser_takeover" && (
+                <Button
+                  type="button"
+                  variant="glass"
+                  disabled={busy}
+                  title="打开 Keyline 受控浏览器窗口并切换至当前网页"
+                  onClick={() => {
+                    void invoke("browser_open_hud").catch(() => {});
+                    void invoke("agent_workspace_rpc", { method: "browser_focus_target", args: {} }).catch(() => {});
+                  }}
+                >
+                  打开受控浏览器
+                </Button>
+              )}
               {orderedOptions.map((opt) => (
                 opt.tone === "primary" ? (
                   <button
