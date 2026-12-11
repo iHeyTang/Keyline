@@ -361,6 +361,42 @@ pub fn configure_desktop_pet_window(window: &tauri::WebviewWindow) -> tauri::Res
     Ok(())
 }
 
+pub fn set_desktop_pet_frame_atomic(
+    window: &tauri::WebviewWindow,
+    dx_logical: f64,
+    dy_top_down_logical: f64,
+    next_w_logical: f64,
+    next_h_logical: f64,
+) -> tauri::Result<()> {
+    let apply = |win: &tauri::WebviewWindow| -> tauri::Result<()> {
+        let pointer = win.ns_window()?;
+        unsafe {
+            let ns_window = &*pointer.cast::<NSWindow>();
+            let old_frame = ns_window.frame();
+            let old_top = old_frame.origin.y + old_frame.size.height;
+            let new_origin_x = old_frame.origin.x + dx_logical;
+            let new_top = old_top - dy_top_down_logical;
+            let new_origin_y = new_top - next_h_logical;
+            let new_frame = NSRect::new(
+                NSPoint::new(new_origin_x, new_origin_y),
+                NSSize::new(next_w_logical, next_h_logical),
+            );
+            ns_window.setFrame_display(new_frame, true);
+        }
+        Ok(())
+    };
+    if MainThreadMarker::new().is_some() {
+        apply(window)
+    } else {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let win = window.clone();
+        window.run_on_main_thread(move || {
+            let _ = tx.send(apply(&win));
+        })?;
+        rx.recv().unwrap_or(Ok(()))
+    }
+}
+
 extern "C" {
     fn keyline_screenshot_attach_backdrop(ns_window_ptr: *mut std::ffi::c_void);
     fn keyline_screenshot_cursor_screen(

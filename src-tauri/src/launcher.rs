@@ -69,6 +69,7 @@ static SCREENSHOT_IN_PROGRESS: std::sync::atomic::AtomicBool =
 struct DesktopPetResizeLayout {
     align_x: String,
     align_y: String,
+    pet_offset_x: f64,
 }
 
 #[derive(Default)]
@@ -76,6 +77,7 @@ struct DesktopPetAnchorState {
     mode: String,
     align_x: String,
     align_y: String,
+    pet_offset_x: f64,
     idle_pos: Option<(i32, i32)>,
     last_set_pos: Option<(i32, i32)>,
 }
@@ -2015,8 +2017,8 @@ async fn agent_workspace_open(app: AppHandle, target: Option<Value>) -> Result<(
     }
 }
 
-const DESKTOP_PET_COMPACT_W: f64 = 108.0;
-const DESKTOP_PET_COMPACT_H: f64 = 126.0;
+const DESKTOP_PET_COMPACT_W: f64 = 132.0;
+const DESKTOP_PET_COMPACT_H: f64 = 142.0;
 
 fn emit_desktop_pet_state(app: &AppHandle, visible: bool) {
     let payload = serde_json::json!({ "visible": visible });
@@ -2051,8 +2053,8 @@ fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         let area = monitor.work_area();
         let phys_w = (DESKTOP_PET_COMPACT_W * scale).round() as i32;
         let phys_h = (DESKTOP_PET_COMPACT_H * scale).round() as i32;
-        let margin_x = (10.0 * scale).round() as i32;
-        let margin_y = (8.0 * scale).round() as i32;
+        let margin_x = (2.0 * scale).round() as i32;
+        let margin_y = (2.0 * scale).round() as i32;
         let x = area.position.x + area.size.width as i32 - phys_w - margin_x;
         let y = area.position.y + area.size.height as i32 - phys_h - margin_y;
         let _ = window.set_position(PhysicalPosition::new(x.max(area.position.x), y.max(area.position.y)));
@@ -2166,20 +2168,118 @@ fn desktop_pet_is_visible(app: AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct PetWindowGeometry {
+    win_x: i32,
+    win_y: i32,
+    align_x: &'static str,
+    align_y: &'static str,
+    pet_offset_x: f64,
+}
+
+/// Compute target window placement so the pet stays frozen at `(pet_x, pet_y)` on screen
+/// while any expanded bubble or Mini Hub card shifts itself inward to stay within `work_area`.
+fn compute_pet_window_geometry(
+    pet_x: i32,
+    pet_y: i32,
+    pet_phys_w: i32,
+    pet_phys_h: i32,
+    next_phys_w: i32,
+    next_phys_h: i32,
+    scale: f64,
+    next_mode: &str,
+    work_area: Option<(i32, i32, i32, i32)>,
+) -> PetWindowGeometry {
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+
+    if next_mode == "idle" {
+        let (win_x, win_y) = if let Some((ax, ay, aw, ah)) = work_area {
+            let max_x = (ax + aw - next_phys_w).max(ax);
+            let max_y = (ay + ah - next_phys_h).max(ay);
+            (pet_x.clamp(ax, max_x), pet_y.clamp(ay, max_y))
+        } else {
+            (pet_x, pet_y)
+        };
+        return PetWindowGeometry {
+            win_x,
+            win_y,
+            align_x: "center",
+            align_y: "bottom",
+            pet_offset_x: 0.0,
+        };
+    }
+
+    let ideal_x = pet_x + (pet_phys_w - next_phys_w) / 2;
+    let win_x = if let Some((ax, _, aw, _)) = work_area {
+        let hard_max_x = (ax + aw - next_phys_w).max(ax);
+        let pet_min_win_x = pet_x + pet_phys_w - next_phys_w;
+        let pet_max_win_x = pet_x;
+        ideal_x
+            .clamp(ax, hard_max_x)
+            .clamp(pet_min_win_x.min(pet_max_win_x), pet_max_win_x)
+            .clamp(ax, hard_max_x)
+    } else {
+        ideal_x
+    };
+
+    let max_offset = ((next_phys_w - pet_phys_w).max(0) as f64) / safe_scale;
+    let pet_offset_x = (((pet_x - win_x) as f64) / safe_scale).clamp(0.0, max_offset);
+    let align_x = if pet_offset_x <= 2.0 {
+        "left"
+    } else if max_offset - pet_offset_x <= 2.0 {
+        "right"
+    } else {
+        "center"
+    };
+
+    let extra_h = (next_phys_h - pet_phys_h).max(0);
+    let (align_y, win_y) = if let Some((_, ay, _, ah)) = work_area {
+        let top_space = pet_y - ay;
+        let bottom_space = (ay + ah) - (pet_y + pet_phys_h);
+        let align_y = if top_space < extra_h && bottom_space > top_space {
+            "top"
+        } else {
+            "bottom"
+        };
+        let raw_y = if align_y == "top" {
+            pet_y
+        } else {
+            pet_y - extra_h
+        };
+        let hard_max_y = (ay + ah - next_phys_h).max(ay);
+        (align_y, raw_y.clamp(ay, hard_max_y))
+    } else {
+        ("bottom", pet_y - extra_h)
+    };
+
+    PetWindowGeometry {
+        win_x,
+        win_y,
+        align_x,
+        align_y,
+        pet_offset_x,
+    }
+}
+
 #[tauri::command]
 fn desktop_pet_resize(
     window: WebviewWindow,
     width: f64,
     height: f64,
     mode: Option<String>,
+    dry_run: Option<bool>,
 ) -> Result<DesktopPetResizeLayout, String> {
     if window.label() != DESKTOP_PET_WINDOW_LABEL {
         return Err("只能在桌面宠物窗口调整大小。".into());
     }
-    let next_w = width.clamp(92.0, 420.0);
-    let next_h = height.clamp(92.0, 540.0);
+    let next_w = width.clamp(112.0, 440.0);
+    let next_h = height.clamp(112.0, 560.0);
     let next_mode = mode.unwrap_or_else(|| {
-        if next_w <= 150.0 && next_h <= 160.0 {
+        if next_w <= 156.0 && next_h <= 168.0 {
             "idle".into()
         } else {
             "expanded".into()
@@ -2192,7 +2292,20 @@ fn desktop_pet_resize(
         .current_monitor()
         .ok()
         .flatten()
-        .map(|m| *m.work_area());
+        .map(|m| {
+            let area = *m.work_area();
+            (
+                area.position.x,
+                area.position.y,
+                area.size.width as i32,
+                area.size.height as i32,
+            )
+        });
+
+    let pet_phys_w = (DESKTOP_PET_COMPACT_W * scale).round() as i32;
+    let pet_phys_h = (DESKTOP_PET_COMPACT_H * scale).round() as i32;
+    let next_phys_w = (next_w * scale).round() as i32;
+    let next_phys_h = (next_h * scale).round() as i32;
 
     let anchor_state = window.state::<DesktopPetAnchor>();
     let mut anchor = anchor_state.0.lock().unwrap();
@@ -2206,145 +2319,111 @@ fn desktop_pet_resize(
         _ => false,
     };
 
-    let (align_x, align_y) = if next_mode == "idle" {
-        let ax = if anchor.align_x.is_empty() {
-            "center".to_owned()
-        } else {
-            anchor.align_x.clone()
-        };
-        let ay = if anchor.align_y.is_empty() {
-            "bottom".to_owned()
-        } else {
-            anchor.align_y.clone()
-        };
-        (ax, ay)
-    } else if prev_mode == "idle" || dragged || anchor.align_x.is_empty() {
-        if prev_mode == "idle" {
-            anchor.idle_pos = prev_pos.map(|p| (p.x, p.y));
-        } else if dragged {
-            anchor.idle_pos = None;
-        }
-        let mut ax = "center".to_owned();
-        let mut ay = "bottom".to_owned();
-        if let (Some(pos), Some(size), Some(area)) = (prev_pos, prev_size, work_area) {
-            let left_gap = pos.x - area.position.x;
-            let right_gap =
-                (area.position.x + area.size.width as i32) - (pos.x + size.width as i32);
-            let top_gap = pos.y - area.position.y;
-            let edge_x_thresh = (110.0 * scale).round() as i32;
-            let edge_y_thresh = ((next_h - DESKTOP_PET_COMPACT_H + 16.0).max(110.0) * scale).round() as i32;
-            if right_gap <= edge_x_thresh && right_gap <= left_gap {
-                ax = "right".into();
-            } else if left_gap <= edge_x_thresh {
-                ax = "left".into();
-            }
-            if top_gap <= edge_y_thresh {
-                ay = "top".into();
-            }
-        }
-        anchor.align_x = ax.clone();
-        anchor.align_y = ay.clone();
-        (ax, ay)
-    } else {
-        let mut ax = anchor.align_x.clone();
-        let mut ay = anchor.align_y.clone();
-        if prev_mode == "bubble" && next_mode == "expanded" && ay == "bottom" {
-            if let (Some(pos), Some(size), Some(area)) = (prev_pos, prev_size, work_area) {
-                let bottom_edge = pos.y + size.height as i32;
-                let needed_h = (next_h * scale).round() as i32;
-                if bottom_edge - area.position.y < needed_h {
-                    ay = "top".into();
-                    anchor.align_y = ay.clone();
-                }
-            }
-        }
-        if ax.is_empty() {
-            ax = "center".into();
-        }
-        if ay.is_empty() {
-            ay = "bottom".into();
-        }
-        (ax, ay)
-    };
-
-    let next_phys_w = (next_w * scale).round() as i32;
-    let next_phys_h = (next_h * scale).round() as i32;
-
-    let computed_target = if next_mode == "idle" && prev_mode != "idle" && !dragged {
-        if let Some((ix, iy)) = anchor.idle_pos {
-            Some((ix, iy))
-        } else {
+    // Resolve the pet's exact fixed screen top-left `(pet_x, pet_y)` before computing target card frame
+    let resolved_pet_pos = if prev_mode == "idle" {
+        prev_pos.map(|p| (p.x, p.y))
+    } else if !dragged {
+        anchor.idle_pos.or_else(|| {
             prev_pos.zip(prev_size).map(|(pos, size)| {
-                let tx = match align_x.as_str() {
-                    "right" => pos.x + size.width as i32 - next_phys_w,
-                    "left" => pos.x,
-                    _ => pos.x + (size.width as i32) / 2 - next_phys_w / 2,
+                let offset_phys_x = (anchor.pet_offset_x * scale).round() as i32;
+                let py = if anchor.align_y == "top" {
+                    pos.y
+                } else {
+                    pos.y + size.height as i32 - pet_phys_h
                 };
-                let ty = match align_y.as_str() {
-                    "top" => pos.y,
-                    _ => pos.y + size.height as i32 - next_phys_h,
-                };
-                (tx, ty)
+                (pos.x + offset_phys_x, py)
             })
-        }
+        })
     } else {
         prev_pos.zip(prev_size).map(|(pos, size)| {
-            let tx = match align_x.as_str() {
-                "right" => pos.x + size.width as i32 - next_phys_w,
-                "left" => pos.x,
-                _ => pos.x + (size.width as i32) / 2 - next_phys_w / 2,
+            let offset_phys_x = (anchor.pet_offset_x * scale).round() as i32;
+            let py = if anchor.align_y == "top" {
+                pos.y
+            } else {
+                pos.y + size.height as i32 - pet_phys_h
             };
-            let ty = match align_y.as_str() {
-                "top" => pos.y,
-                _ => pos.y + size.height as i32 - next_phys_h,
-            };
-            (tx, ty)
+            (pos.x + offset_phys_x, py)
         })
     };
 
-    let clamped_target = computed_target.map(|(mut tx, mut ty)| {
-        if let Some(area) = work_area {
-            let min_x = area.position.x;
-            let max_x = area.position.x + area.size.width as i32 - next_phys_w;
-            let min_y = area.position.y;
-            let max_y = area.position.y + area.size.height as i32 - next_phys_h;
-            tx = tx.clamp(min_x, max_x.max(min_x));
-            ty = ty.clamp(min_y, max_y.max(min_y));
-        }
-        (tx, ty)
+    let geometry = resolved_pet_pos.map(|(pet_x, pet_y)| {
+        compute_pet_window_geometry(
+            pet_x,
+            pet_y,
+            pet_phys_w,
+            pet_phys_h,
+            next_phys_w,
+            next_phys_h,
+            scale,
+            &next_mode,
+            work_area,
+        )
     });
+
+    if dry_run.unwrap_or(false) {
+        drop(anchor);
+        return Ok(match geometry {
+            Some(geo) => DesktopPetResizeLayout {
+                align_x: geo.align_x.to_owned(),
+                align_y: geo.align_y.to_owned(),
+                pet_offset_x: (geo.pet_offset_x * 100.0).round() / 100.0,
+            },
+            None => DesktopPetResizeLayout {
+                align_x: "center".into(),
+                align_y: "bottom".into(),
+                pet_offset_x: 0.0,
+            },
+        });
+    }
 
     anchor.mode = next_mode.clone();
     if next_mode == "idle" {
         anchor.idle_pos = None;
         anchor.align_x = "center".into();
         anchor.align_y = "bottom".into();
+        anchor.pet_offset_x = 0.0;
+    } else if let Some(ref geo) = geometry {
+        anchor.idle_pos = resolved_pet_pos;
+        anchor.align_x = geo.align_x.to_owned();
+        anchor.align_y = geo.align_y.to_owned();
+        anchor.pet_offset_x = geo.pet_offset_x;
     }
     drop(anchor);
 
-    window
-        .set_size(LogicalSize::new(next_w, next_h))
+    if let (Some(prev), Some(ref geo)) = (prev_pos, &geometry) {
+        let dx_logical = (geo.win_x - prev.x) as f64 / scale;
+        let dy_top_down_logical = (geo.win_y - prev.y) as f64 / scale;
+        platform::set_desktop_pet_frame_atomic(
+            &window,
+            dx_logical,
+            dy_top_down_logical,
+            next_w,
+            next_h,
+        )
         .map_err(|error| error.to_string())?;
-    if let Some((tx, ty)) = clamped_target {
-        let _ = window.set_position(PhysicalPosition::new(tx, ty));
+    } else {
+        window
+            .set_size(LogicalSize::new(next_w, next_h))
+            .map_err(|error| error.to_string())?;
     }
+
     let settled_pos = window
         .outer_position()
         .ok()
         .map(|p| (p.x, p.y))
-        .or(clamped_target);
+        .or_else(|| geometry.as_ref().map(|g| (g.win_x, g.win_y)));
     anchor_state.0.lock().unwrap().last_set_pos = settled_pos;
 
-    Ok(DesktopPetResizeLayout {
-        align_x: if next_mode == "expanded" {
-            align_x
-        } else {
-            "center".into()
+    Ok(match geometry {
+        Some(geo) => DesktopPetResizeLayout {
+            align_x: geo.align_x.to_owned(),
+            align_y: geo.align_y.to_owned(),
+            pet_offset_x: (geo.pet_offset_x * 100.0).round() / 100.0,
         },
-        align_y: if next_mode == "idle" {
-            "bottom".into()
-        } else {
-            align_y
+        None => DesktopPetResizeLayout {
+            align_x: "center".into(),
+            align_y: "bottom".into(),
+            pet_offset_x: 0.0,
         },
     })
 }
@@ -3117,8 +3196,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_tray_visuals, infer_pet_notification_meta, resolve_notification_route,
-        should_show_workspace_on_launch, DesktopPetSettings, NotificationRoute,
+        compute_pet_window_geometry, format_tray_visuals, infer_pet_notification_meta,
+        resolve_notification_route, should_show_workspace_on_launch, DesktopPetSettings,
+        NotificationRoute,
     };
 
     #[test]
@@ -3241,5 +3321,75 @@ mod tests {
         let disabled: DesktopPetSettings =
             serde_json::from_str(r#"{"name":"Mochi","bubbleNotifications":false}"#).unwrap();
         assert!(!disabled.bubble_notifications);
+    }
+
+    #[test]
+    fn pet_stays_pinned_while_card_adapts_at_screen_edges_and_retina_scale() {
+        let work_area = Some((0, 0, 2880, 1800)); // 1440x900 @2x Retina
+        let scale = 2.0;
+        let pet_w = (132.0 * scale) as i32; // 264
+        let pet_h = (142.0 * scale) as i32; // 284
+        let bubble_w = (344.0 * scale) as i32; // 688
+        let bubble_h = (268.0 * scale) as i32; // 536
+        let expanded_w = (396.0 * scale) as i32; // 792
+        let expanded_h = (488.0 * scale) as i32; // 976
+
+        // 1. Pet flush on right edge -> card shifts left inside work area, pet moves 0px
+        let right_pet_x = 2880 - pet_w;
+        let right_pet_y = 1800 - pet_h;
+        for (mode, nw, nh) in [
+            ("bubble", bubble_w, bubble_h),
+            ("expanded", expanded_w, expanded_h),
+        ] {
+            let geo = compute_pet_window_geometry(
+                right_pet_x, right_pet_y, pet_w, pet_h, nw, nh, scale, mode, work_area,
+            );
+            assert_eq!(geo.win_x + nw, 2880);
+            assert_eq!(geo.win_x + (geo.pet_offset_x * scale).round() as i32, right_pet_x);
+            assert_eq!(geo.win_y + nh, right_pet_y + pet_h);
+            assert_eq!(geo.align_x, "right");
+            assert_eq!(geo.align_y, "bottom");
+        }
+
+        // 2. Pet 50pt from right edge (intermediate position) -> card clamps cleanly, pet moves 0px
+        let near_right_x = 2880 - pet_w - 100;
+        let near_right = compute_pet_window_geometry(
+            near_right_x, right_pet_y, pet_w, pet_h, bubble_w, bubble_h, scale, "bubble", work_area,
+        );
+        assert_eq!(near_right.win_x + bubble_w, 2880);
+        assert_eq!(near_right.win_x + (near_right.pet_offset_x * scale).round() as i32, near_right_x);
+
+        // 3. Pet on left edge -> card shifts right inside work area, pet moves 0px
+        let left_pet_x = 0;
+        let left_geo = compute_pet_window_geometry(
+            left_pet_x, right_pet_y, pet_w, pet_h, bubble_w, bubble_h, scale, "bubble", work_area,
+        );
+        assert_eq!(left_geo.win_x, 0);
+        assert_eq!(left_geo.pet_offset_x, 0.0);
+        assert_eq!(left_geo.align_x, "left");
+
+        // 4. Pet in middle of screen -> card centers directly above pet, pet moves 0px
+        let mid_x = 1308;
+        let mid_geo = compute_pet_window_geometry(
+            mid_x, right_pet_y, pet_w, pet_h, bubble_w, bubble_h, scale, "bubble", work_area,
+        );
+        assert_eq!(mid_geo.win_x + (mid_geo.pet_offset_x * scale).round() as i32, mid_x);
+        assert_eq!(mid_geo.align_x, "center");
+
+        // 5. Pet near top-right corner -> card flips below pet, pet moves 0px in both X & Y
+        let top_geo = compute_pet_window_geometry(
+            right_pet_x, 12, pet_w, pet_h, bubble_w, bubble_h, scale, "bubble", work_area,
+        );
+        assert_eq!(top_geo.align_y, "top");
+        assert_eq!(top_geo.win_y, 12);
+        assert_eq!(top_geo.win_x + (top_geo.pet_offset_x * scale).round() as i32, right_pet_x);
+
+        // 6. Returning to idle restores exact pet position with 0 offset
+        let idle_geo = compute_pet_window_geometry(
+            right_pet_x, right_pet_y, pet_w, pet_h, pet_w, pet_h, scale, "idle", work_area,
+        );
+        assert_eq!(idle_geo.win_x, right_pet_x);
+        assert_eq!(idle_geo.win_y, right_pet_y);
+        assert_eq!(idle_geo.pet_offset_x, 0.0);
     }
 }

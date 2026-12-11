@@ -98,13 +98,19 @@ test("resolveApprovalDisplayOptions enriches external_send approvals with approv
   assert.deepEqual(opts.map((o) => o.id), ["approve", "approve_and_auto_send", "reject"]);
 });
 
-test("DesktopPetWindow wires bubble mode, desktop-pet-notify listener, and frosted card CSS", () => {
+test("DesktopPetWindow uses unified popover slot, exact pet offset clamp, and unclipped shadow padding", () => {
   const source = readFileSync(join(import.meta.dirname, "DesktopPetWindow.tsx"), "utf8");
   assert.match(source, /listen<DesktopPetNotificationPayload>\("desktop-pet-notify"/);
+  assert.match(source, /className="dp-popover-slot"/);
   assert.match(source, /className="dp-bubble-card"/);
+  assert.match(source, /--dp-pet-offset-x/);
+  assert.match(source, /dryRun:\s*true/);
   assert.match(source, /mode:\s*petWindowMode/);
 
   const css = readFileSync(join(import.meta.dirname, "desktop-pet.css"), "utf8");
+  assert.match(css, /\.dp-popover-slot\s*\{/);
+  assert.match(css, /\.dp-pet-anchor\s*\{[^}]*margin-left:\s*clamp\(0px,\s*var\(--dp-pet-offset-x,\s*0px\),\s*calc\(100vw - 132px\)\);/);
+  assert.match(css, /\.dp-root\s*\{[^}]*padding:\s*12px 16px 14px;/);
   assert.match(css, /\.dp-bubble-card\s*\{/);
   assert.match(css, /\.dp-bubble-timer-bar\s*\{/);
 });
