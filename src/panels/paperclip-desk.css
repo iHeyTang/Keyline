@@ -481,6 +481,10 @@
   user-select: none;
 }
 
+.pp-shell-title-group :is(button, a, [role="menu"], [role="menuitem"], [role="button"], .pp-ext-switcher) {
+  pointer-events: auto;
+}
+
 .pp-shell-title-row {
   display: flex;
   align-items: center;
@@ -4289,6 +4293,7 @@ button.pp-list-row[aria-selected="true"],
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  pointer-events: auto;
 }
 
 .pp-ext-switcher-trigger {
@@ -4309,8 +4314,19 @@ button.pp-list-row[aria-selected="true"],
   transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
 }
 
-.pp-ext-switcher-trigger:hover {
-  background: var(--pp-row-hover);
+.pp-ext-switcher-trigger svg {
+  flex: none;
+  transition: transform 140ms ease;
+}
+
+.pp-ext-switcher-trigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.pp-ext-switcher-trigger:hover,
+.pp-ext-switcher-trigger[aria-expanded="true"] {
+  background: var(--pp-nav-active-bg);
+  border-color: rgba(15, 23, 42, 0.16);
   color: var(--keyline-text-primary);
 }
 
@@ -4340,9 +4356,9 @@ button.pp-list-row[aria-selected="true"],
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  z-index: 40;
-  min-width: 220px;
-  max-width: 300px;
+  z-index: 60;
+  min-width: 240px;
+  max-width: 320px;
   max-height: 320px;
   overflow-y: auto;
   padding: 5px;
@@ -4353,6 +4369,8 @@ button.pp-list-row[aria-selected="true"],
   display: flex;
   flex-direction: column;
   gap: 2px;
+  pointer-events: auto;
+  animation: pp-popover-in 120ms cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 
 .pp-ext-switcher-item {
@@ -4576,6 +4594,23 @@ button.pp-list-row[aria-selected="true"],
     border-color: rgba(255, 255, 255, 0.12);
     box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
   }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-ext-switcher-trigger:not([data-platform]) {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-ext-switcher-trigger:not([data-platform]):hover,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-ext-switcher-trigger:not([data-platform])[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-ext-switcher-menu {
+  background: #1f2025;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 48%);
 }
 
 .pp-chat-user-bubble {
