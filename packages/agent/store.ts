@@ -1136,26 +1136,48 @@ export class AgentStore {
       const cliCounts = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count
         FROM events WHERE kind = 'cli_log' AND run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
         .all(JSON.stringify(runIds)) as { runId: string; count: number }[];
-      const usageRows = this.db.prepare(`SELECT run_id AS runId, payload
-        FROM events WHERE kind = 'run_usage' AND run_id IN (SELECT value FROM json_each(?)) ORDER BY seq ASC`)
-        .all(JSON.stringify(runIds)) as { runId: string; payload: string }[];
+      const activityRows = this.db.prepare(`SELECT run_id AS runId, seq,
+        CASE WHEN kind = 'answer_finished' THEN 'model_finished' ELSE kind END AS kind,
+        created_at AS createdAt, payload
+        FROM events
+        WHERE run_id IN (SELECT value FROM json_each(?))
+          AND kind IN ('started', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
+        ORDER BY seq ASC`)
+        .all(JSON.stringify(runIds)) as unknown as (ActivityEvent & { runId: string })[];
+      const latestEventRows = this.db.prepare(`SELECT run_id AS runId, MAX(created_at) AS lastEventAt
+        FROM events WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
+        .all(JSON.stringify(runIds)) as { runId: string; lastEventAt: number | null }[];
 
-      const usageByRun = new Map<string, RunUsage>();
-      for (const ur of usageRows) {
-        try {
-          const parsed = JSON.parse(ur.payload) as RunUsage;
-          if (parsed && typeof parsed === "object") {
-            usageByRun.set(ur.runId, { ...(usageByRun.get(ur.runId) ?? {}), ...parsed });
-          }
-        } catch { /* ignore malformed usage event */ }
+      const activityEventsByRun = new Map<string, ActivityEvent[]>();
+      for (const row of activityRows) {
+        const list = activityEventsByRun.get(row.runId) ?? [];
+        list.push({
+          seq: row.seq,
+          kind: row.kind,
+          createdAt: row.createdAt,
+          payload: row.payload,
+        });
+        activityEventsByRun.set(row.runId, list);
+      }
+      const activityByRun = new Map<string, ReturnType<typeof timeline>>();
+      for (const [rid, evs] of activityEventsByRun) {
+        activityByRun.set(rid, timeline(evs));
+      }
+      const lastEventAtByRun = new Map<string, number>();
+      for (const row of latestEventRows) {
+        if (typeof row.lastEventAt === "number" && Number.isFinite(row.lastEventAt)) {
+          lastEventAtByRun.set(row.runId, row.lastEventAt);
+        }
       }
 
       const toolsByRun = new Map<string, ToolExecution[]>();
       for (const tr of toolRows) {
         const list = toolsByRun.get(tr.runId) ?? [];
+        const timing = activityByRun.get(tr.runId)?.toolTiming.get(tr.id);
         list.push({
           id: tr.id,
           name: tr.name,
+          ...(timing ?? {}),
           ...(tr.label ? { label: tr.label } : {}),
           status: tr.status,
           ...(tr.error ? { error: tr.error } : {}),
@@ -1172,29 +1194,42 @@ export class AgentStore {
         const r = runById.get(t.runId);
         if (!r) continue;
         const finishedAt = r.status === "running" ? undefined : (t.finishedAt ?? r.updatedAt);
-        const runUsage = usageByRun.get(r.id);
+        const runActivity = activityByRun.get(r.id);
+        const runUsage = runActivity?.usage;
+        const runtimeModel = runActivity?.runtimeModel ?? runUsage?.model;
+        const rawThinking = runActivity?.thinking ?? [];
+        const thinking = r.status === "running"
+          ? rawThinking
+          : rawThinking.filter(({ detail }) => detail?.trim() && detail !== r.error);
+        // While a run is still running, runs.updated_at is not updated per tool/log;
+        // reflect the latest recorded event timestamp so chronological placement tracks live progress.
+        const effectiveUpdatedAt = r.status === "running"
+          ? Math.max(r.updatedAt, lastEventAtByRun.get(r.id) ?? r.createdAt)
+          : r.updatedAt;
         runsByTask[t.id] = {
           runId: r.id,
           taskId: t.id,
           ...(r.agentId ? { agentId: r.agentId } : {}),
           status: r.status,
           ...(r.runtimeKind ? { runtimeKind: r.runtimeKind } : {}),
-          ...(runUsage?.model ? { runtimeModel: runUsage.model } : {}),
+          ...(runtimeModel ? { runtimeModel } : {}),
           ...(runUsage ? { usage: runUsage } : {}),
           startedAt: r.createdAt,
-          updatedAt: r.updatedAt,
+          updatedAt: effectiveUpdatedAt,
           ...(finishedAt !== undefined ? { finishedAt } : {}),
           durationMs: Math.max(0, (finishedAt ?? now) - r.createdAt),
           ...(r.error ? { error: r.error } : {}),
+          ...(thinking.length ? { thinking } : {}),
           tools: toolsByRun.get(r.id) ?? [],
           cliLogCount: cliCountByRun.get(r.id) ?? 0,
         };
       }
     }
 
-    const timeline: MatterTimelineItem[] = [];
+    const matterTimeline: MatterTimelineItem[] = [];
+    const mailTimelineItemById = new Map<string, MatterTimelineItem>();
     for (const m of mails) {
-      timeline.push({
+      const item: MatterTimelineItem = {
         id: `mail:${m.id}`,
         kind: "mail",
         at: m.createdAt,
@@ -1206,12 +1241,14 @@ export class AgentStore {
         body: m.body,
         ...(m.artifactIds.length ? { artifactIds: m.artifactIds } : {}),
         ...(m.metadata ? { metadata: m.metadata } : {}),
-      });
+      };
+      matterTimeline.push(item);
+      mailTimelineItemById.set(m.id, item);
     }
     for (const sub of subtasks) {
       if (sub.taskKind === "subtask" && sub.status === "completed" && sub.finishedAt !== undefined) {
         const subArts = (sub.result?.artifacts ?? []).map((a) => a.id);
-        timeline.push({
+        matterTimeline.push({
           id: `subtask-done:${sub.id}`,
           kind: "subtask_event",
           at: sub.finishedAt,
@@ -1227,7 +1264,7 @@ export class AgentStore {
     const reviewsByTask: Record<string, TaskReview[]> = {};
     for (const r of reviews) {
       (reviewsByTask[r.taskId] ??= []).push(r);
-      timeline.push({
+      matterTimeline.push({
         id: `review:${r.id}`,
         kind: "review",
         at: r.decidedAt ?? r.createdAt,
@@ -1240,7 +1277,7 @@ export class AgentStore {
       });
     }
     for (const d of decisions) {
-      timeline.push({
+      matterTimeline.push({
         id: `decision:${d.id}`,
         kind: "decision",
         at: d.resolvedAt ?? d.createdAt,
@@ -1268,17 +1305,17 @@ export class AgentStore {
     const instructionMails = mails
       .filter((m) => m.kind === "boss_instruction" && !m.metadata?.approvalId && m.metadata?.deliveryMode !== "steer")
       .sort((a, b) => a.createdAt - b.createdAt);
-    const instructionMailAtByFollowup = new Map<string, number>();
+    const instructionMailByFollowup = new Map<string, (typeof instructionMails)[number]>();
     const claimedMailIds = new Set<string>();
     for (const m of instructionMails) {
       const linkedId = typeof m.metadata?.followupTaskId === "string" ? m.metadata.followupTaskId : undefined;
       if (linkedId) {
-        instructionMailAtByFollowup.set(linkedId, m.createdAt);
+        instructionMailByFollowup.set(linkedId, m);
         claimedMailIds.add(m.id);
       }
     }
     for (const f of followups) {
-      if (instructionMailAtByFollowup.has(f.id)) continue;
+      if (instructionMailByFollowup.has(f.id)) continue;
       // Legacy records without metadata.followupTaskId: match nearest unclaimed boss_instruction created at or just before f.
       let bestMail: (typeof instructionMails)[number] | undefined;
       for (const m of instructionMails) {
@@ -1290,10 +1327,41 @@ export class AgentStore {
         }
       }
       if (bestMail) {
-        instructionMailAtByFollowup.set(f.id, bestMail.createdAt);
+        instructionMailByFollowup.set(f.id, bestMail);
         claimedMailIds.add(bestMail.id);
       }
     }
+
+    // Collaboration / steer / review / decision events that can happen mid-turn during a lead run.
+    const inTurnEvents = matterTimeline.filter((item) => !(
+      item.kind === "mail"
+      && item.subKind === "boss_instruction"
+      && !item.metadata?.approvalId
+      && item.metadata?.deliveryMode !== "steer"
+    ));
+
+    const rootRun = runsByTask[matter.task.id];
+    const rootIsActive = matter.task.status === "queued" || matter.task.status === "running";
+    const firstFollowupRunStartAt = followups
+      .map((f) => runsByTask[f.id]?.startedAt)
+      .find((ts): ts is number => ts !== undefined);
+    let latestRootInTurnAt = matter.task.createdAt;
+    if (rootIsActive) {
+      for (const ev of inTurnEvents) {
+        if (ev.at >= matter.task.createdAt && (firstFollowupRunStartAt === undefined || ev.at < firstFollowupRunStartAt)) {
+          latestRootInTurnAt = Math.max(latestRootInTurnAt, ev.at);
+        }
+      }
+    }
+    let prevLeadEndAt = rootIsActive
+      ? Math.max(matter.task.createdAt, rootRun?.updatedAt ?? matter.task.updatedAt, latestRootInTurnAt)
+      : ((rootRun && rootRun.status !== "running" ? rootRun.updatedAt : undefined)
+        ?? matter.task.finishedAt
+        ?? rootRun?.updatedAt
+        ?? matter.task.updatedAt);
+    // root_interim (orderGroup 4) and followup (orderGroup 3) sort after boss_instruction (2) on ties,
+    // so queued instructions arriving during an active turn need a strictly larger sort timestamp.
+    let prevLeadNeedsStrictAfter = rootIsActive;
 
     for (let i = 0; i < followups.length; i += 1) {
       const f = followups[i]!;
@@ -1302,15 +1370,47 @@ export class AgentStore {
       const liveResult = f.result ?? (f.status === "running" && f.runId ? this.taskResult(f.runId) : undefined);
       for (const art of liveResult?.artifacts ?? []) artifactMap.set(art.id, art);
       const fArts = (liveResult?.artifacts ?? []).map((a) => a.id);
-      const linkedMailAt = instructionMailAtByFollowup.get(f.id);
-      const anchorAt = Math.max(f.createdAt, linkedMailAt ?? f.createdAt);
-      const displayAt = f.finishedAt ?? fRun?.updatedAt ?? fRun?.startedAt ?? anchorAt;
-      const nextInstructionAt = nextF
-        ? Math.min(instructionMailAtByFollowup.get(nextF.id) ?? nextF.createdAt, nextF.createdAt)
-        : undefined;
-      const sortAt = nextInstructionAt !== undefined && nextInstructionAt > anchorAt
-        ? Math.max(anchorAt, Math.min(displayAt, nextInstructionAt - 1))
+
+      const linkedMail = instructionMailByFollowup.get(f.id);
+      const minFollowupStartAt = prevLeadNeedsStrictAfter ? prevLeadEndAt + 1 : prevLeadEndAt;
+      let linkedMailSortAt = linkedMail?.createdAt;
+      if (linkedMail && linkedMailSortAt !== undefined && linkedMailSortAt < minFollowupStartAt) {
+        const mailItem = mailTimelineItemById.get(linkedMail.id);
+        if (mailItem) {
+          mailItem.at = minFollowupStartAt;
+          mailItem.metadata = {
+            ...(mailItem.metadata ?? {}),
+            displayAt: linkedMail.createdAt,
+          };
+        }
+        linkedMailSortAt = minFollowupStartAt;
+      }
+
+      const anchorAt = Math.max(f.createdAt, linkedMailSortAt ?? f.createdAt, minFollowupStartAt);
+      const rawAnchorAt = Math.max(f.createdAt, linkedMail?.createdAt ?? f.createdAt);
+      const displayAt = f.finishedAt ?? fRun?.updatedAt ?? fRun?.startedAt ?? rawAnchorAt;
+
+      const nextRunStartAt = nextF ? runsByTask[nextF.id]?.startedAt : undefined;
+      let latestInTurnCollabAt = anchorAt;
+      if (f.status === "running") {
+        const inTurnStart = Math.min(rawAnchorAt, fRun?.startedAt ?? rawAnchorAt);
+        for (const ev of inTurnEvents) {
+          if (ev.at >= inTurnStart && (nextRunStartAt === undefined || ev.at < nextRunStartAt)) {
+            latestInTurnCollabAt = Math.max(latestInTurnCollabAt, ev.at);
+          }
+        }
+      }
+
+      const naturalEndAt = f.status === "running"
+        ? Math.max(anchorAt, fRun?.updatedAt ?? anchorAt, latestInTurnCollabAt)
         : Math.max(anchorAt, displayAt);
+      const sortAt = nextRunStartAt !== undefined && nextRunStartAt > anchorAt
+        ? Math.max(anchorAt, Math.min(naturalEndAt, nextRunStartAt - 1))
+        : naturalEndAt;
+
+      prevLeadEndAt = sortAt;
+      prevLeadNeedsStrictAfter = true;
+
       const subKind = f.status === "completed"
         ? "followup_completed"
         : f.status === "running"
@@ -1322,7 +1422,7 @@ export class AgentStore {
               : f.status === "stopped"
                 ? "followup_stopped"
                 : "followup_interrupted";
-      timeline.push({
+      matterTimeline.push({
         id: `followup:${f.id}`,
         kind: "followup",
         at: sortAt,
@@ -1347,7 +1447,7 @@ export class AgentStore {
       if (item.kind === "mail" && item.subKind === "boss_instruction") return 1;
       return 0;
     };
-    timeline.sort((a, b) => (a.at - b.at) || (timelineTieGroup(a) - timelineTieGroup(b)));
+    matterTimeline.sort((a, b) => (a.at - b.at) || (timelineTieGroup(a) - timelineTieGroup(b)));
 
     for (const m of mails) {
       for (const artId of m.artifactIds) {
@@ -1362,7 +1462,7 @@ export class AgentStore {
       matter,
       subtasks,
       edges,
-      timeline,
+      timeline: matterTimeline,
       decisions,
       artifacts: [...artifactMap.values()],
       documents: this.workspace.listDocuments({ rootTaskId: matter.task.id }),

@@ -22,6 +22,7 @@ import { formatCompactTokens, formatRunElapsedDuration } from "../../packages/ag
 import { computeMatterDagLayout, formatDurationMs } from "../shared/matter-dag-layout";
 import {
   buildMatterThreadModel, isActiveMatterPhase, isBossInstructionItem,
+  type MatterRunTraceSegment,
 } from "../shared/matter-thread-order";
 import { resolveAgentMatterRole, type AgentMatterItem } from "../shared/agent-matters";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
@@ -45,7 +46,28 @@ import { selectMatterPendingApprovals } from "../shared/approval-presentation";
 import type { PartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 
-function matterRunSummaryToRun(summary: MatterRunSummary): Run {
+function matterRunSummaryToRun(
+  summary: MatterRunSummary,
+  segment?: MatterRunTraceSegment,
+  isIntermediateSegment = false,
+): Run {
+  if (segment && isIntermediateSegment) {
+    return {
+      id: summary.runId,
+      status: segment.hasRunningStep ? "running" : "completed",
+      createdAt: segment.startedAt,
+      updatedAt: segment.endedAt,
+      taskId: summary.taskId,
+      agentId: summary.agentId,
+      runtimeKind: summary.runtimeKind,
+      runtimeModel: summary.runtimeModel,
+      cliLogCount: 0,
+      ...(segment.thinking.length ? { thinking: segment.thinking } : {}),
+      tools: segment.tools,
+      artifacts: [],
+    };
+  }
+  const thinking = segment ? segment.thinking : summary.thinking;
   return {
     id: summary.runId,
     status: summary.status,
@@ -58,7 +80,8 @@ function matterRunSummaryToRun(summary: MatterRunSummary): Run {
     runtimeModel: summary.runtimeModel,
     usage: summary.usage,
     cliLogCount: summary.cliLogCount,
-    tools: summary.tools,
+    ...(thinking?.length ? { thinking } : {}),
+    tools: segment ? segment.tools : summary.tools,
     artifacts: [],
   };
 }
@@ -604,13 +627,17 @@ export function MatterXrayView({
 
   const threadModel = useMemo(
     () => (matter
-      ? buildMatterThreadModel({ matter, timeline, rootRunSummary })
+      ? buildMatterThreadModel({ matter, timeline, rootRunSummary, runsByTask })
       : null),
-    [matter, timeline, rootRunSummary],
+    [matter, timeline, rootRunSummary, runsByTask],
   );
 
   const threadEntryCount = threadModel?.entries.length ?? 0;
   const lastTimelineItem = timeline.length > 0 ? timeline[timeline.length - 1] : undefined;
+  const activeRunScrollSignature = Object.values(runsByTask)
+    .filter((r) => r.status === "running")
+    .map((r) => `${r.runId}:${r.tools.length}:${r.cliLogCount}:${r.updatedAt}`)
+    .join(",");
   const threadContentVersion = [
     xray ? "xray" : "fallback",
     threadEntryCount,
@@ -621,6 +648,7 @@ export function MatterXrayView({
     xray?.documents?.length ?? 0,
     lastTimelineItem?.id ?? "",
     lastTimelineItem?.body?.length ?? 0,
+    activeRunScrollSignature,
   ].join(":");
   const threadScroll = useConversationStreamScroll({
     resetKey: `${matterId ?? ""}:${embedded ? (docSidebarOpen ? "doc" : "thread") : "page"}`,
@@ -1355,14 +1383,40 @@ export function MatterXrayView({
 
           {/* Unified Chronological Thread Stream (Collaboration + Root Turn + User Follow-ups + Follow-up Replies) */}
           {threadModel.entries.map((entry) => {
+            if (entry.kind === "run_segment") {
+              const segAgent = entry.agentId ? agentsById.get(entry.agentId) : owner;
+              const segRun = matterRunSummaryToRun(entry.runSummary, entry.segment, true);
+              const segHeader = (
+                <>
+                  <PartnerAvatar agent={segAgent} size="xs" fallbackLabel="PM" />
+                  <strong className="pp-assistant-name">{segAgent?.name ?? owner?.name ?? matter.ownerAgentId}</strong>
+                </>
+              );
+              return (
+                <article key={entry.id} className="pp-assistant-msg" aria-label={`${segAgent?.name ?? "负责人"}阶段执行过程`}>
+                  <RunExecutionTrace
+                    run={segRun}
+                    hasVisibleReply
+                    disableLogStepFallback
+                    onOpenLink={onOpenLink}
+                    headerLeading={segHeader}
+                  />
+                </article>
+              );
+            }
+
             if (entry.kind === "root_interim") {
+              const segmentedRootRun = rootRunSummary
+                ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
+                : undefined;
               return (
                 <article key={entry.id} className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
-                  {rootRun ? (
+                  {segmentedRootRun ? (
                     <RunExecutionTrace
-                      run={rootRun}
+                      run={segmentedRootRun}
                       cliLogs={rootLogs}
                       hasVisibleReply={false}
+                      disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
                       headerLeading={interimOwnerHeaderLeading}
@@ -1399,13 +1453,17 @@ export function MatterXrayView({
             }
 
             if (entry.kind === "root_terminal") {
+              const segmentedRootRun = rootRunSummary
+                ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
+                : undefined;
               return (
                 <article key={entry.id} className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
-                  {rootRun ? (
+                  {segmentedRootRun ? (
                     <RunExecutionTrace
-                      run={rootRun}
+                      run={segmentedRootRun}
                       cliLogs={rootLogs}
                       hasVisibleReply={false}
+                      disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
                       headerLeading={rootReportHeaderLeading}
@@ -1435,18 +1493,22 @@ export function MatterXrayView({
             }
 
             if (entry.kind === "root_report" && matter.task.result?.text) {
+              const segmentedRootRun = rootRunSummary
+                ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
+                : undefined;
               return (
                 <article
                   key={entry.id}
                   className={threadModel.prevBeforeRootIsCollab ? "pp-assistant-msg pp-thread-final-report" : "pp-assistant-msg"}
                   aria-label={`${owner?.name ?? "负责人"}回复`}
                 >
-                  {rootRun ? (
+                  {segmentedRootRun ? (
                     <RunExecutionTrace
-                      run={rootRun}
+                      run={segmentedRootRun}
                       cliLogs={rootLogs}
                       finalReplyText={matter.task.result.text}
                       hasVisibleReply
+                      disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
                       headerLeading={(
@@ -1519,6 +1581,7 @@ export function MatterXrayView({
             if (isBossInstructionItem(ev)) {
               const bossText = ev.body || ev.title;
               const deliveryMode = typeof ev.metadata?.deliveryMode === "string" ? ev.metadata.deliveryMode : undefined;
+              const bossDisplayAt = typeof ev.metadata?.displayAt === "number" ? ev.metadata.displayAt : ev.at;
               return (
                 <article key={ev.id} className="pp-user-msg-wrap" aria-label="补充说明">
                   <div className="pp-chat-user-bubble">
@@ -1554,7 +1617,7 @@ export function MatterXrayView({
                     {deliveryMode === "interrupt" && (
                       <span className="pp-delivery-tag" data-tone="warn">已打断前轮</span>
                     )}
-                    <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
+                    <time className="pp-msg-rel-time">{formatThreadTime(bossDisplayAt)}</time>
                   </div>
                 </article>
               );
@@ -1578,7 +1641,9 @@ export function MatterXrayView({
                             : "interrupted"
               ) as BackgroundTask["status"];
               const followupRunSummary = ev.taskId ? runsByTask[ev.taskId] : undefined;
-              const followupRun = followupRunSummary ? matterRunSummaryToRun(followupRunSummary) : undefined;
+              const followupRun = followupRunSummary
+                ? matterRunSummaryToRun(followupRunSummary, entry.runSegment)
+                : undefined;
               const followupLogs = followupRunSummary ? logsByRun[followupRunSummary.runId] : undefined;
               const followupDurationLabel = followupRun ? formatRunElapsedDuration(followupRun) : undefined;
               const followupDisplayAt = typeof ev.metadata?.displayAt === "number" ? ev.metadata.displayAt : ev.at;
@@ -1638,6 +1703,7 @@ export function MatterXrayView({
                       cliLogs={followupLogs}
                       finalReplyText={followupBody || undefined}
                       hasVisibleReply={Boolean(followupBody)}
+                      disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
                       headerLeading={followupHeader}
@@ -1758,7 +1824,7 @@ export function MatterXrayView({
             const linkedArtifacts = (ev.artifactIds ?? [])
               .map((id) => artifactsById.get(id))
               .filter((a): a is Artifact => Boolean(a));
-            const linkedRunSummary = ev.taskId && ev.taskId !== matter.task.id
+            const linkedRunSummary = ev.kind === "subtask_event" && ev.taskId && ev.taskId !== matter.task.id
               ? runsByTask[ev.taskId]
               : undefined;
             const linkedRun = linkedRunSummary ? matterRunSummaryToRun(linkedRunSummary) : undefined;

@@ -9,6 +9,7 @@ import { DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID } from "./prot
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 import { collectDagLineage, computeMatterDagLayout, formatDurationMs } from "../../src/shared/matter-dag-layout.ts";
+import { buildMatterThreadModel } from "../../src/shared/matter-thread-order.ts";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-v2-"));
@@ -934,6 +935,135 @@ test("matter_delete cascades cleanly across subtasks, followups, mail, approvals
   const again = await engine.handle("matter_delete", { taskId: matter.task.id });
   assert.equal(again.deleted, false);
 });
+
+test("getMatterXray exposes live tool timings and places mid-turn review cards between pre-review and post-review work", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // Complete Round 1 so the active lead turn is a follow-up (matching multi-turn collaboration).
+  const matter = engine.handle("matter_create", {
+    title: "Keyline 小工具 1.0.1",
+    text: "实现并交付 1.0.1",
+    ownerAgentId: "agent:coder",
+  });
+  const r1 = store.begin({
+    requestId: "interleave-root-1",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.saveAssistant(r1.id, r1.assistantId, "首轮完成。");
+  store.finish(r1.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "首轮完成。");
+
+  await pause(5);
+  engine.handle("matter_instruct", { taskId: matter.task.id, instruction: "修复并找审校复核" });
+  const [f1] = store.listFollowupsForMatter(matter.task.id, false);
+  assert.ok(f1);
+
+  const f1Run = store.begin({
+    requestId: "interleave-f1-run",
+    text: f1.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, f1.text, f1.id);
+
+  await pause(5);
+  store.toolStart(f1Run.id, "t-pre-1", "command_execution", "pytest", '{"command":"pytest"}');
+  await pause(5);
+  store.toolEnd(f1Run.id, "t-pre-1", "command_execution", undefined, "20 passed");
+
+  // Queue a second follow-up while f1 is running — it must stay below f1's active span and mid-turn review.
+  await pause(5);
+  engine.handle("matter_instruct", { taskId: matter.task.id, instruction: "之后再顺便打个包" });
+  const followups = store.listFollowupsForMatter(matter.task.id, false);
+  const f2 = followups[1];
+  assert.ok(f2);
+
+  // Mid-turn review request sent by f1 + woken reviewer subtask completes.
+  await pause(5);
+  const reviewMail = store.workspace.sendMail({
+    channelId: matter.task.channelId,
+    taskId: f1.id,
+    rootTaskId: matter.task.id,
+    fromAgentId: "agent:coder",
+    toAgentId: "agent:reviewer",
+    kind: "review_request",
+    subject: "复核 1.0.1 最终改动",
+    body: "请独立复核...",
+  });
+  const reviewSub = store.createBackgroundTask({
+    requestId: `mail:${reviewMail.id}:rev`,
+    title: `响应协作消息：${reviewMail.subject}`,
+    text: reviewMail.body,
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:reviewer",
+    creatorAgentId: "agent:coder",
+    parentTaskId: f1.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  await pause(5);
+  const subRun = store.begin({
+    requestId: "interleave-sub-run",
+    text: reviewSub.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:reviewer",
+    connection: mockConn,
+  }, reviewSub.text, reviewSub.id);
+  store.saveAssistant(subRun.id, subRun.assistantId, "复核通过，可继续安装。");
+  store.finish(subRun.id, "completed");
+
+  // f1 continues executing a post-review command (still running!).
+  await pause(5);
+  store.toolStart(f1Run.id, "t-post-1", "command_execution", "node upgrade.mjs", '{"command":"node upgrade.mjs"}');
+
+  const xray = engine.handle("matter_xray", { taskId: matter.task.id });
+  const f1RunSummary = xray.runsByTask?.[f1.id];
+  assert.ok(f1RunSummary);
+  assert.equal(f1RunSummary.tools.length, 2);
+  assert.ok(typeof f1RunSummary.tools[0].startedAt === "number", "pre-review tool must expose startedAt");
+  assert.ok(typeof f1RunSummary.tools[1].startedAt === "number", "post-review tool must expose startedAt");
+  assert.ok(
+    f1RunSummary.updatedAt >= f1RunSummary.tools[1].startedAt,
+    "running run updatedAt must reflect latest live tool activity",
+  );
+
+  const model = buildMatterThreadModel({
+    matter: xray.matter,
+    timeline: xray.timeline,
+    rootRunSummary: xray.runsByTask?.[matter.task.id],
+    runsByTask: xray.runsByTask,
+  });
+  const ids = model.entries.map((e) => e.id);
+  const preSegIdx = ids.indexOf(`run-seg:${f1Run.id}:before:mail:${reviewMail.id}`);
+  const reviewMailIdx = ids.indexOf(`mail:${reviewMail.id}`);
+  const subDoneIdx = ids.indexOf(`subtask-done:${reviewSub.id}`);
+  const f1Idx = ids.indexOf(`followup:${f1.id}`);
+  const f2Idx = ids.indexOf(`followup:${f2.id}`);
+  assert.ok(preSegIdx >= 0, `expected pre-review segment in ${JSON.stringify(ids)}`);
+  assert.ok(preSegIdx < reviewMailIdx, "pre-review segment must appear before review request");
+  assert.ok(reviewMailIdx < subDoneIdx, "review request must appear before reviewer completion");
+  assert.ok(subDoneIdx < f1Idx, "reviewer completion must appear before continuing f1 live card");
+  assert.ok(f1Idx < f2Idx, "queued f2 must remain below active f1");
+
+  const preSeg = model.entries[preSegIdx];
+  const f1Entry = model.entries[f1Idx];
+  assert.deepEqual(preSeg.segment.tools.map((tool) => tool.id), ["t-pre-1"]);
+  assert.equal(f1Entry.hasPriorSegments, true);
+  assert.deepEqual(f1Entry.runSegment.tools.map((tool) => tool.id), ["t-post-1"]);
+});
+
 
 
 
