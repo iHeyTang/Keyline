@@ -906,10 +906,12 @@ function buildQrSurface(state: {
     {
       id: "dec_drop",
       type: "FileDrop",
-      label: "拖入图片、点击选图或 ⌘V 粘贴",
+      label: { path: "/decodeDropLabel" },
       accept: "image",
       pickNativeImage: true,
       previewSrc: { path: "/decodeImgSrc" },
+      clearLabel: "移除",
+      clearAction: { name: "clear_decode" },
       footerIds: ["dec_clip_btn"],
       action: { name: "decode_image" },
     },
@@ -1004,6 +1006,7 @@ function buildQrSurface(state: {
           decodeImageMime: state.decodeImageMime,
           decodeImageName: state.decodeImageName,
           decodeImgSrc,
+          decodeDropLabel: decodeImgSrc ? "点击或拖入新图片替换" : "拖入图片、点击选图或 ⌘V 粘贴",
           decodedItems: state.decodedItems,
           decodedCombined,
           decodedPrimary,
@@ -1077,6 +1080,14 @@ export const qrCodeController: BuiltinA2UIController = {
         effects.push({ type: "save_file", filename: "qrcode.png", base64: pngBase64 });
       }
       return { messages: [], effects };
+    } else if (action.actionName === "clear_decode") {
+      mode = "decode";
+      decodeImageBase64 = "";
+      decodeImageMime = "image/png";
+      decodeImageName = "";
+      decodedItems = [];
+      decodeError = "";
+      decodeAttempted = false;
     } else if (action.actionName === "decode_image") {
       mode = "decode";
       decodeImageBase64 = typeof action.context.base64 === "string" ? action.context.base64 : "";
