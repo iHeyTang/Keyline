@@ -3374,24 +3374,8 @@ export function AgentWorkspaceWindow({
           </button>
         </nav>
 
-        {/* Bottom App Controls: Desktop Pet & System Settings */}
+        {/* Bottom App Controls: System Settings */}
         <div className="pp-sidebar-foot">
-          <button
-            type="button"
-            className="pp-nav-item"
-            title={desktopPetVisible ? "收起 Keyline 桌面宠物" : "显示 Keyline 桌面宠物"}
-            aria-pressed={desktopPetVisible}
-            onClick={() => { void handleToggleDesktopPet(); }}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M8 2.5c3.3 0 5.5 2 5.5 5.5S11.3 13.5 8 13.5 2.5 11.5 2.5 8 4.7 2.5 8 2.5Z" />
-              <circle cx="6.2" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
-              <circle cx="9.8" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
-              <path d="M6.3 10.1c.5.5 1.1.8 1.7.8s1.2-.3 1.7-.8" />
-            </svg>
-            <span className="pp-nav-label">桌宠</span>
-            {desktopPetVisible && <span className="pp-dot" data-state="ready" aria-label="桌宠运行中" />}
-          </button>
           <button
             type="button"
             className="pp-nav-item"

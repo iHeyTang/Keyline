@@ -1,7 +1,22 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import type { BrowserTabSnapshot, BrowserTakeoverReason } from "../../packages/agent/protocol.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { PartnerAvatar } from "./PartnerAvatar";
+import {
+  resolveDesktopPetMofli,
+  type DesktopPetSettingsRecord,
+  type PartnerCompanionScene,
+} from "./mofli-partner";
 import feishuLogoUrl from "./assets/connectors/feishu.svg";
+
+const DEFAULT_DESKTOP_PET_SETTINGS: DesktopPetSettingsRecord = {
+  name: "Keyline",
+  showOnStartup: false,
+  mofli: undefined,
+};
+let cachedDesktopPetSettings: DesktopPetSettingsRecord = DEFAULT_DESKTOP_PET_SETTINGS;
 
 export interface QuickSiteItem {
   id: string;
@@ -215,6 +230,10 @@ export function EmbeddedBrowserStartPage({
   onOpenGroupsDrawer,
 }: EmbeddedBrowserStartPageProps) {
   const ime = useImeCompositionGuard();
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>(
+    () => cachedDesktopPetSettings,
+  );
   const [draft, setDraft] = useState("");
   const [quickSitesState, setQuickSitesState] = useState(() => loadQuickSites());
   const [addingOpen, setAddingOpen] = useState(false);
@@ -224,11 +243,46 @@ export function EmbeddedBrowserStartPage({
   const addUrlRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    let mounted = true;
+    void invoke<DesktopPetSettingsRecord>("desktop_pet_settings")
+      .then((loaded) => {
+        if (!mounted || !loaded) return;
+        cachedDesktopPetSettings = loaded;
+        setPetSettings(loaded);
+      })
+      .catch(() => {});
+
+    let unlisten: (() => void) | undefined;
+    void listen<DesktopPetSettingsRecord>("desktop-pet-config", (event) => {
+      if (!mounted || !event.payload) return;
+      cachedDesktopPetSettings = event.payload;
+      setPetSettings(event.payload);
+    })
+      .then((dispose) => {
+        if (mounted) unlisten = dispose;
+        else dispose();
+      })
+      .catch(() => {});
+
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
     if (addingOpen) {
       const id = requestAnimationFrame(() => addUrlRef.current?.focus());
       return () => cancelAnimationFrame(id);
     }
   }, [addingOpen]);
+
+  const petMofli = useMemo(
+    () => resolveDesktopPetMofli(petSettings.mofli),
+    [petSettings.mofli],
+  );
+  const petName = petSettings.name?.trim() || "Keyline";
+  const petIdentity = useMemo(() => ({ name: petName }), [petName]);
 
   const intent = useMemo(() => detectAddressIntent(draft), [draft]);
   const openNonBlankTabs = useMemo(
@@ -239,6 +293,11 @@ export function EmbeddedBrowserStartPage({
     () => openNonBlankTabs.filter((t) => t.owner.kind === "agent" && t.controlState === "agent"),
     [openNonBlankTabs],
   );
+  const petScene: PartnerCompanionScene = awaitingTabs.length > 0
+    ? "waiting"
+    : activeAgentTabs.length > 0
+      ? "tooling"
+      : "idle";
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -299,29 +358,24 @@ export function EmbeddedBrowserStartPage({
   const visibleOpenTabs = openNonBlankTabs.slice(0, mode === "split" ? 4 : 6);
 
   return (
-    <div className="eb-start-page" data-mode={mode}>
+    <div ref={pageRef} className="eb-start-page" data-mode={mode}>
       <div className="eb-start-atmosphere" aria-hidden="true" />
       <div className="eb-start-grid-bg" aria-hidden="true" />
 
       <div className="eb-start-inner">
         {/* Hero Identity */}
         <header className="eb-start-hero">
-          <div className="eb-start-emblem" aria-hidden="true">
-            <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
-              <circle cx="14" cy="14" r="10.25" stroke="currentColor" strokeOpacity="0.18" strokeWidth="1.25" />
-              <path
-                d="M14 2.75v1.6M14 23.65v1.6M2.75 14h1.6M23.65 14h1.6"
-                stroke="currentColor"
-                strokeOpacity="0.3"
-                strokeWidth="1.25"
-                strokeLinecap="round"
-              />
-              <g className="eb-start-compass-needle">
-                <path d="M18.9 9.1 15.6 15.6 12.4 12.4 18.9 9.1Z" fill="var(--keyline-accent)" />
-                <path d="M9.1 18.9 12.4 12.4 15.6 15.6 9.1 18.9Z" fill="currentColor" fillOpacity="0.26" />
-                <circle cx="14" cy="14" r="1.45" fill="var(--pp-window-bg)" stroke="currentColor" strokeOpacity="0.22" strokeWidth="0.6" />
-              </g>
-            </svg>
+          <div className="eb-start-pet-stage">
+            <PartnerAvatar
+              className="eb-start-pet"
+              agent={petIdentity}
+              mofliConfig={petMofli}
+              size="dot"
+              interactive
+              scene={petScene}
+              gazeContainerRef={pageRef}
+              title={petName}
+            />
           </div>
           <h2 className="eb-start-title">Keyline 浏览器</h2>
           <p className="eb-start-sub">共享登录态，按任务隔离你与伙伴的浏览页签</p>

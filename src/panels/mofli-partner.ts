@@ -359,6 +359,28 @@ export function resolvePartnerMofliConfig(
   return defaultMofliConfigForPartner(agent);
 }
 
+export interface DesktopPetSettingsRecord {
+  name: string;
+  showOnStartup: boolean;
+  mofli?: AgentMofliConfig | null;
+}
+
+export function defaultDesktopPetMofli(): PetConfig {
+  const sprout = PRESET_BY_ID.get("sprout") ?? MOFLI_PRESET_OPTIONS[0]!;
+  return structuredClone(sprout.config);
+}
+
+export function resolveDesktopPetMofli(mofli?: AgentMofliConfig | null): PetConfig {
+  if (mofli) {
+    try {
+      return getMofliRegistry().resolve(mofli).config;
+    } catch {
+      // Fall back safely to default Keyline pet
+    }
+  }
+  return defaultDesktopPetMofli();
+}
+
 /* --------------------------------------------------------------------------
    Immutable Customizer Mutators & Studio JSON Import / Export
    -------------------------------------------------------------------------- */
