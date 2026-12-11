@@ -130,7 +130,6 @@ export interface EmbeddedBrowserStartPageProps {
   onNavigateUrl: (url: string, openInNewTab?: boolean) => void;
   onActivateTab: (tabId: string) => void;
   onOpenGroupsDrawer?: () => void;
-  onOpenBookmarksDrawer?: () => void;
   onOpenChromeImport?: () => void;
 }
 
@@ -142,7 +141,6 @@ export function EmbeddedBrowserStartPage({
   onNavigateUrl,
   onActivateTab,
   onOpenGroupsDrawer,
-  onOpenBookmarksDrawer,
   onOpenChromeImport,
 }: EmbeddedBrowserStartPageProps) {
   const ime = useImeCompositionGuard();
@@ -463,16 +461,7 @@ export function EmbeddedBrowserStartPage({
           <div className="eb-start-section-head">
             <span className="eb-start-section-label">常用网站</span>
             <div className="eb-start-section-actions">
-              {mode === "main" && onOpenBookmarksDrawer && library.bookmarks.length > 0 && (
-                <button
-                  type="button"
-                  className="eb-start-section-action"
-                  onClick={onOpenBookmarksDrawer}
-                >
-                  书签 ({library.bookmarks.length})
-                </button>
-              )}
-              {onOpenChromeImport && (
+              {onOpenChromeImport && library.bookmarks.length === 0 && library.history.length === 0 && (
                 <button
                   type="button"
                   className="eb-start-section-action eb-start-import-action"
