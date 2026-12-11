@@ -1,0 +1,663 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import type { BrowserTabSnapshot, BrowserTakeoverReason } from "../../packages/agent/protocol.ts";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
+
+export interface QuickSiteItem {
+  id: string;
+  label: string;
+  url: string;
+  preset?: "github" | "feishu" | "google" | "bing" | "notion";
+}
+
+const QUICK_SITES_STORAGE_KEY = "keyline.embeddedBrowser.quickSites.v1";
+
+const DEFAULT_QUICK_SITES: QuickSiteItem[] = [
+  { id: "preset:github", label: "GitHub", url: "https://github.com", preset: "github" },
+  { id: "preset:feishu", label: "飞书", url: "https://www.feishu.cn", preset: "feishu" },
+  { id: "preset:google", label: "Google", url: "https://www.google.com", preset: "google" },
+  { id: "preset:bing", label: "Bing", url: "https://www.bing.com", preset: "bing" },
+  { id: "preset:notion", label: "Notion", url: "https://www.notion.so", preset: "notion" },
+];
+
+const TAKEOVER_REASON_TEXT: Record<BrowserTakeoverReason, string> = {
+  login: "登录",
+  captcha: "验证码",
+  payment: "支付确认",
+  confirm_submit: "提交确认",
+  manual_step: "手动操作",
+};
+
+const LOCAL_HOST_PORT_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i;
+const IPV4_HOST_RE = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/|$)/;
+const DOMAIN_HOST_RE = /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d+)?(?:\/|$)/;
+
+function detectAddressIntent(raw: string): "empty" | "url" | "search" {
+  const trimmed = raw.trim();
+  if (!trimmed) return "empty";
+  if (LOCAL_HOST_PORT_RE.test(trimmed)) return "url";
+  if (/^https?:\/\//i.test(trimmed)) return "url";
+  if (!/\s/.test(trimmed) && (IPV4_HOST_RE.test(trimmed) || DOMAIN_HOST_RE.test(trimmed))) {
+    return "url";
+  }
+  return "search";
+}
+
+function normalizeBookmarkUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = LOCAL_HOST_PORT_RE.test(trimmed)
+    ? `http://${trimmed}`
+    : /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function isBlankUrl(url?: string): boolean {
+  const trimmed = (url ?? "").trim();
+  return !trimmed || trimmed === "about:blank";
+}
+
+function displayHost(url?: string): string {
+  if (isBlankUrl(url)) return "";
+  try {
+    return new URL(url!).hostname.replace(/^www\./, "");
+  } catch {
+    return url ?? "";
+  }
+}
+
+function displayTabTitle(tab: BrowserTabSnapshot): string {
+  if (tab.title && tab.title.trim()) return tab.title.trim();
+  if (isBlankUrl(tab.url)) return "新标签页";
+  return displayHost(tab.url) || tab.url;
+}
+
+function deriveLabelFromUrl(url: string): string {
+  const host = displayHost(url);
+  if (!host) return "网页";
+  const first = host.split(".")[0] || host;
+  return first.charAt(0).toUpperCase() + first.slice(1);
+}
+
+function inferPresetFromUrl(url: string): QuickSiteItem["preset"] | undefined {
+  const host = displayHost(url).toLowerCase();
+  if (host === "github.com" || host.endsWith(".github.com")) return "github";
+  if (host === "feishu.cn" || host.endsWith(".feishu.cn") || host === "larkoffice.com" || host.endsWith(".larkoffice.com")) return "feishu";
+  if (host === "google.com" || host.endsWith(".google.com")) return "google";
+  if (host === "bing.com" || host.endsWith(".bing.com")) return "bing";
+  if (host === "notion.so" || host.endsWith(".notion.so") || host === "notion.site") return "notion";
+  return undefined;
+}
+
+function hashColorIndex(seed: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return Math.abs(hash) % 8;
+}
+
+function loadQuickSites(): { items: QuickSiteItem[]; customized: boolean } {
+  try {
+    const raw = window.localStorage.getItem(QUICK_SITES_STORAGE_KEY);
+    if (!raw) return { items: DEFAULT_QUICK_SITES, customized: false };
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return { items: DEFAULT_QUICK_SITES, customized: false };
+    const clean: QuickSiteItem[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== "object") continue;
+      const url = typeof entry.url === "string" ? normalizeBookmarkUrl(entry.url) : null;
+      const label = typeof entry.label === "string" ? entry.label.trim() : "";
+      const id = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : "";
+      if (!url || !id) continue;
+      const preset = inferPresetFromUrl(url);
+      clean.push({
+        id,
+        label: label || deriveLabelFromUrl(url),
+        url,
+        ...(preset ? { preset } : {}),
+      });
+    }
+    return { items: clean, customized: true };
+  } catch {
+    return { items: DEFAULT_QUICK_SITES, customized: false };
+  }
+}
+
+function saveQuickSites(items: QuickSiteItem[]) {
+  try {
+    window.localStorage.setItem(QUICK_SITES_STORAGE_KEY, JSON.stringify(items));
+  } catch { /* ignore storage quota errors */ }
+}
+
+function resetQuickSitesStorage() {
+  try {
+    window.localStorage.removeItem(QUICK_SITES_STORAGE_KEY);
+  } catch { /* ignore */ }
+}
+
+function SiteBrandGlyph({ site }: { site: QuickSiteItem }) {
+  switch (site.preset) {
+    case "github":
+      return (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+        </svg>
+      );
+    case "feishu":
+      return (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M4.5 5.2 14.8 9.8l-3.3 4.3-7-5.8V5.2Z" fill="#00d6b9" />
+          <path d="M4.5 11.4 11.5 14.1l8-3.8-7.8 9.2a2.2 2.2 0 0 1-3.1.2l-4.1-3.4v-4.9Z" fill="#3370ff" />
+          <path d="M11.5 14.1 19.5 10.3l-4.7-.5-3.3 4.3Z" fill="#1456f0" />
+        </svg>
+      );
+    case "google":
+      return (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M21.805 12.23c0-.71-.064-1.392-.182-2.046H12v3.87h5.495a4.7 4.7 0 0 1-2.038 3.084v2.562h3.3c1.93-1.778 3.048-4.395 3.048-7.47Z" fill="#4285F4" />
+          <path d="M12 22.2c2.76 0 5.075-.915 6.767-2.478l-3.3-2.562c-.915.614-2.085.976-3.467.976-2.667 0-4.925-1.8-5.73-4.222H2.86v2.644A10.22 10.22 0 0 0 12 22.2Z" fill="#34A853" />
+          <path d="M6.27 13.914A6.135 6.135 0 0 1 5.95 12c0-.664.115-1.31.32-1.914V7.442H2.86A10.22 10.22 0 0 0 1.78 12c0 1.65.395 3.212 1.08 4.558l3.41-2.644Z" fill="#FBBC05" />
+          <path d="M12 5.864c1.5 0 2.848.516 3.908 1.529l2.932-2.932C17.07 2.81 14.756 1.8 12 1.8A10.22 10.22 0 0 0 2.86 7.442l3.41 2.644C7.075 7.664 9.333 5.864 12 5.864Z" fill="#EA4335" />
+        </svg>
+      );
+    case "bing":
+      return (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M6.2 3.2 10.4 4.7v11.6l5.4-3.1-2.4-1.1-1.5-3.7 7.9 2.8v4L10.4 20.8 6.2 18.4V3.2Z" fill="#008373" />
+          <path d="M10.4 16.3 19.8 11.2v4L10.4 20.8v-4.5Z" fill="#00a896" />
+        </svg>
+      );
+    case "notion":
+      return (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="4" y="3.5" width="16" height="17" rx="3" stroke="currentColor" strokeWidth="1.75" />
+          <path d="M8.7 16V8.4h1.6l3.9 5.3V8.4h1.4V16h-1.5l-4-5.4V16H8.7Z" fill="currentColor" />
+        </svg>
+      );
+    default: {
+      const initial = (site.label.trim() || displayHost(site.url) || "W").slice(0, 1).toUpperCase();
+      return <span className="eb-site-monogram" aria-hidden="true">{initial}</span>;
+    }
+  }
+}
+
+export interface EmbeddedBrowserStartPageProps {
+  mode: "main" | "split";
+  busy: boolean;
+  allTabs: BrowserTabSnapshot[];
+  awaitingTabs: BrowserTabSnapshot[];
+  onNavigateUrl: (url: string, openInNewTab?: boolean) => void;
+  onActivateTab: (tabId: string) => void;
+  onOpenGroupsDrawer?: () => void;
+}
+
+export function EmbeddedBrowserStartPage({
+  mode,
+  busy,
+  allTabs,
+  awaitingTabs,
+  onNavigateUrl,
+  onActivateTab,
+  onOpenGroupsDrawer,
+}: EmbeddedBrowserStartPageProps) {
+  const ime = useImeCompositionGuard();
+  const [draft, setDraft] = useState("");
+  const [quickSitesState, setQuickSitesState] = useState(() => loadQuickSites());
+  const [addingOpen, setAddingOpen] = useState(false);
+  const [addUrl, setAddUrl] = useState("");
+  const [addLabel, setAddLabel] = useState("");
+  const [addError, setAddError] = useState("");
+  const addUrlRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (addingOpen) {
+      const id = requestAnimationFrame(() => addUrlRef.current?.focus());
+      return () => cancelAnimationFrame(id);
+    }
+  }, [addingOpen]);
+
+  const intent = useMemo(() => detectAddressIntent(draft), [draft]);
+  const openNonBlankTabs = useMemo(
+    () => allTabs.filter((t) => !isBlankUrl(t.url)),
+    [allTabs],
+  );
+  const activeAgentTabs = useMemo(
+    () => openNonBlankTabs.filter((t) => t.owner.kind === "agent" && t.controlState === "agent"),
+    [openNonBlankTabs],
+  );
+
+  const handleSearchSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (ime.isComposing()) return;
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    setDraft("");
+    onNavigateUrl(trimmed, false);
+  };
+
+  const handleSiteClick = (e: MouseEvent, url: string) => {
+    const newTab = e.metaKey || e.ctrlKey;
+    onNavigateUrl(url, newTab);
+  };
+
+  const handleRemoveSite = (id: string) => {
+    setQuickSitesState((prev) => {
+      const next = prev.items.filter((item) => item.id !== id);
+      saveQuickSites(next);
+      return { items: next, customized: true };
+    });
+  };
+
+  const handleResetSites = () => {
+    resetQuickSitesStorage();
+    setQuickSitesState({ items: DEFAULT_QUICK_SITES, customized: false });
+    setAddingOpen(false);
+    setAddError("");
+  };
+
+  const handleAddSiteSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (ime.isComposing()) return;
+    const normalized = normalizeBookmarkUrl(addUrl);
+    if (!normalized) {
+      setAddError("请输入有效的网址（如 linear.app 或 https://...）");
+      return;
+    }
+    const label = addLabel.trim() || deriveLabelFromUrl(normalized);
+    const preset = inferPresetFromUrl(normalized);
+    const newItem: QuickSiteItem = {
+      id: `custom:${Date.now().toString(36)}`,
+      label,
+      url: normalized,
+      ...(preset ? { preset } : {}),
+    };
+    setQuickSitesState((prev) => {
+      const next = [...prev.items, newItem];
+      saveQuickSites(next);
+      return { items: next, customized: true };
+    });
+    setAddUrl("");
+    setAddLabel("");
+    setAddError("");
+    setAddingOpen(false);
+  };
+
+  const visibleOpenTabs = openNonBlankTabs.slice(0, mode === "split" ? 4 : 6);
+
+  return (
+    <div className="eb-start-page" data-mode={mode}>
+      <div className="eb-start-atmosphere" aria-hidden="true" />
+      <div className="eb-start-grid-bg" aria-hidden="true" />
+
+      <div className="eb-start-inner">
+        {/* Hero Identity */}
+        <header className="eb-start-hero">
+          <div className="eb-start-emblem" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+              <circle cx="14" cy="14" r="10.25" stroke="currentColor" strokeOpacity="0.18" strokeWidth="1.25" />
+              <path
+                d="M14 2.75v1.6M14 23.65v1.6M2.75 14h1.6M23.65 14h1.6"
+                stroke="currentColor"
+                strokeOpacity="0.3"
+                strokeWidth="1.25"
+                strokeLinecap="round"
+              />
+              <g className="eb-start-compass-needle">
+                <path d="M18.9 9.1 15.6 15.6 12.4 12.4 18.9 9.1Z" fill="var(--keyline-accent)" />
+                <path d="M9.1 18.9 12.4 12.4 15.6 15.6 9.1 18.9Z" fill="currentColor" fillOpacity="0.26" />
+                <circle cx="14" cy="14" r="1.45" fill="var(--pp-window-bg)" stroke="currentColor" strokeOpacity="0.22" strokeWidth="0.6" />
+              </g>
+            </svg>
+          </div>
+          <h2 className="eb-start-title">Keyline 浏览器</h2>
+          <p className="eb-start-sub">共享登录态，按任务隔离你与伙伴的浏览页签</p>
+
+          {(activeAgentTabs.length > 0 || awaitingTabs.length > 0) && (
+            <div className="eb-start-live-pills">
+              {awaitingTabs.length > 0 && (
+                <button
+                  type="button"
+                  className="eb-start-live-pill"
+                  data-tone="warn"
+                  onClick={() => onActivateTab(awaitingTabs[0].tabId)}
+                >
+                  <span className="eb-start-live-dot" />
+                  <span>{awaitingTabs.length} 个页签等待接管</span>
+                </button>
+              )}
+              {activeAgentTabs.length > 0 && (
+                <button
+                  type="button"
+                  className="eb-start-live-pill"
+                  data-tone="agent"
+                  onClick={() => onActivateTab(activeAgentTabs[0].tabId)}
+                >
+                  <span className="eb-start-live-dot" />
+                  <span>{activeAgentTabs.length} 个伙伴页签运行中</span>
+                </button>
+              )}
+            </div>
+          )}
+        </header>
+
+        {/* Elevated Spotlight-style Omnibox */}
+        <form className="eb-start-form" data-intent={intent} onSubmit={handleSearchSubmit}>
+          <span className="eb-start-form-icon" aria-hidden="true">
+            {intent === "url" ? (
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="8" cy="8" r="5.75" />
+                <path d="M2.4 8h11.2M8 2.25c1.55 1.55 2.4 3.55 2.4 5.75s-.85 4.2-2.4 5.75C6.45 12.2 5.6 10.2 5.6 8s.85-4.2 2.4-5.75Z" />
+              </svg>
+            ) : (
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="7.25" cy="7.25" r="4.75" />
+                <path d="m10.9 10.9 2.75 2.75" />
+              </svg>
+            )}
+          </span>
+          <input
+            type="text"
+            className="eb-start-input"
+            value={draft}
+            placeholder="输入网址（如 github.com）或关键词搜索…"
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
+            onBlur={ime.onBlur}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && ime.shouldIgnoreKeyDown(e)) {
+                e.preventDefault();
+              }
+            }}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          {intent === "empty" ? (
+            <span className="eb-start-form-hint" aria-hidden="true">
+              <kbd className="eb-start-kbd">↵</kbd>
+            </span>
+          ) : (
+            <button type="submit" className="eb-start-go" disabled={busy}>
+              <span>{intent === "url" ? "访问" : "搜索"}</span>
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2.5 6h7M6.5 3l3 3-3 3" />
+              </svg>
+            </button>
+          )}
+        </form>
+
+        {/* Safari-Style Favorites Tile Grid */}
+        <section className="eb-start-section" aria-label="常用网站">
+          <div className="eb-start-section-head">
+            <span className="eb-start-section-label">常用网站</span>
+            {quickSitesState.customized && (
+              <button
+                type="button"
+                className="eb-start-section-action"
+                onClick={handleResetSites}
+              >
+                恢复默认
+              </button>
+            )}
+          </div>
+
+          <div className="eb-site-grid">
+            {quickSitesState.items.map((site) => {
+              const colorIdx = hashColorIndex(displayHost(site.url) || site.label);
+              return (
+                <div key={site.id} className="eb-site-tile-wrap">
+                  <button
+                    type="button"
+                    className="eb-site-tile"
+                    title={`${site.label}\n${displayHost(site.url)}\n点击打开 · ⌘ 点击新建页签`}
+                    onClick={(e) => handleSiteClick(e, site.url)}
+                  >
+                    <span
+                      className="eb-site-icon"
+                      data-brand={site.preset ?? "custom"}
+                      data-color={site.preset ? undefined : String(colorIdx)}
+                    >
+                      <SiteBrandGlyph site={site} />
+                    </span>
+                    <span className="eb-site-label">{site.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="eb-site-remove"
+                    title={`移除 ${site.label}`}
+                    aria-label={`移除快捷方式 ${site.label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveSite(site.id);
+                    }}
+                  >
+                    <svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+                      <path d="M3 3 9 9M9 3 3 9" />
+                    </svg>
+                  </button>
+                </div>
+              );
+            })}
+
+            {quickSitesState.items.length < 11 && (
+              <button
+                type="button"
+                className="eb-site-tile eb-site-tile-add"
+                data-active={addingOpen ? "true" : undefined}
+                title="添加常用网站快捷方式"
+                onClick={() => {
+                  setAddingOpen((v) => !v);
+                  setAddError("");
+                }}
+              >
+                <span className="eb-site-icon eb-site-icon-add" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+                    <path d="M8 3.5v9M3.5 8h9" />
+                  </svg>
+                </span>
+                <span className="eb-site-label">添加</span>
+              </button>
+            )}
+          </div>
+
+          {addingOpen && (
+            <form
+              className="eb-add-site-card"
+              onSubmit={handleAddSiteSubmit}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setAddingOpen(false);
+                  setAddError("");
+                }
+              }}
+            >
+              <div className="eb-add-site-fields">
+                <input
+                  ref={addUrlRef}
+                  type="text"
+                  className="eb-add-site-input"
+                  value={addUrl}
+                  placeholder="网址，如 linear.app"
+                  onCompositionStart={ime.onCompositionStart}
+                  onCompositionEnd={ime.onCompositionEnd}
+                  onBlur={ime.onBlur}
+                  onKeyDown={(e) => {
+                    if ((e.key === "Enter" || e.key === "Escape") && ime.shouldIgnoreKeyDown(e)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }
+                  }}
+                  onChange={(e) => {
+                    setAddUrl(e.target.value);
+                    if (addError) setAddError("");
+                  }}
+                />
+                <input
+                  type="text"
+                  className="eb-add-site-input eb-add-site-name"
+                  value={addLabel}
+                  placeholder="名称（可选）"
+                  onCompositionStart={ime.onCompositionStart}
+                  onCompositionEnd={ime.onCompositionEnd}
+                  onBlur={ime.onBlur}
+                  onKeyDown={(e) => {
+                    if ((e.key === "Enter" || e.key === "Escape") && ime.shouldIgnoreKeyDown(e)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }
+                  }}
+                  onChange={(e) => setAddLabel(e.target.value)}
+                />
+                <div className="eb-add-site-actions">
+                  <button
+                    type="button"
+                    className="eb-add-site-btn"
+                    data-tone="ghost"
+                    onClick={() => {
+                      setAddingOpen(false);
+                      setAddError("");
+                    }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="eb-add-site-btn"
+                    data-tone="primary"
+                    disabled={!addUrl.trim()}
+                  >
+                    保存
+                  </button>
+                </div>
+              </div>
+              {addError && <div className="eb-add-site-error">{addError}</div>}
+            </form>
+          )}
+        </section>
+
+        {/* Conditional Waiting Takeover Attention Card */}
+        {awaitingTabs.length > 0 && (
+          <section className="eb-start-section" aria-label="等待接管">
+            <div className="eb-start-section-head">
+              <span className="eb-start-section-label">等待你接管</span>
+            </div>
+            <div className="eb-takeover-card-list">
+              {awaitingTabs.slice(0, 3).map((tab) => (
+                <button
+                  key={`await:${tab.tabId}`}
+                  type="button"
+                  className="eb-takeover-card"
+                  onClick={() => onActivateTab(tab.tabId)}
+                >
+                  <span className="eb-takeover-card-dot" aria-hidden="true" />
+                  <span className="eb-takeover-card-copy">
+                    <span className="eb-takeover-card-title">{displayTabTitle(tab)}</span>
+                    <span className="eb-takeover-card-meta">
+                      {tab.owner.agentName || "伙伴"} · {tab.takeoverReason ? TAKEOVER_REASON_TEXT[tab.takeoverReason] : "等待操作"}
+                      {tab.takeoverSummary ? ` · ${tab.takeoverSummary}` : ""}
+                    </span>
+                  </span>
+                  <span className="eb-takeover-card-cta">去处理</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Conditional Active Open Tabs Card Grid */}
+        {visibleOpenTabs.length > 0 && (
+          <section className="eb-start-section" aria-label="打开中的页签">
+            <div className="eb-start-section-head">
+              <span className="eb-start-section-label">打开中的页签（{openNonBlankTabs.length}）</span>
+              {mode === "main" && onOpenGroupsDrawer && openNonBlankTabs.length > 0 && (
+                <button
+                  type="button"
+                  className="eb-start-section-action"
+                  onClick={onOpenGroupsDrawer}
+                >
+                  按任务管理
+                </button>
+              )}
+            </div>
+            <div className="eb-open-tabs-grid">
+              {visibleOpenTabs.map((tab) => {
+                const isAgent = tab.owner.kind === "agent";
+                const agentInitial = (tab.owner.agentName || "伙").slice(0, 1);
+                const showDot = isAgent && (
+                  tab.controlState === "agent"
+                  || tab.controlState === "awaiting_human"
+                  || tab.controlState === "human"
+                );
+                return (
+                  <button
+                    key={tab.tabId}
+                    type="button"
+                    className="eb-open-tab-card"
+                    data-group-color={isAgent ? String(tab.owner.groupColorIndex ?? 0) : undefined}
+                    onClick={() => onActivateTab(tab.tabId)}
+                  >
+                    <span className="eb-open-tab-leading">
+                      {isAgent ? (
+                        <span className="eb-tab-agent-badge" aria-hidden="true">{agentInitial}</span>
+                      ) : (
+                        <svg className="eb-tab-globe" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+                          <circle cx="8" cy="8" r="5.5" />
+                          <path d="M2.8 8h10.4M8 2.5c1.5 1.5 2.3 3.4 2.3 5.5S9.5 12 8 13.5C6.5 12 5.7 10.1 5.7 8S6.5 4 8 2.5Z" />
+                        </svg>
+                      )}
+                      {showDot && <span className="eb-tab-state-dot" data-state={tab.controlState} />}
+                    </span>
+                    <span className="eb-open-tab-copy">
+                      <span className="eb-open-tab-title">{displayTabTitle(tab)}</span>
+                      <span className="eb-open-tab-meta">
+                        {isAgent
+                          ? `${tab.owner.taskTitle || "对话"} · ${tab.owner.agentName || "伙伴"}`
+                          : displayHost(tab.url)}
+                      </span>
+                    </span>
+                    <svg className="eb-open-tab-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M4.5 2.5 8 6l-3.5 3.5" />
+                    </svg>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Quiet macOS Keyboard Shortcut Footer (Main Mode) */}
+        {mode === "main" && (
+          <footer className="eb-start-shortcuts" aria-label="常用快捷键">
+            <span className="eb-start-shortcut-item">
+              <kbd className="eb-start-kbd">⌘L</kbd>
+              <span>地址栏</span>
+            </span>
+            <span className="eb-start-shortcut-sep" aria-hidden="true" />
+            <span className="eb-start-shortcut-item">
+              <kbd className="eb-start-kbd">⌘T</kbd>
+              <span>新建页签</span>
+            </span>
+            <span className="eb-start-shortcut-sep" aria-hidden="true" />
+            <span className="eb-start-shortcut-item">
+              <kbd className="eb-start-kbd">⌘W</kbd>
+              <span>关闭页签</span>
+            </span>
+            <span className="eb-start-shortcut-sep" aria-hidden="true" />
+            <span className="eb-start-shortcut-item">
+              <kbd className="eb-start-kbd">⌘R</kbd>
+              <span>刷新</span>
+            </span>
+          </footer>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -20,6 +20,7 @@ import {
   syncBrowserViewport,
 } from "../shared/browser-viewport";
 import { useDeskHeaderSlot } from "./DeskHeader";
+import { EmbeddedBrowserStartPage } from "./EmbeddedBrowserStartPage";
 import "./embedded-browser.css";
 
 const TAKEOVER_REASON_TEXT: Record<BrowserTakeoverReason, string> = {
@@ -29,13 +30,6 @@ const TAKEOVER_REASON_TEXT: Record<BrowserTakeoverReason, string> = {
   confirm_submit: "提交确认",
   manual_step: "手动操作",
 };
-
-const QUICK_SITES = [
-  { label: "GitHub", url: "https://github.com" },
-  { label: "Google", url: "https://www.google.com" },
-  { label: "飞书", url: "https://www.feishu.cn" },
-  { label: "Bing", url: "https://www.bing.com" },
-];
 
 export interface EmbeddedBrowserScopeFilter {
   taskId?: string;
@@ -179,7 +173,6 @@ export function EmbeddedBrowserView({
   const [localSnapshot, setLocalSnapshot] = useState<BrowserWorkspaceSnapshot | null>(externalSnapshot);
   const [splitFilterActive, setSplitFilterActive] = useState(true);
   const [urlDraft, setUrlDraft] = useState("");
-  const [startUrlDraft, setStartUrlDraft] = useState("");
   const [drawerTab, setDrawerTab] = useState<"groups" | "history" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -435,17 +428,15 @@ export function EmbeddedBrowserView({
     void handleNavigate("url", trimmed);
   };
 
-  const handleStartSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = startUrlDraft.trim();
+  const handleStartNavigate = useCallback((url: string, openInNewTab = false) => {
+    const trimmed = url.trim();
     if (!trimmed) return;
-    setStartUrlDraft("");
-    if (activeTab && isBlankUrl(activeTab.url)) {
+    if (!openInNewTab && activeTab && isBlankUrl(activeTab.url)) {
       void handleNavigate("url", trimmed);
     } else {
       void handleNewTab(trimmed);
     }
-  };
+  }, [activeTab, handleNavigate, handleNewTab]);
 
   // Handle native browser keyboard shortcuts forwarded from WKWebView (⌘T, ⌘W, ⌘L)
   useEffect(() => {
@@ -852,79 +843,15 @@ export function EmbeddedBrowserView({
       <div className="eb-stage">
         <div ref={viewportRef} className="eb-viewport">
           {(!activeTab || isBlankUrl(activeTab.url)) && (
-            <div className="eb-start-page">
-              <div className="eb-start-hero">
-                <div className="eb-start-icon" aria-hidden="true">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="M3.6 9h16.8M3.6 15h16.8M12 3c2.4 2.6 3.7 5.7 3.7 9s-1.3 6.4-3.7 9c-2.4-2.6-3.7-5.7-3.7-9s1.3-6.4 3.7-9Z" />
-                  </svg>
-                </div>
-                <h2 className="eb-start-title">Keyline 内置浏览器</h2>
-                <p className="eb-start-sub">
-                  直接输入网址浏览，或查看不同任务与伙伴的隔离页签，共享登录态。
-                </p>
-              </div>
-
-              <form className="eb-start-form" onSubmit={handleStartSubmit}>
-                <input
-                  type="text"
-                  className="eb-start-input"
-                  value={startUrlDraft}
-                  placeholder="输入网址（如 github.com）或关键词搜索…"
-                  onChange={(e) => setStartUrlDraft(e.target.value)}
-                />
-                <button type="submit" className="eb-start-go" disabled={!startUrlDraft.trim() || busy}>
-                  前往
-                </button>
-              </form>
-
-              <div className="eb-quick-sites">
-                {QUICK_SITES.map((site) => (
-                  <button
-                    key={site.url}
-                    type="button"
-                    className="eb-quick-chip"
-                    onClick={() => {
-                      if (activeTab && isBlankUrl(activeTab.url)) {
-                        void handleNavigate("url", site.url);
-                      } else {
-                        void handleNewTab(site.url);
-                      }
-                    }}
-                  >
-                    {site.label}
-                  </button>
-                ))}
-              </div>
-
-              {allTabs.filter((t) => !isBlankUrl(t.url)).length > 0 && (
-                <div className="eb-start-active-tabs">
-                  <span className="eb-start-section-label">已打开的页签</span>
-                  {allTabs.filter((t) => !isBlankUrl(t.url)).slice(0, 5).map((tab) => (
-                    <button
-                      key={tab.tabId}
-                      type="button"
-                      className="eb-group-row"
-                      onClick={() => { void handleActivateTab(tab.tabId); }}
-                    >
-                      <span
-                        className="eb-group-accent"
-                        data-color={tab.owner.kind === "agent" ? String(tab.owner.groupColorIndex ?? 0) : undefined}
-                      />
-                      <span className="eb-group-row-copy">
-                        <span className="eb-group-row-title">{displayTabTitle(tab)}</span>
-                        <span className="eb-group-row-meta">
-                          {tab.owner.kind === "agent"
-                            ? `${tab.owner.taskTitle || "对话"} · ${tab.owner.agentName || "伙伴"}`
-                            : displayHost(tab.url)}
-                        </span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <EmbeddedBrowserStartPage
+              mode={mode}
+              busy={busy}
+              allTabs={allTabs}
+              awaitingTabs={groupedTabs.awaiting}
+              onNavigateUrl={handleStartNavigate}
+              onActivateTab={(tabId) => { void handleActivateTab(tabId); }}
+              onOpenGroupsDrawer={mode === "main" ? () => setDrawerTab("groups") : undefined}
+            />
           )}
         </div>
 
