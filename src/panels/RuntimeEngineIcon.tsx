@@ -9,6 +9,8 @@ export type RuntimeEngineBrand =
   | "agy"
   | "dsh"
   | "opencode"
+  | "hermes"
+  | "openclaw"
   | "cursor"
   | "copilot"
   | "kiro"
@@ -223,6 +225,46 @@ export function RuntimeEngineIcon({
             fill={monochrome ? "currentColor" : "#0284c7"}
             stroke="none"
           />
+        </svg>
+      );
+
+    case "hermes":
+      return (
+        <svg
+          className={className}
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke={monochrome ? "currentColor" : "#d97706"}
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M4 8.5c3.2 0 5.5 1.2 8 3.5 2.5-2.3 4.8-3.5 8-3.5" />
+          <path d="M5.5 13c2.4 0 4.5.9 6.5 2.6 2-1.7 4.1-2.6 6.5-2.6" />
+          <path d="M12 5v14.5" />
+        </svg>
+      );
+
+    case "openclaw":
+      return (
+        <svg
+          className={className}
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke={monochrome ? "currentColor" : "#e11d48"}
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M9.5 18.5c-3.8-1.4-5.5-5-4.7-8.7.5-2.3 2.1-4.1 4.2-4.8-.9 2.3-.5 4.7 1.2 6.2" />
+          <path d="M14.5 18.5c3.8-1.4 5.5-5 4.7-8.7-.5-2.3-2.1-4.1-4.2-4.8.9 2.3.5 4.7-1.2 6.2" />
+          <path d="M12 13.2v6.3" />
         </svg>
       );
 

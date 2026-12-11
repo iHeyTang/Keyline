@@ -17,6 +17,8 @@ export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind
   if (/^Antigravity\s+CLI$/i.test(trimmed)) return "Antigravity";
   if (/^dsh\s+CLI$/i.test(trimmed)) return "DeepSeek Harness";
   if (/^OpenCode\s*\(ACP\)$/i.test(trimmed)) return "OpenCode";
+  if (/^Hermes\s+Agent$/i.test(trimmed)) return "Hermes";
+  if (/^OpenClaw\s+CLI$/i.test(trimmed)) return "OpenClaw";
   if (/^Cursor\s+Agent\s+CLI$/i.test(trimmed)) return "Cursor Agent";
   if (/^GitHub\s+Copilot\s+CLI$/i.test(trimmed)) return "Copilot CLI";
   if (/^Qwen\s+Code\s+CLI$/i.test(trimmed)) return "Qwen Code";

@@ -152,6 +152,8 @@ const USER_BIN_DIRS = [
   join(homedir(), ".antigravity", "bin"),
   join(homedir(), ".cursor", "bin"),
   join(homedir(), ".opencode", "bin"),
+  join(homedir(), ".hermes", "bin"),
+  join(homedir(), ".openclaw", "bin"),
   join(homedir(), ".amp", "bin"),
   join(homedir(), ".factory", "bin"),
   join(homedir(), ".qoder", "bin"),
@@ -391,6 +393,18 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
     name: "OpenCode (ACP)",
     kind: "acp_local",
     command: "opencode",
+    config: { args: ["acp"] },
+  },
+  hermes: {
+    name: "Hermes Agent",
+    kind: "acp_local",
+    command: "hermes",
+    config: { args: ["acp"] },
+  },
+  openclaw: {
+    name: "OpenClaw CLI",
+    kind: "acp_local",
+    command: "openclaw",
     config: { args: ["acp"] },
   },
   kiro: {

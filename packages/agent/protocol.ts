@@ -28,6 +28,8 @@ export type RuntimePreset =
   | "cursor"
   | "copilot"
   | "opencode"
+  | "hermes"
+  | "openclaw"
   | "kiro"
   | "goose"
   | "cline"
@@ -543,6 +545,7 @@ export type RuntimeBillingMode = "subscription" | "api_key" | "enterprise" | "fr
 
 export interface RuntimeQuotaWindow {
   id: string;
+  group?: string;
   label: string;
   usedPercent: number;
   remainingPercent: number;

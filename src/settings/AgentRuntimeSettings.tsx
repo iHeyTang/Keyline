@@ -9,7 +9,6 @@ import type {
   RuntimePreset,
   RuntimeProviderRecord,
   RuntimeQuotaSnapshot,
-  RuntimeQuotaWindow,
   RuntimeUpdateInfo,
 } from "../../packages/agent/protocol.ts";
 import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
@@ -26,6 +25,11 @@ import {
   formatInstallDuration,
   shortenHomePath,
 } from "./runtime-install-presentation";
+import {
+  buildLocalUsageMetrics,
+  groupQuotaWindows,
+  shouldShowPlanBadge,
+} from "./runtime-quota-presentation";
 import "../../packages/ui/modal.css";
 import "./agent-runtime-settings.css";
 
@@ -118,18 +122,51 @@ function formatUsdCompact(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
-function quotaWindowTone(win: RuntimeQuotaWindow): "ok" | "warn" | "danger" {
-  if (win.status === "limit_reached" || win.remainingPercent <= 0) return "danger";
-  if (win.status === "warning" || win.remainingPercent <= 20) return "warn";
-  return "ok";
-}
-
 function MoreDotsIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
       <circle cx="3.5" cy="8" r="1.25" />
       <circle cx="8" cy="8" r="1.25" />
       <circle cx="12.5" cy="8" r="1.25" />
+    </svg>
+  );
+}
+
+function RefreshIcon({ spinning = false }: { spinning?: boolean }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={spinning ? "rt-spin" : undefined}
+      aria-hidden="true"
+    >
+      <path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.45" />
+      <path d="M13.2 2.9v2.9h-2.9" />
+    </svg>
+  );
+}
+
+function ExternalLinkIcon() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M6.5 3.5h6v6" />
+      <path d="M12.3 3.7 4.2 11.8" />
     </svg>
   );
 }
@@ -824,24 +861,57 @@ export default function AgentRuntimeSettings() {
             subtitleParts.push(quota.accountLabel);
           }
 
-          const local = quota?.localUsage;
-          const monthTokens = (local?.monthInputTokens ?? 0) + (local?.monthOutputTokens ?? 0);
-          const monthCostText = local && local.monthEstimatedCostUsd > 0 ? formatUsdCompact(local.monthEstimatedCostUsd) : "";
-          const localSummaryParts: string[] = [];
-          if (quota?.creditsBalance) {
-            localSummaryParts.push(`积分 ${quota.creditsBalance}`);
-          }
-          if (local && local.monthRuns > 0) {
-            const detailPieces = [`Keyline 本月 ${local.monthRuns} 次`];
-            if (monthTokens > 0) detailPieces.push(`${formatCompactTokens(monthTokens)} tokens`);
-            if (monthCostText) detailPieces.push(`~${monthCostText}`);
-            localSummaryParts.push(detailPieces.join(" · "));
-            if (local.todayRuns > 0) {
-              localSummaryParts.push(`今日 ${local.todayRuns} 次`);
-            }
-          } else if (quota) {
-            localSummaryParts.push("Keyline 本月暂无调用");
-          }
+          const showPlanBadge = Boolean(provider.available && shouldShowPlanBadge(quota?.planLabel, displayTitle));
+          const groupedWindows = quota ? groupQuotaWindows(quota.windows) : null;
+          const hasWindows = Boolean(groupedWindows && groupedWindows.groups.length > 0);
+          const metrics = buildLocalUsageMetrics(quota, formatCompactTokens, formatUsdCompact);
+          const hasMetrics = metrics.length > 0;
+          const hasAlert = Boolean(quota?.rateLimitAlert);
+          const showQuotaPanel = Boolean(
+            provider.available && ((!quota && quotaLoading) || hasWindows || hasMetrics || hasAlert),
+          );
+          const inlineNote = provider.available && !showQuotaPanel ? quota?.note : undefined;
+          const inlineNoteHasRetry = Boolean(inlineNote && inlineNote.includes("重试"));
+
+          const renderQuotaActionIcons = () => (
+            <span className="rt-quota-icon-actions">
+              <Tooltip
+                content={isRefreshingQuota ? "正在刷新额度…" : "刷新额度"}
+                placement="up"
+                renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="rt-quota-icon-btn"
+                    aria-label={`刷新 ${displayTitle} 额度`}
+                    disabled={isRefreshingQuota}
+                    onClick={() => { void refreshProviderQuota(provider.id); }}
+                  >
+                    <RefreshIcon spinning={isRefreshingQuota} />
+                  </button>
+                )}
+              />
+              {usagePageUrl && (
+                <Tooltip
+                  content="打开官方用量页"
+                  placement="up"
+                  renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="rt-quota-icon-btn"
+                      aria-label={`打开 ${displayTitle} 官方用量页`}
+                      onClick={() => {
+                        void invoke("agent_runtime_open_url", { url: usagePageUrl }).catch(() => {});
+                      }}
+                    >
+                      <ExternalLinkIcon />
+                    </button>
+                  )}
+                />
+              )}
+            </span>
+          );
 
           return (
             <div key={provider.id} className="rt-installed-row">
@@ -853,7 +923,7 @@ export default function AgentRuntimeSettings() {
                 <div className="rt-installed-copy" title={provider.command || undefined}>
                   <div className="rt-installed-title-line">
                     <span className="rt-installed-name">{displayTitle}</span>
-                    {provider.available && quota?.planLabel && (
+                    {showPlanBadge && quota?.planLabel && (
                       <span
                         className="rt-badge"
                         data-tone="plan"
@@ -1013,48 +1083,68 @@ export default function AgentRuntimeSettings() {
                 </div>
               </div>
 
-              {provider.available && (quota || quotaLoading) && (
+              {showQuotaPanel && (
                 <div className="rt-quota-strip">
                   {!quota && quotaLoading ? (
                     <div className="rt-quota-loading">正在读取套餐与用量状态…</div>
                   ) : quota && (
                     <>
-                      {quota.windows.length > 0 && (
-                        <div
-                          className="rt-quota-windows"
-                          data-single={quota.windows.length === 1 || undefined}
-                        >
-                          {quota.windows.map((win) => {
-                            const tone = quotaWindowTone(win);
-                            const resetText = formatQuotaResetTime(win.resetsAt);
-                            return (
+                      {hasWindows && groupedWindows && (
+                        <>
+                          <div className="rt-quota-head">
+                            <span className="rt-quota-head-label">剩余额度</span>
+                            {renderQuotaActionIcons()}
+                          </div>
+
+                          <div
+                            className="rt-quota-list"
+                            data-grouped={groupedWindows.grouped || undefined}
+                            data-no-reset={!groupedWindows.hasAnyReset || undefined}
+                          >
+                            {groupedWindows.groups.map((grp, groupIdx) => (
                               <div
-                                key={win.id}
-                                className="rt-quota-window"
-                                title={`${win.label}：已用 ${formatQuotaPercent(win.usedPercent)} · 剩余 ${formatQuotaPercent(win.remainingPercent)}`}
+                                key={grp.group || `flat-${groupIdx}`}
+                                className={groupedWindows.grouped ? "rt-quota-group" : "rt-quota-flat"}
+                                data-idle={grp.allIdle || undefined}
                               >
-                                <div className="rt-quota-window-head">
-                                  <span className="rt-quota-window-label">{win.label}</span>
-                                  <span className="rt-quota-window-right">
-                                    <span className="rt-quota-window-pct" data-tone={tone}>
-                                      剩余 {formatQuotaPercent(win.remainingPercent)}
-                                    </span>
-                                    {resetText && (
-                                      <span className="rt-quota-window-reset">{resetText}</span>
-                                    )}
-                                  </span>
-                                </div>
-                                <div className="rt-quota-bar-track" aria-hidden="true">
-                                  <div
-                                    className="rt-quota-bar-fill"
-                                    data-tone={tone}
-                                    style={{ width: `${Math.max(0, Math.min(100, win.remainingPercent))}%` }}
-                                  />
+                                {groupedWindows.grouped && (
+                                  <div className="rt-quota-group-name" title={grp.group}>
+                                    {grp.group || "通用"}
+                                  </div>
+                                )}
+                                <div className="rt-quota-rows">
+                                  {grp.items.map(({ window: win, shortLabel, tone }) => {
+                                    const resetText = formatQuotaResetTime(win.resetsAt);
+                                    return (
+                                      <div
+                                        key={win.id}
+                                        className="rt-quota-row"
+                                        title={`${win.label}：已用 ${formatQuotaPercent(win.usedPercent)} · 剩余 ${formatQuotaPercent(win.remainingPercent)}${resetText ? `（${resetText}）` : ""}`}
+                                      >
+                                        <span className="rt-quota-row-label">{shortLabel}</span>
+                                        <div className="rt-quota-bar-track" aria-hidden="true">
+                                          <div
+                                            className="rt-quota-bar-fill"
+                                            data-tone={tone}
+                                            style={{ width: `${Math.max(0, Math.min(100, win.remainingPercent))}%` }}
+                                          />
+                                        </div>
+                                        <span className="rt-quota-row-pct" data-tone={tone}>
+                                          {formatQuotaPercent(win.remainingPercent)}
+                                        </span>
+                                        {groupedWindows.hasAnyReset && (
+                                          <span className="rt-quota-row-reset">
+                                            {resetText}
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
                                 </div>
                               </div>
-                            );
-                          })}
-                        </div>
+                            ))}
+                          </div>
+                        </>
                       )}
 
                       {quota.rateLimitAlert && (
@@ -1068,37 +1158,40 @@ export default function AgentRuntimeSettings() {
                         </div>
                       )}
 
-                      <div className="rt-quota-footer">
-                        <span className="rt-quota-stats">
-                          {localSummaryParts.join(" · ")}
-                        </span>
-                        <span className="rt-quota-links">
-                          <button
-                            type="button"
-                            className="rt-quota-link-btn"
-                            disabled={isRefreshingQuota}
-                            onClick={() => { void refreshProviderQuota(provider.id); }}
-                          >
-                            {isRefreshingQuota ? "刷新中…" : "刷新额度"}
-                          </button>
-                          {usagePageUrl && (
-                            <button
-                              type="button"
-                              className="rt-quota-link-btn"
-                              onClick={() => {
-                                void invoke("agent_runtime_open_url", { url: usagePageUrl }).catch(() => {});
-                              }}
-                            >
-                              官方用量 ↗
-                            </button>
-                          )}
-                        </span>
-                      </div>
+                      {(hasMetrics || !hasWindows) && (
+                        <div className="rt-quota-footer" data-separated={hasWindows || hasAlert || undefined}>
+                          <div className="rt-quota-metrics">
+                            {metrics.map((item) => (
+                              <span key={item.key} className="rt-metric-item" data-emphasis={item.emphasis || undefined}>
+                                <span className="rt-metric-k">{item.label}</span>
+                                <span className="rt-metric-v">{item.value}</span>
+                              </span>
+                            ))}
+                          </div>
+                          {!hasWindows && renderQuotaActionIcons()}
+                        </div>
+                      )}
 
-                      {quota.note && quota.windows.length === 0 && (
+                      {quota.note && !hasWindows && (
                         <div className="rt-quota-note">{quota.note}</div>
                       )}
                     </>
+                  )}
+                </div>
+              )}
+
+              {inlineNote && (
+                <div className="rt-inline-note">
+                  <span>{inlineNote}</span>
+                  {inlineNoteHasRetry && (
+                    <button
+                      type="button"
+                      className="rt-quota-link-btn"
+                      disabled={isRefreshingQuota}
+                      onClick={() => { void refreshProviderQuota(provider.id); }}
+                    >
+                      {isRefreshingQuota ? "刷新中…" : "重试"}
+                    </button>
                   )}
                 </div>
               )}

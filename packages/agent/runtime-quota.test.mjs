@@ -398,6 +398,7 @@ test("parseAgyUsagePayload parses grouped 5h/weekly buckets, orders windows, and
   assert.equal(parsed.windows.length, 4);
 
   assert.equal(parsed.windows[0]?.id, "gemini-5h");
+  assert.equal(parsed.windows[0]?.group, "Gemini");
   assert.equal(parsed.windows[0]?.label, "Gemini · 5 小时");
   assert.equal(parsed.windows[0]?.remainingPercent, 76.3);
   assert.equal(parsed.windows[0]?.usedPercent, 23.7);
@@ -406,6 +407,7 @@ test("parseAgyUsagePayload parses grouped 5h/weekly buckets, orders windows, and
   assert.equal(parsed.windows[0]?.status, "ok");
 
   assert.equal(parsed.windows[1]?.id, "gemini-weekly");
+  assert.equal(parsed.windows[1]?.group, "Gemini");
   assert.equal(parsed.windows[1]?.label, "Gemini · 7 天");
   assert.equal(parsed.windows[1]?.remainingPercent, 55.3);
   assert.equal(parsed.windows[1]?.usedPercent, 44.7);
@@ -413,11 +415,13 @@ test("parseAgyUsagePayload parses grouped 5h/weekly buckets, orders windows, and
   assert.equal(parsed.windows[1]?.resetsAt, Date.parse("2026-12-14T08:34:44Z"));
 
   assert.equal(parsed.windows[2]?.id, "3p-5h");
+  assert.equal(parsed.windows[2]?.group, "Claude/GPT");
   assert.equal(parsed.windows[2]?.label, "Claude/GPT · 5 小时");
   assert.equal(parsed.windows[2]?.remainingPercent, 100);
   assert.equal(parsed.windows[2]?.resetsAt, undefined);
 
   assert.equal(parsed.windows[3]?.id, "3p-weekly");
+  assert.equal(parsed.windows[3]?.group, "Claude/GPT");
   assert.equal(parsed.windows[3]?.label, "Claude/GPT · 7 天");
   assert.equal(parsed.windows[3]?.remainingPercent, 100);
   assert.equal(parsed.windows[3]?.resetsAt, undefined);
@@ -538,4 +542,42 @@ test("RuntimeQuotaService probes Antigravity live quota via agy usage --json and
   const refreshed = await service.getQuotaStatus(agyProvider, { force: true });
   assert.equal(probeCalls, 2);
   assert.equal(refreshed.windows[0]?.remainingPercent, 60);
+});
+
+test("RuntimeQuotaService classifies Hermes and OpenClaw billing modes cleanly", async () => {
+  const now = Date.parse("2026-12-11T06:03:00Z");
+  const service = new RuntimeQuotaService({
+    getLocalUsageByProvider: () => ({}),
+    nowFn: () => now,
+  });
+
+  const [hermes, openclaw] = await service.getQuotaStatuses([
+    {
+      id: "rt:hermes",
+      name: "Hermes Agent",
+      kind: "acp_local",
+      preset: "hermes",
+      command: "hermes",
+      available: true,
+      config: { args: ["acp"] },
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "rt:openclaw",
+      name: "OpenClaw CLI",
+      kind: "acp_local",
+      preset: "openclaw",
+      command: "openclaw",
+      available: true,
+      config: { args: ["acp"] },
+      createdAt: now,
+      updatedAt: now,
+    },
+  ]);
+
+  assert.equal(hermes?.planLabel, "多模型 / BYOK");
+  assert.equal(hermes?.billingMode, "mixed");
+  assert.equal(openclaw?.planLabel, "多模型 / Gateway");
+  assert.equal(openclaw?.billingMode, "mixed");
 });
