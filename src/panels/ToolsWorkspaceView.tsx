@@ -10,6 +10,7 @@ import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaFor
 import "./tools-workspace.css";
 
 const SELECTED_TOOL_STORAGE_KEY = "keyline.tools.selectedId.v1";
+const PINNED_TOOLS_STORAGE_KEY = "keyline.tools.pinnedIds.v1";
 
 function readStoredToolId(): string {
   try {
@@ -25,6 +26,43 @@ function writeStoredToolId(id: string) {
   } catch {
     // ignore storage quota errors
   }
+}
+
+function readPinnedToolIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(PINNED_TOOLS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePinnedToolIds(ids: string[]) {
+  try {
+    window.localStorage.setItem(PINNED_TOOLS_STORAGE_KEY, JSON.stringify(ids));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function PinGlyph({ filled }: { filled: boolean }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      fill={filled ? "currentColor" : "none"}
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M9.8 2.6 13.4 6.2l-1.4 1.4-.9-.2-2.2 2.2.2 1.8-1 1-2.5-2.5-2.7 2.7-.6-.6 2.7-2.7-2.5-2.5 1-1 1.8.2 2.2-2.2-.2-.9 1.4-1.4Z" />
+    </svg>
+  );
 }
 
 function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
@@ -93,6 +131,7 @@ export function ToolsWorkspaceView({
   const [localTools, setLocalTools] = useState<ToolRegistryRecord[]>(() => externalTools ?? []);
   const [loading, setLoading] = useState(!externalTools || externalTools.length === 0);
   const [query, setQuery] = useState("");
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() => readPinnedToolIds());
   const [selectedId, setSelectedId] = useState<string>(() => launchRequest?.toolId || readStoredToolId());
   const [handoffState, setHandoffState] = useState<{
     toolId: string;
@@ -175,12 +214,32 @@ export function ToolsWorkspaceView({
     });
   }, [query, tools]);
 
-  const builtinTools = useMemo(
-    () => filteredTools.filter((t) => t.sourceKind === "builtin"),
-    [filteredTools],
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+
+  const togglePin = useCallback((toolId: string) => {
+    setPinnedIds((prev) => {
+      const next = prev.includes(toolId)
+        ? prev.filter((id) => id !== toolId)
+        : [toolId, ...prev];
+      writePinnedToolIds(next);
+      return next;
+    });
+  }, []);
+
+  const pinnedEnabledTools = useMemo(() => {
+    const byId = new Map(filteredTools.filter((t) => t.enabled).map((t) => [t.id, t]));
+    return pinnedIds
+      .map((id) => byId.get(id))
+      .filter((tool): tool is ToolRegistryRecord => Boolean(tool));
+  }, [filteredTools, pinnedIds]);
+
+  const otherEnabledTools = useMemo(
+    () => filteredTools.filter((t) => t.enabled && !pinnedSet.has(t.id)),
+    [filteredTools, pinnedSet],
   );
-  const customTools = useMemo(
-    () => filteredTools.filter((t) => t.sourceKind !== "builtin"),
+
+  const disabledTools = useMemo(
+    () => filteredTools.filter((t) => !t.enabled),
     [filteredTools],
   );
 
@@ -188,8 +247,11 @@ export function ToolsWorkspaceView({
     if (tools.length === 0) return null;
     const direct = tools.find((t) => t.id === selectedId);
     if (direct) return direct;
-    return tools.find((t) => t.enabled) ?? tools[0] ?? null;
-  }, [selectedId, tools]);
+    const firstPinned = pinnedIds
+      .map((id) => tools.find((t) => t.id === id && t.enabled))
+      .find((t): t is ToolRegistryRecord => Boolean(t));
+    return firstPinned ?? tools.find((t) => t.enabled) ?? tools[0] ?? null;
+  }, [pinnedIds, selectedId, tools]);
 
   useEffect(() => {
     if (selectedTool && selectedTool.id !== selectedId) {
@@ -432,6 +494,20 @@ export function ToolsWorkspaceView({
                       <button
                         type="button"
                         role="menuitemcheckbox"
+                        aria-checked={pinnedSet.has(selectedTool.id)}
+                        className="tools-ws-menu-item"
+                        disabled={busyMeta || !selectedTool.enabled}
+                        onClick={() => {
+                          togglePin(selectedTool.id);
+                          setMenuOpen(false);
+                        }}
+                      >
+                        <span>置顶到顶部</span>
+                        <span className="tools-ws-menu-check">{pinnedSet.has(selectedTool.id) ? "✓" : ""}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
                         aria-checked={selectedTool.showInLauncher}
                         className="tools-ws-menu-item"
                         disabled={busyMeta || !selectedTool.enabled}
@@ -519,57 +595,117 @@ export function ToolsWorkspaceView({
           <nav className="tools-ws-rail-scroll">
             {loading && tools.length === 0 ? (
               <div className="tools-ws-rail-muted">正在读取…</div>
+            ) : filteredTools.length === 0 ? (
+              <div className="tools-ws-rail-muted">
+                {query.trim() ? "未找到匹配工具" : "暂无工具"}
+              </div>
             ) : (
               <>
-                {builtinTools.length > 0 && (
+                {(pinnedEnabledTools.length > 0 || otherEnabledTools.length > 0) && (
                   <div className="tools-ws-group">
-                    <div className="tools-ws-group-title">
-                      <span>内置</span>
-                    </div>
-                    {builtinTools.map((tool) => (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        className="tools-ws-nav-item"
-                        aria-current={selectedTool?.id === tool.id ? "page" : undefined}
-                        data-disabled={!tool.enabled || undefined}
-                        onClick={() => selectTool(tool.id)}
-                      >
-                        <span className="tools-ws-nav-icon">
-                          <ToolGlyph tool={tool} />
-                        </span>
-                        <span className="tools-ws-nav-text">{tool.title}</span>
-                        {!tool.enabled && <span className="tools-ws-nav-off">停用</span>}
-                      </button>
-                    ))}
+                    {pinnedEnabledTools.map((tool) => {
+                      const active = selectedTool?.id === tool.id;
+                      return (
+                        <div
+                          key={tool.id}
+                          className="tools-ws-nav-row"
+                          data-selected={active || undefined}
+                          data-pinned="true"
+                        >
+                          <button
+                            type="button"
+                            className="tools-ws-nav-item"
+                            aria-current={active ? "page" : undefined}
+                            onClick={() => selectTool(tool.id)}
+                          >
+                            <span className="tools-ws-nav-icon">
+                              <ToolGlyph tool={tool} />
+                            </span>
+                            <span className="tools-ws-nav-text">{tool.title}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="tools-ws-pin-btn"
+                            aria-label="取消置顶"
+                            aria-pressed="true"
+                            title="取消置顶"
+                            onClick={() => togglePin(tool.id)}
+                          >
+                            <PinGlyph filled />
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                    {pinnedEnabledTools.length > 0 && otherEnabledTools.length > 0 && (
+                      <div className="tools-ws-rail-sep" role="separator" />
+                    )}
+
+                    {otherEnabledTools.map((tool) => {
+                      const active = selectedTool?.id === tool.id;
+                      return (
+                        <div
+                          key={tool.id}
+                          className="tools-ws-nav-row"
+                          data-selected={active || undefined}
+                        >
+                          <button
+                            type="button"
+                            className="tools-ws-nav-item"
+                            aria-current={active ? "page" : undefined}
+                            onClick={() => selectTool(tool.id)}
+                          >
+                            <span className="tools-ws-nav-icon">
+                              <ToolGlyph tool={tool} />
+                            </span>
+                            <span className="tools-ws-nav-text">{tool.title}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="tools-ws-pin-btn"
+                            aria-label="置顶"
+                            aria-pressed="false"
+                            title="置顶"
+                            onClick={() => togglePin(tool.id)}
+                          >
+                            <PinGlyph filled={false} />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 
-                <div className="tools-ws-group">
-                  <div className="tools-ws-group-title">
-                    <span>我的</span>
+                {disabledTools.length > 0 && (
+                  <div className="tools-ws-group">
+                    <div className="tools-ws-group-title">
+                      <span>已停用</span>
+                    </div>
+                    {disabledTools.map((tool) => {
+                      const active = selectedTool?.id === tool.id;
+                      return (
+                        <div
+                          key={tool.id}
+                          className="tools-ws-nav-row"
+                          data-selected={active || undefined}
+                          data-disabled="true"
+                        >
+                          <button
+                            type="button"
+                            className="tools-ws-nav-item"
+                            aria-current={active ? "page" : undefined}
+                            onClick={() => selectTool(tool.id)}
+                          >
+                            <span className="tools-ws-nav-icon">
+                              <ToolGlyph tool={tool} />
+                            </span>
+                            <span className="tools-ws-nav-text">{tool.title}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-                  {customTools.length > 0 ? (
-                    customTools.map((tool) => (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        className="tools-ws-nav-item"
-                        aria-current={selectedTool?.id === tool.id ? "page" : undefined}
-                        data-disabled={!tool.enabled || undefined}
-                        onClick={() => selectTool(tool.id)}
-                      >
-                        <span className="tools-ws-nav-icon">
-                          <ToolGlyph tool={tool} />
-                        </span>
-                        <span className="tools-ws-nav-text">{tool.title}</span>
-                        {!tool.enabled && <span className="tools-ws-nav-off">停用</span>}
-                      </button>
-                    ))
-                  ) : !query.trim() ? (
-                    <div className="tools-ws-rail-muted">暂无自建工具</div>
-                  ) : null}
-                </div>
+                )}
               </>
             )}
           </nav>
