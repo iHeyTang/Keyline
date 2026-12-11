@@ -525,6 +525,17 @@ export function AgentWorkspaceWindow({
   const [sidebarDocOpenSeq, setSidebarDocOpenSeq] = useState(0);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [savedNoteMsgId, setSavedNoteMsgId] = useState<string | null>(null);
+  const [sentExternalMsgIds, setSentExternalMsgIds] = useState<Record<string, boolean>>({});
+  const [pendingExternalSend, setPendingExternalSend] = useState<{
+    messageId: string;
+    channelId: string;
+    platformLabel: string;
+    chatTitle: string;
+    botLabel: string;
+    text: string;
+  } | null>(null);
+  const [sendingExternalMessage, setSendingExternalMessage] = useState(false);
+  const [externalSendError, setExternalSendError] = useState("");
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(false);
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
@@ -2209,6 +2220,46 @@ export function AgentWorkspaceWindow({
       : null),
     [currentChannel, currentExternalLink],
   );
+  const canManualSendToExternal = Boolean(
+    currentExternalLink
+    && currentExternalHeaderBadge
+    && (currentExternalLink.platform === "feishu"
+      || currentExternalLink.platform === "dingtalk"
+      || currentExternalLink.platform === "wechat"
+      || currentExternalLink.platform === "wecom"),
+  );
+  const currentExternalBotLabel = useMemo(() => {
+    if (!currentExternalLink) return "";
+    const matched = (bundle?.connectors ?? []).find((c) => c.endpoint.id === currentExternalLink.endpointId);
+    return matched?.endpoint.externalActorName?.trim()
+      || matched?.endpoint.label?.trim()
+      || primaryAgent?.name
+      || "机器人";
+  }, [bundle?.connectors, currentExternalLink, primaryAgent?.name]);
+
+  const handleConfirmExternalSend = useCallback(async () => {
+    if (!pendingExternalSend || sendingExternalMessage) return;
+    const trimmed = pendingExternalSend.text.trim();
+    if (!trimmed) {
+      setExternalSendError("发送内容不能为空。");
+      return;
+    }
+    setSendingExternalMessage(true);
+    setExternalSendError("");
+    try {
+      await workspaceRpc("connector_send_to_channel", {
+        channelId: pendingExternalSend.channelId,
+        text: trimmed,
+      });
+      const sentId = pendingExternalSend.messageId;
+      setSentExternalMsgIds((prev) => ({ ...prev, [sentId]: true }));
+      setPendingExternalSend(null);
+    } catch (failure) {
+      setExternalSendError(errorText(failure));
+    } finally {
+      setSendingExternalMessage(false);
+    }
+  }, [pendingExternalSend, sendingExternalMessage]);
   const localTopicChannels = topicChannels;
 
   const directChatAgents = useMemo(() => {
@@ -3807,6 +3858,41 @@ export function AgentWorkspaceWindow({
                                               <path d="M9.7 2.4a3.3 3.3 0 0 0-3.9 4.5L2.6 10.1a1.4 1.4 0 1 0 2 2l3.2-3.2a3.3 3.3 0 0 0 4.5-3.9L10.6 6.7 9.3 5.4 11 3.7a3.3 3.3 0 0 0-1.3-1.3Z" />
                                             </svg>
                                           </button>
+                                          {canManualSendToExternal && currentExternalLink && currentExternalHeaderBadge && msg.text.trim().length > 0 && (
+                                            <button
+                                              type="button"
+                                              className="pp-msg-action-btn pp-msg-ext-send-btn"
+                                              data-copied={sentExternalMsgIds[msg.id] || undefined}
+                                              title={`预览并确认以机器人身份发送到${currentExternalHeaderBadge.platformLabel}`}
+                                              onClick={() => {
+                                                setExternalSendError("");
+                                                setPendingExternalSend({
+                                                  messageId: msg.id,
+                                                  channelId: currentExternalLink.channelId,
+                                                  platformLabel: currentExternalHeaderBadge.platformLabel,
+                                                  chatTitle: currentExternalHeaderBadge.cleanTitle,
+                                                  botLabel: currentExternalBotLabel || runAgent?.name || "机器人",
+                                                  text: msg.text,
+                                                });
+                                              }}
+                                            >
+                                              {sentExternalMsgIds[msg.id] ? (
+                                                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                  <path d="M3.2 8.4 6.4 11.6 12.8 4.8" />
+                                                </svg>
+                                              ) : (
+                                                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                  <path d="M14.2 2.2 7.3 9.1" />
+                                                  <path d="M14.2 2.2 9.8 14.1 7.3 9.1 2.3 6.6 14.2 2.2Z" />
+                                                </svg>
+                                              )}
+                                              <span>
+                                                {sentExternalMsgIds[msg.id]
+                                                  ? `已发到${currentExternalHeaderBadge.platformLabel}`
+                                                  : `发到${currentExternalHeaderBadge.platformLabel}`}
+                                              </span>
+                                            </button>
+                                          )}
                                         </div>
                                         <div className="pp-msg-meta">
                                           <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
@@ -4924,6 +5010,7 @@ export function AgentWorkspaceWindow({
           livePopupApprovals.length > 0
           && modal === null
           && !pendingDeleteMatter
+          && !pendingExternalSend
           && !editingOrg
           && !vibeToolSeed
           && !activeMicroToolId
@@ -4940,6 +5027,64 @@ export function AgentWorkspaceWindow({
           openMatterInSidebar(rootId);
         }}
       />
+
+      {pendingExternalSend && (
+        <Modal
+          open
+          className="agent-form-modal pp-ext-send-modal"
+          title={`发送到${pendingExternalSend.platformLabel}`}
+          description={`将以机器人「${pendingExternalSend.botLabel}」的身份发送到「${pendingExternalSend.chatTitle}」（不会显示为你个人账号发言）。`}
+          onCancel={() => {
+            if (!sendingExternalMessage) {
+              setPendingExternalSend(null);
+              setExternalSendError("");
+            }
+          }}
+          actions={(
+            <>
+              <Button
+                variant="text"
+                disabled={sendingExternalMessage}
+                onClick={() => {
+                  setPendingExternalSend(null);
+                  setExternalSendError("");
+                }}
+              >
+                取消
+              </Button>
+              <Button
+                variant="filled"
+                className="agent-modal-primary"
+                disabled={sendingExternalMessage || !pendingExternalSend.text.trim()}
+                onClick={() => { void handleConfirmExternalSend(); }}
+              >
+                {sendingExternalMessage ? "发送中…" : `确认发送到${pendingExternalSend.platformLabel}`}
+              </Button>
+            </>
+          )}
+        >
+          <div className="agent-modal-form">
+            <div className="agent-modal-field">
+              <label htmlFor="pp-ext-send-text">发送内容（可在发送前微调）</label>
+              <textarea
+                id="pp-ext-send-text"
+                className="keyline-input agent-modal-textarea pp-ext-send-textarea"
+                rows={7}
+                autoFocus
+                disabled={sendingExternalMessage}
+                value={pendingExternalSend.text}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setPendingExternalSend((prev) => (prev ? { ...prev, text: next } : prev));
+                }}
+              />
+            </div>
+            {externalSendError && (
+              <div className="pp-cwd-error" role="alert">{externalSendError}</div>
+            )}
+          </div>
+        </Modal>
+      )}
 
       {pendingDeleteMatter && (
         <ConfirmModal

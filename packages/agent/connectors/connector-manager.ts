@@ -1332,6 +1332,66 @@ export class ConnectorManager {
     return plugin.send(ctx, target, message);
   }
 
+  async sendManualMessageToChannel(params: {
+    channelId: string;
+    text: string;
+  }): Promise<{
+    ok: true;
+    externalMessageId: string;
+    chunksSent: number;
+    platform: ConnectorPlatform;
+    endpointLabel: string;
+    externalTitle: string;
+  }> {
+    const channelId = params.channelId.trim();
+    const cleanText = params.text.trim();
+    if (!channelId || !cleanText) {
+      throw new Error("请提供目标会话与要发送的消息内容。");
+    }
+    const link = this.store.findChannelLinkByChannelId(channelId);
+    if (!link) {
+      throw new Error("当前会话未关联任何外部平台通道。");
+    }
+    if (link.platform !== "feishu" && link.platform !== "dingtalk" && link.platform !== "wechat" && link.platform !== "wecom") {
+      throw new Error(`${platformDisplayName(link.platform)} 当前不支持手动回发聊天消息。`);
+    }
+    const endpoint = this.store.getEndpoint(link.endpointId);
+    if (!endpoint) {
+      throw new Error("对应的外部平台连接已被移除，请重新接入后再发送。");
+    }
+    const bindings = this.store.listBindingsForEndpoint(endpoint.id);
+    const matchingBinding = bindings.find((b) => b.agentId === link.agentId) ?? bindings[0];
+    if (matchingBinding && !matchingBinding.enabled) {
+      throw new Error("该外部平台连接当前已停用，请先在伙伴配置中启用后再发送。");
+    }
+    const rawMeta = link.metadata && typeof link.metadata === "object"
+      ? { ...(link.metadata as Record<string, unknown>) }
+      : undefined;
+    if (rawMeta && link.platform === "wecom") {
+      // Manual outbound should use proactive aibot_send_msg rather than replying to a potentially expired callback req_id
+      delete rawMeta.wecomReqId;
+    }
+    const replyContext = rawMeta && Object.keys(rawMeta).length > 0 ? rawMeta : undefined;
+    const sent = await this.sendViaEndpoint(
+      endpoint.id,
+      {
+        externalChatId: link.externalChatId,
+        ...(link.externalThreadId ? { externalThreadId: link.externalThreadId } : {}),
+        sourceKind: link.sourceKind,
+        ...(replyContext ? { replyContext } : {}),
+      },
+      { text: cleanText, format: "markdown" },
+    );
+    return {
+      ok: true,
+      externalMessageId: sent.externalMessageId,
+      chunksSent: sent.chunksSent,
+      platform: link.platform,
+      endpointLabel: endpoint.label,
+      externalTitle: link.externalTitle,
+    };
+  }
+
   async handleApprovedExternalSend(
     detail: Record<string, unknown>,
     overrideText?: string,

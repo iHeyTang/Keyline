@@ -1085,6 +1085,11 @@ export class AgentEngine {
         const bindingId = validation(args.bindingId, "连接绑定标识", 120);
         return this.connectors.syncNow(bindingId);
       }
+      case "connector_send_to_channel": {
+        const channelId = validation(args.channelId, "会话标识", 160);
+        const text = validation(args.text, "发送内容", 20_000);
+        return this.connectors.sendManualMessageToChannel({ channelId, text });
+      }
       case "connector_system_wake": {
         return this.connectors.onSystemWake().then(() => ({ ok: true }));
       }

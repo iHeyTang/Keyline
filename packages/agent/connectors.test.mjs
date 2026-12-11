@@ -2620,4 +2620,116 @@ describe("Partner Multi-Platform Connectors", () => {
       store.close();
     }
   });
+
+  it("supports manual single-message outbound send to external chat channels with proper metadata and guards", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
+    const sentCalls = [];
+    const makeStubPlugin = (platform) => ({
+      platform,
+      label: platform,
+      capabilities: {
+        ingestion: ["push_ws"],
+        identities: ["bot"],
+        outbound: { canReply: true, canSendProactive: true, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 2000 },
+      },
+      async verify() { return { ok: true, message: "ok" }; },
+      async send(_ctx, target, message) {
+        sentCalls.push({ platform, target, message });
+        return { externalMessageId: `out-${platform}-${sentCalls.length}`, chunksSent: 1 };
+      },
+    });
+
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: () => "助理",
+      getAgentOrgId: () => undefined,
+      ensureChannelRecord: () => {},
+      onTriggerPartnerTurn: async () => undefined,
+      onRequestExternalSendApproval: () => {},
+      plugins: [makeStubPlugin("feishu"), makeStubPlugin("wechat"), makeStubPlugin("wecom"), makeStubPlugin("reddit")],
+    });
+
+    try {
+      const org = store.workspace.upsertOrganization({ name: "Manual Send Org" });
+      const agent = store.workspace.upsertAgent({ orgId: org.id, name: "助理", description: "test" });
+
+      const wxRec = store.connectors.upsertPartnerConnector({
+        agentId: agent.id,
+        platform: "wechat",
+        label: "微信机器人",
+        enabled: true,
+        config: {},
+      });
+      store.connectors.upsertChannelLink({
+        channelId: "ext:wechat:dm1",
+        agentId: agent.id,
+        endpointId: wxRec.endpoint.id,
+        platform: "wechat",
+        externalChatId: "u1@im.wechat",
+        sourceKind: "owner_dm",
+        trustScope: "owner",
+        externalTitle: "[微信] 我的单聊",
+        metadata: { contextToken: "ctx_wx_live" },
+        lastMessageAt: Date.now(),
+      });
+
+      const wcRec = store.connectors.upsertPartnerConnector({
+        agentId: agent.id,
+        platform: "wecom",
+        label: "企微机器人",
+        enabled: true,
+        config: {},
+      });
+      store.connectors.upsertChannelLink({
+        channelId: "ext:wecom:g1",
+        agentId: agent.id,
+        endpointId: wcRec.endpoint.id,
+        platform: "wecom",
+        externalChatId: "wr_group_1",
+        sourceKind: "group",
+        trustScope: "trusted_external",
+        externalTitle: "[企业微信] 产品讨论群",
+        metadata: { wecomReqId: "stale_req_id_123", chatid: "wr_group_1" },
+        lastMessageAt: Date.now(),
+      });
+
+      const wxRes = await manager.sendManualMessageToChannel({
+        channelId: "ext:wechat:dm1",
+        text: "这是微信定稿回复",
+      });
+      assert.equal(wxRes.ok, true);
+      assert.equal(wxRes.platform, "wechat");
+      assert.equal(sentCalls[0].target.externalChatId, "u1@im.wechat");
+      assert.equal(sentCalls[0].target.replyContext?.contextToken, "ctx_wx_live");
+
+      const wcRes = await manager.sendManualMessageToChannel({
+        channelId: "ext:wecom:g1",
+        text: "这是发回企微群的定稿",
+      });
+      assert.equal(wcRes.ok, true);
+      assert.equal(wcRes.platform, "wecom");
+      assert.equal(sentCalls[1].target.externalChatId, "wr_group_1");
+      assert.equal(sentCalls[1].target.replyContext?.wecomReqId, undefined);
+      assert.equal(sentCalls[1].target.replyContext?.chatid, "wr_group_1");
+
+      // Disabled binding must reject
+      store.connectors.setBindingEnabled(wcRec.binding.id, false);
+      await assert.rejects(
+        () => manager.sendManualMessageToChannel({ channelId: "ext:wecom:g1", text: "不应发出" }),
+        /已停用/,
+      );
+
+      // Unknown / local channel must reject
+      await assert.rejects(
+        () => manager.sendManualMessageToChannel({ channelId: "channel:general", text: "不应发出" }),
+        /未关联/,
+      );
+    } finally {
+      manager.close();
+      store.close();
+    }
+  });
 });
