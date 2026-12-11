@@ -46,7 +46,7 @@ const ORG_INSPIRATIONS = [
   {
     label: "个人空间",
     name: "个人空间",
-    mission: "统筹个人日常、学习思考、知识沉淀与独立事项，让智能体团队长期陪伴并推进落地。",
+    mission: "统筹个人日常、学习思考、知识沉淀与独立事项，让伙伴团队长期陪伴并推进落地。",
     color: "#18191c",
   },
   {
@@ -196,7 +196,7 @@ export function OrgOnboardingStage({
               <span className="pp-onboard-step-sep" aria-hidden="true">/</span>
               <span className="pp-onboard-step">
                 <span className="pp-onboard-step-num">2</span>
-                <span>添加首位智能体</span>
+                <span>添加首位伙伴</span>
               </span>
             </div>
             {onCancel && !isFirstOrg && (
@@ -211,7 +211,7 @@ export function OrgOnboardingStage({
               {isFirstOrg ? "创建你的第一个组织" : "新建组织"}
             </h1>
             <p className="pp-onboard-sub">
-              每个组织都是独立的工作空间，拥有专属的智能体团队、任务与对话上下文。
+              每个组织都是独立的工作空间，拥有专属的伙伴团队、任务与对话上下文。
             </p>
           </header>
 
@@ -288,7 +288,7 @@ export function OrgOnboardingStage({
                 rows={3}
                 value={mission}
                 maxLength={2000}
-                placeholder="一句话描述这个组织要达成什么；组织内所有智能体都会自动理解它…"
+                placeholder="一句话描述这个组织要达成什么；组织内所有伙伴都会自动理解它…"
                 onChange={(e) => setMission(e.target.value)}
                 onKeyDown={(e) => {
                   if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && name.trim() && !submitting) {
@@ -773,7 +773,7 @@ export function FirstAgentOnboardingStage({
               <span className="pp-onboard-step-sep" aria-hidden="true">/</span>
               <span className="pp-onboard-step" data-active="true">
                 <span className="pp-onboard-step-num">2</span>
-                <span>添加第一位智能体</span>
+                <span>添加第一位伙伴</span>
               </span>
             </div>
             {organizations.length > 1 && onSelectOrg && (
@@ -814,7 +814,7 @@ export function FirstAgentOnboardingStage({
                           <span className="pp-org-popover-copy">
                             <span className="pp-org-popover-name">{org.name}</span>
                             <span className="pp-org-popover-meta">
-                              {org.memberCount ?? 0} 位智能体
+                              {org.memberCount ?? 0} 位伙伴
                             </span>
                           </span>
                           {active && <span className="pp-org-check" aria-hidden="true">✓</span>}
@@ -854,7 +854,7 @@ export function FirstAgentOnboardingStage({
 
           <header className="pp-onboard-head">
             <h1 className="pp-onboard-title">
-              为「{organization.name}」任命第一位智能体
+              为「{organization.name}」任命第一位伙伴
             </h1>
             <p className="pp-onboard-sub">
               首位伙伴通常是你的总管（如幕僚长、大管家或首席架构师），负责承接目标、统筹推进并在需要时召集其他伙伴协作；称呼与性格完全由你决定。
@@ -889,7 +889,7 @@ export function FirstAgentOnboardingStage({
                   className="pp-org-badge-picker"
                   style={{ background: color }}
                   title="点击切换头像颜色"
-                  aria-label="切换智能体颜色"
+                  aria-label="切换伙伴颜色"
                   onClick={() => {
                     const idx = ORG_COLORS.findIndex((c) => c.hex === color);
                     setColor(ORG_COLORS[(idx + 1) % ORG_COLORS.length]!.hex);
@@ -1314,7 +1314,7 @@ export function OrgSwitcher({
                   <span className="pp-org-popover-copy">
                     <span className="pp-org-popover-name">{org.name}</span>
                     <span className="pp-org-popover-meta">
-                      {org.memberCount ?? 0} 位智能体
+                      {org.memberCount ?? 0} 位伙伴
                       {(org.activeMatterCount ?? 0) > 0 ? ` · ${org.activeMatterCount} 进行中` : ""}
                     </span>
                   </span>
@@ -1524,7 +1524,7 @@ export function OrgEditModal({
               rows={2}
               value={mission}
               maxLength={2000}
-              placeholder="组织内所有智能体都会将这段目标作为共同上下文…"
+              placeholder="组织内所有伙伴都会将这段目标作为共同上下文…"
               onChange={(e) => setMission(e.target.value)}
             />
           </div>
@@ -1533,7 +1533,7 @@ export function OrgEditModal({
             <div className="pp-onboard-field">
               <span className="pp-onboard-label">
                 工作空间目录
-                <span className="pp-onboard-optional">共享文档与智能体工位 · 内部状态独立存储</span>
+                <span className="pp-onboard-optional">共享文档与伙伴工位 · 内部状态独立存储</span>
               </span>
               <div className="pp-org-dir-bar">
                 <svg className="pp-org-dir-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1559,7 +1559,7 @@ export function OrgEditModal({
             <div className="pp-org-danger-row">
               <div className="pp-org-danger-copy">
                 <span className="pp-org-danger-title">删除此组织</span>
-                <span className="pp-org-danger-sub">一并清空全部对话、任务、智能体与本地目录</span>
+                <span className="pp-org-danger-sub">一并清空全部对话、任务、伙伴与本地目录</span>
               </div>
               <button
                 type="button"
@@ -1580,7 +1580,7 @@ export function OrgEditModal({
         title={`永久删除「${organization.name}」？`}
         description={(
           <>
-            此操作不可撤销。该组织的全部智能体、对话、任务、内部存储记录以及下方托管工作空间目录
+            此操作不可撤销。该组织的全部伙伴、对话、任务、内部存储记录以及下方托管工作空间目录
             <span className="pp-org-danger-em">将一并永久删除</span>
             。
           </>

@@ -1767,7 +1767,7 @@ async fn agent_workspace_open(app: AppHandle, target: Option<Value>) -> Result<(
         result
             .recv()
             .await
-            .ok_or("多智能体工作台窗口未能打开。")?
+            .ok_or("工作台窗口未能打开。")?
             .map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "macos"))]
@@ -2110,7 +2110,7 @@ fn agent_workspace_set_always_on_top(
     always_on_top: bool,
 ) -> Result<(), String> {
     if window.label() != AGENT_WORKSPACE_WINDOW_LABEL {
-        return Err("只能在多智能体工作台窗口切换置顶。".into());
+        return Err("只能在工作台窗口切换置顶。".into());
     }
     window
         .set_always_on_top(always_on_top)

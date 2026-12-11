@@ -194,7 +194,7 @@ const BUILTIN_PAPERCLIP_META: Record<string, {
   contextRules: AgentContextRules;
 }> = {
   [DEFAULT_AGENT_ID]: {
-    roleTitle: "个人智能体",
+    roleTitle: "个人伙伴",
     contextRules: {
       enabled: true,
       resources: ["text", "url", "image", "file"],
@@ -1635,8 +1635,8 @@ export class WorkspaceStore {
     }[] = [
       {
         id: DEFAULT_AGENT_ID, slug: "general", name: "通用助手",
-        description: "你的初始智能体，可随时自定义名称、人格与专长。",
-        systemPrompt: "你是用户的个人 AI 智能体（@general）。沟通直接自然，擅长思考梳理、方案执行与多智能体团队协作。",
+        description: "你的初始伙伴，可随时自定义名称、人格与专长。",
+        systemPrompt: "你是用户的个人 AI 伙伴（@general）。沟通直接自然，擅长思考梳理、方案执行与多伙伴团队协作。",
         avatar: { icon: "sparkles", color: "#5E6AD2" },
         workspacePolicy: "isolated_dir", skillIds: ["data-charts", "mermaid-diagrams"],
         extensionIds: ["*"], memoryMode: "shared_global",
@@ -2217,7 +2217,7 @@ export class WorkspaceStore {
     const providerId = assertId(id, "执行器标识");
     const agentInUse = this.db.prepare("SELECT 1 FROM agents WHERE runtime_provider_id = ? LIMIT 1").get(providerId);
     if (agentInUse) {
-      throw new Error("仍有智能体绑定了这个执行器，请先切换它们的执行器后再删除。");
+      throw new Error("仍有伙伴绑定了这个执行器，请先切换它们的执行器后再删除。");
     }
     const sessionInUse = this.db.prepare("SELECT 1 FROM channel_sessions WHERE runtime_provider_id = ? LIMIT 1").get(providerId);
     if (sessionInUse) {
@@ -2248,7 +2248,7 @@ export class WorkspaceStore {
 
   findAgent(id: string): AgentProfile | undefined {
     try {
-      const row = this.db.prepare("SELECT * FROM agents WHERE id = ?").get(assertId(id, "智能体标识")) as AgentRow | undefined;
+      const row = this.db.prepare("SELECT * FROM agents WHERE id = ?").get(assertId(id, "伙伴标识")) as AgentRow | undefined;
       return row ? agentFromRow(row) : undefined;
     } catch {
       return undefined;
@@ -2256,8 +2256,8 @@ export class WorkspaceStore {
   }
 
   getAgent(id: string): AgentProfile {
-    const row = this.db.prepare("SELECT * FROM agents WHERE id = ?").get(assertId(id, "智能体标识")) as AgentRow | undefined;
-    if (!row) throw new Error("找不到这个智能体。");
+    const row = this.db.prepare("SELECT * FROM agents WHERE id = ?").get(assertId(id, "伙伴标识")) as AgentRow | undefined;
+    if (!row) throw new Error("找不到这个伙伴。");
     return agentFromRow(row);
   }
 
@@ -2300,9 +2300,9 @@ export class WorkspaceStore {
   }
 
   upsertAgent(input: AgentProfileInput, at = Date.now()): AgentProfile {
-    const id = input.id ? assertId(input.id, "智能体标识") : `agent:${randomUUID().slice(0, 12)}`;
-    const name = assertText(input.name, "智能体名称", 120);
-    const description = assertText(input.description ?? "", "智能体简介", 1_024, true);
+    const id = input.id ? assertId(input.id, "伙伴标识") : `agent:${randomUUID().slice(0, 12)}`;
+    const name = assertText(input.name, "伙伴名称", 120);
+    const description = assertText(input.description ?? "", "伙伴简介", 1_024, true);
     const existingRow = this.db.prepare(
       "SELECT org_id, slug, role_title, reports_to_agent_id, avatar_json, runtime_provider_id, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, execution_safety_mode, is_secretary, monthly_budget_usd FROM agents WHERE id = ?",
     )
@@ -2405,12 +2405,12 @@ export class WorkspaceStore {
     let slug = requestedSlug;
     if (requestedSlug) {
       if (!SAFE_SLUG.test(requestedSlug)) {
-        throw new Error("智能体内部标识需由小写字母、数字、下划线或连字符组成（最多 32 字符）。");
+        throw new Error("伙伴内部标识需由小写字母、数字、下划线或连字符组成（最多 32 字符）。");
       }
       const existingSlug = this.db.prepare(
         "SELECT id FROM agents WHERE slug = ? AND COALESCE(org_id, '') = COALESCE(?, '') AND id != ?",
       ).get(requestedSlug, finalOrgId, id);
-      if (existingSlug) throw new Error(`内部标识 @${requestedSlug} 已被其他智能体使用。`);
+      if (existingSlug) throw new Error(`内部标识 @${requestedSlug} 已被其他伙伴使用。`);
     } else if (existingRow?.slug && SAFE_SLUG.test(existingRow.slug)) {
       slug = existingRow.slug;
     } else {
@@ -2512,14 +2512,14 @@ export class WorkspaceStore {
 
   getSecretaryAgent(orgId?: string): AgentProfile {
     const found = this.findSecretaryAgent(orgId);
-    if (!found) throw new Error("尚未配置任何可用智能体。");
+    if (!found) throw new Error("尚未配置任何可用伙伴。");
     return found;
   }
 
   setSecretaryAgent(agentId: string, at = Date.now()): AgentProfile {
-    const id = assertId(agentId, "总秘书智能体标识");
+    const id = assertId(agentId, "总秘书伙伴标识");
     const target = this.getAgent(id);
-    if (target.archived) throw new Error("已归档的智能体不能设为总秘书。");
+    if (target.archived) throw new Error("已归档的伙伴不能设为总秘书。");
     this.db.prepare(
       "UPDATE agents SET is_secretary = 0, updated_at = ? WHERE is_secretary = 1 AND id != ? AND COALESCE(org_id, '') = COALESCE(?, '')",
     ).run(at, id, target.orgId ?? null);
@@ -2543,7 +2543,7 @@ export class WorkspaceStore {
   }
 
   setAgentExtensions(agentId: string, extensionIds: string[], at = Date.now()): AgentProfile {
-    const id = assertId(agentId, "智能体标识");
+    const id = assertId(agentId, "伙伴标识");
     this.getAgent(id);
     const clean = [...new Set(assertStringArray(extensionIds, "扩展白名单"))];
     this.db.prepare("UPDATE agents SET extension_ids_json = ?, updated_at = ? WHERE id = ?")
@@ -2552,13 +2552,13 @@ export class WorkspaceStore {
   }
 
   setAgentArchived(id: string, archived: boolean, at = Date.now()): AgentProfile {
-    const agentId = assertId(id, "智能体标识");
+    const agentId = assertId(id, "伙伴标识");
     const current = this.getAgent(agentId);
     if (agentId === DEFAULT_AGENT_ID && !current.orgId && archived) throw new Error("默认通用助手不能归档。");
     if (typeof archived !== "boolean") throw new Error("归档状态无效。");
     const updated = this.db.prepare("UPDATE agents SET archived = ?, updated_at = ? WHERE id = ?")
       .run(Number(archived), at, agentId);
-    if (updated.changes !== 1) throw new Error("找不到这个智能体。");
+    if (updated.changes !== 1) throw new Error("找不到这个伙伴。");
     if (archived) {
       // If the archived agent was previously bound as default router/channel primary, rebind cleanly within the same org.
       this.db.prepare("UPDATE agents SET is_secretary = 0, updated_at = ? WHERE id = ? AND is_secretary = 1")
@@ -2648,9 +2648,9 @@ export class WorkspaceStore {
     if (input.defaultAgentId === null || input.defaultAgentId === "") {
       nextDefault = undefined;
     } else if (typeof input.defaultAgentId === "string" && input.defaultAgentId.trim()) {
-      const candidate = assertId(input.defaultAgentId, "默认承接智能体标识");
+      const candidate = assertId(input.defaultAgentId, "默认承接伙伴标识");
       if (!activeIds.has(candidate)) {
-        throw new Error("所选默认承接智能体不存在或不属于当前组织。");
+        throw new Error("所选默认承接伙伴不存在或不属于当前组织。");
       }
       nextDefault = candidate;
     }
@@ -2663,9 +2663,9 @@ export class WorkspaceStore {
         if (rawAgent === null || rawAgent === "") {
           delete nextActions[actionId];
         } else if (typeof rawAgent === "string" && rawAgent.trim()) {
-          const candidate = assertId(rawAgent, "操作承接智能体标识");
+          const candidate = assertId(rawAgent, "操作承接伙伴标识");
           if (!activeIds.has(candidate)) {
-            throw new Error(`快捷操作「${actionId}」指定的智能体不存在或不属于当前组织。`);
+            throw new Error(`快捷操作「${actionId}」指定的伙伴不存在或不属于当前组织。`);
           }
           nextActions[actionId] = candidate;
         }
@@ -2773,7 +2773,7 @@ export class WorkspaceStore {
     const title = assertText(input.title, "频道名称", 160);
     const description = assertText(input.description ?? "", "频道说明", 1_024, true);
     const explicitOrgId = input.orgId ? assertId(input.orgId, "组织标识") : undefined;
-    const primaryAgentId = input.primaryAgentId ? assertId(input.primaryAgentId, "主责智能体标识")
+    const primaryAgentId = input.primaryAgentId ? assertId(input.primaryAgentId, "主责伙伴标识")
       : (explicitOrgId ? this.getSecretaryAgent(explicitOrgId).id
         : input.kind === "direct" ? DEFAULT_AGENT_ID : this.getSecretaryAgent().id);
     const primaryAgent = this.getAgent(primaryAgentId);
@@ -2804,7 +2804,7 @@ export class WorkspaceStore {
     if (current.id === DEFAULT_CHANNEL_ID && patch.archived === true) throw new Error("默认频道不能归档。");
     const title = patch.title !== undefined ? assertText(patch.title, "频道名称", 160) : current.title;
     const description = patch.description !== undefined ? assertText(patch.description, "频道说明", 1_024, true) : current.description;
-    const primaryAgentId = patch.primaryAgentId !== undefined ? assertId(patch.primaryAgentId, "主责智能体标识") : current.primaryAgentId;
+    const primaryAgentId = patch.primaryAgentId !== undefined ? assertId(patch.primaryAgentId, "主责伙伴标识") : current.primaryAgentId;
     if (primaryAgentId) this.getAgent(primaryAgentId);
     const defaultCwd = patch.defaultCwd !== undefined ? assertOptionalPath(patch.defaultCwd, "工作目录") : (current.defaultCwd ?? null);
     const guardrails = patch.guardrails !== undefined ? normalizeGuardrails({ ...current.guardrails, ...patch.guardrails }) : current.guardrails;
@@ -2827,7 +2827,7 @@ export class WorkspaceStore {
     }
     const deduped = new Map<string, ChannelMemberInput>();
     for (const member of members) {
-      const agentId = assertId(member?.agentId, "成员智能体标识");
+      const agentId = assertId(member?.agentId, "成员伙伴标识");
       this.getAgent(agentId);
       if (!CHANNEL_ROLES.includes(member.role)) throw new Error("成员职责无效。");
       deduped.set(agentId, { agentId, role: member.role, autoParticipate: member.autoParticipate ?? true });
@@ -2895,7 +2895,7 @@ export class WorkspaceStore {
     const cid = assertId(channelId, "频道标识");
     const result = agentId
       ? this.db.prepare("UPDATE channel_sessions SET status = 'reset', updated_at = ? WHERE channel_id = ? AND agent_id = ? AND status = 'active'")
-          .run(at, cid, assertId(agentId, "智能体标识"))
+          .run(at, cid, assertId(agentId, "伙伴标识"))
       : this.db.prepare("UPDATE channel_sessions SET status = 'reset', updated_at = ? WHERE channel_id = ? AND status = 'active'")
           .run(at, cid);
     return { resetCount: Number(result.changes) };
@@ -2947,7 +2947,7 @@ export class WorkspaceStore {
     }
     if (filter.toAgentId) {
       conditions.push("(to_agent_id = ? OR to_agent_id IS NULL)");
-      params.push(assertId(filter.toAgentId, "目标智能体标识"));
+      params.push(assertId(filter.toAgentId, "目标伙伴标识"));
     }
     if (filter.taskId) {
       conditions.push("task_id = ?");
@@ -3032,7 +3032,7 @@ export class WorkspaceStore {
 
   createReview(input: { taskId: string; reviewerAgentId: string; reviewRunId?: string }, at = Date.now()): TaskReview {
     const taskId = assertId(input.taskId, "任务标识");
-    const reviewerAgentId = assertId(input.reviewerAgentId, "审校智能体标识");
+    const reviewerAgentId = assertId(input.reviewerAgentId, "审校伙伴标识");
     this.getAgent(reviewerAgentId);
     const task = this.db.prepare("SELECT review_round AS reviewRound, max_review_rounds AS maxReviewRounds FROM background_tasks WHERE id = ?")
       .get(taskId) as { reviewRound: number; maxReviewRounds: number } | undefined;
@@ -3236,7 +3236,7 @@ export class WorkspaceStore {
     if (!title) throw new Error("快捷动作名称不能为空。");
     const description = boundText(typeof input.description === "string" ? input.description.trim() : "", 720);
     if (!QUICK_ACTION_KINDS.includes(input.kind)) throw new Error("快捷动作类型无效。");
-    const agentId = input.agentId ? assertId(input.agentId, "目标智能体标识") : undefined;
+    const agentId = input.agentId ? assertId(input.agentId, "目标伙伴标识") : undefined;
     const channelId = input.channelId ? assertId(input.channelId, "目标频道标识") : undefined;
     const promptTemplate = input.promptTemplate !== undefined
       ? boundText(input.promptTemplate.trim(), 16_000) || undefined

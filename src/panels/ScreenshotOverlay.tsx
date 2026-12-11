@@ -284,7 +284,7 @@ export function ScreenshotOverlay() {
         } else if (payload.type === "error") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "error", output: payload.error || "处理失败，请检查承接智能体的执行引擎。" }
+            ? { ...prev, ...agentPatch, status: "error", output: payload.error || "处理失败，请检查承接伙伴的执行引擎。" }
             : prev));
         }
       }),
@@ -467,7 +467,7 @@ export function ScreenshotOverlay() {
         ? {
             ...prev,
             status: "error",
-            output: typeof failure === "string" ? failure : "快答失败，请检查承接智能体的执行引擎配置。",
+            output: typeof failure === "string" ? failure : "快答失败，请检查承接伙伴的执行引擎配置。",
           }
         : prev));
     }

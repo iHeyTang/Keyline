@@ -235,7 +235,7 @@ export class TeamOrchestrator {
         ...(docs.length > 0
           ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
           : []),
-        `请直接承接老板拍板结果继续推进剩余步骤，切勿重复创建已建好的智能体或重做已完成步骤；如需再次等待老板提供外部信息，请调用 team_escalate_to_boss 后立刻结束本轮。`,
+        `请直接承接老板拍板结果继续推进剩余步骤，切勿重复创建已建好的伙伴或重做已完成步骤；如需再次等待老板提供外部信息，请调用 team_escalate_to_boss 后立刻结束本轮。`,
       ].join("\n\n");
       this.store.createBackgroundTask({
         ...(matter.orgId ? { orgId: matter.orgId } : {}),

@@ -1273,9 +1273,9 @@ export class AgentEngine {
         return this.store.workspace.listAgents(Boolean(args.includeArchived), orgId);
       }
       case "agent_get":
-        return this.store.workspace.getAgent(validation(args.id, "智能体标识", 64));
+        return this.store.workspace.getAgent(validation(args.id, "伙伴标识", 64));
       case "agent_workspace_info": {
-        const agent = this.store.workspace.getAgent(validation(args.id, "智能体标识", 64));
+        const agent = this.store.workspace.getAgent(validation(args.id, "伙伴标识", 64));
         const org = agent.orgId ? this.store.workspace.findOrganization(agent.orgId) : undefined;
         const dirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
         return {
@@ -1331,7 +1331,7 @@ export class AgentEngine {
         return saved;
       }
       case "agent_archive":
-        return this.store.workspace.setAgentArchived(validation(args.id, "智能体标识", 64), Boolean(args.archived));
+        return this.store.workspace.setAgentArchived(validation(args.id, "伙伴标识", 64), Boolean(args.archived));
       case "channels_list": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()
@@ -1357,7 +1357,7 @@ export class AgentEngine {
       case "channel_session_upsert":
         return this.store.workspace.upsertSession({
           channelId: validation(args.channelId, "频道标识", 64),
-          agentId: validation(args.agentId, "智能体标识", 64),
+          agentId: validation(args.agentId, "伙伴标识", 64),
           ...(typeof args.taskId === "string" ? { taskId: args.taskId } : {}),
           runtimeProviderId: validation(args.runtimeProviderId, "执行器标识", 64),
           externalSessionId: validation(args.externalSessionId, "外部会话标识", 512),
@@ -1396,7 +1396,7 @@ export class AgentEngine {
       case "task_review_create":
         return this.store.workspace.createReview({
           taskId: validation(args.taskId, "任务标识", 64),
-          reviewerAgentId: validation(args.reviewerAgentId, "审校智能体标识", 64),
+          reviewerAgentId: validation(args.reviewerAgentId, "审校伙伴标识", 64),
           ...(typeof args.reviewRunId === "string" ? { reviewRunId: args.reviewRunId } : {}),
         });
       case "task_review_decide":
@@ -1746,7 +1746,7 @@ export class AgentEngine {
         return this.store.workspace.recordToolRun(toolId, "human", errText) ?? null;
       }
       case "agent_set_secretary": {
-        const saved = this.store.workspace.setSecretaryAgent(validation(args.agentId, "总秘书智能体标识", 64));
+        const saved = this.store.workspace.setSecretaryAgent(validation(args.agentId, "总秘书伙伴标识", 64));
         this.publish(this.snapshot(undefined, DEFAULT_SECRETARY_CHANNEL_ID));
         return saved;
       }
@@ -1805,7 +1805,7 @@ export class AgentEngine {
 
         const agents = this.store.workspace.listAgents(false, effectiveOrgId);
         if (agents.length === 0) {
-          throw new Error("当前组织尚未创建智能体，请先添加至少一位智能体。");
+          throw new Error("当前组织尚未创建伙伴，请先添加至少一位伙伴。");
         }
         const resolveMatterChannelId = (owner: AgentProfile): string => {
           if (explicitChannel && (!effectiveOrgId || explicitChannel.orgId === effectiveOrgId)) {
@@ -1970,7 +1970,7 @@ export class AgentEngine {
         return this.store.workspace.listActivityFeed(typeof args.limit === "number" ? args.limit : 40, orgId);
       }
       case "agent_set_extensions": {
-        const agentId = validation(args.agentId, "智能体标识", 64);
+        const agentId = validation(args.agentId, "伙伴标识", 64);
         const extensionIds = Array.isArray(args.extensionIds)
           ? args.extensionIds.filter((v): v is string => typeof v === "string")
           : [];
@@ -2009,7 +2009,7 @@ export class AgentEngine {
       case "task_review_submit":
         return this.orchestrator.submitReview({
           taskId: validation(args.taskId, "任务标识", 64),
-          reviewerAgentId: validation(args.reviewerAgentId, "审校智能体标识", 64),
+          reviewerAgentId: validation(args.reviewerAgentId, "审校伙伴标识", 64),
           verdict: args.verdict as Exclude<ReviewVerdict, "pending">,
           summary: typeof args.summary === "string" ? args.summary : "",
           issues: Array.isArray(args.issues) ? args.issues as string[] : [],
@@ -2641,7 +2641,7 @@ export class AgentEngine {
     };
 
     if (scope === "agent") {
-      const agent = this.store.workspace.getAgent(validation(args.agentId, "智能体标识", 64));
+      const agent = this.store.workspace.getAgent(validation(args.agentId, "伙伴标识", 64));
       const org = agent.orgId ? this.store.workspace.findOrganization(agent.orgId) : undefined;
       const dirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
       const orgWorkspaceDir = this.store.orgWorkspaceRoot(agent.orgId);
@@ -3643,7 +3643,7 @@ export class AgentEngine {
     const rosterLines = specialists.map((a) => {
       const selfTag = a.id === agentProfile.id ? " [你]" : "";
       const activeRuns = loads[a.id] ?? 0;
-      const summary = a.description.trim() || a.roleTitle || "通用智能体";
+      const summary = a.description.trim() || a.roleTitle || "通用伙伴";
       return `- ${a.name} (id: ${a.id}, @${a.slug}${selfTag}, 负载: ${activeRuns}/${a.maxConcurrency}): ${summary}`;
     });
 
@@ -3705,14 +3705,14 @@ export class AgentEngine {
           `【任务负责人协议】你是任务「${task.title}」（rootTaskId: ${task.id}）的负责人，对最终交付结果负全责。`,
           "请根据任务目标与你自身专长，自主判断执行策略与协作时机：",
           "1. 若凭你自身能力即可高质量独立完成，直接执行并输出最终结果，无需强行拆分；",
-          "2. 若任务涉及其他专长、适合并行推进、或交付前需要独立复核，请自主判断在合适时机调用协作工具，从下方可用智能体列表中邀请最匹配的人介入：",
+          "2. 若任务涉及其他专长、适合并行推进、或交付前需要独立复核，请自主判断在合适时机调用协作工具，从下方可用伙伴列表中邀请最匹配的人介入：",
           "   - 调用 team_plan_subtasks 拆解有序或并行子步骤（用 dependsOnKeys 声明先后依赖，指定各步骤执行者与可选审校者）；",
-          "   - 调用 team_handoff 向指定智能体移交中间产物与上下文（传 autoWake=true 立即唤醒对方）；",
-          "   - 调用 team_send_mail 向其他智能体提问、征求专业意见或同步进展（传 autoWake=true 唤醒对方）；",
-          "   - 调用 team_list_agents 随时查看当前所有可用智能体的最新状态与负载。",
+          "   - 调用 team_handoff 向指定伙伴移交中间产物与上下文（传 autoWake=true 立即唤醒对方）；",
+          "   - 调用 team_send_mail 向其他伙伴提问、征求专业意见或同步进展（传 autoWake=true 唤醒对方）；",
+          "   - 调用 team_list_agents 随时查看当前所有可用伙伴的最新状态与负载。",
           "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏；需要读取附件压缩包或二进制文件时直接调用 artifact_materialize 落盘到工作区或共享目录。",
-          "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的智能体；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
-          "当前可用智能体列表：\n" + rosterLines.join("\n"),
+          "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的伙伴；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
+          "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
       if (task?.taskKind === "followup") {
@@ -3728,7 +3728,7 @@ export class AgentEngine {
           "2. 若需要拆分子任务、邀请其他伙伴协作或调整既有步骤，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask；",
           "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）更新到文档侧栏；",
           "4. 仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报决策卡。",
-          "当前可用智能体列表：\n" + rosterLines.join("\n"),
+          "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
       if (task?.taskKind === "recovery") {
@@ -3736,8 +3736,8 @@ export class AgentEngine {
           ...orgPrefix,
           ...projectPrefix,
           `【任务异常排查协议】你正在为任务（rootTaskId: ${task.rootTaskId ?? task.id}）执行内部异常排查，不要直接把内部报错甩给用户。`,
-          "请优先使用 team_retry_subtask（可补充思路重试或通过 reassignToAgentId 改派给更合适的智能体）或 team_plan_subtasks 调整计划；仅在确需用户拍板时调用 team_escalate_to_boss。",
-          "当前可用智能体列表：\n" + rosterLines.join("\n"),
+          "请优先使用 team_retry_subtask（可补充思路重试或通过 reassignToAgentId 改派给更合适的伙伴）或 team_plan_subtasks 调整计划；仅在确需用户拍板时调用 team_escalate_to_boss。",
+          "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
     }
@@ -3920,7 +3920,7 @@ export class AgentEngine {
       ...(requestedOrgId !== undefined ? { orgId: requestedOrgId } : {}),
     });
     if (!agent) {
-      throw new Error("当前组织尚未创建智能体，请先在指挥台创建第一个智能体后再使用随境与截屏快办。");
+      throw new Error("当前组织尚未创建伙伴，请先在工作台创建第一位伙伴后再使用随境与截屏快办。");
     }
     const provider = this.resolveExternalProvider(agent);
 
@@ -3983,7 +3983,7 @@ export class AgentEngine {
       : (promptMap[actionId] ?? promptMap.summarize!);
     const agentPersona = this.resolveAgentSystemPrompt(agent).trim();
     const systemPrompt = agentPersona
-      ? `${taskSystemPrompt}\n\n（当前由智能体「${agent.name}」承接处理；请优先严格遵守上述快捷任务的输出要求，同时保持以下角色专长：）\n${agentPersona.slice(0, 1_400)}`
+      ? `${taskSystemPrompt}\n\n（当前由伙伴「${agent.name}」承接处理；请优先严格遵守上述快捷任务的输出要求，同时保持以下角色专长：）\n${agentPersona.slice(0, 1_400)}`
       : taskSystemPrompt;
 
     const textBlocks: string[] = [];
@@ -4147,7 +4147,7 @@ export class AgentEngine {
       }
       const finalOutput = (output.trim() || finalText.trim());
       if (!finalOutput) {
-        throw new Error(`智能体「${agent.name}」未返回可用内容，请重试。`);
+        throw new Error(`伙伴「${agent.name}」未返回可用内容，请重试。`);
       }
       try {
         this.store.workspace.recordUsageLedger({

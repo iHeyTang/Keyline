@@ -2807,7 +2807,7 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-sidebar-new-task-btn"
-            title={activeAgents.length === 0 ? "请先为当前组织添加第一位智能体" : "新建顶层任务"}
+            title={activeAgents.length === 0 ? "请先为当前组织添加第一位伙伴" : "新建顶层任务"}
             disabled={activeAgents.length === 0}
             onClick={() => openNewTaskModal()}
           >
@@ -3091,7 +3091,7 @@ export function AgentWorkspaceWindow({
           <SettingsView
             page={settingsPage}
             onChangePage={setSettingsPage}
-            backLabel={needsFirstOrg ? "返回创建组织" : needsFirstAgent ? "返回添加智能体" : undefined}
+            backLabel={needsFirstOrg ? "返回创建组织" : needsFirstAgent ? "返回添加伙伴" : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
           />
         )}
@@ -3592,7 +3592,7 @@ export function AgentWorkspaceWindow({
                                     <span className="pp-conv-name">{ag.name}</span>
                                   </span>
                                   <span className="pp-conv-sub">
-                                    {ag.description || ag.roleTitle || "智能体"}
+                                    {ag.description || ag.roleTitle || "伙伴"}
                                   </span>
                                 </span>
                               </button>
@@ -3996,7 +3996,7 @@ export function AgentWorkspaceWindow({
                             })}
 
                             {hasAssistantTurn && (
-                              <div className="agent-reply pp-assistant-turn" aria-label={runAgent?.name ?? "智能体"}>
+                              <div className="agent-reply pp-assistant-turn" aria-label={runAgent?.name ?? "伙伴"}>
                                 <RunExecutionTrace
                                   run={run}
                                   provider={runProvider}
@@ -4006,13 +4006,13 @@ export function AgentWorkspaceWindow({
                                   onLoadLogs={loadRunLogs}
                                   onOpenLink={openExternalLink}
                                   headerLeading={(
-                                    <strong className="pp-assistant-name">{runAgent?.name ?? "智能体"}</strong>
+                                    <strong className="pp-assistant-name">{runAgent?.name ?? "伙伴"}</strong>
                                   )}
                                 />
 
                                 {visibleReplies.map((msg, replyIdx) => (
                                   <article key={msg.id} data-message-id={msg.id} className="pp-assistant-msg"
-                                    aria-label={runAgent?.name ?? "智能体"}>
+                                    aria-label={runAgent?.name ?? "伙伴"}>
                                     <div className="pp-assistant-body">
                                       <AgentMarkdown text={msg.text} incomplete={run.status === "running"}
                                         onOpenLink={openExternalLink} />
@@ -4186,7 +4186,7 @@ export function AgentWorkspaceWindow({
                                         <div className="pp-inline-matter-copy">
                                           <span className="pp-row-title">{matter.task.title}</span>
                                           <span className="pp-row-sub">
-                                            牵头负责人：{owner?.name ?? "智能体"}
+                                            牵头负责人：{owner?.name ?? "伙伴"}
                                             {matter.collaboratorIds.length > 0 ? ` · +${matter.collaboratorIds.length} 位协助` : ""}
                                           </span>
                                         </div>
@@ -4330,7 +4330,7 @@ export function AgentWorkspaceWindow({
                 label="消息"
                 placeholder={currentExternalHeaderBadge
                   ? `就这段${currentExternalHeaderBadge.platformLabel}记录在本地问 ${primaryAgent?.name ?? "伙伴"}（不会发回${currentExternalHeaderBadge.platformLabel}）…`
-                  : `给 ${primaryAgent?.name ?? "智能体"} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…`}
+                  : `给 ${primaryAgent?.name ?? "伙伴"} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…`}
                 pending={sending}
                 available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
                 notice={error || undefined}

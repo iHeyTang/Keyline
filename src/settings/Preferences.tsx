@@ -182,11 +182,11 @@ export function ContextPreferences({
       <SettingsHeading
         id="context-settings-heading"
         title="随境面板与快捷承接"
-        description="为随境面板、截屏浮条与闪派快答指定承接智能体，直接使用该智能体绑定的执行引擎与模型。"
+        description="为随境面板、截屏浮条与闪派快答指定承接伙伴，直接使用该伙伴绑定的执行引擎与模型。"
       />
 
       <SettingsGroup
-        title="智能体承接"
+        title="伙伴承接"
         actions={
           <div className="settings-inline-controls">
             {routingNotice && <span className="settings-saved" role="status">{routingNotice}</span>}
@@ -201,20 +201,20 @@ export function ContextPreferences({
         {routingSnap ? (
           agents.length > 0 ? (
             <SettingsRow
-              label="默认承接智能体"
+              label="默认承接伙伴"
               htmlFor="context-default-agent"
-              tooltip="新建组织后会自动绑定第一个创建的智能体；随境面板、截屏浮条与闪派快答默认由该智能体承接执行。"
+              tooltip="新建组织后会自动绑定第一位创建的伙伴；随境面板、截屏浮条与闪派快答默认由该伙伴承接执行。"
               description={
                 defaultAgent
                   ? `当前引擎：${formatAgentRuntimeLabel(defaultAgent, providersById)}`
-                  : "未选择智能体"
+                  : "未选择伙伴"
               }
             >
               <SettingsSelect
                 id="context-default-agent"
                 disabled={routingBusy}
                 value={defaultAgent?.id ?? ""}
-                selectedLabel={defaultAgent?.name ?? "选择智能体"}
+                selectedLabel={defaultAgent?.name ?? "选择伙伴"}
                 onChange={(event) => {
                   const nextId = event.target.value;
                   if (nextId) void updateRouting({ defaultAgentId: nextId });
@@ -229,14 +229,14 @@ export function ContextPreferences({
             </SettingsRow>
           ) : (
             <SettingsRow
-              label="默认承接智能体"
-              description="当前组织尚未创建智能体。前往指挥台创建第一个智能体后，将自动设为默认承接。"
+              label="默认承接伙伴"
+              description="当前组织尚未创建伙伴。创建第一位伙伴后，将自动设为默认承接。"
             >
               <ContextStatus active={false}>待创建</ContextStatus>
             </SettingsRow>
           )
         ) : !routingError ? (
-          <SettingsRow label="默认承接智能体">
+          <SettingsRow label="默认承接伙伴">
             <span className="context-settings-status">读取中…</span>
           </SettingsRow>
         ) : null}

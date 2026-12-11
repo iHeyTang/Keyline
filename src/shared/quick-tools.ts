@@ -226,7 +226,7 @@ export function inspectClipboardPreview(preview: ClipboardPreview | null | undef
       kind: "image",
       badge: "剪贴板图片",
       title: `已复制图片 (${dims})`,
-      detail: "可直接用图片工作台处理，或交给智能体识别文字与图表",
+      detail: "可直接用图片工作台处理，或交给伙伴识别文字与图表",
       openExtensionId: "keyline.image-studio",
       openExtensionLabel: "图片工作台",
       agentId: "agent:general",
