@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import type {
@@ -15,10 +16,31 @@ import type {
   BrowserWorkspaceSnapshot,
 } from "../../packages/agent/protocol.ts";
 import {
+  addQuickSiteItem,
+  clearBrowserHistory,
+  displayBrowserHost,
+  getBrowserLibrarySnapshot,
+  groupBookmarksByFolder,
+  hashBrowserColorIndex,
+  isBlankBrowserUrl,
+  isUrlBookmarked,
+  queryOmniboxSuggestions,
+  recordBrowserVisit,
+  removeBookmarkById,
+  removeHistoryEntryByUrl,
+  setShowBookmarksBar,
+  subscribeBrowserLibrary,
+  toggleCurrentPageBookmark,
+  type BrowserLibraryState,
+  type BrowserOmniboxSuggestion,
+} from "../shared/browser-library";
+import {
   claimBrowserViewport,
   releaseBrowserViewport,
   syncBrowserViewport,
 } from "../shared/browser-viewport";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { BrowserChromeImportModal } from "./BrowserChromeImportModal";
 import { useDeskHeaderSlot } from "./DeskHeader";
 import { EmbeddedBrowserStartPage } from "./EmbeddedBrowserStartPage";
 import "./embedded-browser.css";
@@ -30,6 +52,8 @@ const TAKEOVER_REASON_TEXT: Record<BrowserTakeoverReason, string> = {
   confirm_submit: "提交确认",
   manual_step: "手动操作",
 };
+
+type BrowserDrawerTab = "groups" | "bookmarks" | "history" | "actions";
 
 export interface EmbeddedBrowserScopeFilter {
   taskId?: string;
@@ -84,33 +108,35 @@ function formatClock(ts: number): string {
   return `${hh}:${mm}:${ss}`;
 }
 
-function isBlankUrl(url?: string): boolean {
-  const trimmed = (url ?? "").trim();
-  return !trimmed || trimmed === "about:blank";
+function formatHistoryTime(ts: number): string {
+  if (!ts || ts <= 0) return "";
+  const now = Date.now();
+  const diff = now - ts;
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  const d = new Date(ts);
+  const today = new Date(now);
+  const isSameDay =
+    d.getFullYear() === today.getFullYear()
+    && d.getMonth() === today.getMonth()
+    && d.getDate() === today.getDate();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  if (isSameDay) return `${hh}:${mm}`;
+  const mon = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${mon}-${day}`;
 }
 
 function displayTabTitle(tab: BrowserTabSnapshot): string {
   if (tab.title && tab.title.trim()) return tab.title.trim();
-  if (isBlankUrl(tab.url)) return "新标签页";
-  try {
-    return new URL(tab.url).hostname.replace(/^www\./, "") || tab.url;
-  } catch {
-    return tab.url;
-  }
-}
-
-function displayHost(url?: string): string {
-  if (isBlankUrl(url)) return "";
-  try {
-    return new URL(url!).hostname.replace(/^www\./, "");
-  } catch {
-    return url ?? "";
-  }
+  if (isBlankBrowserUrl(tab.url)) return "新标签页";
+  return displayBrowserHost(tab.url) || tab.url;
 }
 
 function tabOwnerTooltip(tab: BrowserTabSnapshot): string {
   const title = displayTabTitle(tab);
-  const host = displayHost(tab.url);
+  const host = displayBrowserHost(tab.url);
   if (tab.owner.kind === "user") {
     return host ? `${title}\n${host}` : title;
   }
@@ -144,10 +170,10 @@ function tabMatchesScope(tab: BrowserTabSnapshot, filter?: EmbeddedBrowserScopeF
 }
 
 function hasVisibleModalOverlay(): boolean {
-  const nodes = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]');
+  const nodes = document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]');
   for (let i = 0; i < nodes.length; i += 1) {
     const el = nodes[i] as HTMLElement;
-    if (el.offsetParent !== null || getComputedStyle(el).position === "fixed") {
+    if (el.tagName === "DIALOG" || el.offsetParent !== null || getComputedStyle(el).position === "fixed") {
       const rect = el.getBoundingClientRect();
       if (rect.width > 10 && rect.height > 10) return true;
     }
@@ -165,18 +191,31 @@ export function EmbeddedBrowserView({
   preferredTabId,
 }: EmbeddedBrowserViewProps) {
   const headerSlot = useDeskHeaderSlot();
+  const omniboxIme = useImeCompositionGuard();
   const ownerTokenRef = useRef<symbol>(Symbol("embedded-browser-viewport"));
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const addressFocusedRef = useRef(false);
+  const lastRecordedTabRef = useRef<Map<string, string>>(new Map());
 
   const [localSnapshot, setLocalSnapshot] = useState<BrowserWorkspaceSnapshot | null>(externalSnapshot);
+  const [library, setLibrary] = useState<BrowserLibraryState>(() => getBrowserLibrarySnapshot());
   const [splitFilterActive, setSplitFilterActive] = useState(true);
   const [urlDraft, setUrlDraft] = useState("");
-  const [drawerTab, setDrawerTab] = useState<"groups" | "history" | null>(null);
+  const [omniboxFocused, setOmniboxFocused] = useState(false);
+  const [omniboxEdited, setOmniboxEdited] = useState(false);
+  const [omniboxSelectedIdx, setOmniboxSelectedIdx] = useState(-1);
+  const [drawerTab, setDrawerTab] = useState<BrowserDrawerTab | null>(null);
+  const [bookmarkQuery, setBookmarkQuery] = useState("");
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [domModalOpen, setDomModalOpen] = useState(false);
+
+  // Subscribe to reactive local browser library (bookmarks, quick sites, history, prefs)
+  useEffect(() => subscribeBrowserLibrary(setLibrary), []);
 
   // Keep local snapshot in sync with parent snapshot prop
   useEffect(() => {
@@ -212,6 +251,17 @@ export function EmbeddedBrowserView({
     let unlistenMeta: UnlistenFn | undefined;
     void listen<NativeTabMetaEvent>("browser-tab-meta", ({ payload }) => {
       if (!mounted || !payload?.tabId) return;
+      if (
+        typeof payload.url === "string"
+        && !isBlankBrowserUrl(payload.url)
+        && (payload.isLoading === false || (typeof payload.title === "string" && payload.title.trim().length > 0))
+      ) {
+        const sig = `${payload.url}::${(payload.title ?? "").trim()}`;
+        if (lastRecordedTabRef.current.get(payload.tabId) !== sig) {
+          lastRecordedTabRef.current.set(payload.tabId, sig);
+          recordBrowserVisit(payload.url, payload.title);
+        }
+      }
       setLocalSnapshot((prev) => {
         if (!prev) return prev;
         let changed = false;
@@ -294,19 +344,78 @@ export function EmbeddedBrowserView({
   // Sync address bar text with active tab URL when user isn't typing in it
   useEffect(() => {
     if (addressFocusedRef.current) return;
-    if (!activeTab || isBlankUrl(activeTab.url)) {
+    if (!activeTab || isBlankBrowserUrl(activeTab.url)) {
       setUrlDraft("");
     } else {
       setUrlDraft(activeTab.url);
     }
+    setOmniboxEdited(false);
+    setOmniboxSelectedIdx(-1);
   }, [activeTab?.tabId, activeTab?.url]);
+
+  const omniboxSuggestions = useMemo<BrowserOmniboxSuggestion[]>(() => {
+    if (!omniboxFocused || !omniboxEdited || !urlDraft.trim()) return [];
+    return queryOmniboxSuggestions(urlDraft, {
+      tabs: allTabs
+        .filter((t) => !isBlankBrowserUrl(t.url))
+        .map((t) => ({
+          tabId: t.tabId,
+          url: t.url,
+          title: displayTabTitle(t),
+          ownerLabel: t.owner.kind === "agent" ? (t.owner.agentName || "伙伴") : "我的页签",
+        })),
+      bookmarks: library.bookmarks,
+      quickSites: library.quickSites,
+      history: library.history,
+      limit: 6,
+    });
+  }, [omniboxFocused, omniboxEdited, urlDraft, allTabs, library.bookmarks, library.quickSites, library.history]);
+
+  const omniboxPanelOpen = omniboxSuggestions.length > 0;
+
+  useEffect(() => {
+    setOmniboxSelectedIdx(-1);
+  }, [urlDraft, omniboxSuggestions.length]);
+
+  const showBookmarksBar = mode === "main" && library.prefs.showBookmarksBar && library.bookmarks.length > 0;
+
+  const bookmarksBarItems = useMemo(() => {
+    const barItems = library.bookmarks.filter((b) => b.bucket === "bookmark_bar");
+    return (barItems.length > 0 ? barItems : library.bookmarks).slice(0, 28);
+  }, [library.bookmarks]);
+
+  const bookmarkFolders = useMemo(
+    () => groupBookmarksByFolder(library.bookmarks, bookmarkQuery),
+    [library.bookmarks, bookmarkQuery],
+  );
+
+  const filteredHistory = useMemo(() => {
+    const tokens = historyQuery
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (tokens.length === 0) return library.history.slice(0, 120);
+    return library.history
+      .filter((entry) => {
+        const hay = `${entry.title} ${entry.url}`.toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+      })
+      .slice(0, 120);
+  }, [library.history, historyQuery]);
+
+  const activeTabBookmarked = useMemo(
+    () => Boolean(activeTab && !isBlankBrowserUrl(activeTab.url) && isUrlBookmarked(library.bookmarks, activeTab.url)),
+    [activeTab?.url, library.bookmarks],
+  );
 
   // Native WKWebView viewport geometry sync
   const shouldShowNativeWebView = Boolean(
     activeTab
-    && !isBlankUrl(activeTab.url)
+    && !isBlankBrowserUrl(activeTab.url)
     && !occluded
-    && !domModalOpen,
+    && !domModalOpen
+    && !importModalOpen,
   );
 
   useEffect(() => {
@@ -353,7 +462,7 @@ export function EmbeddedBrowserView({
       ro.disconnect();
       window.removeEventListener("resize", onWindowResize);
     };
-  }, [shouldShowNativeWebView, activeTab?.tabId, drawerTab, mode]);
+  }, [shouldShowNativeWebView, activeTab?.tabId, drawerTab, mode, showBookmarksBar, omniboxPanelOpen]);
 
   // Release viewport cleanly on unmount
   useEffect(() => {
@@ -402,6 +511,7 @@ export function EmbeddedBrowserView({
   }, [activeTab?.tabId, localSnapshot?.activeTabId, runRpc]);
 
   const handleCloseTab = useCallback(async (tabId: string) => {
+    lastRecordedTabRef.current.delete(tabId);
     await runRpc("browser_tab_close", { tabId });
   }, [runRpc]);
 
@@ -420,23 +530,89 @@ export function EmbeddedBrowserView({
     await runRpc("browser_tab_navigate", { tabId: activeTab.tabId, action });
   }, [activeTab, runRpc]);
 
+  const handleSelectOmniboxSuggestion = useCallback((item: BrowserOmniboxSuggestion, openInNewTab = false) => {
+    setOmniboxEdited(false);
+    setOmniboxFocused(false);
+    setOmniboxSelectedIdx(-1);
+    addressFocusedRef.current = false;
+    addressInputRef.current?.blur();
+    if (item.kind === "tab" && item.tabId && !openInNewTab) {
+      void handleActivateTab(item.tabId);
+      return;
+    }
+    if (openInNewTab) {
+      void handleNewTab(item.url);
+    } else {
+      void handleNavigate("url", item.url);
+    }
+  }, [handleActivateTab, handleNavigate, handleNewTab]);
+
   const handleAddressSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (omniboxIme.isComposing()) return;
+    if (omniboxSelectedIdx >= 0 && omniboxSelectedIdx < omniboxSuggestions.length) {
+      handleSelectOmniboxSuggestion(omniboxSuggestions[omniboxSelectedIdx]!, false);
+      return;
+    }
     const trimmed = urlDraft.trim();
     if (!trimmed) return;
+    setOmniboxEdited(false);
+    setOmniboxFocused(false);
+    addressFocusedRef.current = false;
     addressInputRef.current?.blur();
     void handleNavigate("url", trimmed);
+  };
+
+  const handleAddressKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (omniboxIme.shouldIgnoreKeyDown(e)) {
+      if (e.key === "Enter") e.preventDefault();
+      return;
+    }
+    if (e.key === "ArrowDown") {
+      if (!omniboxEdited && urlDraft.trim()) {
+        setOmniboxEdited(true);
+      }
+      if (omniboxSuggestions.length > 0) {
+        e.preventDefault();
+        setOmniboxSelectedIdx((prev) => (prev + 1) % omniboxSuggestions.length);
+      }
+      return;
+    }
+    if (e.key === "ArrowUp" && omniboxSuggestions.length > 0) {
+      e.preventDefault();
+      setOmniboxSelectedIdx((prev) => (prev <= 0 ? omniboxSuggestions.length - 1 : prev - 1));
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setOmniboxEdited(false);
+      setOmniboxSelectedIdx(-1);
+      if (activeTab && !isBlankBrowserUrl(activeTab.url)) {
+        setUrlDraft(activeTab.url);
+      } else {
+        setUrlDraft("");
+      }
+      addressInputRef.current?.blur();
+    }
   };
 
   const handleStartNavigate = useCallback((url: string, openInNewTab = false) => {
     const trimmed = url.trim();
     if (!trimmed) return;
-    if (!openInNewTab && activeTab && isBlankUrl(activeTab.url)) {
+    if (!openInNewTab && activeTab && isBlankBrowserUrl(activeTab.url)) {
       void handleNavigate("url", trimmed);
     } else {
       void handleNewTab(trimmed);
     }
   }, [activeTab, handleNavigate, handleNewTab]);
+
+  const handleOpenSavedUrl = useCallback((url: string, openInNewTab = false) => {
+    if (openInNewTab) {
+      void handleNewTab(url);
+    } else {
+      void handleNavigate("url", url);
+    }
+  }, [handleNavigate, handleNewTab]);
 
   // Handle native browser keyboard shortcuts forwarded from WKWebView (⌘T, ⌘W, ⌘L)
   useEffect(() => {
@@ -463,11 +639,12 @@ export function EmbeddedBrowserView({
     };
   }, [activeTab, handleNewTab, handleCloseTab]);
 
-  // Also handle ⌘T / ⌘L when focus is on the React host chrome in main mode
+  // Also handle ⌘T / ⌘L / ⌘W when focus is on the React host chrome in main mode
   useEffect(() => {
     if (mode !== "main") return;
-    const onKeyDown = (e: KeyboardEvent) => {
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (importModalOpen) return;
       const key = e.key.toLowerCase();
       if (key === "l") {
         e.preventDefault();
@@ -483,7 +660,7 @@ export function EmbeddedBrowserView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, activeTab, handleNewTab, handleCloseTab]);
+  }, [mode, activeTab, importModalOpen, handleNewTab, handleCloseTab]);
 
   // Grouped tabs for the inline Tab Groups drawer
   const groupedTabs = useMemo(() => {
@@ -611,6 +788,30 @@ export function EmbeddedBrowserView({
         <div className="eb-header-right">
           <button
             type="button"
+            className="eb-icon-btn"
+            title="从 Chrome 导入书签、历史与登录态"
+            aria-label="从 Chrome 导入"
+            onClick={() => setImportModalOpen(true)}
+          >
+            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 2.5v7.2M5.2 7l2.8 2.8L10.8 7" />
+              <path d="M3 11.5v1a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5v-1" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="eb-icon-btn"
+            data-active={drawerTab === "bookmarks" ? "true" : undefined}
+            title="书签"
+            aria-label="书签"
+            onClick={() => setDrawerTab((prev) => (prev === "bookmarks" ? null : "bookmarks"))}
+          >
+            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 2.75h8a1 1 0 0 1 1 1v9.75l-5-2.8-5 2.8V3.75a1 1 0 0 1 1-1Z" />
+            </svg>
+          </button>
+          <button
+            type="button"
             className="eb-count-btn"
             data-active={drawerTab === "groups" ? "true" : undefined}
             data-warn={awaitingCount > 0 ? "true" : undefined}
@@ -626,10 +827,10 @@ export function EmbeddedBrowserView({
           <button
             type="button"
             className="eb-icon-btn"
-            data-active={drawerTab === "history" ? "true" : undefined}
-            title="当前页签操作记录"
-            aria-label="操作记录"
-            onClick={() => setDrawerTab((prev) => (prev === "history" ? null : "history"))}
+            data-active={drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
+            title="浏览历史与操作记录"
+            aria-label="历史与记录"
+            onClick={() => setDrawerTab((prev) => (prev === "history" || prev === "actions" ? null : "history"))}
           >
             <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="8" cy="8" r="5.5" />
@@ -651,6 +852,7 @@ export function EmbeddedBrowserView({
     () => [...(activeTab?.actions ?? [])].reverse(),
     [activeTab?.actions],
   );
+  const activeTabHasLivePage = Boolean(activeTab && !isBlankBrowserUrl(activeTab.url));
 
   return (
     <div className="eb-shell" data-mode={mode}>
@@ -718,7 +920,7 @@ export function EmbeddedBrowserView({
             className="eb-icon-btn"
             title={activeTab?.isLoading ? "停止加载" : "刷新 (⌘R)"}
             aria-label={activeTab?.isLoading ? "停止加载" : "刷新"}
-            disabled={!activeTab || isBlankUrl(activeTab.url)}
+            disabled={!activeTabHasLivePage}
             onClick={() => { void handleNavigate(activeTab?.isLoading ? "stop" : "reload"); }}
           >
             {activeTab?.isLoading ? (
@@ -752,19 +954,53 @@ export function EmbeddedBrowserView({
             type="text"
             className="eb-omnibox-input"
             value={urlDraft}
-            placeholder="输入网址或搜索内容，回车前往…"
+            placeholder="输入网址、书签或历史关键词，回车前往…"
             onFocus={(e) => {
               addressFocusedRef.current = true;
+              setOmniboxFocused(true);
               e.currentTarget.select();
             }}
+            onCompositionStart={omniboxIme.onCompositionStart}
+            onCompositionEnd={omniboxIme.onCompositionEnd}
             onBlur={() => {
+              omniboxIme.onBlur();
               addressFocusedRef.current = false;
-              if (activeTab && !isBlankUrl(activeTab.url)) {
+              setOmniboxFocused(false);
+              setOmniboxEdited(false);
+              setOmniboxSelectedIdx(-1);
+              if (activeTab && !isBlankBrowserUrl(activeTab.url)) {
                 setUrlDraft(activeTab.url);
               }
             }}
-            onChange={(e) => setUrlDraft(e.target.value)}
+            onKeyDown={handleAddressKeyDown}
+            onChange={(e) => {
+              setUrlDraft(e.target.value);
+              setOmniboxEdited(true);
+            }}
           />
+          {activeTabHasLivePage && activeTab && (
+            <button
+              type="button"
+              className="eb-omnibox-star"
+              data-bookmarked={activeTabBookmarked ? "true" : undefined}
+              title={activeTabBookmarked ? "取消收藏此页" : "收藏此页到书签"}
+              aria-label={activeTabBookmarked ? "取消收藏此页" : "收藏此页到书签"}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                toggleCurrentPageBookmark(activeTab.url, displayTabTitle(activeTab));
+              }}
+            >
+              {activeTabBookmarked ? (
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+                  <path d="M8 2.1 9.85 5.85l4.15.6-3 2.93.71 4.13L8 11.56l-3.71 1.95.71-4.13-3-2.93 4.15-.6L8 2.1Z" />
+                </svg>
+              ) : (
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round">
+                  <path d="M8 2.4 9.75 5.95l3.9.57-2.82 2.75.67 3.88L8 11.32l-3.5 1.83.67-3.88-2.82-2.75 3.9-.57L8 2.4Z" />
+                </svg>
+              )}
+            </button>
+          )}
         </form>
 
         {activeIsAgentRunning && activeTab && (
@@ -789,6 +1025,81 @@ export function EmbeddedBrowserView({
           />
         )}
       </div>
+
+      {/* Slim Bookmarks Bar (Main Mode, zero WKWebView overlap) */}
+      {showBookmarksBar && (
+        <div className="eb-bookmarks-bar" role="navigation" aria-label="书签栏">
+          <div className="eb-bookmarks-bar-scroll">
+            {bookmarksBarItems.map((bm) => {
+              const colorIdx = hashBrowserColorIndex(displayBrowserHost(bm.url) || bm.title);
+              return (
+                <button
+                  key={bm.id}
+                  type="button"
+                  className="eb-bm-bar-item"
+                  title={`${bm.title}\n${bm.url}\n点击打开 · ⌘ 点击新建页签`}
+                  onClick={(e) => handleOpenSavedUrl(bm.url, e.metaKey || e.ctrlKey)}
+                >
+                  <span className="eb-bm-bar-dot" data-color={String(colorIdx)} aria-hidden="true" />
+                  <span className="eb-bm-bar-label">{bm.title}</span>
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            className="eb-bm-bar-more"
+            title="打开全部书签"
+            onClick={() => setDrawerTab("bookmarks")}
+          >
+            全部 ({library.bookmarks.length})
+          </button>
+        </div>
+      )}
+
+      {/* In-Flow Omnibox Autocomplete Panel (always above WKWebView, never clipped!) */}
+      {omniboxPanelOpen && (
+        <div className="eb-omnibox-panel" role="listbox" aria-label="地址栏联想建议">
+          {omniboxSuggestions.map((item, idx) => (
+            <button
+              key={item.id}
+              type="button"
+              role="option"
+              aria-selected={idx === omniboxSelectedIdx}
+              className="eb-suggest-row"
+              data-selected={idx === omniboxSelectedIdx ? "true" : undefined}
+              onMouseEnter={() => setOmniboxSelectedIdx(idx)}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                handleSelectOmniboxSuggestion(item, e.metaKey || e.ctrlKey);
+              }}
+            >
+              <span className="eb-suggest-kind-icon" data-kind={item.kind} aria-hidden="true">
+                {item.kind === "bookmark" ? (
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+                    <path d="M8 2.2 9.8 5.9l4.1.6-3 2.9.7 4.1L8 11.5l-3.6 2 .7-4.1-3-2.9 4.1-.6L8 2.2Z" />
+                  </svg>
+                ) : item.kind === "tab" ? (
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <rect x="2.5" y="3" width="11" height="10" rx="2" />
+                    <path d="M2.5 6.5h11" />
+                  </svg>
+                ) : (
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <circle cx="8" cy="8" r="5.5" />
+                    <path d="M8 5v3l2 1.2" />
+                  </svg>
+                )}
+              </span>
+              <span className="eb-suggest-copy">
+                <span className="eb-suggest-title">{item.title}</span>
+                <span className="eb-suggest-url">{item.url}</span>
+              </span>
+              <span className="eb-suggest-badge">{item.subtitle}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Conditional Slim Single-Line Takeover / Human-Paused Strip */}
       {activeNeedsStrip && activeTab && (
@@ -842,7 +1153,7 @@ export function EmbeddedBrowserView({
       {/* Main Live Stage: Native WKWebView Viewport + Optional Inline Side Drawer */}
       <div className="eb-stage">
         <div ref={viewportRef} className="eb-viewport">
-          {(!activeTab || isBlankUrl(activeTab.url)) && (
+          {(!activeTab || isBlankBrowserUrl(activeTab.url)) && (
             <EmbeddedBrowserStartPage
               mode={mode}
               busy={busy}
@@ -851,12 +1162,25 @@ export function EmbeddedBrowserView({
               onNavigateUrl={handleStartNavigate}
               onActivateTab={(tabId) => { void handleActivateTab(tabId); }}
               onOpenGroupsDrawer={mode === "main" ? () => setDrawerTab("groups") : undefined}
+              onOpenBookmarksDrawer={mode === "main" ? () => setDrawerTab("bookmarks") : undefined}
+              onOpenChromeImport={() => setImportModalOpen(true)}
             />
           )}
         </div>
 
         {mode === "main" && drawerTab && (
-          <aside className="eb-drawer" aria-label={drawerTab === "groups" ? "全部页签分组" : "操作记录"}>
+          <aside
+            className="eb-drawer"
+            aria-label={
+              drawerTab === "groups"
+                ? "全部页签分组"
+                : drawerTab === "bookmarks"
+                  ? "浏览器书签"
+                  : drawerTab === "history"
+                    ? "浏览历史"
+                    : "页签操作记录"
+            }
+          >
             <div className="eb-drawer-head">
               <div className="eb-drawer-tabs" role="tablist">
                 <button
@@ -866,7 +1190,16 @@ export function EmbeddedBrowserView({
                   data-active={drawerTab === "groups" ? "true" : undefined}
                   onClick={() => setDrawerTab("groups")}
                 >
-                  页签 ({allTabs.length})
+                  页签
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className="eb-drawer-tab"
+                  data-active={drawerTab === "bookmarks" ? "true" : undefined}
+                  onClick={() => setDrawerTab("bookmarks")}
+                >
+                  书签
                 </button>
                 <button
                   type="button"
@@ -875,7 +1208,16 @@ export function EmbeddedBrowserView({
                   data-active={drawerTab === "history" ? "true" : undefined}
                   onClick={() => setDrawerTab("history")}
                 >
-                  记录 ({activeActions.length})
+                  历史
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className="eb-drawer-tab"
+                  data-active={drawerTab === "actions" ? "true" : undefined}
+                  onClick={() => setDrawerTab("actions")}
+                >
+                  操作
                 </button>
               </div>
               <button
@@ -891,7 +1233,7 @@ export function EmbeddedBrowserView({
             </div>
 
             <div className="eb-drawer-body">
-              {drawerTab === "groups" ? (
+              {drawerTab === "groups" && (
                 allTabs.length === 0 ? (
                   <div className="eb-drawer-empty">暂无已打开的页签</div>
                 ) : (
@@ -938,7 +1280,7 @@ export function EmbeddedBrowserView({
                           >
                             <span className="eb-group-row-copy">
                               <span className="eb-group-row-title">{displayTabTitle(tab)}</span>
-                              <span className="eb-group-row-meta">{displayHost(tab.url) || "新标签页"}</span>
+                              <span className="eb-group-row-meta">{displayBrowserHost(tab.url) || "新标签页"}</span>
                             </span>
                             <button
                               type="button"
@@ -983,7 +1325,7 @@ export function EmbeddedBrowserView({
                               <span className="eb-group-row-title">{displayTabTitle(tab)}</span>
                               <span className="eb-group-row-meta">
                                 {tab.owner.agentName || "伙伴"}
-                                {displayHost(tab.url) ? ` · ${displayHost(tab.url)}` : ""}
+                                {displayBrowserHost(tab.url) ? ` · ${displayBrowserHost(tab.url)}` : ""}
                               </span>
                             </span>
                             <button
@@ -1003,25 +1345,236 @@ export function EmbeddedBrowserView({
                     ))}
                   </>
                 )
-              ) : activeActions.length === 0 ? (
-                <div className="eb-drawer-empty">当前页签暂无操作记录</div>
-              ) : (
-                <div className="eb-log-list">
-                  {activeActions.map((item) => (
-                    <div key={item.id} className="eb-log-row" data-ok={item.ok ? "true" : "false"}>
-                      <span className="eb-log-time">{formatClock(item.at)}</span>
-                      <span className="eb-log-text">
-                        {item.summary}
-                        {item.error ? ` · ${item.error}` : ""}
-                      </span>
+              )}
+
+              {drawerTab === "bookmarks" && (
+                <div className="eb-drawer-lib">
+                  <div className="eb-drawer-tools">
+                    <input
+                      type="text"
+                      className="eb-drawer-search"
+                      value={bookmarkQuery}
+                      placeholder="搜索书签标题、网址或文件夹…"
+                      onChange={(e) => setBookmarkQuery(e.target.value)}
+                    />
+                    <div className="eb-drawer-tool-row">
+                      <button
+                        type="button"
+                        className="eb-drawer-mini-btn"
+                        data-active={library.prefs.showBookmarksBar ? "true" : undefined}
+                        disabled={library.bookmarks.length === 0}
+                        onClick={() => setShowBookmarksBar(!library.prefs.showBookmarksBar)}
+                      >
+                        {library.prefs.showBookmarksBar ? "隐藏书签栏" : "显示书签栏"}
+                      </button>
+                      <button
+                        type="button"
+                        className="eb-drawer-mini-btn"
+                        data-tone="accent"
+                        onClick={() => setImportModalOpen(true)}
+                      >
+                        从 Chrome 导入
+                      </button>
                     </div>
-                  ))}
+                  </div>
+
+                  {library.bookmarks.length === 0 ? (
+                    <div className="eb-drawer-empty-card">
+                      <p>暂无已保存的书签</p>
+                      <button
+                        type="button"
+                        className="eb-drawer-empty-cta"
+                        onClick={() => setImportModalOpen(true)}
+                      >
+                        从 Chrome 一键导入
+                      </button>
+                    </div>
+                  ) : bookmarkFolders.length === 0 ? (
+                    <div className="eb-drawer-empty">未找到匹配的书签</div>
+                  ) : (
+                    bookmarkFolders.map((folder) => {
+                      const collapsed = Boolean(collapsedFolders[folder.key]) && !bookmarkQuery.trim();
+                      return (
+                        <div key={folder.key} className="eb-group-block">
+                          <button
+                            type="button"
+                            className="eb-folder-header"
+                            onClick={() => setCollapsedFolders((prev) => ({ ...prev, [folder.key]: !prev[folder.key] }))}
+                          >
+                            <svg
+                              className="eb-folder-chevron"
+                              data-collapsed={collapsed ? "true" : undefined}
+                              width="10"
+                              height="10"
+                              viewBox="0 0 12 12"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M3 4.5 6 7.5l3-3" />
+                            </svg>
+                            <span className="eb-folder-name" title={folder.label}>{folder.label}</span>
+                            <span className="eb-folder-count">{folder.items.length}</span>
+                          </button>
+                          {!collapsed && folder.items.map((bm) => (
+                            <div
+                              key={bm.id}
+                              className="eb-group-row eb-lib-row"
+                              title={`${bm.title}\n${bm.url}\n点击打开 · ⌘ 点击新页签`}
+                              onClick={(e) => handleOpenSavedUrl(bm.url, e.metaKey || e.ctrlKey)}
+                            >
+                              <span className="eb-group-row-copy">
+                                <span className="eb-group-row-title">{bm.title}</span>
+                                <span className="eb-group-row-meta">{displayBrowserHost(bm.url) || bm.url}</span>
+                              </span>
+                              <div className="eb-lib-row-actions">
+                                <button
+                                  type="button"
+                                  className="eb-group-row-close"
+                                  title="添加到起始页「常用网站」"
+                                  aria-label={`将 ${bm.title} 添加到常用网站`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    addQuickSiteItem(bm.url, bm.title);
+                                  }}
+                                >
+                                  +
+                                </button>
+                                <button
+                                  type="button"
+                                  className="eb-group-row-close"
+                                  title="删除书签"
+                                  aria-label={`删除书签 ${bm.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    removeBookmarkById(bm.id);
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
+              )}
+
+              {drawerTab === "history" && (
+                <div className="eb-drawer-lib">
+                  <div className="eb-drawer-tools">
+                    <input
+                      type="text"
+                      className="eb-drawer-search"
+                      value={historyQuery}
+                      placeholder="搜索历史标题或网址…"
+                      onChange={(e) => setHistoryQuery(e.target.value)}
+                    />
+                    <div className="eb-drawer-tool-row">
+                      <button
+                        type="button"
+                        className="eb-drawer-mini-btn"
+                        data-tone="accent"
+                        onClick={() => setImportModalOpen(true)}
+                      >
+                        从 Chrome 导入
+                      </button>
+                      {library.history.length > 0 && (
+                        <button
+                          type="button"
+                          className="eb-drawer-mini-btn"
+                          onClick={() => clearBrowserHistory()}
+                        >
+                          清空历史
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {library.history.length === 0 ? (
+                    <div className="eb-drawer-empty-card">
+                      <p>暂无浏览历史</p>
+                      <button
+                        type="button"
+                        className="eb-drawer-empty-cta"
+                        onClick={() => setImportModalOpen(true)}
+                      >
+                        从 Chrome 导入历史记录
+                      </button>
+                    </div>
+                  ) : filteredHistory.length === 0 ? (
+                    <div className="eb-drawer-empty">未找到匹配的历史记录</div>
+                  ) : (
+                    <div className="eb-group-block">
+                      {filteredHistory.map((entry) => (
+                        <div
+                          key={entry.url}
+                          className="eb-group-row eb-lib-row"
+                          title={`${entry.title}\n${entry.url}\n点击打开 · ⌘ 点击新页签`}
+                          onClick={(e) => handleOpenSavedUrl(entry.url, e.metaKey || e.ctrlKey)}
+                        >
+                          <span className="eb-group-row-copy">
+                            <span className="eb-group-row-title">{entry.title}</span>
+                            <span className="eb-group-row-meta">
+                              {displayBrowserHost(entry.url) || entry.url}
+                              {entry.lastVisitAt > 0 ? ` · ${formatHistoryTime(entry.lastVisitAt)}` : ""}
+                              {entry.source === "chrome" ? " · Chrome" : ""}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            className="eb-group-row-close"
+                            title="移除此历史记录"
+                            aria-label={`移除历史 ${entry.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeHistoryEntryByUrl(entry.url);
+                            }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {drawerTab === "actions" && (
+                activeActions.length === 0 ? (
+                  <div className="eb-drawer-empty">当前页签暂无操作记录</div>
+                ) : (
+                  <div className="eb-log-list">
+                    {activeActions.map((item) => (
+                      <div key={item.id} className="eb-log-row" data-ok={item.ok ? "true" : "false"}>
+                        <span className="eb-log-time">{formatClock(item.at)}</span>
+                        <span className="eb-log-text">
+                          {item.summary}
+                          {item.error ? ` · ${item.error}` : ""}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )
               )}
             </div>
           </aside>
         )}
       </div>
+
+      <BrowserChromeImportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        activeTabHasLivePage={activeTabHasLivePage}
+        onReloadActiveTab={() => {
+          void handleNavigate("reload");
+        }}
+      />
     </div>
   );
 }
