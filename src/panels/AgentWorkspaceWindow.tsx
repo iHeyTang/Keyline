@@ -2030,6 +2030,38 @@ export function AgentWorkspaceWindow({
     setModal("schedule");
   };
 
+  const openScheduleFromPlaybook = (playbook: QuickAction, explicitProjectId?: string) => {
+    setEditingScheduleId(null);
+    setSchedPlaybookId(playbook.id);
+    setSchedTitle(playbook.title);
+    setSchedText(playbook.promptTemplate ?? "");
+    setSchedTiming(defaultScheduleDraftTiming());
+    const inheritedProjectId = explicitProjectId !== undefined
+      ? explicitProjectId
+      : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
+        && activeProjects.some((p) => p.id === taskProjectFilter))
+        ? taskProjectFilter
+        : "";
+    setSchedProjectId(inheritedProjectId);
+    const inheritedProject = inheritedProjectId ? activeProjects.find((p) => p.id === inheritedProjectId) : undefined;
+    const validPlaybookAgentId = playbook.agentId && activeAgents.some((a) => a.id === playbook.agentId)
+      ? playbook.agentId
+      : undefined;
+    setSchedAgentId(
+      validPlaybookAgentId
+      ?? inheritedProject?.defaultAgentId
+      ?? secretaryAgent?.id
+      ?? activeAgents[0]?.id
+      ?? "",
+    );
+    setSchedToolId("");
+    setSchedToolInputJson("");
+    setSchedNotifyBindingId("");
+    setSchedNotifyChatId("");
+    setSchedOnlyOnChange(false);
+    setModal("schedule");
+  };
+
   const openEditScheduleModal = (schedule: TaskSchedule) => {
     setEditingScheduleId(schedule.id);
     setSchedTitle(schedule.title);
@@ -3103,6 +3135,35 @@ export function AgentWorkspaceWindow({
                 .then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
             onScanWatcherNow={(watcherId) => handleScanWatcherNow(watcherId)}
+            onCreatePlaybook={(agentId) => {
+              setPlaybookEditorDraft({
+                ...(agentId ? { agentId } : {}),
+                defaultMode: "chat",
+                showInContext: true,
+              });
+            }}
+            onEditPlaybook={(playbook) => {
+              setPlaybookEditorDraft({
+                id: playbook.id,
+                title: playbook.title,
+                description: playbook.description,
+                slashSlug: playbook.slashSlug,
+                agentId: playbook.agentId,
+                defaultMode: playbook.defaultMode,
+                promptTemplate: playbook.promptTemplate,
+                showInContext: playbook.showInContext,
+              });
+            }}
+            onRunPlaybook={(playbook) => triggerPlaybook(playbook)}
+            onDeletePlaybook={async (playbookId) => {
+              try {
+                await workspaceRpc("quick_action_delete", { id: playbookId });
+                await loadBundle();
+              } catch (failure) {
+                setError(errorText(failure));
+              }
+            }}
+            onPlaybookToSchedule={(playbook, projectId) => openScheduleFromPlaybook(playbook, projectId)}
           />
         )}
 
