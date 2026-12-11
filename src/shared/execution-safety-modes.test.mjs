@@ -8,13 +8,13 @@ import {
   resolveSafetyModeEngineHint,
 } from "./execution-safety-modes.ts";
 
-test("all 5 execution safety modes have consistent Chinese labels and engine hints", () => {
+test("all 5 execution safety modes are ordered from lowest to highest autonomy with consistent labels", () => {
   assert.deepEqual(EXECUTION_SAFETY_MODE_ORDER, [
+    "readonly",
     "approve_high_risk",
     "workspace_write",
     "auto_approve",
     "full_auto",
-    "readonly",
   ]);
   for (const mode of EXECUTION_SAFETY_MODE_ORDER) {
     const meta = EXECUTION_SAFETY_MODE_META[mode];
