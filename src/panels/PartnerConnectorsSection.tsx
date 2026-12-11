@@ -93,6 +93,7 @@ interface ConnectorFormState {
   triageEnabled: boolean;
   notifyOnUrgency: "P0" | "P1";
   urgentKeywords: string;
+  syncApprovalsToOwnerDm: boolean;
   hasExistingSecret: boolean;
 }
 
@@ -346,6 +347,7 @@ function createEmptyForm(platform: ConnectorPlatform, agentName: string): Connec
     triageEnabled: true,
     notifyOnUrgency: "P0",
     urgentKeywords: "",
+    syncApprovalsToOwnerDm: true,
     hasExistingSecret: false,
   };
 }
@@ -398,6 +400,7 @@ function formFromRecord(record: PartnerConnectorRecord): ConnectorFormState {
     triageEnabled: binding.triagePolicy.enabled,
     notifyOnUrgency: binding.triagePolicy.notifyOnUrgency,
     urgentKeywords: (binding.triagePolicy.urgentKeywords ?? []).join(", "),
+    syncApprovalsToOwnerDm: binding.triagePolicy.syncApprovalsToOwnerDm ?? true,
     hasExistingSecret: Boolean(endpoint.hasSecret),
   };
 }
@@ -692,6 +695,7 @@ export function PartnerConnectorsSection({
         enabled: form.triageEnabled,
         notifyOnUrgency: form.notifyOnUrgency,
         urgentKeywords,
+        syncApprovalsToOwnerDm: form.syncApprovalsToOwnerDm,
       },
     };
   };
@@ -1764,6 +1768,20 @@ export function PartnerConnectorsSection({
                         />
                       </div>
                     )}
+                    {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom" || form.platform === "dingtalk") && (
+                      <div className="pp-set-row">
+                        <div className="pp-set-copy">
+                          <span className="pp-set-label">待拍板审批同步到老板私聊</span>
+                          <span className="pp-set-desc">
+                            有待审批或决策卡时自动推送到你的本人私聊，手机直接回复「批准」「驳回」或序号即可远程拍板
+                          </span>
+                        </div>
+                        <Switch
+                          checked={form.syncApprovalsToOwnerDm}
+                          onChange={(e) => setForm((prev) => ({ ...prev, syncApprovalsToOwnerDm: e.target.checked }))}
+                        />
+                      </div>
+                    )}
                   </>
                 )}
 
@@ -1993,6 +2011,20 @@ export function PartnerConnectorsSection({
                             <Switch
                               checked={form.typingReaction}
                               onChange={(e) => setForm((prev) => ({ ...prev, typingReaction: e.target.checked }))}
+                            />
+                          </div>
+                        )}
+                        {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom" || form.platform === "dingtalk") && (
+                          <div className="pp-set-row">
+                            <div className="pp-set-copy">
+                              <span className="pp-set-label">待拍板审批同步到老板私聊</span>
+                              <span className="pp-set-desc">
+                                有待审批或决策卡时自动推送到你的本人私聊，手机直接回复「批准」「驳回」或序号即可远程拍板
+                              </span>
+                            </div>
+                            <Switch
+                              checked={form.syncApprovalsToOwnerDm}
+                              onChange={(e) => setForm((prev) => ({ ...prev, syncApprovalsToOwnerDm: e.target.checked }))}
                             />
                           </div>
                         )}

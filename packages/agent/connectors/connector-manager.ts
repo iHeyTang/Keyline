@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { ApprovalRequest } from "../protocol.ts";
 import { ConnectorStore } from "./connector-store.ts";
+import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./media-utils.ts";
 import { platformDisplayName } from "./outbound-renderer.ts";
 import { dingtalkPlugin } from "./plugins/dingtalk-plugin.ts";
 import { feishuPlugin } from "./plugins/feishu-plugin.ts";
@@ -7,6 +9,12 @@ import { redditPlugin } from "./plugins/reddit-plugin.ts";
 import { wechatPlugin } from "./plugins/wechat-plugin.ts";
 import { webhookPlugin } from "./plugins/webhook-plugin.ts";
 import { wecomPlugin } from "./plugins/wecom-plugin.ts";
+import {
+  formatRemoteApprovalPrompt,
+  formatRemoteApprovalResolutionNotice,
+  parseOwnerApprovalReply,
+  type PendingRemoteApprovalRef,
+} from "./remote-approval.ts";
 import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts";
 import {
   MAX_HARD_GROUP_RELAY_HOPS,
@@ -22,9 +30,12 @@ import {
   type ConnectorTrustScope,
   type ConnectorVerifyResult,
   type DiscoveredExternalChat,
+  type DownloadedAttachment,
   type ExternalChannelLink,
   type ExternalEventRecord,
+  type InboundAttachment,
   type NormalizedInboundEvent,
+  type OutboundAttachment,
   type OutboundMessage,
   type OutboundTarget,
   type PartnerBinding,
@@ -57,6 +68,8 @@ export interface ConnectorTriggerPayload {
   recentGroupEvents?: ExternalEventRecord[];
   /** Optional explanation when woken via `smart_judge` group reply mode. */
   smartJudgeReason?: string;
+  /** Downloaded inbound media/file attachments from the external IM message. */
+  attachments?: DownloadedAttachment[];
 }
 
 export interface ConnectorGroupReplyJudgeRequest {
@@ -89,6 +102,7 @@ export interface ConnectorManagerDeps {
     alreadySentExternally?: boolean;
     replyMode?: ConnectorReplyMode;
     replyModeReason?: string;
+    attachments?: OutboundAttachment[];
   } | void>;
   /**
    * Called in `smart_judge` group reply mode for non-@ group messages to decide
@@ -102,6 +116,20 @@ export interface ConnectorManagerDeps {
     summary: string;
     detail: Record<string, unknown>;
   }) => Promise<void> | void;
+  /**
+   * Resolves a pending Keyline approval when the owner replies on their mobile IM DM.
+   */
+  onResolveApproval?: (
+    approvalId: string,
+    status: "approved" | "rejected",
+    note?: string,
+    chosenOptionId?: string,
+    source?: "desktop" | "mobile",
+  ) => Promise<ApprovalRequest | unknown> | ApprovalRequest | unknown;
+  /**
+   * Reads artifact bytes by artifactId when hydrating deferred outbound attachments (e.g. after approval).
+   */
+  readOutboundAttachmentBytes?: (artifactId: string) => Buffer | null;
   onNotifyUser?: (notice: {
     kind: "connector_status" | "connector_alert" | "connector_digest";
     agentId?: string;
@@ -120,6 +148,21 @@ interface RunningEndpoint {
   abort: AbortController;
   timer?: NodeJS.Timeout;
 }
+
+interface RemoteApprovalDelivery {
+  approvalId: string;
+  shortCode: string;
+  approval: ApprovalRequest;
+  endpointId: string;
+  platform: ConnectorPlatform;
+  externalChatId: string;
+  externalThreadId?: string;
+  replyContext?: Record<string, unknown>;
+  createdAt: number;
+}
+
+const REMOTE_APPROVAL_PLATFORMS = new Set<ConnectorPlatform>(["feishu", "wechat", "wecom", "dingtalk"]);
+const REMOTE_APPROVAL_TTL_MS = 48 * 60 * 60 * 1000;
 
 function formatReplyModeApprovalTag(mode?: ConnectorReplyMode): string {
   if (mode === "reply_in_thread") return "（话题回复）";
@@ -151,6 +194,8 @@ export class ConnectorManager {
   private readonly channelTriggerQueue = new Map<string, Promise<void>>();
   private readonly identityRetryAt = new Map<string, number>();
   private readonly chatTitleCache = new Map<string, { title?: string; checkedAt: number }>();
+  private readonly remoteApprovalsById = new Map<string, RemoteApprovalDelivery[]>();
+  private nextRemoteApprovalSeq = 1;
   private closed = false;
 
   constructor(deps: ConnectorManagerDeps) {
@@ -1114,6 +1159,18 @@ export class ConnectorManager {
       if (!inserted) continue;
       anyInserted = true;
 
+      // 7.5 Mobile IM Remote Approval interception (owner DM replies to pending decision cards)
+      if (effectiveSourceKind === "owner_dm") {
+        const handledAsApproval = await this.tryHandleOwnerApprovalReply(
+          { ...event, sourceKind: effectiveSourceKind },
+          channelLink,
+        );
+        if (handledAsApproval) {
+          this.store.markEventHandled(record.id);
+          continue;
+        }
+      }
+
       if (triage.shouldNotify && !relayContext) {
         this.deps.onNotifyUser?.({
           kind: "connector_alert",
@@ -1186,6 +1243,9 @@ export class ConnectorManager {
       await this.enqueueChannelTask(channelLink.channelId, async () => {
         try {
           if (this.closed) return;
+          const downloadedAttachments = event.attachments?.length
+            ? await this.downloadInboundAttachments(activeEndpoint, event.attachments)
+            : [];
           const outcome = await this.deps.onTriggerPartnerTurn({
             channelId: channelLink.channelId,
             agentId: binding.agentId,
@@ -1198,12 +1258,14 @@ export class ConnectorManager {
             sameGroupPeers,
             ...(recentGroupEvents.length > 0 ? { recentGroupEvents } : {}),
             ...(smartJudgeReason ? { smartJudgeReason } : {}),
+            ...(downloadedAttachments.length > 0 ? { attachments: downloadedAttachments } : {}),
           });
 
           this.store.markEventHandled(record.id);
 
-          const replyText = outcome?.replyText?.trim();
-          if (!replyText || outcome?.alreadySentExternally) return;
+          const replyText = outcome?.replyText?.trim() ?? "";
+          const outboundAttachments = (outcome?.attachments ?? []).slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE);
+          if ((!replyText && outboundAttachments.length === 0) || outcome?.alreadySentExternally) return;
 
           // Re-read binding so mid-turn outboundPolicy updates (e.g. approve_and_auto_send) take effect immediately
           const latestBinding = this.store.getBinding(binding.id) ?? binding;
@@ -1228,11 +1290,24 @@ export class ConnectorManager {
           const outboundReplyToMessageId = resolvedReplyMode === "new_topic" ? undefined : event.externalMessageId;
 
           if (needsApproval) {
+            const persistedAttachments = outboundAttachments.map((att) => ({
+              kind: att.kind,
+              name: att.name,
+              mime: att.mime,
+              ...(typeof att.sizeBytes === "number" ? { sizeBytes: att.sizeBytes } : {}),
+              ...(att.url ? { url: att.url } : {}),
+              ...(att.artifactId
+                ? { artifactId: att.artifactId }
+                : (att.base64 ? { base64: att.base64 } : {})),
+            }));
+            const approvalSummary = replyText
+              ? replyText.slice(0, 500)
+              : `发送 ${outboundAttachments.length} 个附件：${outboundAttachments.map((a) => a.name).join("、")}`.slice(0, 500);
             await this.deps.onRequestExternalSendApproval({
               channelId: channelLink.channelId,
               agentId: latestBinding.agentId,
               title: `确认发送${platformDisplayName(event.platform)}回复${effectiveSourceKind === "group" ? formatReplyModeApprovalTag(resolvedReplyMode) : ""}：${channelLink.externalTitle}`,
-              summary: replyText.slice(0, 500),
+              summary: approvalSummary,
               detail: {
                 endpointId: activeEndpoint.id,
                 bindingId: latestBinding.id,
@@ -1246,6 +1321,7 @@ export class ConnectorManager {
                 sourceKind: effectiveSourceKind,
                 replyContext: event.replyContext ?? {},
                 text: replyText,
+                ...(persistedAttachments.length > 0 ? { attachments: persistedAttachments } : {}),
                 eventRecordId: record.id,
               },
             });
@@ -1261,7 +1337,11 @@ export class ConnectorManager {
                   sourceKind: effectiveSourceKind,
                   replyContext: event.replyContext,
                 },
-                { text: replyText, format: "markdown" },
+                {
+                  text: replyText,
+                  format: "markdown",
+                  ...(outboundAttachments.length > 0 ? { attachments: outboundAttachments } : {}),
+                },
               );
             } catch (err) {
               const errMsg = err instanceof Error ? err.message : String(err);
@@ -1297,6 +1377,278 @@ export class ConnectorManager {
     }
 
     return anyInserted;
+  }
+
+  private async downloadInboundAttachments(
+    endpoint: PlatformEndpoint,
+    attachments: readonly InboundAttachment[],
+  ): Promise<DownloadedAttachment[]> {
+    const plugin = this.plugins.get(endpoint.platform);
+    if (!plugin?.downloadAttachment || attachments.length === 0) return [];
+    const results: DownloadedAttachment[] = [];
+    let totalBytes = 0;
+    try {
+      const ctx = await this.buildPluginContext(endpoint);
+      for (const att of attachments.slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE)) {
+        if (this.closed) break;
+        try {
+          const downloaded = await plugin.downloadAttachment(ctx, att);
+          if (!downloaded || !downloaded.base64 || downloaded.sizeBytes <= 0) continue;
+          if (downloaded.sizeBytes > MAX_CONNECTOR_MEDIA_BYTES) continue;
+          if (totalBytes + downloaded.sizeBytes > 16 * 1024 * 1024) continue;
+          totalBytes += downloaded.sizeBytes;
+          results.push(downloaded);
+        } catch {
+          // Graceful fallback: skip individual unreadable attachment
+        }
+      }
+    } catch {
+      // Non-fatal: continue turn with text alone
+    }
+    return results;
+  }
+
+  private pruneStaleRemoteApprovals(now = Date.now()) {
+    for (const [approvalId, deliveries] of this.remoteApprovalsById.entries()) {
+      const active = deliveries.filter((d) => now - d.createdAt < REMOTE_APPROVAL_TTL_MS);
+      if (active.length === 0) {
+        this.remoteApprovalsById.delete(approvalId);
+      } else if (active.length !== deliveries.length) {
+        this.remoteApprovalsById.set(approvalId, active);
+      }
+    }
+  }
+
+  private buildProactiveReplyContext(
+    platform: ConnectorPlatform,
+    metadata?: Record<string, unknown>,
+  ): Record<string, unknown> | undefined {
+    if (!metadata || typeof metadata !== "object") return undefined;
+    const copy = { ...metadata };
+    if (platform === "wecom") {
+      // Proactive owner pushes must use aibot_send_msg instead of a potentially expired passive callback req_id
+      delete copy.wecomReqId;
+    }
+    return Object.keys(copy).length > 0 ? copy : undefined;
+  }
+
+  private listPendingRemoteApprovalsForChat(
+    endpointId: string,
+    externalChatId: string,
+  ): PendingRemoteApprovalRef[] {
+    this.pruneStaleRemoteApprovals();
+    const pending: PendingRemoteApprovalRef[] = [];
+    for (const deliveries of this.remoteApprovalsById.values()) {
+      const matched = deliveries.find(
+        (d) => d.endpointId === endpointId && d.externalChatId === externalChatId,
+      );
+      if (matched) {
+        pending.push({ shortCode: matched.shortCode, approval: matched.approval });
+      }
+    }
+    pending.sort((a, b) => (a.approval.createdAt ?? 0) - (b.approval.createdAt ?? 0));
+    return pending;
+  }
+
+  private resolveOwnerDmTargetsForApproval(approval: ApprovalRequest): Array<{
+    endpoint: PlatformEndpoint;
+    link: ExternalChannelLink;
+  }> {
+    const connectors = this.store.listPartnerConnectors();
+    const approvalOrgId = this.deps.getAgentOrgId(approval.agentId);
+
+    const eligible: Array<{
+      binding: PartnerBinding;
+      endpoint: PlatformEndpoint;
+      link: ExternalChannelLink;
+    }> = [];
+
+    for (const rec of connectors) {
+      if (!rec.binding.enabled) continue;
+      if (!REMOTE_APPROVAL_PLATFORMS.has(rec.endpoint.platform)) continue;
+      if (rec.binding.triagePolicy?.syncApprovalsToOwnerDm === false) continue;
+
+      const endpointLinks = this.store.listChannelLinksForEndpoint(rec.endpoint.id);
+      const ownerLink = endpointLinks.find(
+        (l) => l.sourceKind === "owner_dm" && l.agentId === rec.binding.agentId,
+      ) ?? endpointLinks.find((l) => l.sourceKind === "owner_dm");
+      if (!ownerLink) continue;
+
+      eligible.push({ binding: rec.binding, endpoint: rec.endpoint, link: ownerLink });
+    }
+
+    if (eligible.length === 0) return [];
+
+    // Prefer exact matching agentId; fall back to any active owner_dm link in the same org
+    let selected = eligible.filter((item) => item.binding.agentId === approval.agentId);
+    if (selected.length === 0) {
+      selected = approvalOrgId
+        ? eligible.filter((item) => this.deps.getAgentOrgId(item.binding.agentId) === approvalOrgId)
+        : eligible;
+      if (selected.length === 0) selected = eligible;
+    }
+
+    const dedup = new Map<string, { endpoint: PlatformEndpoint; link: ExternalChannelLink }>();
+    for (const item of selected) {
+      const key = `${item.endpoint.id}::${item.link.externalChatId}`;
+      if (!dedup.has(key)) {
+        dedup.set(key, { endpoint: item.endpoint, link: item.link });
+      }
+    }
+    return [...dedup.values()];
+  }
+
+  /**
+   * Pushes a pending Keyline approval / Boss Decision Card directly to the owner's active
+   * mobile IM 1:1 DM(s) so the owner can approve/reject remotely from their phone.
+   */
+  async notifyApprovalCreated(approval: ApprovalRequest): Promise<void> {
+    if (this.closed || approval.status !== "pending") return;
+    if (this.remoteApprovalsById.has(approval.id)) return;
+    this.pruneStaleRemoteApprovals();
+
+    const targets = this.resolveOwnerDmTargetsForApproval(approval);
+    if (targets.length === 0) return;
+
+    const shortCode = `#A${this.nextRemoteApprovalSeq++}`;
+    const agentName = this.deps.getAgentName(approval.agentId);
+    const createdAt = Date.now();
+    const pendingItems = targets.map(({ endpoint, link }) => {
+      const existingCount = this.listPendingRemoteApprovalsForChat(endpoint.id, link.externalChatId).length;
+      const replyContext = this.buildProactiveReplyContext(endpoint.platform, link.metadata);
+      const delivery: RemoteApprovalDelivery = {
+        approvalId: approval.id,
+        shortCode,
+        approval,
+        endpointId: endpoint.id,
+        platform: endpoint.platform,
+        externalChatId: link.externalChatId,
+        ...(link.externalThreadId ? { externalThreadId: link.externalThreadId } : {}),
+        ...(replyContext ? { replyContext } : {}),
+        createdAt,
+      };
+      return { endpoint, link, replyContext, delivery, totalPendingCount: existingCount + 1 };
+    });
+
+    const deliveries = pendingItems.map((item) => item.delivery);
+    this.remoteApprovalsById.set(approval.id, deliveries);
+
+    for (const { endpoint, link, replyContext, delivery, totalPendingCount } of pendingItems) {
+      const promptText = formatRemoteApprovalPrompt({
+        shortCode,
+        approval,
+        agentName,
+        totalPendingCount,
+      });
+
+      try {
+        await this.sendViaEndpoint(
+          endpoint.id,
+          {
+            externalChatId: link.externalChatId,
+            ...(link.externalThreadId ? { externalThreadId: link.externalThreadId } : {}),
+            sourceKind: "owner_dm",
+            ...(replyContext ? { replyContext } : {}),
+          },
+          { text: promptText, format: "markdown" },
+        );
+      } catch (err) {
+        const idx = deliveries.indexOf(delivery);
+        if (idx >= 0) deliveries.splice(idx, 1);
+        console.warn(`[connectors] remote approval push failed (${endpoint.id}):`, err);
+      }
+    }
+
+    if (deliveries.length === 0) {
+      this.remoteApprovalsById.delete(approval.id);
+    }
+  }
+
+  /**
+   * Cleans up pending remote approval state and sends a concise status sync confirmation back
+   * to the owner's IM DM(s) where the approval card was originally pushed.
+   */
+  async notifyApprovalResolved(
+    approval: ApprovalRequest,
+    source: "desktop" | "mobile" = "desktop",
+  ): Promise<void> {
+    const deliveries = this.remoteApprovalsById.get(approval.id);
+    if (!deliveries || deliveries.length === 0) return;
+    // Remove synchronously before any await so concurrent notifications never duplicate
+    this.remoteApprovalsById.delete(approval.id);
+
+    if (this.closed || approval.status === "expired") return;
+
+    const chosenLabel = approval.options?.find((o) => o.id === approval.chosenOptionId)?.label;
+    for (const delivery of deliveries) {
+      const latestLink = this.store.findChannelLinkByExternal(
+        delivery.endpointId,
+        delivery.externalChatId,
+        delivery.externalThreadId ?? "",
+      );
+      const replyContext = this.buildProactiveReplyContext(
+        delivery.platform,
+        latestLink?.metadata ?? delivery.replyContext,
+      );
+      const noticeText = formatRemoteApprovalResolutionNotice({
+        shortCode: delivery.shortCode,
+        approval,
+        source,
+        chosenLabel,
+      });
+      try {
+        await this.sendViaEndpoint(
+          delivery.endpointId,
+          {
+            externalChatId: delivery.externalChatId,
+            ...(delivery.externalThreadId ? { externalThreadId: delivery.externalThreadId } : {}),
+            sourceKind: "owner_dm",
+            ...(replyContext ? { replyContext } : {}),
+          },
+          { text: noticeText, format: "markdown" },
+        );
+      } catch (err) {
+        console.warn(`[connectors] remote approval sync notice failed (${delivery.endpointId}):`, err);
+      }
+    }
+  }
+
+  private async tryHandleOwnerApprovalReply(
+    event: NormalizedInboundEvent,
+    channelLink: ExternalChannelLink,
+  ): Promise<boolean> {
+    if (channelLink.sourceKind !== "owner_dm" || !this.deps.onResolveApproval) return false;
+    const pending = this.listPendingRemoteApprovalsForChat(channelLink.endpointId, channelLink.externalChatId);
+    if (pending.length === 0) return false;
+    // Do not hijack messages carrying media attachments unless an explicit approval code was prefixed
+    if (event.attachments?.length && !/^\s*[#＃]?A?\d+[\s:：,，、\-]/i.test(event.text)) {
+      return false;
+    }
+    const match = parseOwnerApprovalReply(event.text, pending);
+    if (!match) return false;
+
+    try {
+      const result = await this.deps.onResolveApproval(
+        match.approvalId,
+        match.status,
+        match.note,
+        match.chosenOptionId,
+        "mobile",
+      );
+      if (this.remoteApprovalsById.has(match.approvalId)) {
+        if (result && typeof result === "object" && "id" in result && "status" in result) {
+          await this.notifyApprovalResolved(result as ApprovalRequest, "mobile");
+        } else {
+          this.remoteApprovalsById.delete(match.approvalId);
+        }
+      }
+      return true;
+    } catch (err) {
+      // Already resolved/expired or invalid state: clean stale entry and avoid triggering a spurious turn
+      this.remoteApprovalsById.delete(match.approvalId);
+      console.warn(`[connectors] mobile approval resolution failed (${match.approvalId}):`, err);
+      return true;
+    }
   }
 
   private async startTypingIndicator(
@@ -1578,6 +1930,44 @@ export class ConnectorManager {
     };
   }
 
+  private hydrateOutboundAttachmentsFromDetail(rawAttachments: unknown): OutboundAttachment[] {
+    if (!Array.isArray(rawAttachments)) return [];
+    const hydrated: OutboundAttachment[] = [];
+    for (const item of rawAttachments.slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE)) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "attachment";
+      const mime = typeof rec.mime === "string" && rec.mime.trim() ? rec.mime.trim() : "application/octet-stream";
+      const kind: "image" | "file" = rec.kind === "image" || /^image\//i.test(mime) ? "image" : "file";
+      const artifactId = typeof rec.artifactId === "string" && rec.artifactId.trim() ? rec.artifactId.trim() : undefined;
+      const url = typeof rec.url === "string" && rec.url.trim() ? rec.url.trim() : undefined;
+      let base64 = typeof rec.base64 === "string" && rec.base64.trim() ? rec.base64.trim() : undefined;
+      let sizeBytes = typeof rec.sizeBytes === "number" && Number.isFinite(rec.sizeBytes) ? rec.sizeBytes : undefined;
+
+      if (!base64 && artifactId && this.deps.readOutboundAttachmentBytes) {
+        try {
+          const buf = this.deps.readOutboundAttachmentBytes(artifactId);
+          if (buf && buf.byteLength > 0 && buf.byteLength <= MAX_CONNECTOR_MEDIA_BYTES) {
+            base64 = buf.toString("base64");
+            sizeBytes = buf.byteLength;
+          }
+        } catch {
+          // Skip unreadable bytes; keep metadata/url fallback
+        }
+      }
+      hydrated.push({
+        kind,
+        name,
+        mime,
+        ...(base64 ? { base64 } : {}),
+        ...(url ? { url } : {}),
+        ...(sizeBytes ? { sizeBytes } : {}),
+        ...(artifactId ? { artifactId } : {}),
+      });
+    }
+    return hydrated;
+  }
+
   async handleApprovedExternalSend(
     detail: Record<string, unknown>,
     overrideText?: string,
@@ -1586,7 +1976,8 @@ export class ConnectorManager {
     const endpointId = String(detail.endpointId ?? "");
     const externalChatId = String(detail.externalChatId ?? "");
     const text = (overrideText?.trim() || String(detail.text ?? "")).trim();
-    if (!endpointId || !externalChatId || !text) {
+    const attachments = this.hydrateOutboundAttachmentsFromDetail(detail.attachments);
+    if (!endpointId || !externalChatId || (!text && attachments.length === 0)) {
       throw new Error("审批单缺少目标连接或发送内容。");
     }
     const replyMode = normalizeReplyMode(detail.replyMode);
@@ -1604,7 +1995,11 @@ export class ConnectorManager {
           ? { replyContext: detail.replyContext as Record<string, unknown> }
           : {}),
       },
-      { text, format: "markdown" },
+      {
+        text,
+        format: "markdown",
+        ...(attachments.length > 0 ? { attachments } : {}),
+      },
     );
     if (typeof detail.eventRecordId === "string") {
       this.store.markEventHandled(detail.eventRecordId);

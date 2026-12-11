@@ -1,9 +1,20 @@
 import { randomUUID } from "node:crypto";
+import {
+  MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE,
+  MAX_CONNECTOR_MEDIA_BYTES,
+  defaultAttachmentName,
+  detectMimeFromBuffer,
+  formatOutboundAttachmentFallback,
+  isSafeHttpUrl,
+  readBoundedResponseBuffer,
+} from "../media-utils.ts";
 import { renderWeComPayloads } from "../outbound-renderer.ts";
 import type {
   ConnectorPlugin,
   ConnectorPluginContext,
   ConnectorVerifyResult,
+  DownloadedAttachment,
+  InboundAttachment,
   NormalizedInboundEvent,
   OutboundMessage,
   OutboundTarget,
@@ -110,6 +121,63 @@ function extractWeComBodyText(body: Record<string, unknown>): string {
   return parts.join("\n").trim();
 }
 
+function extractWeComAttachments(body: Record<string, unknown>, msgId: string): InboundAttachment[] {
+  const attachments: InboundAttachment[] = [];
+  const msgtype = String(body.msgtype ?? "text").trim().toLowerCase();
+
+  const pushImageObj = (imgObj: unknown) => {
+    if (!imgObj || typeof imgObj !== "object") return;
+    const rec = imgObj as { url?: unknown; picurl?: unknown; aeskey?: unknown };
+    const url = typeof rec.url === "string" && rec.url.trim()
+      ? rec.url.trim()
+      : (typeof rec.picurl === "string" ? rec.picurl.trim() : "");
+    const aesKey = typeof rec.aeskey === "string" ? rec.aeskey.trim() : "";
+    if (!url) return;
+    attachments.push({
+      kind: "image",
+      name: "wecom-image.jpg",
+      mime: "image/jpeg",
+      downloadUrl: url,
+      ...(aesKey ? { aesKey } : {}),
+      messageId: msgId,
+    });
+  };
+
+  const pushFileObj = (fileObj: unknown) => {
+    if (!fileObj || typeof fileObj !== "object") return;
+    const rec = fileObj as { url?: unknown; filename?: unknown; name?: unknown; aeskey?: unknown };
+    const url = typeof rec.url === "string" ? rec.url.trim() : "";
+    const name = (typeof rec.filename === "string" && rec.filename.trim()
+      ? rec.filename.trim()
+      : (typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "wecom-file"));
+    const aesKey = typeof rec.aeskey === "string" ? rec.aeskey.trim() : "";
+    if (!url) return;
+    attachments.push({
+      kind: "file",
+      name,
+      downloadUrl: url,
+      ...(aesKey ? { aesKey } : {}),
+      messageId: msgId,
+    });
+  };
+
+  if (msgtype === "image") {
+    pushImageObj(body.image);
+  } else if (msgtype === "file") {
+    pushFileObj(body.file);
+  } else if (msgtype === "mixed") {
+    const items = (body.mixed as { msg_item?: Array<Record<string, unknown>> } | undefined)?.msg_item;
+    if (Array.isArray(items)) {
+      for (const item of items) {
+        const itemType = String(item.msgtype ?? "").trim().toLowerCase();
+        if (itemType === "image") pushImageObj(item.image);
+        else if (itemType === "file") pushFileObj(item.file);
+      }
+    }
+  }
+  return attachments;
+}
+
 export function parseWeComBotCallback(
   endpointId: string,
   frame: WeComWsFrame,
@@ -129,7 +197,8 @@ export function parseWeComBotCallback(
   if (!chatId) return null;
 
   const rawText = extractWeComBodyText(body);
-  if (!rawText) return null;
+  const attachments = extractWeComAttachments(body, msgId);
+  if (!rawText && attachments.length === 0) return null;
 
   // Strip leading @BotName prefix in group messages when present
   const cleanText = isGroup ? rawText.replace(/^@[^\s\u2005]+[\s\u2005]+/, "").trim() || rawText : rawText;
@@ -155,7 +224,8 @@ export function parseWeComBotCallback(
     ...(fromUserId ? { senderOpenId: fromUserId, senderCanonicalId: fromUserId, senderUserId: fromUserId } : {}),
     ...(fromName ? { senderName: fromName } : {}),
     senderType: "user",
-    text: cleanText,
+    text: cleanText || "[附件]",
+    ...(attachments.length > 0 ? { attachments } : {}),
     rawContent: body,
     mentions: [],
     // WeCom AI Bot pushes 1:1 messages and @-bot group messages via aibot_msg_callback
@@ -465,7 +535,11 @@ export const wecomPlugin: ConnectorPlugin = {
       throw new Error("企业微信长连接尚未建立，请先确认机器人处于已连接状态。");
     }
 
-    const chunks = renderWeComPayloads(message);
+    const attachmentNote = message.attachments?.length
+      ? formatOutboundAttachmentFallback(message.attachments.slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE))
+      : "";
+    const composedText = [message.text?.trim() ?? "", attachmentNote].filter(Boolean).join("\n\n");
+    const chunks = renderWeComPayloads({ ...message, text: composedText || message.text });
     const wecomReqId = typeof target.replyContext?.wecomReqId === "string"
       ? target.replyContext.wecomReqId.trim()
       : "";
@@ -521,6 +595,30 @@ export const wecomPlugin: ConnectorPlugin = {
       externalMessageId: lastMsgId || `wecom-out-${Date.now()}`,
       chunksSent: chunks.length,
     };
+  },
+
+  async downloadAttachment(
+    _ctx: ConnectorPluginContext,
+    attachment: InboundAttachment,
+  ): Promise<DownloadedAttachment | null> {
+    const url = attachment.downloadUrl?.trim();
+    if (!url || !isSafeHttpUrl(url)) return null;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+      if (!res.ok) return null;
+      const buf = await readBoundedResponseBuffer(res, MAX_CONNECTOR_MEDIA_BYTES);
+      if (buf.byteLength === 0) return null;
+      const mime = detectMimeFromBuffer(buf, attachment.name, res.headers.get("content-type") ?? undefined, attachment.mime);
+      const name = defaultAttachmentName(attachment.kind, mime, attachment.name);
+      return {
+        name,
+        mime,
+        base64: buf.toString("base64"),
+        sizeBytes: buf.byteLength,
+      };
+    } catch {
+      return null;
+    }
   },
 
   async beginTypingIndicator(
