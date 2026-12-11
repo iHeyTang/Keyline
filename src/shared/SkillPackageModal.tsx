@@ -14,6 +14,10 @@ import {
   collectAncestorDirPaths,
   type SkillFileTreeNode,
 } from "./skill-file-tree";
+import {
+  formatSkillUpstreamLabel,
+  resolveSkillUpstreamUrl,
+} from "./skill-upstream-url";
 import "./skill-package.css";
 
 export interface SkillPackageInfo {
@@ -144,6 +148,26 @@ function FileGlyph({ kind, name }: { kind: SkillPackageFile["kind"]; name: strin
   );
 }
 
+function ExternalLinkGlyph() {
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="skill-pkg-source-link-icon"
+      aria-hidden="true"
+    >
+      <path d="M6.2 3.8h6v6" />
+      <path d="M12 4 4.2 11.8" />
+    </svg>
+  );
+}
+
 interface SkillPackageModalProps {
   skill: SkillPackageInfo | null;
   busy?: boolean;
@@ -152,6 +176,7 @@ interface SkillPackageModalProps {
   onToggleEnabled?: (enabled: boolean) => void;
   onClose: () => void;
   onReveal?: (id: string) => void;
+  onOpenSource?: (url: string) => void;
   onCheckUpdate?: (id: string) => void;
   onSyncUpstream?: (id: string) => void;
   onRemove?: (skill: SkillPackageInfo) => void;
@@ -177,6 +202,7 @@ export function SkillPackageModal({
   onToggleEnabled,
   onClose,
   onReveal,
+  onOpenSource,
   onCheckUpdate,
   onSyncUpstream,
   onRemove,
@@ -298,17 +324,21 @@ export function SkillPackageModal({
 
   const canRenderMarkdown = selectedFile ? isMarkdownPath(selectedFile.relativePath) : true;
   const upstream = skill.upstream;
+  const upstreamUrl = resolveSkillUpstreamUrl(upstream);
+  const upstreamLabel = upstream ? formatSkillUpstreamLabel(upstream) : "";
   const sourceLabel = skill.source === "builtin" ? "内置技能" : "自定义技能";
   const resourceText = summarizeResourceText(skill.resourceSummary, skill.fileCount ?? files.length);
   const metaParts: string[] = [sourceLabel, skill.id];
   if (resourceText) metaParts.push(resourceText);
-  if (upstream) {
-    if (upstream.kind === "skillhub") {
-      metaParts.push(`来源 SkillHub${upstream.installedVersion ? ` · v${upstream.installedVersion}` : ""}`);
-    } else {
-      metaParts.push(`来源 ${upstream.repoSlug ?? upstream.repoUrl}`);
+
+  const handleOpenSource = () => {
+    if (!upstreamUrl) return;
+    if (onOpenSource) {
+      onOpenSource(upstreamUrl);
+      return;
     }
-  }
+    void invoke("agent_runtime_open_url", { url: upstreamUrl }).catch(() => {});
+  };
 
   const renderTreeNodes = (nodes: SkillFileTreeNode[], depth: number): ReactNode => nodes.map((node) => {
     if (node.type === "dir") {
@@ -408,9 +438,38 @@ export function SkillPackageModal({
       )}
     >
       <div className="skill-pkg-meta-line">
-        <span className="skill-pkg-meta-text" title={skill.packageDir ? `${metaParts.join(" · ")}\n${skill.packageDir}` : metaParts.join(" · ")}>
-          {metaParts.join(" · ")}
-        </span>
+        <div className="skill-pkg-meta-info">
+          <span className="skill-pkg-meta-text" title={skill.packageDir ? `${metaParts.join(" · ")}\n${skill.packageDir}` : metaParts.join(" · ")}>
+            {metaParts.join(" · ")}
+          </span>
+          {upstream && (
+            <>
+              <span className="skill-pkg-meta-sep" aria-hidden="true">·</span>
+              <span className="skill-pkg-meta-source">
+                <span className="skill-pkg-meta-source-prefix">来源</span>
+                {upstreamUrl ? (
+                  <button
+                    type="button"
+                    className="skill-pkg-source-link"
+                    onClick={handleOpenSource}
+                    title={`在浏览器中打开 ${upstreamUrl}`}
+                    aria-label={`在浏览器中打开来源 ${upstreamLabel}`}
+                  >
+                    <span className="skill-pkg-source-link-label">{upstreamLabel}</span>
+                    <ExternalLinkGlyph />
+                  </button>
+                ) : (
+                  <span className="skill-pkg-meta-source-static" title={upstream.repoUrl}>
+                    {upstreamLabel}
+                  </span>
+                )}
+                {upstream.kind === "skillhub" && upstream.installedVersion && (
+                  <span className="skill-pkg-meta-version">· v{upstream.installedVersion}</span>
+                )}
+              </span>
+            </>
+          )}
+        </div>
         <div className="skill-pkg-meta-actions">
           {upstream?.localModified && (
             <span className="skill-pkg-pill skill-pkg-pill-warn">本地已修改</span>
