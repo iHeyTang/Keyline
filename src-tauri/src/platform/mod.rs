@@ -61,6 +61,7 @@ pub struct SystemColors {
 #[serde(rename_all = "snake_case")]
 pub enum NativeNotificationDeliveryStatus {
     Delivered,
+    DeliveredToPet,
     BannersDisabled,
     DeliveredQuietly,
     Denied,

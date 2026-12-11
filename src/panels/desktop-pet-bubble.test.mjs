@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  dismissPetBubble,
+  enqueuePetBubble,
+  pruneResolvedApprovalBubbles,
+  resolveApprovalDisplayOptions,
+  resolvePetBubbleActionHint,
+  resolvePetBubbleAutoDismissMs,
+} from "./desktop-pet-bubble.ts";
+
+function makeBubble(overrides = {}) {
+  return {
+    id: "n-1",
+    title: "任务已完成",
+    body: "内容已交付",
+    tone: "ready",
+    kind: "task_done",
+    createdAt: 1000,
+    ...overrides,
+  };
+}
+
+test("enqueuePetBubble prioritizes sticky approvals ahead of routine notices and deduplicates by id", () => {
+  let queue = [];
+  queue = enqueuePetBubble(queue, makeBubble({ id: "done-1", kind: "task_done" }));
+  queue = enqueuePetBubble(queue, makeBubble({ id: "chat-1", kind: "chat" }));
+  assert.deepEqual(queue.map((b) => b.id), ["chat-1", "done-1"]);
+
+  // Sticky approval jumps immediately to front
+  queue = enqueuePetBubble(queue, makeBubble({
+    id: "live-approval:ap-1",
+    kind: "approval",
+    tone: "warn",
+    approvalId: "ap-1",
+  }));
+  assert.deepEqual(queue.map((b) => b.id), ["live-approval:ap-1", "chat-1", "done-1"]);
+
+  // Routine notice arriving while an approval is active stays queued behind the approval
+  queue = enqueuePetBubble(queue, makeBubble({ id: "done-2", kind: "task_done" }));
+  assert.deepEqual(queue.map((b) => b.id), ["live-approval:ap-1", "done-2", "chat-1", "done-1"]);
+
+  // Duplicate id replaces without duplicating
+  queue = enqueuePetBubble(queue, makeBubble({ id: "done-2", kind: "task_done", title: "更新后" }));
+  assert.equal(queue.filter((b) => b.id === "done-2").length, 1);
+  assert.equal(queue[1]?.title, "更新后");
+
+  // Dismiss advances cleanly
+  queue = dismissPetBubble(queue, "live-approval:ap-1");
+  assert.equal(queue[0]?.id, "done-2");
+});
+
+test("resolvePetBubbleAutoDismissMs keeps approvals/decisions sticky and auto-dismisses routine notices", () => {
+  assert.equal(resolvePetBubbleAutoDismissMs({ kind: "approval" }), null);
+  assert.equal(resolvePetBubbleAutoDismissMs({ kind: "decision" }), null);
+  assert.ok((resolvePetBubbleAutoDismissMs({ kind: "task_done" }) ?? 0) >= 5000);
+  assert.ok((resolvePetBubbleAutoDismissMs({ kind: "task_failed" }) ?? 0) >= 7000);
+  assert.ok((resolvePetBubbleAutoDismissMs({ kind: "test" }) ?? 0) >= 4000);
+  assert.equal(resolvePetBubbleActionHint({ kind: "task_done" }), "查看交付 →");
+  assert.equal(resolvePetBubbleActionHint({ kind: "task_failed" }), "查看原因 →");
+});
+
+test("pruneResolvedApprovalBubbles waits for hydration before evicting resolved approvals", () => {
+  const queue = [
+    makeBubble({ id: "live-approval:ap-new", kind: "approval", approvalId: "ap-new" }),
+    makeBubble({ id: "live-approval:ap-done", kind: "approval", approvalId: "ap-done" }),
+    makeBubble({ id: "done-1", kind: "task_done" }),
+  ];
+
+  // ap-new has not yet been seen in bundle (still loading) -> must stay!
+  // ap-done was previously seen and is now gone from liveApprovalIds -> must prune!
+  const pruned = pruneResolvedApprovalBubbles(
+    queue,
+    new Set(["ap-other"]),
+    new Set(["ap-done"]),
+  );
+  assert.deepEqual(pruned.map((b) => b.id), ["live-approval:ap-new", "done-1"]);
+});
+
+test("resolveApprovalDisplayOptions enriches external_send approvals with approve_and_auto_send", () => {
+  const opts = resolveApprovalDisplayOptions({
+    id: "ap-ext",
+    agentId: "ag-1",
+    title: "发送外部消息",
+    summary: "向群聊回复",
+    status: "pending",
+    actionKind: "external_send",
+    detail: { endpointId: "ep-1", externalChatId: "oc_123" },
+    options: [
+      { id: "approve", label: "批准发送", tone: "primary" },
+      { id: "reject", label: "拒绝", tone: "destructive" },
+    ],
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  assert.deepEqual(opts.map((o) => o.id), ["approve", "approve_and_auto_send", "reject"]);
+});
+
+test("DesktopPetWindow wires bubble mode, desktop-pet-notify listener, and frosted card CSS", () => {
+  const source = readFileSync(join(import.meta.dirname, "DesktopPetWindow.tsx"), "utf8");
+  assert.match(source, /listen<DesktopPetNotificationPayload>\("desktop-pet-notify"/);
+  assert.match(source, /className="dp-bubble-card"/);
+  assert.match(source, /mode:\s*petWindowMode/);
+
+  const css = readFileSync(join(import.meta.dirname, "desktop-pet.css"), "utf8");
+  assert.match(css, /\.dp-bubble-card\s*\{/);
+  assert.match(css, /\.dp-bubble-timer-bar\s*\{/);
+});

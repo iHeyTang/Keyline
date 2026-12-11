@@ -12,6 +12,16 @@ test("formatNotificationTestReport maps delivered report to clean notice without
   assert.equal(feedback.notice, "已送达系统通知");
   assert.equal(feedback.error, undefined);
   assert.equal(feedback.permissionDenied, undefined);
+
+  const petFeedback = formatNotificationTestReport({
+    status: "delivered_to_pet",
+    alertStyle: "pet_bubble",
+    displayMirrored: false,
+    detail: null,
+  });
+  assert.equal(petFeedback.notice, "已在桌面宠物弹出测试提醒");
+  assert.equal(petFeedback.error, undefined);
+  assert.equal(petFeedback.permissionDenied, undefined);
 });
 
 test("formatNotificationTestReport surfaces banners_disabled guidance", () => {

@@ -362,6 +362,7 @@ export function resolvePartnerMofliConfig(
 export interface DesktopPetSettingsRecord {
   name: string;
   showOnStartup: boolean;
+  bubbleNotifications?: boolean;
   mofli?: AgentMofliConfig | null;
 }
 

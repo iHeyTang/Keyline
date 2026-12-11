@@ -29,6 +29,7 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
   const [settings, setSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
     showOnStartup: false,
+    bubbleNotifications: true,
     mofli: undefined,
   });
   const [nameInput, setNameInput] = useState("Keyline");
@@ -121,6 +122,7 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
         settings: {
           name: next.name.trim() || "Keyline",
           showOnStartup: next.showOnStartup,
+          bubbleNotifications: next.bubbleNotifications !== false,
           ...(next.mofli ? { mofli: next.mofli } : {}),
         },
       });
@@ -203,8 +205,29 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
 
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
+              <label className="pp-set-label" htmlFor="desktop-pet-bubble-notifications">桌宠优先弹出提醒气泡</label>
+              <SettingsInfoTip content="桌宠显示时，任务交付、待拍板审批与紧急消息优先从桌宠上方弹出气泡提示，不重复刷系统横幅；桌宠隐藏或关闭此项时自动回退系统通知。" />
+            </div>
+            <div className="pp-set-control">
+              <Switch
+                id="desktop-pet-bubble-notifications"
+                checked={settings.bubbleNotifications !== false}
+                aria-label="桌宠优先弹出提醒气泡"
+                onChange={(e) => {
+                  const nextVal = e.target.checked;
+                  void persist(
+                    { ...settings, bubbleNotifications: nextVal },
+                    nextVal ? "已开启桌宠提醒气泡" : "已改为仅走系统通知",
+                  );
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="pp-set-row">
+            <div className="pp-set-label-wrap">
               <label className="pp-set-label" htmlFor="desktop-notifications-enabled">系统通知提醒</label>
-              <SettingsInfoTip content="任务交付完成、出现待拍板审批或收到紧急外部消息时，在后台发送系统横幅通知，点击可直达对应界面。" />
+              <SettingsInfoTip content="桌宠未显示或关闭桌宠气泡时，通过系统横幅送达提醒，点击可直达对应界面。" />
             </div>
             <div className="pp-set-control" style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
               {caps.nativeNotifications ? (
@@ -212,7 +235,7 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
                   <Button
                     variant="glass"
                     size="small"
-                    disabled={!notificationsEnabled || testingNotify}
+                    disabled={(!notificationsEnabled && !(visible && settings.bubbleNotifications !== false)) || testingNotify}
                     onClick={() => {
                       setTestingNotify(true);
                       setError("");
