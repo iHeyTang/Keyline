@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import type { BrowserTabSnapshot, BrowserTakeoverReason } from "../../packages/agent/protocol.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import feishuLogoUrl from "./assets/connectors/feishu.svg";
 
 export interface QuickSiteItem {
   id: string;
@@ -154,11 +155,15 @@ function SiteBrandGlyph({ site }: { site: QuickSiteItem }) {
       );
     case "feishu":
       return (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M4.5 5.2 14.8 9.8l-3.3 4.3-7-5.8V5.2Z" fill="#00d6b9" />
-          <path d="M4.5 11.4 11.5 14.1l8-3.8-7.8 9.2a2.2 2.2 0 0 1-3.1.2l-4.1-3.4v-4.9Z" fill="#3370ff" />
-          <path d="M11.5 14.1 19.5 10.3l-4.7-.5-3.3 4.3Z" fill="#1456f0" />
-        </svg>
+        <img
+          src={feishuLogoUrl}
+          alt=""
+          width={21}
+          height={21}
+          draggable={false}
+          aria-hidden="true"
+          style={{ display: "block" }}
+        />
       );
     case "google":
       return (
