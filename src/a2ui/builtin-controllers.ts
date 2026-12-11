@@ -339,7 +339,6 @@ function buildClipboardSurface(
       id: "detail_image",
       type: "ImageView",
       src: { path: "/detail/imageSrc" },
-      maxHeight: 380,
       visible: { path: "/detail/isImage" },
     },
     {
@@ -588,7 +587,7 @@ function buildJsonSurface(state: {
     {
       id: "root",
       type: "Column",
-      gap: "sm",
+      gap: "md",
       grow: true,
       children: ["toolbar", "split"],
     },
@@ -812,7 +811,7 @@ function buildQrSurface(state: {
     {
       id: "root",
       type: "Column",
-      gap: "sm",
+      gap: "md",
       grow: true,
       children: ["mode_bar", "gen_split", "dec_split"],
     },
@@ -855,9 +854,7 @@ function buildQrSurface(state: {
     {
       id: "gen_right",
       type: "Column",
-      gap: "md",
-      align: "center",
-      justify: "center",
+      gap: "sm",
       grow: true,
       children: ["qr_error", "qr_image", "qr_actions"],
     },
@@ -916,7 +913,7 @@ function buildQrSurface(state: {
       type: "Column",
       gap: "sm",
       grow: true,
-      children: ["dec_drop", "dec_clip_btn"],
+      children: ["dec_drop", "dec_left_actions"],
     },
     {
       id: "dec_drop",
@@ -928,10 +925,16 @@ function buildQrSurface(state: {
       action: { name: "decode_image" },
     },
     {
+      id: "dec_left_actions",
+      type: "Row",
+      justify: "center",
+      children: ["dec_clip_btn"],
+    },
+    {
       id: "dec_clip_btn",
       type: "Button",
       label: "读取剪贴板图片",
-      variant: "text",
+      variant: "glass",
       size: "small",
       action: { name: "decode_latest_clipboard" },
     },
@@ -1171,7 +1174,7 @@ function buildDiffSurface(state: {
     {
       id: "root",
       type: "Column",
-      gap: "sm",
+      gap: "md",
       grow: true,
       children: ["toolbar", "inputs_only", "edit_split", "diff_full"],
     },

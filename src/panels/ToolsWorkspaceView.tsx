@@ -449,14 +449,6 @@ export function ToolsWorkspaceView({
                 <div className="tools-ws-group">
                   <div className="tools-ws-group-title">
                     <span>我的</span>
-                    <button
-                      type="button"
-                      className="tools-ws-group-add"
-                      title="交给伙伴新建微工具"
-                      onClick={onCreateMicroTool}
-                    >
-                      + 新建
-                    </button>
                   </div>
                   {customTools.length > 0 ? (
                     customTools.map((tool) => (

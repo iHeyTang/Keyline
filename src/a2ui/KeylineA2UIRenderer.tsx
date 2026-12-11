@@ -168,24 +168,35 @@ function A2UICodeBlockView({
     window.setTimeout(() => setCopied(false), 1400);
   };
 
+  const showHead = Boolean(title || meta);
+  const showFloatingCopy = Boolean(!showHead && copyable && code.trim().length > 0);
+
   return (
     <div className="a2ui-codeblock" data-grow={grow ? "true" : undefined}>
-      {(title || meta || copyable) && (
+      {showHead && (
         <div className="a2ui-codeblock-head">
           <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             {title && <span className="a2ui-codeblock-title">{title}</span>}
             {meta && <span className="a2ui-field-meta">{meta}</span>}
           </div>
-          {copyable && (
-            <Button variant="glass" size="small" disabled={!code} onClick={() => { void handleCopy(); }}>
+          {copyable && code.trim().length > 0 && (
+            <Button variant="text" size="small" onClick={() => { void handleCopy(); }}>
               {copied ? "已复制" : "复制"}
             </Button>
           )}
         </div>
       )}
+      {showFloatingCopy && (
+        <div className="a2ui-codeblock-floating-copy">
+          <Button variant="glass" size="small" onClick={() => { void handleCopy(); }}>
+            {copied ? "已复制" : "复制"}
+          </Button>
+        </div>
+      )}
       {code ? (
         <pre
           className="a2ui-codeblock-pre"
+          data-has-floating-copy={showFloatingCopy ? "true" : undefined}
           style={maxHeight ? { maxHeight } : undefined}
         >
           {language === "json" ? renderHighlightedJson(code) : code}
@@ -638,7 +649,6 @@ export function KeylineA2UIRenderer({
             style={style}
           >
             <div className="a2ui-split-pane">{renderNode(comp.leftId, nextVisited)}</div>
-            <div className="a2ui-split-divider" aria-hidden="true" />
             <div className="a2ui-split-pane">{renderNode(comp.rightId, nextVisited)}</div>
           </div>
         );
@@ -695,31 +705,33 @@ export function KeylineA2UIRenderer({
         const activeVal = String(resolveA2UIValue<string>(comp.value, dm) ?? "");
         const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
         return (
-          <SegmentedCapsule key={comp.id}>
-            {comp.options.map((opt) => (
-              <Button
-                key={opt.value}
-                variant="capsule"
-                size="small"
-                aria-pressed={activeVal === opt.value}
-                onClick={() => {
-                  const nextDm = boundPath ? setDataAtPath(dm, boundPath, opt.value) : dm;
-                  if (boundPath) {
-                    latestDataRef.current = nextDm;
-                    onDataChange(nextDm);
-                  }
-                  if (comp.action) {
-                    triggerAction(comp.id, comp.action, nextDm, { value: opt.value });
-                  }
-                }}
-              >
-                {opt.label}
-                {typeof opt.count === "number" && (
-                  <span className="a2ui-tab-count">{opt.count}</span>
-                )}
-              </Button>
-            ))}
-          </SegmentedCapsule>
+          <div key={comp.id} className="a2ui-tabs-wrap">
+            <SegmentedCapsule>
+              {comp.options.map((opt) => (
+                <Button
+                  key={opt.value}
+                  variant="capsule"
+                  size="small"
+                  aria-pressed={activeVal === opt.value}
+                  onClick={() => {
+                    const nextDm = boundPath ? setDataAtPath(dm, boundPath, opt.value) : dm;
+                    if (boundPath) {
+                      latestDataRef.current = nextDm;
+                      onDataChange(nextDm);
+                    }
+                    if (comp.action) {
+                      triggerAction(comp.id, comp.action, nextDm, { value: opt.value });
+                    }
+                  }}
+                >
+                  {opt.label}
+                  {typeof opt.count === "number" && (
+                    <span className="a2ui-tab-count">{opt.count}</span>
+                  )}
+                </Button>
+              ))}
+            </SegmentedCapsule>
+          </div>
         );
       }
 
@@ -861,7 +873,7 @@ export function KeylineA2UIRenderer({
                   className="a2ui-image-img"
                   src={src}
                   alt={comp.alt || "预览图片"}
-                  style={comp.maxHeight ? { maxHeight: comp.maxHeight } : { maxHeight: 340 }}
+                  style={comp.maxHeight ? { maxHeight: comp.maxHeight } : undefined}
                 />
               )
             ) : (
@@ -1002,7 +1014,7 @@ export function KeylineA2UIRenderer({
         const desc = resolveA2UIValue<string>(comp.description, dm);
         const actionLabel = resolveA2UIValue<string>(comp.actionLabel, dm);
         return (
-          <div key={comp.id} className="a2ui-empty">
+          <div key={comp.id} className="a2ui-empty" data-standalone="true">
             <div className="a2ui-empty-icon">{renderGlyph(comp.icon)}</div>
             <div className="a2ui-empty-title">{title}</div>
             {desc && <div className="a2ui-empty-desc">{desc}</div>}
