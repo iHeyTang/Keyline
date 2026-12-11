@@ -559,25 +559,21 @@ pub(crate) async fn browser_popup_bookmark_menu(
                 .map_err(|_| "书签菜单数据包含非法字符。".to_owned())?;
 
             let (tx, rx) = bounded::<Option<Value>>(1);
-            let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
-            if let Err(err) = workspace.with_webview(move |wv| unsafe {
-                keyline_browser_popup_bookmark_menu(
-                    wv.inner(),
-                    x,
-                    y,
-                    c_folder.as_ptr(),
-                    ctx,
-                    bookmark_menu_trampoline,
-                );
-            }) {
-                // Reclaim boxed sender if with_webview failed before handing ctx to ObjC.
-                unsafe {
-                    drop(Box::from_raw(
-                        ctx as *mut crossbeam_channel::Sender<Option<Value>>,
-                    ));
-                }
-                return Err(format!("无法弹出书签菜单：{err}"));
-            }
+            workspace
+                .with_webview(move |wv| {
+                    let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+                    unsafe {
+                        keyline_browser_popup_bookmark_menu(
+                            wv.inner(),
+                            x,
+                            y,
+                            c_folder.as_ptr(),
+                            ctx,
+                            bookmark_menu_trampoline,
+                        );
+                    }
+                })
+                .map_err(|err| format!("无法弹出书签菜单：{err}"))?;
 
             let selected = rx.recv().ok().flatten();
             let Some(val) = selected else {
