@@ -10,6 +10,8 @@ import { extractReadableSummary } from "./text-sanitize.ts";
 export interface OrchestratorCallbacks {
   onStateChange: (channelId: string) => void;
   scheduleTick: () => void;
+  onApprovalCreated?: (approval: ApprovalRequest) => void;
+  onApprovalResolved?: (approval: ApprovalRequest, meta?: { source?: "desktop" | "mobile" }) => void;
 }
 
 const DEFAULT_ESCALATION_OPTIONS: DecisionOption[] = [
@@ -41,6 +43,7 @@ export class TeamOrchestrator {
       });
     }
     this.callbacks.onStateChange(input.channelId);
+    this.callbacks.onApprovalCreated?.(approval);
     return new Promise<ApprovalDecisionResult>((resolve) => {
       const cleanup = () => {
         this.pendingApprovals.delete(approval.id);
@@ -48,7 +51,10 @@ export class TeamOrchestrator {
       };
       const onAbort = () => {
         cleanup();
-        try { this.store.workspace.resolveApproval(approval.id, "expired", "运行已取消。"); } catch { /* already decided */ }
+        try {
+          const expired = this.store.workspace.resolveApproval(approval.id, "expired", "运行已取消。");
+          this.callbacks.onApprovalResolved?.(expired, { source: "desktop" });
+        } catch { /* already decided */ }
         this.callbacks.onStateChange(input.channelId);
         resolve({ status: "rejected", note: "运行已取消。" });
       };
@@ -75,6 +81,7 @@ export class TeamOrchestrator {
     status: Exclude<ApprovalStatus, "pending">,
     note?: string,
     chosenOptionId?: string,
+    source: "desktop" | "mobile" = "desktop",
   ): ApprovalRequest {
     const resolved = this.store.workspace.resolveApproval(approvalId, status, note, Date.now(), chosenOptionId);
     const waiter = this.pendingApprovals.get(resolved.id);
@@ -109,6 +116,7 @@ export class TeamOrchestrator {
     }
 
     this.callbacks.onStateChange(resolved.channelId);
+    this.callbacks.onApprovalResolved?.(resolved, { source });
     return resolved;
   }
 
@@ -119,7 +127,8 @@ export class TeamOrchestrator {
     const at = Date.now();
     for (const ap of pending) {
       try {
-        this.store.workspace.resolveApproval(ap.id, "expired", "任务已停止。", at);
+        const expired = this.store.workspace.resolveApproval(ap.id, "expired", "任务已停止。", at);
+        this.callbacks.onApprovalResolved?.(expired, { source: "desktop" });
       } catch { /* already resolved */ }
       const waiter = this.pendingApprovals.get(ap.id);
       if (waiter) waiter.resolve({ status: "rejected", note: "任务已停止。" });
@@ -407,6 +416,7 @@ export class TeamOrchestrator {
     });
 
     this.callbacks.onStateChange(channelId);
+    this.callbacks.onApprovalCreated?.(approval);
     return approval;
   }
 

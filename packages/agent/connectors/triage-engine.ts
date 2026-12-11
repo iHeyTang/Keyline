@@ -29,7 +29,7 @@ export function triageInboundEvent(params: {
   const text = event.text.trim();
 
   // L0: Deterministic 0-token filters
-  if (!text) {
+  if (!text && !(event.attachments && event.attachments.length > 0)) {
     return { drop: true, level: "P3", reason: "空内容消息", shouldNotify: false };
   }
   if (scope.muteChatIds?.includes(event.externalChatId)) {

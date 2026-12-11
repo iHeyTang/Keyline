@@ -2,12 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { Button, CapsuleSelect, Switch, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
+import { extractPlaybookVariables, playbookSlashLabel } from "../../packages/agent/composer-commands.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
   AgentProfile, ApprovalRequest, DecisionOption, FolderWatcher,
   MatterPhase, MatterSummary, QuickAction, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
+import { filterPlaybooks } from "../shared/partner-presets";
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
 import { ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
@@ -396,6 +398,11 @@ export function TasksView({
   onToggleWatcher,
   onDeleteWatcher,
   onScanWatcherNow,
+  onCreatePlaybook,
+  onEditPlaybook,
+  onRunPlaybook,
+  onDeletePlaybook,
+  onPlaybookToSchedule,
 }: {
   matters: MatterSummary[];
   projects?: TaskProject[];
@@ -427,6 +434,11 @@ export function TasksView({
   onToggleWatcher?: (watcherId: string, enabled: boolean) => void;
   onDeleteWatcher?: (watcherId: string) => void;
   onScanWatcherNow?: (watcherId: string) => Promise<void> | void;
+  onCreatePlaybook?: (agentId?: string) => void;
+  onEditPlaybook?: (playbook: QuickAction) => void;
+  onRunPlaybook?: (playbook: QuickAction) => void;
+  onDeletePlaybook?: (playbookId: string) => Promise<void> | void;
+  onPlaybookToSchedule?: (playbook: QuickAction, projectId?: string) => void;
 }) {
   const [phaseFilter, setPhaseFilter] = useState<"all" | "active" | "completed" | "scheduled">("all");
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
@@ -439,6 +451,8 @@ export function TasksView({
   const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
   const [scanningWatcherId, setScanningWatcherId] = useState<string | null>(null);
+  const [confirmDeletePlaybookId, setConfirmDeletePlaybookId] = useState<string | null>(null);
+  const [deletingPlaybookId, setDeletingPlaybookId] = useState<string | null>(null);
   const [moveMenuMatterId, setMoveMenuMatterId] = useState<string | null>(null);
   const [draggingMatterId, setDraggingMatterId] = useState<string | null>(null);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
@@ -689,6 +703,14 @@ export function TasksView({
     });
   }, [watchers, effectiveProjectFilter, effectiveAgentFilter, normalizedQuery, projectsById, archivedProjectIds]);
 
+  const filteredPlaybooks = useMemo(
+    () => filterPlaybooks(playbooks, {
+      query: searchQuery,
+      agentId: effectiveAgentFilter,
+    }),
+    [playbooks, searchQuery, effectiveAgentFilter],
+  );
+
   const playbooksById = useMemo(() => new Map(playbooks.map((p) => [p.id, p])), [playbooks]);
   const connectorsByBindingId = useMemo(
     () => new Map(connectors.map((c) => [c.binding.id, c])),
@@ -783,6 +805,9 @@ export function TasksView({
             {selectedProject && onEditProject && (
               <Button variant="glass" onClick={() => onEditProject(selectedProject)}>项目设置</Button>
             )}
+            {onCreatePlaybook && (
+              <Button variant="glass" onClick={() => onCreatePlaybook(activeFilterAgent?.id)}>+ 新建流程</Button>
+            )}
             {onCreateWatcher && (
               <Button variant="glass" onClick={() => onCreateWatcher(activeProjectIdForCreate)}>+ 文件夹监听</Button>
             )}
@@ -823,8 +848,8 @@ export function TasksView({
               <input
                 type="text"
                 value={searchQuery}
-                aria-label="搜索任务或项目"
-                placeholder="搜索任务或项目…"
+                aria-label={phaseFilter === "scheduled" ? "搜索流程、定时或监听" : "搜索任务或项目"}
+                placeholder={phaseFilter === "scheduled" ? "搜索流程、定时或监听…" : "搜索任务或项目…"}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
               {searchQuery && (
@@ -1063,7 +1088,7 @@ export function TasksView({
               ["all", "全部", 0],
               ["active", "进行中", activeCount],
               ["completed", "已完成", 0],
-              ["scheduled", "定时与自动", filteredSchedules.length + filteredWatchers.length],
+              ["scheduled", "流程与自动", filteredPlaybooks.length + filteredSchedules.length + filteredWatchers.length],
             ] as const).map(([key, label, count]) => (
               <button
                 key={key}
@@ -1102,6 +1127,193 @@ export function TasksView({
         {phaseFilter === "scheduled" ? (
           <div className="pp-scroll">
             <div className="pp-scroll-centered pp-automation-stack">
+              <div className="pp-automation-section">
+                <div className="pp-automation-head">
+                  <div>
+                    <h3 className="pp-automation-title">常用流程（/指令）</h3>
+                    <p className="pp-automation-desc">
+                      将高频提示词沉淀为 /指令，随时在对话、快速启动器、系统右键、定时任务与文件夹监听中一键复用。
+                    </p>
+                  </div>
+                  {onCreatePlaybook && (
+                    <button
+                      type="button"
+                      className="pp-text-link"
+                      onClick={() => onCreatePlaybook(activeFilterAgent?.id)}
+                    >
+                      + 新建流程
+                    </button>
+                  )}
+                </div>
+                {filteredPlaybooks.length === 0 ? (
+                  normalizedQuery ? (
+                    <div className="pp-empty-note">
+                      <span>没有找到包含「{searchQuery.trim()}」的常用流程。</span>
+                      <button
+                        type="button"
+                        className="pp-text-link pp-empty-note-action"
+                        onClick={() => setSearchQuery("")}
+                      >
+                        清空搜索
+                      </button>
+                    </div>
+                  ) : activeFilterAgent ? (
+                    <div className="pp-empty-note">
+                      <span>「{activeFilterAgent.name}」暂无专属常用流程。</span>
+                      <button
+                        type="button"
+                        className="pp-text-link pp-empty-note-action"
+                        onClick={() => setCurrentAgentFilter("all")}
+                      >
+                        查看全部伙伴
+                      </button>
+                      {onCreatePlaybook && (
+                        <button
+                          type="button"
+                          className="pp-text-link pp-empty-note-action"
+                          onClick={() => onCreatePlaybook(activeFilterAgent.id)}
+                        >
+                          + 为 TA 新建流程
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="pp-playbook-empty">
+                      <p className="pp-playbook-empty-copy">
+                        还没有常用流程。将高频指令存为 <code>/指令</code> 后，可在对话输入框、⌘K 启动器、系统右键随境菜单、定时任务与文件夹监听中直接唤起。
+                      </p>
+                      {onCreatePlaybook && (
+                        <Button
+                          variant="glass"
+                          size="small"
+                          onClick={() => onCreatePlaybook()}
+                        >
+                          + 新建第一个常用流程
+                        </Button>
+                      )}
+                    </div>
+                  )
+                ) : (
+                  <div className="pp-section-card">
+                    {filteredPlaybooks.map((pb) => {
+                      const pbAgent = pb.agentId ? agentsById.get(pb.agentId) : undefined;
+                      const pbVars = extractPlaybookVariables(pb.promptTemplate ?? "");
+                      const pbModeLabel = pb.defaultMode === "task" ? "后台任务" : "对话";
+                      const excerpt = pb.description?.trim()
+                        || pb.promptTemplate?.replace(/\s+/g, " ").trim()
+                        || "";
+                      const isConfirmingDelete = confirmDeletePlaybookId === pb.id;
+                      const isDeleting = deletingPlaybookId === pb.id;
+                      return (
+                        <div key={pb.id} className="pp-schedule-row-group">
+                          <div className="pp-list-row pp-playbook-row">
+                            <div className="pp-row-lead pp-playbook-row-lead">
+                              <span className="pp-playbook-row-mark" aria-hidden="true">/</span>
+                              <div className="pp-row-copy">
+                                <span className="pp-row-title-line">
+                                  <span className="pp-row-title">{pb.title}</span>
+                                  <span className="pp-auto-badge pp-playbook-slug-pill">
+                                    {playbookSlashLabel(pb)}
+                                  </span>
+                                  <span className="pp-auto-badge">{pbModeLabel}</span>
+                                  {pb.showInContext && (
+                                    <span className="pp-auto-badge pp-playbook-context-pill">随境</span>
+                                  )}
+                                </span>
+                                <span className="pp-row-sub">
+                                  {pbAgent ? pbAgent.name : "跟随当前伙伴"}
+                                  {excerpt ? ` · ${excerpt}` : ""}
+                                </span>
+                                {pbVars.length > 0 && (
+                                  <div className="pp-playbook-row-vars" aria-label="流程参数">
+                                    {pbVars.map((varName) => (
+                                      <span key={varName} className="pp-playbook-var-chip">
+                                        {`{{${varName}}}`}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="pp-row-trail pp-playbook-row-actions">
+                              {isConfirmingDelete ? (
+                                <span className="pp-playbook-delete-confirm">
+                                  <button
+                                    type="button"
+                                    className="pp-text-link"
+                                    disabled={isDeleting}
+                                    onClick={() => setConfirmDeletePlaybookId(null)}
+                                  >
+                                    取消
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="pp-text-link"
+                                    data-destructive="true"
+                                    disabled={isDeleting}
+                                    onClick={() => {
+                                      if (!onDeletePlaybook) return;
+                                      setDeletingPlaybookId(pb.id);
+                                      void Promise.resolve(onDeletePlaybook(pb.id))
+                                        .finally(() => {
+                                          setDeletingPlaybookId((curr) => (curr === pb.id ? null : curr));
+                                          setConfirmDeletePlaybookId((curr) => (curr === pb.id ? null : curr));
+                                        });
+                                    }}
+                                  >
+                                    {isDeleting ? "删除中…" : "确认删除"}
+                                  </button>
+                                </span>
+                              ) : (
+                                <>
+                                  {onRunPlaybook && (
+                                    <button
+                                      type="button"
+                                      className="pp-text-link pp-playbook-run-link"
+                                      onClick={() => onRunPlaybook(pb)}
+                                    >
+                                      运行
+                                    </button>
+                                  )}
+                                  {onPlaybookToSchedule && (
+                                    <button
+                                      type="button"
+                                      className="pp-text-link"
+                                      onClick={() => onPlaybookToSchedule(pb, activeProjectIdForCreate)}
+                                    >
+                                      设为定时
+                                    </button>
+                                  )}
+                                  {onEditPlaybook && (
+                                    <button
+                                      type="button"
+                                      className="pp-text-link"
+                                      onClick={() => onEditPlaybook(pb)}
+                                    >
+                                      编辑
+                                    </button>
+                                  )}
+                                  {onDeletePlaybook && (
+                                    <button
+                                      type="button"
+                                      className="pp-text-link"
+                                      data-destructive="true"
+                                      onClick={() => setConfirmDeletePlaybookId(pb.id)}
+                                    >
+                                      删除
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <div className="pp-automation-section">
                 <div className="pp-automation-head">
                   <div>

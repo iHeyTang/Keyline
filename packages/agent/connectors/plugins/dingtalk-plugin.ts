@@ -1,9 +1,20 @@
+import {
+  MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE,
+  MAX_CONNECTOR_MEDIA_BYTES,
+  defaultAttachmentName,
+  detectMimeFromBuffer,
+  formatOutboundAttachmentFallback,
+  isSafeHttpUrl,
+  readBoundedResponseBuffer,
+} from "../media-utils.ts";
 import { renderDingTalkPayloads } from "../outbound-renderer.ts";
 import type {
   ConnectorPlugin,
   ConnectorPluginContext,
   ConnectorVerifyResult,
+  DownloadedAttachment,
   ExternalMention,
+  InboundAttachment,
   NormalizedInboundEvent,
   OutboundMessage,
   OutboundTarget,
@@ -53,6 +64,64 @@ async function fetchAccessToken(ctx: ConnectorPluginContext): Promise<string> {
   return data.accessToken;
 }
 
+function extractDingTalkMedia(
+  payload: Record<string, unknown>,
+  msgId: string,
+): { attachments: InboundAttachment[]; fallbackText: string } {
+  const msgtype = String(payload.msgtype ?? "text").trim().toLowerCase();
+  const contentObj = payload.content && typeof payload.content === "object" && !Array.isArray(payload.content)
+    ? (payload.content as Record<string, unknown>)
+    : {};
+  const attachments: InboundAttachment[] = [];
+  const textParts: string[] = [];
+
+  if (msgtype === "picture") {
+    const downloadCode = String(
+      contentObj.downloadCode ?? contentObj.pictureDownloadCode ?? payload.downloadCode ?? "",
+    ).trim();
+    if (downloadCode) {
+      attachments.push({
+        kind: "image",
+        name: "dingtalk-image.png",
+        mime: "image/png",
+        externalMediaKey: downloadCode,
+        messageId: msgId,
+      });
+    }
+    textParts.push("[图片]");
+  } else if (msgtype === "file") {
+    const downloadCode = String(contentObj.downloadCode ?? payload.downloadCode ?? "").trim();
+    const fileName = String(contentObj.fileName ?? payload.fileName ?? "").trim() || "dingtalk-file";
+    if (downloadCode) {
+      attachments.push({
+        kind: "file",
+        name: fileName,
+        externalMediaKey: downloadCode,
+        messageId: msgId,
+      });
+    }
+    textParts.push(fileName ? `[文件: ${fileName}]` : "[文件]");
+  } else if (msgtype === "richtext") {
+    const richItems = Array.isArray(contentObj.richText) ? contentObj.richText as Array<Record<string, unknown>> : [];
+    for (const item of richItems) {
+      if (typeof item.text === "string" && item.text.trim()) {
+        textParts.push(item.text.trim());
+      } else if (typeof item.downloadCode === "string" && item.downloadCode.trim()) {
+        attachments.push({
+          kind: "image",
+          name: "dingtalk-image.png",
+          mime: "image/png",
+          externalMediaKey: item.downloadCode.trim(),
+          messageId: msgId,
+        });
+        textParts.push("[图片]");
+      }
+    }
+  }
+
+  return { attachments, fallbackText: textParts.join("\n").trim() };
+}
+
 export function parseDingTalkBotCallback(
   endpointId: string,
   payload: Record<string, unknown>,
@@ -63,11 +132,13 @@ export function parseDingTalkBotCallback(
 
   const isGroup = String(payload.conversationType ?? "1") === "2";
   const textObj = (payload.text ?? {}) as { content?: string };
-  const text = (typeof textObj.content === "string"
+  const media = extractDingTalkMedia(payload, msgId);
+  const rawText = (typeof textObj.content === "string"
     ? textObj.content
     : typeof payload.content === "string"
       ? payload.content
       : "").trim();
+  const text = rawText || media.fallbackText;
 
   const chatbotUserId = typeof payload.chatbotUserId === "string" ? payload.chatbotUserId : undefined;
   const atUsersRaw = Array.isArray(payload.atUsers) ? payload.atUsers as Array<{ dingtalkId?: string; staffId?: string }> : [];
@@ -100,6 +171,7 @@ export function parseDingTalkBotCallback(
     ...(senderNick ? { senderName: senderNick } : {}),
     senderType: "user",
     text,
+    ...(media.attachments.length > 0 ? { attachments: media.attachments } : {}),
     rawContent: payload,
     mentions,
     // DingTalk Stream only delivers @-bot messages in groups and all messages in 1:1 DMs
@@ -259,7 +331,11 @@ export const dingtalkPlugin: ConnectorPlugin = {
 
   async send(ctx, target: OutboundTarget, message: OutboundMessage) {
     const { robotCode, baseUrl } = getCredentials(ctx);
-    const payloads = renderDingTalkPayloads(message);
+    const attachmentNote = message.attachments?.length
+      ? formatOutboundAttachmentFallback(message.attachments.slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE))
+      : "";
+    const composedText = [message.text?.trim() ?? "", attachmentNote].filter(Boolean).join("\n\n");
+    const payloads = renderDingTalkPayloads({ ...message, text: composedText || message.text });
     const sessionWebhook = typeof target.replyContext?.sessionWebhook === "string"
       ? target.replyContext.sessionWebhook
       : undefined;
@@ -333,5 +409,48 @@ export const dingtalkPlugin: ConnectorPlugin = {
     }
 
     return { externalMessageId: lastId, chunksSent: payloads.length };
+  },
+
+  async downloadAttachment(
+    ctx: ConnectorPluginContext,
+    attachment: InboundAttachment,
+  ): Promise<DownloadedAttachment | null> {
+    const downloadCode = attachment.externalMediaKey?.trim();
+    if (!downloadCode) return null;
+    try {
+      const { robotCode, baseUrl } = getCredentials(ctx);
+      const token = await fetchAccessToken(ctx);
+      const metaRes = await fetch(`${baseUrl}/v1.0/robot/messageFiles/download`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-acs-dingtalk-access-token": token,
+        },
+        body: JSON.stringify({
+          downloadCode,
+          robotCode,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!metaRes.ok) return null;
+      const metaData = await metaRes.json().catch(() => ({})) as { downloadUrl?: string };
+      const downloadUrl = typeof metaData.downloadUrl === "string" ? metaData.downloadUrl.trim() : "";
+      if (!downloadUrl || !isSafeHttpUrl(downloadUrl)) return null;
+
+      const fileRes = await fetch(downloadUrl, { signal: AbortSignal.timeout(20_000) });
+      if (!fileRes.ok) return null;
+      const buf = await readBoundedResponseBuffer(fileRes, MAX_CONNECTOR_MEDIA_BYTES);
+      if (buf.byteLength === 0) return null;
+      const mime = detectMimeFromBuffer(buf, attachment.name, fileRes.headers.get("content-type") ?? undefined, attachment.mime);
+      const name = defaultAttachmentName(attachment.kind, mime, attachment.name);
+      return {
+        name,
+        mime,
+        base64: buf.toString("base64"),
+        sizeBytes: buf.byteLength,
+      };
+    } catch {
+      return null;
+    }
   },
 };

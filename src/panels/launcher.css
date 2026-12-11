@@ -512,12 +512,89 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   background: var(--dl-control-bg);
   color: var(--dl-ink-secondary);
   font-size: 11.5px;
+}
+
+.dispatch-local-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--dl-control-bg);
+  color: var(--dl-ink-secondary);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-semibold);
+  overflow: hidden;
+}
+
+.dispatch-local-icon.is-app:has(img) {
+  background: transparent;
+  border-radius: 6px;
+}
+
+.dispatch-local-icon.is-app img {
+  display: block;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.dispatch-local-icon.is-system {
+  color: var(--dl-ink);
+  background: var(--dl-control-bg);
+  border: 1px solid var(--dl-hairline);
+}
+
+.dispatch-local-icon.is-file {
+  background: var(--dl-subtle-bg);
+  border: 1px solid var(--dl-hairline);
+  color: var(--dl-ink-secondary);
+}
+
+.dispatch-local-icon.is-file[data-dir] {
+  color: var(--dl-live);
+}
+
+.dispatch-file-ext-tag {
+  font-family: var(--keyline-font-mono);
+  font-size: 8.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--dl-ink-secondary);
+}
+
+.dispatch-list-row.is-ai-fallback {
+  margin-top: 6px;
+}
+
+.dispatch-list-row.is-ai-fallback::before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  left: 8px;
+  right: 8px;
+  height: 1px;
+  background: var(--dl-hairline);
+  pointer-events: none;
+}
+
+.dispatch-list-row.is-ai-fallback .dispatch-list-title {
+  font-weight: var(--keyline-font-weight-regular);
+  color: var(--dl-ink-secondary);
+}
+
+.dispatch-list-row.is-ai-fallback[aria-selected="true"] .dispatch-list-title {
+  color: var(--dl-ink);
+  font-weight: var(--keyline-font-weight-medium);
 }
 
 .dispatch-list-copy {

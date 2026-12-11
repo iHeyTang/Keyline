@@ -215,6 +215,56 @@ pub fn open_app(target: &Path) -> Result<(), String> {
     }
 }
 
+pub fn search_local_files(query: &str, limit: usize) -> Vec<super::LocalFileHit> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let shallow_roots = [
+        home.join("Desktop"),
+        home.join("Documents"),
+        home.join("Downloads"),
+    ];
+    let mut candidates = Vec::new();
+    let query_lower = trimmed.to_lowercase();
+    super::scan_shallow_dirs(&shallow_roots, &query_lower, 2, 2500, &mut candidates);
+    super::rank_and_dedupe_file_hits(candidates, Some(&home), trimmed, limit)
+}
+
+pub fn reveal_path(target: &Path) -> Result<(), String> {
+    Command::new("explorer.exe")
+        .arg(format!("/select,{}", target.display()))
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("无法在资源管理器中定位该路径：{error}"))
+}
+
+pub fn run_system_action(action_id: &str) -> Result<(), String> {
+    match action_id {
+        "toggle_appearance" => {
+            Err("Windows 暂不支持一键切换深浅色模式，可在「系统设置 → 个性化」中调整。".into())
+        }
+        "lock_screen" => {
+            #[link(name = "user32")]
+            extern "system" {
+                fn LockWorkStation() -> i32;
+            }
+            let ok = unsafe { LockWorkStation() };
+            if ok != 0 {
+                Ok(())
+            } else {
+                Err("无法锁定屏幕。".into())
+            }
+        }
+        "open_system_settings" => open_app(Path::new("ms-settings:")),
+        "open_trash" => open_app(Path::new("shell:RecycleBinFolder")),
+        _ => Err(format!("不支持的系统动作：{action_id}")),
+    }
+}
+
 pub(crate) fn setup_notifications(_app: &tauri::AppHandle) {}
 
 pub(crate) fn request_notification_permission() {}

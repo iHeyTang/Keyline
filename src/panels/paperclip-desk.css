@@ -15052,4 +15052,272 @@ button.pp-list-row[aria-selected="true"],
   flex: none;
 }
 
+/* ============================================================================
+   Playbook Hub (流程与自动) & Simplified Partner Capability Tiers
+   ============================================================================ */
+
+.pp-playbook-empty {
+  padding: 18px 20px;
+  border-radius: 12px;
+  background: var(--pp-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.pp-playbook-empty-copy {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-playbook-empty-copy code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--pp-paper-bg);
+  font-family: var(--keyline-font-mono);
+  font-size: 11.5px;
+  color: var(--keyline-text-primary);
+}
+
+.pp-playbook-row {
+  align-items: flex-start;
+  padding: 12px;
+}
+
+.pp-playbook-row-lead {
+  align-items: flex-start;
+}
+
+.pp-playbook-row-mark {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 6px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pp-playbook-slug-pill {
+  font-family: var(--keyline-font-mono);
+  border-color: transparent;
+  background: var(--pp-accent-soft);
+  color: var(--keyline-accent, #0071e3);
+}
+
+.pp-playbook-context-pill {
+  color: var(--keyline-text-primary);
+}
+
+.pp-playbook-row-vars {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.pp-playbook-row-actions {
+  padding-top: 1px;
+  gap: 6px;
+}
+
+.pp-playbook-run-link {
+  padding: 3px 9px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-playbook-run-link:hover {
+  background: var(--pp-nav-active-bg);
+}
+
+.pp-playbook-delete-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Partner Capability Tier Selector (3-card preset strip in Basic & Engine) */
+.pp-tier-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .pp-tier-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.pp-tier-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1.5px solid transparent;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-primary);
+  text-align: left;
+  font-family: var(--keyline-font-sans);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.pp-tier-card:hover {
+  background: var(--pp-nav-hover-bg);
+  border-color: var(--pp-hairline-strong);
+}
+
+.pp-tier-card:focus-visible {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: 2px;
+}
+
+.pp-tier-card[data-selected="true"] {
+  background: var(--pp-paper-bg);
+  border-color: var(--pp-primary-bg);
+  box-shadow: 0 1px 5px rgb(0 0 0 / 5%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-tier-card[data-selected="true"] {
+    background: var(--pp-surface-control);
+    box-shadow: 0 1px 8px rgb(0 0 0 / 24%);
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-tier-card[data-selected="true"] {
+  background: var(--pp-surface-control);
+  box-shadow: 0 1px 8px rgb(0 0 0 / 24%);
+}
+
+.pp-tier-card-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pp-tier-card-title {
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-semibold, 600);
+  color: var(--keyline-text-primary);
+  line-height: 1.3;
+}
+
+.pp-tier-card-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-secondary);
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  line-height: 1.5;
+}
+
+.pp-tier-card-badge[data-recommended="true"] {
+  background: var(--pp-accent-soft);
+  color: var(--keyline-accent, #0071e3);
+}
+
+.pp-tier-card[data-selected="true"] .pp-tier-card-badge[data-recommended="true"] {
+  background: var(--pp-primary-bg);
+  color: var(--pp-accent-fg);
+}
+
+.pp-tier-card-summary {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-tier-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.pp-tier-card-tag {
+  font-size: 10.5px;
+  line-height: 1.45;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--pp-row-hover);
+  color: var(--pp-ink-faint);
+}
+
+.pp-tier-card[data-selected="true"] .pp-tier-card-tag {
+  color: var(--keyline-text-secondary);
+}
+
+.pp-tier-custom-bar {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--pp-surface-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.pp-tier-custom-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  color: #b45309;
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  line-height: 1.45;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-tier-custom-pill {
+    color: #fbbf24;
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-tier-custom-pill {
+  color: #fbbf24;
+}
+
+.pp-tier-custom-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pp-tier-foot-links {
+  margin-top: 6px;
+  padding: 0 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
 

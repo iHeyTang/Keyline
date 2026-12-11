@@ -7,6 +7,13 @@ import {
   Pbbp2ChunkAssembler,
   type Pbbp2Frame,
 } from "../pbbp2.ts";
+import {
+  MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE,
+  MAX_CONNECTOR_MEDIA_BYTES,
+  defaultAttachmentName,
+  detectMimeFromBuffer,
+  readBoundedResponseBuffer,
+} from "../media-utils.ts";
 import { renderFeishuPayloads } from "../outbound-renderer.ts";
 import {
   isExternalMessageInThread,
@@ -15,8 +22,11 @@ import {
   type ConnectorReplyMode,
   type ConnectorVerifyResult,
   type DiscoveredExternalChat,
+  type DownloadedAttachment,
   type ExternalMention,
+  type InboundAttachment,
   type NormalizedInboundEvent,
+  type OutboundAttachment,
   type OutboundMessage,
   type OutboundTarget,
 } from "../types.ts";
@@ -76,11 +86,18 @@ function extractFeishuText(messageType: string, rawContent: string, mentions: Ex
     const parsed = JSON.parse(rawContent) as Record<string, unknown>;
     if (messageType === "text" && typeof parsed.text === "string") {
       text = parsed.text;
+    } else if (messageType === "image") {
+      text = "[图片]";
+    } else if (messageType === "file") {
+      const fileName = typeof parsed.file_name === "string" ? parsed.file_name.trim() : "";
+      text = fileName ? `[文件: ${fileName}]` : "[文件]";
+    } else if (messageType === "audio") {
+      text = "[语音]";
     } else if (messageType === "post") {
       // Flatten rich-text post paragraphs into plain readable text
       const langBlock = (parsed.zh_cn ?? parsed.en_us ?? parsed) as {
         title?: string;
-        content?: Array<Array<{ tag?: string; text?: string; user_name?: string; href?: string }>>;
+        content?: Array<Array<{ tag?: string; text?: string; user_name?: string; href?: string; image_key?: string }>>;
       };
       const lines: string[] = [];
       if (typeof langBlock?.title === "string" && langBlock.title.trim()) {
@@ -92,6 +109,7 @@ function extractFeishuText(messageType: string, rawContent: string, mentions: Ex
           const line = para.map((el) => {
             if (el.tag === "at") return `@${el.user_name || "用户"}`;
             if (el.tag === "a" && el.href) return `${el.text || el.href} (${el.href})`;
+            if (el.tag === "img") return "[图片]";
             return el.text ?? "";
           }).join("");
           if (line.trim()) lines.push(line);
@@ -113,6 +131,77 @@ function extractFeishuText(messageType: string, rawContent: string, mentions: Ex
     }
   }
   return text.trim();
+}
+
+function extractFeishuAttachments(messageType: string, rawContent: string, messageId: string): InboundAttachment[] {
+  const attachments: InboundAttachment[] = [];
+  try {
+    const parsed = JSON.parse(rawContent) as Record<string, unknown>;
+    if (messageType === "image") {
+      const imageKey = typeof parsed.image_key === "string" ? parsed.image_key.trim() : "";
+      if (imageKey) {
+        attachments.push({
+          kind: "image",
+          name: "image.png",
+          mime: "image/png",
+          externalMediaKey: imageKey,
+          messageId,
+          metadata: { resourceType: "image" },
+        });
+      }
+    } else if (messageType === "file") {
+      const fileKey = typeof parsed.file_key === "string" ? parsed.file_key.trim() : "";
+      const fileName = typeof parsed.file_name === "string" ? parsed.file_name.trim() : "";
+      if (fileKey) {
+        attachments.push({
+          kind: "file",
+          ...(fileName ? { name: fileName } : { name: "feishu-file" }),
+          externalMediaKey: fileKey,
+          messageId,
+          metadata: { resourceType: "file" },
+        });
+      }
+    } else if (messageType === "audio") {
+      const fileKey = typeof parsed.file_key === "string" ? parsed.file_key.trim() : "";
+      if (fileKey) {
+        attachments.push({
+          kind: "audio",
+          name: "audio.opus",
+          mime: "audio/opus",
+          externalMediaKey: fileKey,
+          messageId,
+          metadata: { resourceType: "file" },
+        });
+      }
+    } else if (messageType === "post") {
+      const langBlock = (parsed.zh_cn ?? parsed.en_us ?? parsed) as {
+        content?: Array<Array<{ tag?: string; image_key?: string }>>;
+      };
+      if (Array.isArray(langBlock?.content)) {
+        const seen = new Set<string>();
+        for (const para of langBlock.content) {
+          if (!Array.isArray(para)) continue;
+          for (const el of para) {
+            if (el?.tag !== "img") continue;
+            const imageKey = typeof el.image_key === "string" ? el.image_key.trim() : "";
+            if (!imageKey || seen.has(imageKey)) continue;
+            seen.add(imageKey);
+            attachments.push({
+              kind: "image",
+              name: "image.png",
+              mime: "image/png",
+              externalMediaKey: imageKey,
+              messageId,
+              metadata: { resourceType: "image" },
+            });
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore unparseable content
+  }
+  return attachments;
 }
 
 function extractFeishuPostAtMentions(rawContent: string): Array<{ openId?: string; name?: string; isAll: boolean }> {
@@ -211,6 +300,7 @@ export function parseFeishuReceiveEvent(
   const mentionsAll = mentions.some((m) => m.isAll);
 
   const text = extractFeishuText(messageType, rawContent, mentions);
+  const attachments = extractFeishuAttachments(messageType, rawContent, messageId);
 
   const senderOpenId = typeof senderIds.open_id === "string" ? senderIds.open_id : undefined;
   const senderUnionId = typeof senderIds.union_id === "string" ? senderIds.union_id : undefined;
@@ -240,6 +330,7 @@ export function parseFeishuReceiveEvent(
     ...(senderUserId ? { senderUserId } : {}),
     senderType,
     text,
+    ...(attachments.length > 0 ? { attachments } : {}),
     rawContent: envelope,
     mentions,
     mentionsBotSelf,
@@ -722,8 +813,11 @@ export const feishuPlugin: ConnectorPlugin = {
   async send(ctx, target: OutboundTarget, message: OutboundMessage) {
     const { domain } = getAppCredentials(ctx);
     const token = await fetchTenantAccessToken(ctx);
-    const payloads = renderFeishuPayloads(message);
+    const hasText = Boolean(message.text?.trim());
+    const outboundAttachments = (message.attachments ?? []).slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE);
+    const payloads = hasText || outboundAttachments.length === 0 ? renderFeishuPayloads(message) : [];
     let lastMessageId = "";
+    let chunksSent = 0;
 
     const resolvedMode: ConnectorReplyMode = target.replyMode
       ?? (target.replyToMessageId
@@ -731,8 +825,10 @@ export const feishuPlugin: ConnectorPlugin = {
         : "new_topic");
     let threadFallbackToFlat = false;
 
-    for (let i = 0; i < payloads.length; i += 1) {
-      const payload = payloads[i]!;
+    const deliverPayload = async (
+      payload: { msg_type: string; content: string },
+      index: number,
+    ): Promise<string | undefined> => {
       const postPayload = async (mode: "chat" | "reply" | "thread") => {
         const asReply = mode === "reply" || mode === "thread";
         const url = asReply
@@ -762,7 +858,7 @@ export const feishuPlugin: ConnectorPlugin = {
         ? "chat"
         : resolvedMode === "reply_in_thread" && !threadFallbackToFlat
           ? "thread"
-          : (i === 0 ? "reply" : "chat");
+          : (index === 0 ? "reply" : "chat");
 
       let sent = await postPayload(primaryMode);
       const isAuthOrPermissionError = (code?: number) => typeof code === "number"
@@ -771,7 +867,7 @@ export const feishuPlugin: ConnectorPlugin = {
       // If replying in thread fails (e.g. chat/message doesn't support threads), fall back to flat quote-reply first
       if (!sent.ok && primaryMode === "thread" && !isAuthOrPermissionError(sent.data.code)) {
         threadFallbackToFlat = true;
-        sent = await postPayload(i === 0 ? "reply" : "chat");
+        sent = await postPayload(index === 0 ? "reply" : "chat");
       }
       // If replying to a specific message fails (e.g. recalled/deleted while generating), fall back once to sending to the chat directly
       if (!sent.ok && primaryMode !== "chat" && target.externalChatId && !isAuthOrPermissionError(sent.data.code)) {
@@ -780,10 +876,123 @@ export const feishuPlugin: ConnectorPlugin = {
       if (!sent.ok) {
         throw new Error(`飞书发送消息失败：${sent.data.msg || sent.statusText}`);
       }
-      if (sent.data.data?.message_id) lastMessageId = sent.data.data.message_id;
+      return sent.data.data?.message_id;
+    };
+
+    for (let i = 0; i < payloads.length; i += 1) {
+      const msgId = await deliverPayload(payloads[i]!, i);
+      if (msgId) lastMessageId = msgId;
+      chunksSent += 1;
     }
 
-    return { externalMessageId: lastMessageId || `feishu-${Date.now()}`, chunksSent: payloads.length };
+    let lastAttachmentError: unknown;
+    for (let i = 0; i < outboundAttachments.length; i += 1) {
+      const att: OutboundAttachment = outboundAttachments[i]!;
+      if (!att.base64) continue;
+      try {
+        const bytes = Buffer.from(att.base64, "base64");
+        if (bytes.byteLength === 0 || bytes.byteLength > MAX_CONNECTOR_MEDIA_BYTES) continue;
+        const isRasterImage = (att.kind === "image" || /^image\//i.test(att.mime)) && !/svg/i.test(att.mime);
+        const fileName = att.name || (isRasterImage ? "image.png" : "attachment.bin");
+        if (isRasterImage) {
+          const form = new FormData();
+          form.append("image_type", "message");
+          form.append("image", new Blob([bytes], { type: att.mime || "image/png" }), fileName);
+          const uploadRes = await fetch(`${domain}/open-apis/im/v1/images`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}` },
+            body: form,
+            signal: AbortSignal.timeout(25_000),
+          });
+          const uploadData = await uploadRes.json().catch(() => ({})) as {
+            code?: number;
+            msg?: string;
+            data?: { image_key?: string };
+          };
+          const imageKey = uploadData.data?.image_key?.trim();
+          if (!uploadRes.ok || (uploadData.code !== undefined && uploadData.code !== 0) || !imageKey) {
+            throw new Error(`飞书上传图片失败：${uploadData.msg || uploadRes.statusText}`);
+          }
+          const msgId = await deliverPayload(
+            { msg_type: "image", content: JSON.stringify({ image_key: imageKey }) },
+            payloads.length + i,
+          );
+          if (msgId) lastMessageId = msgId;
+          chunksSent += 1;
+        } else {
+          const form = new FormData();
+          form.append("file_type", "stream");
+          form.append("file_name", fileName);
+          form.append("file", new Blob([bytes], { type: att.mime || "application/octet-stream" }), fileName);
+          const uploadRes = await fetch(`${domain}/open-apis/im/v1/files`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}` },
+            body: form,
+            signal: AbortSignal.timeout(25_000),
+          });
+          const uploadData = await uploadRes.json().catch(() => ({})) as {
+            code?: number;
+            msg?: string;
+            data?: { file_key?: string };
+          };
+          const fileKey = uploadData.data?.file_key?.trim();
+          if (!uploadRes.ok || (uploadData.code !== undefined && uploadData.code !== 0) || !fileKey) {
+            throw new Error(`飞书上传文件失败：${uploadData.msg || uploadRes.statusText}`);
+          }
+          const msgId = await deliverPayload(
+            { msg_type: "file", content: JSON.stringify({ file_key: fileKey }) },
+            payloads.length + i,
+          );
+          if (msgId) lastMessageId = msgId;
+          chunksSent += 1;
+        }
+      } catch (err) {
+        lastAttachmentError = err;
+        console.warn("[feishu-plugin] outbound attachment delivery skipped:", err);
+      }
+    }
+
+    if (chunksSent === 0 && lastAttachmentError) {
+      throw lastAttachmentError;
+    }
+
+    return { externalMessageId: lastMessageId || `feishu-${Date.now()}`, chunksSent };
+  },
+
+  async downloadAttachment(
+    ctx: ConnectorPluginContext,
+    attachment: InboundAttachment,
+  ): Promise<DownloadedAttachment | null> {
+    const mediaKey = attachment.externalMediaKey?.trim();
+    const messageId = attachment.messageId?.trim();
+    if (!mediaKey || !messageId) return null;
+    try {
+      const { domain } = getAppCredentials(ctx);
+      const token = await fetchTenantAccessToken(ctx);
+      const resourceType = attachment.metadata?.resourceType === "image" || attachment.kind === "image"
+        ? "image"
+        : "file";
+      const res = await fetch(
+        `${domain}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(mediaKey)}?type=${encodeURIComponent(resourceType)}`,
+        {
+          headers: { authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(20_000),
+        },
+      );
+      if (!res.ok) return null;
+      const buf = await readBoundedResponseBuffer(res, MAX_CONNECTOR_MEDIA_BYTES);
+      if (buf.byteLength === 0) return null;
+      const mime = detectMimeFromBuffer(buf, attachment.name, res.headers.get("content-type") ?? undefined, attachment.mime);
+      const name = defaultAttachmentName(attachment.kind, mime, attachment.name);
+      return {
+        name,
+        mime,
+        base64: buf.toString("base64"),
+        sizeBytes: buf.byteLength,
+      };
+    } catch {
+      return null;
+    }
   },
 
   async listChats(ctx) {

@@ -49,6 +49,8 @@ export interface ConnectorTriagePolicy {
   notifyOnUrgency: "P0" | "P1";
   digestScheduleId?: string;
   urgentKeywords?: string[];
+  /** Sync pending approvals / decision cards to the owner's 1:1 IM DM for remote mobile decisions (default: true). */
+  syncApprovalsToOwnerDm?: boolean;
 }
 
 export interface ConnectorSecretPayload {
@@ -193,6 +195,37 @@ export interface ExternalMention {
   isAll?: boolean;
 }
 
+export type ConnectorAttachmentKind = "image" | "file" | "audio" | "video";
+
+export interface InboundAttachment {
+  kind: ConnectorAttachmentKind;
+  name?: string;
+  mime?: string;
+  sizeBytes?: number;
+  externalMediaKey?: string;
+  messageId?: string;
+  downloadUrl?: string;
+  aesKey?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface DownloadedAttachment {
+  name: string;
+  mime: string;
+  base64: string;
+  sizeBytes: number;
+}
+
+export interface OutboundAttachment {
+  kind: "image" | "file";
+  name: string;
+  mime: string;
+  base64?: string;
+  url?: string;
+  sizeBytes?: number;
+  artifactId?: string;
+}
+
 export interface NormalizedInboundEvent {
   externalEventId: string;
   externalMessageId?: string;
@@ -208,6 +241,7 @@ export interface NormalizedInboundEvent {
   senderName?: string;
   senderType?: "user" | "bot" | "app";
   text: string;
+  attachments?: InboundAttachment[];
   rawContent?: unknown;
   mentions: ExternalMention[];
   mentionsBotSelf: boolean;
@@ -301,6 +335,7 @@ export interface OutboundMessage {
   title?: string;
   format?: "text" | "markdown" | "card";
   mentions?: OutboundMention[];
+  attachments?: OutboundAttachment[];
 }
 
 export interface ConnectorVerifyResult {
@@ -358,6 +393,10 @@ export interface ConnectorPlugin {
     target: OutboundTarget,
     message: OutboundMessage,
   ): Promise<{ externalMessageId: string; chunksSent: number }>;
+  downloadAttachment?(
+    ctx: ConnectorPluginContext,
+    attachment: InboundAttachment,
+  ): Promise<DownloadedAttachment | null>;
   listChats?(
     ctx: ConnectorPluginContext,
   ): Promise<DiscoveredExternalChat[]>;
@@ -398,6 +437,7 @@ export const DEFAULT_RELAY_POLICY: ConnectorRelayPolicy = {
 export const DEFAULT_TRIAGE_POLICY: ConnectorTriagePolicy = {
   enabled: true,
   notifyOnUrgency: "P0",
+  syncApprovalsToOwnerDm: true,
 };
 
 export const MAX_HARD_GROUP_RELAY_HOPS = 3;
@@ -468,6 +508,7 @@ export function normalizeTriagePolicy(input?: Partial<ConnectorTriagePolicy>): C
   return {
     enabled: input?.enabled ?? DEFAULT_TRIAGE_POLICY.enabled,
     notifyOnUrgency: input?.notifyOnUrgency === "P1" ? "P1" : "P0",
+    syncApprovalsToOwnerDm: input?.syncApprovalsToOwnerDm ?? DEFAULT_TRIAGE_POLICY.syncApprovalsToOwnerDm,
     ...(typeof input?.digestScheduleId === "string" && input.digestScheduleId.trim()
       ? { digestScheduleId: input.digestScheduleId.trim() }
       : {}),
