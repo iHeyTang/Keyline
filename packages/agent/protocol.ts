@@ -161,6 +161,56 @@ export interface ToolRunResult {
   durationMs: number;
 }
 
+export interface MicroToolExecPolicy {
+  scripts?: string[];
+  commands?: string[];
+  timeoutMs?: number;
+}
+
+export interface ToolDataInfo {
+  toolId: string;
+  slug: string;
+  dataDir: string;
+  exists: boolean;
+  bytes: number;
+  fileCount: number;
+  quotaBytes: number;
+}
+
+export interface ToolExportResult {
+  toolId: string;
+  slug: string;
+  format: "keyline.kltool.v2";
+  filename: string;
+  archiveBase64: string;
+  fileCount: number;
+  sizeBytes: number;
+}
+
+export interface KltoolImportPreview {
+  format: "kltool-zip-v2" | "kltool-json-v1" | "directory";
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  version: string;
+  author?: string;
+  ui?: "a2ui" | "schema";
+  entry: string;
+  permissions: string[];
+  exec?: MicroToolExecPolicy;
+  os?: ("macos" | "windows" | "linux")[];
+  keywords?: string[];
+  fileCount: number;
+  totalBytes: number;
+  hasChecksums: boolean;
+  checksumVerified: boolean;
+  iconDataUrl?: string;
+  isUpgrade: boolean;
+  existingVersion?: string;
+  riskLevel: "standard" | "elevated";
+}
+
 export interface ExtensionCommandDescriptor {
   id: string;
   name: string;

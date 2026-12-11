@@ -1,11 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
-import type { ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
+import type {
+  KltoolImportPreview,
+  ToolDataInfo,
+  ToolExportResult,
+  ToolRegistryRecord,
+  ToolRunResult,
+} from "../../packages/agent/protocol.ts";
 import { Button } from "../../packages/ui/index.js";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { DeskHeader } from "./DeskHeader";
+import {
+  arrayBufferToBase64,
+  downloadKltoolArchive,
+  formatBytesCompact,
+  KltoolInstallReviewModal,
+  ToolDeleteConfirmModal,
+} from "./MicroToolModals";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
 import "./tools-workspace.css";
 
@@ -140,7 +153,17 @@ export function ToolsWorkspaceView({
   } | null>(() => (launchRequest ? { ...launchRequest } : null));
   const [menuOpen, setMenuOpen] = useState(false);
   const [busyMeta, setBusyMeta] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmClearData, setConfirmClearData] = useState(false);
+  const [toolDataInfo, setToolDataInfo] = useState<ToolDataInfo | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ToolRegistryRecord | null>(null);
+  const [pendingImport, setPendingImport] = useState<
+    | { kind: "archive"; archiveBase64: string; preview: KltoolImportPreview }
+    | { kind: "directory"; sourceDir: string; preview: KltoolImportPreview }
+    | null
+  >(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState("");
+  const [sessionResetNonce, setSessionResetNonce] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [schemaRunning, setSchemaRunning] = useState(false);
@@ -186,13 +209,13 @@ export function ToolsWorkspaceView({
     const onPointerDown = (event: MouseEvent) => {
       if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
         setMenuOpen(false);
-        setConfirmDelete(false);
+        setConfirmClearData(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setMenuOpen(false);
-        setConfirmDelete(false);
+        setConfirmClearData(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -262,11 +285,34 @@ export function ToolsWorkspaceView({
 
   useEffect(() => {
     setMenuOpen(false);
-    setConfirmDelete(false);
+    setConfirmClearData(false);
+    setToolDataInfo(null);
     setSchemaRunning(false);
     setSchemaResult(null);
     setSchemaError(null);
   }, [selectedTool?.id]);
+
+  const loadToolDataInfo = useCallback(async (tool: ToolRegistryRecord | null) => {
+    if (!tool || tool.sourceKind === "builtin") {
+      setToolDataInfo(null);
+      return;
+    }
+    try {
+      const info = await invoke<ToolDataInfo>("agent_workspace_rpc", {
+        method: "tool_data_info",
+        args: { toolId: tool.id },
+      });
+      setToolDataInfo(info);
+    } catch {
+      setToolDataInfo(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (menuOpen && selectedTool && selectedTool.sourceKind !== "builtin") {
+      void loadToolDataInfo(selectedTool);
+    }
+  }, [loadToolDataInfo, menuOpen, selectedTool]);
 
   const showNotice = useCallback((text: string) => {
     setNotice(text);
@@ -323,41 +369,75 @@ export function ToolsWorkspaceView({
     setBusyMeta(true);
     setError("");
     try {
-      const res = await invoke<{ filename: string; json: string }>("agent_workspace_rpc", {
+      const res = await invoke<ToolExportResult>("agent_workspace_rpc", {
         method: "tool_export_package",
         args: { toolId: tool.id },
       });
-      const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = res.filename || `${tool.slug}.kltool.json`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadKltoolArchive(res);
       setMenuOpen(false);
-      showNotice(`已导出 ${res.filename}`);
+      showNotice(`已导出 ${res.filename}（${formatBytesCompact(res.sizeBytes)}）`);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "导出 .kltool 工具包失败。");
+      setError(typeof failure === "string" ? failure : "导出 .kltool 插件包失败。");
     } finally {
       setBusyMeta(false);
     }
   };
 
-  const handleDelete = async (tool: ToolRegistryRecord) => {
+  const handleRevealToolData = async (tool: ToolRegistryRecord) => {
+    setBusyMeta(true);
+    setError("");
+    try {
+      await invoke("agent_tool_data_reveal", { toolId: tool.id });
+      setMenuOpen(false);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "无法打开小工具数据目录。");
+    } finally {
+      setBusyMeta(false);
+    }
+  };
+
+  const handleClearToolData = async (tool: ToolRegistryRecord) => {
+    setBusyMeta(true);
+    setError("");
+    try {
+      const cleared = await invoke<ToolDataInfo>("agent_workspace_rpc", {
+        method: "tool_data_clear",
+        args: { toolId: tool.id },
+      });
+      setToolDataInfo(cleared);
+      setConfirmClearData(false);
+      setMenuOpen(false);
+      setSessionResetNonce((n) => n + 1);
+      showNotice(`已清空「${tool.title}」的本地持久化数据`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "清空本地数据失败。");
+    } finally {
+      setBusyMeta(false);
+    }
+  };
+
+  const handleOpenDeleteModal = async (tool: ToolRegistryRecord) => {
+    setMenuOpen(false);
+    setConfirmClearData(false);
+    setDeleteTarget(tool);
+    await loadToolDataInfo(tool);
+  };
+
+  const handleConfirmDelete = async (purgeData: boolean) => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
     setBusyMeta(true);
     setError("");
     try {
       await invoke("agent_workspace_rpc", {
         method: "tool_delete",
-        args: { id: tool.id },
+        args: { id: target.id, purgeData },
       });
-      setConfirmDelete(false);
-      setMenuOpen(false);
+      setDeleteTarget(null);
+      setToolDataInfo(null);
       await loadTools();
       onToolsChanged?.();
-      showNotice(`已删除「${tool.title}」`);
+      showNotice(purgeData ? `已删除「${target.title}」并清空本地数据` : `已删除「${target.title}」`);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "删除微工具失败。");
     } finally {
@@ -370,18 +450,64 @@ export function ToolsWorkspaceView({
     event.target.value = "";
     if (!file) return;
     setError("");
+    setImportError("");
     try {
-      const rawJson = await file.text();
-      const saved = await invoke<ToolRegistryRecord>("agent_workspace_rpc", {
-        method: "tool_import_kltool",
-        args: { rawJson },
+      const buf = await file.arrayBuffer();
+      const archiveBase64 = arrayBufferToBase64(buf);
+      const preview = await invoke<KltoolImportPreview>("agent_workspace_rpc", {
+        method: "tool_inspect_import",
+        args: { archiveBase64 },
       });
+      setPendingImport({ kind: "archive", archiveBase64, preview });
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "解析 .kltool 插件包失败。");
+    }
+  };
+
+  const handleImportFolder = async () => {
+    setMenuOpen(false);
+    setError("");
+    setImportError("");
+    try {
+      const sourceDir = await invoke<string | null>("agent_pick_directory", {
+        title: "选择微工具插件文件夹",
+      });
+      if (!sourceDir) return;
+      const preview = await invoke<KltoolImportPreview>("agent_workspace_rpc", {
+        method: "tool_inspect_import",
+        args: { sourceDir },
+      });
+      setPendingImport({ kind: "directory", sourceDir, preview });
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "解析微工具文件夹失败。");
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!pendingImport || importBusy) return;
+    setImportBusy(true);
+    setImportError("");
+    try {
+      const saved = pendingImport.kind === "archive"
+        ? await invoke<ToolRegistryRecord>("agent_workspace_rpc", {
+            method: "tool_import_kltool",
+            args: { archiveBase64: pendingImport.archiveBase64 },
+          })
+        : await invoke<ToolRegistryRecord>("agent_workspace_rpc", {
+            method: "tool_import_package",
+            args: { sourceDir: pendingImport.sourceDir },
+          });
+      const wasUpgrade = pendingImport.preview.isUpgrade;
+      setPendingImport(null);
       await loadTools();
       onToolsChanged?.();
       selectTool(saved.id);
-      showNotice(`已导入「${saved.title}」`);
+      setSessionResetNonce((n) => n + 1);
+      showNotice(wasUpgrade ? `已升级「${saved.title}」至 v${saved.version}` : `已安装「${saved.title}」`);
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "导入 .kltool 工具包失败。");
+      setImportError(typeof failure === "string" ? failure : "安装插件包失败。");
+    } finally {
+      setImportBusy(false);
     }
   };
 
@@ -437,7 +563,7 @@ export function ToolsWorkspaceView({
     ? handoffState.initialInput
     : undefined;
   const activeHostKey = selectedTool
-    ? `${selectedTool.id}:${handoffState?.toolId === selectedTool.id ? handoffState.nonce : 0}`
+    ? `${selectedTool.id}:${handoffState?.toolId === selectedTool.id ? handoffState.nonce : 0}:${sessionResetNonce}`
     : "none";
   const supportsA2UI = selectedTool ? toolSupportsA2UIPanel(selectedTool) : false;
 
@@ -446,7 +572,7 @@ export function ToolsWorkspaceView({
       <input
         ref={importRef}
         type="file"
-        accept=".kltool,.kltool.json,.json"
+        accept=".kltool,.kltool.json,.json,.zip"
         className="tools-ws-hidden-file"
         onChange={(e) => { void handleImportKltool(e); }}
       />
@@ -477,7 +603,7 @@ export function ToolsWorkspaceView({
                 aria-expanded={menuOpen}
                 onClick={() => {
                   setMenuOpen((open) => !open);
-                  setConfirmDelete(false);
+                  setConfirmClearData(false);
                 }}
               >
                 <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -529,6 +655,40 @@ export function ToolsWorkspaceView({
                       {selectedTool.sourceKind !== "builtin" && (
                         <>
                           <div className="tools-ws-menu-sep" role="separator" />
+                          <div className="tools-ws-menu-meta">
+                            <span>托管数据</span>
+                            <span>
+                              {toolDataInfo && toolDataInfo.fileCount > 0
+                                ? `${toolDataInfo.fileCount} 文件 · ${formatBytesCompact(toolDataInfo.bytes)}`
+                                : "暂无数据"}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="tools-ws-menu-item"
+                            disabled={busyMeta}
+                            onClick={() => { void handleRevealToolData(selectedTool); }}
+                          >
+                            <span>打开数据目录</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="tools-ws-menu-item"
+                            data-destructive={confirmClearData || undefined}
+                            disabled={busyMeta || !toolDataInfo || toolDataInfo.fileCount === 0}
+                            onClick={() => {
+                              if (confirmClearData) {
+                                void handleClearToolData(selectedTool);
+                              } else {
+                                setConfirmClearData(true);
+                              }
+                            }}
+                          >
+                            <span>{confirmClearData ? "再次点击确认清空" : "清空本地数据"}</span>
+                          </button>
+                          <div className="tools-ws-menu-sep" role="separator" />
                           <button
                             type="button"
                             role="menuitem"
@@ -544,15 +704,9 @@ export function ToolsWorkspaceView({
                             className="tools-ws-menu-item"
                             data-destructive="true"
                             disabled={busyMeta}
-                            onClick={() => {
-                              if (confirmDelete) {
-                                void handleDelete(selectedTool);
-                              } else {
-                                setConfirmDelete(true);
-                              }
-                            }}
+                            onClick={() => { void handleOpenDeleteModal(selectedTool); }}
                           >
-                            <span>{confirmDelete ? "再次点击确认删除" : "删除工具"}</span>
+                            <span>删除工具…</span>
                           </button>
                         </>
                       )}
@@ -569,6 +723,14 @@ export function ToolsWorkspaceView({
                     }}
                   >
                     <span>导入 .kltool…</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="tools-ws-menu-item"
+                    onClick={() => { void handleImportFolder(); }}
+                  >
+                    <span>导入工具文件夹…</span>
                   </button>
                 </div>
               )}
@@ -772,6 +934,29 @@ export function ToolsWorkspaceView({
           )}
         </section>
       </div>
+
+      <KltoolInstallReviewModal
+        preview={pendingImport?.preview ?? null}
+        busy={importBusy}
+        error={importError}
+        onCancel={() => {
+          if (importBusy) return;
+          setPendingImport(null);
+          setImportError("");
+        }}
+        onConfirm={() => { void handleConfirmImport(); }}
+      />
+
+      <ToolDeleteConfirmModal
+        tool={deleteTarget}
+        dataInfo={toolDataInfo}
+        busy={busyMeta}
+        onCancel={() => {
+          if (busyMeta) return;
+          setDeleteTarget(null);
+        }}
+        onConfirm={(purgeData) => { void handleConfirmDelete(purgeData); }}
+      />
     </div>
   );
 }

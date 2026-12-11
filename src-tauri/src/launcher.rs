@@ -2358,6 +2358,7 @@ pub fn run() {
             agent::agent_skill_scaffold,
             agent::agent_skill_read_file,
             agent::agent_skill_reveal,
+            agent::agent_tool_data_reveal,
             agent::agent_skill_remove,
             agent::agent_memory_graph,
             agent::agent_memory_graph_versions,

@@ -281,13 +281,21 @@ test("kltool bundle export/import round-trip and pure 0-token schedule execution
       showInLauncher: true,
     });
 
-    // Export & import into another slug via .kltool JSON
+    // Export & import via .kltool ZIP v2 archive
     const exported = exportMicroToolPackage(published);
-    assert.equal(exported.filename, "daily-counter.kltool.json");
-    const parsedBundle = JSON.parse(exported.json);
-    parsedBundle.manifest.slug = "daily-counter-copy";
-    parsedBundle.manifest.id = "tool:daily-counter-copy";
-    const importedInput = importMicroToolBundleJson(JSON.stringify(parsedBundle), join(root, "imported-tools"));
+    assert.equal(exported.filename, "daily-counter.kltool");
+    assert.equal(exported.format, "keyline.kltool.v2");
+    assert.ok(exported.archiveBuffer.length > 0);
+    // Backward-compatible legacy v1 JSON import still works
+    const legacyV1Json = JSON.stringify({
+      format: "keyline.kltool.v1",
+      exportedAt: new Date().toISOString(),
+      manifest: { ...exported.manifest, slug: "daily-counter-copy", id: "tool:daily-counter-copy" },
+      files: {
+        "command.mjs": `export default async function run(input) { return { output: { copy: input.label || "ok" } }; }`,
+      },
+    });
+    const importedInput = importMicroToolBundleJson(legacyV1Json, join(root, "imported-tools"));
     assert.equal(importedInput.slug, "daily-counter-copy");
 
     // tool_run returns sandboxed viewHtml from output.__html
