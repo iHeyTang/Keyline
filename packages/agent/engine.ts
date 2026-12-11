@@ -433,11 +433,10 @@ export class AgentEngine {
       ensureChannelRecord: (input) => {
         try {
           const existing = store.workspace.getChannel(input.id);
-          // Upgrade placeholder external titles (e.g. "[飞书] 群聊 oc_xxxx") when a real chat name is resolved.
-          const isPlaceholder = /^(?:\[[^\]]+\]\s*)?(?:群聊\s+(?:oc_|chat_)?[a-zA-Z0-9_-]{4,}|(?:ou_|on_|oc_)[a-zA-Z0-9_-]{4,})$/i.test(existing.title.trim());
+          // Upgrade placeholder external titles (e.g. "[飞书] 群聊 oc_xxxx") or sync renamed group titles.
           const nextTitle = input.title.trim();
           const nextIsPlaceholder = /^(?:\[[^\]]+\]\s*)?(?:群聊\s+(?:oc_|chat_)?[a-zA-Z0-9_-]{4,}|(?:ou_|on_|oc_)[a-zA-Z0-9_-]{4,})$/i.test(nextTitle);
-          if (isPlaceholder && nextTitle && !nextIsPlaceholder && existing.title !== nextTitle) {
+          if (nextTitle && !nextIsPlaceholder && existing.title !== nextTitle) {
             store.workspace.updateChannel(input.id, { title: nextTitle });
           }
         } catch {
@@ -571,6 +570,13 @@ export class AgentEngine {
       onConnectorDelete: async (bindingId) => {
         const result = await this.connectors.deleteBinding(bindingId);
         this.publish(this.snapshot());
+        return result;
+      },
+      onConnectorSyncChats: async (params) => {
+        const result = await this.connectors.syncChatsForTarget(params);
+        if (result.changedCount > 0) {
+          this.publish(this.snapshot());
+        }
         return result;
       },
       onConnectorUpdateBinding: async (params) => {
@@ -1126,7 +1132,25 @@ export class AgentEngine {
       }
       case "connector_sync_now": {
         const bindingId = validation(args.bindingId, "连接绑定标识", 120);
-        return this.connectors.syncNow(bindingId);
+        return this.connectors.syncNow(bindingId).then((res) => {
+          this.publish(this.snapshot());
+          return res;
+        });
+      }
+      case "connector_sync_chats": {
+        const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
+        const bindingId = typeof args.bindingId === "string" && args.bindingId.trim() ? args.bindingId.trim() : undefined;
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        return this.connectors.syncChatsForTarget({
+          ...(agentId ? { agentId } : {}),
+          ...(bindingId ? { bindingId } : {}),
+          ...(endpointId ? { endpointId } : {}),
+        }).then((res) => {
+          if (res.changedCount > 0) {
+            this.publish(this.snapshot());
+          }
+          return { ok: true, ...res };
+        });
       }
       case "connector_send_to_channel": {
         const channelId = validation(args.channelId, "会话标识", 160);

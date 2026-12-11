@@ -117,6 +117,7 @@ export interface McpBridgeCallbacks {
     externalAppId?: string;
   }) => Promise<ConnectorVerifyResult>;
   onConnectorDelete?: (bindingId: string) => Promise<{ ok: boolean }>;
+  onConnectorSyncChats?: (params: { agentId?: string; endpointId?: string }) => Promise<{ discoveredCount: number; changedCount: number }>;
   onConnectorUpdateBinding?: (params: {
     bindingId: string;
     enabled?: boolean;
@@ -1289,12 +1290,13 @@ export class LocalMcpBridge {
         },
         {
           name: "connector_list_chats",
-          description: "Inspect a partner's discovered external chats/groups (externalChatId, channelId, sourceKind, title, trustScope) and recent inbound events to verify connectivity or find group chat IDs.",
+          description: "Inspect a partner's discovered external chats/groups (externalChatId, channelId, sourceKind, title, trustScope) and recent inbound events to verify connectivity or find group chat IDs. Automatically refreshes joined group lists from platforms that support it (such as Feishu) unless refresh=false.",
           inputSchema: {
             type: "object",
             properties: {
               agentId: { type: "string" },
               platform: { type: "string", enum: ["feishu", "dingtalk", "wechat", "wecom", "reddit", "webhook"] },
+              refresh: { type: "boolean", description: "Pull latest joined groups from the platform before listing (default: true)." },
               includeRecentEvents: { type: "boolean" },
               limit: { type: "integer" },
             },
@@ -3077,6 +3079,9 @@ export class LocalMcpBridge {
         }
         const agentId = String(args.agentId ?? "").trim();
         if (!agentId) throw new Error("请提供 agentId。");
+        if (args.refresh !== false && this.callbacks.onConnectorSyncChats) {
+          await this.callbacks.onConnectorSyncChats({ agentId }).catch(() => undefined);
+        }
         const platform = args.platform === "feishu" || args.platform === "dingtalk" || args.platform === "wechat" || args.platform === "wecom" || args.platform === "reddit" || args.platform === "webhook"
           ? args.platform
           : undefined;
