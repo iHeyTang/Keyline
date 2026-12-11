@@ -943,9 +943,9 @@ export function buildBookmarkTree(
 
     const rootName = path[0]!;
     const rootKey = `${item.bucket}::${rootName}`;
-    let current = roots.get(rootKey);
-    if (!current) {
-      current = {
+    let rootNode = roots.get(rootKey);
+    if (!rootNode) {
+      rootNode = {
         id: rootKey,
         name: rootName,
         path: [rootName],
@@ -954,12 +954,13 @@ export function buildBookmarkTree(
         bookmarks: [],
         totalCount: 0,
       };
-      roots.set(rootKey, current);
+      roots.set(rootKey, rootNode);
     }
+    let current: BookmarkTreeNode = rootNode;
 
     for (let depth = 1; depth < path.length; depth += 1) {
       const seg = path[depth]!;
-      let child = current.folders.find((f) => f.name === seg);
+      let child: BookmarkTreeNode | undefined = current.folders.find((f) => f.name === seg);
       if (!child) {
         const nextPath = path.slice(0, depth + 1);
         child = {
@@ -1043,10 +1044,10 @@ export function buildBookmarkBarEntries(
       });
     }
 
-    let current = topNode;
+    let current: BookmarkTreeNode = topNode;
     for (let depth = 2; depth < path.length; depth += 1) {
       const seg = path[depth]!;
-      let child = current.folders.find((f) => f.name === seg);
+      let child: BookmarkTreeNode | undefined = current.folders.find((f) => f.name === seg);
       if (!child) {
         const nextPath = path.slice(0, depth + 1);
         child = {
