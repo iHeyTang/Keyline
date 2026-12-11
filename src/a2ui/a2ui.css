@@ -804,6 +804,7 @@
 /* ---------- ImageView ---------- */
 
 .a2ui-image-stage {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -818,6 +819,10 @@
   border: 1px solid var(--a2ui-border-soft);
   background: var(--a2ui-surface-muted);
   overflow: hidden;
+}
+
+.a2ui-image-stage[data-has-footer="true"] {
+  padding-bottom: 64px;
 }
 
 .a2ui-image-stage[data-frame="qr"] {
@@ -1038,9 +1043,10 @@
   color: var(--keyline-text-secondary);
 }
 
-/* ---------- FileDrop ---------- */
+/* ---------- FileDrop & Stage Floating Footer ---------- */
 
 .a2ui-filedrop {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1059,10 +1065,14 @@
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.a2ui-filedrop:hover,
+.a2ui-filedrop:hover:not(:has(.a2ui-stage-footer > :hover)),
 .a2ui-filedrop[data-dragging="true"] {
   border-color: var(--keyline-accent);
   background: color-mix(in srgb, var(--keyline-accent) 6%, var(--a2ui-surface-muted));
+}
+
+.a2ui-filedrop[data-has-footer="true"]:has(.a2ui-filedrop-preview) {
+  padding-bottom: 64px;
 }
 
 .a2ui-filedrop-preview {
@@ -1071,6 +1081,38 @@
   border-radius: 10px;
   border: 1px solid var(--keyline-surface-border);
   object-fit: contain;
+}
+
+.a2ui-filedrop[data-has-footer="true"] .a2ui-filedrop-preview {
+  max-height: calc(100% - 96px);
+}
+
+.a2ui-stage-footer {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 18px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.a2ui-stage-footer > * {
+  pointer-events: auto;
+}
+
+.a2ui-stage-footer .keyline-button[data-variant="glass"] {
+  background: var(--a2ui-surface-input);
+  border: 1px solid var(--a2ui-border-crisp);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 5%);
+}
+
+.a2ui-stage-footer .keyline-button[data-variant="glass"]:hover:not(:disabled) {
+  background: var(--pp-row-hover, var(--keyline-state-hover));
+  border-color: color-mix(in srgb, var(--keyline-text-primary) 14%, transparent);
 }
 
 /* ---------- Floating Toast inside ToolPanelHost ---------- */

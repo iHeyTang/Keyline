@@ -154,6 +154,7 @@ export type A2UIComponentProps =
       frame?: "default" | "qr" | "checkerboard";
       maxHeight?: number;
       emptyText?: string;
+      footerIds?: string[];
     }
   | {
       type: "List";
@@ -237,6 +238,7 @@ export type A2UIComponentProps =
       hint?: A2UIValue<string>;
       previewSrc?: A2UIValue<string>;
       pickNativeImage?: boolean;
+      footerIds?: string[];
       action: A2UIActionSpec;
     };
 
