@@ -315,12 +315,7 @@ export function MicroToolsManager({
         }}
         onOpenTool={(nextToolId, initialInput) => {
           const found = tools.find((t) => t.id === nextToolId);
-          if (found) {
-            setActiveTool({ ...found });
-            void openPinnedToolWindow({ toolId: nextToolId, title: found.title, initialInput });
-          } else {
-            void openPinnedToolWindow({ toolId: nextToolId, initialInput });
-          }
+          void openPinnedToolWindow({ toolId: nextToolId, title: found?.title, initialInput });
         }}
         onOpenLink={onOpenLink}
       />

@@ -33,11 +33,16 @@ export function ToolPanelHost({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [retryNonce, setRetryNonce] = useState(0);
   const [toast, setToast] = useState<{ tone: "ok" | "info" | "warn" | "error"; text: string } | null>(null);
 
   const sessionIdRef = useRef<string | null>(null);
   const surfaceRef = useRef<A2UISurfaceState | null>(null);
   surfaceRef.current = surface;
+  const onOpenToolRef = useRef(onOpenTool);
+  onOpenToolRef.current = onOpenTool;
+  const onUsageChangedRef = useRef(onUsageChanged);
+  onUsageChangedRef.current = onUsageChanged;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const controller = getBuiltinA2UIController(toolId);
 
@@ -81,8 +86,8 @@ export function ToolPanelHost({
         } else if (eff.type === "open_url") {
           await invoke("agent_open_link", { url: eff.url });
         } else if (eff.type === "open_tool") {
-          if (onOpenTool) {
-            onOpenTool(eff.toolId, eff.initialInput, eff.pinned);
+          if (onOpenToolRef.current) {
+            onOpenToolRef.current(eff.toolId, eff.initialInput, eff.pinned);
           } else if (isTauri()) {
             const def = findBuiltinTool(eff.toolId);
             await invoke("open_pinned_tool", {
@@ -100,7 +105,7 @@ export function ToolPanelHost({
         showToast(typeof err === "string" ? err : err instanceof Error ? err.message : "操作失败", "error");
       }
     }
-  }, [onOpenTool, showToast]);
+  }, [showToast]);
 
   const applyResponse = useCallback((res: A2UIResponse) => {
     if (res.sessionId) sessionIdRef.current = res.sessionId;
@@ -131,7 +136,7 @@ export function ToolPanelHost({
             void invoke("agent_workspace_rpc", {
               method: "tool_record_human_run",
               args: { toolId },
-            }).then(() => onUsageChanged?.()).catch(() => {});
+            }).then(() => onUsageChangedRef.current?.()).catch(() => {});
           }
         } else {
           const res = await invoke<A2UIResponse>("agent_workspace_rpc", {
@@ -148,7 +153,7 @@ export function ToolPanelHost({
             return;
           }
           applyResponse(res);
-          onUsageChanged?.();
+          onUsageChangedRef.current?.();
         }
       } catch (err) {
         if (!cancelled) {
@@ -172,7 +177,7 @@ export function ToolPanelHost({
         }).catch(() => {});
       }
     };
-  }, [applyResponse, controller, inputSignature, onUsageChanged, toolId]);
+  }, [applyResponse, controller, inputSignature, retryNonce, toolId]);
 
   const handleUserAction = useCallback(async (action: A2UIUserAction) => {
     setBusy(true);
@@ -243,7 +248,7 @@ export function ToolPanelHost({
         <div className="a2ui-empty">
           <div className="a2ui-empty-title">无法加载微工具</div>
           <div className="a2ui-empty-desc">{error}</div>
-          <Button variant="capsule" size="small" onClick={() => setError("")}>重试</Button>
+          <Button variant="capsule" size="small" onClick={() => setRetryNonce((n) => n + 1)}>重试</Button>
         </div>
       </div>
     );

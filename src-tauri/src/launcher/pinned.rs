@@ -94,6 +94,7 @@ pub(super) async fn open_pinned_tool(
         window.label(),
         "launcher"
             | "context"
+            | "settings"
             | super::AGENT_WORKSPACE_WINDOW_LABEL
             | super::DESKTOP_PET_WINDOW_LABEL
     ) && !is_pinned_label(window.label())
