@@ -7,6 +7,7 @@ import type {
   DecisionOption,
   ExternalChannelLink,
   InboxItem,
+  InboxItemKind,
   MatterSummary,
 } from "../../packages/agent/protocol.ts";
 import { isExternalChannel, isTopicChannel } from "../panels/chat-channel-model.ts";
@@ -381,3 +382,134 @@ export function resolveInboxItemSource(
       : null,
   };
 }
+
+export interface InboxPendingGroup {
+  /** Stable session/source key so resolving one item keeps the group selected */
+  id: string;
+  source: InboxSourceMeta;
+  items: InboxItem[];
+  primaryKind: InboxItemKind;
+  decisionCount: number;
+  planReviewCount: number;
+  deliveryCount: number;
+  agentId?: string;
+  latestUpdatedAt: number;
+}
+
+const INBOX_KIND_PRIORITY: Record<InboxItemKind, number> = {
+  decision: 0,
+  plan_review: 1,
+  matter_completed: 2,
+};
+
+function resolveGroupKey(item: InboxItem, source: InboxSourceMeta): string {
+  if (source.target?.type === "task") {
+    return `task:${source.target.rootTaskId}`;
+  }
+  if (source.target?.type === "channel") {
+    if (source.target.channelId) return `channel:${source.target.channelId}`;
+    if (source.target.agentId) return `agent:${source.target.agentId}`;
+  }
+  return `item:${item.id}`;
+}
+
+export function formatInboxItemCompactLabel(item: Pick<InboxItem, "kind" | "title" | "approval">): string {
+  if (item.kind === "decision" && item.approval) {
+    return formatApprovalTabLabel(item.approval).tabLabel;
+  }
+  const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)：\s*/, "").trim();
+  const prefix = item.kind === "plan_review" ? "方案" : item.kind === "matter_completed" ? "交付" : "审批";
+  return `${prefix} · ${truncateCompact(cleanTitle || prefix, 26)}`;
+}
+
+/**
+ * Group pending Inbox items that come from the same conversation (channel) or task (matter)
+ * into a single sidebar thread row, while keeping all items ordered cleanly for the detail stage.
+ */
+export function groupPendingInboxItems(
+  items: readonly InboxItem[],
+  ctx: {
+    channelsById: ReadonlyMap<string, Channel>;
+    externalChannelLinksById: ReadonlyMap<string, ExternalChannelLink>;
+    mattersById: ReadonlyMap<string, MatterSummary>;
+    agentsById: ReadonlyMap<string, AgentProfile>;
+  },
+): InboxPendingGroup[] {
+  const buckets = new Map<string, {
+    id: string;
+    source: InboxSourceMeta;
+    items: InboxItem[];
+    latestUpdatedAt: number;
+  }>();
+
+  for (const item of items) {
+    const source = resolveInboxItemSource(item, ctx);
+    const key = resolveGroupKey(item, source);
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.items.push(item);
+      if (item.updatedAt > existing.latestUpdatedAt) {
+        existing.latestUpdatedAt = item.updatedAt;
+      }
+    } else {
+      buckets.set(key, {
+        id: key,
+        source,
+        items: [item],
+        latestUpdatedAt: item.updatedAt,
+      });
+    }
+  }
+
+  const groups: InboxPendingGroup[] = [];
+  for (const bucket of buckets.values()) {
+    const sortedItems = [...bucket.items].sort((a, b) => {
+      const rankDiff = INBOX_KIND_PRIORITY[a.kind] - INBOX_KIND_PRIORITY[b.kind];
+      if (rankDiff !== 0) return rankDiff;
+      if (a.kind === "decision") {
+        // Oldest-first matches the chronological tab order (1, 2, 3...) in ComposerApprovalDock.
+        return a.createdAt - b.createdAt;
+      }
+      return b.updatedAt - a.updatedAt;
+    });
+
+    let decisionCount = 0;
+    let planReviewCount = 0;
+    let deliveryCount = 0;
+    let agentId: string | undefined;
+    for (const item of sortedItems) {
+      if (item.kind === "decision") decisionCount += 1;
+      else if (item.kind === "plan_review") planReviewCount += 1;
+      else deliveryCount += 1;
+      if (!agentId && item.agentId) agentId = item.agentId;
+    }
+
+    const leadItem = sortedItems[0]!;
+    const primaryKind: InboxItemKind = decisionCount > 0
+      ? "decision"
+      : planReviewCount > 0
+        ? "plan_review"
+        : "matter_completed";
+    const resolvedLeadSource = resolveInboxItemSource(leadItem, ctx);
+
+    groups.push({
+      id: bucket.id,
+      source: resolvedLeadSource,
+      items: sortedItems,
+      primaryKind,
+      decisionCount,
+      planReviewCount,
+      deliveryCount,
+      ...(agentId ? { agentId } : {}),
+      latestUpdatedAt: bucket.latestUpdatedAt,
+    });
+  }
+
+  groups.sort((a, b) => {
+    const rankDiff = INBOX_KIND_PRIORITY[a.primaryKind] - INBOX_KIND_PRIORITY[b.primaryKind];
+    if (rankDiff !== 0) return rankDiff;
+    return b.latestUpdatedAt - a.latestUpdatedAt;
+  });
+  return groups;
+}
+
