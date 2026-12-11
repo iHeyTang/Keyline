@@ -282,6 +282,14 @@ export function CommandPaletteModal({
           }]
         : []),
       {
+        id: "cmd:controlled-browser",
+        group: "快捷操作",
+        title: "打开受控浏览器（网页代办）",
+        subtitle: "查看伙伴网页操作实时画面、切换 Chrome CDP / 内置窗口或一键人工接管",
+        keywords: ["browser", "web", "cdp", "chrome", "webview", "浏览器", "受控浏览器", "网页", "代办", "接管"],
+        onSelect: () => { void invoke("browser_open_hud").catch(() => {}); },
+      },
+      {
         id: "cmd:pet",
         group: "快捷操作",
         title: petOpen ? "隐藏桌面宠物" : "召唤桌面宠物",
