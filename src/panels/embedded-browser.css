@@ -84,7 +84,7 @@
   gap: 3px;
   min-width: 0;
   flex: 0 1 auto;
-  max-width: calc(100% - 188px);
+  max-width: calc(100% - 92px);
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-app-region: no-drag;
@@ -2187,22 +2187,22 @@
   background: var(--pp-primary-hover);
 }
 
-/* ─── Chrome Import Modal ─── */
+/* ─── Chrome Import Modal (Native macOS Settings Grouped Grammar) ─── */
 .eb-import-modal {
-  width: min(520px, calc(100vw - 40px));
+  --keyline-modal-width: 468px;
 }
 
 .eb-import-body,
 .eb-import-result {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .eb-import-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .eb-import-section-row {
@@ -2210,12 +2210,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 0 2px;
 }
 
 .eb-import-field-label {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  color: var(--keyline-text-primary);
+  color: var(--pp-glass-ink-muted);
+  letter-spacing: 0.01em;
 }
 
 .eb-import-refresh-btn {
@@ -2226,8 +2228,9 @@
   border-radius: 5px;
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--pp-glass-ink-muted);
+  color: var(--pp-ink-faint);
   cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
 }
 
 .eb-import-refresh-btn:hover:not(:disabled) {
@@ -2241,8 +2244,8 @@
 }
 
 .eb-import-empty-box {
-  padding: 14px 12px;
-  border-radius: 10px;
+  padding: 14px 13px;
+  border-radius: 11px;
   border: 1px dashed var(--pp-hairline-strong);
   background: var(--pp-surface-subtle);
   font-size: 12.5px;
@@ -2250,178 +2253,277 @@
   color: var(--pp-glass-ink-muted);
 }
 
-.eb-import-profile-card {
+/* Source Browser Profile Row */
+.eb-import-source-row {
   display: flex;
-  flex-direction: column;
-  gap: 9px;
+  align-items: center;
+  gap: 11px;
   padding: 10px 12px;
   border-radius: 11px;
   border: 1px solid var(--pp-hairline-strong);
   background: var(--pp-surface-subtle);
 }
 
-.eb-import-profile-select-row {
-  display: flex;
-  align-items: center;
-}
-
-.eb-import-profile-select {
-  width: 100%;
-}
-
-.eb-import-profile-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.eb-import-chip {
+.eb-import-source-icon {
   display: inline-flex;
   align-items: center;
-  height: 21px;
-  padding: 0 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
   background: var(--pp-surface-strong);
-  color: var(--pp-glass-ink-muted);
   border: 1px solid var(--pp-hairline);
-}
-
-.eb-import-chip[data-ready="true"] {
   color: var(--keyline-text-primary);
+  flex-shrink: 0;
 }
 
-.eb-import-options {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.eb-import-option {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 11px;
-  border: 1px solid var(--pp-hairline);
-  background: var(--pp-surface-subtle);
-  transition: border-color 120ms ease, background 120ms ease;
-}
-
-.eb-import-option[data-checked="true"] {
-  border-color: color-mix(in srgb, var(--keyline-accent) 34%, var(--pp-hairline-strong));
-  background: color-mix(in srgb, var(--keyline-accent) 4%, var(--pp-surface-subtle));
-}
-
-.eb-import-option-main {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  cursor: pointer;
-}
-
-.eb-import-option-main input[type="checkbox"] {
-  margin-top: 2px;
-  accent-color: var(--keyline-accent);
-  cursor: pointer;
-}
-
-.eb-import-option-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.eb-import-source-copy {
+  flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
-.eb-import-option-title {
+.eb-import-source-title {
   font-size: 13px;
   font-weight: 600;
   color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.eb-import-option-desc {
+.eb-import-source-sub {
   font-size: 11.5px;
-  line-height: 1.45;
+  color: var(--pp-glass-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eb-import-source-picker {
+  flex-shrink: 0;
+}
+
+/* Unified Grouped Inset List */
+.eb-import-group {
+  display: flex;
+  flex-direction: column;
+  border-radius: 11px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-surface-subtle);
+  overflow: hidden;
+}
+
+.eb-import-row {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  transition: opacity 140ms ease;
+}
+
+.eb-import-row + .eb-import-row {
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.eb-import-row[data-enabled="false"] .eb-import-row-copy {
+  opacity: 0.62;
+}
+
+.eb-import-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.eb-import-row-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: opacity 140ms ease;
+}
+
+.eb-import-row-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.eb-import-row-title {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--keyline-text-primary);
+}
+
+.eb-import-row-count {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--pp-nav-hover-bg);
+  color: var(--pp-glass-ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.eb-import-row-desc {
+  font-size: 11.5px;
+  line-height: 1.4;
   color: var(--pp-glass-ink-muted);
 }
 
-.eb-import-subcheck {
-  display: flex;
+.eb-import-row-subcheck {
+  display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding-left: 23px;
-  font-size: 11.5px;
+  width: fit-content;
+  font-size: 12px;
   color: var(--pp-glass-ink-muted);
   cursor: pointer;
 }
 
-.eb-import-subcheck input[type="checkbox"] {
-  accent-color: var(--keyline-accent);
+.eb-import-row-subcheck:hover {
+  color: var(--keyline-text-primary);
 }
 
-.eb-import-scope-row {
+/* Native Neutral macOS Segmented Control */
+.eb-import-seg {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding-left: 23px;
-  flex-wrap: wrap;
+  gap: 2px;
+  width: fit-content;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--keyline-text-primary) 6%, transparent);
 }
 
-.eb-import-scope-pill {
+.eb-import-seg-btn {
   appearance: none;
   height: 24px;
   padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--pp-hairline-strong);
-  background: var(--pp-surface-strong);
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--pp-glass-ink-muted);
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
-.eb-import-scope-pill[data-active="true"] {
-  background: color-mix(in srgb, var(--keyline-accent) 14%, var(--pp-surface-strong));
-  border-color: color-mix(in srgb, var(--keyline-accent) 55%, transparent);
-  color: var(--keyline-accent);
+.eb-import-seg-btn:hover:not(:disabled) {
+  color: var(--keyline-text-primary);
+}
+
+.eb-import-seg-btn[data-active="true"] {
+  background: var(--pp-surface-strong);
+  color: var(--keyline-text-primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px var(--pp-hairline-strong);
+}
+
+/* Modal Footer Buttons (Crisp High-Contrast Primary) */
+.eb-import-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.eb-import-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.eb-import-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 31px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 0;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease, transform 100ms ease;
+}
+
+.eb-import-btn-ghost {
+  background: transparent;
+  color: var(--pp-glass-ink-muted);
+}
+
+.eb-import-btn-ghost:hover:not(:disabled) {
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-primary);
+}
+
+.eb-import-btn-primary {
+  background: var(--pp-primary-bg);
+  color: var(--pp-accent-fg);
+}
+
+.eb-import-btn-primary:hover:not(:disabled) {
+  background: var(--pp-primary-hover);
+}
+
+.eb-import-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.eb-import-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .eb-import-progress-hint {
-  padding: 9px 11px;
+  padding: 9px 12px;
   border-radius: 9px;
-  background: color-mix(in srgb, var(--keyline-accent) 9%, var(--pp-surface-subtle));
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-surface-subtle);
   color: var(--keyline-text-primary);
   font-size: 12px;
   line-height: 1.45;
 }
 
 .eb-import-error {
-  padding: 9px 11px;
+  padding: 9px 12px;
   border-radius: 9px;
-  background: color-mix(in srgb, #ef4444 10%, var(--pp-surface-subtle));
+  background: color-mix(in srgb, #ef4444 9%, var(--pp-surface-subtle));
   color: #dc2626;
   font-size: 12px;
   line-height: 1.45;
 }
 
+/* Completed Import Summary */
 .eb-import-result-banner {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 11px 12px;
+  padding: 11px 13px;
   border-radius: 11px;
-  background: color-mix(in srgb, #10b981 10%, var(--pp-surface-subtle));
-  border: 1px solid color-mix(in srgb, #10b981 26%, transparent);
+  background: color-mix(in srgb, #10b981 9%, var(--pp-surface-subtle));
+  border: 1px solid color-mix(in srgb, #10b981 24%, transparent);
 }
 
 .eb-import-result-check {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: #10b981;
   color: #ffffff;
@@ -2457,7 +2559,7 @@
   gap: 2px;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--pp-hairline);
+  border: 1px solid var(--pp-hairline-strong);
   background: var(--pp-surface-subtle);
 }
 
@@ -2482,10 +2584,10 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 9px 11px;
+  padding: 9px 12px;
   border-radius: 9px;
-  background: color-mix(in srgb, #f59e0b 11%, var(--pp-surface-subtle));
-  border: 1px solid color-mix(in srgb, #f59e0b 28%, transparent);
+  background: color-mix(in srgb, #f59e0b 10%, var(--pp-surface-subtle));
+  border: 1px solid color-mix(in srgb, #f59e0b 26%, transparent);
   color: #b45309;
   font-size: 12px;
   line-height: 1.45;
@@ -2499,6 +2601,10 @@
 }
 
 @media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .eb-import-seg {
+    background: rgb(255 255 255 / 7%);
+  }
+
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .eb-import-notice {
     color: #fbbf24;
   }
@@ -2506,6 +2612,10 @@
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .eb-import-error {
     color: #f87171;
   }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .eb-import-seg {
+  background: rgb(255 255 255 / 7%);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .eb-import-notice {
