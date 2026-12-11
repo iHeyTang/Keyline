@@ -120,5 +120,8 @@ for (const base of packages) {
   if (license) copyFileSync(path.join(base, license), path.join(licenses, name + ".txt"));
 }
 copyFileSync("runtime/licenses/pi.txt", path.join(licenses, "pi.txt"));
-copyFileSync("node_modules/@earendil-works/pi-schema/THIRD_PARTY_NOTICES/typebox-LICENSE", path.join(licenses, "pi-typebox.txt"));
+const piTypeboxLicense = "node_modules/@earendil-works/pi-schema/THIRD_PARTY_NOTICES/typebox-LICENSE";
+if (existsSync(piTypeboxLicense)) {
+  copyFileSync(piTypeboxLicense, path.join(licenses, "pi-typebox.txt"));
+}
 console.log("Prepared Agent and MCP runtimes");
