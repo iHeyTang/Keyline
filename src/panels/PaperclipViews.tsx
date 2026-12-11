@@ -1,11 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { Button, CapsuleSelect, Switch, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
   AgentProfile, ApprovalRequest, DecisionOption, FolderWatcher,
-  MatterPhase, MatterSummary, QuickAction, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskSchedule,
+  MatterPhase, MatterSummary, QuickAction, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
@@ -16,6 +16,8 @@ import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { fetchSystemPermissions } from "../shared/system-permissions";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { DeskHeader } from "./DeskHeader";
+import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
+import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 
@@ -385,11 +387,19 @@ export function DecisionCard({
 }
 
 /* ============================================================================
-   1. Tasks View — Paperclip-Aligned Single-Column Airy Task Tree
+   1. Tasks View — Collapsible Project/Space Sidebar + Airy Task Tree
    ============================================================================ */
+
+function shortFolderTail(rawPath: string): string {
+  const normalized = rawPath.replaceAll("\\", "/").replace(/\/+$/, "");
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length >= 2) return `…/${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  return normalized || rawPath;
+}
 
 export function TasksView({
   matters,
+  projects = [],
   agents,
   schedules,
   watchers = [],
@@ -398,6 +408,12 @@ export function TasksView({
   approvals,
   agentFilter = "all",
   onAgentFilterChange,
+  projectFilter = "all",
+  onProjectFilterChange,
+  onCreateProject,
+  onEditProject,
+  onToggleProjectArchived,
+  onMoveMatterToProject,
   onOpenMatterXray,
   onDeleteMatter,
   onResolveApproval,
@@ -414,6 +430,7 @@ export function TasksView({
   onScanWatcherNow,
 }: {
   matters: MatterSummary[];
+  projects?: TaskProject[];
   agents: AgentProfile[];
   schedules: TaskSchedule[];
   watchers?: FolderWatcher[];
@@ -422,16 +439,22 @@ export function TasksView({
   approvals: ApprovalRequest[];
   agentFilter?: string;
   onAgentFilterChange?: (agentId: string) => void;
+  projectFilter?: string;
+  onProjectFilterChange?: (projectId: string) => void;
+  onCreateProject?: () => void;
+  onEditProject?: (project: TaskProject) => void;
+  onToggleProjectArchived?: (project: TaskProject) => Promise<void> | void;
+  onMoveMatterToProject?: (matterId: string, projectId: string | null) => Promise<void> | void;
   onOpenMatterXray: (rootTaskId: string) => void;
   onDeleteMatter?: (matter: MatterSummary) => void;
   onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
-  onCreateTask: (assigneeId?: string) => void;
-  onCreateSchedule: () => void;
+  onCreateTask: (assigneeId?: string, projectId?: string) => void;
+  onCreateSchedule: (projectId?: string) => void;
   onEditSchedule?: (schedule: TaskSchedule) => void;
   onRunScheduleNow?: (scheduleId: string) => Promise<void> | void;
   onToggleSchedule: (scheduleId: string, enabled: boolean) => void;
   onDeleteSchedule: (scheduleId: string) => void;
-  onCreateWatcher?: () => void;
+  onCreateWatcher?: (projectId?: string) => void;
   onEditWatcher?: (watcher: FolderWatcher) => void;
   onToggleWatcher?: (watcherId: string, enabled: boolean) => void;
   onDeleteWatcher?: (watcherId: string) => void;
@@ -439,12 +462,56 @@ export function TasksView({
 }) {
   const [phaseFilter, setPhaseFilter] = useState<"all" | "active" | "completed" | "scheduled">("all");
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
+  const [localProjectFilter, setLocalProjectFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const [expandedMatters, setExpandedMatters] = useState<Set<string>>(() => new Set());
   const [expandedScheduleId, setExpandedScheduleId] = useState<string | null>(null);
   const [scheduleHistoryMap, setScheduleHistoryMap] = useState<Record<string, ScheduleRunHistoryItem[]>>({});
   const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
   const [scanningWatcherId, setScanningWatcherId] = useState<string | null>(null);
+  const [moveMenuMatterId, setMoveMenuMatterId] = useState<string | null>(null);
+  const [draggingMatterId, setDraggingMatterId] = useState<string | null>(null);
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+  const moveMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const taskListRail = useDeskListSidebar({
+    openStorageKey: "keyline.paperclip.taskRailOpen",
+  });
+  const [tasksLayoutRef, tasksLayoutWidth] = useContainerWidth<HTMLDivElement>();
+
+  const tasksPaneLayout = useMemo(
+    () => solveSplitPaneWidths({
+      containerWidth: tasksLayoutWidth,
+      centerMin: 400,
+      left: {
+        open: taskListRail.open,
+        desired: taskListRail.width,
+        min: 200,
+        max: 360,
+      },
+    }),
+    [tasksLayoutWidth, taskListRail.open, taskListRail.width],
+  );
+
+  useEffect(() => {
+    if (!moveMenuMatterId) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (moveMenuRef.current && !moveMenuRef.current.contains(event.target as Node)) {
+        setMoveMenuMatterId(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMoveMenuMatterId(null);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moveMenuMatterId]);
 
   const toggleScheduleHistory = (scheduleId: string) => {
     if (expandedScheduleId === scheduleId) {
@@ -473,6 +540,8 @@ export function TasksView({
 
   const currentAgentFilter = onAgentFilterChange ? agentFilter : localAgentFilter;
   const setCurrentAgentFilter = onAgentFilterChange ?? setLocalAgentFilter;
+  const currentProjectFilter = onProjectFilterChange ? projectFilter : localProjectFilter;
+  const setCurrentProjectFilter = onProjectFilterChange ?? setLocalProjectFilter;
 
   const toggleMatterExpanded = (matterId: string) => {
     setExpandedMatters((prev) => {
@@ -485,6 +554,29 @@ export function TasksView({
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
+
+  const projectsById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+  const archivedProjects = useMemo(() => projects.filter((p) => p.archived), [projects]);
+  const archivedProjectIds = useMemo(() => new Set(archivedProjects.map((p) => p.id)), [archivedProjects]);
+
+  const effectiveProjectFilter = (
+    currentProjectFilter === "all"
+    || currentProjectFilter === "unassigned"
+    || projectsById.has(currentProjectFilter)
+  )
+    ? currentProjectFilter
+    : "all";
+  const selectedProject = (effectiveProjectFilter !== "all" && effectiveProjectFilter !== "unassigned")
+    ? projectsById.get(effectiveProjectFilter)
+    : undefined;
+  const activeProjectIdForCreate = selectedProject && !selectedProject.archived ? selectedProject.id : undefined;
+
+  useEffect(() => {
+    if (selectedProject?.archived && !showArchivedProjects) {
+      setShowArchivedProjects(true);
+    }
+  }, [selectedProject?.archived, showArchivedProjects]);
 
   const effectiveAgentFilter = currentAgentFilter !== "all" && activeAgents.some((a) => a.id === currentAgentFilter)
     ? currentAgentFilter
@@ -502,22 +594,132 @@ export function TasksView({
     || m.pendingDecisionCount > 0
   );
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  // Live counts for left rail (always computed from full matters array so sidebar badges stay accurate)
+  const railCounts = useMemo(() => {
+    let allActive = 0;
+    let unassignedActive = 0;
+    let unassignedTotal = 0;
+    const byProjectActive: Record<string, number> = {};
+    const byProjectTotal: Record<string, number> = {};
+    for (const m of matters) {
+      const pid = m.task.projectId;
+      const active = isActiveMatter(m);
+      const inArchivedProject = Boolean(pid && archivedProjectIds.has(pid));
+      if (!inArchivedProject || active) {
+        if (active) allActive += 1;
+      }
+      if (!pid || !projectsById.has(pid)) {
+        unassignedTotal += 1;
+        if (active) unassignedActive += 1;
+      } else {
+        byProjectTotal[pid] = (byProjectTotal[pid] ?? 0) + 1;
+        if (active) byProjectActive[pid] = (byProjectActive[pid] ?? 0) + 1;
+      }
+    }
+    return { allActive, unassignedActive, unassignedTotal, byProjectActive, byProjectTotal };
+  }, [matters, archivedProjectIds, projectsById]);
+
+  const filteredActiveProjects = useMemo(() => {
+    if (!normalizedQuery) return activeProjects;
+    return activeProjects.filter((p) => (
+      p.name.toLowerCase().includes(normalizedQuery)
+      || p.description.toLowerCase().includes(normalizedQuery)
+      || (p.defaultCwd?.toLowerCase().includes(normalizedQuery) ?? false)
+    ));
+  }, [activeProjects, normalizedQuery]);
+
+  const filteredArchivedProjects = useMemo(() => {
+    if (!normalizedQuery) return archivedProjects;
+    return archivedProjects.filter((p) => (
+      p.name.toLowerCase().includes(normalizedQuery)
+      || p.description.toLowerCase().includes(normalizedQuery)
+    ));
+  }, [archivedProjects, normalizedQuery]);
+
+  const projectScopedMatters = useMemo(() => {
+    if (effectiveProjectFilter === "unassigned") {
+      return matters.filter((m) => !m.task.projectId || !projectsById.has(m.task.projectId));
+    }
+    if (effectiveProjectFilter !== "all") {
+      return matters.filter((m) => m.task.projectId === effectiveProjectFilter);
+    }
+    // In "All tasks", tuck completed/cancelled tasks of archived projects away so archiving declutters the view,
+    // while never hiding an active/in-progress task.
+    return matters.filter((m) => {
+      const pid = m.task.projectId;
+      if (pid && archivedProjectIds.has(pid) && !isActiveMatter(m)) return false;
+      return true;
+    });
+  }, [matters, effectiveProjectFilter, projectsById, archivedProjectIds]);
+
   const agentScopedMatters = useMemo(() => {
-    if (effectiveAgentFilter === "all") return matters;
-    return matters.filter(
-      (m) => m.ownerAgentId === effectiveAgentFilter || m.collaboratorIds.includes(effectiveAgentFilter),
-    );
-  }, [matters, effectiveAgentFilter]);
+    let list = projectScopedMatters;
+    if (effectiveAgentFilter !== "all") {
+      list = list.filter(
+        (m) => m.ownerAgentId === effectiveAgentFilter || m.collaboratorIds.includes(effectiveAgentFilter),
+      );
+    }
+    if (normalizedQuery) {
+      list = list.filter((m) => {
+        const projName = m.task.projectId ? (projectsById.get(m.task.projectId)?.name ?? "") : "";
+        const ownerName = agentsById.get(m.ownerAgentId)?.name ?? "";
+        return (
+          m.task.title.toLowerCase().includes(normalizedQuery)
+          || m.task.text.toLowerCase().includes(normalizedQuery)
+          || m.bossSummary.toLowerCase().includes(normalizedQuery)
+          || projName.toLowerCase().includes(normalizedQuery)
+          || ownerName.toLowerCase().includes(normalizedQuery)
+        );
+      });
+    }
+    return list;
+  }, [projectScopedMatters, effectiveAgentFilter, normalizedQuery, projectsById, agentsById]);
 
   const filteredSchedules = useMemo(() => {
-    if (effectiveAgentFilter === "all") return schedules;
-    return schedules.filter((s) => s.targetAgentId === effectiveAgentFilter);
-  }, [schedules, effectiveAgentFilter]);
+    return schedules.filter((s) => {
+      if (effectiveProjectFilter === "unassigned") {
+        if (s.projectId && projectsById.has(s.projectId)) return false;
+      } else if (effectiveProjectFilter !== "all") {
+        if (s.projectId !== effectiveProjectFilter) return false;
+      } else if (s.projectId && archivedProjectIds.has(s.projectId) && !s.enabled) {
+        return false;
+      }
+      if (effectiveAgentFilter !== "all" && s.targetAgentId !== effectiveAgentFilter) return false;
+      if (normalizedQuery) {
+        const projName = s.projectId ? (projectsById.get(s.projectId)?.name ?? "") : "";
+        return (
+          s.title.toLowerCase().includes(normalizedQuery)
+          || s.text.toLowerCase().includes(normalizedQuery)
+          || projName.toLowerCase().includes(normalizedQuery)
+        );
+      }
+      return true;
+    });
+  }, [schedules, effectiveProjectFilter, effectiveAgentFilter, normalizedQuery, projectsById, archivedProjectIds]);
 
   const filteredWatchers = useMemo(() => {
-    if (effectiveAgentFilter === "all") return watchers;
-    return watchers.filter((w) => w.targetAgentId === effectiveAgentFilter);
-  }, [watchers, effectiveAgentFilter]);
+    return watchers.filter((w) => {
+      if (effectiveProjectFilter === "unassigned") {
+        if (w.projectId && projectsById.has(w.projectId)) return false;
+      } else if (effectiveProjectFilter !== "all") {
+        if (w.projectId !== effectiveProjectFilter) return false;
+      } else if (w.projectId && archivedProjectIds.has(w.projectId) && !w.enabled) {
+        return false;
+      }
+      if (effectiveAgentFilter !== "all" && w.targetAgentId !== effectiveAgentFilter) return false;
+      if (normalizedQuery) {
+        const projName = w.projectId ? (projectsById.get(w.projectId)?.name ?? "") : "";
+        return (
+          w.title.toLowerCase().includes(normalizedQuery)
+          || w.folderPath.toLowerCase().includes(normalizedQuery)
+          || projName.toLowerCase().includes(normalizedQuery)
+        );
+      }
+      return true;
+    });
+  }, [watchers, effectiveProjectFilter, effectiveAgentFilter, normalizedQuery, projectsById, archivedProjectIds]);
 
   const playbooksById = useMemo(() => new Map(playbooks.map((p) => [p.id, p])), [playbooks]);
   const connectorsByBindingId = useMemo(
@@ -525,10 +727,14 @@ export function TasksView({
     [connectors],
   );
 
+  const visibleMatterIds = useMemo(() => new Set(agentScopedMatters.map((m) => m.task.id)), [agentScopedMatters]);
   const filteredApprovals = useMemo(() => {
-    if (effectiveAgentFilter === "all") return approvals;
-    return approvals.filter((ap) => ap.agentId === effectiveAgentFilter);
-  }, [approvals, effectiveAgentFilter]);
+    return approvals.filter((ap) => {
+      if (effectiveAgentFilter !== "all" && ap.agentId !== effectiveAgentFilter) return false;
+      if (effectiveProjectFilter !== "all" && ap.rootTaskId && !visibleMatterIds.has(ap.rootTaskId)) return false;
+      return true;
+    });
+  }, [approvals, effectiveAgentFilter, effectiveProjectFilter, visibleMatterIds]);
 
   const activeCount = useMemo(
     () => agentScopedMatters.filter((m) => isActiveMatter(m)).length,
@@ -541,23 +747,346 @@ export function TasksView({
     return true;
   }), [agentScopedMatters, phaseFilter]);
 
+  const handleDragStartMatter = (event: DragEvent<HTMLDivElement>, matterId: string) => {
+    if (!onMoveMatterToProject) return;
+    setDraggingMatterId(matterId);
+    event.dataTransfer.effectAllowed = "move";
+    try {
+      event.dataTransfer.setData("text/x-keyline-matter-id", matterId);
+      event.dataTransfer.setData("text/plain", matterId);
+    } catch { /* ignore */ }
+  };
+
+  const handleDragOverTarget = (event: DragEvent<HTMLElement>, key: string) => {
+    if (!onMoveMatterToProject) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    if (dropTargetKey !== key) setDropTargetKey(key);
+  };
+
+  const handleDropOnTarget = (event: DragEvent<HTMLElement>, targetProjectId: string | null) => {
+    if (!onMoveMatterToProject) return;
+    event.preventDefault();
+    const matterId = event.dataTransfer.getData("text/x-keyline-matter-id") || draggingMatterId;
+    setDropTargetKey(null);
+    setDraggingMatterId(null);
+    if (!matterId) return;
+    void onMoveMatterToProject(matterId, targetProjectId);
+  };
+
+  const selectedProjectDefaultAgent = selectedProject?.defaultAgentId
+    ? agentsById.get(selectedProject.defaultAgentId)
+    : undefined;
+  const showProjectContextStrip = Boolean(
+    selectedProject && (
+      selectedProject.description.trim()
+      || selectedProject.defaultCwd
+      || selectedProjectDefaultAgent
+      || selectedProject.archived
+    ),
+  );
+
+  const headerTitle = effectiveProjectFilter === "all"
+    ? "任务"
+    : effectiveProjectFilter === "unassigned"
+      ? "未分类"
+      : (selectedProject?.name ?? "任务");
+
   return (
     <div className="pp-view-shell">
       <DeskHeader
-        title="任务"
+        leading={(
+          <DeskListSidebarToggle
+            open={taskListRail.open}
+            onToggle={taskListRail.toggle}
+            label="项目与场景栏"
+          />
+        )}
+        title={headerTitle}
+        badge={selectedProject ? (
+          <span className="pp-task-header-project-badge">
+            <span className="pp-project-dot-sm" style={{ background: selectedProject.color }} aria-hidden="true" />
+            {selectedProject.archived && <span className="pp-phase-pill">已归档</span>}
+          </span>
+        ) : undefined}
         actions={phaseFilter === "scheduled" ? (
           <div className="pp-header-action-group">
-            {onCreateWatcher && (
-              <Button variant="glass" onClick={onCreateWatcher}>+ 文件夹监听</Button>
+            {selectedProject && onEditProject && (
+              <Button variant="glass" onClick={() => onEditProject(selectedProject)}>项目设置</Button>
             )}
-            <Button variant="glass" onClick={onCreateSchedule}>+ 新建定时任务</Button>
+            {onCreateWatcher && (
+              <Button variant="glass" onClick={() => onCreateWatcher(activeProjectIdForCreate)}>+ 文件夹监听</Button>
+            )}
+            <Button variant="glass" onClick={() => onCreateSchedule(activeProjectIdForCreate)}>+ 新建定时任务</Button>
           </div>
         ) : (
-          <Button variant="glass" onClick={() => onCreateTask(activeFilterAgent?.id)}>+ 新建任务</Button>
+          <div className="pp-header-action-group">
+            {selectedProject && onEditProject && (
+              <Button variant="glass" onClick={() => onEditProject(selectedProject)}>项目设置</Button>
+            )}
+            <Button
+              variant="glass"
+              onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
+            >
+              + 新建任务
+            </Button>
+          </div>
         )}
       />
 
+      <div ref={tasksLayoutRef} className="pp-tasks-split-layout">
+        <DeskListSidebar
+          open={taskListRail.open}
+          width={tasksPaneLayout.leftWidth}
+          minWidth={200}
+          maxWidth={tasksPaneLayout.maxLeft}
+          resizing={taskListRail.resizing}
+          onResizeWidth={taskListRail.setWidth}
+          onResetWidth={taskListRail.resetWidth}
+          onResizingChange={taskListRail.setResizing}
+          ariaLabel="项目与场景列表"
+          header={(
+            <label className="pp-chat-search">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                <circle cx="7.2" cy="7.2" r="4.6" />
+                <path d="m10.7 10.7 2.8 2.8" />
+              </svg>
+              <input
+                type="text"
+                value={searchQuery}
+                aria-label="搜索任务或项目"
+                placeholder="搜索任务或项目…"
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="pp-chat-search-clear"
+                  aria-label="清空搜索"
+                  onClick={() => setSearchQuery("")}
+                >
+                  ×
+                </button>
+              )}
+            </label>
+          )}
+        >
+          <div className="pp-conv-group">
+            <div className="pp-rail-group-head">
+              <span>视图</span>
+            </div>
+            <button
+              type="button"
+              className="pp-project-rail-row"
+              aria-current={effectiveProjectFilter === "all" ? "true" : undefined}
+              onClick={() => setCurrentProjectFilter("all")}
+            >
+              <svg className="pp-project-rail-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="2.2" y="2.5" width="11.6" height="11" rx="2.4" />
+                <path d="M5.4 8.2 7.2 10l3.5-3.8" />
+              </svg>
+              <span className="pp-project-rail-name">全部任务</span>
+              {railCounts.allActive > 0 && (
+                <span className="pp-project-rail-count">{railCounts.allActive}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="pp-project-rail-row"
+              aria-current={effectiveProjectFilter === "unassigned" ? "true" : undefined}
+              data-drop-target={dropTargetKey === "unassigned" || undefined}
+              onClick={() => setCurrentProjectFilter("unassigned")}
+              onDragOver={(e) => handleDragOverTarget(e, "unassigned")}
+              onDragLeave={() => setDropTargetKey((curr) => (curr === "unassigned" ? null : curr))}
+              onDrop={(e) => handleDropOnTarget(e, null)}
+            >
+              <svg className="pp-project-rail-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2.6 9.3 4 4.2A1.4 1.4 0 0 1 5.35 3.2h5.3A1.4 1.4 0 0 1 12 4.2l1.4 5.1v2.5a1.3 1.3 0 0 1-1.3 1.3H3.9a1.3 1.3 0 0 1-1.3-1.3V9.3Z" />
+                <path d="M2.7 9.3h3.2l.9 1.5h2.4l.9-1.5h3.2" />
+              </svg>
+              <span className="pp-project-rail-name">未分类</span>
+              {railCounts.unassignedActive > 0 ? (
+                <span className="pp-project-rail-count">{railCounts.unassignedActive}</span>
+              ) : railCounts.unassignedTotal > 0 ? (
+                <span className="pp-project-rail-count" data-muted="true">{railCounts.unassignedTotal}</span>
+              ) : null}
+            </button>
+          </div>
+
+          <div className="pp-conv-group pp-project-rail-section">
+            <div className="pp-rail-group-head">
+              <span>项目与场景</span>
+              {onCreateProject && (
+                <Button variant="text" size="small" onClick={onCreateProject}>
+                  + 新建
+                </Button>
+              )}
+            </div>
+
+            {filteredActiveProjects.length === 0 ? (
+              normalizedQuery ? (
+                <div className="pp-project-rail-empty">无匹配项目</div>
+              ) : (
+                <div className="pp-project-rail-empty-card">
+                  <p>按项目或业务场景分类任务，同一团队的伙伴可跨项目协同并自动带入场景背景。</p>
+                  {onCreateProject && (
+                    <Button variant="glass" size="small" onClick={onCreateProject}>
+                      + 新建第一个项目
+                    </Button>
+                  )}
+                </div>
+              )
+            ) : (
+              filteredActiveProjects.map((project) => {
+                const activeNum = railCounts.byProjectActive[project.id] ?? 0;
+                const totalNum = railCounts.byProjectTotal[project.id] ?? 0;
+                const isSelected = effectiveProjectFilter === project.id;
+                return (
+                  <div key={project.id} className="pp-project-rail-row-wrap">
+                    <button
+                      type="button"
+                      className="pp-project-rail-row"
+                      aria-current={isSelected ? "true" : undefined}
+                      data-drop-target={dropTargetKey === project.id || undefined}
+                      title={project.description || project.name}
+                      onClick={() => setCurrentProjectFilter(project.id)}
+                      onDragOver={(e) => handleDragOverTarget(e, project.id)}
+                      onDragLeave={() => setDropTargetKey((curr) => (curr === project.id ? null : curr))}
+                      onDrop={(e) => handleDropOnTarget(e, project.id)}
+                    >
+                      <span className="pp-project-dot" style={{ background: project.color }} aria-hidden="true" />
+                      <span className="pp-project-rail-name">{project.name}</span>
+                      {activeNum > 0 ? (
+                        <span className="pp-project-rail-count">{activeNum}</span>
+                      ) : totalNum > 0 ? (
+                        <span className="pp-project-rail-count" data-muted="true">{totalNum}</span>
+                      ) : null}
+                    </button>
+                    {onEditProject && (
+                      <Tooltip content="项目设置" placement="down" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="pp-project-rail-edit-btn"
+                          aria-label={`编辑项目 ${project.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditProject(project);
+                          }}
+                        >
+                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <circle cx="3.5" cy="8" r="1" fill="currentColor" stroke="none" />
+                            <circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" />
+                            <circle cx="12.5" cy="8" r="1" fill="currentColor" stroke="none" />
+                          </svg>
+                        </button>
+                      )} />
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {filteredArchivedProjects.length > 0 && (
+            <div className="pp-conv-group pp-project-rail-section">
+              <button
+                type="button"
+                className="pp-project-archived-toggle"
+                aria-expanded={showArchivedProjects}
+                onClick={() => setShowArchivedProjects((v) => !v)}
+              >
+                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  {showArchivedProjects ? <path d="M2.5 4.3 6 7.8l3.5-3.5" /> : <path d="M4.3 2.5 7.8 6 4.3 9.5" />}
+                </svg>
+                <span>已归档</span>
+                <span className="pp-project-rail-count" data-muted="true">{filteredArchivedProjects.length}</span>
+              </button>
+              {showArchivedProjects && filteredArchivedProjects.map((project) => {
+                const totalNum = railCounts.byProjectTotal[project.id] ?? 0;
+                const isSelected = effectiveProjectFilter === project.id;
+                return (
+                  <div key={project.id} className="pp-project-rail-row-wrap">
+                    <button
+                      type="button"
+                      className="pp-project-rail-row"
+                      data-archived="true"
+                      aria-current={isSelected ? "true" : undefined}
+                      title={project.description || project.name}
+                      onClick={() => setCurrentProjectFilter(project.id)}
+                    >
+                      <span className="pp-project-dot" style={{ background: project.color, opacity: 0.45 }} aria-hidden="true" />
+                      <span className="pp-project-rail-name">{project.name}</span>
+                      {totalNum > 0 && (
+                        <span className="pp-project-rail-count" data-muted="true">{totalNum}</span>
+                      )}
+                    </button>
+                    {onEditProject && (
+                      <Tooltip content="项目设置" placement="down" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="pp-project-rail-edit-btn"
+                          aria-label={`编辑已归档项目 ${project.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditProject(project);
+                          }}
+                        >
+                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <circle cx="3.5" cy="8" r="1" fill="currentColor" stroke="none" />
+                            <circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" />
+                            <circle cx="12.5" cy="8" r="1" fill="currentColor" stroke="none" />
+                          </svg>
+                        </button>
+                      )} />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </DeskListSidebar>
+
       <section className="pp-stage" aria-label="任务列表">
+        {showProjectContextStrip && selectedProject && (
+          <div className="pp-project-context-bar">
+            <div className="pp-project-context-main">
+              {selectedProject.description.trim() && (
+                <p className="pp-project-context-desc">{selectedProject.description.trim()}</p>
+              )}
+              {(selectedProject.defaultCwd || selectedProjectDefaultAgent || selectedProject.archived) && (
+                <div className="pp-project-context-meta">
+                  {selectedProject.defaultCwd && (
+                    <span className="pp-project-meta-chip pp-mono" title={selectedProject.defaultCwd}>
+                      目录 · {shortFolderTail(selectedProject.defaultCwd)}
+                    </span>
+                  )}
+                  {selectedProjectDefaultAgent && (
+                    <span className="pp-project-meta-chip">
+                      默认伙伴 · {selectedProjectDefaultAgent.name}
+                    </span>
+                  )}
+                  {selectedProject.archived && (
+                    <span className="pp-project-meta-chip" data-tone="muted">
+                      该项目已归档
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+            {selectedProject.archived && onToggleProjectArchived && (
+              <Button
+                variant="glass"
+                size="small"
+                onClick={() => { void onToggleProjectArchived(selectedProject); }}
+              >
+                恢复项目
+              </Button>
+            )}
+          </div>
+        )}
+
         {/* Clean Minimalist Sub-Navigation Tabs */}
         <div className="pp-subnav-bar">
           <div className="pp-filter-tabs" role="tablist" aria-label="筛选任务">
@@ -613,7 +1142,14 @@ export function TasksView({
                 </div>
                 {filteredSchedules.length === 0 ? (
                   <div className="pp-empty-note">
-                    {activeFilterAgent ? (
+                    {selectedProject ? (
+                      <>
+                        <span>「{selectedProject.name}」暂无定时任务。</span>
+                        <button type="button" className="pp-text-link pp-empty-note-action" onClick={() => onCreateSchedule(activeProjectIdForCreate)}>
+                          + 为此项目新建定时任务
+                        </button>
+                      </>
+                    ) : activeFilterAgent ? (
                       <>
                         <span>「{activeFilterAgent.name}」暂无定时任务。</span>
                         <button type="button" className="pp-text-link pp-empty-note-action" onClick={() => setCurrentAgentFilter("all")}>
@@ -632,6 +1168,7 @@ export function TasksView({
                       const linkedConnector = s.notifyConnectorBindingId
                         ? connectorsByBindingId.get(s.notifyConnectorBindingId)
                         : undefined;
+                      const linkedProject = s.projectId ? projectsById.get(s.projectId) : undefined;
                       const historyOpen = expandedScheduleId === s.id;
                       const historyItems = scheduleHistoryMap[s.id] ?? [];
                       const isHistoryLoading = loadingHistoryId === s.id;
@@ -644,6 +1181,12 @@ export function TasksView({
                               <div className="pp-row-copy">
                                 <span className="pp-row-title-line">
                                   <span className="pp-row-title">{s.title}</span>
+                                  {linkedProject && effectiveProjectFilter === "all" && (
+                                    <span className="pp-auto-badge pp-auto-badge-project">
+                                      <span className="pp-project-dot-xs" style={{ background: linkedProject.color }} aria-hidden="true" />
+                                      {linkedProject.name}
+                                    </span>
+                                  )}
                                   {linkedPlaybook && (
                                     <span className="pp-auto-badge">
                                       /{linkedPlaybook.slashSlug || linkedPlaybook.title}
@@ -753,14 +1296,16 @@ export function TasksView({
                     <p className="pp-automation-desc">监控本地目录（如发票、合同或下载文件夹），新文件落地即自动交给伙伴处理并汇报。</p>
                   </div>
                   {onCreateWatcher && (
-                    <button type="button" className="pp-text-link" onClick={onCreateWatcher}>
+                    <button type="button" className="pp-text-link" onClick={() => onCreateWatcher(activeProjectIdForCreate)}>
                       + 新建监听
                     </button>
                   )}
                 </div>
                 {filteredWatchers.length === 0 ? (
                   <div className="pp-empty-note">
-                    暂无文件夹监听规则。开启后仅处理新增文件，不会重复扫描历史旧文件。
+                    {selectedProject
+                      ? `「${selectedProject.name}」暂无文件夹监听规则。`
+                      : "暂无文件夹监听规则。开启后仅处理新增文件，不会重复扫描历史旧文件。"}
                   </div>
                 ) : (
                   <div className="pp-section-card">
@@ -770,6 +1315,7 @@ export function TasksView({
                       const linkedConnector = w.notifyConnectorBindingId
                         ? connectorsByBindingId.get(w.notifyConnectorBindingId)
                         : undefined;
+                      const linkedProject = w.projectId ? projectsById.get(w.projectId) : undefined;
                       const isScanning = scanningWatcherId === w.id;
                       const extLabel = w.extensions.length > 0 ? w.extensions.join(" ") : "全部文件";
                       return (
@@ -780,6 +1326,12 @@ export function TasksView({
                               <div className="pp-row-copy">
                                 <span className="pp-row-title-line">
                                   <span className="pp-row-title">{w.title}</span>
+                                  {linkedProject && effectiveProjectFilter === "all" && (
+                                    <span className="pp-auto-badge pp-auto-badge-project">
+                                      <span className="pp-project-dot-xs" style={{ background: linkedProject.color }} aria-hidden="true" />
+                                      {linkedProject.name}
+                                    </span>
+                                  )}
                                   <span className="pp-auto-badge">{extLabel}</span>
                                   {linkedPlaybook && (
                                     <span className="pp-auto-badge">
@@ -874,7 +1426,29 @@ export function TasksView({
 
             {filteredMatters.length === 0 ? (
               <div className="pp-empty-note" style={{ marginTop: 32 }}>
-                {activeFilterAgent ? (
+                {normalizedQuery ? (
+                  <>
+                    <span>没有找到包含「{searchQuery.trim()}」的任务。</span>
+                    <button type="button" className="pp-text-link pp-empty-note-action" onClick={() => setSearchQuery("")}>
+                      清空搜索
+                    </button>
+                  </>
+                ) : selectedProject ? (
+                  <>
+                    <span>「{selectedProject.name}」下暂无任务。</span>
+                    {!selectedProject.archived && (
+                      <button
+                        type="button"
+                        className="pp-text-link pp-empty-note-action"
+                        onClick={() => onCreateTask(activeFilterAgent?.id, selectedProject.id)}
+                      >
+                        + 在此项目新建任务
+                      </button>
+                    )}
+                  </>
+                ) : effectiveProjectFilter === "unassigned" ? (
+                  "所有任务都已归类到对应项目中。"
+                ) : activeFilterAgent ? (
                   <>
                     <span>「{activeFilterAgent.name}」暂无参与的任务。</span>
                     <button type="button" className="pp-text-link pp-empty-note-action" onClick={() => setCurrentAgentFilter("all")}>
@@ -882,7 +1456,7 @@ export function TasksView({
                     </button>
                   </>
                 ) : (
-                  "暂无任务。点击右上角「+ 新建任务」或在「对话」中交代需求。"
+                  "暂无任务。点击右上角「+ 新建任务」或在「伙伴」中交代需求。"
                 )}
               </div>
             ) : (
@@ -892,19 +1466,35 @@ export function TasksView({
                   <div className="pp-task-table-head-right">
                     <span>负责人</span>
                     <span style={{ minWidth: 34, textAlign: "right" }}>更新</span>
+                    {onMoveMatterToProject && (activeProjects.length > 0 || filteredMatters.some((m) => Boolean(m.task.projectId))) && (
+                      <span className="pp-matter-delete-head-spacer" />
+                    )}
                     {onDeleteMatter && <span className="pp-matter-delete-head-spacer" />}
                   </div>
                 </div>
                 <div className="pp-task-list-body">
                   {filteredMatters.map((matter) => {
                     const owner = agentsById.get(matter.ownerAgentId);
+                    const matterProject = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
                     const subtasksPreview = matter.subtasksPreview ?? [];
                     const hasSubtasks = subtasksPreview.length > 0;
                     const isExpanded = hasSubtasks && expandedMatters.has(matter.task.id);
+                    const isMoveMenuOpen = moveMenuMatterId === matter.task.id;
+                    const showProjectChip = Boolean(matterProject && effectiveProjectFilter === "all");
+                    const canAssignProject = Boolean(onMoveMatterToProject && (activeProjects.length > 0 || matterProject));
 
                     return (
                       <div key={matter.task.id} className="pp-matter-tree-group">
-                        <div className="pp-matter-row-wrap">
+                        <div
+                          className="pp-matter-row-wrap"
+                          data-dragging={draggingMatterId === matter.task.id || undefined}
+                          draggable={Boolean(onMoveMatterToProject)}
+                          onDragStart={(e) => handleDragStartMatter(e, matter.task.id)}
+                          onDragEnd={() => {
+                            setDraggingMatterId(null);
+                            setDropTargetKey(null);
+                          }}
+                        >
                           {hasSubtasks ? (
                             <button
                               type="button"
@@ -929,6 +1519,12 @@ export function TasksView({
                             <div className="pp-matter-copy">
                               <div className="pp-matter-top">
                                 <span className="pp-matter-title">{matter.task.title}</span>
+                                {showProjectChip && matterProject && (
+                                  <span className="pp-matter-project-pill">
+                                    <span className="pp-project-dot-xs" style={{ background: matterProject.color }} aria-hidden="true" />
+                                    <span>{matterProject.name}</span>
+                                  </span>
+                                )}
                               </div>
                               <div className="pp-matter-meta">
                                 {matter.progressTotal > 1 && (
@@ -941,6 +1537,74 @@ export function TasksView({
                               </div>
                             </div>
                           </button>
+
+                          {canAssignProject && (
+                            <div
+                              className="pp-matter-move-anchor"
+                              ref={isMoveMenuOpen ? moveMenuRef : undefined}
+                            >
+                              <Tooltip content="移动到项目" placement="down" renderAnchor={(props) => (
+                                <button
+                                  {...props}
+                                  type="button"
+                                  className="pp-matter-row-action"
+                                  data-open={isMoveMenuOpen || undefined}
+                                  aria-haspopup="menu"
+                                  aria-expanded={isMoveMenuOpen}
+                                  aria-label={`修改任务「${matter.task.title}」的所属项目`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setMoveMenuMatterId((curr) => (curr === matter.task.id ? null : matter.task.id));
+                                  }}
+                                >
+                                  <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M2.2 4.3A1.3 1.3 0 0 1 3.5 3h2.8l1.2 1.3h5A1.3 1.3 0 0 1 13.8 5.6v6.1a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3Z" />
+                                  </svg>
+                                </button>
+                              )} />
+                              {isMoveMenuOpen && (
+                                <div className="pp-matter-move-menu" role="menu" aria-label="选择所属项目">
+                                  <button
+                                    type="button"
+                                    role="menuitemradio"
+                                    aria-checked={!matterProject}
+                                    className="pp-matter-move-option"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setMoveMenuMatterId(null);
+                                      void onMoveMatterToProject!(matter.task.id, null);
+                                    }}
+                                  >
+                                    <span className="pp-project-dot-xs pp-project-dot-empty" aria-hidden="true" />
+                                    <span className="pp-matter-move-label">未分类</span>
+                                    {!matterProject && <span className="pp-matter-move-check">✓</span>}
+                                  </button>
+                                  {activeProjects.map((proj) => {
+                                    const checked = matterProject?.id === proj.id;
+                                    return (
+                                      <button
+                                        key={proj.id}
+                                        type="button"
+                                        role="menuitemradio"
+                                        aria-checked={checked}
+                                        className="pp-matter-move-option"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setMoveMenuMatterId(null);
+                                          void onMoveMatterToProject!(matter.task.id, proj.id);
+                                        }}
+                                      >
+                                        <span className="pp-project-dot-xs" style={{ background: proj.color }} aria-hidden="true" />
+                                        <span className="pp-matter-move-label">{proj.name}</span>
+                                        {checked && <span className="pp-matter-move-check">✓</span>}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           {onDeleteMatter && (
                             <Tooltip content="删除任务" placement="down" renderAnchor={(props) => (
                               <button
@@ -992,6 +1656,7 @@ export function TasksView({
           </div>
         )}
       </section>
+      </div>
     </div>
   );
 }

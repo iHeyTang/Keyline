@@ -11,7 +11,7 @@ import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
   BackgroundTask, Channel, ExtensionHandoff, FolderWatcher, InboxItem, LightBrainConfig,
   MailboxMessage, MatterDocument, MatterSummary, MatterXray, Organization,
-  QuickAction, QuickActionRunMode, Run, RuntimeProviderRecord, Snapshot, TaskSchedule, TaskScheduleCadence,
+  QuickAction, QuickActionRunMode, Run, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
@@ -97,6 +97,7 @@ import {
   OrgSwitcher,
   type FirstAgentPayload,
 } from "./OnboardingFlow";
+import { ProjectEditorModal } from "./ProjectEditorModal";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
   findCanonicalDirectChannel,
@@ -137,6 +138,7 @@ interface WorkspaceBundle {
   approvals: ApprovalRequest[];
   mailbox: MailboxMessage[];
   matters?: MatterSummary[];
+  projects?: TaskProject[];
   allTasks?: BackgroundTask[];
   schedules?: TaskSchedule[];
   watchers?: FolderWatcher[];
@@ -400,6 +402,8 @@ export function AgentWorkspaceWindow({
   const [channelId, setChannelIdState] = useState<string>(() => initialChannelId || readStoredChannel());
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskAgentFilter, setTaskAgentFilter] = useState<string>("all");
+  const [taskProjectFilter, setTaskProjectFilter] = useState<string>("all");
+  const [projectModal, setProjectModal] = useState<{ mode: "create" } | { mode: "edit"; project: TaskProject } | null>(null);
   const [xrayMatterId, setXrayMatterId] = useState<string | null>(null);
   const [localDraft, setLocalDraft] = useState<AgentDraft>(emptyAgentDraft);
   const activeDraft = controlledDraft ?? localDraft;
@@ -476,6 +480,9 @@ export function AgentWorkspaceWindow({
   // Task form state (uses unified AgentDraft so task modal shares the exact same composer experience)
   const [taskDraft, setTaskDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [taskAssigneeId, setTaskAssigneeId] = useState("");
+  const [taskProjectId, setTaskProjectId] = useState("");
+  const [schedProjectId, setSchedProjectId] = useState("");
+  const [watchProjectId, setWatchProjectId] = useState("");
   const [submittingTask, setSubmittingTask] = useState(false);
   const [taskModalClosing, setTaskModalClosing] = useState(false);
 
@@ -930,6 +937,8 @@ export function AgentWorkspaceWindow({
     setSelectedTaskId(null);
     setSidebarTaskId(null);
     setTaskAgentFilter("all");
+    setTaskProjectFilter("all");
+    setProjectModal(null);
     setActiveDocId(null);
     setDocSidebarVisible(false);
     setPartnerConfigMode(null);
@@ -958,6 +967,8 @@ export function AgentWorkspaceWindow({
       setXrayMatterId(null);
       setSelectedTaskId(null);
       setSidebarTaskId(null);
+      setTaskProjectFilter("all");
+      setProjectModal(null);
       setActiveDocId(null);
       setDocSidebarVisible(false);
       setPartnerConfigMode(null);
@@ -987,6 +998,8 @@ export function AgentWorkspaceWindow({
     setSelectedTaskId(null);
     setSidebarTaskId(null);
     setTaskAgentFilter("all");
+    setTaskProjectFilter("all");
+    setProjectModal(null);
     setActiveDocId(null);
     setDocSidebarVisible(false);
     setPartnerConfigMode(null);
@@ -1816,7 +1829,74 @@ export function AgentWorkspaceWindow({
     }, 155);
   }, [submittingTask, taskModalClosing]);
 
-  const openNewTaskModal = (assigneeId?: string, initialText?: string) => {
+  const projects = useMemo(() => bundle?.projects ?? [], [bundle?.projects]);
+  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+
+  const handleSaveProject = useCallback(async (input: TaskProjectInput) => {
+    try {
+      const saved = await workspaceRpc<TaskProject>("project_upsert", {
+        ...input,
+        ...(activeOrgId && !input.orgId ? { orgId: activeOrgId } : {}),
+      });
+      await loadBundle();
+      if (!input.id) {
+        setTaskProjectFilter(saved.id);
+        showDotWhisper(`已创建项目「${saved.name}」`);
+      } else {
+        showDotWhisper(`已保存项目「${saved.name}」`);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+      throw failure;
+    }
+  }, [activeOrgId, loadBundle, showDotWhisper]);
+
+  const handleToggleProjectArchived = useCallback(async (project: TaskProject) => {
+    try {
+      const nextArchived = !project.archived;
+      await workspaceRpc<TaskProject>("project_set_archived", {
+        projectId: project.id,
+        archived: nextArchived,
+      });
+      await loadBundle();
+      showDotWhisper(nextArchived ? `已归档项目「${project.name}」` : `已恢复项目「${project.name}」`);
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, showDotWhisper]);
+
+  const handleDeleteProject = useCallback(async (project: TaskProject) => {
+    try {
+      await workspaceRpc("project_delete", { projectId: project.id });
+      if (taskProjectFilter === project.id) setTaskProjectFilter("all");
+      await loadBundle();
+      showDotWhisper(`已删除项目「${project.name}」，原有任务保留在「未分类」`);
+    } catch (failure) {
+      setError(errorText(failure));
+      throw failure;
+    }
+  }, [loadBundle, showDotWhisper, taskProjectFilter]);
+
+  const handleMoveMatterToProject = useCallback(async (matterId: string, projectId: string | null) => {
+    try {
+      await workspaceRpc<MatterSummary>("matter_set_project", {
+        taskId: matterId,
+        projectId,
+      });
+      await loadBundle();
+      if (xrayMatterId === matterId || sidebarTaskId === matterId) {
+        await loadMatterXray(matterId);
+      }
+      const targetName = projectId
+        ? projects.find((p) => p.id === projectId)?.name
+        : undefined;
+      showDotWhisper(targetName ? `已移入项目「${targetName}」` : "已移至「未分类」");
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, loadMatterXray, projects, showDotWhisper, sidebarTaskId, xrayMatterId]);
+
+  const openNewTaskModal = (assigneeId?: string, initialText?: string, explicitProjectId?: string) => {
     if (taskModalCloseTimerRef.current !== null) {
       window.clearTimeout(taskModalCloseTimerRef.current);
       taskModalCloseTimerRef.current = null;
@@ -1831,8 +1911,22 @@ export function AgentWorkspaceWindow({
         requestId: crypto.randomUUID(),
       }));
     }
+    const inheritedProjectId = explicitProjectId !== undefined
+      ? explicitProjectId
+      : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
+        && activeProjects.some((p) => p.id === taskProjectFilter))
+        ? taskProjectFilter
+        : (activeProjects.length > 0 ? "auto" : "");
+    setTaskProjectId(inheritedProjectId);
+    const inheritedProject = inheritedProjectId && inheritedProjectId !== "auto"
+      ? activeProjects.find((p) => p.id === inheritedProjectId)
+      : undefined;
     if (assigneeId) {
       setTaskAssigneeId(assigneeId);
+    } else if (inheritedProject?.defaultAgentId && activeAgents.some((a) => a.id === inheritedProject.defaultAgentId)) {
+      setTaskAssigneeId(inheritedProject.defaultAgentId);
+    } else {
+      setTaskAssigneeId("");
     }
     setSubmittingTask(false);
     setModal("task");
@@ -1865,12 +1959,20 @@ export function AgentWorkspaceWindow({
     setModal("task");
   };
 
-  const openNewScheduleModal = (agentId?: string, initialText = "") => {
+  const openNewScheduleModal = (agentId?: string, initialText = "", explicitProjectId?: string) => {
     setEditingScheduleId(null);
     setSchedTitle("");
     setSchedText(initialText);
     setSchedTiming(defaultScheduleDraftTiming());
-    setSchedAgentId(agentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
+    const inheritedProjectId = explicitProjectId !== undefined
+      ? explicitProjectId
+      : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
+        && activeProjects.some((p) => p.id === taskProjectFilter))
+        ? taskProjectFilter
+        : "";
+    setSchedProjectId(inheritedProjectId);
+    const inheritedProject = inheritedProjectId ? activeProjects.find((p) => p.id === inheritedProjectId) : undefined;
+    setSchedAgentId(agentId ?? inheritedProject?.defaultAgentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setSchedPlaybookId("");
     setSchedToolId("");
     setSchedToolInputJson("");
@@ -1885,6 +1987,7 @@ export function AgentWorkspaceWindow({
     setSchedTitle(schedule.title);
     setSchedText(schedule.text);
     setSchedTiming(scheduleToDraftTiming(schedule));
+    setSchedProjectId(schedule.projectId ?? "");
     const validTarget = schedule.targetAgentId && agentsById.has(schedule.targetAgentId)
       ? schedule.targetAgentId
       : undefined;
@@ -1898,7 +2001,7 @@ export function AgentWorkspaceWindow({
     setModal("schedule");
   };
 
-  const openNewWatcherModal = () => {
+  const openNewWatcherModal = (explicitProjectId?: string) => {
     setEditingWatcherId(null);
     setWatchTitle("");
     setWatchFolderPath("");
@@ -1908,7 +2011,15 @@ export function AgentWorkspaceWindow({
     setWatchPrompt("");
     setWatchPlaybookId("");
     setWatchToolId("");
-    setWatchAgentId(secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
+    const inheritedProjectId = explicitProjectId !== undefined
+      ? explicitProjectId
+      : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
+        && activeProjects.some((p) => p.id === taskProjectFilter))
+        ? taskProjectFilter
+        : "";
+    setWatchProjectId(inheritedProjectId);
+    const inheritedProject = inheritedProjectId ? activeProjects.find((p) => p.id === inheritedProjectId) : undefined;
+    setWatchAgentId(inheritedProject?.defaultAgentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setWatchNotifyBindingId("");
     setWatchNotifyChatId("");
     setModal("watcher");
@@ -1924,6 +2035,7 @@ export function AgentWorkspaceWindow({
     setWatchPrompt(watcher.promptTemplate);
     setWatchPlaybookId(watcher.playbookId ?? "");
     setWatchToolId(watcher.toolId ?? "");
+    setWatchProjectId(watcher.projectId ?? "");
     const validTarget = watcher.targetAgentId && agentsById.has(watcher.targetAgentId)
       ? watcher.targetAgentId
       : undefined;
@@ -2135,6 +2247,7 @@ export function AgentWorkspaceWindow({
       const attachments = await encodeDraftAttachments(submission.attachments);
       const created = await workspaceRpc<MatterSummary>("matter_create", {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
+        ...(taskProjectId ? { projectId: taskProjectId } : {}),
         requestId: submission.requestId || crypto.randomUUID(),
         title: finalTitle,
         text: finalText,
@@ -2151,6 +2264,7 @@ export function AgentWorkspaceWindow({
       setTaskModalSourceContext("");
       setTaskDraft(emptyAgentDraft());
       setTaskAssigneeId("");
+      setTaskProjectId("");
       setModal(null);
       setSelectedTaskId(created.task.id);
       setXrayMatterId(created.task.id);
@@ -2173,6 +2287,7 @@ export function AgentWorkspaceWindow({
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
       const payload = {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
+        projectId: schedProjectId || null,
         title: schedTitle.trim(),
         text: schedText.trim(),
         startsAt,
@@ -2220,6 +2335,7 @@ export function AgentWorkspaceWindow({
         .map((s) => (s.startsWith(".") ? s : `.${s}`));
       const payload = {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
+        projectId: watchProjectId || null,
         title: watchTitle.trim(),
         folderPath: watchFolderPath.trim(),
         extensions,
@@ -2605,6 +2721,11 @@ export function AgentWorkspaceWindow({
       : "offline";
 
   const selectedTaskAssignee = activeAgents.find((a) => a.id === taskAssigneeId);
+  const selectedTaskProject = taskProjectId && taskProjectId !== "auto"
+    ? activeProjects.find((p) => p.id === taskProjectId)
+    : undefined;
+  const selectedSchedProject = schedProjectId ? projects.find((p) => p.id === schedProjectId) : undefined;
+  const selectedWatchProject = watchProjectId ? projects.find((p) => p.id === watchProjectId) : undefined;
   const selectedSchedAgent = (bundle?.agents ?? []).find((a) => a.id === schedAgentId);
 
   useEffect(() => {
@@ -2852,8 +2973,10 @@ export function AgentWorkspaceWindow({
             xray={xrayByMatter[xrayMatterId]}
             fallbackMatter={matters.find((m) => m.task.id === xrayMatterId)}
             agents={bundle?.agents ?? []}
+            projects={projects}
             approvals={pendingApprovals}
             logsByRun={logsByRun}
+            onChangeProject={handleMoveMatterToProject}
             onBack={() => setXrayMatterId(null)}
             onRefresh={(rootTaskId) => {
               void loadBundle();
@@ -2886,6 +3009,7 @@ export function AgentWorkspaceWindow({
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && !xrayMatterId && (
           <TasksView
             matters={matters}
+            projects={projects}
             agents={bundle?.agents ?? []}
             schedules={bundle?.schedules ?? []}
             watchers={bundle?.watchers ?? []}
@@ -2894,13 +3018,19 @@ export function AgentWorkspaceWindow({
             approvals={pendingApprovals}
             agentFilter={taskAgentFilter}
             onAgentFilterChange={setTaskAgentFilter}
+            projectFilter={taskProjectFilter}
+            onProjectFilterChange={setTaskProjectFilter}
+            onCreateProject={() => setProjectModal({ mode: "create" })}
+            onEditProject={(project) => setProjectModal({ mode: "edit", project })}
+            onToggleProjectArchived={handleToggleProjectArchived}
+            onMoveMatterToProject={handleMoveMatterToProject}
             onOpenMatterXray={openMatterXray}
             onDeleteMatter={(matter) => setPendingDeleteMatter(matter)}
             onResolveApproval={(id, status, chosenOptionId, note) => {
               void resolveApproval(id, status, chosenOptionId, note);
             }}
-            onCreateTask={(assigneeId) => openNewTaskModal(assigneeId)}
-            onCreateSchedule={() => openNewScheduleModal()}
+            onCreateTask={(assigneeId, projectId) => openNewTaskModal(assigneeId, undefined, projectId)}
+            onCreateSchedule={(projectId) => openNewScheduleModal(undefined, "", projectId)}
             onEditSchedule={(schedule) => openEditScheduleModal(schedule)}
             onRunScheduleNow={(scheduleId) => handleRunScheduleNow(scheduleId)}
             onToggleSchedule={(scheduleId, enabled) => {
@@ -2911,7 +3041,7 @@ export function AgentWorkspaceWindow({
               void workspaceRpc("schedule_delete", { scheduleId })
                 .then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
-            onCreateWatcher={() => openNewWatcherModal()}
+            onCreateWatcher={(projectId) => openNewWatcherModal(projectId)}
             onEditWatcher={(watcher) => openEditWatcherModal(watcher)}
             onToggleWatcher={(watcherId, enabled) => {
               void workspaceRpc("watcher_set_enabled", { watcherId, enabled })
@@ -4273,8 +4403,10 @@ export function AgentWorkspaceWindow({
                       xray={xrayByMatter[taskId]}
                       fallbackMatter={matters.find((m) => m.task.id === taskId)}
                       agents={bundle?.agents ?? []}
+                      projects={projects}
                       approvals={pendingApprovals}
                       logsByRun={logsByRun}
+                      onChangeProject={handleMoveMatterToProject}
                       onBack={onBack}
                       onOpenFullPage={(rootId) => {
                         setWorkspaceSidebarFullscreen(false);
@@ -4392,19 +4524,55 @@ export function AgentWorkspaceWindow({
             onSubmit={submitTaskDraft}
             onOpenTask={() => setSection("tasks")}
             onOpenMessage={() => {}}
-            leadingAction={activeAgents.length > 1 ? (
-              <CapsuleSelect
-                id="task-assignee"
-                className="pp-quick-task-chip"
-                variant="compact"
-                aria-label="负责伙伴"
-                selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : "自动指派"}
-                value={selectedTaskAssignee ? taskAssigneeId : ""}
-                onChange={(e) => setTaskAssigneeId(e.target.value)}
-              >
-                <option value="">自动指派</option>
-                {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-              </CapsuleSelect>
+            leadingAction={(activeAgents.length > 1 || activeProjects.length > 0) ? (
+              <div className="pp-quick-task-chips">
+                {activeAgents.length > 1 && (
+                  <CapsuleSelect
+                    id="task-assignee"
+                    className="pp-quick-task-chip"
+                    variant="compact"
+                    aria-label="负责伙伴"
+                    selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : "自动指派"}
+                    value={selectedTaskAssignee ? taskAssigneeId : ""}
+                    onChange={(e) => setTaskAssigneeId(e.target.value)}
+                  >
+                    <option value="">自动指派</option>
+                    {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </CapsuleSelect>
+                )}
+                {activeProjects.length > 0 && (
+                  <CapsuleSelect
+                    id="task-project"
+                    className="pp-quick-task-chip"
+                    variant="compact"
+                    aria-label="所属项目"
+                    selectedLabel={
+                      selectedTaskProject
+                        ? selectedTaskProject.name
+                        : taskProjectId === "auto"
+                          ? "自动归类"
+                          : "未分类"
+                    }
+                    value={selectedTaskProject ? taskProjectId : (taskProjectId === "auto" ? "auto" : "")}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setTaskProjectId(nextId);
+                      if (nextId && nextId !== "auto" && !taskAssigneeId) {
+                        const chosen = activeProjects.find((p) => p.id === nextId);
+                        if (chosen?.defaultAgentId && activeAgents.some((a) => a.id === chosen.defaultAgentId)) {
+                          setTaskAssigneeId(chosen.defaultAgentId);
+                        }
+                      }
+                    }}
+                  >
+                    <option value="auto">自动归类</option>
+                    <option value="">未分类</option>
+                    {activeProjects.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </CapsuleSelect>
+                )}
+              </div>
             ) : undefined}
           />
         </Modal>
@@ -4497,6 +4665,24 @@ export function AgentWorkspaceWindow({
               <TextField id="sched-title" required autoFocus value={schedTitle} placeholder="例如：工作日晨报与代码提交汇总"
                 onChange={(e) => setSchedTitle(e.target.value)} />
             </div>
+            {(activeProjects.length > 0 || selectedSchedProject) && (
+              <div className="agent-modal-field">
+                <label htmlFor="sched-project">所属项目 / 场景（可选）</label>
+                <CapsuleSelect
+                  id="sched-project"
+                  className="agent-modal-select"
+                  variant="compact"
+                  selectedLabel={selectedSchedProject ? selectedSchedProject.name : "未分类"}
+                  value={selectedSchedProject ? schedProjectId : ""}
+                  onChange={(e) => setSchedProjectId(e.target.value)}
+                >
+                  <option value="">未分类</option>
+                  {projects.filter((p) => !p.archived || p.id === selectedSchedProject?.id).map((p) => (
+                    <option key={p.id} value={p.id}>{p.archived ? `${p.name}（已归档）` : p.name}</option>
+                  ))}
+                </CapsuleSelect>
+              </div>
+            )}
             <div className="agent-modal-grid">
               <div className="agent-modal-field">
                 <label htmlFor="sched-agent">执行伙伴</label>
@@ -4786,6 +4972,25 @@ export function AgentWorkspaceWindow({
                   </CapsuleSelect>
                 </div>
               </div>
+
+              {(activeProjects.length > 0 || selectedWatchProject) && (
+                <div className="agent-modal-field">
+                  <label htmlFor="watch-project">所属项目 / 场景（可选）</label>
+                  <CapsuleSelect
+                    id="watch-project"
+                    className="agent-modal-select"
+                    variant="compact"
+                    selectedLabel={selectedWatchProject ? selectedWatchProject.name : "未分类"}
+                    value={selectedWatchProject ? watchProjectId : ""}
+                    onChange={(e) => setWatchProjectId(e.target.value)}
+                  >
+                    <option value="">未分类</option>
+                    {projects.filter((p) => !p.archived || p.id === selectedWatchProject?.id).map((p) => (
+                      <option key={p.id} value={p.id}>{p.archived ? `${p.name}（已归档）` : p.name}</option>
+                    ))}
+                  </CapsuleSelect>
+                </div>
+              )}
 
               <div className="agent-modal-field">
                 <label htmlFor="watch-exts">监控文件类型（留空表示全部新文件）</label>
@@ -5085,6 +5290,16 @@ export function AgentWorkspaceWindow({
         }}
       />
 
+      <ProjectEditorModal
+        open={Boolean(projectModal)}
+        project={projectModal?.mode === "edit" ? projectModal.project : null}
+        agents={bundle?.agents ?? []}
+        onClose={() => setProjectModal(null)}
+        onSave={handleSaveProject}
+        onToggleArchived={handleToggleProjectArchived}
+        onDelete={handleDeleteProject}
+      />
+
       <ApprovalPopupModal
         open={
           livePopupApprovals.length > 0
@@ -5092,6 +5307,7 @@ export function AgentWorkspaceWindow({
           && !pendingDeleteMatter
           && !pendingExternalSend
           && !editingOrg
+          && !projectModal
           && !activeMicroToolId
           && !playbookEditorDraft
           && !pendingPlaybookRun
