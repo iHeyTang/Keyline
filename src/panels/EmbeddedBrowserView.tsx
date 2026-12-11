@@ -1316,7 +1316,6 @@ export function EmbeddedBrowserView({
               onNavigateUrl={handleStartNavigate}
               onActivateTab={(tabId) => { void handleActivateTab(tabId); }}
               onOpenGroupsDrawer={mode === "main" ? () => openDrawerTab("groups") : undefined}
-              onOpenBookmarksDrawer={mode === "main" ? () => openDrawerTab("bookmarks") : undefined}
               onOpenChromeImport={() => setImportModalOpen(true)}
             />
           )}
@@ -1522,46 +1521,30 @@ export function EmbeddedBrowserView({
 
               {renderedDrawerTab === "bookmarks" && (
                 <div className="eb-drawer-lib">
-                  <div className="eb-drawer-tools">
-                    <input
-                      type="text"
-                      className="eb-drawer-search"
-                      value={bookmarkQuery}
-                      placeholder="搜索书签标题、网址或文件夹…"
-                      onChange={(e) => setBookmarkQuery(e.target.value)}
-                    />
-                    <div className="eb-drawer-tool-row">
-                      <button
-                        type="button"
-                        className="eb-drawer-mini-btn"
-                        data-active={library.prefs.showBookmarksBar ? "true" : undefined}
-                        disabled={library.bookmarks.length === 0}
-                        onClick={() => setShowBookmarksBar(!library.prefs.showBookmarksBar)}
-                      >
-                        {library.prefs.showBookmarksBar ? "隐藏书签栏" : "显示书签栏"}
-                      </button>
-                      <button
-                        type="button"
-                        className="eb-drawer-mini-btn"
-                        data-tone="accent"
-                        onClick={() => setImportModalOpen(true)}
-                      >
-                        从 Chrome 导入
-                      </button>
+                  {library.bookmarks.length > 0 && (
+                    <div className="eb-drawer-tools">
+                      <input
+                        type="text"
+                        className="eb-drawer-search"
+                        value={bookmarkQuery}
+                        placeholder="搜索书签标题、网址或文件夹…"
+                        onChange={(e) => setBookmarkQuery(e.target.value)}
+                      />
+                      <div className="eb-drawer-tool-row">
+                        <button
+                          type="button"
+                          className="eb-drawer-mini-btn"
+                          data-active={library.prefs.showBookmarksBar ? "true" : undefined}
+                          onClick={() => setShowBookmarksBar(!library.prefs.showBookmarksBar)}
+                        >
+                          {library.prefs.showBookmarksBar ? "隐藏书签栏" : "显示书签栏"}
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {library.bookmarks.length === 0 ? (
-                    <div className="eb-drawer-empty-card">
-                      <p>暂无已保存的书签</p>
-                      <button
-                        type="button"
-                        className="eb-drawer-empty-cta"
-                        onClick={() => setImportModalOpen(true)}
-                      >
-                        从 Chrome 一键导入
-                      </button>
-                    </div>
+                    <div className="eb-drawer-empty">暂无已保存的书签</div>
                   ) : bookmarkTreeRoots.length === 0 ? (
                     <div className="eb-drawer-empty">未找到匹配的书签</div>
                   ) : (
@@ -1574,24 +1557,16 @@ export function EmbeddedBrowserView({
 
               {renderedDrawerTab === "history" && (
                 <div className="eb-drawer-lib">
-                  <div className="eb-drawer-tools">
-                    <input
-                      type="text"
-                      className="eb-drawer-search"
-                      value={historyQuery}
-                      placeholder="搜索历史标题或网址…"
-                      onChange={(e) => setHistoryQuery(e.target.value)}
-                    />
-                    <div className="eb-drawer-tool-row">
-                      <button
-                        type="button"
-                        className="eb-drawer-mini-btn"
-                        data-tone="accent"
-                        onClick={() => setImportModalOpen(true)}
-                      >
-                        从 Chrome 导入
-                      </button>
-                      {library.history.length > 0 && (
+                  {library.history.length > 0 && (
+                    <div className="eb-drawer-tools">
+                      <input
+                        type="text"
+                        className="eb-drawer-search"
+                        value={historyQuery}
+                        placeholder="搜索历史标题或网址…"
+                        onChange={(e) => setHistoryQuery(e.target.value)}
+                      />
+                      <div className="eb-drawer-tool-row">
                         <button
                           type="button"
                           className="eb-drawer-mini-btn"
@@ -1599,21 +1574,12 @@ export function EmbeddedBrowserView({
                         >
                           清空历史
                         </button>
-                      )}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {library.history.length === 0 ? (
-                    <div className="eb-drawer-empty-card">
-                      <p>暂无浏览历史</p>
-                      <button
-                        type="button"
-                        className="eb-drawer-empty-cta"
-                        onClick={() => setImportModalOpen(true)}
-                      >
-                        从 Chrome 导入历史记录
-                      </button>
-                    </div>
+                    <div className="eb-drawer-empty">暂无浏览历史</div>
                   ) : filteredHistory.length === 0 ? (
                     <div className="eb-drawer-empty">未找到匹配的历史记录</div>
                   ) : (
@@ -1669,6 +1635,21 @@ export function EmbeddedBrowserView({
                   </div>
                 )
               )}
+              </div>
+
+              <div className="eb-drawer-footer">
+                <button
+                  type="button"
+                  className="eb-drawer-import-btn"
+                  onClick={() => setImportModalOpen(true)}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="8" r="5.75" />
+                    <circle cx="8" cy="8" r="2.25" />
+                    <path d="M8 5.75h5.29M9.95 9.13 7.3 13.71M6.05 9.13 3.41 4.54" />
+                  </svg>
+                  <span>从 Chrome 导入…</span>
+                </button>
               </div>
             </aside>
           </div>
