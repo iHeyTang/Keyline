@@ -487,10 +487,12 @@ impl HandoffTarget {
 struct ClosingPanels(Mutex<HashMap<String, Instant>>);
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AppResult {
     id: usize,
     name: String,
     alias: String,
+    english_name: String,
     location: String,
     icon: Option<String>,
 }
@@ -508,6 +510,7 @@ fn app_catalog(catalog: State<'_, Catalog>) -> Result<Option<Vec<AppResult>>, St
                     id,
                     name: entry.name.clone(),
                     alias: entry.alias.clone(),
+                    english_name: entry.alias.clone(),
                     location: entry.location.clone(),
                     icon: entry.icon.clone(),
                 })
@@ -2130,8 +2133,25 @@ fn dismiss_launcher(window: WebviewWindow) -> Result<(), String> {
     close_panel(&window, true).map_err(|error| error.to_string())
 }
 
+async fn close_launcher_on_main(window: &WebviewWindow) -> Result<(), String> {
+    let (send, mut result) = tauri::async_runtime::channel(1);
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let _ = send.try_send(close_panel(&target, false).map_err(|error| error.to_string()));
+        })
+        .map_err(|error| error.to_string())?;
+    result
+        .recv()
+        .await
+        .ok_or_else(|| "无法关闭闪派框。".to_owned())?
+}
+
 #[tauri::command]
 fn launch_app(id: usize, window: WebviewWindow, catalog: State<'_, Catalog>) -> Result<(), String> {
+    if window.label() != "launcher" {
+        return Err("只能从闪派框启动应用。".into());
+    }
     let target = catalog
         .0
         .lock()
@@ -2143,6 +2163,84 @@ fn launch_app(id: usize, window: WebviewWindow, catalog: State<'_, Catalog>) -> 
         .ok_or("应用不在当前列表中。")?;
     platform::open_app(&target)?;
     close_panel(&window, false).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn launcher_search_files(
+    window: WebviewWindow,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<platform::LocalFileHit>, String> {
+    if window.label() != "launcher" {
+        return Err("只能在闪派框搜索本地文件。".into());
+    }
+    let trimmed = query.trim().to_owned();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cap = limit.unwrap_or(6).clamp(1, 8);
+    tauri::async_runtime::spawn_blocking(move || platform::search_local_files(&trimmed, cap))
+        .await
+        .map_err(|_| "文件搜索任务中断。".to_owned())
+}
+
+#[tauri::command]
+async fn launcher_open_path(
+    window: WebviewWindow,
+    path: String,
+    reveal: Option<bool>,
+) -> Result<(), String> {
+    if window.label() != "launcher" {
+        return Err("只能在闪派框打开本地路径。".into());
+    }
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("文件路径不能为空。".into());
+    }
+    let target = std::path::PathBuf::from(trimmed);
+    if !target.exists() {
+        return Err("该文件或文件夹已不存在。".into());
+    }
+    let should_reveal = reveal.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        if should_reveal {
+            platform::reveal_path(&target)
+        } else {
+            platform::open_app(&target)
+        }
+    })
+    .await
+    .map_err(|_| "打开本地路径任务中断。".to_owned())??;
+    close_launcher_on_main(&window).await
+}
+
+#[tauri::command]
+async fn launcher_run_system_action(
+    window: WebviewWindow,
+    app: AppHandle,
+    action_id: String,
+) -> Result<(), String> {
+    if window.label() != "launcher" {
+        return Err("只能在闪派框执行系统动作。".into());
+    }
+    let action = action_id.trim().to_owned();
+    match action.as_str() {
+        "open_screenshot" => {
+            request_global_screenshot(&app);
+            Ok(())
+        }
+        "open_desk" => {
+            agent_workspace_open(app, Some(serde_json::json!({ "section": "tasks" }))).await
+        }
+        "open_preferences" => show_settings(app, None).await,
+        "toggle_appearance" | "lock_screen" | "open_system_settings" | "open_trash" => {
+            tauri::async_runtime::spawn_blocking(move || platform::run_system_action(&action))
+                .await
+                .map_err(|_| "系统动作执行中断。".to_owned())??;
+            close_launcher_on_main(&window).await
+        }
+        _ => Err(format!("不支持的系统动作：{action}")),
+    }
 }
 
 #[tauri::command]
@@ -2267,6 +2365,9 @@ pub fn run() {
             dismiss_launcher,
             resize_launcher,
             launch_app,
+            launcher_search_files,
+            launcher_open_path,
+            launcher_run_system_action,
             copy_text,
             crate::system_clipboard::launcher_clipboard_preview,
             crate::system_clipboard::read_clipboard_text,

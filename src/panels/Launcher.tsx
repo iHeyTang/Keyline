@@ -37,6 +37,15 @@ import {
   type ClipboardPreview,
   type ClipboardQuickSuggestion,
 } from "../shared/quick-tools";
+import {
+  rankLocalHits,
+  shouldQueryLocalDesktop,
+  type LauncherAppItem,
+  type LauncherFileItem,
+  type LauncherLocalHit,
+  type LauncherSystemAction,
+  type LauncherSystemIconKind,
+} from "../shared/launcher-local-search";
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -133,14 +142,79 @@ interface QuickChipSpec {
   kind: "peek" | "save_note" | "tool_qr_decode";
 }
 
-type DrawerKind = "partners" | "playbooks" | "tools";
+type DrawerKind = "partners" | "playbooks" | "local";
+
+type LocalDrawerEntry =
+  | { kind: "app"; id: string; app: LauncherAppItem; strong: boolean }
+  | { kind: "system"; id: string; action: LauncherSystemAction; strong: boolean }
+  | { kind: "tool"; id: string; tool: ToolRegistryRecord }
+  | { kind: "file"; id: string; file: LauncherFileItem }
+  | { kind: "ai_fallback"; id: string; query: string };
 
 interface DrawerSnapshot {
   kind: DrawerKind;
   mentions: MentionOption[];
   playbooks: QuickAction[];
-  tools: ToolRegistryRecord[];
+  localEntries: LocalDrawerEntry[];
+  hasDesktopHits: boolean;
+  strongPrimaryMatch: boolean;
   state: "open" | "closing";
+}
+
+function renderSystemActionIcon(kind: LauncherSystemIconKind) {
+  switch (kind) {
+    case "screenshot":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.5 5.2V3.5a1 1 0 0 1 1-1h1.7M10.8 2.5h1.7a1 1 0 0 1 1 1v1.7M13.5 10.8v1.7a1 1 0 0 1-1 1h-1.7M5.2 13.5H3.5a1 1 0 0 1-1-1v-1.7" />
+          <circle cx="8" cy="8" r="2.1" />
+        </svg>
+      );
+    case "appearance":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M8 2.5a5.5 5.5 0 0 1 0 11Z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "lock":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3.4" y="7" width="9.2" height="6.5" rx="1.6" />
+          <path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" />
+        </svg>
+      );
+    case "settings":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="8" cy="8" r="2.2" />
+          <path d="M8 2.4v1.4M8 12.2v1.4M2.4 8h1.4M12.2 8h1.4M4 4l1 1M11 11l1 1M12 4l-1 1M5 11l-1 1" />
+        </svg>
+      );
+    case "trash":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.8 4.4h10.4M6.2 4.4V3.1a.9.9 0 0 1 .9-.9h1.8a.9.9 0 0 1 .9.9v1.3" />
+          <path d="M4.2 4.4 4.8 12.6a1.1 1.1 0 0 0 1.1 1h4.2a1.1 1.1 0 0 0 1.1-1l.6-8.2" />
+        </svg>
+      );
+    case "desk":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.5" y="2.8" width="11" height="10.4" rx="2" />
+          <path d="M6.2 2.8v10.4" />
+        </svg>
+      );
+    case "preferences":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 4.8h10M3 8h10M3 11.2h10" />
+          <circle cx="5.6" cy="4.8" r="1.2" fill="var(--dl-surface)" />
+          <circle cx="10.4" cy="8" r="1.2" fill="var(--dl-surface)" />
+          <circle cx="6.8" cy="11.2" r="1.2" fill="var(--dl-surface)" />
+        </svg>
+      );
+  }
 }
 
 interface HighlightMetrics {
@@ -236,7 +310,9 @@ export function Launcher() {
   const [manualPickerOpen, setManualPickerOpen] = useState(false);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [playbookIdx, setPlaybookIdx] = useState(0);
-  const [toolIdx, setToolIdx] = useState(-1);
+  const [localIdx, setLocalIdx] = useState(-1);
+  const [appCatalog, setAppCatalog] = useState<LauncherAppItem[]>([]);
+  const [localFiles, setLocalFiles] = useState<LauncherFileItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -275,6 +351,10 @@ export function Launcher() {
   const prevHighlightDrawerKindRef = useRef<DrawerKind | null>(null);
   const lastTargetHeightRef = useRef<number | null>(null);
   const animateResizeReadyRef = useRef(false);
+  const fileSearchSeqRef = useRef(0);
+  const catalogLoadedRef = useRef(false);
+  const catalogRetryTimerRef = useRef<number | null>(null);
+  const selectedLocalIdRef = useRef<string | null>(null);
   const launcherIme = useImeCompositionGuard();
   const mac = navigator.platform.startsWith("Mac");
 
@@ -336,6 +416,28 @@ export function Launcher() {
         args: {},
       });
       setOverview(next);
+    } catch { /* non-fatal */ }
+  }, []);
+
+  const refreshAppCatalog = useCallback(async (allowRetry = true) => {
+    if (!isTauri()) return;
+    try {
+      const list = await invoke<LauncherAppItem[] | null>("app_catalog");
+      if (Array.isArray(list)) {
+        catalogLoadedRef.current = true;
+        if (catalogRetryTimerRef.current !== null) {
+          window.clearTimeout(catalogRetryTimerRef.current);
+          catalogRetryTimerRef.current = null;
+        }
+        setAppCatalog(list);
+      } else if (list === null && allowRetry && catalogRetryTimerRef.current === null) {
+        catalogRetryTimerRef.current = window.setTimeout(() => {
+          catalogRetryTimerRef.current = null;
+          if (!catalogLoadedRef.current) {
+            void refreshAppCatalog(false);
+          }
+        }, 900);
+      }
     } catch { /* non-fatal */ }
   }, []);
 
@@ -431,11 +533,17 @@ export function Launcher() {
       setDragActive(false);
       setMentionIdx(0);
       setPlaybookIdx(0);
-      setToolIdx(-1);
+      setLocalIdx(-1);
+      selectedLocalIdRef.current = null;
+      fileSearchSeqRef.current += 1;
+      setLocalFiles([]);
       setFeedback(null);
       setInstantCopied(false);
       setBusy(false);
       void refreshOverview();
+      if (!catalogLoadedRef.current) {
+        void refreshAppCatalog(true);
+      }
       void invoke<ClipboardPreview>("launcher_clipboard_preview")
         .then((preview) => {
           if (mounted) setClipboardPreview(preview ?? null);
@@ -475,7 +583,14 @@ export function Launcher() {
         lastTargetHeightRef.current = null;
         setResumeSyncNonce((n) => n + 1);
         void refreshOverview();
+        if (!catalogLoadedRef.current) {
+          void refreshAppCatalog(true);
+        }
         requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+      }).then(keep),
+      listen("catalog-ready", () => {
+        if (!mounted) return;
+        void refreshAppCatalog(false);
       }).then(keep),
       listen<{ name: string; mimeType: string; base64: string }>("launcher-screenshot-captured", ({ payload }) => {
         if (!mounted || !payload?.base64) return;
@@ -526,6 +641,7 @@ export function Launcher() {
     ]).then(() => {
       if (mounted) {
         void refreshOverview();
+        void refreshAppCatalog(true);
         consumePendingScreenshot();
         inputRef.current?.focus({ preventScroll: true });
       }
@@ -536,10 +652,14 @@ export function Launcher() {
         window.clearTimeout(overviewTimer);
         overviewTimer = null;
       }
+      if (catalogRetryTimerRef.current !== null) {
+        window.clearTimeout(catalogRetryTimerRef.current);
+        catalogRetryTimerRef.current = null;
+      }
       abortQuickPeekStream();
       listeners.forEach((fn) => fn());
     };
-  }, [abortQuickPeekStream, refreshOverview]);
+  }, [abortQuickPeekStream, refreshAppCatalog, refreshOverview]);
 
   const activeAgents = useMemo(
     () => (overview?.agents ?? []).filter((a) => !a.archived),
@@ -654,8 +774,6 @@ export function Launcher() {
     return scored.slice(0, 4).map((item) => item.tool);
   }, [pickerOpen, playbooksDrawerOpen, pendingPlaybookVars, quickPeek, selectedTarget.agentId, selectedTarget.channelId, attachments.length, text, overview?.tools]);
 
-  const toolsStripOpen = !pickerOpen && !playbooksDrawerOpen && toolMatches.length > 0;
-
   const enabledBuiltinIds = useMemo(() => new Set(
     (overview?.tools ?? [])
       .filter((t) => t.enabled && t.sourceKind === "builtin")
@@ -705,6 +823,115 @@ export function Launcher() {
     text,
   ]);
 
+  // Unified Desktop Entry: local apps (0ms) + system actions (0ms) + debounced local file search (150ms)
+  const localQueryEligible = useMemo(
+    () => shouldQueryLocalDesktop(text, {
+      hasAttachments: attachments.length > 0,
+      pickerOpen,
+      playbooksDrawerOpen,
+      quickPeekOpen: Boolean(quickPeek),
+      hasSelectedTarget: Boolean(selectedTarget.agentId || selectedTarget.channelId),
+      pendingPlaybookVars: Boolean(pendingPlaybookVars),
+      hasInstantLocalResult: Boolean(instantLocalResult && instantLocalResult.source === "typed"),
+    }),
+    [
+      attachments.length,
+      instantLocalResult,
+      pendingPlaybookVars,
+      pickerOpen,
+      playbooksDrawerOpen,
+      quickPeek,
+      selectedTarget.agentId,
+      selectedTarget.channelId,
+      text,
+    ],
+  );
+
+  useEffect(() => {
+    const trimmed = text.trim();
+    if (!isTauri() || !localQueryEligible || trimmed.length < 2) {
+      fileSearchSeqRef.current += 1;
+      setLocalFiles((prev) => (prev.length > 0 ? [] : prev));
+      return;
+    }
+    const seq = ++fileSearchSeqRef.current;
+    const timer = window.setTimeout(() => {
+      void invoke<LauncherFileItem[]>("launcher_search_files", { query: trimmed, limit: 6 })
+        .then((hits) => {
+          if (fileSearchSeqRef.current === seq) {
+            setLocalFiles(Array.isArray(hits) ? hits : []);
+          }
+        })
+        .catch(() => {
+          if (fileSearchSeqRef.current === seq) {
+            setLocalFiles([]);
+          }
+        });
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [localQueryEligible, text]);
+
+  const rankedLocal = useMemo(() => {
+    if (!localQueryEligible) {
+      return { hits: [] as LauncherLocalHit[], strongPrimaryMatch: false, primaryHit: null };
+    }
+    return rankLocalHits({
+      apps: appCatalog,
+      files: localFiles,
+      query: text,
+      isMac: mac,
+      maxApps: 4,
+      maxFiles: 4,
+      maxSystem: 3,
+      maxTotal: 6,
+    });
+  }, [appCatalog, localFiles, localQueryEligible, mac, text]);
+
+  const localDrawerEntries = useMemo<LocalDrawerEntry[]>(() => {
+    if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || quickPeek) {
+      return [];
+    }
+    const strongDesktop: LocalDrawerEntry[] = [];
+    const secondaryDesktop: LocalDrawerEntry[] = [];
+    const fileEntries: LocalDrawerEntry[] = [];
+    for (const hit of rankedLocal.hits) {
+      if (hit.kind === "app") {
+        const entry: LocalDrawerEntry = { kind: "app", id: hit.id, app: hit.app, strong: hit.strong };
+        if (hit.strong) strongDesktop.push(entry);
+        else secondaryDesktop.push(entry);
+      } else if (hit.kind === "system") {
+        const entry: LocalDrawerEntry = { kind: "system", id: hit.id, action: hit.action, strong: hit.strong };
+        if (hit.strong) strongDesktop.push(entry);
+        else secondaryDesktop.push(entry);
+      } else {
+        fileEntries.push({ kind: "file", id: hit.id, file: hit.file });
+      }
+    }
+    const toolEntries: LocalDrawerEntry[] = toolMatches.slice(0, 3).map((tool) => ({
+      kind: "tool",
+      id: `tool:${tool.id}`,
+      tool,
+    }));
+    const merged = [...strongDesktop, ...toolEntries, ...secondaryDesktop, ...fileEntries].slice(0, 6);
+    if (merged.length === 0) return [];
+    const trimmed = text.trim();
+    if (rankedLocal.hits.length > 0 && trimmed) {
+      merged.push({ kind: "ai_fallback", id: "ai:fallback", query: trimmed });
+    }
+    return merged;
+  }, [
+    pendingPlaybookVars,
+    pickerOpen,
+    playbooksDrawerOpen,
+    quickPeek,
+    rankedLocal.hits,
+    text,
+    toolMatches,
+  ]);
+
+  const hasDesktopHits = rankedLocal.hits.length > 0;
+  const localDrawerOpen = !pickerOpen && !playbooksDrawerOpen && !pendingPlaybookVars && !quickPeek && localDrawerEntries.length > 0;
+
   const handleCopyInstantResult = useCallback(async () => {
     const copyText = instantLocalResult?.item.copyText;
     if (!copyText) return;
@@ -751,22 +978,64 @@ export function Launcher() {
   }, [slashMatch?.query, playbooksDrawerOpen]);
 
   useEffect(() => {
-    setToolIdx(-1);
+    const nextIdx = localDrawerOpen && rankedLocal.strongPrimaryMatch ? 0 : -1;
+    setLocalIdx(nextIdx);
+    selectedLocalIdRef.current = nextIdx >= 0 ? (localDrawerEntries[nextIdx]?.id ?? null) : null;
     keyboardNavRef.current = false;
-  }, [text, toolsStripOpen]);
+  }, [text, rankedLocal.strongPrimaryMatch, localDrawerOpen]);
+
+  // Preserve highlighted row by ID if async file search appends/shifts entries for the same query
+  useEffect(() => {
+    if (!localDrawerOpen) {
+      selectedLocalIdRef.current = null;
+      return;
+    }
+    const targetId = selectedLocalIdRef.current;
+    if (!targetId) return;
+    const foundIdx = localDrawerEntries.findIndex((entry) => entry.id === targetId);
+    if (foundIdx >= 0 && foundIdx !== localIdx) {
+      setLocalIdx(foundIdx);
+    } else if (foundIdx === -1 && localIdx >= localDrawerEntries.length) {
+      setLocalIdx(localDrawerEntries.length - 1);
+    }
+  }, [localDrawerEntries, localDrawerOpen, localIdx]);
 
   // Keep drawer mounted with fade-out during animated native window collapse
   useEffect(() => {
     if (pickerOpen) {
-      setRenderedDrawer({ kind: "partners", mentions: mentionOptions, playbooks: [], tools: [], state: "open" });
+      setRenderedDrawer({
+        kind: "partners",
+        mentions: mentionOptions,
+        playbooks: [],
+        localEntries: [],
+        hasDesktopHits: false,
+        strongPrimaryMatch: false,
+        state: "open",
+      });
       return;
     }
     if (playbooksDrawerOpen) {
-      setRenderedDrawer({ kind: "playbooks", mentions: [], playbooks: playbookMatches, tools: [], state: "open" });
+      setRenderedDrawer({
+        kind: "playbooks",
+        mentions: [],
+        playbooks: playbookMatches,
+        localEntries: [],
+        hasDesktopHits: false,
+        strongPrimaryMatch: false,
+        state: "open",
+      });
       return;
     }
-    if (toolsStripOpen) {
-      setRenderedDrawer({ kind: "tools", mentions: [], playbooks: [], tools: toolMatches, state: "open" });
+    if (localDrawerOpen) {
+      setRenderedDrawer({
+        kind: "local",
+        mentions: [],
+        playbooks: [],
+        localEntries: localDrawerEntries,
+        hasDesktopHits,
+        strongPrimaryMatch: rankedLocal.strongPrimaryMatch,
+        state: "open",
+      });
       return;
     }
     setRenderedDrawer((prev) => (prev ? { ...prev, state: "closing" } : null));
@@ -774,7 +1043,16 @@ export function Launcher() {
       setRenderedDrawer((prev) => (prev?.state === "closing" ? null : prev));
     }, DRAWER_CLOSE_MS);
     return () => window.clearTimeout(timer);
-  }, [mentionOptions, pickerOpen, playbookMatches, playbooksDrawerOpen, toolMatches, toolsStripOpen]);
+  }, [
+    hasDesktopHits,
+    localDrawerEntries,
+    localDrawerOpen,
+    mentionOptions,
+    pickerOpen,
+    playbookMatches,
+    playbooksDrawerOpen,
+    rankedLocal.strongPrimaryMatch,
+  ]);
 
   // Animate native macOS window height smoothly on expand/collapse
   const singleImageAttachment = attachments.length === 1 && attachments[0]!.isImage ? attachments[0]! : null;
@@ -829,8 +1107,9 @@ export function Launcher() {
       targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + mentionOptions.length * 46);
     } else if (playbooksDrawerOpen) {
       targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + playbookMatches.length * 46);
-    } else if (toolsStripOpen) {
-      targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + toolMatches.length * 46);
+    } else if (localDrawerOpen) {
+      const fallbackGap = hasDesktopHits ? 8 : 0;
+      targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + localDrawerEntries.length * 46 + fallbackGap);
     }
     const peekToggled = Boolean(quickPeek) !== prevPeekOpenRef.current;
     prevPeekOpenRef.current = Boolean(quickPeek);
@@ -846,7 +1125,7 @@ export function Launcher() {
     };
     const frame = requestAnimationFrame(() => {
       let resolvedHeight = targetHeight;
-      const isCompactLayout = !quickPeek && !pendingPlaybookVars && !pickerOpen && !playbooksDrawerOpen && !toolsStripOpen;
+      const isCompactLayout = !quickPeek && !pendingPlaybookVars && !pickerOpen && !playbooksDrawerOpen && !localDrawerOpen;
       if (isCompactLayout && mainRef.current) {
         let naturalHeight = 0;
         for (const child of Array.from(mainRef.current.children)) {
@@ -864,8 +1143,11 @@ export function Launcher() {
   }, [
     attachments.length,
     feedback,
+    hasDesktopHits,
     instantLocalResult,
     isCleanScreenshotMode,
+    localDrawerEntries.length,
+    localDrawerOpen,
     mentionOptions.length,
     peekContentHeight,
     pendingPlaybookVars,
@@ -875,8 +1157,6 @@ export function Launcher() {
     quickPeek,
     resumeSyncNonce,
     singleImageAttachment,
-    toolMatches.length,
-    toolsStripOpen,
   ]);
 
   // Measure active row for single smooth sliding highlight indicator
@@ -885,15 +1165,15 @@ export function Launcher() {
     ? mentionIdx
     : activeDrawerKind === "playbooks"
       ? playbookIdx
-      : activeDrawerKind === "tools"
-        ? toolIdx
+      : activeDrawerKind === "local"
+        ? localIdx
         : -1;
   const activeItemCount = activeDrawerKind === "partners"
     ? (renderedDrawer?.mentions.length ?? 0)
     : activeDrawerKind === "playbooks"
       ? (renderedDrawer?.playbooks.length ?? 0)
-      : activeDrawerKind === "tools"
-        ? (renderedDrawer?.tools.length ?? 0)
+      : activeDrawerKind === "local"
+        ? (renderedDrawer?.localEntries.length ?? 0)
         : 0;
 
   useLayoutEffect(() => {
@@ -917,7 +1197,7 @@ export function Launcher() {
     if (keyboardNavRef.current) {
       el.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
-  }, [activeDrawerKind, activeHighlightIdx, activeItemCount, renderedDrawer?.mentions, renderedDrawer?.playbooks, renderedDrawer?.tools]);
+  }, [activeDrawerKind, activeHighlightIdx, activeItemCount, renderedDrawer?.mentions, renderedDrawer?.playbooks, renderedDrawer?.localEntries]);
 
   const handleRowPointerMove = useCallback(
     (event: MouseEvent<HTMLElement>, idx: number, kind: DrawerKind) => {
@@ -936,10 +1216,11 @@ export function Launcher() {
       } else if (kind === "playbooks") {
         setPlaybookIdx((current) => (current === idx ? current : idx));
       } else {
-        setToolIdx((current) => (current === idx ? current : idx));
+        selectedLocalIdRef.current = renderedDrawer?.localEntries[idx]?.id ?? null;
+        setLocalIdx((current) => (current === idx ? current : idx));
       }
     },
-    [],
+    [renderedDrawer?.localEntries],
   );
 
   const openDesk = useCallback(async (target: Record<string, unknown> = {}) => {
@@ -1494,6 +1775,66 @@ export function Launcher() {
     });
   };
 
+  const executeLocalEntry = async (entry: LocalDrawerEntry, mod: boolean) => {
+    if (busy) return;
+    if (entry.kind === "app") {
+      try {
+        await invoke("launch_app", { id: entry.app.id });
+        setText("");
+        setLocalFiles([]);
+      } catch (failure) {
+        setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法启动该应用。" });
+      }
+      return;
+    }
+    if (entry.kind === "file") {
+      try {
+        await invoke("launcher_open_path", { path: entry.file.path, reveal: mod });
+        setText("");
+        setLocalFiles([]);
+      } catch (failure) {
+        setFeedback({
+          tone: "error",
+          text: typeof failure === "string"
+            ? failure
+            : (mod ? "无法在访达中定位该路径。" : "无法打开该本地文件。"),
+        });
+      }
+      return;
+    }
+    if (entry.kind === "system") {
+      if (entry.action.id === "open_desk") {
+        setText("");
+        setLocalFiles([]);
+        await openDesk({ section: "tasks" });
+        return;
+      }
+      if (entry.action.id === "open_preferences") {
+        setText("");
+        setLocalFiles([]);
+        await openDesk({ section: "settings" });
+        return;
+      }
+      try {
+        await invoke("launcher_run_system_action", { actionId: entry.action.id });
+        setText("");
+        setLocalFiles([]);
+      } catch (failure) {
+        setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法执行该系统动作。" });
+      }
+      return;
+    }
+    if (entry.kind === "tool") {
+      if (mod && toolSupportsA2UIPanel(entry.tool)) {
+        await popOutToolWindow(entry.tool);
+      } else {
+        await launchToolInCenter(entry.tool);
+      }
+      return;
+    }
+    await dispatch(mod);
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (launcherIme.shouldIgnoreKeyDown(event)) return;
     const mod = mac ? event.metaKey : event.ctrlKey;
@@ -1594,28 +1935,46 @@ export function Launcher() {
         return;
       }
     }
-    if (toolsStripOpen) {
+    if (localDrawerOpen) {
+      const total = localDrawerEntries.length;
+      const fallbackIdx = localDrawerEntries.findIndex((entry) => entry.kind === "ai_fallback");
       if (event.key === "ArrowDown") {
         event.preventDefault();
         keyboardNavRef.current = true;
-        setToolIdx((i) => (i + 1 >= toolMatches.length ? 0 : i + 1));
+        setLocalIdx((i) => {
+          const next = i + 1 >= total ? 0 : i + 1;
+          selectedLocalIdRef.current = localDrawerEntries[next]?.id ?? null;
+          return next;
+        });
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
         keyboardNavRef.current = true;
-        setToolIdx((i) => (i <= 0 ? -1 : i - 1));
+        setLocalIdx((i) => {
+          const next = i <= 0 ? (rankedLocal.strongPrimaryMatch ? total - 1 : -1) : i - 1;
+          selectedLocalIdRef.current = next >= 0 ? (localDrawerEntries[next]?.id ?? null) : null;
+          return next;
+        });
         return;
       }
-      if (event.key === "Enter" && !event.repeat && toolIdx >= 0) {
-        const chosen = toolMatches[toolIdx];
+      if (event.key === "Tab") {
+        if (localIdx >= 0 && localDrawerEntries[localIdx]?.kind !== "ai_fallback") {
+          event.preventDefault();
+          keyboardNavRef.current = true;
+          setFooterRevealedByTab(true);
+          const next = fallbackIdx >= 0 ? fallbackIdx : -1;
+          selectedLocalIdRef.current = next >= 0 ? (localDrawerEntries[next]?.id ?? null) : null;
+          setLocalIdx(next);
+          return;
+        }
+      }
+      if (event.key === "Enter" && !event.repeat && localIdx >= 0) {
+        const chosen = localDrawerEntries[localIdx];
         if (chosen) {
           event.preventDefault();
-          if (mod && chosen.hasCustomView && chosen.sourceKind === "builtin") {
-            void popOutToolWindow(chosen);
-          } else {
-            void launchToolInCenter(chosen);
-          }
+          if (voice.listening) voice.stop();
+          void executeLocalEntry(chosen, mod);
           return;
         }
       }
@@ -1647,6 +2006,9 @@ export function Launcher() {
   const pendingApprovals = overview?.approvals.length ?? 0;
   const isEmptyInput = !text.trim() && attachments.length === 0;
   const isPeekStreaming = quickPeek?.status === "running" || quickPeek?.status === "streaming";
+  const activeLocalEntry = renderedDrawer?.kind === "local" && localIdx >= 0
+    ? renderedDrawer.localEntries[localIdx] ?? null
+    : null;
 
   const placeholder = quickPeek
     ? "继续追问一句…"
@@ -1657,10 +2019,10 @@ export function Launcher() {
         : selectedTarget.label
           ? `给 ${selectedTarget.label} ${mode === "task" ? "交代任务" : mode === "peek" ? "原地快问" : "发消息"}…`
           : mode === "peek"
-            ? "快速提问（不切窗秒答），输入 / 用常用流程…"
+            ? "搜应用、文件或快速提问，输入 / 用常用流程…"
             : mode === "task"
-              ? "交代任务，输入 @ 选伙伴、/ 用流程，或拖入文件…"
-              : `给 ${displayAgent?.name ?? "伙伴"} 发消息，输入 @ 选伙伴或 / 用流程…`;
+              ? "搜应用、文件或交代任务，输入 @ 选伙伴、/ 用流程…"
+              : `搜应用、文件或给 ${displayAgent?.name ?? "伙伴"} 发消息…`;
 
   return (
     <main
@@ -2091,7 +2453,7 @@ export function Launcher() {
         </section>
       )}
 
-      {/* Animated Popover Drawer: Partners / Playbooks / Tools */}
+      {/* Animated Popover Drawer: Partners / Playbooks / Unified Local Desktop + Tools */}
       {renderedDrawer && !quickPeek && !pendingPlaybookVars && (
         <div
           className="dispatch-popover-list"
@@ -2102,7 +2464,9 @@ export function Launcher() {
               ? "选择伙伴"
               : renderedDrawer.kind === "playbooks"
                 ? "常用流程"
-                : "匹配的小工具"
+                : renderedDrawer.hasDesktopHits
+                  ? "本机直达与工具"
+                  : "匹配的小工具"
           }
         >
           <div className="dispatch-list-heading">
@@ -2111,14 +2475,20 @@ export function Launcher() {
                 ? "选择伙伴"
                 : renderedDrawer.kind === "playbooks"
                   ? "常用流程 · Playbooks"
-                  : "小工具直达"}
+                  : renderedDrawer.hasDesktopHits
+                    ? "本机直达"
+                    : "小工具直达"}
             </span>
             <span className="dispatch-list-hint">
               {renderedDrawer.kind === "partners"
                 ? "↑↓ 选择 · ↵ 确认"
                 : renderedDrawer.kind === "playbooks"
                   ? "↑↓ 选择 · ↵ 执行"
-                  : "↓ 选择 · ↵ 打开 · 默认 ↵ 派发任务"}
+                  : activeLocalEntry?.kind === "file"
+                    ? `↵ 打开 · ${mac ? "⌘↵" : "Ctrl+↵"} 定位`
+                    : renderedDrawer.strongPrimaryMatch && localIdx === 0
+                      ? "↵ 立即打开 · Tab 交给伙伴"
+                      : "↓ 选择 · ↵ 打开 · 默认 ↵ 交给伙伴"}
             </span>
           </div>
 
@@ -2186,44 +2556,195 @@ export function Launcher() {
                       <span className="dispatch-list-badge">{playbookSlashLabel(pb)}</span>
                     </button>
                   ))
-                : renderedDrawer.tools.map((tool, idx) => (
-                    <div
-                      key={tool.id}
-                      ref={(el) => { rowRefs.current[idx] = el; }}
-                      role="option"
-                      aria-selected={renderedDrawer.state === "open" && idx === toolIdx}
-                      className="dispatch-list-row"
-                      onMouseMove={(e) => handleRowPointerMove(e, idx, "tools")}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => { void launchToolInCenter(tool); }}
-                    >
-                      <span className="dispatch-tool-icon" aria-hidden="true">
-                        {tool.sourceKind === "agent_authored" ? "✦" : tool.sourceKind === "community_package" ? "◈" : "⌘"}
-                      </span>
-                      <span className="dispatch-list-copy">
-                        <span className="dispatch-list-title">{tool.title}</span>
-                        <span className="dispatch-list-sub">
-                          {tool.description || tool.slug}
-                        </span>
-                      </span>
-                      {toolSupportsA2UIPanel(tool) && (
+                : renderedDrawer.localEntries.map((entry, idx) => {
+                    const selected = renderedDrawer.state === "open" && idx === localIdx;
+                    if (entry.kind === "app") {
+                      const eng = entry.app.englishName || entry.app.alias || "";
+                      const showEng = eng && eng.toLowerCase() !== entry.app.name.toLowerCase();
+                      const subtitle = [showEng ? eng : "", entry.app.location ?? ""].filter(Boolean).join(" · ");
+                      return (
                         <button
+                          key={entry.id}
+                          ref={(el) => { rowRefs.current[idx] = el; }}
                           type="button"
-                          className="dispatch-tool-pin-btn"
-                          title={`弹出置顶独立窗 (${mac ? "⌘↵" : "Ctrl+↵"})`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void popOutToolWindow(tool);
-                          }}
+                          role="option"
+                          aria-selected={selected}
+                          className="dispatch-list-row"
+                          onMouseMove={(e) => handleRowPointerMove(e, idx, "local")}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => { void executeLocalEntry(entry, false); }}
                         >
-                          独立窗
+                          <span className="dispatch-local-icon is-app" aria-hidden="true">
+                            {entry.app.icon ? (
+                              <img src={entry.app.icon} alt="" draggable={false} />
+                            ) : (
+                              <span>{entry.app.name.slice(0, 1).toUpperCase()}</span>
+                            )}
+                          </span>
+                          <span className="dispatch-list-copy">
+                            <span className="dispatch-list-title">{entry.app.name}</span>
+                            {subtitle && <span className="dispatch-list-sub">{subtitle}</span>}
+                          </span>
+                          {selected && entry.strong ? (
+                            <kbd className="dispatch-kbd" aria-hidden="true">↵</kbd>
+                          ) : (
+                            <span className="dispatch-list-badge">应用</span>
+                          )}
                         </button>
-                      )}
-                      <span className="dispatch-list-badge">
-                        {tool.sourceKind === "builtin" ? "A2UI 内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具"}
-                      </span>
-                    </div>
-                  ))}
+                      );
+                    }
+                    if (entry.kind === "system") {
+                      return (
+                        <button
+                          key={entry.id}
+                          ref={(el) => { rowRefs.current[idx] = el; }}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          className="dispatch-list-row"
+                          onMouseMove={(e) => handleRowPointerMove(e, idx, "local")}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => { void executeLocalEntry(entry, false); }}
+                        >
+                          <span className="dispatch-local-icon is-system" aria-hidden="true">
+                            {renderSystemActionIcon(entry.action.iconKind)}
+                          </span>
+                          <span className="dispatch-list-copy">
+                            <span className="dispatch-list-title">{entry.action.title}</span>
+                            <span className="dispatch-list-sub">{entry.action.subtitle}</span>
+                          </span>
+                          {selected && entry.strong ? (
+                            <kbd className="dispatch-kbd" aria-hidden="true">↵</kbd>
+                          ) : (
+                            <span className="dispatch-list-badge">{entry.action.badge}</span>
+                          )}
+                        </button>
+                      );
+                    }
+                    if (entry.kind === "file") {
+                      const extLabel = entry.file.isDir
+                        ? "DIR"
+                        : (entry.file.ext ? entry.file.ext.slice(0, 4).toUpperCase() : "");
+                      return (
+                        <div
+                          key={entry.id}
+                          ref={(el) => { rowRefs.current[idx] = el; }}
+                          role="option"
+                          aria-selected={selected}
+                          className="dispatch-list-row"
+                          onMouseMove={(e) => handleRowPointerMove(e, idx, "local")}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => { void executeLocalEntry(entry, false); }}
+                        >
+                          <span className="dispatch-local-icon is-file" data-dir={entry.file.isDir || undefined} aria-hidden="true">
+                            {entry.file.isDir ? (
+                              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M2.2 4.5a1.2 1.2 0 0 1 1.2-1.2h3l1.4 1.4h4.8a1.2 1.2 0 0 1 1.2 1.2v5.8a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2Z" />
+                              </svg>
+                            ) : extLabel ? (
+                              <span className="dispatch-file-ext-tag">{extLabel}</span>
+                            ) : (
+                              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M4 2.4h5.4L12.6 5.6v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" />
+                                <path d="M9.4 2.4v3.2h3.2" />
+                              </svg>
+                            )}
+                          </span>
+                          <span className="dispatch-list-copy">
+                            <span className="dispatch-list-title">{entry.file.name}</span>
+                            <span className="dispatch-list-sub" title={entry.file.path}>
+                              {entry.file.parentLabel}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            className="dispatch-tool-pin-btn"
+                            title={`${mac ? "在访达中显示" : "在资源管理器中定位"} (${mac ? "⌘↵" : "Ctrl+↵"})`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void executeLocalEntry(entry, true);
+                            }}
+                          >
+                            {mac ? "访达" : "定位"}
+                          </button>
+                          <span className="dispatch-list-badge">
+                            {entry.file.isDir ? "文件夹" : (extLabel || "文件")}
+                          </span>
+                        </div>
+                      );
+                    }
+                    if (entry.kind === "tool") {
+                      const tool = entry.tool;
+                      return (
+                        <div
+                          key={entry.id}
+                          ref={(el) => { rowRefs.current[idx] = el; }}
+                          role="option"
+                          aria-selected={selected}
+                          className="dispatch-list-row"
+                          onMouseMove={(e) => handleRowPointerMove(e, idx, "local")}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => { void executeLocalEntry(entry, false); }}
+                        >
+                          <span className="dispatch-tool-icon" aria-hidden="true">
+                            {tool.sourceKind === "agent_authored" ? "✦" : tool.sourceKind === "community_package" ? "◈" : "⌘"}
+                          </span>
+                          <span className="dispatch-list-copy">
+                            <span className="dispatch-list-title">{tool.title}</span>
+                            <span className="dispatch-list-sub">
+                              {tool.description || tool.slug}
+                            </span>
+                          </span>
+                          {toolSupportsA2UIPanel(tool) && (
+                            <button
+                              type="button"
+                              className="dispatch-tool-pin-btn"
+                              title={`弹出置顶独立窗 (${mac ? "⌘↵" : "Ctrl+↵"})`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void popOutToolWindow(tool);
+                              }}
+                            >
+                              独立窗
+                            </button>
+                          )}
+                          <span className="dispatch-list-badge">
+                            {tool.sourceKind === "builtin" ? "A2UI 内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具"}
+                          </span>
+                        </div>
+                      );
+                    }
+                    return (
+                      <button
+                        key={entry.id}
+                        ref={(el) => { rowRefs.current[idx] = el; }}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className="dispatch-list-row is-ai-fallback"
+                        onMouseMove={(e) => handleRowPointerMove(e, idx, "local")}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => { void executeLocalEntry(entry, false); }}
+                      >
+                        <PartnerAvatar
+                          agent={displayAgent}
+                          size="xs"
+                          fallbackLabel={displayAgent?.name?.slice(0, 1) ?? "K"}
+                        />
+                        <span className="dispatch-list-copy">
+                          <span className="dispatch-list-title">
+                            交给伙伴处理「{entry.query}」
+                          </span>
+                          <span className="dispatch-list-sub">
+                            {displayAgent?.name ?? "自动指派"} · {mode === "task" ? "后台任务" : mode === "peek" ? "原地快答" : "立即对话"}
+                          </span>
+                        </span>
+                        <kbd className="dispatch-kbd" aria-hidden="true">
+                          {selected || localIdx === -1 ? "↵" : "Tab"}
+                        </kbd>
+                      </button>
+                    );
+                  })}
           </div>
         </div>
       )}
