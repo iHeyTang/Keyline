@@ -381,23 +381,122 @@ export function ToolsWorkspaceView({
 
   return (
     <div className="pp-view-shell">
+      <input
+        ref={importRef}
+        type="file"
+        accept=".kltool,.kltool.json,.json"
+        className="tools-ws-hidden-file"
+        onChange={(e) => { void handleImportKltool(e); }}
+      />
+
       <DeskHeader
-        title="工具"
+        title={selectedTool ? selectedTool.title : "工具"}
         actions={(
           <div className="pp-header-action-group">
-            <input
-              ref={importRef}
-              type="file"
-              accept=".kltool,.kltool.json,.json"
-              className="tools-ws-hidden-file"
-              onChange={(e) => { void handleImportKltool(e); }}
-            />
-            <Button variant="text" size="small" onClick={() => importRef.current?.click()}>
-              导入
-            </Button>
+            {selectedTool && supportsA2UI && selectedTool.enabled && (
+              <Button
+                variant="text"
+                size="small"
+                title="弹出置顶独立小窗"
+                onClick={() => { void handlePopOut(selectedTool); }}
+              >
+                独立窗 ↗
+              </Button>
+            )}
             <Button variant="glass" size="small" onClick={onCreateMicroTool}>
               + 新建微工具
             </Button>
+            <div className="pp-header-more" ref={menuWrapRef}>
+              <button
+                type="button"
+                className="pp-topbar-icon-btn"
+                data-active={menuOpen || undefined}
+                aria-label="更多工具操作"
+                aria-expanded={menuOpen}
+                onClick={() => {
+                  setMenuOpen((open) => !open);
+                  setConfirmDelete(false);
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <circle cx="3.5" cy="8" r="1.2" />
+                  <circle cx="8" cy="8" r="1.2" />
+                  <circle cx="12.5" cy="8" r="1.2" />
+                </svg>
+              </button>
+
+              {menuOpen && (
+                <div className="tools-ws-menu" role="menu">
+                  {selectedTool && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={selectedTool.showInLauncher}
+                        className="tools-ws-menu-item"
+                        disabled={busyMeta || !selectedTool.enabled}
+                        onClick={() => { void handleToggleLauncher(selectedTool, !selectedTool.showInLauncher); }}
+                      >
+                        <span>在闪派中显示</span>
+                        <span className="tools-ws-menu-check">{selectedTool.showInLauncher ? "✓" : ""}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="tools-ws-menu-item"
+                        disabled={busyMeta}
+                        onClick={() => { void handleToggleEnabled(selectedTool, !selectedTool.enabled); }}
+                      >
+                        <span>{selectedTool.enabled ? "停用工具" : "启用工具"}</span>
+                      </button>
+
+                      {selectedTool.sourceKind !== "builtin" && (
+                        <>
+                          <div className="tools-ws-menu-sep" role="separator" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="tools-ws-menu-item"
+                            disabled={busyMeta}
+                            onClick={() => { void handleExportKltool(selectedTool); }}
+                          >
+                            <span>导出 .kltool</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="tools-ws-menu-item"
+                            data-destructive="true"
+                            disabled={busyMeta}
+                            onClick={() => {
+                              if (confirmDelete) {
+                                void handleDelete(selectedTool);
+                              } else {
+                                setConfirmDelete(true);
+                              }
+                            }}
+                          >
+                            <span>{confirmDelete ? "再次点击确认删除" : "删除工具"}</span>
+                          </button>
+                        </>
+                      )}
+                      <div className="tools-ws-menu-sep" role="separator" />
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="tools-ws-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      importRef.current?.click();
+                    }}
+                  >
+                    <span>导入 .kltool…</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
       />
@@ -479,95 +578,6 @@ export function ToolsWorkspaceView({
         <section className="tools-ws-stage" aria-label={selectedTool?.title || "工具舞台"}>
           {selectedTool ? (
             <>
-              <header className="tools-ws-stage-head">
-                <h2 className="tools-ws-stage-title">{selectedTool.title}</h2>
-
-                <div className="tools-ws-stage-actions" ref={menuWrapRef}>
-                  {supportsA2UI && selectedTool.enabled && (
-                    <Button
-                      variant="text"
-                      size="small"
-                      title="弹出置顶独立小窗"
-                      onClick={() => { void handlePopOut(selectedTool); }}
-                    >
-                      独立窗 ↗
-                    </Button>
-                  )}
-                  <button
-                    type="button"
-                    className="tools-ws-more-btn"
-                    aria-label="更多操作"
-                    aria-expanded={menuOpen}
-                    onClick={() => {
-                      setMenuOpen((open) => !open);
-                      setConfirmDelete(false);
-                    }}
-                  >
-                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                      <circle cx="3.5" cy="8" r="1.2" />
-                      <circle cx="8" cy="8" r="1.2" />
-                      <circle cx="12.5" cy="8" r="1.2" />
-                    </svg>
-                  </button>
-
-                  {menuOpen && (
-                    <div className="tools-ws-menu" role="menu">
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={selectedTool.showInLauncher}
-                        className="tools-ws-menu-item"
-                        disabled={busyMeta || !selectedTool.enabled}
-                        onClick={() => { void handleToggleLauncher(selectedTool, !selectedTool.showInLauncher); }}
-                      >
-                        <span>在闪派中显示</span>
-                        <span className="tools-ws-menu-check">{selectedTool.showInLauncher ? "✓" : ""}</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="tools-ws-menu-item"
-                        disabled={busyMeta}
-                        onClick={() => { void handleToggleEnabled(selectedTool, !selectedTool.enabled); }}
-                      >
-                        <span>{selectedTool.enabled ? "停用工具" : "启用工具"}</span>
-                      </button>
-
-                      {selectedTool.sourceKind !== "builtin" && (
-                        <>
-                          <div className="tools-ws-menu-sep" role="separator" />
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="tools-ws-menu-item"
-                            disabled={busyMeta}
-                            onClick={() => { void handleExportKltool(selectedTool); }}
-                          >
-                            <span>导出 .kltool</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="tools-ws-menu-item"
-                            data-destructive="true"
-                            disabled={busyMeta}
-                            onClick={() => {
-                              if (confirmDelete) {
-                                void handleDelete(selectedTool);
-                              } else {
-                                setConfirmDelete(true);
-                              }
-                            }}
-                          >
-                            <span>{confirmDelete ? "再次点击确认删除" : "删除工具"}</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </header>
-
               {notice && <div className="tools-ws-banner" data-tone="ok" role="status">{notice}</div>}
               {error && <div className="tools-ws-banner" data-tone="error" role="alert">{error}</div>}
 
