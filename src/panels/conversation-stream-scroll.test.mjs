@@ -107,4 +107,25 @@ test("task and chat conversation views default detail sidebars to collapsed and 
   assert.match(workspaceSource, /const \[docSidebarOpen, setDocSidebarOpen\] = useState<boolean>\(false\);/);
   assert.doesNotMatch(workspaceSource, /keyline\.paperclip\.docSidebar/);
   assert.match(workspaceSource, /useConversationStreamScroll\(/);
+  assert.match(workspaceSource, /<ScrollToBottomButton\s+onClick=/);
+  assert.match(matterSource, /<ScrollToBottomButton\s+onClick=/);
+});
+
+test("scroll-to-bottom down arrow button is unified and styled as a circular control", () => {
+  const buttonSource = readFileSync(join(import.meta.dirname, "ScrollToBottomButton.tsx"), "utf8");
+  assert.match(buttonSource, /className="agent-latest"/);
+  assert.match(buttonSource, /iconOnly/);
+  assert.match(buttonSource, /<path d="M8 3\.5v9m-3\.5-3\.5L8 12\.5 11\.5 9" \/>/);
+
+  const agentCss = readFileSync(join(import.meta.dirname, "agent.css"), "utf8");
+  assert.match(
+    agentCss,
+    /\.keyline-button\.agent-latest\s*\{[^}]*border-radius:\s*var\(--keyline-radius-pill\)/,
+  );
+
+  const deskCss = readFileSync(join(import.meta.dirname, "paperclip-desk.css"), "utf8");
+  assert.match(
+    deskCss,
+    /:root\[data-window="agent-workspace"\]\s+\.keyline-button\.agent-latest\s*\{[^}]*inline-size:\s*34px;[^}]*block-size:\s*34px;[^}]*border-radius:\s*var\(--keyline-radius-pill\)/,
+  );
 });
