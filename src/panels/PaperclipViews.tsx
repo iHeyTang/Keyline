@@ -8,7 +8,9 @@ import type {
   AgentProfile, ApprovalRequest, DecisionOption, FolderWatcher,
   MatterPhase, MatterSummary, QuickAction, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
+import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
+import { AutomationNLComposer } from "./AutomationNLComposer";
 import { filterPlaybooks } from "../shared/partner-presets";
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
 import { ContextPreferences } from "../settings/Preferences";
@@ -403,6 +405,9 @@ export function TasksView({
   onRunPlaybook,
   onDeletePlaybook,
   onPlaybookToSchedule,
+  activeChannelId,
+  onAutomationApplied,
+  onFineTuneAutomationDraft,
 }: {
   matters: MatterSummary[];
   projects?: TaskProject[];
@@ -439,6 +444,9 @@ export function TasksView({
   onRunPlaybook?: (playbook: QuickAction) => void;
   onDeletePlaybook?: (playbookId: string) => Promise<void> | void;
   onPlaybookToSchedule?: (playbook: QuickAction, projectId?: string) => void;
+  activeChannelId?: string;
+  onAutomationApplied?: (result: { kind: "schedule" | "watcher"; title: string }) => Promise<void> | void;
+  onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
 }) {
   const [phaseFilter, setPhaseFilter] = useState<"all" | "active" | "completed" | "scheduled">("all");
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
@@ -1127,6 +1135,15 @@ export function TasksView({
         {phaseFilter === "scheduled" ? (
           <div className="pp-scroll">
             <div className="pp-scroll-centered pp-automation-stack">
+              {onAutomationApplied && onFineTuneAutomationDraft && (
+                <AutomationNLComposer
+                  activeProjectId={activeProjectIdForCreate}
+                  channelId={activeChannelId}
+                  onAutomationApplied={onAutomationApplied}
+                  onFineTuneAutomationDraft={onFineTuneAutomationDraft}
+                />
+              )}
+
               <div className="pp-automation-section">
                 <div className="pp-automation-head">
                   <div>

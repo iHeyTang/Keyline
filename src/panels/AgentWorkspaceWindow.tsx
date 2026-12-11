@@ -28,12 +28,14 @@ import {
 import {
   computeStartsAtFromDraft,
   defaultScheduleDraftTiming,
+  formatLocalDateInput,
   formatNextRunLabel,
   SCHEDULE_CADENCE_LABELS,
   scheduleToDraftTiming,
   WEEKDAY_LABELS,
   type ScheduleDraftTiming,
 } from "../shared/schedule-helpers";
+import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import { extractMentionTokens, matchAgentMentionQuery, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -2125,6 +2127,58 @@ export function AgentWorkspaceWindow({
     setModal("watcher");
   };
 
+  const openFineTuneAutomationDraft = (draft: AutomationDraft) => {
+    const validProjectId = draft.projectId && projects.some((p) => p.id === draft.projectId)
+      ? draft.projectId
+      : "";
+    const validAgentId = draft.targetAgentId && agentsById.has(draft.targetAgentId)
+      ? draft.targetAgentId
+      : (secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
+
+    if (draft.kind === "schedule" && draft.schedule) {
+      const s = draft.schedule;
+      const anchor = new Date(s.startsAt || Date.now() + 3_600_000);
+      const pad2 = (n: number) => String(Math.max(0, Math.floor(n))).padStart(2, "0");
+      setEditingScheduleId(null);
+      setSchedTitle(draft.title);
+      setSchedText(s.text);
+      setSchedTiming({
+        cadence: s.cadence,
+        timeOfDay: `${pad2(s.hour)}:${pad2(s.minute)}`,
+        dateStr: formatLocalDateInput(anchor),
+        weekday: s.weekdays?.[0] ?? anchor.getDay(),
+      });
+      setSchedProjectId(validProjectId);
+      setSchedAgentId(validAgentId);
+      setSchedPlaybookId(draft.playbookId ?? "");
+      setSchedToolId("");
+      setSchedToolInputJson("");
+      setSchedNotifyBindingId(draft.notifyConnectorBindingId ?? "");
+      setSchedNotifyChatId(draft.notifyExternalChatId ?? "");
+      setSchedOnlyOnChange(Boolean(s.onlyNotifyOnChange));
+      setModal("schedule");
+      return;
+    }
+
+    if (draft.kind === "watcher" && draft.watcher) {
+      const w = draft.watcher;
+      setEditingWatcherId(null);
+      setWatchTitle(draft.title);
+      setWatchFolderPath(w.folderPath);
+      setWatchExtensionsText(w.extensions.join(", "));
+      setWatchRecursive(Boolean(w.recursive));
+      setWatchGlobPattern(w.globPattern ?? "");
+      setWatchPrompt(w.promptTemplate);
+      setWatchPlaybookId(draft.playbookId ?? "");
+      setWatchToolId("");
+      setWatchProjectId(validProjectId);
+      setWatchAgentId(validAgentId);
+      setWatchNotifyBindingId(draft.notifyConnectorBindingId ?? "");
+      setWatchNotifyChatId(draft.notifyExternalChatId ?? "");
+      setModal("watcher");
+    }
+  };
+
   const pickWatcherDirectory = async () => {
     if (pickingWatchDir) return;
     setPickingWatchDir(true);
@@ -3164,6 +3218,9 @@ export function AgentWorkspaceWindow({
               }
             }}
             onPlaybookToSchedule={(playbook, projectId) => openScheduleFromPlaybook(playbook, projectId)}
+            activeChannelId={currentChannel?.id ?? DEFAULT_CHANNEL}
+            onAutomationApplied={async () => { await loadBundle(); }}
+            onFineTuneAutomationDraft={openFineTuneAutomationDraft}
           />
         )}
 

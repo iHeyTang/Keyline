@@ -1058,6 +1058,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "watcher_set_enabled",
     "watcher_delete",
     "watcher_scan_now",
+    "automation_draft_from_text",
+    "automation_apply_draft",
 ];
 
 fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>) {
