@@ -363,6 +363,7 @@ export interface DesktopPetSettingsRecord {
   name: string;
   showOnStartup: boolean;
   bubbleNotifications?: boolean;
+  size?: number;
   mofli?: AgentMofliConfig | null;
 }
 

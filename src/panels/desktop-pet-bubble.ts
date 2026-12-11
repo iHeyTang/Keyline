@@ -128,27 +128,79 @@ export function pruneResolvedApprovalBubbles(
   return changed ? next : [...queue];
 }
 
+export const DESKTOP_PET_MIN_SIZE = 64;
+export const DESKTOP_PET_DEFAULT_SIZE = 92;
+export const DESKTOP_PET_MAX_SIZE = 156;
+export const DESKTOP_PET_SIZE_STEP = 4;
+
+export const DESKTOP_PET_SIZE_PRESETS = [
+  { id: "sm", label: "小", size: 72 },
+  { id: "md", label: "中", size: 92 },
+  { id: "lg", label: "大", size: 118 },
+  { id: "xl", label: "超大", size: 144 },
+] as const;
+
+export function clampDesktopPetSize(size?: number | null): number {
+  if (typeof size !== "number" || !Number.isFinite(size) || size <= 0) {
+    return DESKTOP_PET_DEFAULT_SIZE;
+  }
+  return Math.round(Math.min(DESKTOP_PET_MAX_SIZE, Math.max(DESKTOP_PET_MIN_SIZE, size)));
+}
+
+export function resolveDesktopPetCompactSize(petSize?: number | null): {
+  width: number;
+  height: number;
+  anchorWidth: number;
+  petSize: number;
+} {
+  const clamped = clampDesktopPetSize(petSize);
+  const anchorWidth = Math.max(100, clamped + 8);
+  return {
+    width: anchorWidth + 32,
+    height: clamped + 50,
+    anchorWidth,
+    petSize: clamped,
+  };
+}
+
+export function resolvePetExpandedWindowSize(petSize?: number | null): {
+  width: number;
+  height: number;
+} {
+  const compact = resolveDesktopPetCompactSize(petSize);
+  const extraPetH = compact.height - 142;
+  return {
+    width: Math.max(396, compact.width + 16),
+    height: Math.min(600, Math.max(420, 488 + extraPetH)),
+  };
+}
+
 export function resolvePetBubbleWindowSize(params: {
   queueLength: number;
   hasInlineActions: boolean;
   fanned: boolean;
+  petSize?: number | null;
 }): { width: number; height: number } {
+  const compact = resolveDesktopPetCompactSize(params.petSize);
+  const extraPetH = compact.height - 142;
   const count = Math.max(0, params.queueLength);
+  let baseWidth: number;
+  let baseHeight: number;
   if (params.fanned && count > 1) {
-    if (count === 2) {
-      return { width: 356, height: params.hasInlineActions ? 436 : 404 };
-    }
-    return { width: 356, height: 488 };
-  }
-  if (count > 1) {
+    baseWidth = 356;
+    baseHeight = count === 2 ? (params.hasInlineActions ? 436 : 404) : 488;
+  } else if (count > 1) {
     const stackLift = count >= 3 ? 22 : 12;
-    return params.hasInlineActions
-      ? { width: 356, height: 312 + stackLift }
-      : { width: 344, height: 274 + stackLift };
+    baseWidth = params.hasInlineActions ? 356 : 344;
+    baseHeight = (params.hasInlineActions ? 312 : 274) + stackLift;
+  } else {
+    baseWidth = params.hasInlineActions ? 356 : 344;
+    baseHeight = params.hasInlineActions ? 312 : 274;
   }
-  return params.hasInlineActions
-    ? { width: 356, height: 312 }
-    : { width: 344, height: 274 };
+  return {
+    width: Math.max(baseWidth, compact.width + 16),
+    height: Math.min(600, Math.max(220, baseHeight + extraPetH)),
+  };
 }
 
 export function resolveApprovalDisplayOptions(approval: ApprovalRequest): DecisionOption[] {

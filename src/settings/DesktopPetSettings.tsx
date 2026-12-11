@@ -1,8 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Button, Switch } from "../../packages/ui/index.js";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
+import {
+  DESKTOP_PET_DEFAULT_SIZE,
+  DESKTOP_PET_MAX_SIZE,
+  DESKTOP_PET_MIN_SIZE,
+  DESKTOP_PET_SIZE_PRESETS,
+  DESKTOP_PET_SIZE_STEP,
+  clampDesktopPetSize,
+} from "../panels/desktop-pet-bubble";
 import { MofliAvatarEditor } from "../panels/MofliAvatarEditor";
 import { SettingsInfoTip } from "./controls";
 import {
@@ -28,8 +36,9 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
   const caps = usePlatformCapabilities();
   const [settings, setSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
-    showOnStartup: false,
+    showOnStartup: true,
     bubbleNotifications: true,
+    size: DESKTOP_PET_DEFAULT_SIZE,
     mofli: undefined,
   });
   const [nameInput, setNameInput] = useState("Keyline");
@@ -41,6 +50,12 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
   const [statusNotice, setStatusNotice] = useState<string>("");
   const [error, setError] = useState<string>("");
   const mountedRef = useRef(true);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const saveSeqRef = useRef(0);
+  const sizeDraggingRef = useRef(false);
+  const sizeThrottleTimerRef = useRef<number | null>(null);
+  const pendingSizeRef = useRef<number | null>(null);
   const statusNoticeTimerRef = useRef<number | null>(null);
 
   const showStatusNotice = useCallback((message: string, durationMs = 1800) => {
@@ -98,8 +113,13 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
       }),
       listen<DesktopPetSettingsRecord>("desktop-pet-config", (event) => {
         if (!mountedRef.current || !event.payload) return;
-        setSettings(event.payload);
-        setNameInput(event.payload.name || "Keyline");
+        const incoming = event.payload;
+        setSettings((prev) => (
+          sizeDraggingRef.current
+            ? { ...incoming, size: prev.size }
+            : incoming
+        ));
+        setNameInput(incoming.name || "Keyline");
       }),
     ]).then((list) => {
       if (mountedRef.current) unlisteners.push(...list);
@@ -110,29 +130,95 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
       mountedRef.current = false;
       window.removeEventListener("focus", refreshNotifyPerm);
       if (statusNoticeTimerRef.current !== null) window.clearTimeout(statusNoticeTimerRef.current);
+      if (sizeThrottleTimerRef.current !== null) window.clearTimeout(sizeThrottleTimerRef.current);
       unlisteners.forEach((fn) => fn());
     };
   }, [refreshNotifyPerm]);
 
   const persist = useCallback(async (next: DesktopPetSettingsRecord, notice = "已同步到桌面宠物") => {
+    const seq = ++saveSeqRef.current;
+    const normalized: DesktopPetSettingsRecord = {
+      ...next,
+      size: clampDesktopPetSize(next.size),
+    };
     setError("");
-    setSettings(next);
+    setSettings(normalized);
+    settingsRef.current = normalized;
     try {
       const saved = await invoke<DesktopPetSettingsRecord>("desktop_pet_save_settings", {
         settings: {
-          name: next.name.trim() || "Keyline",
-          showOnStartup: next.showOnStartup,
-          bubbleNotifications: next.bubbleNotifications !== false,
-          ...(next.mofli ? { mofli: next.mofli } : {}),
+          name: normalized.name.trim() || "Keyline",
+          showOnStartup: normalized.showOnStartup,
+          bubbleNotifications: normalized.bubbleNotifications !== false,
+          size: normalized.size,
+          ...(normalized.mofli ? { mofli: normalized.mofli } : {}),
         },
       });
+      if (!mountedRef.current || saveSeqRef.current !== seq) return;
       setSettings(saved);
+      settingsRef.current = saved;
       setNameInput(saved.name || "Keyline");
       showStatusNotice(notice, 1800);
     } catch (failure) {
+      if (!mountedRef.current || saveSeqRef.current !== seq) return;
       setError(typeof failure === "string" ? failure : "保存桌宠设置失败。");
     }
   }, [showStatusNotice]);
+
+  const flushPendingSize = useCallback(() => {
+    if (sizeThrottleTimerRef.current !== null) {
+      window.clearTimeout(sizeThrottleTimerRef.current);
+      sizeThrottleTimerRef.current = null;
+    }
+    const targetSize = pendingSizeRef.current;
+    if (targetSize === null) return;
+    pendingSizeRef.current = null;
+    void persist(
+      { ...settingsRef.current, size: targetSize },
+      `桌宠大小已设为 ${targetSize} px`,
+    );
+  }, [persist]);
+
+  const handleSlideSize = useCallback((rawSize: number) => {
+    const nextSize = clampDesktopPetSize(rawSize);
+    pendingSizeRef.current = nextSize;
+    setSettings((prev) => {
+      const updated = { ...prev, size: nextSize };
+      settingsRef.current = updated;
+      return updated;
+    });
+    if (sizeThrottleTimerRef.current === null) {
+      sizeThrottleTimerRef.current = window.setTimeout(() => {
+        sizeThrottleTimerRef.current = null;
+        const target = pendingSizeRef.current;
+        if (target === null) return;
+        pendingSizeRef.current = null;
+        void persist(
+          { ...settingsRef.current, size: target },
+          `桌宠大小已设为 ${target} px`,
+        );
+      }, 45);
+    }
+  }, [persist]);
+
+  const handleCommitSizeDrag = useCallback(() => {
+    sizeDraggingRef.current = false;
+    flushPendingSize();
+  }, [flushPendingSize]);
+
+  const handleSelectSizePreset = useCallback((presetSize: number) => {
+    sizeDraggingRef.current = false;
+    pendingSizeRef.current = null;
+    if (sizeThrottleTimerRef.current !== null) {
+      window.clearTimeout(sizeThrottleTimerRef.current);
+      sizeThrottleTimerRef.current = null;
+    }
+    const nextSize = clampDesktopPetSize(presetSize);
+    void persist(
+      { ...settingsRef.current, size: nextSize },
+      `桌宠大小已设为 ${nextSize} px`,
+    );
+  }, [persist]);
 
   const handleToggleVisible = async (nextVisible: boolean) => {
     if (busyToggle) return;
@@ -159,6 +245,11 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
       void persist({ ...settings, name: trimmed });
     }
   };
+
+  const currentSize = clampDesktopPetSize(settings.size);
+  const sizePercent = Math.round(
+    ((currentSize - DESKTOP_PET_MIN_SIZE) / (DESKTOP_PET_MAX_SIZE - DESKTOP_PET_MIN_SIZE)) * 100,
+  );
 
   const resolvedMofli = useMemo(
     () => resolveDesktopPetMofli(settings.mofli),
@@ -200,6 +291,52 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
                   void persist({ ...settings, showOnStartup: e.target.checked });
                 }}
               />
+            </div>
+          </div>
+
+          <div className="pp-set-row pp-set-row-stack">
+            <div className="pp-set-row-stack-head">
+              <div className="pp-set-label-wrap">
+                <label className="pp-set-label" htmlFor="desktop-pet-size">桌宠大小</label>
+                <SettingsInfoTip content="调整悬浮桌宠的显示尺寸（64–156 px），拖动滑块或点选档位可实时生效。" />
+              </div>
+              <div className="pp-pet-size-head-right">
+                <div className="pp-pet-size-presets" role="group" aria-label="桌宠尺寸预设">
+                  {DESKTOP_PET_SIZE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="pp-mofli-chip pp-pet-size-chip"
+                      data-active={currentSize === preset.size ? "true" : undefined}
+                      onClick={() => handleSelectSizePreset(preset.size)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="pp-pet-size-value">{currentSize} px</span>
+              </div>
+            </div>
+            <div className="pp-pet-size-slider-row">
+              <span className="pp-pet-size-bound">{DESKTOP_PET_MIN_SIZE}</span>
+              <input
+                id="desktop-pet-size"
+                type="range"
+                className="pp-pet-size-slider"
+                min={DESKTOP_PET_MIN_SIZE}
+                max={DESKTOP_PET_MAX_SIZE}
+                step={DESKTOP_PET_SIZE_STEP}
+                value={currentSize}
+                aria-label="桌宠大小"
+                aria-valuetext={`${currentSize} 像素`}
+                style={{ "--pp-pet-size-pct": `${sizePercent}%` } as CSSProperties}
+                onPointerDown={() => { sizeDraggingRef.current = true; }}
+                onPointerUp={handleCommitSizeDrag}
+                onPointerCancel={handleCommitSizeDrag}
+                onBlur={handleCommitSizeDrag}
+                onChange={(e) => handleSlideSize(Number(e.target.value))}
+              />
+              <span className="pp-pet-size-bound">{DESKTOP_PET_MAX_SIZE}</span>
             </div>
           </div>
 

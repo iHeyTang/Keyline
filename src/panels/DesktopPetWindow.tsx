@@ -26,13 +26,17 @@ import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import {
+  DESKTOP_PET_DEFAULT_SIZE,
+  clampDesktopPetSize,
   dismissPetBubble,
   enqueuePetBubble,
   pruneResolvedApprovalBubbles,
   resolveApprovalDisplayOptions,
+  resolveDesktopPetCompactSize,
   resolvePetBubbleActionHint,
   resolvePetBubbleAutoDismissMs,
   resolvePetBubbleWindowSize,
+  resolvePetExpandedWindowSize,
   type DesktopPetNotificationPayload,
 } from "./desktop-pet-bubble";
 import "./desktop-pet.css";
@@ -81,9 +85,6 @@ interface DroppedFeedState {
   files: DroppedFeedFile[];
   text?: string;
 }
-
-const IDLE_SIZE = { width: 132, height: 142 };
-const EXPANDED_SIZE = { width: 396, height: 488 };
 
 type PetWindowMode = "idle" | "bubble" | "expanded";
 
@@ -149,10 +150,12 @@ function formatElapsedCompact(startedAt: number, nowMs: number): string {
 export function DesktopPetWindow() {
   const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
-    showOnStartup: false,
+    showOnStartup: true,
     bubbleNotifications: true,
+    size: DESKTOP_PET_DEFAULT_SIZE,
     mofli: undefined,
   });
+  const [petSettingsLoaded, setPetSettingsLoaded] = useState(false);
   const [bundle, setBundle] = useState<GlobalPetBundle | null>(null);
   const [liveRunsMap, setLiveRunsMap] = useState<Record<string, TrackedLiveRun>>({});
   const [recentCompletions, setRecentCompletions] = useState<RecentCompletion[]>([]);
@@ -327,6 +330,8 @@ export function DesktopPetWindow() {
       if (loaded) setPetSettings(loaded);
     } catch {
       // ignore
+    } finally {
+      setPetSettingsLoaded(true);
     }
   }, []);
 
@@ -495,6 +500,7 @@ export function DesktopPetWindow() {
       listen<DesktopPetSettingsRecord>("desktop-pet-config", (event) => {
         if (!mounted || !event.payload) return;
         setPetSettings(event.payload);
+        setPetSettingsLoaded(true);
         if (event.payload.bubbleNotifications === false) {
           setBubbleQueue([]);
         }
@@ -1055,6 +1061,16 @@ export function DesktopPetWindow() {
     };
   }, [activeBubble, activeBubbleAutoDismissMs, bubbleHovered, bubbleStackFanned, resolvingApprovalId]);
 
+  const petSize = clampDesktopPetSize(petSettings.size);
+  const petCompactSize = useMemo(() => resolveDesktopPetCompactSize(petSize), [petSize]);
+
+  useEffect(() => {
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--dp-pet-size", `${petCompactSize.petSize}px`);
+    rootStyle.setProperty("--dp-pet-anchor-w", `${petCompactSize.anchorWidth}px`);
+    rootStyle.setProperty("--dp-pet-compact-w", `${petCompactSize.width}px`);
+  }, [petCompactSize.anchorWidth, petCompactSize.petSize, petCompactSize.width]);
+
   const petWindowMode: PetWindowMode = expanded
     ? "expanded"
     : activeBubble
@@ -1062,19 +1078,29 @@ export function DesktopPetWindow() {
       : "idle";
   const bubbleHasInlineActions = bubbleStackFanned ? anyBubbleHasInlineActions : Boolean(activeBubbleApproval);
   const targetWindowSize = useMemo(() => {
-    if (petWindowMode === "expanded") return EXPANDED_SIZE;
+    if (petWindowMode === "expanded") return resolvePetExpandedWindowSize(petSize);
     if (petWindowMode === "bubble") {
       return resolvePetBubbleWindowSize({
         queueLength: bubbleQueue.length,
         hasInlineActions: bubbleHasInlineActions,
         fanned: bubbleStackFanned,
+        petSize,
       });
     }
-    return IDLE_SIZE;
-  }, [bubbleHasInlineActions, bubbleQueue.length, bubbleStackFanned, petWindowMode]);
+    return { width: petCompactSize.width, height: petCompactSize.height };
+  }, [
+    bubbleHasInlineActions,
+    bubbleQueue.length,
+    bubbleStackFanned,
+    petCompactSize.height,
+    petCompactSize.width,
+    petSize,
+    petWindowMode,
+  ]);
 
   // Keep the compact desktop pet pinned at its exact screen coordinates across idle ↔ bubble ↔ expanded
   useEffect(() => {
+    if (!petSettingsLoaded && petWindowMode === "idle") return;
     let active = true;
     let rafId: number | null = null;
     let focusTimer: number | null = null;
@@ -1094,9 +1120,9 @@ export function DesktopPetWindow() {
 
     const runResize = async () => {
       try {
-        // Pre-apply target horizontal pet offset before expanding from compact idle (132px):
-        // CSS clamp(0px, var(--dp-pet-offset-x), calc(100vw - 132px)) stays 0px while 132px wide
-        // and snaps to exact petOffsetX on compositor frame 0 when the window widens atomically.
+        // Pre-apply target horizontal pet offset before expanding from compact idle:
+        // CSS clamp(0px, var(--dp-pet-offset-x), calc(100vw - var(--dp-pet-compact-w))) stays 0px
+        // while compact and snaps to exact petOffsetX on compositor frame 0 when the window widens atomically.
         if (prevMode === "idle" && petWindowMode !== "idle") {
           const planned = await invoke<PetResizeLayoutPayload>("desktop_pet_resize", {
             ...dims,
@@ -1141,7 +1167,7 @@ export function DesktopPetWindow() {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (focusTimer !== null) window.clearTimeout(focusTimer);
     };
-  }, [petWindowMode, targetWindowSize]);
+  }, [petSettingsLoaded, petWindowMode, targetWindowSize]);
 
   // Combine recent completions (live chat replies + completed tasks) without duplicates
   const mergedRecentCompletions = useMemo(() => {
@@ -1186,7 +1212,12 @@ export function DesktopPetWindow() {
       data-align-y={petLayout.alignY}
       data-expanded={expanded || undefined}
       data-drag-over={dragOver || undefined}
-      style={{ "--dp-pet-offset-x": `${petLayout.petOffsetX}px` } as CSSProperties}
+      style={{
+        "--dp-pet-size": `${petCompactSize.petSize}px`,
+        "--dp-pet-anchor-w": `${petCompactSize.anchorWidth}px`,
+        "--dp-pet-compact-w": `${petCompactSize.width}px`,
+        "--dp-pet-offset-x": `${petLayout.petOffsetX}px`,
+      } as CSSProperties}
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.length) {
           e.preventDefault();

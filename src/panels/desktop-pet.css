@@ -52,6 +52,11 @@
 }
 
 /* Soft grounded shadow under the floating desktop pet (avoids per-frame CSS filter rasterization on transparent WKWebView) */
+:root[data-window="desktop-pet"] .pp-mofli-avatar[data-size="pet"] {
+  width: var(--dp-pet-size, 92px);
+  height: var(--dp-pet-size, 92px);
+}
+
 :root[data-window="desktop-pet"] .pp-mofli-avatar[data-size="pet"]::after {
   left: 16%;
   right: 16%;
@@ -74,8 +79,8 @@
   position: relative;
   flex: none;
   align-self: flex-start;
-  width: 100px;
-  margin-left: clamp(0px, var(--dp-pet-offset-x, 0px), calc(100vw - 132px));
+  width: var(--dp-pet-anchor-w, 100px);
+  margin-left: clamp(0px, var(--dp-pet-offset-x, 0px), calc(100vw - var(--dp-pet-compact-w, 132px)));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -96,7 +101,7 @@
 .dp-pet-stage::before {
   content: "";
   position: absolute;
-  inset: 10px;
+  inset: 8%;
   border-radius: 999px;
   opacity: 0;
   pointer-events: none;

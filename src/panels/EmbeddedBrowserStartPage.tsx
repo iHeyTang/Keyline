@@ -28,6 +28,7 @@ import {
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { BrowserFavicon, useBrowserFavicon } from "./BrowserFavicon";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { DESKTOP_PET_DEFAULT_SIZE } from "./desktop-pet-bubble";
 import {
   resolveDesktopPetMofli,
   type DesktopPetSettingsRecord,
@@ -39,7 +40,8 @@ export type { QuickSiteItem };
 
 const DEFAULT_DESKTOP_PET_SETTINGS: DesktopPetSettingsRecord = {
   name: "Keyline",
-  showOnStartup: false,
+  showOnStartup: true,
+  size: DESKTOP_PET_DEFAULT_SIZE,
   mofli: undefined,
 };
 let cachedDesktopPetSettings: DesktopPetSettingsRecord = DEFAULT_DESKTOP_PET_SETTINGS;

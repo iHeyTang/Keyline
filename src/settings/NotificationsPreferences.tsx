@@ -8,6 +8,7 @@ import {
   type RemoteApprovalSettingsSnapshot,
 } from "../../packages/agent/connectors/types.ts";
 import { Button } from "../../packages/ui/index.js";
+import { DESKTOP_PET_DEFAULT_SIZE, clampDesktopPetSize } from "../panels/desktop-pet-bubble";
 import type { DesktopPetSettingsRecord } from "../panels/mofli-partner";
 import {
   formatNotificationTestReport,
@@ -81,8 +82,9 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
   const [petVisible, setPetVisible] = useState(false);
   const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
-    showOnStartup: false,
+    showOnStartup: true,
     bubbleNotifications: true,
+    size: DESKTOP_PET_DEFAULT_SIZE,
     mofli: undefined,
   });
   const [permStatus, setPermStatus] = useState<SystemPermissionStatus | null>(null);
@@ -348,6 +350,7 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
                     name: nextSettings.name?.trim() || "Keyline",
                     showOnStartup: Boolean(nextSettings.showOnStartup),
                     bubbleNotifications: nextVal,
+                    size: clampDesktopPetSize(nextSettings.size),
                     ...(nextSettings.mofli ? { mofli: nextSettings.mofli } : {}),
                   },
                 })
