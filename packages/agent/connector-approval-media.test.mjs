@@ -276,6 +276,8 @@ describe("Part A+B: ConnectorManager + TeamOrchestrator end-to-end approval sync
     manager = new ConnectorManager({
       store: store.connectors,
       plugins: [mockFeishuPlugin],
+      getRemoteApprovalSettings: () => ({ mode: "auto", delaySeconds: 0 }),
+      getApproval: (id) => store.workspace.getApproval(id),
       getAgentName: (id) => {
         try { return store.workspace.getAgent(id).name; } catch { return id; }
       },
@@ -1098,6 +1100,9 @@ describe("Part B: Platform media parsing, download, and Feishu multipart upload"
         // Store a real artifact in AgentStore
         const savedArt = store.putArtifact(null, "dashboard.png", "image/png", SAMPLE_PNG);
 
+        // Configure immediate forwarding for this test (default production delay is 15s)
+        await engine.handle("remote_approval_settings_update", { mode: "auto", delaySeconds: 0 });
+
         // Create an external_send approval via engine RPC (triggers notifyApprovalCreated!)
         const approval = await engine.handle("approval_create", {
           channelId: ownerChId,
@@ -1329,6 +1334,8 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
 
     const manager = new ConnectorManager({
       store: store.connectors,
+      getRemoteApprovalSettings: () => ({ mode: "auto", delaySeconds: 0 }),
+      getApproval: (id) => store.workspace.getApproval(id),
       getAgentName: () => "幕僚长",
       getAgentOrgId: () => "org:default",
       ensureChannelRecord: () => {},
@@ -1437,6 +1444,313 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
       assert.equal(dupRes?.toast?.type, "info");
     } finally {
       manager.close();
+      store.close();
+    }
+  });
+});
+
+describe("Part D: Unified Delayed Single-Channel Remote Approval Routing", () => {
+  it("notifies desktop first, suppresses IM if resolved before delay expires, and forwards after delay", async () => {
+    const dir = makeTempDir();
+    const store = new AgentStore(dir);
+    const sentMessages = [];
+    const patchedCards = [];
+    let currentSettings = { mode: "auto", delaySeconds: 2 };
+
+    const mockFeishuPlugin = {
+      platform: "feishu",
+      label: "飞书延时测试",
+      capabilities: feishuPlugin.capabilities,
+      async verify() {
+        return { ok: true, message: "ok", externalActorId: "ou_bot_delay" };
+      },
+      async send(_ctx, target, message) {
+        sentMessages.push({ target, message });
+        return { externalMessageId: `om_delay_${sentMessages.length}`, chunksSent: 1 };
+      },
+      async updateMessage(_ctx, messageId, message) {
+        patchedCards.push({ messageId, message });
+      },
+    };
+
+    let manager;
+    const orchestrator = new TeamOrchestrator(store, {
+      onStateChange() {},
+      scheduleTick() {},
+      onApprovalCreated(ap) {
+        void manager.notifyApprovalCreated(ap);
+      },
+      onApprovalResolved(ap, meta) {
+        void manager.notifyApprovalResolved(ap, meta?.source ?? "desktop");
+      },
+    });
+
+    manager = new ConnectorManager({
+      store: store.connectors,
+      plugins: [mockFeishuPlugin],
+      getAgentName: () => "幕僚长",
+      getAgentOrgId: () => "org:default",
+      ensureChannelRecord: () => {},
+      onTriggerPartnerTurn: async () => {},
+      onRequestExternalSendApproval: () => {},
+      getRemoteApprovalSettings: () => currentSettings,
+      getApproval: (id) => store.workspace.getApproval(id),
+      remoteApprovalDelayUnitMs: 25, // 2s => 50ms in test
+    });
+
+    try {
+      const conn = store.connectors.upsertPartnerConnector({
+        agentId: "agent:general",
+        platform: "feishu",
+        label: "公司飞书",
+        enabled: true,
+        config: { ownerOpenIds: ["ou_boss"] },
+        scope: { allowDm: true, dmPolicy: "owner_only" },
+      });
+      store.workspace.createChannel({
+        id: "ext:feishu:delay-dm",
+        kind: "direct",
+        title: "[飞书] 老板私聊",
+        primaryAgentId: "agent:general",
+      });
+      store.connectors.upsertChannelLink({
+        channelId: "ext:feishu:delay-dm",
+        agentId: "agent:general",
+        endpointId: conn.endpoint.id,
+        platform: "feishu",
+        externalChatId: "oc_delay_dm",
+        sourceKind: "owner_dm",
+        trustScope: "owner",
+        externalTitle: "[飞书] 老板私聊",
+      });
+
+      // 1) Resolved on desktop BEFORE delay expires -> ZERO messages sent to Feishu!
+      let fastApprovalId = "";
+      const fastPromise = orchestrator.requestApprovalDecision(
+        {
+          channelId: "channel:general",
+          agentId: "agent:general",
+          actionKind: "destructive_command",
+          title: "快速批准的命令",
+          detail: { command: "git status" },
+        },
+        undefined,
+        (ap) => { fastApprovalId = ap.id; },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(sentMessages.length, 0, "must not forward before delay expires");
+      orchestrator.resolveApproval(fastApprovalId, "approved", undefined, undefined, "desktop");
+      await fastPromise;
+
+      await new Promise((r) => setTimeout(r, 70));
+      assert.equal(sentMessages.length, 0, "must cancel pending forward when desktop resolves early");
+      assert.equal(patchedCards.length, 0);
+
+      // 2) Unresolved past delay -> forwarded to Feishu, then desktop resolution patches card in-place!
+      let slowApprovalId = "";
+      const slowPromise = orchestrator.requestApprovalDecision(
+        {
+          channelId: "channel:general",
+          agentId: "agent:general",
+          actionKind: "destructive_command",
+          title: "超时未处理的命令",
+          detail: { command: "npm run build" },
+        },
+        undefined,
+        (ap) => { slowApprovalId = ap.id; },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(sentMessages.length, 0, "still waiting inside delay window");
+
+      await new Promise((r) => setTimeout(r, 65));
+      assert.equal(sentMessages.length, 1, "forwarded once delay elapsed");
+      assert.equal(sentMessages[0].target.externalChatId, "oc_delay_dm");
+
+      orchestrator.resolveApproval(slowApprovalId, "approved", "桌面补拍", undefined, "desktop");
+      await slowPromise;
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(patchedCards.length, 1);
+      assert.equal(patchedCards[0].messageId, "om_delay_1");
+      assert.equal(patchedCards[0].message.cardPayload.header.template, "green");
+    } finally {
+      orchestrator.close();
+      manager.close();
+      store.close();
+    }
+  });
+
+  it("never broadcasts across multiple Feishu bots in auto mode and routes exclusively to the designated single channel", async () => {
+    const dir = makeTempDir();
+    const store = new AgentStore(dir);
+    const keychain = new Map();
+    const sentFeishu = [];
+    const baseUrl = "https://mock.feishu-multi.local";
+
+    const engine = new AgentEngine(
+      store,
+      async (method, args) => {
+        if (method === "connector.secret_set") {
+          keychain.set(args.key, args.value);
+          return { ok: true };
+        }
+        if (method === "connector.secret_get") {
+          return { value: keychain.get(args.key) ?? null };
+        }
+        return null;
+      },
+      () => {},
+    );
+
+    try {
+      await withMockFetch(async (url, init) => {
+        if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+          return new Response(JSON.stringify({ code: 0, tenant_access_token: "t_multi_tok", expire: 7200 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.pathname === "/open-apis/im/v1/messages") {
+          sentFeishu.push(JSON.parse(String(init.body ?? "{}")));
+          return new Response(JSON.stringify({ code: 0, data: { message_id: `om_m_${sentFeishu.length}` } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ code: 0, data: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }, async () => {
+        const chief = store.workspace.upsertAgent({
+          id: "agent:chief-multi",
+          slug: "chief-multi",
+          name: "幕僚长",
+          description: "主控",
+        });
+        const devPartner = store.workspace.upsertAgent({
+          id: "agent:dev-multi",
+          slug: "dev-multi",
+          name: "研发伙伴",
+          description: "研发",
+        });
+        const unboundPartner = store.workspace.upsertAgent({
+          id: "agent:qa-unbound",
+          slug: "qa-unbound",
+          name: "测试伙伴",
+          description: "无飞书绑定",
+        });
+
+        // Default setting starts at mode="auto", delaySeconds=15
+        const initialSnap = await engine.handle("remote_approval_settings_get", {});
+        assert.equal(initialSnap.settings.mode, "auto");
+        assert.equal(initialSnap.settings.delaySeconds, 15);
+
+        // Connect 2 separate Feishu bots (Company Feishu on 幕僚长 + Personal Feishu on 研发伙伴)
+        const connA = await engine.connectors.upsertPartnerConnector({
+          agentId: chief.id,
+          platform: "feishu",
+          label: "公司飞书",
+          enabled: false,
+          config: { domain: baseUrl, ownerOpenIds: ["ou_boss_a"] },
+          secrets: { appId: "cli_a", appSecret: "sec_a" },
+        });
+        store.connectors.setBindingEnabled(connA.binding.id, true);
+        store.workspace.createChannel({ id: "ext:feishu:dm-a", kind: "direct", title: "公司私聊", primaryAgentId: chief.id });
+        store.connectors.upsertChannelLink({
+          channelId: "ext:feishu:dm-a",
+          agentId: chief.id,
+          endpointId: connA.endpoint.id,
+          platform: "feishu",
+          externalChatId: "oc_company_dm",
+          sourceKind: "owner_dm",
+          trustScope: "owner",
+          externalTitle: "公司私聊",
+        });
+
+        const connB = await engine.connectors.upsertPartnerConnector({
+          agentId: devPartner.id,
+          platform: "feishu",
+          label: "个人飞书",
+          enabled: false,
+          config: { domain: baseUrl, ownerOpenIds: ["ou_boss_b"] },
+          secrets: { appId: "cli_b", appSecret: "sec_b" },
+        });
+        store.connectors.setBindingEnabled(connB.binding.id, true);
+        store.workspace.createChannel({ id: "ext:feishu:dm-b", kind: "direct", title: "个人私聊", primaryAgentId: devPartner.id });
+        store.connectors.upsertChannelLink({
+          channelId: "ext:feishu:dm-b",
+          agentId: devPartner.id,
+          endpointId: connB.endpoint.id,
+          platform: "feishu",
+          externalChatId: "oc_personal_dm",
+          sourceKind: "owner_dm",
+          trustScope: "owner",
+          externalTitle: "个人私聊",
+        });
+
+        // Set delaySeconds=0 while staying in auto mode -> 2 bots MUST NOT broadcast!
+        const multiSnap = await engine.handle("remote_approval_settings_update", { mode: "auto", delaySeconds: 0 });
+        assert.equal(multiSnap.requiresExplicitSelection, true);
+        assert.equal(multiSnap.effectiveCandidate, null);
+        assert.equal(multiSnap.candidates.length, 2);
+
+        await engine.handle("approval_create", {
+          channelId: "channel:general",
+          agentId: unboundPartner.id,
+          actionKind: "destructive_command",
+          title: "多渠道未指定时不得广播",
+          detail: { command: "ls" },
+        });
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(sentFeishu.length, 0, "auto mode with 2+ bots must never broadcast");
+
+        // Designate ONLY Company Feishu (connA) with manual custom delay clamping check
+        const clampedHigh = await engine.handle("remote_approval_settings_update", {
+          mode: "connector",
+          bindingId: connA.binding.id,
+          delaySeconds: 9999,
+        });
+        assert.equal(clampedHigh.settings.delaySeconds, 600);
+        assert.equal(clampedHigh.effectiveCandidate?.bindingId, connA.binding.id);
+
+        const clampedLow = await engine.handle("remote_approval_settings_update", { delaySeconds: -5 });
+        assert.equal(clampedLow.settings.delaySeconds, 0);
+        assert.equal(clampedLow.settings.mode, "connector");
+        assert.equal(clampedLow.settings.bindingId, connA.binding.id);
+
+        // Approval from unbound QA partner routes EXCLUSIVELY to designated Company Feishu (never Personal Feishu!)
+        await engine.handle("approval_create", {
+          channelId: "channel:general",
+          agentId: unboundPartner.id,
+          actionKind: "destructive_command",
+          title: "测试伙伴执行脚本",
+          detail: { command: "npm test" },
+        });
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(sentFeishu.length, 1);
+        assert.equal(sentFeishu[0].receive_id, "oc_company_dm");
+
+        // Manual custom delay value persists accurately
+        const customDelaySnap = await engine.handle("remote_approval_settings_update", { delaySeconds: 42 });
+        assert.equal(customDelaySnap.settings.delaySeconds, 42);
+
+        // Disabling silences all remote forwarding
+        const disabledSnap = await engine.handle("remote_approval_settings_update", { mode: "disabled", delaySeconds: 0 });
+        assert.equal(disabledSnap.settings.mode, "disabled");
+        assert.equal(disabledSnap.effectiveCandidate, null);
+
+        await engine.handle("approval_create", {
+          channelId: "channel:general",
+          agentId: chief.id,
+          actionKind: "destructive_command",
+          title: "关闭后不再推送",
+          detail: { command: "echo hi" },
+        });
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(sentFeishu.length, 1);
+      });
+    } finally {
+      engine.close();
       store.close();
     }
   });

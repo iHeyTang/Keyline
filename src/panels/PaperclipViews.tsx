@@ -9,7 +9,13 @@ import type {
   MatterPhase, MatterSummary, QuickAction, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
-import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
+import {
+  DEFAULT_REMOTE_APPROVAL_DELAY_SECONDS,
+  MAX_REMOTE_APPROVAL_DELAY_SECONDS,
+  type PartnerConnectorRecord,
+  type RemoteApprovalCandidate,
+  type RemoteApprovalSettingsSnapshot,
+} from "../../packages/agent/connectors/types.ts";
 import { AutomationNLComposer } from "./AutomationNLComposer";
 import { filterPlaybooks } from "../shared/partner-presets";
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
@@ -2188,7 +2194,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     items: [
       { id: "shortcuts", label: "快捷键", summary: "自定义闪派指令框与全局框选截屏的系统快捷键。" },
       { id: "context", label: "随境 · 截屏 · 快答", summary: "配置随境手势与随境/截屏/闪派快答的承接伙伴。" },
-      { id: "notifications", label: "通知与提醒", summary: "管理后台交付完成、待拍板审批与紧急消息的系统横幅通知。" },
+      { id: "notifications", label: "通知与提醒", summary: "管理系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。" },
       { id: "desktop-pet", label: "桌面宠物", summary: "管理 Keyline 独立悬浮桌宠的常驻开关、启动显示与专属形象。" },
       { id: "permissions", label: "系统权限", summary: "统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。" },
     ],
@@ -2197,6 +2203,27 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
 
 const ALL_SETTINGS_ITEMS: readonly SettingsNavItem[] = SETTINGS_GROUPS.flatMap((group) => group.items);
 
+const REMOTE_APPROVAL_PLATFORM_LABELS: Record<string, string> = {
+  feishu: "飞书",
+  wechat: "微信",
+  wecom: "企业微信",
+  dingtalk: "钉钉",
+};
+
+const REMOTE_APPROVAL_DELAY_PRESETS = [
+  { label: "立即", seconds: 0 },
+  { label: "15 秒", seconds: 15 },
+  { label: "30 秒", seconds: 30 },
+  { label: "60 秒", seconds: 60 },
+] as const;
+
+function formatRemoteApprovalCandidateLabel(candidate: RemoteApprovalCandidate): string {
+  const platformLabel = REMOTE_APPROVAL_PLATFORM_LABELS[candidate.platform] ?? candidate.platform;
+  const cleanLabel = candidate.label.trim();
+  const suffix = cleanLabel && cleanLabel !== platformLabel ? `（${cleanLabel}）` : "";
+  return `${candidate.agentName} · ${platformLabel}${suffix}`;
+}
+
 function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: () => void }) {
   const caps = usePlatformCapabilities();
   const [enabled, setEnabled] = useState(true);
@@ -2204,6 +2231,11 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
   const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [remoteSnap, setRemoteSnap] = useState<RemoteApprovalSettingsSnapshot | null>(null);
+  const [remoteBusy, setRemoteBusy] = useState(false);
+  const [remoteNotice, setRemoteNotice] = useState("");
+  const [remoteError, setRemoteError] = useState("");
+  const [delayDraft, setDelayDraft] = useState(String(DEFAULT_REMOTE_APPROVAL_DELAY_SECONDS));
 
   useEffect(() => {
     let mounted = true;
@@ -2216,8 +2248,25 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
         })
         .catch(() => {});
     };
+    const refreshRemoteSettings = () => {
+      void invoke<RemoteApprovalSettingsSnapshot>("agent_workspace_rpc", {
+        method: "remote_approval_settings_get",
+        args: {},
+      })
+        .then((snap) => {
+          if (!mounted || !snap) return;
+          setRemoteSnap(snap);
+          setDelayDraft(String(snap.settings.delaySeconds));
+        })
+        .catch(() => {});
+    };
     refreshPerm();
-    window.addEventListener("focus", refreshPerm);
+    refreshRemoteSettings();
+    const handleFocus = () => {
+      refreshPerm();
+      refreshRemoteSettings();
+    };
+    window.addEventListener("focus", handleFocus);
     void invoke<{ enabled: boolean }>("desktop_notification_settings")
       .then((prefs) => {
         if (mounted && prefs && typeof prefs.enabled === "boolean") setEnabled(prefs.enabled);
@@ -2225,9 +2274,80 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
       .catch(() => {});
     return () => {
       mounted = false;
-      window.removeEventListener("focus", refreshPerm);
+      window.removeEventListener("focus", handleFocus);
     };
   }, []);
+
+  async function saveRemoteApprovalSettings(patch: {
+    mode?: "auto" | "disabled" | "connector";
+    bindingId?: string;
+    endpointId?: string;
+    delaySeconds?: number;
+  }, savedMessage = "已保存") {
+    setRemoteBusy(true);
+    setRemoteError("");
+    try {
+      const updated = await invoke<RemoteApprovalSettingsSnapshot>("agent_workspace_rpc", {
+        method: "remote_approval_settings_update",
+        args: patch,
+      });
+      if (updated) {
+        setRemoteSnap(updated);
+        setDelayDraft(String(updated.settings.delaySeconds));
+      }
+      setRemoteNotice(savedMessage);
+      window.setTimeout(() => {
+        setRemoteNotice((curr) => (curr === savedMessage ? "" : curr));
+      }, 2000);
+    } catch (failure) {
+      setRemoteError(typeof failure === "string" ? failure : "保存手机审批设置失败。");
+    } finally {
+      setRemoteBusy(false);
+    }
+  }
+
+  function commitDelayDraft(rawText: string) {
+    const parsed = Number.parseInt(rawText.trim(), 10);
+    const currentDelay = remoteSnap?.settings.delaySeconds ?? DEFAULT_REMOTE_APPROVAL_DELAY_SECONDS;
+    if (!Number.isFinite(parsed)) {
+      setDelayDraft(String(currentDelay));
+      return;
+    }
+    const clamped = Math.max(0, Math.min(MAX_REMOTE_APPROVAL_DELAY_SECONDS, parsed));
+    setDelayDraft(String(clamped));
+    if (clamped !== currentDelay) {
+      void saveRemoteApprovalSettings(
+        { delaySeconds: clamped },
+        clamped === 0 ? "已设为立即同步" : `已设为延时 ${clamped} 秒`,
+      );
+    }
+  }
+
+  const remoteSettings = remoteSnap?.settings;
+  const candidates = remoteSnap?.candidates ?? [];
+  const effectiveCandidate = remoteSnap?.effectiveCandidate ?? null;
+  const currentSelectValue = !remoteSettings
+    ? "__loading__"
+    : remoteSettings.mode === "disabled"
+      ? "disabled"
+      : remoteSettings.mode === "connector" && remoteSettings.bindingId
+        ? `binding:${remoteSettings.bindingId}`
+        : effectiveCandidate
+          ? `binding:${effectiveCandidate.bindingId}`
+          : "unselected";
+  const currentSelectedLabel = !remoteSettings
+    ? "读取中…"
+    : remoteSettings.mode === "disabled"
+      ? "关闭（仅桌面通知）"
+      : effectiveCandidate
+        ? `${formatRemoteApprovalCandidateLabel(effectiveCandidate)}${remoteSettings.mode === "auto" ? "（自动）" : ""}`
+        : remoteSettings.mode === "connector"
+          ? "原指定渠道不可用"
+          : remoteSnap?.requiresExplicitSelection
+            ? "请选择 1 个接收渠道"
+            : candidates.length === 0
+              ? "暂未连接外部渠道"
+              : "等待建立老板私聊";
 
   return (
     <section className="settings-page">
@@ -2306,6 +2426,168 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
           )}
         </div>
         {error && <p className="pp-field-error" role="alert">{error}</p>}
+      </div>
+
+      <div className="pp-set-section">
+        <div className="pp-set-section-head">
+          <h3>手机远程拍板</h3>
+          {remoteNotice && <span className="pp-set-hint">{remoteNotice}</span>}
+        </div>
+        <div className="pp-set-card">
+          <div className="pp-set-row">
+            <div className="pp-set-label-wrap">
+              <label className="pp-set-label" htmlFor="settings-remote-approval-channel">超时转发渠道</label>
+              <span className="pp-set-hint">
+                所有审批一律优先由桌面端通知；若超过下方延时仍未处理，则唯一转发至此外部渠道，绝不向多个机器人重复刷屏。
+              </span>
+            </div>
+            <div className="pp-set-control">
+              <CapsuleSelect
+                id="settings-remote-approval-channel"
+                variant="compact"
+                disabled={remoteBusy || !remoteSnap}
+                value={currentSelectValue}
+                selectedLabel={currentSelectedLabel}
+                onChange={(event) => {
+                  const val = event.target.value;
+                  if (val === "disabled") {
+                    void saveRemoteApprovalSettings({ mode: "disabled" }, "已关闭手机转发");
+                    return;
+                  }
+                  if (val.startsWith("binding:")) {
+                    const bindingId = val.slice("binding:".length);
+                    const picked = candidates.find((c) => c.bindingId === bindingId);
+                    if (picked) {
+                      void saveRemoteApprovalSettings(
+                        { mode: "connector", bindingId: picked.bindingId, endpointId: picked.endpointId },
+                        "已切换手机审批渠道",
+                      );
+                    }
+                  }
+                }}
+              >
+                {currentSelectValue === "unselected" && (
+                  <option value="unselected" disabled>
+                    {currentSelectedLabel}
+                  </option>
+                )}
+                {remoteSettings?.mode === "connector" && !effectiveCandidate && remoteSettings.bindingId && (
+                  <option value={`binding:${remoteSettings.bindingId}`} disabled>
+                    原指定渠道不可用
+                  </option>
+                )}
+                <option value="disabled">关闭（仅桌面通知）</option>
+                {candidates.map((candidate) => {
+                  const ready = candidate.enabled && candidate.hasOwnerDm;
+                  const stateHint = !candidate.enabled
+                    ? "（未启用）"
+                    : !candidate.hasOwnerDm
+                      ? "（需先私聊一次机器人）"
+                      : "";
+                  return (
+                    <option
+                      key={candidate.bindingId}
+                      value={`binding:${candidate.bindingId}`}
+                      disabled={!ready}
+                    >
+                      {formatRemoteApprovalCandidateLabel(candidate)}{stateHint}
+                    </option>
+                  );
+                })}
+              </CapsuleSelect>
+            </div>
+          </div>
+
+          {remoteSettings && remoteSettings.mode !== "disabled" && (
+            <div className="pp-set-row">
+              <div className="pp-set-label-wrap">
+                <label className="pp-set-label" htmlFor="settings-remote-approval-delay">桌面未处理延时</label>
+                <span className="pp-set-hint">
+                  在电脑前及时处理审批时不会打扰手机；设为 0 秒则与桌面同步立即推送（支持 0–{MAX_REMOTE_APPROVAL_DELAY_SECONDS} 秒）。
+                </span>
+              </div>
+              <div
+                className="pp-set-control"
+                style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}
+              >
+                {REMOTE_APPROVAL_DELAY_PRESETS.map((preset) => {
+                  const active = remoteSettings.delaySeconds === preset.seconds;
+                  return (
+                    <Button
+                      key={preset.seconds}
+                      variant={active ? "filled" : "glass"}
+                      size="small"
+                      disabled={remoteBusy}
+                      onClick={() => {
+                        setDelayDraft(String(preset.seconds));
+                        if (!active) {
+                          void saveRemoteApprovalSettings(
+                            { delaySeconds: preset.seconds },
+                            preset.seconds === 0 ? "已设为立即同步" : `已设为延时 ${preset.seconds} 秒`,
+                          );
+                        }
+                      }}
+                    >
+                      {preset.label}
+                    </Button>
+                  );
+                })}
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: 4 }}>
+                  <input
+                    id="settings-remote-approval-delay"
+                    type="number"
+                    min={0}
+                    max={MAX_REMOTE_APPROVAL_DELAY_SECONDS}
+                    step={1}
+                    disabled={remoteBusy}
+                    value={delayDraft}
+                    onChange={(event) => setDelayDraft(event.target.value)}
+                    onBlur={() => commitDelayDraft(delayDraft)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.currentTarget.blur();
+                      }
+                    }}
+                    aria-label="自定义延时秒数"
+                    style={{
+                      width: 64,
+                      height: 28,
+                      padding: "0 8px",
+                      borderRadius: 8,
+                      border: "1px solid var(--border-subtle, rgba(128,128,128,0.28))",
+                      background: "var(--surface-input, transparent)",
+                      color: "inherit",
+                      fontSize: 13,
+                      textAlign: "right",
+                    }}
+                  />
+                  <span className="pp-set-hint" style={{ whiteSpace: "nowrap" }}>秒</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {remoteSnap && (
+            <div className="pp-set-row">
+              <div className="pp-set-label-wrap">
+                <span className="pp-set-hint">
+                  {remoteSettings?.mode === "disabled"
+                    ? "当前仅通过 Keyline 桌面端接收审批通知，不会向任何外部 IM 转发。"
+                    : candidates.length === 0
+                      ? "尚未连接外部渠道。请先在任意伙伴的「外部连接器」中绑定飞书、微信、企业微信或钉钉，并在私聊发一条消息给机器人。"
+                      : remoteSnap.requiresExplicitSelection
+                        ? "检测到多个可用的外部渠道；为避免向多个机器人重复刷屏，请在上方明确指定 1 个接收渠道。"
+                        : remoteSettings?.mode === "connector" && !effectiveCandidate
+                          ? "当前指定的渠道已停用或尚未建立本人私聊，请启用该连接器并私聊一次机器人，或切换为其他渠道。"
+                          : effectiveCandidate?.platform === "feishu"
+                            ? "飞书将以紧凑交互卡片推送，点击按钮即可直接拍板并原地刷新状态（需在飞书开放平台开启长连接回调「卡片回传交互」）。"
+                            : "超时转发后，可在手机端直接回复「批准」「驳回」或选项序号完成远程拍板。"}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+        {remoteError && <p className="pp-field-error" role="alert">{remoteError}</p>}
       </div>
     </section>
   );

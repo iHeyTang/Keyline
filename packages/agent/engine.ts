@@ -21,6 +21,7 @@ import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
 import { platformDisplayName } from "./connectors/outbound-renderer.ts";
 import {
   isExternalMessageInThread,
+  normalizeRemoteApprovalDeliverySettings,
   type ConnectorPlatform,
   type ConnectorReplyMode,
   type ConnectorTrustScope,
@@ -29,6 +30,7 @@ import {
   type OutboundAttachment,
   type PartnerConnectorUpsertInput,
   type RelayRuntimeContext,
+  type RemoteApprovalDeliverySettings,
 } from "./connectors/types.ts";
 import { normalizeA2UIResponse, type A2UIUserAction } from "./a2ui.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
@@ -557,6 +559,8 @@ export class AgentEngine {
           return null;
         }
       },
+      getRemoteApprovalSettings: () => this.readRemoteApprovalSettings(),
+      getApproval: (approvalId) => this.store.workspace.getApproval(approvalId),
       onNotifyUser: (notice) => {
         if (notice.channelId) {
           this.publish(this.snapshot(undefined, notice.channelId));
@@ -2503,6 +2507,39 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return this.buildQuickActionRoutingSnapshot(orgId);
       }
+      case "remote_approval_settings_get":
+        return this.connectors.getRemoteApprovalSettingsSnapshot();
+      case "remote_approval_settings_update": {
+        const current = this.readRemoteApprovalSettings();
+        const nextMode = args.mode === "auto" || args.mode === "disabled" || args.mode === "connector"
+          ? args.mode
+          : current.mode;
+        const nextDelay = typeof args.delaySeconds === "number" && Number.isFinite(args.delaySeconds)
+          ? args.delaySeconds
+          : current.delaySeconds;
+        let nextBindingId = nextMode === "connector"
+          ? (typeof args.bindingId === "string" ? args.bindingId.trim() : current.bindingId)
+          : undefined;
+        let nextEndpointId = nextMode === "connector"
+          ? (typeof args.endpointId === "string" ? args.endpointId.trim() : current.endpointId)
+          : undefined;
+        if (nextMode === "connector" && nextBindingId && !nextEndpointId) {
+          const matchedBinding = this.store.connectors.getBinding(nextBindingId);
+          if (matchedBinding) nextEndpointId = matchedBinding.endpointId;
+        }
+        if (nextMode === "connector" && !nextBindingId && nextEndpointId) {
+          const epBindings = this.store.connectors.listBindingsForEndpoint(nextEndpointId);
+          if (epBindings[0]) nextBindingId = epBindings[0].id;
+        }
+        const saved = normalizeRemoteApprovalDeliverySettings({
+          mode: nextMode,
+          delaySeconds: nextDelay,
+          ...(nextBindingId ? { bindingId: nextBindingId } : {}),
+          ...(nextEndpointId ? { endpointId: nextEndpointId } : {}),
+        });
+        this.store.workspace.setWorkspaceSettingJson("remote_approval_delivery", saved);
+        return this.connectors.getRemoteApprovalSettingsSnapshot();
+      }
       case "context_quick_abort": {
         const streamId = typeof args.streamId === "string" ? args.streamId.trim() : "";
         const controller = streamId ? this.quickRunControllers.get(streamId) : undefined;
@@ -4184,6 +4221,13 @@ export class AgentEngine {
       return { workspaceDir: rootTask.workspacePath, targetDir };
     }
     return { workspaceDir: "", targetDir };
+  }
+
+  private readRemoteApprovalSettings(): RemoteApprovalDeliverySettings {
+    const raw = this.store.workspace.getWorkspaceSettingJson<Partial<RemoteApprovalDeliverySettings>>(
+      "remote_approval_delivery",
+    );
+    return normalizeRemoteApprovalDeliverySettings(raw);
   }
 
   private buildQuickActionRoutingSnapshot(requestedOrgId?: string) {
