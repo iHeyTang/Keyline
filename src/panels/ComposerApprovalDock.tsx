@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
 import type {
@@ -48,9 +47,10 @@ export function ApprovalDetailBlock({
   );
   if (!hasDetail) return null;
 
-  const handleOpenControlledBrowser = () => {
-    void invoke("browser_open_hud").catch(() => {});
-    void invoke("agent_workspace_rpc", { method: "browser_focus_target", args: {} }).catch(() => {});
+  const handleOpenEmbeddedBrowser = () => {
+    window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", {
+      detail: { tabId: meta.browserTabId },
+    }));
   };
 
   const handleCopyCommand = () => {
@@ -140,16 +140,10 @@ export function ApprovalDetailBlock({
               <span className="pp-mono pp-approval-path">{meta.browserUrl}</span>
             </div>
           )}
-          {meta.browserBackendLabel && (
-            <div className="pp-approval-detail-row">
-              <span className="pp-approval-detail-label">浏览器</span>
-              <span>{meta.browserBackendLabel}</span>
-            </div>
-          )}
           <div className="pp-approval-detail-row">
             <span className="pp-approval-detail-label">快捷接管</span>
-            <button type="button" className="pp-text-link" onClick={handleOpenControlledBrowser}>
-              打开受控浏览器 ↗
+            <button type="button" className="pp-text-link" onClick={handleOpenEmbeddedBrowser}>
+              在内置浏览器中打开 ↗
             </button>
           </div>
         </>
@@ -425,13 +419,15 @@ export function ComposerApprovalDock({
                   type="button"
                   variant="glass"
                   disabled={busy}
-                  title="打开 Keyline 受控浏览器窗口并切换至当前网页"
+                  title="切到 Keyline 内置浏览器对应页签完成操作"
                   onClick={() => {
-                    void invoke("browser_open_hud").catch(() => {});
-                    void invoke("agent_workspace_rpc", { method: "browser_focus_target", args: {} }).catch(() => {});
+                    const tabId = typeof current.detail?.tabId === "string" ? current.detail.tabId : undefined;
+                    window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", {
+                      detail: { tabId },
+                    }));
                   }}
                 >
-                  打开受控浏览器
+                  前往内置浏览器
                 </Button>
               )}
               {orderedOptions.map((opt) => (

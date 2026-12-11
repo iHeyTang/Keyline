@@ -98,11 +98,11 @@ function formatDetailHighlights(approval: ApprovalRequest): string[] {
     if (pageTitle && !summary.includes(pageTitle)) {
       lines.push(`当前网页：${truncateLine(pageTitle, 140)}`);
     }
-    const backendLabel = typeof detail.backendLabel === "string" && detail.backendLabel.trim()
-      ? detail.backendLabel.trim()
+    const taskTitle = typeof detail.taskTitle === "string" && detail.taskTitle.trim()
+      ? detail.taskTitle.trim()
       : undefined;
-    if (backendLabel) {
-      lines.push(`浏览器：${backendLabel}`);
+    if (taskTitle && !summary.includes(taskTitle)) {
+      lines.push(`所属任务：${truncateLine(taskTitle, 100)}`);
     }
   }
 

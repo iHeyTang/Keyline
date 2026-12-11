@@ -991,11 +991,13 @@ export function InboxView({
                                 variant="glass"
                                 size="small"
                                 onClick={() => {
-                                  void invoke("browser_open_hud").catch(() => {});
-                                  void invoke("agent_workspace_rpc", { method: "browser_focus_target", args: {} }).catch(() => {});
+                                  const tabId = typeof approval.detail?.tabId === "string" ? approval.detail.tabId : undefined;
+                                  window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", {
+                                    detail: { tabId },
+                                  }));
                                 }}
                               >
-                                打开受控浏览器
+                                前往内置浏览器
                               </Button>
                             )}
                             <Button

@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/tooltip.css";
 import type {
-  AgentProfile, Artifact, MatterDocument, MatterDocumentKind, MatterSummary, WorkspaceFileEntry, WorkspaceFilesListing,
+  AgentProfile, Artifact, BrowserWorkspaceSnapshot, MatterDocument, MatterDocumentKind, MatterSummary, WorkspaceFileEntry, WorkspaceFilesListing,
 } from "../../packages/agent/protocol.ts";
 import { selectAgentMatters, type AgentMatterItem } from "../shared/agent-matters";
 import { AgentArtifactPreview, FileTypeIcon, WorkspaceFilePreview } from "./AgentArtifactPreview";
@@ -18,10 +18,11 @@ import {
 } from "./artifact-preview-model";
 import { DocumentSidebar, formatRelativeDay, getVisibleDocStatusMeta } from "./DocumentSidebar";
 import { MATTER_PHASE_META } from "./PaperclipViews";
+import { EmbeddedBrowserView } from "./EmbeddedBrowserView";
 import { PartnerMemoryPanel } from "./PartnerMemoryPanel";
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
 
-export type WorkspaceSidebarTab = "files" | "tasks" | "memory";
+export type WorkspaceSidebarTab = "files" | "tasks" | "memory" | "browser";
 
 export interface SharedArtifactItem {
   artifact: Artifact;
@@ -100,6 +101,12 @@ export interface WorkspaceSidebarProps {
   showTasksTab?: boolean;
   showDocsTab?: boolean;
   showMemoryTab?: boolean;
+  showBrowserTab?: boolean;
+  browserSnapshot?: BrowserWorkspaceSnapshot | null;
+  onBrowserSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
+  onExpandFullBrowser?: (tabId?: string) => void;
+  preferredBrowserTabId?: string | null;
+  browserOccluded?: boolean;
   matters?: MatterSummary[];
   activeTaskId?: string | null;
   taskOpenSeq?: number;
@@ -294,6 +301,12 @@ export function WorkspaceSidebar({
   showTasksTab = false,
   showDocsTab = true,
   showMemoryTab,
+  showBrowserTab = false,
+  browserSnapshot,
+  onBrowserSnapshotChange,
+  onExpandFullBrowser,
+  preferredBrowserTabId,
+  browserOccluded = false,
   matters = [],
   activeTaskId,
   taskOpenSeq,
@@ -829,7 +842,24 @@ export function WorkspaceSidebar({
   const canResize = Boolean(onWidthChange && !fullscreen && !embedded);
   const usesExternalHeader = headerSlot !== undefined;
 
-  // Tabs + Group 3 (expanded-only) action icons; max 3 tabs (文件 · 任务 · 记忆).
+  const scopedBrowserTabs = useMemo(() => {
+    const tabs = browserSnapshot?.tabs ?? [];
+    return tabs.filter((t) => {
+      if (t.owner.kind === "user") return false;
+      if (taskId && (t.owner.rootTaskId === taskId || t.owner.taskId === taskId || t.owner.scopeKey === taskId)) {
+        return true;
+      }
+      if (defaultChannelId && t.owner.channelId === defaultChannelId) return true;
+      if (agentId && t.owner.agentId === agentId) return true;
+      return false;
+    });
+  }, [browserSnapshot?.tabs, taskId, defaultChannelId, agentId]);
+  const scopedBrowserAwaiting = useMemo(
+    () => scopedBrowserTabs.some((t) => t.controlState === "awaiting_human"),
+    [scopedBrowserTabs],
+  );
+
+  // Tabs + Group 3 (expanded-only) action icons.
   const barControls = (
     <>
       <div className="pp-ws-tabs" role="tablist" aria-label="侧栏分类">
@@ -880,6 +910,23 @@ export function WorkspaceSidebar({
             <span>记忆</span>
           </button>
         )}
+        {showBrowserTab && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "browser"}
+            className="pp-ws-tab"
+            onClick={() => setTab("browser")}
+          >
+            <span>浏览器</span>
+            {scopedBrowserTabs.length > 0 && (
+              <span className="pp-ws-tab-num">{scopedBrowserTabs.length}</span>
+            )}
+            {scopedBrowserAwaiting && (
+              <span className="pp-dot" data-state="warn" aria-label="有网页等待接管" />
+            )}
+          </button>
+        )}
       </div>
 
       {usesExternalHeader && (
@@ -887,38 +934,42 @@ export function WorkspaceSidebar({
       )}
 
       <div className="pp-ws-bar-actions">
-        <Tooltip content="刷新" placement="down" renderAnchor={(props) => (
-          <button
-            {...props}
-            type="button"
-            className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            aria-label={tab === "tasks" ? "刷新任务列表" : tab === "memory" ? "刷新伙伴记忆" : "刷新文件"}
-            onClick={() => {
-              if (tab === "tasks" && onRefreshTasks) {
-                onRefreshTasks();
-              } else if (tab === "memory") {
-                setMemoryRefreshSeq((n) => n + 1);
-              } else {
-                void loadFiles();
-                onRefreshShared?.();
-              }
-            }}
-          >
-            <RefreshGlyph spinning={tab !== "tasks" && tab !== "memory" && loading} />
-          </button>
-        )} />
-        <Tooltip content="在访达中打开" placement="down" renderAnchor={(props) => (
-          <button
-            {...props}
-            type="button"
-            className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            aria-label="在访达中打开"
-            disabled={!listing?.exists}
-            onClick={() => { void revealInFinder(subpath || undefined); }}
-          >
-            <FinderGlyph />
-          </button>
-        )} />
+        {tab !== "browser" && (
+          <>
+            <Tooltip content="刷新" placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+                aria-label={tab === "tasks" ? "刷新任务列表" : tab === "memory" ? "刷新伙伴记忆" : "刷新文件"}
+                onClick={() => {
+                  if (tab === "tasks" && onRefreshTasks) {
+                    onRefreshTasks();
+                  } else if (tab === "memory") {
+                    setMemoryRefreshSeq((n) => n + 1);
+                  } else {
+                    void loadFiles();
+                    onRefreshShared?.();
+                  }
+                }}
+              >
+                <RefreshGlyph spinning={tab !== "tasks" && tab !== "memory" && loading} />
+              </button>
+            )} />
+            <Tooltip content="在访达中打开" placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+                aria-label="在访达中打开"
+                disabled={!listing?.exists}
+                onClick={() => { void revealInFinder(subpath || undefined); }}
+              >
+                <FinderGlyph />
+              </button>
+            )} />
+          </>
+        )}
         {onToggleFullscreen && (
           <Tooltip content={fullscreen ? "退出全屏 (Esc)" : "全屏展开"} placement="down" renderAnchor={(props) => (
             <button
@@ -1746,6 +1797,24 @@ export function WorkspaceSidebar({
             compact
             sidebar
             refreshKey={memoryRefreshSeq}
+          />
+        </div>
+      )}
+
+      {showBrowserTab && open && tab === "browser" && (
+        <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          <EmbeddedBrowserView
+            mode="split"
+            snapshot={browserSnapshot ?? null}
+            onSnapshotChange={onBrowserSnapshotChange}
+            scopeFilter={{
+              ...(taskId ? { taskId } : {}),
+              ...(agentId ? { agentId } : {}),
+              ...(defaultChannelId ? { channelId: defaultChannelId } : {}),
+            }}
+            occluded={browserOccluded}
+            onExpandFull={onExpandFullBrowser}
+            preferredTabId={preferredBrowserTabId}
           />
         </div>
       )}

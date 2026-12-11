@@ -5,7 +5,7 @@ import {
 } from "react";
 import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
-  AgentProfile, ApprovalRequest, Artifact, BackgroundTask, ExecutionSafetyMode,
+  AgentProfile, ApprovalRequest, Artifact, BackgroundTask, BrowserWorkspaceSnapshot, ExecutionSafetyMode,
   MatterDocument, MatterInstructionDeliveryMode, MatterRunSummary, MatterSummary, MatterXray,
   QuickAction, Run, RuntimeProviderRecord, TaskProject, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
@@ -344,6 +344,11 @@ export function MatterXrayView({
   onSelectSafetyMode,
   onResetSafetyMode,
   onSetPartnerDefaultSafetyMode,
+  browserSnapshot,
+  onBrowserSnapshotChange,
+  onExpandFullBrowser,
+  preferredBrowserTabId,
+  browserOccluded = false,
 }: {
   xray?: MatterXray;
   fallbackMatter?: MatterSummary;
@@ -387,6 +392,11 @@ export function MatterXrayView({
   onSelectSafetyMode?: (mode: ExecutionSafetyMode) => void;
   onResetSafetyMode?: () => void;
   onSetPartnerDefaultSafetyMode?: (agent: AgentProfile, mode: ExecutionSafetyMode) => Promise<void> | void;
+  browserSnapshot?: BrowserWorkspaceSnapshot | null;
+  onBrowserSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
+  onExpandFullBrowser?: (tabId?: string) => void;
+  preferredBrowserTabId?: string | null;
+  browserOccluded?: boolean;
 }) {
   const [instructionDraft, setInstructionDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [instructing, setInstructing] = useState(false);
@@ -2613,6 +2623,12 @@ export function MatterXrayView({
                     open={taskRailOpen}
                     embedded
                     showDocsTab
+                    showBrowserTab={!embedded}
+                    browserSnapshot={browserSnapshot}
+                    onBrowserSnapshotChange={onBrowserSnapshotChange}
+                    onExpandFullBrowser={onExpandFullBrowser}
+                    preferredBrowserTabId={preferredBrowserTabId}
+                    browserOccluded={browserOccluded}
                     scope="matter"
                     taskId={matter.task.id}
                     contextLabel="任务文件"
@@ -2646,6 +2662,12 @@ export function MatterXrayView({
             {workspaceFullscreen && (
               <WorkspaceSidebar
                 showDocsTab
+                showBrowserTab={!embedded}
+                browserSnapshot={browserSnapshot}
+                onBrowserSnapshotChange={onBrowserSnapshotChange}
+                onExpandFullBrowser={onExpandFullBrowser}
+                preferredBrowserTabId={preferredBrowserTabId}
+                browserOccluded={browserOccluded}
                 scope="matter"
                 taskId={matter.task.id}
                 contextLabel={matter.task.title}

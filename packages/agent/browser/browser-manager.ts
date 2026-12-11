@@ -5,19 +5,18 @@ import type {
   ApprovalRequestInput,
   BrowserActionKind,
   BrowserActionLogEntry,
-  BrowserBackendKind,
-  BrowserBackendPreference,
-  BrowserConfigState,
   BrowserControlState,
-  BrowserSessionSnapshot,
+  BrowserTabOwner,
+  BrowserTabSnapshot,
   BrowserTakeoverReason,
-  DetectedBrowserInfo,
+  BrowserWorkspaceSnapshot,
 } from "../protocol.ts";
-import { ChromeCdpBrowserDriver, discoverLocalCdpBrowsers } from "./cdp-driver.ts";
 import {
   assertSafeHttpUrl,
+  normalizeUserAddressInput,
   type BrowserClickResult,
   type BrowserClickTarget,
+  type BrowserNativeEvent,
   type BrowserNavigateAction,
   type BrowserPageLocation,
   type BrowserPageSnapshot,
@@ -26,12 +25,12 @@ import {
   type BrowserScrollResult,
   type BrowserTypeResult,
   type BrowserTypeTarget,
-  type ControlledBrowserDriver,
+  type EmbeddedBrowserDriver,
 } from "./types.ts";
-import { WebViewBrowserDriver, type BrowserHostCall } from "./webview-driver.ts";
+import { EmbeddedWebViewDriver, type BrowserHostCall } from "./webview-driver.ts";
 
-export const BROWSER_BACKEND_SETTING_KEY = "browser_backend_preference";
-const MAX_ACTION_LOG_ENTRIES = 80;
+const MAX_ACTIONS_PER_TAB = 50;
+const GROUP_COLOR_PALETTE_SIZE = 8;
 
 export const TAKEOVER_REASON_LABELS: Record<BrowserTakeoverReason, string> = {
   login: "扫码 / 账号登录",
@@ -41,24 +40,28 @@ export const TAKEOVER_REASON_LABELS: Record<BrowserTakeoverReason, string> = {
   manual_step: "手动介入操作",
 };
 
-export function formatBrowserBackendLabel(backend: BrowserBackendKind | null): string {
-  if (backend === "chrome_cdp") return "托管 Chrome/Edge (CDP)";
-  if (backend === "builtin_webview") return "Keyline 原生内置窗口";
-  return "未启动";
-}
-
 export interface BrowserActionContext {
   runId?: string;
   agentId?: string;
+  taskId?: string;
+  rootTaskId?: string;
   channelId?: string;
   actor?: "agent" | "human";
 }
 
+export interface ResolvedBrowserOwnerLabels {
+  taskTitle?: string;
+  agentName?: string;
+}
+
 export interface ControlledBrowserManagerOptions {
-  dataDir: string;
   hostCall: BrowserHostCall;
-  loadPreference: () => BrowserBackendPreference | null;
-  savePreference: (pref: BrowserBackendPreference) => void;
+  resolveOwnerLabels?: (ctx: {
+    taskId?: string;
+    rootTaskId?: string;
+    channelId?: string;
+    agentId?: string;
+  }) => ResolvedBrowserOwnerLabels;
   requestTakeoverApproval: (
     input: ApprovalRequestInput,
     signal?: AbortSignal,
@@ -70,14 +73,12 @@ export interface ControlledBrowserManagerOptions {
     note?: string,
     chosenOptionId?: string,
   ) => unknown;
-  onStateChange?: (snapshot: BrowserSessionSnapshot) => void;
-  discoverBrowsers?: () => DetectedBrowserInfo[];
-  createCdpDriver?: (detected?: DetectedBrowserInfo) => ControlledBrowserDriver;
-  createWebViewDriver?: () => ControlledBrowserDriver;
-  autoPreviewOnAction?: boolean;
+  onStateChange?: (snapshot: BrowserWorkspaceSnapshot) => void;
+  driver?: EmbeddedBrowserDriver;
 }
 
 export interface BrowserTakeoverRequestParams {
+  tabId?: string;
   reason: BrowserTakeoverReason;
   summary: string;
   channelId: string;
@@ -89,6 +90,7 @@ export interface BrowserTakeoverRequestParams {
 }
 
 export interface BrowserTakeoverOutcome {
+  tabId: string;
   resumed: boolean;
   cancelled: boolean;
   currentUrl: string;
@@ -96,11 +98,25 @@ export interface BrowserTakeoverOutcome {
   note?: string;
 }
 
-function normalizePreference(value: unknown): BrowserBackendPreference {
-  if (value === "chrome_cdp" || value === "builtin_webview" || value === "auto") {
-    return value;
-  }
-  return "auto";
+interface InternalBrowserTab {
+  tabId: string;
+  url: string;
+  title: string;
+  isLoading: boolean;
+  progress: number;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  owner: BrowserTabOwner;
+  bindingKey?: string;
+  controlState: BrowserControlState;
+  takeoverReason?: BrowserTakeoverReason;
+  takeoverSummary?: string;
+  pendingApprovalId?: string;
+  manualGate: { promise: Promise<void>; resolve: () => void } | null;
+  actions: BrowserActionLogEntry[];
+  createdAt: number;
+  updatedAt: number;
+  lastAgentActivityAt?: number;
 }
 
 function normalizeTakeoverReason(value: unknown): BrowserTakeoverReason {
@@ -116,87 +132,96 @@ function normalizeTakeoverReason(value: unknown): BrowserTakeoverReason {
   return "manual_step";
 }
 
+function hashScopeColor(scopeKey: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < scopeKey.length; i += 1) {
+    hash ^= scopeKey.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return Math.abs(hash) % GROUP_COLOR_PALETTE_SIZE;
+}
+
+function buildScopeKey(ctx?: BrowserActionContext): string | undefined {
+  return ctx?.rootTaskId || ctx?.taskId || ctx?.channelId || undefined;
+}
+
+function buildAgentBindingKey(ctx?: BrowserActionContext): string | undefined {
+  const scopeKey = buildScopeKey(ctx);
+  const agentId = ctx?.agentId;
+  if (!scopeKey && !agentId) return undefined;
+  return `${scopeKey ?? "global"}::${agentId ?? "unknown"}`;
+}
+
 export class ControlledBrowserManager {
   private readonly options: ControlledBrowserManagerOptions;
-  private driver: ControlledBrowserDriver | null = null;
-  private sessionId: string | null = null;
-  private url = "";
-  private title = "";
-  private controlState: BrowserControlState = "idle";
-  private takeoverReason?: BrowserTakeoverReason;
-  private takeoverSummary?: string;
-  private pendingApprovalId?: string;
-  private latestScreenshotBase64?: string;
-  private latestScreenshotAt?: number;
-  private actions: BrowserActionLogEntry[] = [];
-  private activeRunId?: string;
-  private activeAgentId?: string;
-  private activeChannelId?: string;
+  private readonly driver: EmbeddedBrowserDriver;
+  private readonly tabs = new Map<string, InternalBrowserTab>();
+  private tabOrder: string[] = [];
+  private activeTabId: string | null = null;
+  private readonly bindingActiveTab = new Map<string, string>();
   private updatedAt = Date.now();
-  private manualGate: { promise: Promise<void>; resolve: () => void } | null = null;
 
   constructor(options: ControlledBrowserManagerOptions) {
     this.options = options;
+    this.driver = options.driver ?? new EmbeddedWebViewDriver(options.hostCall);
   }
 
-  getPreference(): BrowserBackendPreference {
-    try {
-      return normalizePreference(this.options.loadPreference());
-    } catch {
-      return "auto";
-    }
-  }
-
-  setPreference(preference: BrowserBackendPreference): BrowserConfigState {
-    const normalized = normalizePreference(preference);
-    this.options.savePreference(normalized);
-    this.emitState();
-    return this.getConfig();
-  }
-
-  getConfig(): BrowserConfigState {
-    const detectedCdpBrowsers = this.options.discoverBrowsers
-      ? this.options.discoverBrowsers()
-      : discoverLocalCdpBrowsers();
-    const preference = this.getPreference();
-    const recommendedBackend: BrowserBackendKind = detectedCdpBrowsers.length > 0
-      ? "chrome_cdp"
-      : "builtin_webview";
+  private snapshotTab(tab: InternalBrowserTab): BrowserTabSnapshot {
     return {
-      preference,
-      detectedCdpBrowsers,
-      builtinWebViewSupported: true,
-      recommendedBackend,
+      tabId: tab.tabId,
+      url: tab.url,
+      title: tab.title,
+      isLoading: tab.isLoading,
+      progress: tab.progress,
+      canGoBack: tab.canGoBack,
+      canGoForward: tab.canGoForward,
+      owner: { ...tab.owner },
+      controlState: tab.controlState,
+      ...(tab.takeoverReason ? { takeoverReason: tab.takeoverReason } : {}),
+      ...(tab.takeoverSummary ? { takeoverSummary: tab.takeoverSummary } : {}),
+      ...(tab.pendingApprovalId ? { pendingApprovalId: tab.pendingApprovalId } : {}),
+      actions: [...tab.actions],
+      createdAt: tab.createdAt,
+      updatedAt: tab.updatedAt,
+      ...(tab.lastAgentActivityAt ? { lastAgentActivityAt: tab.lastAgentActivityAt } : {}),
     };
   }
 
-  getSnapshot(): BrowserSessionSnapshot {
-    const aliveBackend = this.driver?.isAlive() ? this.driver.backend : null;
+  getSnapshot(): BrowserWorkspaceSnapshot {
+    const orderedTabs: BrowserTabSnapshot[] = [];
+    let awaitingTakeoverCount = 0;
+    let activeAgentTabCount = 0;
+    let hasHuman = false;
+
+    for (const tabId of this.tabOrder) {
+      const tab = this.tabs.get(tabId);
+      if (!tab) continue;
+      if (tab.controlState === "awaiting_human") awaitingTakeoverCount += 1;
+      else if (tab.controlState === "agent") activeAgentTabCount += 1;
+      else if (tab.controlState === "human") hasHuman = true;
+      orderedTabs.push(this.snapshotTab(tab));
+    }
+
+    const overallState: BrowserControlState = awaitingTakeoverCount > 0
+      ? "awaiting_human"
+      : activeAgentTabCount > 0
+        ? "agent"
+        : hasHuman
+          ? "human"
+          : "idle";
+
     return {
-      sessionId: aliveBackend ? this.sessionId : null,
-      backend: aliveBackend,
-      backendLabel: formatBrowserBackendLabel(aliveBackend),
-      url: this.url,
-      title: this.title,
-      controlState: aliveBackend ? this.controlState : (this.controlState === "awaiting_human" ? "awaiting_human" : "idle"),
-      ...(this.takeoverReason ? { takeoverReason: this.takeoverReason } : {}),
-      ...(this.takeoverSummary ? { takeoverSummary: this.takeoverSummary } : {}),
-      ...(this.pendingApprovalId ? { pendingApprovalId: this.pendingApprovalId } : {}),
-      ...(this.latestScreenshotBase64 ? { latestScreenshotBase64: this.latestScreenshotBase64 } : {}),
-      ...(this.latestScreenshotAt ? { latestScreenshotAt: this.latestScreenshotAt } : {}),
-      actions: [...this.actions],
-      ...(this.activeRunId ? { activeRunId: this.activeRunId } : {}),
-      ...(this.activeAgentId ? { activeAgentId: this.activeAgentId } : {}),
-      ...(this.activeChannelId ? { activeChannelId: this.activeChannelId } : {}),
+      tabs: orderedTabs,
+      activeTabId: this.activeTabId && this.tabs.has(this.activeTabId) ? this.activeTabId : (orderedTabs[0]?.tabId ?? null),
+      overallState,
+      awaitingTakeoverCount,
+      activeAgentTabCount,
       updatedAt: this.updatedAt,
     };
   }
 
-  getStatus(): { session: BrowserSessionSnapshot; config: BrowserConfigState } {
-    return {
-      session: this.getSnapshot(),
-      config: this.getConfig(),
-    };
+  getStatus(): BrowserWorkspaceSnapshot {
+    return this.getSnapshot();
   }
 
   private emitState() {
@@ -206,419 +231,626 @@ export class ControlledBrowserManager {
     } catch { /* non-fatal UI notification */ }
   }
 
-  private logAction(entry: Omit<BrowserActionLogEntry, "id" | "at">) {
+  private logAction(
+    tab: InternalBrowserTab,
+    entry: Omit<BrowserActionLogEntry, "id" | "tabId" | "at">,
+  ) {
     const record: BrowserActionLogEntry = {
       id: randomUUID(),
+      tabId: tab.tabId,
       at: Date.now(),
       ...entry,
     };
-    this.actions.push(record);
-    if (this.actions.length > MAX_ACTION_LOG_ENTRIES) {
-      this.actions = this.actions.slice(this.actions.length - MAX_ACTION_LOG_ENTRIES);
+    tab.actions.push(record);
+    if (tab.actions.length > MAX_ACTIONS_PER_TAB) {
+      tab.actions = tab.actions.slice(tab.actions.length - MAX_ACTIONS_PER_TAB);
     }
+    tab.updatedAt = record.at;
     this.emitState();
   }
 
-  private trackContext(ctx?: BrowserActionContext) {
-    if (!ctx) return;
-    if (ctx.runId) this.activeRunId = ctx.runId;
-    if (ctx.agentId) this.activeAgentId = ctx.agentId;
-    if (ctx.channelId) this.activeChannelId = ctx.channelId;
+  private buildOwner(ctx?: BrowserActionContext): { owner: BrowserTabOwner; bindingKey?: string } {
+    if (!ctx || ctx.actor === "human") {
+      return { owner: { kind: "user" } };
+    }
+    const scopeKey = buildScopeKey(ctx);
+    const bindingKey = buildAgentBindingKey(ctx);
+    const labels = this.options.resolveOwnerLabels?.({
+      taskId: ctx.taskId,
+      rootTaskId: ctx.rootTaskId,
+      channelId: ctx.channelId,
+      agentId: ctx.agentId,
+    });
+    const owner: BrowserTabOwner = {
+      kind: "agent",
+      ...(scopeKey ? { scopeKey, groupColorIndex: hashScopeColor(scopeKey) } : {}),
+      ...(ctx.taskId ? { taskId: ctx.taskId } : {}),
+      ...(ctx.rootTaskId ? { rootTaskId: ctx.rootTaskId } : {}),
+      ...(labels?.taskTitle ? { taskTitle: labels.taskTitle } : {}),
+      ...(ctx.channelId ? { channelId: ctx.channelId } : {}),
+      ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
+      ...(labels?.agentName ? { agentName: labels.agentName } : {}),
+      ...(ctx.runId ? { runId: ctx.runId } : {}),
+    };
+    return { owner, bindingKey };
   }
 
-  private async waitIfHumanControlling(actor: "agent" | "human" = "agent"): Promise<void> {
+  private insertTabIntoOrder(tab: InternalBrowserTab, afterTabId?: string) {
+    if (afterTabId) {
+      const idx = this.tabOrder.indexOf(afterTabId);
+      if (idx >= 0) {
+        this.tabOrder.splice(idx + 1, 0, tab.tabId);
+        return;
+      }
+    }
+    const scopeKey = tab.owner.scopeKey;
+    if (scopeKey) {
+      let lastGroupIdx = -1;
+      for (let i = 0; i < this.tabOrder.length; i += 1) {
+        const candidate = this.tabs.get(this.tabOrder[i]!);
+        if (candidate?.owner.scopeKey === scopeKey) {
+          lastGroupIdx = i;
+        }
+      }
+      if (lastGroupIdx >= 0) {
+        this.tabOrder.splice(lastGroupIdx + 1, 0, tab.tabId);
+        return;
+      }
+    }
+    this.tabOrder.push(tab.tabId);
+  }
+
+  private findAgentDefaultTab(bindingKey?: string): InternalBrowserTab | undefined {
+    if (!bindingKey) return undefined;
+    const pinnedId = this.bindingActiveTab.get(bindingKey);
+    if (pinnedId) {
+      const tab = this.tabs.get(pinnedId);
+      if (tab && tab.bindingKey === bindingKey) return tab;
+      this.bindingActiveTab.delete(bindingKey);
+    }
+    let best: InternalBrowserTab | undefined;
+    for (const tab of this.tabs.values()) {
+      if (tab.bindingKey === bindingKey) {
+        if (!best || tab.updatedAt > best.updatedAt) {
+          best = tab;
+        }
+      }
+    }
+    if (best) {
+      this.bindingActiveTab.set(bindingKey, best.tabId);
+    }
+    return best;
+  }
+
+  private resolveTargetTab(
+    explicitTabId: string | undefined,
+    ctx?: BrowserActionContext,
+  ): InternalBrowserTab {
+    const actor = ctx?.actor ?? "agent";
+    const cleanTabId = explicitTabId?.trim() || undefined;
+
+    if (actor === "human") {
+      const targetId = cleanTabId ?? this.activeTabId ?? this.tabOrder[0];
+      const tab = targetId ? this.tabs.get(targetId) : undefined;
+      if (!tab) {
+        throw new Error("当前没有打开的浏览器页签。");
+      }
+      return tab;
+    }
+
+    const bindingKey = buildAgentBindingKey(ctx);
+    if (cleanTabId) {
+      const tab = this.tabs.get(cleanTabId);
+      if (!tab) {
+        throw new Error(`页签 ${cleanTabId} 不存在或已关闭，请先调用 browser_open 或 browser_list_tabs。`);
+      }
+      if (tab.owner.kind !== "agent" || (bindingKey && tab.bindingKey !== bindingKey)) {
+        throw new Error("无权操作其他任务、伙伴或用户手动打开的页签，请操作当前任务归属的页签或调用 browser_open 打开新页签。");
+      }
+      if (bindingKey) {
+        this.bindingActiveTab.set(bindingKey, tab.tabId);
+      }
+      return tab;
+    }
+
+    const bound = this.findAgentDefaultTab(bindingKey);
+    if (!bound) {
+      throw new Error("当前任务尚未打开浏览器页签，请先调用 browser_open 打开网页。");
+    }
+    return bound;
+  }
+
+  private async waitIfHumanControlling(tab: InternalBrowserTab, actor: "agent" | "human"): Promise<void> {
     if (actor === "human") return;
-    while (this.manualGate) {
-      await this.manualGate.promise;
+    while (tab.manualGate) {
+      await tab.manualGate.promise;
+    }
+    if (!this.tabs.has(tab.tabId)) {
+      throw new Error("当前浏览器页签已被用户关闭。");
     }
   }
 
-  private instantiateDriver(backend: BrowserBackendKind, detected?: DetectedBrowserInfo): ControlledBrowserDriver {
-    if (backend === "chrome_cdp") {
-      if (this.options.createCdpDriver) {
-        return this.options.createCdpDriver(detected);
-      }
-      return new ChromeCdpBrowserDriver({
-        dataDir: this.options.dataDir,
-        executablePath: detected?.executablePath,
-        browserName: detected?.name,
-      });
+  private markAgentOperating(tab: InternalBrowserTab, ctx?: BrowserActionContext) {
+    if (ctx?.actor === "human") return;
+    if (ctx?.runId) tab.owner.runId = ctx.runId;
+    const labels = this.options.resolveOwnerLabels?.({
+      taskId: tab.owner.taskId ?? ctx?.taskId,
+      rootTaskId: tab.owner.rootTaskId ?? ctx?.rootTaskId,
+      channelId: tab.owner.channelId ?? ctx?.channelId,
+      agentId: tab.owner.agentId ?? ctx?.agentId,
+    });
+    if (labels?.taskTitle) tab.owner.taskTitle = labels.taskTitle;
+    if (labels?.agentName) tab.owner.agentName = labels.agentName;
+    if (tab.controlState !== "awaiting_human" && tab.controlState !== "human") {
+      tab.controlState = "agent";
     }
-    if (this.options.createWebViewDriver) {
-      return this.options.createWebViewDriver();
-    }
-    return new WebViewBrowserDriver(this.options.hostCall);
-  }
-
-  private async capturePreviewSilent(driver: ControlledBrowserDriver): Promise<void> {
-    if (this.options.autoPreviewOnAction === false) return;
-    try {
-      const shot = await driver.screenshot();
-      if (shot?.base64) {
-        this.latestScreenshotBase64 = shot.base64;
-        this.latestScreenshotAt = Date.now();
-        this.emitState();
-      }
-    } catch {
-      // Non-fatal: preview screenshot is best-effort
-    }
-  }
-
-  private requireActiveDriver(): ControlledBrowserDriver {
-    if (!this.driver || !this.driver.isAlive()) {
-      throw new Error("当前没有打开的受控浏览器会话，请先调用 browser_open 打开网页。");
-    }
-    return this.driver;
+    tab.lastAgentActivityAt = Date.now();
   }
 
   async open(params: {
-    url: string;
-    backend?: BrowserBackendPreference;
-    visible?: boolean;
+    url?: string;
+    tabId?: string;
+    newTab?: boolean;
+    activate?: boolean;
     context?: BrowserActionContext;
-  }): Promise<{ sessionId: string; backend: BrowserBackendKind; backendLabel: string; url: string; title: string }> {
+  }): Promise<{ tabId: string; url: string; title: string; isNewTab: boolean }> {
     const actor = params.context?.actor ?? "agent";
-    await this.waitIfHumanControlling(actor);
-    this.trackContext(params.context);
+    const rawUrl = (params.url ?? "").trim();
+    const safeUrl = actor === "human"
+      ? (rawUrl ? normalizeUserAddressInput(rawUrl) : "about:blank")
+      : assertSafeHttpUrl(rawUrl, true);
 
-    const safeUrl = assertSafeHttpUrl(params.url, true);
-    const requested = params.backend ? normalizePreference(params.backend) : this.getPreference();
-    const detected = this.options.discoverBrowsers
-      ? this.options.discoverBrowsers()
-      : discoverLocalCdpBrowsers();
+    const cleanTabId = params.tabId?.trim() || undefined;
+    const bindingKey = actor === "agent" ? buildAgentBindingKey(params.context) : undefined;
 
-    const shouldReuse = this.driver?.isAlive()
-      && (requested === "auto" || this.driver.backend === requested);
+    let targetTab: InternalBrowserTab | undefined;
+    let isNewTab = false;
 
-    let activeDriver: ControlledBrowserDriver | null = shouldReuse ? this.driver : null;
-    if (!activeDriver && this.driver) {
-      await this.driver.close().catch(() => {});
-      this.driver = null;
-      this.sessionId = null;
+    if (cleanTabId) {
+      targetTab = this.resolveTargetTab(cleanTabId, params.context);
+    } else if (!params.newTab && actor === "agent") {
+      targetTab = this.findAgentDefaultTab(bindingKey);
     }
 
-    const openWithDriver = async (drv: ControlledBrowserDriver): Promise<BrowserPageLocation> => {
-      const loc = await drv.open(safeUrl, { visible: params.visible ?? true });
-      await drv.setOverlayBanner({
-        mode: this.controlState === "human" ? "human" : "agent",
-        message: actor === "agent" ? "Keyline 伙伴操作中…" : "Keyline 受控浏览器已就绪",
-      }).catch(() => {});
-      return loc;
+    if (targetTab) {
+      await this.waitIfHumanControlling(targetTab, actor);
+      this.markAgentOperating(targetTab, params.context);
+      targetTab.url = safeUrl;
+      targetTab.isLoading = safeUrl !== "about:blank";
+      targetTab.progress = safeUrl === "about:blank" ? 1 : 0.1;
+      if (actor === "human" || params.activate === true) {
+        this.activeTabId = targetTab.tabId;
+      }
+      this.emitState();
+
+      const loc = await this.driver.navigate(targetTab.tabId, "url", safeUrl, {
+        waitForSettle: actor === "agent",
+      });
+      if (loc.url) targetTab.url = loc.url;
+      if (loc.title) targetTab.title = loc.title;
+      if (actor === "agent") {
+        targetTab.isLoading = false;
+        targetTab.progress = 1;
+      }
+      this.logAction(targetTab, {
+        kind: "open",
+        summary: `打开网页：${targetTab.title || targetTab.url}`,
+        url: targetTab.url,
+        ok: true,
+        actor,
+        ...(targetTab.owner.agentId ? { agentId: targetTab.owner.agentId } : {}),
+        ...(targetTab.owner.agentName ? { agentName: targetTab.owner.agentName } : {}),
+      });
+      return { tabId: targetTab.tabId, url: targetTab.url, title: targetTab.title, isNewTab: false };
+    }
+
+    // Create a brand new tab
+    isNewTab = true;
+    const tabId = `tab_${randomUUID().slice(0, 8)}`;
+    const now = Date.now();
+    const { owner, bindingKey: ownerBindingKey } = this.buildOwner(params.context);
+    const tab: InternalBrowserTab = {
+      tabId,
+      url: safeUrl,
+      title: "",
+      isLoading: safeUrl !== "about:blank",
+      progress: safeUrl === "about:blank" ? 1 : 0.1,
+      canGoBack: false,
+      canGoForward: false,
+      owner,
+      bindingKey: ownerBindingKey,
+      controlState: actor === "agent" ? "agent" : "idle",
+      manualGate: null,
+      actions: [],
+      createdAt: now,
+      updatedAt: now,
+      ...(actor === "agent" ? { lastAgentActivityAt: now } : {}),
     };
 
-    let loc: BrowserPageLocation;
-    if (activeDriver) {
-      loc = await openWithDriver(activeDriver);
-    } else if (requested === "builtin_webview") {
-      activeDriver = this.instantiateDriver("builtin_webview");
-      loc = await openWithDriver(activeDriver);
-    } else if (requested === "chrome_cdp") {
-      const primary = detected[0];
-      if (!primary && !this.options.createCdpDriver) {
-        const msg = "未检测到本机可用的 Chrome / Edge / Chromium 浏览器。请在「受控浏览器」中切换为「Keyline 原生内置窗口」，或先安装 Chrome / Edge。";
-        this.logAction({ kind: "open", summary: `打开网页失败：${safeUrl}`, url: safeUrl, ok: false, error: msg, actor });
-        throw new Error(msg);
+    this.tabs.set(tabId, tab);
+    this.insertTabIntoOrder(tab);
+    if (ownerBindingKey) {
+      this.bindingActiveTab.set(ownerBindingKey, tabId);
+    }
+    // Never steal focus from user's currently selected tab when a background agent opens a tab,
+    // unless no tab was active yet or human explicitly opened/activated it.
+    if (actor === "human" || params.activate === true || !this.activeTabId || !this.tabs.has(this.activeTabId)) {
+      this.activeTabId = tabId;
+    }
+    this.emitState();
+
+    try {
+      const loc = await this.driver.createTab(tabId, safeUrl, {
+        waitForSettle: actor === "agent",
+      });
+      if (loc.url) tab.url = loc.url;
+      if (loc.title) tab.title = loc.title;
+      if (actor === "agent" || safeUrl === "about:blank") {
+        tab.isLoading = false;
+        tab.progress = 1;
       }
-      activeDriver = this.instantiateDriver("chrome_cdp", primary);
-      try {
-        loc = await openWithDriver(activeDriver);
-      } catch (err) {
-        await activeDriver.close().catch(() => {});
-        const msg = err instanceof Error ? err.message : String(err);
-        this.logAction({ kind: "open", summary: `打开网页失败：${safeUrl}`, url: safeUrl, ok: false, error: msg, actor });
-        throw err;
-      }
-    } else {
-      // "auto": prefer Chrome/Edge CDP when available, gracefully fall back to Built-in WebView
-      const primary = detected[0];
-      if (primary || this.options.createCdpDriver) {
-        const cdpCandidate = this.instantiateDriver("chrome_cdp", primary);
-        try {
-          loc = await openWithDriver(cdpCandidate);
-          activeDriver = cdpCandidate;
-        } catch {
-          await cdpCandidate.close().catch(() => {});
-          const fallbackDriver = this.instantiateDriver("builtin_webview");
-          loc = await openWithDriver(fallbackDriver);
-          activeDriver = fallbackDriver;
-        }
+      if (safeUrl !== "about:blank") {
+        this.logAction(tab, {
+          kind: "open",
+          summary: `打开网页：${tab.title || tab.url}`,
+          url: tab.url,
+          ok: true,
+          actor,
+          ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
+          ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
+        });
       } else {
-        const fallbackDriver = this.instantiateDriver("builtin_webview");
-        loc = await openWithDriver(fallbackDriver);
-        activeDriver = fallbackDriver;
+        this.emitState();
       }
+      return { tabId, url: tab.url, title: tab.title, isNewTab };
+    } catch (err) {
+      this.removeTabState(tabId);
+      this.emitState();
+      throw err;
     }
+  }
 
-    this.driver = activeDriver;
-    if (!this.sessionId) {
-      this.sessionId = randomUUID();
-    }
-    this.url = loc.url || safeUrl;
-    this.title = loc.title || "";
-    if (this.controlState === "idle") {
-      this.controlState = "agent";
-    }
+  listTabs(ctx?: BrowserActionContext): Array<{
+    tabId: string;
+    url: string;
+    title: string;
+    isActive: boolean;
+    controlState: BrowserControlState;
+    ownerKind: BrowserTabOwner["kind"];
+    taskTitle?: string;
+    agentName?: string;
+  }> {
+    const actor = ctx?.actor ?? "agent";
+    const bindingKey = actor === "agent" ? buildAgentBindingKey(ctx) : undefined;
+    const defaultAgentTabId = bindingKey ? this.bindingActiveTab.get(bindingKey) : undefined;
+    const results: Array<{
+      tabId: string;
+      url: string;
+      title: string;
+      isActive: boolean;
+      controlState: BrowserControlState;
+      ownerKind: BrowserTabOwner["kind"];
+      taskTitle?: string;
+      agentName?: string;
+    }> = [];
 
-    this.logAction({
-      kind: "open",
-      summary: `打开网页：${this.title || this.url}`,
-      url: this.url,
-      ok: true,
-      actor,
-    });
-    await this.capturePreviewSilent(activeDriver);
-    return {
-      sessionId: this.sessionId,
-      backend: activeDriver.backend,
-      backendLabel: formatBrowserBackendLabel(activeDriver.backend),
-      url: this.url,
-      title: this.title,
-    };
+    for (const tabId of this.tabOrder) {
+      const tab = this.tabs.get(tabId);
+      if (!tab) continue;
+      if (actor === "agent" && bindingKey && tab.bindingKey !== bindingKey) {
+        continue;
+      }
+      results.push({
+        tabId: tab.tabId,
+        url: tab.url,
+        title: tab.title,
+        isActive: actor === "agent" ? tab.tabId === defaultAgentTabId : tab.tabId === this.activeTabId,
+        controlState: tab.controlState,
+        ownerKind: tab.owner.kind,
+        ...(tab.owner.taskTitle ? { taskTitle: tab.owner.taskTitle } : {}),
+        ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
+      });
+    }
+    return results;
+  }
+
+  switchTab(params: { tabId: string; context?: BrowserActionContext }): { tabId: string; url: string; title: string } {
+    const actor = params.context?.actor ?? "agent";
+    const tab = this.resolveTargetTab(params.tabId, params.context);
+    if (actor === "human") {
+      this.activeTabId = tab.tabId;
+    } else if (tab.bindingKey) {
+      this.bindingActiveTab.set(tab.bindingKey, tab.tabId);
+    }
+    this.emitState();
+    return { tabId: tab.tabId, url: tab.url, title: tab.title };
+  }
+
+  activateTab(tabId: string): BrowserWorkspaceSnapshot {
+    const tab = this.tabs.get(tabId);
+    if (!tab) {
+      throw new Error("目标页签不存在或已关闭。");
+    }
+    this.activeTabId = tab.tabId;
+    this.emitState();
+    return this.getSnapshot();
   }
 
   async navigate(params: {
+    tabId?: string;
     action: BrowserNavigateAction;
     url?: string;
     context?: BrowserActionContext;
-  }): Promise<BrowserPageLocation> {
+  }): Promise<BrowserPageLocation & { tabId: string }> {
     const actor = params.context?.actor ?? "agent";
-    await this.waitIfHumanControlling(actor);
-    this.trackContext(params.context);
-
-    if (params.action === "url" && (!this.driver || !this.driver.isAlive())) {
-      const opened = await this.open({ url: params.url ?? "", context: params.context });
-      return { url: opened.url, title: opened.title };
+    if (params.action === "url" && !params.tabId) {
+      if (actor === "human" && !this.activeTabId) {
+        const opened = await this.open({ url: params.url ?? "", newTab: true, context: params.context });
+        return { tabId: opened.tabId, url: opened.url, title: opened.title };
+      }
+      if (actor === "agent" && !this.findAgentDefaultTab(buildAgentBindingKey(params.context))) {
+        const opened = await this.open({ url: params.url ?? "", context: params.context });
+        return { tabId: opened.tabId, url: opened.url, title: opened.title };
+      }
     }
 
-    const driver = this.requireActiveDriver();
-    const loc = await driver.navigate(params.action, params.url);
-    this.url = loc.url || this.url;
-    this.title = loc.title ?? this.title;
+    const tab = this.resolveTargetTab(params.tabId, params.context);
+    await this.waitIfHumanControlling(tab, actor);
+    this.markAgentOperating(tab, params.context);
+
+    const normalizedUrl = params.action === "url"
+      ? (actor === "human" ? normalizeUserAddressInput(params.url ?? "") : assertSafeHttpUrl(params.url ?? "", true))
+      : undefined;
+
+    if (params.action === "url" && normalizedUrl) {
+      tab.url = normalizedUrl;
+      tab.isLoading = normalizedUrl !== "about:blank";
+      tab.progress = normalizedUrl === "about:blank" ? 1 : 0.1;
+      this.emitState();
+    } else if (params.action === "stop") {
+      tab.isLoading = false;
+      tab.progress = 1;
+      this.emitState();
+    }
+
+    const loc = await this.driver.navigate(tab.tabId, params.action, normalizedUrl, {
+      waitForSettle: actor === "agent",
+    });
+    if (loc.url) tab.url = loc.url;
+    if (loc.title) tab.title = loc.title;
+    if (actor === "agent") {
+      tab.isLoading = false;
+      tab.progress = 1;
+    }
+
     const labelMap: Record<BrowserNavigateAction, string> = {
-      url: `跳转至 ${this.url}`,
+      url: `跳转至 ${tab.url}`,
       back: "页面后退",
       forward: "页面前进",
       reload: "刷新页面",
+      stop: "停止加载",
     };
-    this.logAction({
+    this.logAction(tab, {
       kind: "navigate",
       summary: labelMap[params.action],
-      url: this.url,
+      url: tab.url,
       ok: true,
       actor,
+      ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
+      ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
     });
-    await this.capturePreviewSilent(driver);
-    return { url: this.url, title: this.title };
+    return { tabId: tab.tabId, url: tab.url, title: tab.title };
   }
 
   async snapshot(params?: {
+    tabId?: string;
     maxElements?: number;
     maxTextChars?: number;
     context?: BrowserActionContext;
-  }): Promise<BrowserPageSnapshot> {
+  }): Promise<BrowserPageSnapshot & { tabId: string }> {
     const actor = params?.context?.actor ?? "agent";
-    await this.waitIfHumanControlling(actor);
-    this.trackContext(params?.context);
+    const tab = this.resolveTargetTab(params?.tabId, params?.context);
+    await this.waitIfHumanControlling(tab, actor);
+    this.markAgentOperating(tab, params?.context);
 
-    const driver = this.requireActiveDriver();
-    const snap = await driver.snapshot({
+    const snap = await this.driver.snapshot(tab.tabId, {
       maxElements: params?.maxElements,
       maxTextChars: params?.maxTextChars,
     });
-    if (snap.url) this.url = snap.url;
-    if (snap.title) this.title = snap.title;
-    this.logAction({
+    if (snap.url) tab.url = snap.url;
+    if (snap.title) tab.title = snap.title;
+    this.logAction(tab, {
       kind: "snapshot",
       summary: `读取页面结构（${snap.elements.length} 个可交互元素）`,
-      url: this.url,
+      url: tab.url,
       ok: true,
       actor,
+      ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
+      ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
     });
-    return snap;
+    return { ...snap, tabId: tab.tabId };
   }
 
-  async click(params: BrowserClickTarget & { context?: BrowserActionContext }): Promise<BrowserClickResult> {
+  async click(params: BrowserClickTarget & {
+    tabId?: string;
+    context?: BrowserActionContext;
+  }): Promise<BrowserClickResult & { tabId: string }> {
     const actor = params.context?.actor ?? "agent";
-    await this.waitIfHumanControlling(actor);
-    this.trackContext(params.context);
+    const tab = this.resolveTargetTab(params.tabId, params.context);
+    await this.waitIfHumanControlling(tab, actor);
+    this.markAgentOperating(tab, params.context);
 
-    const driver = this.requireActiveDriver();
-    const res = await driver.click({ ref: params.ref, selector: params.selector });
-    if (res.url) this.url = res.url;
-    if (res.title) this.title = res.title;
+    const res = await this.driver.click(tab.tabId, { ref: params.ref, selector: params.selector });
+    if (res.url) tab.url = res.url;
+    if (res.title) tab.title = res.title;
     const targetDesc = res.clickedLabel
       ? `「${res.clickedLabel}」`
       : params.ref
         ? `[${params.ref}]`
         : (params.selector ?? "目标元素");
-    this.logAction({
+    this.logAction(tab, {
       kind: "click",
       summary: res.ok ? `点击 ${targetDesc}` : `点击失败 ${targetDesc}`,
-      url: this.url,
+      url: tab.url,
       ok: res.ok,
       ...(res.error ? { error: res.error } : {}),
       actor,
+      ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
+      ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
     });
-    if (res.ok) {
-      await this.capturePreviewSilent(driver);
-    }
-    return res;
+    return { ...res, tabId: tab.tabId };
   }
 
-  async type(params: BrowserTypeTarget & { context?: BrowserActionContext }): Promise<BrowserTypeResult> {
+  async type(params: BrowserTypeTarget & {
+    tabId?: string;
+    context?: BrowserActionContext;
+  }): Promise<BrowserTypeResult & { tabId: string }> {
     const actor = params.context?.actor ?? "agent";
-    await this.waitIfHumanControlling(actor);
-    this.trackContext(params.context);
+    const tab = this.resolveTargetTab(params.tabId, params.context);
+    await this.waitIfHumanControlling(tab, actor);
+    this.markAgentOperating(tab, params.context);
 
-    const driver = this.requireActiveDriver();
-    const res = await driver.type({
+    const res = await this.driver.type(tab.tabId, {
       ref: params.ref,
       selector: params.selector,
       text: params.text,
       clear: params.clear,
       submit: params.submit,
     });
-    if (res.url) this.url = res.url;
-    if (res.title) this.title = res.title;
+    if (res.url) tab.url = res.url;
+    if (res.title) tab.title = res.title;
     const targetDesc = params.ref ? `[${params.ref}]` : (params.selector ?? "输入框");
-    this.logAction({
+    this.logAction(tab, {
       kind: "type",
       summary: res.ok
         ? `在 ${targetDesc} 输入文本（${params.text.length} 字${params.submit ? "并提交" : ""}）`
         : `在 ${targetDesc} 输入失败`,
-      url: this.url,
+      url: tab.url,
       ok: res.ok,
       ...(res.error ? { error: res.error } : {}),
       actor,
+      ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
+      ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
     });
-    if (res.ok) {
-      await this.capturePreviewSilent(driver);
-    }
-    return res;
+    return { ...res, tabId: tab.tabId };
   }
 
   async scroll(params: {
+    tabId?: string;
     direction: BrowserScrollDirection;
     amountPx?: number;
     context?: BrowserActionContext;
-  }): Promise<BrowserScrollResult> {
+  }): Promise<BrowserScrollResult & { tabId: string }> {
     const actor = params.context?.actor ?? "agent";
-    await this.waitIfHumanControlling(actor);
-    this.trackContext(params.context);
+    const tab = this.resolveTargetTab(params.tabId, params.context);
+    await this.waitIfHumanControlling(tab, actor);
+    this.markAgentOperating(tab, params.context);
 
-    const driver = this.requireActiveDriver();
-    const res = await driver.scroll(params.direction, params.amountPx);
+    const res = await this.driver.scroll(tab.tabId, params.direction, params.amountPx);
     const dirLabel: Record<BrowserScrollDirection, string> = {
       down: "向下滚动",
       up: "向上滚动",
       top: "回到顶部",
       bottom: "滚动到底部",
     };
-    this.logAction({
+    this.logAction(tab, {
       kind: "scroll",
       summary: `${dirLabel[params.direction]}（y=${res.scrollY}）`,
-      url: this.url,
+      url: tab.url,
       ok: true,
       actor,
+      ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
+      ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
     });
-    await this.capturePreviewSilent(driver);
-    return res;
+    return { ...res, tabId: tab.tabId };
   }
 
-  async screenshot(params?: { context?: BrowserActionContext }): Promise<BrowserScreenshotResult> {
+  async screenshot(params?: {
+    tabId?: string;
+    context?: BrowserActionContext;
+  }): Promise<BrowserScreenshotResult & { tabId: string }> {
     const actor = params?.context?.actor ?? "agent";
-    await this.waitIfHumanControlling(actor);
-    this.trackContext(params?.context);
+    const tab = this.resolveTargetTab(params?.tabId, params?.context);
+    await this.waitIfHumanControlling(tab, actor);
+    this.markAgentOperating(tab, params?.context);
 
-    const driver = this.requireActiveDriver();
-    const shot = await driver.screenshot();
-    this.latestScreenshotBase64 = shot.base64;
-    this.latestScreenshotAt = Date.now();
-    this.logAction({
+    const shot = await this.driver.screenshot(tab.tabId);
+    this.logAction(tab, {
       kind: "screenshot",
       summary: "捕获页面截图",
-      url: this.url,
+      url: tab.url,
       ok: true,
       actor,
+      ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
+      ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
     });
-    return shot;
+    return { ...shot, tabId: tab.tabId };
   }
 
-  async refreshPreview(): Promise<BrowserSessionSnapshot> {
-    if (!this.driver || !this.driver.isAlive()) {
+  private pauseTabForHuman(tab: InternalBrowserTab, autoPaused: boolean): BrowserWorkspaceSnapshot {
+    if (tab.controlState === "human" && tab.manualGate) {
       return this.getSnapshot();
     }
-    try {
-      const snap = await this.driver.snapshot({ maxElements: 1, maxTextChars: 200 });
-      if (snap.url) this.url = snap.url;
-      if (snap.title) this.title = snap.title;
-    } catch { /* keep existing url/title */ }
-    try {
-      const shot = await this.driver.screenshot();
-      if (shot.base64) {
-        this.latestScreenshotBase64 = shot.base64;
-        this.latestScreenshotAt = Date.now();
-      }
-    } catch { /* best-effort */ }
-    this.emitState();
-    return this.getSnapshot();
-  }
-
-  async focusTarget(): Promise<{ ok: boolean; backend: BrowserBackendKind }> {
-    const driver = this.requireActiveDriver();
-    await driver.bringToFront();
-    return { ok: true, backend: driver.backend };
-  }
-
-  async beginManualTakeover(): Promise<BrowserSessionSnapshot> {
-    const driver = this.requireActiveDriver();
-    if (this.controlState === "human") {
-      await driver.bringToFront().catch(() => {});
-      return this.getSnapshot();
-    }
-    if (!this.manualGate) {
+    if (!tab.manualGate) {
       let release!: () => void;
       const promise = new Promise<void>((resolve) => {
         release = resolve;
       });
-      this.manualGate = { promise, resolve: release };
+      tab.manualGate = { promise, resolve: release };
     }
-    this.controlState = "human";
-    await driver.bringToFront({
-      mode: "human",
-      message: "你正在手动接管操作",
-    }).catch(() => {});
-    this.logAction({
-      kind: "manual_takeover",
-      summary: "用户已一键接管浏览器，伙伴操作已暂停",
-      url: this.url,
+    tab.controlState = "human";
+    this.logAction(tab, {
+      kind: autoPaused ? "auto_paused" : "manual_takeover",
+      summary: autoPaused
+        ? "检测到你正在操作网页，已自动暂停伙伴"
+        : "已手动接管当前页签，伙伴操作已暂停",
+      url: tab.url,
       ok: true,
       actor: "human",
     });
     return this.getSnapshot();
   }
 
-  async resumeFromHuman(note?: string): Promise<BrowserSessionSnapshot> {
-    if (this.pendingApprovalId && this.options.resolveApproval) {
-      const approvalId = this.pendingApprovalId;
+  beginManualTakeover(tabId?: string): BrowserWorkspaceSnapshot {
+    const tab = this.resolveTargetTab(tabId, { actor: "human" });
+    return this.pauseTabForHuman(tab, false);
+  }
+
+  private resolveTakeoverTab(tabId?: string): InternalBrowserTab | undefined {
+    const clean = tabId?.trim() || undefined;
+    if (clean) return this.tabs.get(clean);
+    if (this.activeTabId) {
+      const active = this.tabs.get(this.activeTabId);
+      if (active && (active.controlState === "awaiting_human" || active.controlState === "human")) {
+        return active;
+      }
+    }
+    for (const id of this.tabOrder) {
+      const candidate = this.tabs.get(id);
+      if (candidate && (candidate.controlState === "awaiting_human" || candidate.controlState === "human")) {
+        return candidate;
+      }
+    }
+    return this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
+  }
+
+  async resumeFromHuman(tabId?: string, note?: string): Promise<BrowserWorkspaceSnapshot> {
+    const tab = this.resolveTakeoverTab(tabId);
+    if (!tab) return this.getSnapshot();
+
+    if (tab.pendingApprovalId && this.options.resolveApproval) {
+      const approvalId = tab.pendingApprovalId;
       await Promise.resolve(this.options.resolveApproval(approvalId, "approved", note, "resume"));
       return this.getSnapshot();
     }
-    if (this.manualGate) {
-      const gate = this.manualGate;
-      this.manualGate = null;
-      this.controlState = this.driver?.isAlive() ? "agent" : "idle";
-      if (this.driver?.isAlive()) {
-        await this.driver.setOverlayBanner({
-          mode: "agent",
-          message: "Keyline 伙伴操作中…",
-        }).catch(() => {});
-        await this.refreshPreview().catch(() => {});
-      }
-      this.logAction({
+    if (tab.manualGate) {
+      const gate = tab.manualGate;
+      tab.manualGate = null;
+      tab.controlState = tab.owner.kind === "agent" ? "agent" : "idle";
+      this.logAction(tab, {
         kind: "takeover_resumed",
-        summary: note?.trim() ? `已交还伙伴继续（${note.trim()}）` : "用户已交还浏览器，伙伴继续执行",
-        url: this.url,
+        summary: note?.trim() ? `已交还伙伴继续（${note.trim()}）` : "已交还当前页签，伙伴继续执行",
+        url: tab.url,
         ok: true,
         actor: "human",
       });
@@ -627,18 +859,27 @@ export class ControlledBrowserManager {
     return this.getSnapshot();
   }
 
-  async cancelTakeover(note?: string): Promise<BrowserSessionSnapshot> {
-    if (this.pendingApprovalId && this.options.resolveApproval) {
-      const approvalId = this.pendingApprovalId;
+  async cancelTakeover(tabId?: string, note?: string): Promise<BrowserWorkspaceSnapshot> {
+    const tab = this.resolveTakeoverTab(tabId);
+    if (!tab) return this.getSnapshot();
+
+    if (tab.pendingApprovalId && this.options.resolveApproval) {
+      const approvalId = tab.pendingApprovalId;
       await Promise.resolve(this.options.resolveApproval(approvalId, "rejected", note, "cancel"));
       return this.getSnapshot();
     }
-    if (this.manualGate) {
-      const gate = this.manualGate;
-      this.manualGate = null;
-      this.controlState = this.driver?.isAlive() ? "agent" : "idle";
+    if (tab.manualGate) {
+      const gate = tab.manualGate;
+      tab.manualGate = null;
+      tab.controlState = "idle";
+      this.logAction(tab, {
+        kind: "takeover_cancelled",
+        summary: note?.trim() ? `已停止伙伴操作（${note.trim()}）` : "已停止当前页签的伙伴操作",
+        url: tab.url,
+        ok: true,
+        actor: "human",
+      });
       gate.resolve();
-      this.emitState();
     }
     return this.getSnapshot();
   }
@@ -646,32 +887,42 @@ export class ControlledBrowserManager {
   async requestHumanTakeover(params: BrowserTakeoverRequestParams): Promise<BrowserTakeoverOutcome> {
     const reason = normalizeTakeoverReason(params.reason);
     const reasonLabel = TAKEOVER_REASON_LABELS[reason];
-    const cleanSummary = params.summary.trim() || `请在受控浏览器中完成「${reasonLabel}」后交还伙伴继续。`;
+    const cleanSummary = params.summary.trim() || `请在内置浏览器中完成「${reasonLabel}」后交还伙伴继续。`;
 
-    this.activeRunId = params.runId;
-    this.activeAgentId = params.agentId;
-    this.activeChannelId = params.channelId;
-    this.controlState = "awaiting_human";
-    this.takeoverReason = reason;
-    this.takeoverSummary = cleanSummary;
+    const ctx: BrowserActionContext = {
+      runId: params.runId,
+      agentId: params.agentId,
+      taskId: params.taskId,
+      rootTaskId: params.rootTaskId,
+      channelId: params.channelId,
+      actor: "agent",
+    };
+    const tab = this.resolveTargetTab(params.tabId, ctx);
+    this.markAgentOperating(tab, ctx);
 
-    const driver = this.driver?.isAlive() ? this.driver : null;
-    if (driver) {
-      await driver.bringToFront({
-        mode: "awaiting_human",
-        message: `等待你接管：${reasonLabel}`,
-      }).catch(() => {});
-      await this.capturePreviewSilent(driver);
-    }
-    // Surface Keyline Browser Control HUD so user has 1-click resume button alongside the page.
-    await this.options.hostCall("browser_open_hud", {}).catch(() => {});
+    tab.controlState = "awaiting_human";
+    tab.takeoverReason = reason;
+    tab.takeoverSummary = cleanSummary;
+    this.activeTabId = tab.tabId;
 
-    this.logAction({
+    this.logAction(tab, {
       kind: "takeover_requested",
       summary: `请求人工接管（${reasonLabel}）：${cleanSummary}`,
-      url: this.url,
+      url: tab.url,
       ok: true,
       actor: "agent",
+      ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
+      ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
+    });
+
+    await this.driver.revealTab({
+      tabId: tab.tabId,
+      scopeKey: tab.owner.scopeKey,
+      taskId: params.taskId,
+      rootTaskId: params.rootTaskId,
+      agentId: params.agentId,
+      channelId: params.channelId,
+      reason,
     });
 
     const decision = await this.options.requestTakeoverApproval(
@@ -682,13 +933,13 @@ export class ControlledBrowserManager {
         runId: params.runId,
         agentId: params.agentId,
         actionKind: "browser_takeover",
-        title: `网页代办需要你接管：${reasonLabel}`,
+        title: `网页需要你接管：${reasonLabel}`,
         summary: cleanSummary,
         options: [
           {
             id: "resume",
             label: "已完成，交还伙伴继续",
-            description: "我已在浏览器中完成登录、验证码或确认操作，请伙伴继续推进",
+            description: "我已在内置浏览器完成登录、验证码或确认操作，请伙伴继续推进",
             tone: "primary",
           },
           {
@@ -699,99 +950,253 @@ export class ControlledBrowserManager {
           },
         ],
         detail: {
+          tabId: tab.tabId,
           reason,
           reasonLabel,
-          url: this.url,
-          title: this.title,
-          backend: driver?.backend ?? null,
-          backendLabel: formatBrowserBackendLabel(driver?.backend ?? null),
-          sessionId: this.sessionId,
+          url: tab.url,
+          title: tab.title,
+          taskTitle: tab.owner.taskTitle,
+          agentName: tab.owner.agentName,
         },
       },
       params.signal,
       (approval) => {
-        this.pendingApprovalId = approval.id;
+        tab.pendingApprovalId = approval.id;
         this.emitState();
       },
     );
 
-    this.pendingApprovalId = undefined;
-    this.takeoverReason = undefined;
-    this.takeoverSummary = undefined;
+    const stillExists = this.tabs.has(tab.tabId);
+    tab.pendingApprovalId = undefined;
+    tab.takeoverReason = undefined;
+    tab.takeoverSummary = undefined;
 
-    const approved = decision.status === "approved" && decision.chosenOptionId !== "cancel";
-    const stillAlive = this.driver?.isAlive() ? this.driver : null;
-    this.controlState = stillAlive ? "agent" : "idle";
-
-    if (stillAlive) {
+    const approved = decision.status === "approved" && decision.chosenOptionId !== "cancel" && stillExists;
+    if (stillExists) {
+      tab.controlState = approved ? "agent" : "idle";
       if (approved) {
-        await stillAlive.setOverlayBanner({
-          mode: "agent",
-          message: "Keyline 伙伴操作中…",
-        }).catch(() => {});
         try {
-          const snap = await stillAlive.snapshot({ maxElements: 1, maxTextChars: 200 });
-          if (snap.url) this.url = snap.url;
-          if (snap.title) this.title = snap.title;
-        } catch { /* best-effort */ }
-        await this.capturePreviewSilent(stillAlive);
-      } else {
-        await stillAlive.setOverlayBanner(null).catch(() => {});
+          const snap = await this.driver.snapshot(tab.tabId, { maxElements: 1, maxTextChars: 120 });
+          if (snap.url) tab.url = snap.url;
+          if (snap.title) tab.title = snap.title;
+        } catch { /* best-effort refresh */ }
       }
+      const actionKind: BrowserActionKind = approved ? "takeover_resumed" : "takeover_cancelled";
+      this.logAction(tab, {
+        kind: actionKind,
+        summary: approved
+          ? `已完成接管，交还伙伴继续${decision.note ? `（${decision.note}）` : ""}`
+          : `已终止当前网页操作${decision.note ? `（${decision.note}）` : ""}`,
+        url: tab.url,
+        ok: approved,
+        actor: "human",
+      });
     }
 
-    const actionKind: BrowserActionKind = approved ? "takeover_resumed" : "takeover_cancelled";
-    this.logAction({
-      kind: actionKind,
-      summary: approved
-        ? `用户已完成接管，交还伙伴继续${decision.note ? `（${decision.note}）` : ""}`
-        : `用户终止当前网页操作${decision.note ? `（${decision.note}）` : ""}`,
-      url: this.url,
-      ok: approved,
-      actor: "human",
-    });
-
     return {
+      tabId: tab.tabId,
       resumed: approved,
       cancelled: !approved,
-      currentUrl: this.url,
-      currentTitle: this.title,
+      currentUrl: tab.url,
+      currentTitle: tab.title,
       ...(decision.note ? { note: decision.note } : {}),
     };
   }
 
-  async close(actor: "agent" | "human" = "agent"): Promise<{ ok: boolean }> {
-    const gate = this.manualGate;
-    this.manualGate = null;
-    gate?.resolve();
-
-    const active = this.driver;
-    this.driver = null;
-    if (active) {
-      await active.close().catch(() => {});
+  markRunCompleted(runId: string) {
+    let changed = false;
+    for (const tab of this.tabs.values()) {
+      if (tab.owner.kind === "agent" && tab.owner.runId === runId && tab.controlState === "agent") {
+        tab.controlState = "idle";
+        tab.updatedAt = Date.now();
+        changed = true;
+      }
     }
-
-    const hadSession = Boolean(this.sessionId || active);
-    this.sessionId = null;
-    this.url = "";
-    this.title = "";
-    this.controlState = "idle";
-    this.takeoverReason = undefined;
-    this.takeoverSummary = undefined;
-    this.pendingApprovalId = undefined;
-    this.latestScreenshotBase64 = undefined;
-    this.latestScreenshotAt = undefined;
-
-    if (hadSession) {
-      this.logAction({
-        kind: "close",
-        summary: "已关闭受控浏览器会话",
-        ok: true,
-        actor,
-      });
-    } else {
+    if (changed) {
       this.emitState();
     }
+  }
+
+  private removeTabState(tabId: string) {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    const gate = tab.manualGate;
+    tab.manualGate = null;
+    gate?.resolve();
+
+    const idx = this.tabOrder.indexOf(tabId);
+    this.tabs.delete(tabId);
+    if (idx >= 0) {
+      this.tabOrder.splice(idx, 1);
+    }
+
+    if (tab.bindingKey && this.bindingActiveTab.get(tab.bindingKey) === tabId) {
+      this.bindingActiveTab.delete(tab.bindingKey);
+      // Pick another tab from the same binding if any
+      for (let i = this.tabOrder.length - 1; i >= 0; i -= 1) {
+        const candidate = this.tabs.get(this.tabOrder[i]!);
+        if (candidate?.bindingKey === tab.bindingKey) {
+          this.bindingActiveTab.set(tab.bindingKey, candidate.tabId);
+          break;
+        }
+      }
+    }
+
+    if (this.activeTabId === tabId) {
+      const nextIdx = Math.min(idx >= 0 ? idx : 0, this.tabOrder.length - 1);
+      this.activeTabId = nextIdx >= 0 ? (this.tabOrder[nextIdx] ?? null) : null;
+    }
+  }
+
+  async closeTab(params?: { tabId?: string; context?: BrowserActionContext }): Promise<{ ok: boolean; closedTabId: string | null }> {
+    const actor = params?.context?.actor ?? "agent";
+    let tab: InternalBrowserTab;
+    try {
+      tab = this.resolveTargetTab(params?.tabId, params?.context);
+    } catch (err) {
+      if (!params?.tabId) {
+        return { ok: true, closedTabId: null };
+      }
+      throw err;
+    }
+
+    const tabId = tab.tabId;
+    const pendingApprovalId = tab.pendingApprovalId;
+    this.removeTabState(tabId);
+    await this.driver.closeTab(tabId).catch(() => {});
+
+    if (pendingApprovalId && this.options.resolveApproval) {
+      await Promise.resolve(
+        this.options.resolveApproval(pendingApprovalId, "rejected", "页签已关闭", "cancel"),
+      ).catch(() => {});
+    }
+
+    this.emitState();
+    void actor;
+    return { ok: true, closedTabId: tabId };
+  }
+
+  async closeScopeTabs(scopeKey: string): Promise<BrowserWorkspaceSnapshot> {
+    const targets: string[] = [];
+    for (const tabId of this.tabOrder) {
+      const tab = this.tabs.get(tabId);
+      if (tab?.owner.scopeKey === scopeKey) {
+        targets.push(tabId);
+      }
+    }
+    for (const tabId of targets) {
+      await this.closeTab({ tabId, context: { actor: "human" } });
+    }
+    return this.getSnapshot();
+  }
+
+  async closeAll(): Promise<{ ok: boolean }> {
+    const ids = [...this.tabOrder];
+    for (const tabId of ids) {
+      const tab = this.tabs.get(tabId);
+      if (tab?.pendingApprovalId && this.options.resolveApproval) {
+        await Promise.resolve(
+          this.options.resolveApproval(tab.pendingApprovalId, "rejected", "浏览器已关闭", "cancel"),
+        ).catch(() => {});
+      }
+      this.removeTabState(tabId);
+    }
+    await this.driver.closeAllTabs().catch(() => {});
+    this.emitState();
     return { ok: true };
+  }
+
+  async handleNativeEvent(event: BrowserNativeEvent): Promise<void> {
+    if (!event || typeof event !== "object") return;
+
+    if (event.type === "meta") {
+      const tab = this.tabs.get(event.tabId);
+      if (!tab) return;
+      let changed = false;
+      if (typeof event.url === "string" && event.url && event.url !== tab.url) {
+        tab.url = event.url;
+        changed = true;
+      }
+      if (typeof event.title === "string" && event.title !== tab.title) {
+        tab.title = event.title;
+        changed = true;
+      }
+      if (typeof event.isLoading === "boolean" && event.isLoading !== tab.isLoading) {
+        tab.isLoading = event.isLoading;
+        changed = true;
+      }
+      if (typeof event.progress === "number" && Math.abs(event.progress - tab.progress) >= 0.05) {
+        tab.progress = Math.max(0, Math.min(1, event.progress));
+        changed = true;
+      }
+      if (typeof event.canGoBack === "boolean" && event.canGoBack !== tab.canGoBack) {
+        tab.canGoBack = event.canGoBack;
+        changed = true;
+      }
+      if (typeof event.canGoForward === "boolean" && event.canGoForward !== tab.canGoForward) {
+        tab.canGoForward = event.canGoForward;
+        changed = true;
+      }
+      if (changed) {
+        tab.updatedAt = Date.now();
+        this.emitState();
+      }
+      return;
+    }
+
+    if (event.type === "user_interact") {
+      const tab = this.tabs.get(event.tabId);
+      if (!tab) return;
+      if (tab.owner.kind === "agent" && tab.controlState === "agent") {
+        this.pauseTabForHuman(tab, true);
+      }
+      return;
+    }
+
+    if (event.type === "new_tab") {
+      let safeUrl: string;
+      try {
+        safeUrl = assertSafeHttpUrl(event.url, false);
+      } catch {
+        return;
+      }
+      const parent = this.tabs.get(event.parentTabId);
+      const tabId = `tab_${randomUUID().slice(0, 8)}`;
+      const now = Date.now();
+      const owner: BrowserTabOwner = parent
+        ? { ...parent.owner }
+        : { kind: "user" };
+      const tab: InternalBrowserTab = {
+        tabId,
+        url: safeUrl,
+        title: "",
+        isLoading: true,
+        progress: 0.1,
+        canGoBack: false,
+        canGoForward: false,
+        owner,
+        bindingKey: parent?.bindingKey,
+        controlState: parent?.controlState === "agent" ? "agent" : "idle",
+        manualGate: null,
+        actions: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.tabs.set(tabId, tab);
+      this.insertTabIntoOrder(tab, parent?.tabId);
+      if (!parent || parent.owner.kind === "user" || this.activeTabId === parent.tabId) {
+        this.activeTabId = tabId;
+      }
+      if (tab.bindingKey) {
+        this.bindingActiveTab.set(tab.bindingKey, tabId);
+      }
+      this.emitState();
+      try {
+        await this.driver.createTab(tabId, safeUrl, { waitForSettle: false });
+      } catch {
+        this.removeTabState(tabId);
+        this.emitState();
+      }
+    }
   }
 }

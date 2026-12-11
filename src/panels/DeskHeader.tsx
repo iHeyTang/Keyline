@@ -3,6 +3,10 @@ import { createPortal } from "react-dom";
 
 const DeskHeaderSlotContext = createContext<HTMLElement | null>(null);
 
+export function useDeskHeaderSlot(): HTMLElement | null {
+  return useContext(DeskHeaderSlotContext);
+}
+
 export function DeskHeaderProvider({
   slot,
   children,

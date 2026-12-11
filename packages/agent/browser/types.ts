@@ -1,10 +1,3 @@
-import type { BrowserBackendKind } from "../protocol.ts";
-
-export interface BrowserOverlayBanner {
-  mode: "agent" | "awaiting_human" | "human";
-  message: string;
-}
-
 export interface BrowserPageElement {
   ref: string;
   tag: string;
@@ -65,37 +58,78 @@ export interface BrowserScreenshotResult {
   height?: number;
 }
 
-export type BrowserNavigateAction = "url" | "back" | "forward" | "reload";
+export type BrowserNavigateAction = "url" | "back" | "forward" | "reload" | "stop";
 
 export interface BrowserPageLocation {
   url: string;
   title: string;
 }
 
-export interface ControlledBrowserDriver {
-  readonly backend: BrowserBackendKind;
-  isAlive(): boolean;
-  open(url: string, opts?: { visible?: boolean }): Promise<BrowserPageLocation>;
-  navigate(action: BrowserNavigateAction, url?: string): Promise<BrowserPageLocation>;
-  snapshot(opts?: { maxElements?: number; maxTextChars?: number }): Promise<BrowserPageSnapshot>;
-  click(target: BrowserClickTarget): Promise<BrowserClickResult>;
-  type(target: BrowserTypeTarget): Promise<BrowserTypeResult>;
-  scroll(direction: BrowserScrollDirection, amountPx?: number): Promise<BrowserScrollResult>;
-  screenshot(): Promise<BrowserScreenshotResult>;
-  bringToFront(banner?: BrowserOverlayBanner): Promise<void>;
-  setOverlayBanner(banner: BrowserOverlayBanner | null): Promise<void>;
-  close(): Promise<void>;
+export interface BrowserTabRevealPayload {
+  tabId: string;
+  scopeKey?: string;
+  taskId?: string;
+  rootTaskId?: string;
+  agentId?: string;
+  channelId?: string;
+  reason?: string;
 }
+
+export type BrowserNativeEvent =
+  | {
+      type: "meta";
+      tabId: string;
+      url?: string;
+      title?: string;
+      isLoading?: boolean;
+      progress?: number;
+      canGoBack?: boolean;
+      canGoForward?: boolean;
+    }
+  | {
+      type: "new_tab";
+      parentTabId: string;
+      url: string;
+    }
+  | {
+      type: "user_interact";
+      tabId: string;
+    };
+
+export interface EmbeddedBrowserDriver {
+  createTab(tabId: string, url: string, opts?: { waitForSettle?: boolean }): Promise<BrowserPageLocation>;
+  navigate(
+    tabId: string,
+    action: BrowserNavigateAction,
+    url?: string,
+    opts?: { waitForSettle?: boolean },
+  ): Promise<BrowserPageLocation>;
+  snapshot(tabId: string, opts?: { maxElements?: number; maxTextChars?: number }): Promise<BrowserPageSnapshot>;
+  click(tabId: string, target: BrowserClickTarget): Promise<BrowserClickResult>;
+  type(tabId: string, target: BrowserTypeTarget): Promise<BrowserTypeResult>;
+  scroll(tabId: string, direction: BrowserScrollDirection, amountPx?: number): Promise<BrowserScrollResult>;
+  screenshot(tabId: string): Promise<BrowserScreenshotResult>;
+  closeTab(tabId: string): Promise<void>;
+  closeAllTabs(): Promise<void>;
+  revealTab(payload: BrowserTabRevealPayload): Promise<void>;
+}
+
+const LOCAL_HOST_PORT_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i;
 
 export function assertSafeHttpUrl(rawUrl: string, allowAboutBlank = false): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
+    if (allowAboutBlank) return "about:blank";
     throw new Error("请输入有效的网页地址（以 http:// 或 https:// 开头）。");
   }
   if (allowAboutBlank && trimmed === "about:blank") {
     return trimmed;
   }
-  const normalized = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const normalized = LOCAL_HOST_PORT_RE.test(trimmed)
+    ? `http://${trimmed}`
+    : /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
   let parsed: URL;
   try {
     parsed = new URL(normalized);
@@ -103,7 +137,29 @@ export function assertSafeHttpUrl(rawUrl: string, allowAboutBlank = false): stri
     throw new Error(`无效的网页地址：${trimmed}`);
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`出于安全限制，受控浏览器仅支持 http:// 与 https:// 协议（收到 ${parsed.protocol}）。`);
+    throw new Error(`出于安全限制，Keyline 内置浏览器仅支持 http:// 与 https:// 协议（收到 ${parsed.protocol}）。`);
   }
   return parsed.toString();
+}
+
+export function normalizeUserAddressInput(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed || trimmed === "about:blank") return "about:blank";
+  if (LOCAL_HOST_PORT_RE.test(trimmed)) {
+    return assertSafeHttpUrl(`http://${trimmed}`, false);
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    return assertSafeHttpUrl(trimmed, true);
+  }
+  // Treat obvious hostnames / IP addresses as URLs, otherwise Bing search.
+  const looksLikeHost = !/\s/.test(trimmed)
+    && (
+      /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/|$)/.test(trimmed)
+      || /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d+)?(?:\/|$)/.test(trimmed)
+    );
+  if (looksLikeHost) {
+    const scheme = /^\d{1,3}(?:\.\d{1,3}){3}/.test(trimmed) ? "http" : "https";
+    return assertSafeHttpUrl(`${scheme}://${trimmed}`, false);
+  }
+  return `https://www.bing.com/search?q=${encodeURIComponent(trimmed)}`;
 }

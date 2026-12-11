@@ -1745,7 +1745,7 @@ fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow>
     builder.build()
 }
 
-fn show_agent_workspace_window(app: &AppHandle, target: Option<Value>) -> tauri::Result<()> {
+pub(crate) fn show_agent_workspace_window(app: &AppHandle, target: Option<Value>) -> tauri::Result<()> {
     let window = match app.get_webview_window(AGENT_WORKSPACE_WINDOW_LABEL) {
         Some(window) => window,
         None => build_agent_workspace_window(app)?,
@@ -2481,14 +2481,14 @@ pub fn run() {
             records::clipboard_history_delete,
             records::clipboard_history_clear,
             records::copy_image_base64,
-            crate::browser::browser_open_hud,
-            crate::browser::browser_focus_webview
+            crate::browser::browser_viewport_sync
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Regular);
 
             let _workspace = build_agent_workspace_window(app.handle())?;
+            crate::browser::initialize(app.handle());
 
             let window = app
                 .get_webview_window("launcher")

@@ -94,8 +94,6 @@ export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
 export type LightBrainMode = "auto" | "api" | "local_cli" | "disabled";
 export type ScheduleWorkflowMode = "single" | "team_pipeline";
 
-export type BrowserBackendKind = "chrome_cdp" | "builtin_webview";
-export type BrowserBackendPreference = "auto" | BrowserBackendKind;
 export type BrowserTakeoverReason =
   | "login"
   | "captcha"
@@ -103,11 +101,19 @@ export type BrowserTakeoverReason =
   | "confirm_submit"
   | "manual_step";
 export type BrowserControlState = "idle" | "agent" | "awaiting_human" | "human";
+export type BrowserTabOwnerKind = "user" | "agent";
 
-export interface DetectedBrowserInfo {
-  id: string;
-  name: string;
-  executablePath: string;
+export interface BrowserTabOwner {
+  kind: BrowserTabOwnerKind;
+  scopeKey?: string;
+  taskId?: string;
+  rootTaskId?: string;
+  taskTitle?: string;
+  channelId?: string;
+  agentId?: string;
+  agentName?: string;
+  runId?: string;
+  groupColorIndex?: number;
 }
 
 export type BrowserActionKind =
@@ -122,10 +128,12 @@ export type BrowserActionKind =
   | "takeover_resumed"
   | "takeover_cancelled"
   | "manual_takeover"
+  | "auto_paused"
   | "close";
 
 export interface BrowserActionLogEntry {
   id: string;
+  tabId: string;
   at: number;
   kind: BrowserActionKind;
   summary: string;
@@ -133,32 +141,36 @@ export interface BrowserActionLogEntry {
   ok: boolean;
   error?: string;
   actor?: "agent" | "human";
+  agentId?: string;
+  agentName?: string;
 }
 
-export interface BrowserSessionSnapshot {
-  sessionId: string | null;
-  backend: BrowserBackendKind | null;
-  backendLabel: string;
+export interface BrowserTabSnapshot {
+  tabId: string;
   url: string;
   title: string;
+  isLoading: boolean;
+  progress: number;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  owner: BrowserTabOwner;
   controlState: BrowserControlState;
   takeoverReason?: BrowserTakeoverReason;
   takeoverSummary?: string;
   pendingApprovalId?: string;
-  latestScreenshotBase64?: string;
-  latestScreenshotAt?: number;
   actions: BrowserActionLogEntry[];
-  activeRunId?: string;
-  activeAgentId?: string;
-  activeChannelId?: string;
+  createdAt: number;
   updatedAt: number;
+  lastAgentActivityAt?: number;
 }
 
-export interface BrowserConfigState {
-  preference: BrowserBackendPreference;
-  detectedCdpBrowsers: DetectedBrowserInfo[];
-  builtinWebViewSupported: boolean;
-  recommendedBackend: BrowserBackendKind;
+export interface BrowserWorkspaceSnapshot {
+  tabs: BrowserTabSnapshot[];
+  activeTabId: string | null;
+  overallState: BrowserControlState;
+  awaitingTakeoverCount: number;
+  activeAgentTabCount: number;
+  updatedAt: number;
 }
 
 export interface DecisionOption {

@@ -21,7 +21,7 @@ import {
 import { publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
-  type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type BrowserBackendPreference,
+  type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind,
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type ExternalChannelLink, type HostToolResult,
   type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
@@ -197,6 +197,7 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "connector_list_chats",
   "connector_test",
   "external_group_set_reply_mode",
+  "browser_list_tabs",
   "browser_snapshot",
   "browser_screenshot",
 ]);
@@ -205,6 +206,7 @@ const MCP_OPEN_WORLD_TOOLS = new Set([
   "external_group_relay",
   "keyline_run_tool",
   "browser_open",
+  "browser_switch_tab",
   "browser_click",
   "browser_type",
   "browser_scroll",
@@ -1750,24 +1752,46 @@ export class LocalMcpBridge {
       tools.push(
         {
           name: "browser_open",
-          description: "Open a webpage in Keyline's controlled browser (supports isolated local Chrome/Edge CDP or Keyline Built-in WebView with automatic fallback). Returns sessionId, backend, url, and title.",
+          description: "Open a webpage inside Keyline's embedded multi-tab browser. Automatically isolates tabs per task and agent so concurrent tasks/agents never overwrite each other. Returns tabId, url, title, and isNewTab.",
           inputSchema: {
             type: "object",
             properties: {
               url: { type: "string", description: "Target HTTP(S) URL to open." },
-              backend: { type: "string", enum: ["auto", "chrome_cdp", "builtin_webview"], description: "Optional backend override; defaults to user preference ('auto')." },
-              visible: { type: "boolean", description: "Whether to show the browser window visibly (default true)." },
+              tabId: { type: "string", description: "Optional existing tabId owned by your task/agent to navigate in place." },
+              newTab: { type: "boolean", description: "Set true to open an additional tab owned by your task/agent alongside existing ones." },
             },
             required: ["url"],
             additionalProperties: false,
           },
         },
         {
-          name: "browser_snapshot",
-          description: "Read the current webpage's compact text excerpt and indexed interactive elements (ref='e1', 'e2', ... with tag, role, label, type, value, href). Call this before browser_click or browser_type.",
+          name: "browser_list_tabs",
+          description: "List all embedded browser tabs owned by your current task and agent (with tabId, url, title, isActive, controlState).",
+          inputSchema: {
+            type: "object",
+            properties: {},
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "browser_switch_tab",
+          description: "Switch your task/agent's default active browser tab to another tabId owned by you.",
           inputSchema: {
             type: "object",
             properties: {
+              tabId: { type: "string", description: "Target tabId returned by browser_open or browser_list_tabs." },
+            },
+            required: ["tabId"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "browser_snapshot",
+          description: "Read a webpage's compact text excerpt and indexed interactive elements (ref='e1', 'e2', ... with tag, role, label, type, value, href). Call this before browser_click or browser_type.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              tabId: { type: "string", description: "Optional tabId; defaults to your task/agent's active tab." },
               maxElements: { type: "integer", description: "Maximum interactive elements to index (default 80, max 200)." },
             },
             additionalProperties: false,
@@ -1775,10 +1799,11 @@ export class LocalMcpBridge {
         },
         {
           name: "browser_click",
-          description: "Click an interactive element on the active webpage by its snapshot ref (e.g. 'e12') or CSS selector.",
+          description: "Click an interactive element on your webpage tab by its snapshot ref (e.g. 'e12') or CSS selector.",
           inputSchema: {
             type: "object",
             properties: {
+              tabId: { type: "string", description: "Optional tabId; defaults to your task/agent's active tab." },
               ref: { type: "string", description: "Element ref returned by browser_snapshot (e.g. 'e12')." },
               selector: { type: "string", description: "Optional CSS selector fallback when ref is unavailable." },
             },
@@ -1791,6 +1816,7 @@ export class LocalMcpBridge {
           inputSchema: {
             type: "object",
             properties: {
+              tabId: { type: "string", description: "Optional tabId; defaults to your task/agent's active tab." },
               ref: { type: "string", description: "Element ref returned by browser_snapshot." },
               selector: { type: "string", description: "Optional CSS selector fallback." },
               text: { type: "string", description: "Text to type." },
@@ -1803,10 +1829,11 @@ export class LocalMcpBridge {
         },
         {
           name: "browser_scroll",
-          description: "Scroll the active webpage up, down, to top, or to bottom.",
+          description: "Scroll your webpage tab up, down, to top, or to bottom.",
           inputSchema: {
             type: "object",
             properties: {
+              tabId: { type: "string", description: "Optional tabId; defaults to your task/agent's active tab." },
               direction: { type: "string", enum: ["down", "up", "top", "bottom"] },
               amountPx: { type: "integer", description: "Pixels to scroll for up/down (default 640)." },
             },
@@ -1816,10 +1843,11 @@ export class LocalMcpBridge {
         },
         {
           name: "browser_navigate",
-          description: "Navigate the controlled browser to a new URL, go back/forward in history, or reload the current page.",
+          description: "Navigate your webpage tab to a new URL, go back/forward in history, or reload the current page.",
           inputSchema: {
             type: "object",
             properties: {
+              tabId: { type: "string", description: "Optional tabId; defaults to your task/agent's active tab." },
               action: { type: "string", enum: ["url", "back", "forward", "reload"] },
               url: { type: "string", description: "Required when action is 'url'." },
             },
@@ -1829,10 +1857,11 @@ export class LocalMcpBridge {
         },
         {
           name: "browser_screenshot",
-          description: "Capture a PNG screenshot of the active controlled webpage and optionally publish it as a conversation artifact so the user can view it inline.",
+          description: "Capture a PNG screenshot of your webpage tab and optionally publish it as a conversation artifact so the user can view it inline.",
           inputSchema: {
             type: "object",
             properties: {
+              tabId: { type: "string", description: "Optional tabId; defaults to your task/agent's active tab." },
               saveAsArtifact: { type: "boolean", description: "Save PNG as a Keyline conversation artifact (default true)." },
               name: { type: "string", description: "Optional PNG filename (default 'browser-screenshot.png')." },
             },
@@ -1841,10 +1870,11 @@ export class LocalMcpBridge {
         },
         {
           name: "browser_request_takeover",
-          description: "Pause web automation and invite the human user to take over in the controlled browser (for login/QR scan, CAPTCHA, payment, final submit confirmation, or manual steps). Automatically brings the browser & Keyline HUD to front and surfaces a resume decision card on Desktop & Mobile IM. Returns once the user hands control back or cancels.",
+          description: "Pause web automation on this tab and invite the human user to take over directly inside Keyline's embedded browser (for login/QR scan, CAPTCHA, payment, final submit confirmation, or manual steps). Reveals this tab inside Keyline and surfaces a resume decision card on Desktop & Mobile IM. Returns once the user hands control back or cancels.",
           inputSchema: {
             type: "object",
             properties: {
+              tabId: { type: "string", description: "Optional tabId; defaults to your task/agent's active tab." },
               reason: { type: "string", enum: ["login", "captcha", "payment", "confirm_submit", "manual_step"] },
               summary: { type: "string", description: "Clear 1-2 sentence instruction telling the user what to do before clicking '已完成，交还伙伴继续'." },
             },
@@ -1854,10 +1884,12 @@ export class LocalMcpBridge {
         },
         {
           name: "browser_close",
-          description: "Close the controlled browser session cleanly.",
+          description: "Close your task/agent's browser tab cleanly (never affects other tasks or user tabs).",
           inputSchema: {
             type: "object",
-            properties: {},
+            properties: {
+              tabId: { type: "string", description: "Optional tabId to close; defaults to your task/agent's active tab." },
+            },
             additionalProperties: false,
           },
         },
@@ -4401,85 +4433,175 @@ export class LocalMcpBridge {
       }
 
       case "browser_open": {
-        if (!this.callbacks.browser) throw new Error("当前运行时未启用受控浏览器能力。");
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
         const url = String(args.url ?? "").trim();
         if (!url) throw new Error("请提供要打开的网页地址（url）。");
-        const backend = args.backend === "auto" || args.backend === "chrome_cdp" || args.backend === "builtin_webview"
-          ? (args.backend as BrowserBackendPreference)
-          : undefined;
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         return this.callbacks.browser.open({
           url,
-          ...(backend ? { backend } : {}),
-          ...(typeof args.visible === "boolean" ? { visible: args.visible } : {}),
-          context: { runId: grant.runId, agentId: grant.agentId, channelId: grant.channelId, actor: "agent" },
+          ...(tabId ? { tabId } : {}),
+          ...(args.newTab === true ? { newTab: true } : {}),
+          context: {
+            runId: grant.runId,
+            agentId: grant.agentId,
+            taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId,
+            channelId: grant.channelId,
+            actor: "agent",
+          },
+        });
+      }
+
+      case "browser_list_tabs": {
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        return {
+          tabs: this.callbacks.browser.listTabs({
+            runId: grant.runId,
+            agentId: grant.agentId,
+            taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId,
+            channelId: grant.channelId,
+            actor: "agent",
+          }),
+        };
+      }
+
+      case "browser_switch_tab": {
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const tabId = String(args.tabId ?? "").trim();
+        if (!tabId) throw new Error("请提供要切换的页签 ID（tabId）。");
+        return this.callbacks.browser.switchTab({
+          tabId,
+          context: {
+            runId: grant.runId,
+            agentId: grant.agentId,
+            taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId,
+            channelId: grant.channelId,
+            actor: "agent",
+          },
         });
       }
 
       case "browser_snapshot": {
-        if (!this.callbacks.browser) throw new Error("当前运行时未启用受控浏览器能力。");
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const maxElements = typeof args.maxElements === "number" ? args.maxElements : undefined;
         return this.callbacks.browser.snapshot({
+          ...(tabId ? { tabId } : {}),
           ...(maxElements !== undefined ? { maxElements } : {}),
-          context: { runId: grant.runId, agentId: grant.agentId, channelId: grant.channelId, actor: "agent" },
+          context: {
+            runId: grant.runId,
+            agentId: grant.agentId,
+            taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId,
+            channelId: grant.channelId,
+            actor: "agent",
+          },
         });
       }
 
       case "browser_click": {
-        if (!this.callbacks.browser) throw new Error("当前运行时未启用受控浏览器能力。");
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : undefined;
         const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : undefined;
         if (!ref && !selector) throw new Error("请提供要点击元素的 ref（如 'e12'）或 selector。");
         return this.callbacks.browser.click({
+          ...(tabId ? { tabId } : {}),
           ...(ref ? { ref } : {}),
           ...(selector ? { selector } : {}),
-          context: { runId: grant.runId, agentId: grant.agentId, channelId: grant.channelId, actor: "agent" },
+          context: {
+            runId: grant.runId,
+            agentId: grant.agentId,
+            taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId,
+            channelId: grant.channelId,
+            actor: "agent",
+          },
         });
       }
 
       case "browser_type": {
-        if (!this.callbacks.browser) throw new Error("当前运行时未启用受控浏览器能力。");
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : undefined;
         const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : undefined;
         if (!ref && !selector) throw new Error("请提供目标输入框的 ref 或 selector。");
         const text = typeof args.text === "string" ? args.text : "";
         return this.callbacks.browser.type({
+          ...(tabId ? { tabId } : {}),
           ...(ref ? { ref } : {}),
           ...(selector ? { selector } : {}),
           text,
           ...(typeof args.clear === "boolean" ? { clear: args.clear } : {}),
           ...(typeof args.submit === "boolean" ? { submit: args.submit } : {}),
-          context: { runId: grant.runId, agentId: grant.agentId, channelId: grant.channelId, actor: "agent" },
+          context: {
+            runId: grant.runId,
+            agentId: grant.agentId,
+            taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId,
+            channelId: grant.channelId,
+            actor: "agent",
+          },
         });
       }
 
       case "browser_scroll": {
-        if (!this.callbacks.browser) throw new Error("当前运行时未启用受控浏览器能力。");
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const rawDir = String(args.direction ?? "down");
         const direction: BrowserScrollDirection = rawDir === "up" || rawDir === "top" || rawDir === "bottom" ? rawDir : "down";
         const amountPx = typeof args.amountPx === "number" ? args.amountPx : undefined;
         return this.callbacks.browser.scroll({
+          ...(tabId ? { tabId } : {}),
           direction,
           ...(amountPx !== undefined ? { amountPx } : {}),
-          context: { runId: grant.runId, agentId: grant.agentId, channelId: grant.channelId, actor: "agent" },
+          context: {
+            runId: grant.runId,
+            agentId: grant.agentId,
+            taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId,
+            channelId: grant.channelId,
+            actor: "agent",
+          },
         });
       }
 
       case "browser_navigate": {
-        if (!this.callbacks.browser) throw new Error("当前运行时未启用受控浏览器能力。");
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const rawAction = String(args.action ?? "reload");
         const action: BrowserNavigateAction = rawAction === "url" || rawAction === "back" || rawAction === "forward" ? rawAction : "reload";
         const url = typeof args.url === "string" && args.url.trim() ? args.url.trim() : undefined;
         return this.callbacks.browser.navigate({
+          ...(tabId ? { tabId } : {}),
           action,
           ...(url ? { url } : {}),
-          context: { runId: grant.runId, agentId: grant.agentId, channelId: grant.channelId, actor: "agent" },
+          context: {
+            runId: grant.runId,
+            agentId: grant.agentId,
+            taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId,
+            channelId: grant.channelId,
+            actor: "agent",
+          },
         });
       }
 
       case "browser_screenshot": {
-        if (!this.callbacks.browser) throw new Error("当前运行时未启用受控浏览器能力。");
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const shot = await this.callbacks.browser.screenshot({
-          context: { runId: grant.runId, agentId: grant.agentId, channelId: grant.channelId, actor: "agent" },
+          ...(tabId ? { tabId } : {}),
+          context: {
+            runId: grant.runId,
+            agentId: grant.agentId,
+            taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId,
+            channelId: grant.channelId,
+            actor: "agent",
+          },
         });
         const saveAsArtifact = args.saveAsArtifact !== false;
         if (saveAsArtifact) {
@@ -4491,6 +4613,7 @@ export class LocalMcpBridge {
           const artifact = this.store.putArtifact(grant.runId, safeName, "image/png", bytes);
           this.callbacks.onMatterChanged?.(grant.channelId);
           return {
+            tabId: shot.tabId,
             mimeType: shot.mimeType,
             bytes: bytes.length,
             artifact,
@@ -4498,13 +4621,15 @@ export class LocalMcpBridge {
           };
         }
         return {
+          tabId: shot.tabId,
           mimeType: shot.mimeType,
           base64: shot.base64,
         };
       }
 
       case "browser_request_takeover": {
-        if (!this.callbacks.browser) throw new Error("当前运行时未启用受控浏览器能力。");
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const rawReason = String(args.reason ?? "manual_step");
         const reason: BrowserTakeoverReason =
           rawReason === "login" || rawReason === "captcha" || rawReason === "payment" || rawReason === "confirm_submit"
@@ -4513,6 +4638,7 @@ export class LocalMcpBridge {
         const summary = String(args.summary ?? "").trim();
         if (!summary) throw new Error("请提供清晰的接管说明（summary），方便用户知道需要在网页中完成什么操作。");
         return this.callbacks.browser.requestHumanTakeover({
+          ...(tabId ? { tabId } : {}),
           reason,
           summary,
           channelId: grant.channelId,
@@ -4525,8 +4651,19 @@ export class LocalMcpBridge {
       }
 
       case "browser_close": {
-        if (!this.callbacks.browser) throw new Error("当前运行时未启用受控浏览器能力。");
-        return this.callbacks.browser.close("agent");
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        return this.callbacks.browser.closeTab({
+          ...(tabId ? { tabId } : {}),
+          context: {
+            runId: grant.runId,
+            agentId: grant.agentId,
+            taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId,
+            channelId: grant.channelId,
+            actor: "agent",
+          },
+        });
       }
 
       default:
