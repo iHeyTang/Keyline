@@ -1004,6 +1004,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "workspace_file_read",
     "agent_upsert",
     "agent_archive",
+    "agents_reorder",
     "skills_list",
     "skills_reload",
     "skills_discover_local",

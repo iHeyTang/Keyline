@@ -1409,6 +1409,18 @@ export class AgentEngine {
       }
       case "agent_archive":
         return this.store.workspace.setAgentArchived(validation(args.id, "伙伴标识", 64), Boolean(args.archived));
+      case "agents_reorder": {
+        if (!Array.isArray(args.agentIds)) {
+          throw new Error("伙伴排序列表无效。");
+        }
+        const rawIds = args.agentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const reordered = this.store.workspace.reorderAgents(rawIds, orgId);
+        this.publish(this.snapshot());
+        return reordered;
+      }
       case "channels_list": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()

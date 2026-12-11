@@ -66,6 +66,8 @@ import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsV
 import { MatterXrayView } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { applyAgentOrder } from "./partner-reorder";
+import { usePartnerListDragReorder } from "./usePartnerListDragReorder";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
@@ -721,18 +723,26 @@ export function AgentWorkspaceWindow({
     setDocSidebarVisible(true);
   }, [setDocSidebarVisible]);
 
+  const bundleSyncEpochRef = useRef(0);
+  const partnerReorderSeqRef = useRef(0);
+
   const loadBundle = useCallback(async (targetChannel?: string, targetOrgId?: string) => {
     const cid = targetChannel ?? channelId;
+    const epoch = ++bundleSyncEpochRef.current;
     try {
       const next = await workspaceRpc<WorkspaceBundle>("channel_workspace_bundle", {
         channelId: cid,
         ...(targetOrgId ? { orgId: targetOrgId } : {}),
       });
-      setBundle(next);
-      setError("");
+      if (epoch === bundleSyncEpochRef.current) {
+        setBundle(next);
+        setError("");
+      }
       return next;
     } catch (failure) {
-      setError(errorText(failure));
+      if (epoch === bundleSyncEpochRef.current) {
+        setError(errorText(failure));
+      }
       return null;
     }
   }, [channelId]);
@@ -2734,6 +2744,50 @@ export function AgentWorkspaceWindow({
     ));
   }, [bundle?.agents, normalizedQuery, externalChannelsByAgentId]);
 
+  const directChatAgentIds = useMemo(
+    () => directChatAgents.map((a) => a.id),
+    [directChatAgents],
+  );
+  const canReorderPartners = !normalizedQuery && directChatAgents.length > 1;
+
+  const handleReorderPartners = useCallback((nextIds: string[]) => {
+    const seq = ++partnerReorderSeqRef.current;
+    bundleSyncEpochRef.current += 1;
+    setBundle((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        agents: applyAgentOrder(prev.agents, nextIds),
+      };
+    });
+    void workspaceRpc<AgentProfile[]>("agents_reorder", {
+      agentIds: nextIds,
+      ...(activeOrgId ? { orgId: activeOrgId } : {}),
+    })
+      .then((reordered) => {
+        if (seq !== partnerReorderSeqRef.current) return;
+        setBundle((prev) => {
+          if (!prev) return prev;
+          const archived = prev.agents.filter((a) => a.archived);
+          return {
+            ...prev,
+            agents: [...reordered, ...archived],
+          };
+        });
+      })
+      .catch((failure) => {
+        if (seq !== partnerReorderSeqRef.current) return;
+        setError(errorText(failure));
+        void loadBundle();
+      });
+  }, [activeOrgId, loadBundle]);
+
+  const partnerDrag = usePartnerListDragReorder({
+    orderedIds: directChatAgentIds,
+    enabled: canReorderPartners,
+    onReorder: handleReorderPartners,
+  });
+
   const unassignedExternalChannels = useMemo(() => {
     const visibleAgentIds = new Set(directChatAgents.map((a) => a.id));
     return externalChannels.filter((ch) => !ch.primaryAgentId || !visibleAgentIds.has(ch.primaryAgentId));
@@ -3906,153 +3960,174 @@ export function AgentWorkspaceWindow({
                     {directChatAgents.length === 0 ? (
                       <div className="pp-empty-note" style={{ padding: "12px 8px" }}>未找到匹配的伙伴</div>
                     ) : (
-                      directChatAgents.map((ag) => {
-                        const isDirectSelected = isExpertDirectSelected(currentChannel, ag.id);
-                        const busyCount = bundle?.activeRunCounts.byAgent[ag.id] ?? 0;
-                        const p = providersById.get(ag.runtimeProviderId);
-                        const dotState: "busy" | "ready" | "offline" = busyCount > 0 ? "busy" : p?.available ? "ready" : "offline";
-                        const agentExts = externalChannelsByAgentId.get(ag.id) ?? [];
-                        const hasSelectedExt = agentExts.some((ch) => !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id));
-                        const userCollapsePref = collapsedExtPartners[ag.id];
-                        const isExtExpanded = agentExts.length > 0 && (
-                          hasSelectedExt
-                          || Boolean(normalizedQuery)
-                          || (userCollapsePref === undefined ? agentExts.length <= 5 : !userCollapsePref)
-                        );
-                        const extPlatSummary = agentExts.length > 0
-                          ? [...new Set(agentExts.map((ch) =>
-                              formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id)).platformLabel,
-                            ))].join(" / ")
-                          : "";
-                        const directCh = findCanonicalDirectChannel(bundle?.channels ?? [], ag.id);
-                        const directPendingCount = directCh ? (pendingChatApprovalsByChannel.get(directCh.id) ?? 0) : 0;
-                        const collapsedExtPendingCount = !isExtExpanded
-                          ? agentExts.reduce((sum, ch) => sum + (pendingChatApprovalsByChannel.get(ch.id) ?? 0), 0)
-                          : 0;
-                        const rowPendingCount = directPendingCount + collapsedExtPendingCount;
-                        return (
-                          <div key={ag.id} className="pp-partner-tree-item">
+                      <div
+                        ref={partnerDrag.listRef}
+                        className="pp-partner-list"
+                        data-reorderable={canReorderPartners || undefined}
+                        data-dragging={partnerDrag.isDragging || undefined}
+                      >
+                        {directChatAgents.map((ag, agIndex) => {
+                          const isDirectSelected = isExpertDirectSelected(currentChannel, ag.id);
+                          const isDraggingSelf = partnerDrag.draggingAgentId === ag.id;
+                          const busyCount = bundle?.activeRunCounts.byAgent[ag.id] ?? 0;
+                          const p = providersById.get(ag.runtimeProviderId);
+                          const dotState: "busy" | "ready" | "offline" = busyCount > 0 ? "busy" : p?.available ? "ready" : "offline";
+                          const agentExts = externalChannelsByAgentId.get(ag.id) ?? [];
+                          const hasSelectedExt = agentExts.some((ch) => !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id));
+                          const userCollapsePref = collapsedExtPartners[ag.id];
+                          const isExtExpanded = agentExts.length > 0 && (
+                            hasSelectedExt
+                            || Boolean(normalizedQuery)
+                            || (userCollapsePref === undefined ? agentExts.length <= 5 : !userCollapsePref)
+                          );
+                          const extPlatSummary = agentExts.length > 0
+                            ? [...new Set(agentExts.map((ch) =>
+                                formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id)).platformLabel,
+                              ))].join(" / ")
+                            : "";
+                          const directCh = findCanonicalDirectChannel(bundle?.channels ?? [], ag.id);
+                          const directPendingCount = directCh ? (pendingChatApprovalsByChannel.get(directCh.id) ?? 0) : 0;
+                          const collapsedExtPendingCount = !isExtExpanded
+                            ? agentExts.reduce((sum, ch) => sum + (pendingChatApprovalsByChannel.get(ch.id) ?? 0), 0)
+                            : 0;
+                          const rowPendingCount = directPendingCount + collapsedExtPendingCount;
+                          return (
                             <div
-                              className="pp-conv-row-wrap"
-                              data-has-ext-toggle={agentExts.length > 0 ? (isExtExpanded ? "expanded" : "collapsed") : undefined}
+                              key={ag.id}
+                              ref={(node) => partnerDrag.setItemRef(ag.id, node)}
+                              className="pp-partner-tree-item"
+                              data-dragging={isDraggingSelf || undefined}
+                              style={partnerDrag.getItemDragStyle(ag.id, agIndex)}
                             >
-                              <button
-                                type="button"
-                                className="pp-conv-row"
-                                aria-current={isDirectSelected ? "true" : undefined}
-                                onClick={() => {
-                                  void ensureDirectChannel(ag);
-                                }}
+                              <div
+                                className="pp-conv-row-wrap"
+                                data-has-ext-toggle={agentExts.length > 0 ? (isExtExpanded ? "expanded" : "collapsed") : undefined}
                               >
-                                <PartnerAvatar
-                                  agent={ag}
-                                  size="sm"
-                                  animated={busyCount > 0}
-                                  scene={rowPendingCount > 0 ? "waiting" : busyCount > 0 ? "tooling" : "idle"}
-                                  dotState={dotState}
-                                />
-                                <span className="pp-conv-copy">
-                                  <span className="pp-conv-top">
-                                    <span className="pp-conv-name">{ag.name}</span>
-                                    {rowPendingCount > 0 && (
-                                      <span
-                                        className="pp-conv-approval-pill"
-                                        title={`${rowPendingCount} 项待审批`}
-                                      >
-                                        {rowPendingCount} 待批
-                                      </span>
-                                    )}
-                                  </span>
-                                  <span className="pp-conv-sub">
-                                    {ag.description || ag.roleTitle || "伙伴"}
-                                  </span>
-                                </span>
-                              </button>
-                              {agentExts.length > 0 && (
-                                <Tooltip
-                                  className="pp-partner-ext-toggle-anchor"
-                                  content={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的 ${agentExts.length} 个${extPlatSummary}会话`}
-                                  placement="down"
-                                  renderAnchor={(props) => (
-                                    <button
-                                      {...props}
-                                      type="button"
-                                      className="pp-partner-ext-toggle"
-                                      data-expanded={isExtExpanded || undefined}
-                                      aria-label={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的外部会话`}
-                                      aria-expanded={isExtExpanded}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setCollapsedExtPartners((prev) => ({
-                                          ...prev,
-                                          [ag.id]: isExtExpanded,
-                                        }));
-                                      }}
-                                    >
-                                      {!isExtExpanded && (
-                                        <span className="pp-partner-ext-count">{agentExts.length}</span>
-                                      )}
-                                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                        <path d="m3.5 4.5 2.5 2.75 2.5-2.75" />
-                                      </svg>
-                                    </button>
-                                  )}
-                                />
-                              )}
-                            </div>
-
-                            {isExtExpanded && (
-                              <div className="pp-partner-ext-list" role="group" aria-label={`${ag.name} 的外部平台对话`}>
-                                {agentExts.map((ch) => {
-                                  const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
-                                  const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
-                                  const extPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
-                                  return (
-                                    <button
-                                      key={ch.id}
-                                      type="button"
-                                      className="pp-partner-ext-row"
-                                      aria-current={isSelected ? "true" : undefined}
-                                      title={extInfo.tooltip}
-                                      onClick={() => {
-                                        setPartnerConfigMode(null);
-                                        setChannelId(ch.id);
-                                      }}
-                                    >
-                                      <span
-                                        className="pp-partner-ext-icon"
-                                        data-platform={extInfo.platformKey}
-                                        data-scope={extInfo.scopeKind}
-                                        aria-hidden="true"
-                                      >
-                                        <ExternalPlatformIcon
-                                          platformKey={extInfo.platformKey}
-                                          scopeKind={extInfo.scopeKind}
-                                          size={14}
-                                        />
-                                      </span>
-                                      <span className="pp-partner-ext-title">{extInfo.cleanTitle}</span>
-                                      {extPendingCount > 0 ? (
-                                        <span className="pp-conv-approval-pill" title={`${extPendingCount} 项待审批`}>
-                                          {extPendingCount} 待批
-                                        </span>
-                                      ) : (
+                                <button
+                                  type="button"
+                                  className="pp-conv-row"
+                                  aria-current={isDirectSelected ? "true" : undefined}
+                                  draggable={false}
+                                  onDragStart={(e) => {
+                                    if (canReorderPartners) e.preventDefault();
+                                  }}
+                                  onPointerDown={(e) => partnerDrag.handleRowPointerDown(ag.id, e)}
+                                  onKeyDown={(e) => partnerDrag.handleRowKeyDown(ag.id, e)}
+                                  onClick={() => {
+                                    if (partnerDrag.consumeSuppressedClick()) return;
+                                    void ensureDirectChannel(ag);
+                                  }}
+                                >
+                                  <PartnerAvatar
+                                    agent={ag}
+                                    size="sm"
+                                    animated={busyCount > 0}
+                                    scene={rowPendingCount > 0 ? "waiting" : busyCount > 0 ? "tooling" : "idle"}
+                                    dotState={dotState}
+                                  />
+                                  <span className="pp-conv-copy">
+                                    <span className="pp-conv-top">
+                                      <span className="pp-conv-name">{ag.name}</span>
+                                      {rowPendingCount > 0 && (
                                         <span
-                                          className="pp-conv-scope-tag"
+                                          className="pp-conv-approval-pill"
+                                          title={`${rowPendingCount} 项待审批`}
+                                        >
+                                          {rowPendingCount} 待批
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="pp-conv-sub">
+                                      {ag.description || ag.roleTitle || "伙伴"}
+                                    </span>
+                                  </span>
+                                </button>
+                                {agentExts.length > 0 && (
+                                  <Tooltip
+                                    className="pp-partner-ext-toggle-anchor"
+                                    content={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的 ${agentExts.length} 个${extPlatSummary}会话`}
+                                    placement="down"
+                                    renderAnchor={(props) => (
+                                      <button
+                                        {...props}
+                                        type="button"
+                                        className="pp-partner-ext-toggle"
+                                        data-expanded={isExtExpanded || undefined}
+                                        aria-label={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的外部会话`}
+                                        aria-expanded={isExtExpanded}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setCollapsedExtPartners((prev) => ({
+                                            ...prev,
+                                            [ag.id]: isExtExpanded,
+                                          }));
+                                        }}
+                                      >
+                                        {!isExtExpanded && (
+                                          <span className="pp-partner-ext-count">{agentExts.length}</span>
+                                        )}
+                                        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                          <path d="m3.5 4.5 2.5 2.75 2.5-2.75" />
+                                        </svg>
+                                      </button>
+                                    )}
+                                  />
+                                )}
+                              </div>
+
+                              {isExtExpanded && (
+                                <div className="pp-partner-ext-list" role="group" aria-label={`${ag.name} 的外部平台对话`}>
+                                  {agentExts.map((ch) => {
+                                    const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
+                                    const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
+                                    const extPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
+                                    return (
+                                      <button
+                                        key={ch.id}
+                                        type="button"
+                                        className="pp-partner-ext-row"
+                                        aria-current={isSelected ? "true" : undefined}
+                                        title={extInfo.tooltip}
+                                        onClick={() => {
+                                          setPartnerConfigMode(null);
+                                          setChannelId(ch.id);
+                                        }}
+                                      >
+                                        <span
+                                          className="pp-partner-ext-icon"
                                           data-platform={extInfo.platformKey}
                                           data-scope={extInfo.scopeKind}
+                                          aria-hidden="true"
                                         >
-                                          {extInfo.channelScopeLabel}
+                                          <ExternalPlatformIcon
+                                            platformKey={extInfo.platformKey}
+                                            scopeKind={extInfo.scopeKind}
+                                            size={14}
+                                          />
                                         </span>
-                                      )}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })
+                                        <span className="pp-partner-ext-title">{extInfo.cleanTitle}</span>
+                                        {extPendingCount > 0 ? (
+                                          <span className="pp-conv-approval-pill" title={`${extPendingCount} 项待审批`}>
+                                            {extPendingCount} 待批
+                                          </span>
+                                        ) : (
+                                          <span
+                                            className="pp-conv-scope-tag"
+                                            data-platform={extInfo.platformKey}
+                                            data-scope={extInfo.scopeKind}
+                                          >
+                                            {extInfo.channelScopeLabel}
+                                          </span>
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
 

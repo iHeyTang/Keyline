@@ -415,6 +415,7 @@ type AgentRow = {
   memory_mode: AgentMemoryMode;
   execution_safety_mode?: ExecutionSafetyMode | null;
   max_concurrency: number; is_secretary?: number; monthly_budget_usd?: number | null;
+  sort_order?: number | null;
   is_builtin: number; archived: number; created_at: number; updated_at: number;
 };
 
@@ -538,6 +539,7 @@ function agentFromRow(row: AgentRow): AgentProfile {
     maxConcurrency: row.max_concurrency,
     ...(row.is_secretary ? { isSecretary: true } : {}),
     ...(typeof row.monthly_budget_usd === "number" ? { monthlyBudgetUsd: row.monthly_budget_usd } : {}),
+    ...(typeof row.sort_order === "number" ? { sortOrder: row.sort_order } : {}),
     isBuiltin: Boolean(row.is_builtin),
     archived: Boolean(row.archived),
     createdAt: row.created_at,
@@ -913,6 +915,7 @@ export class WorkspaceStore {
         execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'
           CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'auto_approve', 'full_auto')),
         max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
+        sort_order INTEGER,
         is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
         created_at INTEGER NOT NULL,
@@ -1315,6 +1318,9 @@ export class WorkspaceStore {
     if (!agentSafetyCols.some(({ name }) => name === "execution_safety_mode")) {
       this.db.exec("ALTER TABLE agents ADD COLUMN execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'");
     }
+    if (!agentSafetyCols.some(({ name }) => name === "sort_order")) {
+      this.db.exec("ALTER TABLE agents ADD COLUMN sort_order INTEGER");
+    }
   }
 
   /**
@@ -1436,13 +1442,14 @@ export class WorkspaceStore {
               context_rules_json TEXT NOT NULL DEFAULT '{}',
               is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1)),
               monthly_budget_usd REAL,
+              sort_order INTEGER,
               org_id TEXT
             ) STRICT;
             INSERT INTO agents_v12 (
               id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json,
               system_prompt, default_cwd, workspace_policy, skill_ids_json, extension_ids_json,
               mcp_policy_json, memory_mode, execution_safety_mode, max_concurrency, is_builtin, archived, created_at, updated_at,
-              role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd, org_id
+              role_title, reports_to_agent_id, context_rules_json, is_secretary, monthly_budget_usd, sort_order, org_id
             )
             SELECT
               id, slug, name, description, avatar_json,
@@ -1457,6 +1464,7 @@ export class WorkspaceStore {
               ${has("context_rules_json") ? "COALESCE(context_rules_json, '{}')" : "'{}'"},
               ${has("is_secretary") ? "COALESCE(is_secretary, 0)" : "0"},
               ${has("monthly_budget_usd") ? "monthly_budget_usd" : "NULL"},
+              ${has("sort_order") ? "sort_order" : "NULL"},
               ${has("org_id") ? "org_id" : "NULL"}
             FROM agents;
             DROP TABLE agents;
@@ -2247,9 +2255,84 @@ export class WorkspaceStore {
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const rows = this.db.prepare(`SELECT * FROM agents
       ${where}
-      ORDER BY (id = ?) DESC, is_secretary DESC, is_builtin DESC, created_at ASC`)
+      ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, (id = ?) DESC, is_secretary DESC, is_builtin DESC, created_at ASC`)
       .all(...params, DEFAULT_AGENT_ID) as unknown as AgentRow[];
     return rows.map(agentFromRow);
+  }
+
+  reorderAgents(agentIds: string[], orgId?: string, at = Date.now()): AgentProfile[] {
+    if (!Array.isArray(agentIds)) throw new Error("伙伴排序列表无效。");
+    const dedupedIds: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of agentIds) {
+      if (typeof raw !== "string" || !raw.trim()) continue;
+      const cleanId = assertId(raw, "伙伴标识");
+      if (seen.has(cleanId)) continue;
+      seen.add(cleanId);
+      dedupedIds.push(cleanId);
+    }
+
+    let effectiveOrgId = orgId ? assertId(orgId, "组织标识") : undefined;
+    if (!effectiveOrgId && dedupedIds.length > 0) {
+      for (const id of dedupedIds) {
+        const found = this.findAgent(id);
+        if (found?.orgId) {
+          effectiveOrgId = found.orgId;
+          break;
+        }
+      }
+    }
+
+    const scopedAll = effectiveOrgId
+      ? this.listAgents(true, effectiveOrgId)
+      : (this.db.prepare(`SELECT * FROM agents
+          WHERE org_id IS NULL
+          ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, (id = ?) DESC, is_secretary DESC, is_builtin DESC, created_at ASC`)
+          .all(DEFAULT_AGENT_ID) as unknown as AgentRow[]).map(agentFromRow);
+
+    if (scopedAll.length === 0) return [];
+
+    const activeAgents = scopedAll.filter((agent) => !agent.archived);
+    const archivedAgents = scopedAll.filter((agent) => agent.archived);
+    const activeById = new Map(activeAgents.map((agent) => [agent.id, agent]));
+
+    const orderedActiveIds: string[] = [];
+    const placed = new Set<string>();
+    for (const id of dedupedIds) {
+      if (activeById.has(id) && !placed.has(id)) {
+        orderedActiveIds.push(id);
+        placed.add(id);
+      }
+    }
+    for (const agent of activeAgents) {
+      if (!placed.has(agent.id)) {
+        orderedActiveIds.push(agent.id);
+        placed.add(agent.id);
+      }
+    }
+
+    const orderedAllIds = [...orderedActiveIds, ...archivedAgents.map((agent) => agent.id)];
+    this.db.exec("SAVEPOINT agents_reorder");
+    try {
+      const updateStmt = this.db.prepare(
+        "UPDATE agents SET sort_order = ?, updated_at = ? WHERE id = ? AND (sort_order IS NULL OR sort_order != ?)",
+      );
+      for (let i = 0; i < orderedAllIds.length; i += 1) {
+        const id = orderedAllIds[i]!;
+        updateStmt.run(i, at, id, i);
+      }
+      this.db.exec("RELEASE SAVEPOINT agents_reorder");
+    } catch (error) {
+      this.db.exec("ROLLBACK TO SAVEPOINT agents_reorder; RELEASE SAVEPOINT agents_reorder;");
+      throw error;
+    }
+
+    return effectiveOrgId
+      ? this.listAgents(false, effectiveOrgId)
+      : (this.db.prepare(`SELECT * FROM agents
+          WHERE archived = 0 AND org_id IS NULL
+          ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, (id = ?) DESC, is_secretary DESC, is_builtin DESC, created_at ASC`)
+          .all(DEFAULT_AGENT_ID) as unknown as AgentRow[]).map(agentFromRow);
   }
 
   findAgent(id: string): AgentProfile | undefined {
@@ -2310,12 +2393,13 @@ export class WorkspaceStore {
     const name = assertText(input.name, "伙伴名称", 120);
     const description = assertText(input.description ?? "", "伙伴简介", 1_024, true);
     const existingRow = this.db.prepare(
-      "SELECT org_id, slug, role_title, reports_to_agent_id, avatar_json, runtime_provider_id, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, execution_safety_mode, is_secretary, monthly_budget_usd FROM agents WHERE id = ?",
+      "SELECT org_id, slug, role_title, reports_to_agent_id, avatar_json, runtime_provider_id, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, execution_safety_mode, is_secretary, monthly_budget_usd, sort_order FROM agents WHERE id = ?",
     )
       .get(id) as {
         org_id?: string | null; slug?: string; role_title?: string | null; reports_to_agent_id?: string | null;
         avatar_json?: string; runtime_provider_id?: string; skill_ids_json?: string; extension_ids_json?: string; mcp_policy_json?: string;
         context_rules_json?: string | null; execution_safety_mode?: ExecutionSafetyMode | null; is_secretary?: number; monthly_budget_usd?: number | null;
+        sort_order?: number | null;
       } | undefined;
     const rawProviderId = input.runtimeProviderId !== undefined
       ? input.runtimeProviderId.trim()
@@ -2437,6 +2521,20 @@ export class WorkspaceStore {
       ? (typeof input.monthlyBudgetUsd === "number" && Number.isFinite(input.monthlyBudgetUsd) && input.monthlyBudgetUsd >= 0 ? input.monthlyBudgetUsd : null)
       : (existingRow?.monthly_budget_usd ?? null);
 
+    let finalSortOrder: number | null;
+    if (input.sortOrder !== undefined) {
+      finalSortOrder = typeof input.sortOrder === "number" && Number.isSafeInteger(input.sortOrder)
+        ? Math.max(0, Math.min(100_000, input.sortOrder))
+        : null;
+    } else if (existingRow) {
+      finalSortOrder = typeof existingRow.sort_order === "number" ? existingRow.sort_order : null;
+    } else {
+      const maxRow = finalOrgId
+        ? this.db.prepare("SELECT MAX(sort_order) AS maxOrder FROM agents WHERE org_id = ?").get(finalOrgId) as { maxOrder: number | null } | undefined
+        : this.db.prepare("SELECT MAX(sort_order) AS maxOrder FROM agents WHERE org_id IS NULL").get() as { maxOrder: number | null } | undefined;
+      finalSortOrder = typeof maxRow?.maxOrder === "number" ? maxRow.maxOrder + 1 : null;
+    }
+
     if (finalIsSecretary === 1) {
       this.db.prepare(
         "UPDATE agents SET is_secretary = 0 WHERE id != ? AND is_secretary = 1 AND COALESCE(org_id, '') = COALESCE(?, '')",
@@ -2446,8 +2544,8 @@ export class WorkspaceStore {
     this.db.prepare(`INSERT INTO agents
       (id, org_id, slug, name, role_title, reports_to_agent_id, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
        default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, memory_mode, execution_safety_mode,
-       max_concurrency, is_secretary, monthly_budget_usd, is_builtin, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+       max_concurrency, is_secretary, monthly_budget_usd, sort_order, is_builtin, archived, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         org_id = COALESCE(excluded.org_id, agents.org_id),
         slug = excluded.slug, name = excluded.name, role_title = excluded.role_title,
@@ -2460,10 +2558,11 @@ export class WorkspaceStore {
         memory_mode = excluded.memory_mode, execution_safety_mode = excluded.execution_safety_mode,
         max_concurrency = excluded.max_concurrency,
         is_secretary = excluded.is_secretary, monthly_budget_usd = excluded.monthly_budget_usd,
+        sort_order = excluded.sort_order,
         updated_at = excluded.updated_at`)
       .run(id, finalOrgId, slug, name, finalRoleTitle, finalReportsTo, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
         systemPrompt, defaultCwd, workspacePolicy, JSON.stringify(skillIds), JSON.stringify(extensionIds),
-        JSON.stringify(mcpPolicy), finalContextRulesJson, memoryMode, executionSafetyMode, maxConcurrency, finalIsSecretary, finalMonthlyBudget, at, at);
+        JSON.stringify(mcpPolicy), finalContextRulesJson, memoryMode, executionSafetyMode, maxConcurrency, finalIsSecretary, finalMonthlyBudget, finalSortOrder, at, at);
     const saved = this.getAgent(id);
     if (saved.orgId) {
       const org = this.findOrganization(saved.orgId);
@@ -2503,7 +2602,7 @@ export class WorkspaceStore {
       const row = this.db.prepare("SELECT * FROM agents WHERE org_id = ? AND is_secretary = 1 AND archived = 0 LIMIT 1")
         .get(orgId) as AgentRow | undefined;
       if (row) return agentFromRow(row);
-      const first = this.db.prepare("SELECT * FROM agents WHERE org_id = ? AND archived = 0 ORDER BY created_at ASC LIMIT 1")
+      const first = this.db.prepare("SELECT * FROM agents WHERE org_id = ? AND archived = 0 ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, created_at ASC LIMIT 1")
         .get(orgId) as AgentRow | undefined;
       return first ? agentFromRow(first) : undefined;
     }
@@ -2512,7 +2611,7 @@ export class WorkspaceStore {
     const fallback = this.db.prepare("SELECT * FROM agents WHERE id IN (?, ?) ORDER BY (id = ?) DESC LIMIT 1")
       .get(DEFAULT_SECRETARY_AGENT_ID, DEFAULT_AGENT_ID, DEFAULT_SECRETARY_AGENT_ID) as AgentRow | undefined;
     if (fallback) return agentFromRow(fallback);
-    const first = this.db.prepare("SELECT * FROM agents WHERE archived = 0 ORDER BY created_at ASC LIMIT 1").get() as AgentRow | undefined;
+    const first = this.db.prepare("SELECT * FROM agents WHERE archived = 0 ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, created_at ASC LIMIT 1").get() as AgentRow | undefined;
     return first ? agentFromRow(first) : undefined;
   }
 

@@ -894,6 +894,7 @@ export interface AgentProfile {
   maxConcurrency: number;
   isSecretary?: boolean;
   monthlyBudgetUsd?: number;
+  sortOrder?: number;
   isBuiltin: boolean;
   archived: boolean;
   createdAt: number;
@@ -923,6 +924,7 @@ export interface AgentProfileInput {
   maxConcurrency?: number;
   isSecretary?: boolean;
   monthlyBudgetUsd?: number;
+  sortOrder?: number;
 }
 
 export interface ChannelGuardrails {
