@@ -479,9 +479,10 @@ export function EmbeddedBrowserStartPage({
                   className="eb-start-section-action eb-start-import-action"
                   onClick={onOpenChromeImport}
                 >
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M8 2.5v7M5.2 7l2.8 2.8L10.8 7" />
-                    <path d="M3 11.5v1a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5v-1" />
+                  <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="8" r="5.75" />
+                    <circle cx="8" cy="8" r="2.25" />
+                    <path d="M8 5.75h5.29M9.95 9.13 7.3 13.71M6.05 9.13 3.41 4.54" />
                   </svg>
                   <span>从 Chrome 导入</span>
                 </button>

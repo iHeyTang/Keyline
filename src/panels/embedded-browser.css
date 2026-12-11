@@ -84,7 +84,7 @@
   gap: 3px;
   min-width: 0;
   flex: 0 1 auto;
-  max-width: calc(100% - 148px);
+  max-width: calc(100% - 188px);
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-app-region: no-drag;
