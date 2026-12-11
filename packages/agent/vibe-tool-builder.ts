@@ -273,11 +273,20 @@ export async function draftVibeMicroTool(options: {
   }
 }
 
+export function detectMicroToolUiMode(code: string, explicitUi?: string): "schema" | "a2ui" {
+  if (explicitUi === "a2ui") return "a2ui";
+  if (explicitUi === "schema") return "schema";
+  const hasInit = /\bexport\s+(?:async\s+)?function\s+(?:init|onInit|render)\b|\bexport\s+const\s+(?:init|onInit|render)\b/.test(code);
+  const hasAction = /\bexport\s+(?:async\s+)?function\s+onAction\b|\bexport\s+const\s+onAction\b/.test(code);
+  return hasInit && hasAction ? "a2ui" : "schema";
+}
+
 export function publishVibeMicroTool(options: {
   rootToolsDir: string;
   slug: string;
   title: string;
   description?: string;
+  ui?: "schema" | "a2ui";
   inputSchema?: Record<string, unknown>;
   permissions?: string[];
   code: string;
@@ -291,7 +300,13 @@ export function publishVibeMicroTool(options: {
   if (!code || code.length > 120_000) {
     throw new Error("微工具脚本不能为空或超过 120 KB。");
   }
-  if (!code.includes("export default")) {
+  const ui = detectMicroToolUiMode(code, options.ui);
+  if (ui === "a2ui") {
+    const hasEntry = /\bexport\s+(?:async\s+)?function\s+(?:init|onInit|render)\b|\bexport\s+const\s+(?:init|onInit|render)\b|\bexport\s+default\b/.test(code);
+    if (!hasEntry) {
+      throw new Error("A2UI 交互微工具脚本需要导出 `init(input)` / `render(input)` 或 `export default`。");
+    }
+  } else if (!code.includes("export default")) {
     throw new Error("微工具脚本需要包含 `export default async function run(input)`。");
   }
 
@@ -301,6 +316,7 @@ export function publishVibeMicroTool(options: {
     description: options.description ?? "",
     version: "1.0.0",
     entry: "command.mjs",
+    ui,
     inputSchema: options.inputSchema ?? { type: "object", properties: {} },
     outputSchema: {},
     permissions: options.permissions ?? [],

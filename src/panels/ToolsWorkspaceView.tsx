@@ -2,11 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import type { ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
-import { Button, Switch } from "../../packages/ui/index.js";
+import { Button } from "../../packages/ui/index.js";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { DeskHeader } from "./DeskHeader";
-import { VibeMicroToolCreateModal } from "./MicroToolModals";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
 import "./tools-workspace.css";
 
@@ -28,11 +27,11 @@ function writeStoredToolId(id: string) {
   }
 }
 
-function ToolGlyph({ tool, size = 14 }: { tool: ToolRegistryRecord; size?: number }) {
+function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
   const builtin = findBuiltinTool(tool.id);
   if (builtin?.icon === "clipboard") {
     return (
-      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="3.2" y="3" width="9.6" height="11" rx="2" />
         <path d="M5.8 3V2.4a1 1 0 0 1 1-1h2.4a1 1 0 0 1 1 1V3" />
         <path d="M5.8 7h4.4M5.8 10h3" />
@@ -41,7 +40,7 @@ function ToolGlyph({ tool, size = 14 }: { tool: ToolRegistryRecord; size?: numbe
   }
   if (builtin?.icon === "json") {
     return (
-      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M5.5 3.2c-1.2 0-1.6.6-1.6 1.6v1.6c0 .8-.4 1.3-1.1 1.6.7.3 1.1.8 1.1 1.6v1.6c0 1 .4 1.6 1.6 1.6" />
         <path d="M10.5 3.2c1.2 0 1.6.6 1.6 1.6v1.6c0 .8.4 1.3 1.1 1.6-.7.3-1.1.8-1.1 1.6v1.6c0 1-.4 1.6-1.6 1.6" />
       </svg>
@@ -49,7 +48,7 @@ function ToolGlyph({ tool, size = 14 }: { tool: ToolRegistryRecord; size?: numbe
   }
   if (builtin?.icon === "qr") {
     return (
-      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="2.3" y="2.3" width="4.2" height="4.2" rx="0.8" />
         <rect x="9.5" y="2.3" width="4.2" height="4.2" rx="0.8" />
         <rect x="2.3" y="9.5" width="4.2" height="4.2" rx="0.8" />
@@ -59,14 +58,14 @@ function ToolGlyph({ tool, size = 14 }: { tool: ToolRegistryRecord; size?: numbe
   }
   if (builtin?.icon === "diff") {
     return (
-      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="2.2" y="2.5" width="11.6" height="11" rx="2" />
         <path d="M8 2.5v11M4.4 6.5h1.8M5.3 5.6v1.8M9.8 9.5h2" />
       </svg>
     );
   }
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
     </svg>
   );
@@ -81,11 +80,13 @@ export interface ToolsWorkspaceLaunchRequest {
 export function ToolsWorkspaceView({
   tools: externalTools,
   launchRequest,
+  onCreateMicroTool,
   onToolsChanged,
   onOpenLink,
 }: {
   tools?: ToolRegistryRecord[];
   launchRequest?: ToolsWorkspaceLaunchRequest | null;
+  onCreateMicroTool: () => void;
   onToolsChanged?: () => void;
   onOpenLink?: (url: string) => void;
 }) {
@@ -98,15 +99,16 @@ export function ToolsWorkspaceView({
     initialInput?: Record<string, unknown>;
     nonce: number;
   } | null>(() => (launchRequest ? { ...launchRequest } : null));
+  const [menuOpen, setMenuOpen] = useState(false);
   const [busyMeta, setBusyMeta] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [createOpen, setCreateOpen] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [schemaRunning, setSchemaRunning] = useState(false);
   const [schemaResult, setSchemaResult] = useState<ToolExecutionDisplayResult | null>(null);
   const [schemaError, setSchemaError] = useState<string | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
+  const menuWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (externalTools && externalTools.length > 0) {
@@ -140,6 +142,28 @@ export function ToolsWorkspaceView({
     setHandoffState({ ...launchRequest });
   }, [launchRequest]);
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+        setConfirmDelete(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+        setConfirmDelete(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
   const tools = localTools;
 
   const filteredTools = useMemo(() => {
@@ -160,7 +184,6 @@ export function ToolsWorkspaceView({
     [filteredTools],
   );
 
-  // Resolve currently selected tool gracefully (fallback to first enabled or first tool)
   const selectedTool = useMemo(() => {
     if (tools.length === 0) return null;
     const direct = tools.find((t) => t.id === selectedId);
@@ -176,6 +199,7 @@ export function ToolsWorkspaceView({
   }, [selectedId, selectedTool]);
 
   useEffect(() => {
+    setMenuOpen(false);
     setConfirmDelete(false);
     setSchemaRunning(false);
     setSchemaResult(null);
@@ -208,6 +232,7 @@ export function ToolsWorkspaceView({
       });
       await loadTools();
       onToolsChanged?.();
+      setMenuOpen(false);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "更新启停状态失败。");
     } finally {
@@ -249,6 +274,7 @@ export function ToolsWorkspaceView({
       anchor.click();
       anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setMenuOpen(false);
       showNotice(`已导出 ${res.filename}`);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "导出 .kltool 工具包失败。");
@@ -266,6 +292,7 @@ export function ToolsWorkspaceView({
         args: { id: tool.id },
       });
       setConfirmDelete(false);
+      setMenuOpen(false);
       await loadTools();
       onToolsChanged?.();
       showNotice(`已删除「${tool.title}」`);
@@ -290,7 +317,7 @@ export function ToolsWorkspaceView({
       await loadTools();
       onToolsChanged?.();
       selectTool(saved.id);
-      showNotice(`已导入微工具「${saved.title}」`);
+      showNotice(`已导入「${saved.title}」`);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "导入 .kltool 工具包失败。");
     }
@@ -366,9 +393,9 @@ export function ToolsWorkspaceView({
               onChange={(e) => { void handleImportKltool(e); }}
             />
             <Button variant="text" size="small" onClick={() => importRef.current?.click()}>
-              导入 .kltool
+              导入
             </Button>
-            <Button variant="glass" size="small" onClick={() => setCreateOpen(true)}>
+            <Button variant="glass" size="small" onClick={onCreateMicroTool}>
               + 新建微工具
             </Button>
           </div>
@@ -377,29 +404,28 @@ export function ToolsWorkspaceView({
 
       <div className="tools-ws-layout">
         <aside className="tools-ws-rail" aria-label="微工具列表">
-          <div className="tools-ws-rail-search">
-            <input
-              type="search"
-              className="tools-ws-search-input"
-              value={query}
-              placeholder="搜索工具或关键词…"
-              aria-label="搜索微工具"
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
+          {tools.length > 6 && (
+            <div className="tools-ws-rail-search">
+              <input
+                type="search"
+                className="tools-ws-search-input"
+                value={query}
+                placeholder="搜索工具…"
+                aria-label="搜索微工具"
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+          )}
 
           <nav className="tools-ws-rail-scroll">
             {loading && tools.length === 0 ? (
-              <div className="tools-ws-rail-empty">正在读取工具…</div>
-            ) : filteredTools.length === 0 ? (
-              <div className="tools-ws-rail-empty">未找到匹配工具</div>
+              <div className="tools-ws-rail-muted">正在读取…</div>
             ) : (
               <>
                 {builtinTools.length > 0 && (
                   <div className="tools-ws-group">
                     <div className="tools-ws-group-title">
-                      <span>官方内置</span>
-                      <span>{builtinTools.length}</span>
+                      <span>内置</span>
                     </div>
                     {builtinTools.map((tool) => (
                       <button
@@ -410,11 +436,11 @@ export function ToolsWorkspaceView({
                         data-disabled={!tool.enabled || undefined}
                         onClick={() => selectTool(tool.id)}
                       >
-                        <span className="tools-ws-nav-glyph">
+                        <span className="tools-ws-nav-icon">
                           <ToolGlyph tool={tool} />
                         </span>
                         <span className="tools-ws-nav-text">{tool.title}</span>
-                        {!tool.enabled && <span className="tools-ws-nav-off">已停用</span>}
+                        {!tool.enabled && <span className="tools-ws-nav-off">停用</span>}
                       </button>
                     ))}
                   </div>
@@ -422,34 +448,36 @@ export function ToolsWorkspaceView({
 
                 <div className="tools-ws-group">
                   <div className="tools-ws-group-title">
-                    <span>我的微工具</span>
-                    <span>{customTools.length}</span>
+                    <span>我的</span>
+                    <button
+                      type="button"
+                      className="tools-ws-group-add"
+                      title="交给伙伴新建微工具"
+                      onClick={onCreateMicroTool}
+                    >
+                      + 新建
+                    </button>
                   </div>
-                  {customTools.map((tool) => (
-                    <button
-                      key={tool.id}
-                      type="button"
-                      className="tools-ws-nav-item"
-                      aria-current={selectedTool?.id === tool.id ? "page" : undefined}
-                      data-disabled={!tool.enabled || undefined}
-                      onClick={() => selectTool(tool.id)}
-                    >
-                      <span className="tools-ws-nav-glyph">
-                        <ToolGlyph tool={tool} />
-                      </span>
-                      <span className="tools-ws-nav-text">{tool.title}</span>
-                      {!tool.enabled && <span className="tools-ws-nav-off">已停用</span>}
-                    </button>
-                  ))}
-                  {!query.trim() && (
-                    <button
-                      type="button"
-                      className="tools-ws-rail-cta"
-                      onClick={() => setCreateOpen(true)}
-                    >
-                      + 一句话创建 0-Token 小工具
-                    </button>
-                  )}
+                  {customTools.length > 0 ? (
+                    customTools.map((tool) => (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        className="tools-ws-nav-item"
+                        aria-current={selectedTool?.id === tool.id ? "page" : undefined}
+                        data-disabled={!tool.enabled || undefined}
+                        onClick={() => selectTool(tool.id)}
+                      >
+                        <span className="tools-ws-nav-icon">
+                          <ToolGlyph tool={tool} />
+                        </span>
+                        <span className="tools-ws-nav-text">{tool.title}</span>
+                        {!tool.enabled && <span className="tools-ws-nav-off">停用</span>}
+                      </button>
+                    ))
+                  ) : !query.trim() ? (
+                    <div className="tools-ws-rail-muted">暂无自建工具</div>
+                  ) : null}
                 </div>
               </>
             )}
@@ -460,99 +488,90 @@ export function ToolsWorkspaceView({
           {selectedTool ? (
             <>
               <header className="tools-ws-stage-head">
-                <div className="tools-ws-stage-lead">
-                  <span className="tools-ws-stage-glyph">
-                    <ToolGlyph tool={selectedTool} size={16} />
-                  </span>
-                  <div className="tools-ws-stage-meta">
-                    <div className="tools-ws-stage-title-row">
-                      <h2 className="tools-ws-stage-title">{selectedTool.title}</h2>
-                      <span className="tools-ws-pill">
-                        {supportsA2UI ? "0 Token · A2UI" : "0 Token · 表单"}
-                      </span>
-                    </div>
-                    {selectedTool.description && (
-                      <p className="tools-ws-stage-desc" title={selectedTool.description}>
-                        {selectedTool.description}
-                      </p>
-                    )}
-                  </div>
-                </div>
+                <h2 className="tools-ws-stage-title">{selectedTool.title}</h2>
 
-                <div className="tools-ws-stage-controls">
-                  <label className="tools-ws-toggle-inline" title="允许在闪派输入关键词直达">
-                    <span>闪派</span>
-                    <Switch
-                      checked={selectedTool.showInLauncher}
-                      disabled={busyMeta || !selectedTool.enabled}
-                      aria-label={`在闪派中展示 ${selectedTool.title}`}
-                      onChange={(e) => { void handleToggleLauncher(selectedTool, e.target.checked); }}
-                    />
-                  </label>
-                  <label className="tools-ws-toggle-inline" title="启停当前微工具">
-                    <span>启用</span>
-                    <Switch
-                      checked={selectedTool.enabled}
-                      disabled={busyMeta}
-                      aria-label={`启停 ${selectedTool.title}`}
-                      onChange={(e) => { void handleToggleEnabled(selectedTool, e.target.checked); }}
-                    />
-                  </label>
-
-                  {selectedTool.sourceKind !== "builtin" && (
-                    <>
-                      <span className="tools-ws-sep" aria-hidden="true" />
-                      <Button
-                        variant="text"
-                        size="small"
-                        disabled={busyMeta}
-                        onClick={() => { void handleExportKltool(selectedTool); }}
-                      >
-                        导出
-                      </Button>
-                      {confirmDelete ? (
-                        <>
-                          <Button
-                            variant="text"
-                            size="small"
-                            disabled={busyMeta}
-                            onClick={() => { void handleDelete(selectedTool); }}
-                          >
-                            确认删除
-                          </Button>
-                          <Button
-                            variant="text"
-                            size="small"
-                            onClick={() => setConfirmDelete(false)}
-                          >
-                            取消
-                          </Button>
-                        </>
-                      ) : (
-                        <Button
-                          variant="text"
-                          size="small"
-                          disabled={busyMeta}
-                          onClick={() => setConfirmDelete(true)}
-                        >
-                          删除
-                        </Button>
-                      )}
-                    </>
-                  )}
-
+                <div className="tools-ws-stage-actions" ref={menuWrapRef}>
                   {supportsA2UI && selectedTool.enabled && (
-                    <>
-                      <span className="tools-ws-sep" aria-hidden="true" />
-                      <Button
-                        variant="glass"
-                        size="small"
-                        title="弹出置顶独立小窗"
-                        onClick={() => { void handlePopOut(selectedTool); }}
+                    <Button
+                      variant="text"
+                      size="small"
+                      title="弹出置顶独立小窗"
+                      onClick={() => { void handlePopOut(selectedTool); }}
+                    >
+                      独立窗 ↗
+                    </Button>
+                  )}
+                  <button
+                    type="button"
+                    className="tools-ws-more-btn"
+                    aria-label="更多操作"
+                    aria-expanded={menuOpen}
+                    onClick={() => {
+                      setMenuOpen((open) => !open);
+                      setConfirmDelete(false);
+                    }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                      <circle cx="3.5" cy="8" r="1.2" />
+                      <circle cx="8" cy="8" r="1.2" />
+                      <circle cx="12.5" cy="8" r="1.2" />
+                    </svg>
+                  </button>
+
+                  {menuOpen && (
+                    <div className="tools-ws-menu" role="menu">
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={selectedTool.showInLauncher}
+                        className="tools-ws-menu-item"
+                        disabled={busyMeta || !selectedTool.enabled}
+                        onClick={() => { void handleToggleLauncher(selectedTool, !selectedTool.showInLauncher); }}
                       >
-                        独立窗 ↗
-                      </Button>
-                    </>
+                        <span>在闪派中显示</span>
+                        <span className="tools-ws-menu-check">{selectedTool.showInLauncher ? "✓" : ""}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="tools-ws-menu-item"
+                        disabled={busyMeta}
+                        onClick={() => { void handleToggleEnabled(selectedTool, !selectedTool.enabled); }}
+                      >
+                        <span>{selectedTool.enabled ? "停用工具" : "启用工具"}</span>
+                      </button>
+
+                      {selectedTool.sourceKind !== "builtin" && (
+                        <>
+                          <div className="tools-ws-menu-sep" role="separator" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="tools-ws-menu-item"
+                            disabled={busyMeta}
+                            onClick={() => { void handleExportKltool(selectedTool); }}
+                          >
+                            <span>导出 .kltool</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="tools-ws-menu-item"
+                            data-destructive="true"
+                            disabled={busyMeta}
+                            onClick={() => {
+                              if (confirmDelete) {
+                                void handleDelete(selectedTool);
+                              } else {
+                                setConfirmDelete(true);
+                              }
+                            }}
+                          >
+                            <span>{confirmDelete ? "再次点击确认删除" : "删除工具"}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
               </header>
@@ -564,9 +583,6 @@ export function ToolsWorkspaceView({
                 {!selectedTool.enabled ? (
                   <div className="tools-ws-empty-stage">
                     <div className="tools-ws-empty-title">「{selectedTool.title}」已停用</div>
-                    <div className="tools-ws-empty-desc">
-                      停用后不会出现在闪派和随境推荐中，也不会被伙伴调用。
-                    </div>
                     <Button
                       variant="filled"
                       size="small"
@@ -595,7 +611,7 @@ export function ToolsWorkspaceView({
                     <div className="tools-ws-schema-inner">
                       <ToolSchemaForm
                         schema={selectedTool.inputSchema}
-                        submitLabel="立即运行（0 Token）"
+                        submitLabel="运行"
                         running={schemaRunning}
                         disabled={!selectedTool.enabled}
                         result={schemaResult}
@@ -610,29 +626,14 @@ export function ToolsWorkspaceView({
             </>
           ) : (
             <div className="tools-ws-empty-stage">
-              <div className="tools-ws-empty-title">还没有可用的微工具</div>
-              <div className="tools-ws-empty-desc">
-                用一句话描述重复性的格式化、统计或转换逻辑，一次生成、永久 0-Token 本地运行。
-              </div>
-              <Button variant="filled" size="small" onClick={() => setCreateOpen(true)}>
+              <div className="tools-ws-empty-title">暂无微工具</div>
+              <Button variant="filled" size="small" onClick={onCreateMicroTool}>
                 + 新建微工具
               </Button>
             </div>
           )}
         </section>
       </div>
-
-      <VibeMicroToolCreateModal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        onPublished={(saved) => {
-          setCreateOpen(false);
-          void loadTools();
-          onToolsChanged?.();
-          selectTool(saved.id);
-          showNotice(`已创建「${saved.title}」`);
-        }}
-      />
     </div>
   );
 }

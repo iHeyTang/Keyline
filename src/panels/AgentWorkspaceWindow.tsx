@@ -69,11 +69,7 @@ import { ApprovalPopupModal, isLivePopupApproval } from "./ApprovalPopupModal";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
-import {
-  MicroToolRunnerModal,
-  VibeMicroToolCreateModal,
-  type VibeMicroToolSeed,
-} from "./MicroToolModals";
+import { MicroToolRunnerModal } from "./MicroToolModals";
 import {
   PlaybookEditorModal,
   PlaybookRunParamsModal,
@@ -442,10 +438,11 @@ export function AgentWorkspaceWindow({
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
   const [modal, setModal] = useState<"task" | "schedule" | "watcher" | "create-partner" | null>(null);
+  const [taskModalIntent, setTaskModalIntent] = useState<"task" | "micro_tool">("task");
+  const [taskModalSourceContext, setTaskModalSourceContext] = useState("");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [playbookEditorDraft, setPlaybookEditorDraft] = useState<PlaybookInitialDraft | null>(null);
   const [pendingPlaybookRun, setPendingPlaybookRun] = useState<{ playbook: QuickAction; trailingBody: string } | null>(null);
-  const [vibeToolSeed, setVibeToolSeed] = useState<VibeMicroToolSeed | null>(null);
   const [activeMicroToolId, setActiveMicroToolId] = useState<string | null>(null);
 
   // Partner configuration panel inside unified Chat view (edit active partner or create new partner)
@@ -1825,6 +1822,8 @@ export function AgentWorkspaceWindow({
       taskModalCloseTimerRef.current = null;
     }
     setTaskModalClosing(false);
+    setTaskModalIntent("task");
+    setTaskModalSourceContext("");
     if (typeof initialText === "string" && initialText.trim().length > 0) {
       setTaskDraft((current) => ({
         ...current,
@@ -1835,6 +1834,33 @@ export function AgentWorkspaceWindow({
     if (assigneeId) {
       setTaskAssigneeId(assigneeId);
     }
+    setSubmittingTask(false);
+    setModal("task");
+  };
+
+  const openNewMicroToolTask = (seed?: {
+    brief?: string;
+    sourceContext?: string;
+    authorAgentId?: string;
+  }) => {
+    if (activeAgents.length === 0) {
+      showDotWhisper("请先添加一位伙伴，才能帮你制作微工具");
+      return;
+    }
+    if (taskModalCloseTimerRef.current !== null) {
+      window.clearTimeout(taskModalCloseTimerRef.current);
+      taskModalCloseTimerRef.current = null;
+    }
+    setTaskModalClosing(false);
+    setTaskModalIntent("micro_tool");
+    setTaskModalSourceContext(seed?.sourceContext?.trim() ?? "");
+    setTaskDraft({
+      ...emptyAgentDraft(),
+      text: seed?.brief?.trim() ?? "",
+      requestId: crypto.randomUUID(),
+    });
+    const preferredCoder = activeAgents.find((a) => /coder|dev|eng|开发|研发/i.test(`${a.slug} ${a.name}`));
+    setTaskAssigneeId(seed?.authorAgentId || preferredCoder?.id || "");
     setSubmittingTask(false);
     setModal("task");
   };
@@ -2085,14 +2111,33 @@ export function AgentWorkspaceWindow({
       || activeSkills[0]?.name
       || "新任务";
 
+    const isMicroToolTask = taskModalIntent === "micro_tool";
+    const finalTitle = isMicroToolTask
+      ? `制作微工具：${deriveTaskTitleFromText(titleSource)}`
+      : deriveTaskTitleFromText(titleSource);
+    const finalText = isMicroToolTask
+      ? [
+          "请帮我制作一个 Keyline 0-Token 本地微工具并直接上架到「工具」工作台。",
+          "",
+          `【工具需求】\n${composedText}`,
+          ...(taskModalSourceContext ? ["", `【参考上下文】\n${taskModalSourceContext}`] : []),
+          "",
+          "【实现与交付要求】",
+          "1. 优先使用 `ui: \"a2ui\"` 实现简洁、清晰的 Keyline 原生交互面板（只保留 1～2 个高频主操作，避免按钮堆砌）；若是简单单次转换可使用 `ui: \"schema\"`。",
+          "2. 仅使用 Node 22 内置模块，零外部 npm 依赖，确保纯本地 0 Token 秒级运行。",
+          "3. 上架前必须调用 `keyline_test_micro_tool` 在沙箱中跑通核心逻辑与交互动作（有报错请先自行修复）。",
+          "4. 沙箱自测通过后，调用 `keyline_save_micro_tool` 直接保存并注册，最后用简明几句话告诉我这个工具怎么用。",
+        ].join("\n")
+      : composedText;
+
     setSubmittingTask(true);
     try {
       const attachments = await encodeDraftAttachments(submission.attachments);
       const created = await workspaceRpc<MatterSummary>("matter_create", {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
         requestId: submission.requestId || crypto.randomUUID(),
-        title: deriveTaskTitleFromText(titleSource),
-        text: composedText,
+        title: finalTitle,
+        text: finalText,
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
         ...(selectedTaskAssignee?.id ? { ownerAgentId: selectedTaskAssignee.id } : {}),
@@ -2102,6 +2147,8 @@ export function AgentWorkspaceWindow({
         taskModalCloseTimerRef.current = null;
       }
       setTaskModalClosing(false);
+      setTaskModalIntent("task");
+      setTaskModalSourceContext("");
       setTaskDraft(emptyAgentDraft());
       setTaskAssigneeId("");
       setModal(null);
@@ -2923,6 +2970,7 @@ export function AgentWorkspaceWindow({
           <ToolsWorkspaceView
             tools={bundle?.tools}
             launchRequest={toolsLaunchRequest}
+            onCreateMicroTool={() => openNewMicroToolTask()}
             onToolsChanged={() => { void loadBundle(); }}
             onOpenLink={openExternalLink}
           />
@@ -3883,9 +3931,8 @@ export function AgentWorkspaceWindow({
                                                 .find((l) => l.trim())
                                                 ?.trim()
                                                 .slice(0, 64) ?? "";
-                                              setVibeToolSeed({
+                                              openNewMicroToolTask({
                                                 brief: promptText || firstLine,
-                                                titleHint: firstLine.slice(0, 24),
                                                 sourceContext: msg.text.slice(0, 4_000),
                                                 authorAgentId: runAgent?.id,
                                               });
@@ -4308,7 +4355,7 @@ export function AgentWorkspaceWindow({
           open
           className="pp-quick-task-modal"
           data-state={taskModalClosing ? "closing" : "open"}
-          title="新建任务"
+          title={taskModalIntent === "micro_tool" ? "新建微工具" : "新建任务"}
           onCancel={closeNewTaskModal}
           onPointerDown={(event) => {
             taskModalBackdropDownRef.current = event.target === event.currentTarget;
@@ -4334,9 +4381,11 @@ export function AgentWorkspaceWindow({
             onSearchWorkspaceFiles={taskTargetAgent ? handleSearchTaskWorkspaceFiles : undefined}
             showCommandButtons
             popoverPlacement="down"
-            submitLabel={submittingTask ? "派发中…" : "派发任务"}
-            label="任务内容"
-            placeholder="直接写下要推进的事、背景或交付要求，输入 / 或 @ 引用伙伴、文件与技能…"
+            submitLabel={submittingTask ? "派发中…" : (taskModalIntent === "micro_tool" ? "交给伙伴制作" : "派发任务")}
+            label={taskModalIntent === "micro_tool" ? "微工具需求" : "任务内容"}
+            placeholder={taskModalIntent === "micro_tool"
+              ? "描述你想做的 0-Token 微工具，可附样例文件或截图，伙伴会开发、沙箱自测并直接上架到「工具」…"
+              : "直接写下要推进的事、背景或交付要求，输入 / 或 @ 引用伙伴、文件与技能…"}
             pending={submittingTask}
             available={Boolean(bundle && activeAgents.length > 0 && !submittingTask)}
             showStop={false}
@@ -4964,7 +5013,7 @@ export function AgentWorkspaceWindow({
         onNewPartner={() => openCreatePartner()}
         onNewSchedule={() => openNewScheduleModal()}
         onNewPlaybook={() => openSavePlaybookEditor("", "", primaryAgent?.id, "chat")}
-        onNewMicroTool={() => setVibeToolSeed({})}
+        onNewMicroTool={() => openNewMicroToolTask()}
         onNavigate={(nextSection, nextSettingsPage) => {
           setPartnerConfigMode(null);
           setXrayMatterId(null);
@@ -4974,18 +5023,6 @@ export function AgentWorkspaceWindow({
           setSection(nextSection);
         }}
         onTogglePet={() => { void handleToggleDesktopPet(); }}
-      />
-
-      <VibeMicroToolCreateModal
-        open={Boolean(vibeToolSeed)}
-        seed={vibeToolSeed}
-        onClose={() => setVibeToolSeed(null)}
-        onPublished={(saved) => {
-          setVibeToolSeed(null);
-          void loadBundle();
-          setActiveMicroToolId(saved.id);
-          showDotWhisper(`小工具「${saved.title}」已保存并常驻闪派`);
-        }}
       />
 
       <MicroToolRunnerModal
@@ -5055,7 +5092,6 @@ export function AgentWorkspaceWindow({
           && !pendingDeleteMatter
           && !pendingExternalSend
           && !editingOrg
-          && !vibeToolSeed
           && !activeMicroToolId
           && !playbookEditorDraft
           && !pendingPlaybookRun
