@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, openSync, closeSync, readSync, readdirSync, rmSy
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
+import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 import { ConnectorStore } from "./connectors/connector-store.ts";
 import { SkillSyncService } from "./skill-sync.ts";
 import { SkillStore, resolveDefaultCuratedSkillsDir } from "./skills.ts";
@@ -517,6 +518,10 @@ export class AgentStore {
           PRAGMA user_version = 10;
         `);
       }
+      // Always keep official built-in 0-Token A2UI tools synced on boot for both
+      // fresh and upgraded databases (preserves user enabled/launcher/run counters
+      // and prunes retired legacy builtin extension entries).
+      this.workspace.syncBuiltinTools(BUILTIN_TOOL_SYNC_ITEMS, Date.now());
     });
     this.recover();
   }
