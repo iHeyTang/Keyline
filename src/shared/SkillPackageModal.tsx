@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type {
@@ -208,6 +208,7 @@ export function SkillPackageModal({
   onRemove,
   extraFooterActions,
 }: SkillPackageModalProps) {
+  const modalRef = useRef<HTMLDialogElement>(null);
   const backdropPressRef = useRef(false);
   const files = useMemo<SkillPackageFile[]>(() => {
     if (!skill) return [];
@@ -234,6 +235,13 @@ export function SkillPackageModal({
   const [loadingFile, setLoadingFile] = useState(false);
   const [fileError, setFileError] = useState("");
   const [fileContent, setFileContent] = useState<SkillPackageFileContent | null>(null);
+
+  useLayoutEffect(() => {
+    if (!skill) return;
+    // Keep keyboard focus inside the dialog root on open instead of auto-focusing
+    // the upstream source link or enable switch with a visible focus ring.
+    modalRef.current?.focus({ preventScroll: true });
+  }, [skill?.id]);
 
   useEffect(() => {
     if (!skill) return;
@@ -398,7 +406,9 @@ export function SkillPackageModal({
 
   return (
     <Modal
+      ref={modalRef}
       open
+      tabIndex={-1}
       className="skill-pkg-modal"
       title={skill.name || skill.id}
       description={skill.description}

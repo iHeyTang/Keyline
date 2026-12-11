@@ -3,6 +3,11 @@
   block-size: min(620px, calc(100vh - 64px));
 }
 
+.skill-pkg-modal.keyline-modal:focus,
+.skill-pkg-modal.keyline-modal:focus-visible {
+  outline: none;
+}
+
 .skill-pkg-modal .keyline-modal-description {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -63,7 +68,7 @@
   min-inline-size: 0;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 .skill-pkg-meta-source-prefix,
@@ -85,8 +90,8 @@
   gap: 3px;
   min-inline-size: 0;
   max-inline-size: 100%;
-  padding: 2px 5px;
-  margin-inline: -2px;
+  padding: 2px 6px;
+  margin-inline: 0;
   border: 0;
   border-radius: 5px;
   background: transparent;
