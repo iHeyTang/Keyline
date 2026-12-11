@@ -227,7 +227,7 @@ export function matchContextAgents(
         id: `ctx-channel:${ch.id}`,
         channel: ch,
         title: `派给群聊「${ch.title}」`,
-        subtitle: `${ch.members?.length ?? 1} 位协作智能体共同处理`,
+        subtitle: `${ch.members?.length ?? 1} 位协作伙伴共同处理`,
         reason: "协作群聊",
         promptText: text.trim() || undefined,
         score: 10,

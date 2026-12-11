@@ -972,7 +972,7 @@ export function ContextPanel() {
       tabIndex={-1}
       className="launcher context-panel"
       data-inline-result={Boolean(inlineRun) || undefined}
-      aria-label="随境智能体路由"
+      aria-label="随境伙伴路由"
       onKeyDown={keyDown}
       onPointerMove={(event) => {
         if (snapshot && event.pointerType === "mouse") {
@@ -1333,7 +1333,7 @@ export function ContextPanel() {
               })}
               {!loading && matches.length === 0 && (
                 <div className="context-empty" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <span>尚未创建智能体伙伴</span>
+                  <span>尚未创建伙伴</span>
                   <button
                     type="button"
                     className="context-inline-btn is-primary"

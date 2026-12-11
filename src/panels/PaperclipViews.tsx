@@ -1787,7 +1787,7 @@ export function TeamOrgView({
                             <span className="pp-agent-row-name">{a.name}</span>
                           </div>
                           <div className="pp-agent-row-role">
-                            {a.description || a.roleTitle || "自定义智能体"}
+                            {a.description || a.roleTitle || "自定义伙伴"}
                           </div>
                         </div>
                         {state !== "ready" && (
@@ -1836,7 +1836,7 @@ export function TeamOrgView({
             </div>
 
             <p className="pp-insp-desc">
-              {selectedAgent.description || selectedAgent.roleTitle || "自定义智能体。"}
+              {selectedAgent.description || selectedAgent.roleTitle || "自定义伙伴。"}
             </p>
 
             <div className="pp-insp-actions">
@@ -1975,7 +1975,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     title: "系统交互",
     items: [
       { id: "shortcuts", label: "快捷键", summary: "自定义闪派指令框与全局框选截屏的系统快捷键。" },
-      { id: "context", label: "随境 · 截屏 · 快答", summary: "配置随境手势与随境/截屏/闪派快答的承接智能体。" },
+      { id: "context", label: "随境 · 截屏 · 快答", summary: "配置随境手势与随境/截屏/闪派快答的承接伙伴。" },
       { id: "notifications", label: "通知与提醒", summary: "管理后台交付完成、待拍板审批与紧急消息的系统横幅通知。" },
       { id: "desktop-pet", label: "桌面宠物", summary: "管理 Keyline 独立悬浮桌宠的常驻开关、启动显示与专属形象。" },
       { id: "permissions", label: "系统权限", summary: "统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。" },

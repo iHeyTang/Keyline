@@ -1327,7 +1327,7 @@ export class LocalMcpBridge {
         const grantTools = this.toolsForGrant(grant);
         const allowed = grantTools.some((tool) => tool.name === name)
           || (name === "secretary_create_matter" && grantTools.some((tool) => tool.name === "matter_create"));
-        if (!allowed) throw new Error(`当前智能体无权调用 MCP 工具：${name}`);
+        if (!allowed) throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
         const args = (params.arguments && typeof params.arguments === "object"
           ? params.arguments : {}) as Record<string, unknown>;
         const payload = await this.executeTool(grant, name, args);
@@ -2077,7 +2077,7 @@ export class LocalMcpBridge {
         if (!tool.enabled) throw new Error(`小工具「${tool.title}」当前已停用。`);
         const allowAll = grant.agent.extensionIds.includes("*");
         if (!allowAll && !grant.agent.extensionIds.includes(tool.id) && !grant.agent.extensionIds.includes(tool.slug)) {
-          throw new Error(`当前智能体未被授权使用小工具：${tool.title}`);
+          throw new Error(`当前伙伴未被授权使用小工具：${tool.title}`);
         }
         const input = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
           ? args.input : {}) as Record<string, unknown>;

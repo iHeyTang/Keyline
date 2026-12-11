@@ -168,7 +168,7 @@ test("enforces workspace CRUD, DAG cycle rejection, mailbox maxHops, review esca
     maxConcurrency: 3,
   });
   assert.equal(ws.getAgentBySlug("video-editor")?.id, custom.id);
-  assert.throws(() => ws.deleteProvider(codex.id), /仍有智能体绑定/);
+  assert.throws(() => ws.deleteProvider(codex.id), /仍有伙伴绑定/);
   assert.throws(() => ws.setAgentArchived(DEFAULT_AGENT_ID, true), /默认通用助手/);
 
   // Team Channel & member validation (must have exactly 1 leader)
