@@ -56,10 +56,6 @@ function errorText(err: unknown): string {
   return "操作失败，请稍后重试。";
 }
 
-function isCuratedPresetSkill(skill: Skill): boolean {
-  return skill.source === "custom" && Boolean(skill.upstream?.bundledPreset);
-}
-
 export function SkillsManagerPanel({
   mode,
   selectedIds = [],
@@ -493,12 +489,8 @@ export function SkillsManagerPanel({
     ));
   }, [visibleSkills, searchQuery]);
 
-  const curatedSkills = useMemo(
-    () => filteredSkills.filter(isCuratedPresetSkill),
-    [filteredSkills],
-  );
   const customSkills = useMemo(
-    () => filteredSkills.filter((s) => s.source === "custom" && !s.upstream?.bundledPreset),
+    () => filteredSkills.filter((s) => s.source === "custom"),
     [filteredSkills],
   );
   const systemBuiltinSkills = useMemo(
@@ -738,18 +730,6 @@ export function SkillsManagerPanel({
 
       {error && <p className="skm-error" role="alert">{error}</p>}
       {notice && !error && <p className="skm-notice" role="status">{notice}</p>}
-
-      {curatedSkills.length > 0 && (
-        <section className="skm-section">
-          <div className="skm-section-head">
-            <h3>精选技能</h3>
-            <span className="skm-section-count">{curatedSkills.length}</span>
-          </div>
-          <div className="skm-card">
-            {curatedSkills.map((skill) => renderRow(skill))}
-          </div>
-        </section>
-      )}
 
       <section className="skm-section">
         <div className="skm-section-head">

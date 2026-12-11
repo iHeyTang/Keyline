@@ -1045,7 +1045,6 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "skills_list",
     "skills_reload",
     "skills_discover_local",
-    "skills_curated_sources",
     "skills_remote_browse",
     "skill_install_remote",
     "skills_check_updates",
@@ -2284,16 +2283,6 @@ pub(crate) async fn agent_skills_reload(window: WebviewWindow) -> Reply {
     invoke(
         skill_settings_window(&window)?,
         "skills_reload",
-        json!({}),
-    )
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn agent_skills_curated_sources(window: WebviewWindow) -> Reply {
-    invoke(
-        skill_settings_window(&window)?,
-        "skills_curated_sources",
         json!({}),
     )
     .await

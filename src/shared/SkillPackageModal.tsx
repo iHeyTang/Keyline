@@ -298,11 +298,7 @@ export function SkillPackageModal({
 
   const canRenderMarkdown = selectedFile ? isMarkdownPath(selectedFile.relativePath) : true;
   const upstream = skill.upstream;
-  const sourceLabel = skill.source === "builtin"
-    ? "内置技能"
-    : upstream?.bundledPreset
-      ? "内置精选"
-      : "自定义技能";
+  const sourceLabel = skill.source === "builtin" ? "内置技能" : "自定义技能";
   const resourceText = summarizeResourceText(skill.resourceSummary, skill.fileCount ?? files.length);
   const metaParts: string[] = [sourceLabel, skill.id];
   if (resourceText) metaParts.push(resourceText);
