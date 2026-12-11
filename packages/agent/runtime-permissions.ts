@@ -87,6 +87,58 @@ export function isHighRiskDestructiveCommand(haystack: string): boolean {
   );
 }
 
+const KEYLINE_MCP_READ_TOOLS_RE =
+  /(?:^|__|[^a-z0-9_])(keyline_list_tools|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test|schedule_list|watcher_list|quick_action_list|project_list|mcp_server_list|mcp_server_test|skill_list|skill_search_remote|skill_check_updates)(?:$|[^a-z0-9_])/;
+
+const KEYLINE_MCP_TOOL_WRITE_RE =
+  /(?:^|__|[^a-z0-9_])(keyline_save_micro_tool|keyline_import_tool_package|keyline_manage_tool)(?:$|[^a-z0-9_])/;
+
+const KEYLINE_MCP_AUTOMATION_WRITE_RE =
+  /(?:^|__|[^a-z0-9_])(schedule_upsert|schedule_manage|watcher_upsert|watcher_manage)(?:$|[^a-z0-9_])/;
+
+const KEYLINE_MCP_WORKSPACE_WRITE_RE =
+  /(?:^|__|[^a-z0-9_])(connector_upsert|connector_update_binding|connector_delete|quick_action_upsert|quick_action_delete|project_upsert|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete)(?:$|[^a-z0-9_])/;
+
+/**
+ * Shared fast-path permission classifier for Keyline's own local MCP tools
+ * (used across Claude Stream, Codex, and ACP adapters).
+ * Mutating/high-risk actions (e.g. importing elevated `.kltool` packages or deleting tools/schedules)
+ * trigger Keyline's own rich approval cards inside `LocalMcpBridge`, so the runtime layer
+ * should not double-prompt or misclassify them as shell commands.
+ */
+export function classifyKeylineNativeMcpPermission(
+  titleLower: string,
+  safetyMode: ExecutionSafetyMode = "workspace_write",
+): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } | undefined {
+  // Selecting reply delivery mode for the current external turn has no immediate external side effect
+  // (actual outbound delivery is still governed by ConnectorManager outboundPolicy).
+  if (titleLower.includes("external_group_set_reply_mode")) {
+    return { decision: "allow", actionKind: "external_send" };
+  }
+  if (KEYLINE_MCP_READ_TOOLS_RE.test(titleLower)) {
+    return { decision: "allow", actionKind: "extension_write" };
+  }
+  if (KEYLINE_MCP_TOOL_WRITE_RE.test(titleLower)) {
+    return {
+      decision: safetyMode === "readonly" ? "reject" : "allow",
+      actionKind: "tool_publish",
+    };
+  }
+  if (KEYLINE_MCP_AUTOMATION_WRITE_RE.test(titleLower)) {
+    return {
+      decision: safetyMode === "readonly" ? "reject" : "allow",
+      actionKind: "schedule_write",
+    };
+  }
+  if (KEYLINE_MCP_WORKSPACE_WRITE_RE.test(titleLower)) {
+    return {
+      decision: safetyMode === "readonly" ? "reject" : "allow",
+      actionKind: "extension_write",
+    };
+  }
+  return undefined;
+}
+
 export function classifyRuntimePermissionAction(
   title: string,
   kindRaw = "",
@@ -100,11 +152,8 @@ export function classifyRuntimePermissionAction(
     : (rawInput !== undefined ? JSON.stringify(rawInput) : "");
   const haystack = `${titleLower} ${kind} ${inputText}`.toLowerCase();
 
-  // Selecting reply delivery mode for the current external turn has no immediate external side effect
-  // (actual outbound delivery is still governed by ConnectorManager outboundPolicy).
-  if (titleLower.includes("external_group_set_reply_mode")) {
-    return { decision: "allow", actionKind: "external_send" };
-  }
+  const nativeMcpDecision = classifyKeylineNativeMcpPermission(titleLower, safetyMode);
+  if (nativeMcpDecision) return nativeMcpDecision;
 
   const isExternalSend = /\b(send_message|send_email|post_tweet|webhook|feishu|dingtalk|slack|mail|email|publish)\b/.test(haystack);
   const isExtensionWrite = /\b(extension|plugin|hosts|install_package|settings_write|config_write)\b/.test(haystack);

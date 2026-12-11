@@ -268,7 +268,7 @@ export function ToolsWorkspaceView({
 
   const selectedTool = useMemo(() => {
     if (tools.length === 0) return null;
-    const direct = tools.find((t) => t.id === selectedId);
+    const direct = tools.find((t) => t.id === selectedId || t.slug === selectedId);
     if (direct) return direct;
     const firstPinned = pinnedIds
       .map((id) => tools.find((t) => t.id === id && t.enabled))

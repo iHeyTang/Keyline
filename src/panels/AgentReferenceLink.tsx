@@ -16,6 +16,7 @@ const hints: Record<ReferenceKind, string> = {
   task: "查看任务或话题",
   agent: "跳转到伙伴对话",
   inbox: "打开收件箱",
+  tool: "在工具工作台打开",
   schedule_new: "创建定时任务",
 };
 

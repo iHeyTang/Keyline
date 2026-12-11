@@ -15,6 +15,7 @@ import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG } from "./runtime-catal
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 import {
   buildRuntimePermissionOptions,
+  classifyKeylineNativeMcpPermission,
   isHighRiskDestructiveCommand,
   isSessionApprovalChoice,
   normalizePermissionDecision,
@@ -2460,34 +2461,8 @@ export function classifyAcpPermissionRequest(
   const titleLower = title.toLowerCase();
   const haystack = `${titleLower} ${kindRaw} ${JSON.stringify(toolCall.rawInput ?? params.input ?? "")}`.toLowerCase();
 
-  // Selecting reply delivery mode for the current external turn has no immediate external side effect
-  // (actual outbound delivery is still governed by ConnectorManager outboundPolicy).
-  if (titleLower.includes("external_group_set_reply_mode")) {
-    return { decision: "allow", actionKind: "external_send" };
-  }
-
-  // Native Keyline micro-tool discovery, sandboxed test, and registration tools
-  if (/(?:^|__|[^a-z0-9_])(keyline_list_tools|keyline_run_tool|keyline_test_micro_tool)(?:$|[^a-z0-9_])/.test(titleLower)) {
-    return { decision: "allow", actionKind: "extension_write" };
-  }
-  if (/(?:^|__|[^a-z0-9_])(keyline_save_micro_tool)(?:$|[^a-z0-9_])/.test(titleLower)) {
-    return {
-      decision: safetyMode === "readonly" ? "reject" : "allow",
-      actionKind: "extension_write",
-    };
-  }
-
-  // Native Keyline connector onboarding & diagnostic MCP tools manage local connector bindings
-  // (already gated by partnerAdmin on the local MCP server) and do not send messages externally.
-  if (/(?:^|__|[^a-z0-9_])(connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test)(?:$|[^a-z0-9_])/.test(titleLower)) {
-    return { decision: "allow", actionKind: "extension_write" };
-  }
-  if (/(?:^|__|[^a-z0-9_])(connector_upsert|connector_update_binding)(?:$|[^a-z0-9_])/.test(titleLower)) {
-    return {
-      decision: safetyMode === "readonly" ? "reject" : "allow",
-      actionKind: "extension_write",
-    };
-  }
+  const nativeMcpDecision = classifyKeylineNativeMcpPermission(titleLower, safetyMode);
+  if (nativeMcpDecision) return nativeMcpDecision;
 
   const isExternalSend = /\b(send_message|send_email|post_tweet|webhook|feishu|dingtalk|wechat|wecom|slack|mail|email|publish)\b/.test(haystack);
   const isExtensionWrite = /\b(extension|plugin|hosts|install_package|settings_write|config_write)\b/.test(haystack);

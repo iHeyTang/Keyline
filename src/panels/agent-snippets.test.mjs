@@ -17,6 +17,10 @@ test("agentInternalLink parses partner chat/config links, prefill prompts, tasks
     { kind: "agent", id: "动效导演", view: "chat", prefill: "做一个5秒片头" },
   );
   assert.deepEqual(agentInternalLink("keyline://inbox"), { kind: "inbox" });
+  assert.deepEqual(agentInternalLink("keyline://tools"), { kind: "tool" });
+  assert.deepEqual(agentInternalLink("keyline://tool/tool:superun-branches"), { kind: "tool", id: "tool:superun-branches" });
+  assert.equal(agentInternalLink("keyline://tool/.."), undefined);
+  assert.equal(isSafeAgentHref("keyline://tool/tool:superun-branches"), true);
   assert.deepEqual(
     agentInternalLink("keyline://task/01967289-7940-7800-8000-1aee34da0001"),
     { kind: "task", id: "01967289-7940-7800-8000-1aee34da0001" },

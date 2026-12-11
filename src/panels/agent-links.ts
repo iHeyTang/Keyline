@@ -1,6 +1,8 @@
 const uuidLink = /^keyline:\/\/(message|artifact)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$/u;
 const taskLink = /^keyline:\/\/task\/([a-zA-Z0-9._:-]{1,120})$/u;
 const inboxLink = /^keyline:\/\/inbox\/?$/u;
+const toolsLink = /^keyline:\/\/tools\/?$/u;
+const toolLink = /^keyline:\/\/tool\/([^/?#\s]+)$/u;
 const agentLink = /^keyline:\/\/(?:agent|partner)\/([^/?#\s]+)(?:\/(chat|config))?(?:\?([^#\s]*))?(?:#(config))?$/u;
 const scheduleNewLink = /^keyline:\/\/schedule\/new(?:\?([^#\s]*))?$/u;
 
@@ -9,6 +11,7 @@ export type AgentInternalLink =
   | { kind: "artifact"; id: string }
   | { kind: "task"; id: string }
   | { kind: "inbox" }
+  | { kind: "tool"; id?: string }
   | { kind: "agent"; id: string; view: "chat" | "config"; prefill?: string }
   | {
       kind: "schedule_new";
@@ -27,6 +30,23 @@ export function agentInternalLink(href: string): AgentInternalLink | undefined {
 
   if (inboxLink.test(trimmed)) {
     return { kind: "inbox" };
+  }
+
+  if (toolsLink.test(trimmed)) {
+    return { kind: "tool" };
+  }
+
+  const toolMatch = toolLink.exec(trimmed);
+  if (toolMatch && toolMatch[0] === trimmed) {
+    try {
+      const id = decodeURIComponent(toolMatch[1]!).trim();
+      if (!id || id.length > 160 || /[\u0000-\u001f\u007f/\\]/u.test(id) || id === "." || id === "..") {
+        return undefined;
+      }
+      return { kind: "tool", id };
+    } catch {
+      return undefined;
+    }
   }
 
   const schedMatch = scheduleNewLink.exec(trimmed);

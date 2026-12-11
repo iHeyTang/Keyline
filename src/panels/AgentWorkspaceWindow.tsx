@@ -1821,6 +1821,13 @@ export function AgentWorkspaceWindow({
         setSection("inbox");
         return;
       }
+      if (internal.kind === "tool") {
+        setSection("tools");
+        if (internal.id) {
+          setToolsLaunchRequest({ toolId: internal.id, nonce: Date.now() });
+        }
+        return;
+      }
       if (internal.kind === "schedule_new") {
         const matchedAgent = internal.agentId
           ? resolveAgentRef(bundle?.agents ?? [], internal.agentId)
@@ -2560,9 +2567,9 @@ export function AgentWorkspaceWindow({
           "",
           "【实现与交付要求】",
           "1. 优先使用 `ui: \"a2ui\"` 实现简洁、清晰的 Keyline 原生交互面板（只保留 1～2 个高频主操作，避免按钮堆砌）；若是简单单次转换可使用 `ui: \"schema\"`。",
-          "2. 仅使用 Node 22 内置模块，零外部 npm 依赖，确保纯本地 0 Token 秒级运行。",
-          "3. 上架前必须调用 `keyline_test_micro_tool` 在沙箱中跑通核心逻辑与交互动作（有报错请先自行修复）。",
-          "4. 沙箱自测通过后，调用 `keyline_save_micro_tool` 直接保存并注册，最后用简明几句话告诉我这个工具怎么用。",
+          "2. 纯 Node 22 单文件场景：先调用 `keyline_test_micro_tool` 在沙箱中自测通过，再调用 `keyline_save_micro_tool` 直接上架。",
+          "3. 多文件插件包或需 `process:exec`（如调用包内 Python/脚本或白名单外部命令）场景：按 `.kltool` v2 目录规范编写 `manifest.json` + 脚本文件并完成自测后，调用 `keyline_inspect_tool_package` 与 `keyline_import_tool_package` 直接原生导入（严禁使用桌面操控去点界面）。",
+          "4. 上架后在回复里附上返回的 `cardSnippet` 卡片并用简明几句话说明怎么使用。",
         ].join("\n")
       : composedText;
 
