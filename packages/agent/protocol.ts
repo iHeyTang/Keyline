@@ -13,7 +13,12 @@ export const DEFAULT_CHANNEL_ID = "channel:general";
 export const DEFAULT_SECRETARY_CHANNEL_ID = "channel:secretary";
 
 export type RuntimeKind = "acp_local" | "cli_process";
-export type ExecutionSafetyMode = "readonly" | "workspace_write" | "approve_high_risk" | "full_auto";
+export type ExecutionSafetyMode =
+  | "readonly"
+  | "workspace_write"
+  | "approve_high_risk"
+  | "auto_approve"
+  | "full_auto";
 export type RuntimePreset =
   | "codex"
   | "claude"
@@ -1572,6 +1577,7 @@ export interface Send {
   channelId?: string;
   agentId?: string;
   mentions?: string[];
+  executionSafetyMode?: ExecutionSafetyMode;
   externalOrigin?: MessageExternalOrigin;
 }
 

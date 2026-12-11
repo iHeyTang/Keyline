@@ -8,11 +8,13 @@ import { AgentStore } from "./store.ts";
 import {
   BUILTIN_CLI_PRESETS,
   CliProcessAdapter,
+  buildCliProcessArgs,
+  classifyAcpPermissionRequest,
   clearCliInteractiveProtocolCache,
 } from "./runtime-adapter.ts";
 import { mapSafetyModeToCodexAppServerPolicy } from "./codex-app-server-adapter.ts";
 import { buildClaudeControlArgs } from "./claude-stream-adapter.ts";
-import { PauseableTimeout } from "./runtime-permissions.ts";
+import { classifyRuntimePermissionAction, PauseableTimeout } from "./runtime-permissions.ts";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-approvals-"));
@@ -54,6 +56,79 @@ test("mapSafetyModeToCodexAppServerPolicy enables networkAccess by default and r
   assert.equal(full.sandbox, "danger-full-access");
   assert.equal(full.approvalPolicy, "never");
   assert.equal(full.sandboxPolicy.type, "dangerFullAccess");
+
+  const auto = mapSafetyModeToCodexAppServerPolicy("auto_approve", ["/tmp/out"], true);
+  assert.equal(auto.sandbox, "workspace-write");
+  assert.equal(auto.approvalPolicy, "on-request");
+  assert.equal(auto.approvalsReviewer, "auto_review");
+  assert.equal(auto.sandboxPolicy.type, "workspaceWrite");
+  assert.equal(auto.sandboxPolicy.networkAccess, true);
+  assert.deepEqual(auto.sandboxPolicy.writableRoots, ["/tmp/out"]);
+});
+
+test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, smart permission boundaries, and persists in AgentStore", (t) => {
+  const sampleVars = { prompt: "hello", promptFile: "/tmp/p.md", cwd: "/tmp", sessionId: "", model: "" };
+
+  const codexArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/codex",
+    provider: { preset: "codex", command: "codex" },
+    cfg: BUILTIN_CLI_PRESETS.codex.config,
+    vars: sampleVars,
+    useResume: false,
+    safetyMode: "auto_approve",
+  });
+  assert.ok(codexArgs.includes('approvals_reviewer="auto_review"'));
+  assert.ok(codexArgs.includes("workspace-write"));
+
+  const claudeArgs = buildCliProcessArgs({
+    executable: "/usr/local/bin/claude",
+    provider: { preset: "claude", command: "claude" },
+    cfg: BUILTIN_CLI_PRESETS.claude.config,
+    vars: sampleVars,
+    useResume: false,
+    safetyMode: "auto_approve",
+  });
+  const pmIdx = claudeArgs.indexOf("--permission-mode");
+  assert.ok(pmIdx >= 0 && claudeArgs[pmIdx + 1] === "auto");
+
+  // Regular non-destructive command allowed under auto_approve
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "git status" }, "auto_approve").decision,
+    "allow",
+  );
+  // Destructive command, extension write, and external send still ask user under auto_approve
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf /tmp/demo" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "sudo launchctl unload com.foo" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Send Feishu message", "execute", { text: "hi" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyAcpPermissionRequest("Run npm test", { toolCall: { kind: "execute", rawInput: { command: "npm test" } } }, "auto_approve").decision,
+    "allow",
+  );
+  assert.equal(
+    classifyAcpPermissionRequest("Run rm -rf dist", { toolCall: { kind: "execute", rawInput: { command: "rm -rf dist" } } }, "auto_approve").decision,
+    "ask",
+  );
+
+  // Store persists auto_approve cleanly on partner profile
+  const dir = tempDir(t);
+  const store = new AgentStore(join(dir, "agent.sqlite"));
+  t.after(() => store.close());
+  const saved = store.workspace.upsertAgent({
+    name: "测试伙伴",
+    description: "验证 auto_approve",
+    executionSafetyMode: "auto_approve",
+  });
+  assert.equal(saved.executionSafetyMode, "auto_approve");
+  assert.equal(store.workspace.getAgent(saved.id).executionSafetyMode, "auto_approve");
 });
 
 test("buildClaudeControlArgs appends bidirectional stream-json and stdio permission prompt flags cleanly", () => {

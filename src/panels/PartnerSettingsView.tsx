@@ -163,12 +163,11 @@ const MEMORY_MODE_LABELS: Record<AgentMemoryMode, string> = {
   shared_global: "共享全局记忆",
 };
 
-const SAFETY_MODE_LABELS: Record<ExecutionSafetyMode, string> = {
-  readonly: "只读审查（禁止修改文件与高危命令）",
-  workspace_write: "工作区写入（推荐 · 高危需审批）",
-  approve_high_risk: "严格确认（写操作与命令需审批）",
-  full_auto: "全自动免确认（适合受控沙盒目录）",
-};
+import {
+  EXECUTION_SAFETY_MODE_META,
+  EXECUTION_SAFETY_MODE_ORDER,
+  resolveSafetyModeEngineHint,
+} from "../shared/execution-safety-modes";
 
 const ALL_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "url"];
 
@@ -1710,6 +1709,38 @@ export function PartnerSettingsView({
                       />
                       {(() => {
                         const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
+                        const engineHint = resolveSafetyModeEngineHint(draft.executionSafetyMode, boundProvider);
+                        return (
+                          <div className="pp-set-row">
+                            <div className="pp-set-label-wrap">
+                              <label className="pp-set-label" htmlFor="partner-general-safety-mode">默认审批方式</label>
+                              <SettingsInfoTip content="控制该伙伴执行写文件、终端命令与越界操作时的默认审批策略；对话或任务输入框底部也可针对当前会话临时切换。" />
+                              <span className="pp-set-hint">{engineHint}</span>
+                            </div>
+                            <div className="pp-set-control">
+                              <CapsuleSelect
+                                id="partner-general-safety-mode"
+                                className="pp-set-select"
+                                variant="compact"
+                                selectedLabel={EXECUTION_SAFETY_MODE_META[draft.executionSafetyMode].optionLabel}
+                                value={draft.executionSafetyMode}
+                                onChange={(e) => setDraft((prev) => ({
+                                  ...prev,
+                                  executionSafetyMode: e.target.value as ExecutionSafetyMode,
+                                }))}
+                              >
+                                {EXECUTION_SAFETY_MODE_ORDER.map((mode) => (
+                                  <option key={mode} value={mode}>
+                                    {EXECUTION_SAFETY_MODE_META[mode].optionLabel}
+                                  </option>
+                                ))}
+                              </CapsuleSelect>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                      {(() => {
+                        const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
                         if (!boundProvider) return null;
                         const badges = runtimeCapabilityBadges(boundProvider);
                         return (
@@ -2214,25 +2245,32 @@ export function PartnerSettingsView({
                   <div className="pp-set-card">
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-safety-mode">执行安全策略</label>
-                        <SettingsInfoTip content="统一控制 Codex / Claude Code / Antigravity / ACP 等引擎的沙盒与权限参数：工作区写入默认允许联网，并在需要出沙箱或执行高危动作时弹出审批弹窗；严格确认会在写文件与执行命令前逐项弹窗。" />
+                        <label className="pp-set-label" htmlFor="partner-safety-mode">默认审批方式</label>
+                        <SettingsInfoTip content="统一控制 Codex / Claude Code / Antigravity / ACP 等引擎的默认沙盒与审批方式；在伙伴对话与任务输入框底部也可针对当前会话随时切换。" />
+                        <span className="pp-set-hint">
+                          {resolveSafetyModeEngineHint(
+                            draft.executionSafetyMode,
+                            externalProviders.find((p) => p.id === draft.providerId),
+                          )}
+                        </span>
                       </div>
                       <div className="pp-set-control">
                         <CapsuleSelect
                           id="partner-safety-mode"
                           className="pp-set-select"
                           variant="compact"
-                          selectedLabel={SAFETY_MODE_LABELS[draft.executionSafetyMode]}
+                          selectedLabel={EXECUTION_SAFETY_MODE_META[draft.executionSafetyMode].optionLabel}
                           value={draft.executionSafetyMode}
                           onChange={(e) => setDraft((prev) => ({
                             ...prev,
                             executionSafetyMode: e.target.value as ExecutionSafetyMode,
                           }))}
                         >
-                          <option value="readonly">{SAFETY_MODE_LABELS.readonly}</option>
-                          <option value="workspace_write">{SAFETY_MODE_LABELS.workspace_write}</option>
-                          <option value="approve_high_risk">{SAFETY_MODE_LABELS.approve_high_risk}</option>
-                          <option value="full_auto">{SAFETY_MODE_LABELS.full_auto}</option>
+                          {EXECUTION_SAFETY_MODE_ORDER.map((mode) => (
+                            <option key={mode} value={mode}>
+                              {EXECUTION_SAFETY_MODE_META[mode].optionLabel}
+                            </option>
+                          ))}
                         </CapsuleSelect>
                       </div>
                     </div>

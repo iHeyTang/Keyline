@@ -30,7 +30,7 @@ import {
 } from "./protocol.ts";
 
 const RUNTIME_KINDS: RuntimeKind[] = ["acp_local", "cli_process"];
-const SAFETY_MODES: ExecutionSafetyMode[] = ["readonly", "workspace_write", "approve_high_risk", "full_auto"];
+const SAFETY_MODES: ExecutionSafetyMode[] = ["readonly", "workspace_write", "approve_high_risk", "auto_approve", "full_auto"];
 const RUNTIME_PRESETS: readonly RuntimePreset[] = ALL_RUNTIME_PRESETS;
 const WORKSPACE_POLICIES: WorkspacePolicy[] = ["shared", "isolated_dir", "git_worktree"];
 const MEMORY_MODES: AgentMemoryMode[] = ["shared_global", "private_only", "read_global_write_private"];
@@ -911,7 +911,7 @@ export class WorkspaceStore {
         memory_mode TEXT NOT NULL DEFAULT 'shared_global'
           CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
         execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'
-          CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'full_auto')),
+          CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'auto_approve', 'full_auto')),
         max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
         is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
@@ -1386,7 +1386,13 @@ export class WorkspaceStore {
         this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_providers'").get(),
       );
       const agentsDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get() as { sql?: string } | undefined)?.sql ?? "");
-      if (agentsDdl && /REFERENCES\s+runtime_providers\s*\(\s*id\s*\)/i.test(agentsDdl)) {
+      const needsAgentsRebuild = Boolean(
+        agentsDdl && (
+          /REFERENCES\s+runtime_providers\s*\(\s*id\s*\)/i.test(agentsDdl)
+          || (agentsDdl.includes("execution_safety_mode") && !agentsDdl.includes("'auto_approve'"))
+        ),
+      );
+      if (needsAgentsRebuild) {
         const cols = (this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[]).map((c) => c.name);
         const has = (name: string) => cols.includes(name);
         const providerExpr = hasProvidersTable
@@ -1419,7 +1425,7 @@ export class WorkspaceStore {
               memory_mode TEXT NOT NULL DEFAULT 'shared_global'
                 CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
               execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'
-                CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'full_auto')),
+                CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'auto_approve', 'full_auto')),
               max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
               is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
               archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
