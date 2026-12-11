@@ -128,6 +128,29 @@ export function pruneResolvedApprovalBubbles(
   return changed ? next : [...queue];
 }
 
+export function resolvePetBubbleWindowSize(params: {
+  queueLength: number;
+  hasInlineActions: boolean;
+  fanned: boolean;
+}): { width: number; height: number } {
+  const count = Math.max(0, params.queueLength);
+  if (params.fanned && count > 1) {
+    if (count === 2) {
+      return { width: 356, height: params.hasInlineActions ? 436 : 404 };
+    }
+    return { width: 356, height: 488 };
+  }
+  if (count > 1) {
+    const stackLift = count >= 3 ? 22 : 12;
+    return params.hasInlineActions
+      ? { width: 356, height: 312 + stackLift }
+      : { width: 344, height: 274 + stackLift };
+  }
+  return params.hasInlineActions
+    ? { width: 356, height: 312 }
+    : { width: 344, height: 274 };
+}
+
 export function resolveApprovalDisplayOptions(approval: ApprovalRequest): DecisionOption[] {
   const rawOpts: DecisionOption[] = Array.isArray(approval.options) && approval.options.length > 0
     ? approval.options
