@@ -493,6 +493,7 @@ export const BUILTIN_HOST_SKILL_IDS = [
   "keyline-micro-tools",
   "keyline-partner-admin",
   "keyline-connectors",
+  "keyline-browser",
   "keyline-ui-cards",
 ] as const;
 

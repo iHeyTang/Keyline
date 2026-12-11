@@ -1180,7 +1180,7 @@ export class LocalMcpBridge {
         inputSchema: {
           type: "object",
           properties: {
-            id: { type: "string", description: "Skill identifier (e.g. 'keyline-micro-tools', 'keyline-partner-admin', 'keyline-connectors', 'keyline-ui-cards')." },
+            id: { type: "string", description: "Skill identifier (e.g. 'keyline-micro-tools', 'keyline-partner-admin', 'keyline-connectors', 'keyline-browser', 'keyline-ui-cards')." },
             filePath: { type: "string", description: "Optional relative file path inside the skill package (defaults to 'SKILL.md')." },
             offset: { type: "integer", description: "Optional character offset for paginated reads (default 0)." },
           },
