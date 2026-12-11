@@ -643,6 +643,7 @@ export class AgentStore {
         if (!run.background_task_id && !run.topic_id) this.memory.enqueue(id);
       });
     }
+    this.reconcileStaleActiveMatters();
     const exists = this.db.prepare("SELECT 1 FROM artifacts WHERE id = ?");
     const sweepBlobDir = (dir: string) => {
       if (!existsSync(dir)) return;
@@ -966,6 +967,109 @@ export class AgentStore {
     return this.background.hasActiveFollowupOrRecovery(rootTaskId);
   }
 
+  hasActiveRecovery(rootTaskId: string, excludeTaskId?: string) {
+    return this.background.hasActiveRecovery(rootTaskId, excludeTaskId);
+  }
+
+  hasActiveReviews(rootTaskId: string, excludeTaskId?: string) {
+    return this.background.hasActiveReviews(rootTaskId, excludeTaskId);
+  }
+
+  cancelQueuedRecoveries(rootTaskId: string, reason: string, failedTaskId?: string) {
+    return this.transaction(() => this.background.cancelQueuedRecoveries(rootTaskId, reason, Date.now(), failedTaskId));
+  }
+
+  hasActiveMatterWork(rootTaskId: string, excludeTaskId?: string) {
+    return this.background.hasActiveMatterWork(rootTaskId, excludeTaskId);
+  }
+
+  hasActiveChildWork(rootTaskId: string, excludeTaskId?: string) {
+    return this.background.hasActiveChildWork(rootTaskId, excludeTaskId);
+  }
+
+  hasBlockedQueuedSubtask(rootTaskId: string) {
+    return this.background.hasBlockedQueuedSubtask(rootTaskId);
+  }
+
+  private resolveIdleMatterPhase(task: BackgroundTask, pendingDecisionCount: number): MatterPhase {
+    if (pendingDecisionCount > 0 && task.matterPhase !== "cancelled") return "needs_boss";
+    if (task.status === "stopped") return "cancelled";
+    if (task.status === "interrupted") return "interrupted";
+    if (task.status === "failed") return "needs_boss";
+    const blocked = this.background.hasBlockedQueuedSubtask(task.id);
+    if (blocked.blocked) {
+      return !blocked.hasFailed && blocked.hasInterrupted ? "interrupted" : "needs_boss";
+    }
+    return "completed";
+  }
+
+  /**
+   * Reconcile a single Matter if its `matter_phase` is still an active phase
+   * (`triaged` / `planning` / `running` / `recovering` / `finalizing`) even
+   * though no running or runnable work remains in its task tree.
+   */
+  reconcileIdleMatter(rootTaskId: string): BackgroundTask | undefined {
+    return this.transaction(() => {
+      const matter = this.background.findTask(rootTaskId);
+      if (!matter || matter.taskKind !== "matter") return matter;
+      const isRawActive = matter.matterPhase === "triaged"
+        || matter.matterPhase === "planning"
+        || matter.matterPhase === "running"
+        || matter.matterPhase === "recovering"
+        || matter.matterPhase === "finalizing";
+      if (!isRawActive) return matter;
+      if (this.background.hasActiveMatterWork(matter.id)) return matter;
+      const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
+        WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(matter.id, matter.id) as { n: number };
+      const pendingDecisionCount = Number(pendingRow?.n ?? 0);
+      const nextPhase = this.resolveIdleMatterPhase(matter, pendingDecisionCount);
+      return this.background.updateMatterMeta(matter.id, {
+        matterPhase: nextPhase,
+        ...(nextPhase === "completed" ? { error: null } : {}),
+      }, Date.now());
+    });
+  }
+
+  /**
+   * Startup self-healing: fix any Matters stuck in an active phase (`running`,
+   * `planning`, `triaged`, `recovering`, `finalizing`) with zero live/runnable
+   * tasks left (e.g. historical failed/interrupted subtasks superseded by later
+   * follow-ups), without perturbing `updated_at` ordering.
+   */
+  private reconcileStaleActiveMatters() {
+    this.transaction(() => {
+      const staleCandidates = this.db.prepare(`SELECT id FROM background_tasks
+        WHERE task_kind = 'matter'
+          AND matter_phase IN ('triaged', 'planning', 'running', 'recovering', 'finalizing')`)
+        .all() as { id: string }[];
+      for (const { id } of staleCandidates) {
+        const matter = this.background.findTask(id);
+        if (!matter) continue;
+        if (this.background.hasActiveMatterWork(matter.id)) continue;
+        const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
+          WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(matter.id, matter.id) as { n: number };
+        const pendingDecisionCount = Number(pendingRow?.n ?? 0);
+        const nextPhase = this.resolveIdleMatterPhase(matter, pendingDecisionCount);
+        if (nextPhase === "completed") {
+          this.db.prepare(`UPDATE background_tasks
+            SET matter_phase = ?, error = NULL
+            WHERE id = ?`).run(nextPhase, matter.id);
+        } else {
+          this.db.prepare(`UPDATE background_tasks
+            SET matter_phase = ?
+            WHERE id = ?`).run(nextPhase, matter.id);
+        }
+      }
+      // Clear lingering interruption errors on already-completed matters.
+      this.db.prepare(`UPDATE background_tasks
+        SET error = NULL
+        WHERE task_kind = 'matter'
+          AND status = 'completed'
+          AND matter_phase = 'completed'
+          AND error IS NOT NULL`).run();
+    });
+  }
+
   private buildMatterSummary(task: BackgroundTask, preview = true): MatterSummary {
     const enriched = this.withTaskResults(task, preview);
     const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId
@@ -976,19 +1080,19 @@ export class AgentStore {
       WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`).get(task.id, task.id) as { n: number };
     const subtaskCount = Number(subRow?.n ?? 0);
     const pendingDecisionCount = Number(pendingRow?.n ?? 0);
-    const hasActiveChildTurn = this.background.hasActiveFollowupOrRecovery(task.id);
+    const hasLiveWork = this.background.hasActiveMatterWork(task.id);
     const rawPhase = enriched.matterPhase;
+    const isRawActivePhase = rawPhase === "running"
+      || rawPhase === "planning"
+      || rawPhase === "triaged"
+      || rawPhase === "recovering"
+      || rawPhase === "finalizing";
     const matterPhase: MatterPhase = (
       pendingDecisionCount > 0 && rawPhase !== "cancelled"
     )
       ? "needs_boss"
-      : (
-        enriched.status === "interrupted"
-        && subtaskCount === 0
-        && !hasActiveChildTurn
-        && (!rawPhase || rawPhase === "running" || rawPhase === "planning" || rawPhase === "triaged" || rawPhase === "recovering")
-      )
-        ? "interrupted"
+      : (!hasLiveWork && (!rawPhase || isRawActivePhase))
+        ? this.resolveIdleMatterPhase(enriched, pendingDecisionCount)
         : (rawPhase ?? (
           enriched.status === "completed" ? "completed"
             : enriched.status === "stopped" ? "cancelled"

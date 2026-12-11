@@ -105,6 +105,7 @@ export interface McpBridgeCallbacks {
     options?: DecisionOption[];
   }) => unknown;
   onMatterChanged?: (channelId: string) => void;
+  onSubtaskSkipped?: (taskId: string, channelId: string, reason: string) => void;
   listRunningAgentCounts: () => Record<string, number>;
   onExecuteGroupRelay?: (params: {
     fromAgentId: string;
@@ -632,6 +633,19 @@ export class LocalMcpBridge {
               bossSummary: { type: "string" },
             },
             required: ["taskId", "feedback"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "team_skip_subtask",
+          description: "Owner recovery/cleanup tool: mark a non-running failed, interrupted, stopped, or obsolete subtask as skipped/closed (e.g. when superseded by a newer subtask or handled directly by the Lead Owner), unblocking any downstream DAG dependencies.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              taskId: { type: "string" },
+              reason: { type: "string" },
+            },
+            required: ["taskId", "reason"],
             additionalProperties: false,
           },
         },
@@ -2195,6 +2209,9 @@ export class LocalMcpBridge {
         const reassignTo = typeof args.reassignToAgentId === "string" && args.reassignToAgentId.trim()
           ? args.reassignToAgentId.trim() : undefined;
         if (reassignTo) ws.getAgent(reassignTo);
+        if (rootTaskId !== taskId) {
+          this.store.cancelQueuedRecoveries(rootTaskId, "负责人已重新调度该步骤", taskId);
+        }
         const updated = reassignTo
           ? this.store.reassignBackgroundTask(taskId, reassignTo, feedback)
           : this.store.requeueTaskWithFeedback(taskId, feedback);
@@ -2217,6 +2234,45 @@ export class LocalMcpBridge {
         });
         this.callbacks.onTaskCreated(updated.id, grant.channelId);
         return { taskId: updated.id, status: updated.status, assigneeAgentId: updated.assigneeAgentId };
+      }
+
+      case "team_skip_subtask": {
+        const taskId = String(args.taskId ?? "").trim();
+        const reason = String(args.reason ?? "").trim();
+        if (!taskId || !reason) throw new Error("请提供需要跳过的子任务标识与跳过原因。");
+        const target = this.store.background.task(taskId);
+        if (target.channelId && target.channelId !== grant.channelId) {
+          throw new Error("不能跨频道操作该子任务。");
+        }
+        if (target.taskKind !== "subtask" || !target.rootTaskId || target.rootTaskId === target.id) {
+          throw new Error("只能跳过顶层事项下的子步骤，不能跳过主任务。");
+        }
+        if (target.status === "running") {
+          throw new Error("该子步骤正在执行中，无法跳过。");
+        }
+        const rootTaskId = target.rootTaskId;
+        if (target.status === "completed") {
+          return { taskId: target.id, rootTaskId, status: target.status, skipped: false, alreadyCompleted: true };
+        }
+        this.store.cancelQueuedRecoveries(rootTaskId, reason, taskId);
+        const updated = this.store.skipBackgroundTask(taskId, reason);
+        ws.sendMail({
+          channelId: grant.channelId,
+          taskId: updated.id,
+          rootTaskId,
+          fromAgentId: grant.agentId,
+          toAgentId: updated.assigneeAgentId,
+          kind: "recovery_action",
+          subject: `负责人跳过/关闭子步骤：${updated.title}`,
+          body: reason,
+          metadata: { action: "skip" },
+        });
+        if (this.callbacks.onSubtaskSkipped) {
+          this.callbacks.onSubtaskSkipped(updated.id, grant.channelId, reason);
+        } else {
+          this.callbacks.onMatterChanged?.(grant.channelId);
+        }
+        return { taskId: updated.id, rootTaskId, status: updated.status, skipped: true };
       }
 
       case "team_escalate_to_boss": {
