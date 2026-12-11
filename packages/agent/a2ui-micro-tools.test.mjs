@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
   applyA2UIMessages,
@@ -100,8 +101,46 @@ test("Built-in 0-Token A2UI tools auto-seed into WorkspaceStore and run headless
         BUILTIN_A2UI_TOOLS.map((t) => ({ id: t.id, title: t.title, description: t.description, enabled: true })),
       );
       assert.equal(store.workspace.getTool("keyline.diff").enabled, false);
+
+      // Simulate an upgraded user_version=10 DB with empty/stale legacy builtin rows
+      store.workspace.syncBuiltinTools([
+        { id: "keyline.hosts", title: "Hosts", enabled: true },
+        { id: "keyline.diff", title: "文本对比", enabled: true },
+      ]);
+      store.workspace.setToolEnabled("keyline.diff", false);
+      store.workspace.setToolLauncherVisibility("keyline.diff", false);
     } finally {
       store.close();
+    }
+
+    // Reopening the upgraded DB must re-seed all official built-in A2UI tools,
+    // prune retired legacy builtins, and preserve user toggles.
+    const reopened = new AgentStore(dir);
+    try {
+      const reopenedTools = reopened.workspace.listTools({ sourceKind: "builtin" });
+      assert.deepEqual(
+        reopenedTools.map((t) => t.id).sort(),
+        ["keyline.clipboard-history", "keyline.diff", "keyline.json-viewer", "keyline.qr-code"],
+      );
+      assert.equal(reopened.workspace.findTool("keyline.hosts"), undefined);
+      assert.equal(reopened.workspace.getTool("keyline.diff").enabled, false);
+      assert.equal(reopened.workspace.getTool("keyline.diff").showInLauncher, false);
+    } finally {
+      reopened.close();
+    }
+
+    // Also verify an upgraded DB whose tool_registry was completely empty is auto-seeded
+    const rawDb = new DatabaseSync(join(dir, "agent.sqlite"));
+    try {
+      rawDb.exec("DELETE FROM tool_registry;");
+    } finally {
+      rawDb.close();
+    }
+    const reopenedEmpty = new AgentStore(dir);
+    try {
+      assert.equal(reopenedEmpty.workspace.listTools({ sourceKind: "builtin" }).length, BUILTIN_A2UI_TOOLS.length);
+    } finally {
+      reopenedEmpty.close();
     }
 
     const qrRes = runBuiltinToolHeadless("keyline.qr-code", { text: "https://keyline.dev" });
