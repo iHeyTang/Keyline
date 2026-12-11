@@ -758,31 +758,144 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding: 0 12px 0 74px;
+  padding: 2px 12px 0 74px;
   box-sizing: border-box;
 }
 
-.pp-sidebar-dev-pill {
+.pp-sidebar-dev-anchor {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 7px;
+  -webkit-app-region: no-drag;
+}
+
+.pp-sidebar-dev-pill {
+  --pp-dev-bg: rgb(255 255 255 / 90%);
+  --pp-dev-hover-bg: #ffffff;
+  --pp-dev-sheen: linear-gradient(180deg, rgb(255 255 255 / 60%) 0%, rgb(255 255 255 / 0%) 100%);
+  --pp-dev-shadow: 0 1px 2px rgb(15 23 42 / 5%), inset 0 0 0 0.5px rgb(15 23 42 / 10%);
+  --pp-dev-hover-shadow: 0 1px 3px rgb(15 23 42 / 7%), inset 0 0 0 0.5px rgb(15 23 42 / 15%);
+  --pp-dev-fg: #30343d;
+  --pp-dev-dot: #10b2a4;
+  --pp-dev-dot-halo: rgb(16 178 164 / 20%);
+  --pp-dev-sep: rgb(15 23 42 / 13%);
+  --pp-dev-state-fg: #717682;
+  --pp-dev-yield-bg: rgb(15 23 42 / 4.2%);
+  --pp-dev-yield-hover-bg: rgb(15 23 42 / 6.5%);
+  --pp-dev-yield-shadow: inset 0 0 0 0.5px rgb(15 23 42 / 10.5%);
+  --pp-dev-yield-fg: #585d68;
+  --pp-dev-yield-ring: #d97706;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 19px;
+  padding: 0 7.5px 0 6.5px;
+  border: 0;
   border-radius: 999px;
-  font-size: 10px;
-  font-weight: var(--keyline-font-weight-semibold);
-  letter-spacing: 0.04em;
-  line-height: 1;
-  color: var(--keyline-status-warning, #b45309);
-  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 32%, transparent);
+  background-color: var(--pp-dev-bg);
+  background-image: var(--pp-dev-sheen);
+  box-shadow: var(--pp-dev-shadow);
+  color: var(--pp-dev-fg);
   -webkit-app-region: no-drag;
   cursor: default;
+  user-select: none;
+  transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+}
+
+.pp-sidebar-dev-pill:hover {
+  background-color: var(--pp-dev-hover-bg);
+  box-shadow: var(--pp-dev-hover-shadow);
+}
+
+.pp-sidebar-dev-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--pp-dev-dot);
+  box-shadow: 0 0 0 2px var(--pp-dev-dot-halo);
+}
+
+.pp-sidebar-dev-label {
+  font-family: var(--keyline-font-mono);
+  font-size: 9.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  letter-spacing: 0.08em;
+  line-height: 1;
+  margin-right: -0.08em;
+}
+
+.pp-sidebar-dev-sep {
+  flex: none;
+  width: 1px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--pp-dev-sep);
+}
+
+.pp-sidebar-dev-state {
+  font-family: var(--keyline-font-sans);
+  font-size: 9.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  letter-spacing: 0.01em;
+  line-height: 1;
+  color: var(--pp-dev-state-fg);
 }
 
 .pp-sidebar-dev-pill[data-yielding="true"] {
-  color: var(--pp-glass-ink-muted);
-  background: color-mix(in srgb, var(--pp-glass-ink-muted) 12%, transparent);
-  border-color: color-mix(in srgb, var(--pp-glass-ink-muted) 26%, transparent);
+  background-color: var(--pp-dev-yield-bg);
+  background-image: none;
+  box-shadow: var(--pp-dev-yield-shadow);
+  color: var(--pp-dev-yield-fg);
+}
+
+.pp-sidebar-dev-pill[data-yielding="true"]:hover {
+  background-color: var(--pp-dev-yield-hover-bg);
+  box-shadow: var(--pp-dev-yield-shadow);
+}
+
+.pp-sidebar-dev-pill[data-yielding="true"] .pp-sidebar-dev-dot {
+  width: 5.5px;
+  height: 5.5px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.35px var(--pp-dev-yield-ring);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-sidebar-dev-pill {
+    --pp-dev-bg: rgb(255 255 255 / 6%);
+    --pp-dev-hover-bg: rgb(255 255 255 / 10%);
+    --pp-dev-sheen: linear-gradient(180deg, rgb(255 255 255 / 5%) 0%, rgb(255 255 255 / 0%) 100%);
+    --pp-dev-shadow: 0 1px 3px rgb(0 0 0 / 26%), inset 0 0.5px 0 rgb(255 255 255 / 14%), inset 0 0 0 0.5px rgb(255 255 255 / 12%);
+    --pp-dev-hover-shadow: 0 1px 4px rgb(0 0 0 / 32%), inset 0 0.5px 0 rgb(255 255 255 / 18%), inset 0 0 0 0.5px rgb(255 255 255 / 18%);
+    --pp-dev-fg: rgb(242 242 245 / 88%);
+    --pp-dev-dot: #2dd4bf;
+    --pp-dev-dot-halo: rgb(45 212 191 / 22%);
+    --pp-dev-sep: rgb(255 255 255 / 15%);
+    --pp-dev-state-fg: rgb(242 242 245 / 54%);
+    --pp-dev-yield-bg: rgb(255 255 255 / 4.8%);
+    --pp-dev-yield-hover-bg: rgb(255 255 255 / 7.5%);
+    --pp-dev-yield-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 13%);
+    --pp-dev-yield-fg: rgb(242 242 245 / 72%);
+    --pp-dev-yield-ring: #f5b942;
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-sidebar-dev-pill {
+  --pp-dev-bg: rgb(255 255 255 / 6%);
+  --pp-dev-hover-bg: rgb(255 255 255 / 10%);
+  --pp-dev-sheen: linear-gradient(180deg, rgb(255 255 255 / 5%) 0%, rgb(255 255 255 / 0%) 100%);
+  --pp-dev-shadow: 0 1px 3px rgb(0 0 0 / 26%), inset 0 0.5px 0 rgb(255 255 255 / 14%), inset 0 0 0 0.5px rgb(255 255 255 / 12%);
+  --pp-dev-hover-shadow: 0 1px 4px rgb(0 0 0 / 32%), inset 0 0.5px 0 rgb(255 255 255 / 18%), inset 0 0 0 0.5px rgb(255 255 255 / 18%);
+  --pp-dev-fg: rgb(242 242 245 / 88%);
+  --pp-dev-dot: #2dd4bf;
+  --pp-dev-dot-halo: rgb(45 212 191 / 22%);
+  --pp-dev-sep: rgb(255 255 255 / 15%);
+  --pp-dev-state-fg: rgb(242 242 245 / 54%);
+  --pp-dev-yield-bg: rgb(255 255 255 / 4.8%);
+  --pp-dev-yield-hover-bg: rgb(255 255 255 / 7.5%);
+  --pp-dev-yield-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 13%);
+  --pp-dev-yield-fg: rgb(242 242 245 / 72%);
+  --pp-dev-yield-ring: #f5b942;
 }
 
 .pp-sidebar-nav {
