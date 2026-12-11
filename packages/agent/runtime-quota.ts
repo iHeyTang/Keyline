@@ -31,8 +31,11 @@ export const RUNTIME_QUOTA_CACHE_SETTING_KEY = "runtime_quota_stream_cache_v1";
 const QUOTA_CACHE_TTL_MS = 60_000;
 const CODEX_APP_SERVER_TIMEOUT_MS = 5_500;
 const CLAUDE_AUTH_TIMEOUT_MS = 4_500;
+const AGY_USAGE_TIMEOUT_MS = 12_000;
 const ALERT_FALLBACK_TTL_MS = 6 * 60 * 60 * 1000;
 const STREAM_WINDOW_FALLBACK_TTL_MS = 24 * 60 * 60 * 1000;
+const MIN_VALID_QUOTA_RESET_MS = Date.UTC(2000, 0, 1);
+const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
 export interface PersistedProviderStreamState {
   windows?: RuntimeQuotaWindow[];
@@ -53,6 +56,7 @@ export interface RuntimeQuotaServiceOptions {
   savePersistedState?: (state: PersistedRuntimeQuotaState) => void;
   codexProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ account?: unknown; rateLimits?: unknown } | null>;
   claudeProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
+  agyProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   nowFn?: () => number;
@@ -411,6 +415,284 @@ export function parseClaudeAuthStatusPayload(
     source: "Keyline 本地用量统计",
     billingMode: "unknown",
     note: "尚未登录 Claude 账号，登录后可识别套餐并捕获限额窗口",
+  };
+}
+
+export interface ParsedAgyQuota {
+  coverage: RuntimeQuotaCoverage;
+  source: string;
+  billingMode: RuntimeBillingMode;
+  planLabel?: string;
+  accountLabel?: string;
+  windows: RuntimeQuotaWindow[];
+  limitReached?: boolean;
+  note?: string;
+}
+
+const AGY_UNAUTHENTICATED_RE = /\b(?:not\s+logged\s+in|unauthenticated|sign\s+in|login\s+required|no\s+credentials|auth(?:entication)?\s+(?:required|failed|expired))\b/i;
+
+function extractJsonObjectFromOutput(raw: string): Record<string, unknown> | undefined {
+  const cleaned = raw.replace(ANSI_ESCAPE_RE, "").trim();
+  if (!cleaned) return undefined;
+  try {
+    return asRecord(JSON.parse(cleaned));
+  } catch {
+    // Fall through to line/substring extraction
+  }
+  const lines = cleaned.split(/\r?\n/).reverse();
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) continue;
+    try {
+      const parsed = asRecord(JSON.parse(trimmed));
+      if (parsed) return parsed;
+    } catch {
+      // continue
+    }
+  }
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    try {
+      return asRecord(JSON.parse(cleaned.slice(start, end + 1)));
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function formatAgyGroupLabel(rawName?: string): string {
+  const trimmed = (rawName ?? "").trim();
+  if (!trimmed) return "";
+  if (/^gemini\b/i.test(trimmed)) return "Gemini";
+  if (/claude/i.test(trimmed) && /gpt/i.test(trimmed)) return "Claude/GPT";
+  return trimmed.replace(/\s+models?$/i, "").trim() || trimmed;
+}
+
+function parseAgyWindowMeta(
+  windowRaw?: string,
+  nameRaw?: string,
+  idRaw?: string,
+): { windowMinutes?: number; shortLabel: string; fullLabel: string; sortRank: number } {
+  const hint = `${windowRaw ?? ""} ${nameRaw ?? ""} ${idRaw ?? ""}`.toLowerCase();
+  if (/\b5h\b|five[_\s-]*hour|5[_\s-]*hour/.test(hint)) {
+    return { windowMinutes: 300, shortLabel: "5 小时", fullLabel: "5 小时窗口", sortRank: 1 };
+  }
+  if (/\b(?:daily|24h|1d)\b|one[_\s-]*day/.test(hint)) {
+    return { windowMinutes: 1440, shortLabel: "24 小时", fullLabel: "24 小时窗口", sortRank: 2 };
+  }
+  if (/\b(?:weekly|7d)\b|seven[_\s-]*day|week/.test(hint)) {
+    return { windowMinutes: 10080, shortLabel: "7 天", fullLabel: "7 天窗口", sortRank: 3 };
+  }
+  if (/\b(?:monthly|30d)\b|month/.test(hint)) {
+    return { windowMinutes: 43200, shortLabel: "30 天", fullLabel: "30 天窗口", sortRank: 4 };
+  }
+  const cleanedName = (nameRaw ?? "")
+    .replace(/\blimit\s+remaining\b/i, "")
+    .replace(/\bremaining\b/i, "")
+    .trim();
+  const fallback = cleanedName || (windowRaw ?? "").trim() || (idRaw ?? "").trim() || "限额";
+  return { shortLabel: fallback, fullLabel: fallback, sortRank: 9 };
+}
+
+function sanitizeAgyResetMs(rawReset: unknown, remainingPercent: number, now: number): number | undefined {
+  const ts = normalizeQuotaTimestampMs(rawReset);
+  if (ts === undefined || ts < MIN_VALID_QUOTA_RESET_MS) return undefined;
+  if (remainingPercent >= 100 && ts <= now) return undefined;
+  return ts;
+}
+
+function buildAgyWindow(
+  params: {
+    id: string;
+    groupLabel: string;
+    windowRaw?: string;
+    nameRaw?: string;
+    remainingPercent: number;
+    rawReset?: unknown;
+    now: number;
+  },
+): { sortRank: number; window: RuntimeQuotaWindow } {
+  const remainingPercent = Math.max(0, Math.min(100, Math.round(params.remainingPercent * 10) / 10));
+  const usedPercent = Math.max(0, Math.min(100, Math.round((100 - remainingPercent) * 10) / 10));
+  const meta = parseAgyWindowMeta(params.windowRaw, params.nameRaw, params.id);
+  const resetsAt = sanitizeAgyResetMs(params.rawReset, remainingPercent, params.now);
+  const status: RuntimeQuotaWindow["status"] = remainingPercent <= 0 || usedPercent >= 100
+    ? "limit_reached"
+    : remainingPercent <= 20 || usedPercent >= 80
+      ? "warning"
+      : "ok";
+  const label = params.groupLabel ? `${params.groupLabel} · ${meta.shortLabel}` : meta.fullLabel;
+  return {
+    sortRank: meta.sortRank,
+    window: {
+      id: params.id,
+      label,
+      usedPercent,
+      remainingPercent,
+      ...(meta.windowMinutes !== undefined ? { windowMinutes: meta.windowMinutes } : {}),
+      ...(resetsAt !== undefined ? { resetsAt } : {}),
+      status,
+    },
+  };
+}
+
+function parseAgyTsvFallback(text: string, now: number): RuntimeQuotaWindow[] {
+  const byGroup = new Map<string, Array<{ sortRank: number; window: RuntimeQuotaWindow }>>();
+  let idx = 0;
+  for (const rawLine of text.replace(ANSI_ESCAPE_RE, "").split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || !trimmed.includes("\t")) continue;
+    const cols = trimmed.split("\t").map((col) => col.trim());
+    if (cols.length < 3) continue;
+    const pctMatch = /^(\d+(?:\.\d+)?)%$/.exec(cols[2] ?? "");
+    if (!pctMatch) continue;
+    const remainingPercent = Number(pctMatch[1]);
+    if (!Number.isFinite(remainingPercent)) continue;
+    const groupLabel = formatAgyGroupLabel(cols[0]);
+    const bucketName = cols[1] ?? "";
+    const resetRaw = cols[3];
+    const groupKey = groupLabel || "_default";
+    const entry = buildAgyWindow({
+      id: `agy-tsv-${idx++}`,
+      groupLabel,
+      nameRaw: bucketName,
+      remainingPercent,
+      rawReset: resetRaw,
+      now,
+    });
+    const list = byGroup.get(groupKey) ?? [];
+    list.push(entry);
+    byGroup.set(groupKey, list);
+  }
+  const windows: RuntimeQuotaWindow[] = [];
+  for (const list of byGroup.values()) {
+    list.sort((a, b) => a.sortRank - b.sortRank);
+    for (const item of list) windows.push(item.window);
+  }
+  return windows;
+}
+
+export function parseAgyUsagePayload(
+  stdout: string,
+  stderr = "",
+  exitCode: number | null = 0,
+  now = Date.now(),
+): ParsedAgyQuota {
+  const parsed = extractJsonObjectFromOutput(stdout);
+  const statusStr = typeof parsed?.status === "string" ? parsed.status.trim().toUpperCase() : "";
+  const explicitFailure = statusStr === "ERROR" || statusStr === "FAILED" || Boolean(parsed?.error);
+
+  const commandRec = asRecord(parsed?.command);
+  const dataRec = asRecord(commandRec?.data) ?? parsed;
+  const accountRec = asRecord(dataRec?.account);
+  const accountLabel = maskAccountEmail(
+    typeof accountRec?.email === "string"
+      ? accountRec.email
+      : typeof dataRec?.email === "string"
+        ? dataRec.email
+        : undefined,
+  );
+  const rawPlan = typeof accountRec?.plan === "string"
+    ? accountRec.plan.trim()
+    : typeof accountRec?.tier === "string"
+      ? accountRec.tier.trim()
+      : typeof dataRec?.plan === "string"
+        ? dataRec.plan.trim()
+        : typeof dataRec?.tier === "string"
+          ? dataRec.tier.trim()
+          : "";
+  const planLabel = rawPlan || "Antigravity 账号";
+
+  const windows: RuntimeQuotaWindow[] = [];
+  const seenIds = new Set<string>();
+
+  if (!explicitFailure && Array.isArray(dataRec?.groups)) {
+    for (let gIdx = 0; gIdx < dataRec.groups.length; gIdx++) {
+      const group = asRecord(dataRec.groups[gIdx]);
+      if (!group || !Array.isArray(group.buckets)) continue;
+      const groupLabel = formatAgyGroupLabel(typeof group.name === "string" ? group.name : undefined);
+      const groupEntries: Array<{ sortRank: number; window: RuntimeQuotaWindow }> = [];
+      for (let bIdx = 0; bIdx < group.buckets.length; bIdx++) {
+        const bucket = asRecord(group.buckets[bIdx]);
+        if (!bucket) continue;
+        const frac = asNumber(bucket.remaining_fraction ?? bucket.remainingFraction);
+        const remPct = asNumber(bucket.remaining_percent ?? bucket.remainingPercent);
+        const usedPct = asNumber(bucket.used_percent ?? bucket.usedPercent);
+        const util = asNumber(bucket.utilization);
+        let remainingPercent: number | undefined;
+        if (frac !== undefined) {
+          remainingPercent = frac <= 1 ? frac * 100 : frac;
+        } else if (remPct !== undefined) {
+          remainingPercent = remPct;
+        } else if (usedPct !== undefined) {
+          remainingPercent = 100 - usedPct;
+        } else if (util !== undefined) {
+          remainingPercent = 100 - (util <= 1 ? util * 100 : util);
+        }
+        if (remainingPercent === undefined) continue;
+        const rawId = typeof bucket.id === "string" && bucket.id.trim()
+          ? bucket.id.trim()
+          : `agy-${gIdx}-${bIdx}`;
+        if (seenIds.has(rawId)) continue;
+        seenIds.add(rawId);
+        groupEntries.push(buildAgyWindow({
+          id: rawId,
+          groupLabel,
+          windowRaw: typeof bucket.window === "string" ? bucket.window : undefined,
+          nameRaw: typeof bucket.name === "string" ? bucket.name : undefined,
+          remainingPercent,
+          rawReset: bucket.reset_time ?? bucket.resetTime ?? bucket.resetsAt ?? bucket.resets_at,
+          now,
+        }));
+      }
+      groupEntries.sort((a, b) => a.sortRank - b.sortRank);
+      for (const item of groupEntries) windows.push(item.window);
+    }
+  }
+
+  if (!explicitFailure && windows.length === 0) {
+    const responseText = typeof parsed?.response === "string" ? parsed.response : stdout;
+    windows.push(...parseAgyTsvFallback(responseText, now));
+  }
+
+  if (windows.length > 0) {
+    const limitReached = windows.some((w) => w.status === "limit_reached");
+    return {
+      coverage: "live_quota",
+      source: "Antigravity 官方实时额度",
+      billingMode: "subscription",
+      planLabel,
+      ...(accountLabel ? { accountLabel } : {}),
+      windows,
+      ...(limitReached ? { limitReached: true } : {}),
+    };
+  }
+
+  const combinedErr = [
+    typeof parsed?.error === "string" ? parsed.error : "",
+    typeof parsed?.response === "string" ? parsed.response : "",
+    stderr,
+    exitCode !== 0 ? stdout : "",
+  ].join(" ");
+  if (AGY_UNAUTHENTICATED_RE.test(combinedErr)) {
+    return {
+      coverage: "local_only",
+      source: "Keyline 本地用量统计",
+      billingMode: "unknown",
+      windows: [],
+      note: "尚未登录 Antigravity 账号，请先启动 Antigravity 或运行 agy 完成登录",
+    };
+  }
+
+  return {
+    coverage: "official_plan",
+    source: "本机环境检测",
+    billingMode: "subscription",
+    planLabel: "Antigravity 账号",
+    windows: [],
+    note: "暂未能读取 Antigravity 实时额度，可稍后点击「刷新额度」重试",
   };
 }
 
@@ -813,6 +1095,7 @@ export class RuntimeQuotaService {
   private readonly savePersistedState?: (state: PersistedRuntimeQuotaState) => void;
   private readonly codexProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ account?: unknown; rateLimits?: unknown } | null>;
   private readonly claudeProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
+  private readonly agyProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
   private readonly baseEnv: NodeJS.ProcessEnv;
   private readonly homeDir: string;
   private readonly nowFn: () => number;
@@ -827,6 +1110,7 @@ export class RuntimeQuotaService {
     this.savePersistedState = options.savePersistedState;
     this.codexProbeOverride = options.codexProbeOverride;
     this.claudeProbeOverride = options.claudeProbeOverride;
+    this.agyProbeOverride = options.agyProbeOverride;
     this.baseEnv = options.env ?? process.env;
     this.homeDir = options.homeDir ?? homedir();
     this.nowFn = options.nowFn ?? (() => Date.now());
@@ -1063,6 +1347,41 @@ export class RuntimeQuotaService {
         ...(parsed.planLabel ? { planLabel: parsed.planLabel } : {}),
         ...(parsed.accountLabel ? { accountLabel: parsed.accountLabel } : {}),
         windows: [],
+        ...(usagePageUrl ? { usagePageUrl } : {}),
+        ...(parsed.note ? { note: parsed.note } : {}),
+        localUsage,
+        checkedAt: now,
+      }, localUsageMap, now);
+    }
+
+    // L1: Antigravity CLI via official `agy usage --json`
+    if (preset === "agy") {
+      let res: { code: number | null; stdout: string; stderr: string } | null = null;
+      if (this.agyProbeOverride) {
+        res = await this.agyProbeOverride(provider).catch(() => null);
+      } else {
+        const command = provider.command?.trim() || entry?.command || "agy";
+        const executable = resolveExecutable(command, extraPathsForCommand(command, "agy"));
+        if (executable) {
+          res = await runExecFileQuiet(
+            executable,
+            ["usage", "--json"],
+            extendedEnv(providerExtraEnv),
+            AGY_USAGE_TIMEOUT_MS,
+          );
+        }
+      }
+      const parsed = parseAgyUsagePayload(res?.stdout ?? "", res?.stderr ?? "", res?.code ?? null, now);
+      return this.hydrateSnapshot({
+        providerId: provider.id,
+        preset: "agy",
+        coverage: parsed.coverage,
+        source: parsed.source,
+        billingMode: parsed.billingMode,
+        ...(parsed.planLabel ? { planLabel: parsed.planLabel } : {}),
+        ...(parsed.accountLabel ? { accountLabel: parsed.accountLabel } : {}),
+        windows: parsed.windows,
+        ...(parsed.limitReached ? { limitReached: true } : {}),
         ...(usagePageUrl ? { usagePageUrl } : {}),
         ...(parsed.note ? { note: parsed.note } : {}),
         localUsage,

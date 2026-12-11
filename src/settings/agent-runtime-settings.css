@@ -200,8 +200,18 @@
 
 .rt-quota-windows {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 8px 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+
+.rt-quota-windows[data-single] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container settings-content (max-width: 520px) {
+  .rt-quota-windows {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .rt-quota-window {
@@ -224,13 +234,16 @@
   color: var(--keyline-text-secondary, var(--settings-muted));
   font-weight: 500;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rt-quota-window-right {
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
-  min-width: 0;
+  flex: none;
   white-space: nowrap;
 }
 

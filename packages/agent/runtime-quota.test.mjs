@@ -8,6 +8,7 @@ import { extractAcpUsage } from "./runtime-adapter.ts";
 import {
   detectRateLimitFromErrorText,
   maskAccountEmail,
+  parseAgyUsagePayload,
   parseClaudeAuthStatusPayload,
   parseCodexQuotaPayload,
   parseStreamRateLimitObject,
@@ -328,4 +329,213 @@ test("RuntimeQuotaService merges passive Claude stream windows, persists, expire
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }
+});
+
+test("parseAgyUsagePayload parses grouped 5h/weekly buckets, orders windows, and strips epoch-zero reset times", () => {
+  const now = Date.parse("2026-12-11T06:03:00Z");
+  const sampleJson = JSON.stringify({
+    conversation_id: "",
+    status: "SUCCESS",
+    response: [
+      "Gemini Models\tWeekly Limit Remaining\t55%\t2026-12-14T08:34:44Z",
+      "Gemini Models\tFive Hour Limit Remaining\t76%\t2026-12-11T07:43:08Z",
+      "Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z",
+      "Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z",
+    ].join("\n"),
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              {
+                id: "gemini-weekly",
+                name: "Weekly Limit Remaining",
+                window: "weekly",
+                remaining_fraction: 0.5525436401367188,
+                reset_time: "2026-12-14T08:34:44Z",
+              },
+              {
+                id: "gemini-5h",
+                name: "Five Hour Limit Remaining",
+                window: "5h",
+                remaining_fraction: 0.7633605599403381,
+                reset_time: "2026-12-11T07:43:08Z",
+              },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              {
+                id: "3p-weekly",
+                name: "Weekly Limit Remaining",
+                window: "weekly",
+                remaining_fraction: 1,
+                reset_time: "1970-01-01T00:00:00Z",
+              },
+              {
+                id: "3p-5h",
+                name: "Five Hour Limit Remaining",
+                window: "5h",
+                remaining_fraction: 1,
+                reset_time: "1970-01-01T00:00:00Z",
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  const parsed = parseAgyUsagePayload(sampleJson, "", 0, now);
+  assert.equal(parsed.coverage, "live_quota");
+  assert.equal(parsed.source, "Antigravity 官方实时额度");
+  assert.equal(parsed.billingMode, "subscription");
+  assert.equal(parsed.planLabel, "Antigravity 账号");
+  assert.equal(parsed.limitReached, undefined);
+  assert.equal(parsed.windows.length, 4);
+
+  assert.equal(parsed.windows[0]?.id, "gemini-5h");
+  assert.equal(parsed.windows[0]?.label, "Gemini · 5 小时");
+  assert.equal(parsed.windows[0]?.remainingPercent, 76.3);
+  assert.equal(parsed.windows[0]?.usedPercent, 23.7);
+  assert.equal(parsed.windows[0]?.windowMinutes, 300);
+  assert.equal(parsed.windows[0]?.resetsAt, Date.parse("2026-12-11T07:43:08Z"));
+  assert.equal(parsed.windows[0]?.status, "ok");
+
+  assert.equal(parsed.windows[1]?.id, "gemini-weekly");
+  assert.equal(parsed.windows[1]?.label, "Gemini · 7 天");
+  assert.equal(parsed.windows[1]?.remainingPercent, 55.3);
+  assert.equal(parsed.windows[1]?.usedPercent, 44.7);
+  assert.equal(parsed.windows[1]?.windowMinutes, 10080);
+  assert.equal(parsed.windows[1]?.resetsAt, Date.parse("2026-12-14T08:34:44Z"));
+
+  assert.equal(parsed.windows[2]?.id, "3p-5h");
+  assert.equal(parsed.windows[2]?.label, "Claude/GPT · 5 小时");
+  assert.equal(parsed.windows[2]?.remainingPercent, 100);
+  assert.equal(parsed.windows[2]?.resetsAt, undefined);
+
+  assert.equal(parsed.windows[3]?.id, "3p-weekly");
+  assert.equal(parsed.windows[3]?.label, "Claude/GPT · 7 天");
+  assert.equal(parsed.windows[3]?.remainingPercent, 100);
+  assert.equal(parsed.windows[3]?.resetsAt, undefined);
+});
+
+test("parseAgyUsagePayload handles warning/exhausted buckets, TSV fallback, auth error, and offline fallback", () => {
+  const now = Date.parse("2026-12-11T06:03:00Z");
+
+  // Noisy log prefix + exhausted / warning thresholds
+  const noisy = `I1211 14:00:00 server.go:1] ready\n${JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [{
+          name: "Gemini Models",
+          buckets: [
+            { id: "gemini-5h", window: "5h", remaining_fraction: 0, reset_time: "2026-12-11T08:00:00Z" },
+            { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.14, reset_time: "2026-12-14T08:00:00Z" },
+          ],
+        }],
+      },
+    },
+  })}`;
+  const exhausted = parseAgyUsagePayload(noisy, "", 0, now);
+  assert.equal(exhausted.coverage, "live_quota");
+  assert.equal(exhausted.limitReached, true);
+  assert.equal(exhausted.windows[0]?.status, "limit_reached");
+  assert.equal(exhausted.windows[1]?.status, "warning");
+
+  // TSV fallback when command.data.groups is absent
+  const tsvOnly = parseAgyUsagePayload(
+    "Gemini Models\tWeekly Limit Remaining\t42%\t2026-12-14T08:34:44Z\nGemini Models\tFive Hour Limit Remaining\t80%\t2026-12-11T07:43:08Z\n",
+    "",
+    0,
+    now,
+  );
+  assert.equal(tsvOnly.coverage, "live_quota");
+  assert.equal(tsvOnly.windows.length, 2);
+  assert.equal(tsvOnly.windows[0]?.label, "Gemini · 5 小时");
+  assert.equal(tsvOnly.windows[0]?.remainingPercent, 80);
+  assert.equal(tsvOnly.windows[1]?.label, "Gemini · 7 天");
+  assert.equal(tsvOnly.windows[1]?.remainingPercent, 42);
+
+  // Unauthenticated output
+  const unauth = parseAgyUsagePayload("", "Error: user is not logged in. Please sign in first.", 1, now);
+  assert.equal(unauth.coverage, "local_only");
+  assert.equal(unauth.planLabel, undefined);
+  assert.ok(unauth.note?.includes("尚未登录 Antigravity"));
+
+  // Offline / unknown failure falls back gracefully
+  const offline = parseAgyUsagePayload("", "dial tcp: lookup failed", 1, now);
+  assert.equal(offline.coverage, "official_plan");
+  assert.equal(offline.planLabel, "Antigravity 账号");
+  assert.equal(offline.windows.length, 0);
+});
+
+test("RuntimeQuotaService probes Antigravity live quota via agy usage --json and supports force refresh", async () => {
+  let now = Date.parse("2026-12-11T06:03:00Z");
+  let probeCalls = 0;
+  let remaining = 0.75;
+
+  const agyProvider = {
+    id: "rt:agy",
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    preset: "agy",
+    command: "agy",
+    available: true,
+    config: {},
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const service = new RuntimeQuotaService({
+    getLocalUsageByProvider: () => ({}),
+    agyProbeOverride: async () => {
+      probeCalls += 1;
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          status: "SUCCESS",
+          command: {
+            name: "usage",
+            data: {
+              groups: [{
+                name: "Gemini Models",
+                buckets: [{
+                  id: "gemini-5h",
+                  window: "5h",
+                  remaining_fraction: remaining,
+                  reset_time: "2026-12-11T08:00:00Z",
+                }],
+              }],
+            },
+          },
+        }),
+        stderr: "",
+      };
+    },
+    nowFn: () => now,
+  });
+
+  const first = await service.getQuotaStatus(agyProvider);
+  assert.equal(probeCalls, 1);
+  assert.equal(first.coverage, "live_quota");
+  assert.equal(first.planLabel, "Antigravity 账号");
+  assert.equal(first.windows.length, 1);
+  assert.equal(first.windows[0]?.remainingPercent, 75);
+
+  // Within TTL uses cache
+  remaining = 0.6;
+  const cached = await service.getQuotaStatus(agyProvider);
+  assert.equal(probeCalls, 1);
+  assert.equal(cached.windows[0]?.remainingPercent, 75);
+
+  // Force refresh hits probe again
+  const refreshed = await service.getQuotaStatus(agyProvider, { force: true });
+  assert.equal(probeCalls, 2);
+  assert.equal(refreshed.windows[0]?.remainingPercent, 60);
 });
