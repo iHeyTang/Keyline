@@ -106,6 +106,7 @@ struct NotificationDedup(Mutex<VecDeque<String>>);
 #[derive(Default)]
 struct TrayStatusState {
     item: Option<MenuItem<tauri::Wry>>,
+    coexistence_item: Option<MenuItem<tauri::Wry>>,
     urgent_count: usize,
     active_count: usize,
     pending_inbox_count: usize,
@@ -242,10 +243,14 @@ struct PlatformCapabilities {
     voice_dictation: bool,
     replace_selection: bool,
     native_notifications: bool,
+    is_dev: bool,
+    yielding_to_release: bool,
 }
 
 #[tauri::command]
-fn platform_capabilities() -> PlatformCapabilities {
+fn platform_capabilities(app: AppHandle) -> PlatformCapabilities {
+    let is_dev = crate::coexistence::is_dev_app(&app);
+    let yielding_to_release = is_dev && crate::coexistence::is_yielding();
     #[cfg(target_os = "macos")]
     {
         PlatformCapabilities {
@@ -254,6 +259,8 @@ fn platform_capabilities() -> PlatformCapabilities {
             voice_dictation: true,
             replace_selection: true,
             native_notifications: true,
+            is_dev,
+            yielding_to_release,
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -264,6 +271,8 @@ fn platform_capabilities() -> PlatformCapabilities {
             voice_dictation: false,
             replace_selection: false,
             native_notifications: false,
+            is_dev,
+            yielding_to_release,
         }
     }
 }
@@ -283,21 +292,35 @@ fn desktop_notification_test(_app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn tray_update_status(
-    app: AppHandle,
+fn coexistence_menu_label(yielding: bool) -> &'static str {
+    if yielding {
+        "共存模式：正式版运行中（热键/随境/剪贴板已避让）"
+    } else {
+        "共存模式：独立运行中"
+    }
+}
+
+fn format_tray_visuals(
+    is_dev: bool,
+    yielding: bool,
     active_count: usize,
     urgent_count: usize,
     pending_inbox_count: usize,
-) {
-    let (tray_title, tooltip, menu_label) = if urgent_count > 0 {
+) -> (String, String, String) {
+    let app_name = if is_dev { "Keyline Dev" } else { "Keyline" };
+    let yield_suffix = if is_dev && yielding {
+        "（共存避让中）"
+    } else {
+        ""
+    };
+    let (count_title, tooltip, menu_label) = if urgent_count > 0 {
         let mut detail = format!("{urgent_count} 项待拍板");
         if active_count > 0 {
             detail.push_str(&format!(" · {active_count} 项推进中"));
         }
         (
             format!(" · {urgent_count}"),
-            format!("Keyline · {detail}"),
+            format!("{app_name} · {detail}{yield_suffix}"),
             format!("收件箱：{detail}"),
         )
     } else if active_count > 0 {
@@ -307,22 +330,55 @@ fn tray_update_status(
         }
         (
             format!(" {active_count}"),
-            format!("Keyline · {detail}"),
+            format!("{app_name} · {detail}{yield_suffix}"),
             format!("任务状态：{detail}"),
         )
     } else if pending_inbox_count > 0 {
         (
             format!(" · {pending_inbox_count}"),
-            format!("Keyline · {pending_inbox_count} 项待验收"),
+            format!("{app_name} · {pending_inbox_count} 项待验收{yield_suffix}"),
             format!("收件箱：{pending_inbox_count} 项待验收"),
         )
     } else {
         (
             String::new(),
-            "Keyline · 待命中".to_owned(),
+            format!("{app_name} · 待命中{yield_suffix}"),
             "状态：全部空闲，待命中".to_owned(),
         )
     };
+    let tray_title = if is_dev {
+        if count_title.is_empty() {
+            "DEV".to_owned()
+        } else {
+            format!("DEV{count_title}")
+        }
+    } else {
+        count_title
+    };
+    (tray_title, tooltip, menu_label)
+}
+
+fn refresh_tray_visuals(app: &AppHandle) {
+    let is_dev = crate::coexistence::is_dev_app(app);
+    let yielding = is_dev && crate::coexistence::is_yielding();
+    let (active_count, urgent_count, pending_inbox_count, status_item, coexistence_item) = {
+        let state = app.state::<TrayLiveMenu>();
+        let guard = state.0.lock().unwrap();
+        (
+            guard.active_count,
+            guard.urgent_count,
+            guard.pending_inbox_count,
+            guard.item.clone(),
+            guard.coexistence_item.clone(),
+        )
+    };
+    let (tray_title, tooltip, menu_label) = format_tray_visuals(
+        is_dev,
+        yielding,
+        active_count,
+        urgent_count,
+        pending_inbox_count,
+    );
 
     if let Some(tray) = app.tray_by_id(shortcut::TRAY_ID) {
         #[cfg(target_os = "macos")]
@@ -338,14 +394,46 @@ fn tray_update_status(
         let _ = tray.set_tooltip(Some(tooltip.as_str()));
     }
 
-    let state = app.state::<TrayLiveMenu>();
-    let mut guard = state.0.lock().unwrap();
-    guard.urgent_count = urgent_count;
-    guard.active_count = active_count;
-    guard.pending_inbox_count = pending_inbox_count;
-    if let Some(item) = &guard.item {
+    if let Some(item) = status_item {
         let _ = item.set_text(&menu_label);
     }
+    if let Some(item) = coexistence_item {
+        let _ = item.set_text(coexistence_menu_label(yielding));
+    }
+}
+
+pub(crate) fn sync_coexistence_ui(app: &AppHandle, yielding: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        refresh_tray_visuals(&handle);
+        let payload = serde_json::json!({
+            "isDev": crate::coexistence::is_dev_app(&handle),
+            "yieldingToRelease": yielding,
+        });
+        let _ = handle.emit_to(
+            AGENT_WORKSPACE_WINDOW_LABEL,
+            "dev-coexistence-changed",
+            payload.clone(),
+        );
+        let _ = handle.emit_to("launcher", "dev-coexistence-changed", payload);
+    });
+}
+
+#[tauri::command]
+fn tray_update_status(
+    app: AppHandle,
+    active_count: usize,
+    urgent_count: usize,
+    pending_inbox_count: usize,
+) {
+    {
+        let state = app.state::<TrayLiveMenu>();
+        let mut guard = state.0.lock().unwrap();
+        guard.urgent_count = urgent_count;
+        guard.active_count = active_count;
+        guard.pending_inbox_count = pending_inbox_count;
+    }
+    refresh_tray_visuals(&app);
 }
 
 fn default_desktop_pet_name() -> String {
@@ -2302,6 +2390,15 @@ pub(crate) fn request_show(app: &AppHandle) {
 }
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    if let Err(error) = crate::coexistence::ensure_safe_runtime_identity(
+        &context.config().identifier,
+        cfg!(debug_assertions),
+        crate::coexistence::allow_debug_release_id_from_env(),
+    ) {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
     tauri::Builder::default()
         .manage(Catalog::default())
         .manage(PreviousFocus::default())
@@ -2485,6 +2582,7 @@ pub fn run() {
             crate::browser::browser_viewport_sync
         ])
         .setup(|app| {
+            let initial_yielding = crate::coexistence::initialize(app.handle());
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Regular);
 
@@ -2496,7 +2594,7 @@ pub fn run() {
                 .ok_or("launcher window is missing")?;
             platform::configure_window(&window)?;
             geometry::initialize(app.handle());
-            let development_app = app.config().identifier == "dev.keyline.launcher.dev";
+            let development_app = crate::coexistence::is_dev_app(app.handle());
             if development_app {
                 window.set_title("Keyline Dev")?;
             }
@@ -2542,11 +2640,27 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
+            let tray_coexistence_item = if development_app {
+                Some(MenuItem::with_id(
+                    app,
+                    "tray-coexistence",
+                    coexistence_menu_label(initial_yielding),
+                    false,
+                    None::<&str>,
+                )?)
+            } else {
+                None
+            };
             let tray_sep = PredefinedMenuItem::separator(app)?;
+            let app_label = if development_app {
+                "Keyline Dev"
+            } else {
+                "Keyline"
+            };
             let workspace_item = MenuItem::with_id(
                 app,
                 AGENT_WORKSPACE_WINDOW_LABEL,
-                "打开 Keyline 指挥台",
+                format!("打开 {app_label} 指挥台"),
                 true,
                 None::<&str>,
             )?;
@@ -2559,34 +2673,65 @@ pub fn run() {
             )?;
             let open = MenuItem::with_id(app, "open", "唤出闪派指令框", true, None::<&str>)?;
             let capture_item = MenuItem::with_id(app, "capture-region", "全局框选截屏", true, None::<&str>)?;
-            let settings = MenuItem::with_id(app, "settings", "Keyline 设置…", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "退出 Keyline", true, None::<&str>)?;
-            let menu = Menu::with_items(
-                app,
-                &[
-                    &tray_status_item,
-                    &tray_sep,
-                    &workspace_item,
-                    &desktop_pet_item,
-                    &open,
-                    &capture_item,
-                    &settings,
-                    &quit,
-                ],
-            )?;
-            app.state::<TrayLiveMenu>().0.lock().unwrap().item = Some(tray_status_item);
+            let settings = MenuItem::with_id(app, "settings", format!("{app_label} 设置…"), true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", format!("退出 {app_label}"), true, None::<&str>)?;
+            let menu = if let Some(coexistence_item) = &tray_coexistence_item {
+                Menu::with_items(
+                    app,
+                    &[
+                        &tray_status_item,
+                        coexistence_item,
+                        &tray_sep,
+                        &workspace_item,
+                        &desktop_pet_item,
+                        &open,
+                        &capture_item,
+                        &settings,
+                        &quit,
+                    ],
+                )?
+            } else {
+                Menu::with_items(
+                    app,
+                    &[
+                        &tray_status_item,
+                        &tray_sep,
+                        &workspace_item,
+                        &desktop_pet_item,
+                        &open,
+                        &capture_item,
+                        &settings,
+                        &quit,
+                    ],
+                )?
+            };
+            {
+                let tray_state = app.state::<TrayLiveMenu>();
+                let mut guard = tray_state.0.lock().unwrap();
+                guard.item = Some(tray_status_item);
+                guard.coexistence_item = tray_coexistence_item;
+            }
             #[cfg(target_os = "macos")]
-            let icon = tauri::include_image!("icons/status-template@2x.png");
+            let icon = if development_app {
+                tauri::include_image!("icons/status-dev-template@2x.png")
+            } else {
+                tauri::include_image!("icons/status-template@2x.png")
+            };
             #[cfg(not(target_os = "macos"))]
             let icon = app
                 .default_window_icon()
                 .ok_or("app icon is missing")?
                 .clone();
-            TrayIconBuilder::with_id(shortcut::TRAY_ID)
+            let mut tray_builder = TrayIconBuilder::with_id(shortcut::TRAY_ID)
                 .icon(icon)
                 .icon_as_template(cfg!(target_os = "macos"))
-                .tooltip("Keyline · 待命中")
-                .menu(&menu)
+                .tooltip(format!("{app_label} · 待命中"))
+                .menu(&menu);
+            #[cfg(target_os = "macos")]
+            if development_app {
+                tray_builder = tray_builder.title("DEV");
+            }
+            tray_builder
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => request_show(app),
                     "capture-region" => request_global_screenshot(app),
@@ -2637,6 +2782,7 @@ pub fn run() {
                 .build(app)?;
 
             shortcut::setup(app.handle());
+            refresh_tray_visuals(app.handle());
             if let Err(error) = context::setup(app.handle()) {
                 eprintln!("Could not set up context gesture: {error}");
             }
@@ -2758,10 +2904,11 @@ pub fn run() {
             }
             _ => {}
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to initialize Keyline")
         .run(|app, event| match event {
             RunEvent::Exit => {
+                crate::coexistence::shutdown();
                 #[cfg(target_os = "macos")]
                 {
                     platform::stop_observing_system_colors();
@@ -2775,6 +2922,7 @@ pub fn run() {
                 app.state::<agent::AgentState>().shutdown();
             }
             RunEvent::Ready => {
+                crate::coexistence::start_monitor(app);
                 if let Err(error) = crate::system_clipboard::start(app) {
                     eprintln!("Could not start system clipboard monitoring: {error}");
                 }
@@ -2808,7 +2956,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::should_show_workspace_on_launch;
+    use super::{format_tray_visuals, should_show_workspace_on_launch};
 
     #[test]
     fn opens_command_center_by_default_and_respects_background_flags() {
@@ -2821,5 +2969,26 @@ mod tests {
             "--background",
             "--show"
         ]));
+    }
+
+    #[test]
+    fn distinguishes_dev_and_release_tray_titles_and_yielding_state() {
+        let (title, tooltip, _) = format_tray_visuals(false, false, 0, 0, 0);
+        assert_eq!(title, "");
+        assert_eq!(tooltip, "Keyline · 待命中");
+
+        let (title, tooltip, _) = format_tray_visuals(true, false, 0, 0, 0);
+        assert_eq!(title, "DEV");
+        assert_eq!(tooltip, "Keyline Dev · 待命中");
+
+        let (title, tooltip, _) = format_tray_visuals(true, true, 2, 0, 0);
+        assert_eq!(title, "DEV 2");
+        assert!(tooltip.starts_with("Keyline Dev · 2 项推进中"));
+        assert!(tooltip.contains("共存避让中"));
+
+        let (title, tooltip, _) = format_tray_visuals(true, true, 1, 3, 0);
+        assert_eq!(title, "DEV · 3");
+        assert!(tooltip.contains("Keyline Dev"));
+        assert!(tooltip.contains("共存避让中"));
     }
 }

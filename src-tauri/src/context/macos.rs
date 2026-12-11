@@ -164,7 +164,7 @@ pub(super) fn start(captures: SyncSender<(Point, Instant)>, app: tauri::AppHandl
     thread::Builder::new()
         .name("context-mouse".into())
         .spawn(move || loop {
-            if unsafe { AXIsProcessTrusted() != 0 } {
+            if unsafe { AXIsProcessTrusted() != 0 } && !crate::coexistence::is_yielding() {
                 run_tap(captures.clone(), app.clone());
             }
             thread::sleep(Duration::from_secs(1));
@@ -213,7 +213,7 @@ fn run_tap(captures: SyncSender<(Point, Instant)>, app: tauri::AppHandle) {
         let run_loop = CFRunLoopGetCurrent();
         CFRunLoopAddSource(run_loop, source.as_ptr(), mode);
         CGEventTapEnable(port.as_ptr(), true);
-        while CGEventTapIsEnabled(port.as_ptr()) {
+        while CGEventTapIsEnabled(port.as_ptr()) && !crate::coexistence::is_yielding() {
             INSTALLED.store(true, Ordering::Relaxed);
             let wait = match &state.gesture {
                 Gesture::Pending { deadline, .. } => {
@@ -222,7 +222,9 @@ fn run_tap(captures: SyncSender<(Point, Instant)>, app: tauri::AppHandle) {
                 _ => Duration::from_secs(1),
             };
             CFRunLoopRunInMode(mode, wait.as_secs_f64(), 1);
-            state.gesture.trigger(&state.captures);
+            if !crate::coexistence::is_yielding() {
+                state.gesture.trigger(&state.captures);
+            }
         }
         INSTALLED.store(false, Ordering::Relaxed);
         CFRunLoopRemoveSource(run_loop, source.as_ptr(), mode);
@@ -234,6 +236,11 @@ const HOLD_POLL: Duration = Duration::from_millis(16);
 extern "C" fn mouse_event(proxy: Ref, kind: u32, event: Ref, state: Ref) -> Ref {
     // Quartz invokes this callback only on the owning run loop.
     let state = unsafe { &mut *state.cast::<MouseTap>() };
+    if crate::coexistence::is_yielding() {
+        state.gesture = Gesture::Idle;
+        state.menu_keys.reset();
+        return event;
+    }
     if matches!(kind, TAP_DISABLED_BY_TIMEOUT | TAP_DISABLED_BY_USER_INPUT) {
         state.gesture = Gesture::Idle;
         state.menu_keys.reset();

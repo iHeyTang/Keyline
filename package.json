@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:tauri": "tauri dev --config src-tauri/tauri.dev-macos.conf.json",
     "dev:mac": "node scripts/dev-macos.mjs",
+    "migrate:dev-to-release": "node scripts/migrate-dev-to-release.mjs",
     "build": "tsc --noEmit && tsc -p packages/agent/tsconfig.json && vite build",
     "tauri": "tauri",
     "prepare:runtime": "node scripts/prepare-runtime.mjs",

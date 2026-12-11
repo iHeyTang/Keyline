@@ -357,7 +357,12 @@ fn commit_screenshot_binding(
     accelerator: String,
     parsed_chord: Option<Shortcut>,
 ) -> Result<ScreenshotShortcutSettings, String> {
-    let desired = if enabled { parsed_chord } else { None };
+    let yielding = crate::coexistence::is_yielding();
+    let desired = if enabled && !yielding {
+        parsed_chord
+    } else {
+        None
+    };
     if let Some(target) = desired {
         if matches(app, &target) {
             return Err("该快捷键已分配给闪派指令框，请更换其他组合键。".into());
@@ -410,7 +415,11 @@ fn setup_screenshot(app: &AppHandle) {
         Binding::Chord { accelerator } => accelerator,
         Binding::DoubleCommand => DEFAULT_SCREENSHOT_ACCEL.into(),
     };
-    let desired = if stored.enabled { parsed_chord } else { None };
+    let desired = if stored.enabled && !crate::coexistence::is_yielding() {
+        parsed_chord
+    } else {
+        None
+    };
     let registered = desired.filter(|shortcut| {
         if matches(app, shortcut) {
             return false;
@@ -502,10 +511,15 @@ fn commit_binding(
     binding: Binding,
     chord: Option<Shortcut>,
 ) -> Result<ShortcutSettings, String> {
+    let yielding = crate::coexistence::is_yielding();
     let state = app.state::<LauncherShortcut>();
     let mut active = state.0.lock().unwrap();
     let previous = active.chord;
-    let desired = active.desired_chord(&binding, chord);
+    let desired = if yielding {
+        None
+    } else {
+        active.desired_chord(&binding, chord)
+    };
     if let Some(target) = desired {
         if matches_screenshot(app, &target) {
             return Err("该快捷键已分配给全局框选截屏，请更换其他组合键。".into());
@@ -547,12 +561,10 @@ fn remove_chord(app: &AppHandle, chord: Option<Shortcut>) {
 
 fn publish(app: &AppHandle, settings: &ShortcutSettings) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let name = if app.config().identifier == "dev.keyline.launcher.dev" {
-            "Keyline Dev"
-        } else {
-            "Keyline"
-        };
-        let tooltip = if let Some(accelerator) = settings.fallback.as_deref() {
+        let name = crate::coexistence::app_display_name(app);
+        let tooltip = if crate::coexistence::is_dev_app(app) && crate::coexistence::is_yielding() {
+            format!("{name} · 共存避让中（正式版运行中）")
+        } else if let Some(accelerator) = settings.fallback.as_deref() {
             format!("{name} · {}", Binding::chord(accelerator).label())
         } else if settings.ready {
             format!("{name} · {}", settings.binding.label())
@@ -574,17 +586,22 @@ pub(crate) fn setup(app: &AppHandle) {
                 .expect("default shortcut is valid")
         });
 
+    let yielding = crate::coexistence::is_yielding();
     let state = app.state::<LauncherShortcut>();
     let mut active = state.0.lock().unwrap();
-    active.chord = active.desired_chord(&binding, chord).filter(|shortcut| {
-        match app.global_shortcut().register(*shortcut) {
-            Ok(()) => true,
-            Err(error) => {
-                eprintln!("Could not register launcher shortcut: {error}");
-                false
+    active.chord = if yielding {
+        None
+    } else {
+        active.desired_chord(&binding, chord).filter(|shortcut| {
+            match app.global_shortcut().register(*shortcut) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("Could not register launcher shortcut: {error}");
+                    false
+                }
             }
-        }
-    });
+        })
+    };
     active.binding = binding;
     #[cfg(target_os = "macos")]
     macos::set_selected(active.binding == Binding::DoubleCommand);
@@ -600,6 +617,68 @@ pub(crate) fn setup(app: &AppHandle) {
     setup_screenshot(app);
 }
 
+pub(crate) fn sync_coexistence_yield(app: &AppHandle, yielding: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        // 1. Launcher shortcut
+        let launcher_settings = {
+            let state = handle.state::<LauncherShortcut>();
+            let mut active = state.0.lock().unwrap();
+            if yielding {
+                let previous = active.chord.take();
+                remove_chord(&handle, previous);
+            } else {
+                let parsed_chord = active.binding.clone().parse().ok().and_then(|(_, c)| c);
+                let desired = active.desired_chord(&active.binding, parsed_chord);
+                if desired != active.chord {
+                    let previous = active.chord.take();
+                    remove_chord(&handle, previous);
+                    active.chord = desired.filter(|shortcut| {
+                        match handle.global_shortcut().register(*shortcut) {
+                            Ok(()) => true,
+                            Err(error) => {
+                                eprintln!("Could not restore launcher shortcut after yield: {error}");
+                                false
+                            }
+                        }
+                    });
+                }
+            }
+            active.settings()
+        };
+        publish(&handle, &launcher_settings);
+
+        // 2. Screenshot shortcut
+        let screenshot_settings = {
+            let state = handle.state::<ScreenshotShortcut>();
+            let mut active = state.0.lock().unwrap();
+            if yielding {
+                let previous = active.chord.take();
+                remove_chord(&handle, previous);
+            } else if active.enabled && active.chord.is_none() {
+                let parsed = Binding::chord(&active.accelerator)
+                    .parse()
+                    .ok()
+                    .and_then(|(_, c)| c);
+                active.chord = parsed.filter(|shortcut| {
+                    if matches(&handle, shortcut) {
+                        return false;
+                    }
+                    match handle.global_shortcut().register(*shortcut) {
+                        Ok(()) => true,
+                        Err(error) => {
+                            eprintln!("Could not restore screenshot shortcut after yield: {error}");
+                            false
+                        }
+                    }
+                });
+            }
+            active.settings()
+        };
+        let _ = handle.emit("screenshot-shortcut-changed", &screenshot_settings);
+    });
+}
+
 #[cfg(target_os = "macos")]
 fn double_command_availability(app: &AppHandle, ready: bool) {
     let state = app.state::<LauncherShortcut>();
@@ -610,7 +689,7 @@ fn double_command_availability(app: &AppHandle, ready: bool) {
     }
     if ready {
         remove_chord(app, active.chord.take());
-    } else if active.chord.is_none() {
+    } else if active.chord.is_none() && !crate::coexistence::is_yielding() {
         let chord = fallback_chord();
         match app.global_shortcut().register(chord) {
             Ok(()) => active.chord = Some(chord),
@@ -624,6 +703,9 @@ fn double_command_availability(app: &AppHandle, ready: bool) {
 
 #[cfg(target_os = "macos")]
 fn double_command_detected(app: &AppHandle) {
+    if crate::coexistence::is_yielding() {
+        return;
+    }
     let state = app.state::<LauncherShortcut>();
     let active = state.0.lock().unwrap();
     if active.binding == Binding::DoubleCommand && active.double_command_ready {

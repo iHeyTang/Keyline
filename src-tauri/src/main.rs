@@ -2,6 +2,7 @@
 
 mod agent;
 mod browser;
+mod coexistence;
 mod context;
 mod credentials;
 mod file_dialogs;
