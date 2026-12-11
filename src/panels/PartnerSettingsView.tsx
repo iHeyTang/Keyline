@@ -20,6 +20,11 @@ import {
   normalizeOrgNameMentionsToVariable,
 } from "../../packages/agent/org-prompt.ts";
 import { RESOURCE_LABELS } from "../shared/agent-context-routing";
+import {
+  PARTNER_CAPABILITY_TIERS,
+  applyPartnerCapabilityTier,
+  detectPartnerCapabilityTier,
+} from "../shared/partner-presets";
 import { SettingsInfoTip } from "../settings/controls";
 import { DeskHeader } from "./DeskHeader";
 import { MofliAvatarEditor } from "./MofliAvatarEditor";
@@ -268,7 +273,7 @@ function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): Partne
     providerId: agent.runtimeProviderId || fallbackProviderId,
     cliModel: readAgentModelOverride(agent),
     systemPrompt: agent.systemPrompt ?? "",
-    workspacePolicy: agent.workspacePolicy === "shared" ? "shared" : "isolated_dir",
+    workspacePolicy: agent.workspacePolicy ?? "isolated_dir",
     executionSafetyMode: agent.executionSafetyMode ?? "workspace_write",
     monthlyBudgetUsd: typeof agent.monthlyBudgetUsd === "number" ? String(agent.monthlyBudgetUsd) : "",
     memoryMode: agent.memoryMode ?? "read_global_write_private",
@@ -371,21 +376,22 @@ const SETTING_NAV_GROUPS: ReadonlyArray<{
 }> = [
   {
     group: "常用配置",
+    collapsible: false,
     items: [
-      { id: "general", label: "基本与引擎", subtitle: "设置伙伴名称、角色定位、职责简介以及所用的执行引擎与模型" },
-      { id: "appearance", label: "伙伴形象", subtitle: "用 Mofli 定制伙伴的轮廓、材质、饰品与互动表现，并支持 Studio 配置导入导出" },
+      { id: "general", label: "基本与引擎", subtitle: "设置伙伴名称、角色定位、能力与安全档位以及所用的执行引擎与模型" },
+      { id: "connectors", label: "外部平台连接", subtitle: "将该伙伴接入外部办公与社区平台，各渠道独立成对话并共享长期记忆" },
       { id: "skills", label: "技能", subtitle: "从共享技能库按需启用 Skills，运行时自动同步到工作区 .agents/skills/" },
-      { id: "workspace", label: "工作区与记忆", subtitle: "控制本地文件隔离边界、记忆读写策略与默认工作目录" },
+      { id: "appearance", label: "伙伴形象", subtitle: "用 Mofli 定制伙伴的轮廓、材质、饰品与互动表现，并支持 Studio 配置导入导出" },
     ],
   },
   {
     group: "高级能力",
     collapsible: true,
     items: [
+      { id: "workspace", label: "工作区与记忆", subtitle: "控制本地文件隔离边界、记忆读写策略与默认工作目录" },
       { id: "prompt", label: "专属提示词", subtitle: "定义伙伴的思考方式、沟通风格、专业视角与输出边界" },
-      { id: "tools", label: "微工具与 MCP", subtitle: "配置 Keyline 0-Token 微工具授权，以及为伙伴挂载共享的外部 MCP 服务" },
-      { id: "connectors", label: "外部平台连接", subtitle: "将该伙伴接入外部办公与社区平台，各渠道独立成对话并共享长期记忆" },
       { id: "permissions", label: "协作与权限", subtitle: "控制该伙伴参与团队协作、拆解任务与管理其他伙伴的能力边界" },
+      { id: "tools", label: "微工具与 MCP", subtitle: "配置 Keyline 0-Token 微工具授权，以及为伙伴挂载共享的外部 MCP 服务" },
       { id: "context", label: "快捷呼出", subtitle: "配置在系统任意位置右键选中文本、代码或文件时快捷唤起此伙伴" },
     ],
   },
@@ -840,8 +846,17 @@ export function PartnerSettingsView({
         skills: draft.skillIds.length > 0,
         tools: draft.mcpServerIds.length > 0 || !draft.mcpExtensions,
         connectors: false,
-        permissions: draft.mcpPartnerAdmin || !draft.mcpTeam,
-        workspace: draft.defaultCwd.trim().length > 0,
+        permissions: (
+          draft.executionSafetyMode !== "workspace_write"
+          || draft.monthlyBudgetUsd.trim().length > 0
+          || draft.mcpPartnerAdmin
+          || !draft.mcpTeam
+        ),
+        workspace: (
+          draft.defaultCwd.trim().length > 0
+          || draft.workspacePolicy !== "isolated_dir"
+          || draft.memoryMode !== "read_global_write_private"
+        ),
         context: Boolean(
           draft.ruleExtensions.trim()
           || draft.ruleKeywords.trim()
@@ -868,7 +883,9 @@ export function PartnerSettingsView({
       ),
       connectors: false,
       permissions: (
-        draft.mcpTeam !== baselineDraft.mcpTeam
+        draft.executionSafetyMode !== baselineDraft.executionSafetyMode
+        || draft.monthlyBudgetUsd !== baselineDraft.monthlyBudgetUsd
+        || draft.mcpTeam !== baselineDraft.mcpTeam
         || draft.mcpPartnerAdmin !== baselineDraft.mcpPartnerAdmin
       ),
       workspace: (
@@ -895,6 +912,16 @@ export function PartnerSettingsView({
 
   const selectedProvider = providersById.get(draft.providerId);
   const hasValidProvider = Boolean(selectedProvider);
+  const activeCapabilityTier = useMemo(
+    () => detectPartnerCapabilityTier(draft),
+    [
+      draft.executionSafetyMode,
+      draft.workspacePolicy,
+      draft.memoryMode,
+      draft.mcpTeam,
+      draft.mcpPartnerAdmin,
+    ],
+  );
 
   useEffect(() => {
     if (creating && !draft.providerId && defaultProviderId) {
@@ -1714,6 +1741,99 @@ export function PartnerSettingsView({
                         );
                       })()}
                     </div>
+                  </div>
+
+                  <div className="pp-set-section">
+                    <div className="pp-set-section-head">
+                      <h3>能力与安全档位</h3>
+                      <span className="pp-set-hint">一键设定安全边界、工作区隔离、记忆与协作权限</span>
+                    </div>
+                    <div className="pp-tier-grid" role="group" aria-label="能力与安全档位">
+                      {PARTNER_CAPABILITY_TIERS.map((tier) => {
+                        const isSelected = activeCapabilityTier === tier.id;
+                        return (
+                          <button
+                            key={tier.id}
+                            type="button"
+                            className="pp-tier-card"
+                            aria-pressed={isSelected}
+                            data-selected={isSelected || undefined}
+                            onClick={() => {
+                              setDraft((prev) => applyPartnerCapabilityTier(prev, tier.id));
+                            }}
+                          >
+                            <div className="pp-tier-card-head">
+                              <span className="pp-tier-card-title">{tier.title}</span>
+                              <span
+                                className="pp-tier-card-badge"
+                                data-recommended={tier.id === "daily_partner" || undefined}
+                              >
+                                {tier.badge}
+                              </span>
+                            </div>
+                            <p className="pp-tier-card-summary">{tier.summary}</p>
+                            <div className="pp-tier-card-tags">
+                              {tier.highlights.map((tag) => (
+                                <span key={tag} className="pp-tier-card-tag">{tag}</span>
+                              ))}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {activeCapabilityTier === "custom" ? (
+                      <div className="pp-tier-custom-bar">
+                        <span className="pp-tier-custom-pill">当前为自定义组合（可在高级能力中细调）</span>
+                        <div className="pp-tier-custom-links">
+                          <button
+                            type="button"
+                            className="pp-text-link"
+                            onClick={() => {
+                              setAdvancedNavOpen(true);
+                              handleSelectSection("workspace");
+                            }}
+                          >
+                            工作区与记忆 →
+                          </button>
+                          <button
+                            type="button"
+                            className="pp-text-link"
+                            onClick={() => {
+                              setAdvancedNavOpen(true);
+                              handleSelectSection("permissions");
+                            }}
+                          >
+                            协作与权限 →
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="pp-tier-foot-links">
+                        <span className="pp-set-hint">需要单独微调目录、预算或沙盒策略？</span>
+                        <div className="pp-tier-custom-links">
+                          <button
+                            type="button"
+                            className="pp-text-link"
+                            onClick={() => {
+                              setAdvancedNavOpen(true);
+                              handleSelectSection("workspace");
+                            }}
+                          >
+                            工作区与记忆
+                          </button>
+                          <button
+                            type="button"
+                            className="pp-text-link"
+                            onClick={() => {
+                              setAdvancedNavOpen(true);
+                              handleSelectSection("permissions");
+                            }}
+                          >
+                            协作与权限
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </>
               )}
