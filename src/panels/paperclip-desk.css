@@ -4967,6 +4967,28 @@ button.pp-list-row[aria-selected="true"],
   color: #16a34a;
 }
 
+.pp-msg-ext-send-btn {
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+
+.pp-msg-ext-send-btn svg {
+  flex: none;
+}
+
+.pp-ext-send-modal {
+  width: min(520px, calc(100vw - 32px));
+}
+
+.pp-ext-send-textarea {
+  min-height: 136px;
+  max-height: 320px;
+  resize: vertical;
+  line-height: 1.55;
+}
+
 /* Inline Paperclip-style Plan Sidebar Pill & DOC Attachment Card */
 .pp-chat-doc-strip,
 .pp-inline-doc-stack {
