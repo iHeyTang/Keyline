@@ -29,9 +29,13 @@ import { SettingsInfoTip } from "../settings/controls";
 import { DeskHeader } from "./DeskHeader";
 import { MofliAvatarEditor } from "./MofliAvatarEditor";
 import {
+  describePartnerAppearance,
+  designDistinctPartnerAppearance,
+  extractMofliPaletteUsage,
   mofliConfigKey,
   randomizePartnerMofli,
   resolvePartnerMofliConfig,
+  type PartnerPaletteUsage,
 } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
@@ -762,7 +766,7 @@ export function PartnerSettingsView({
         roleTitle: initialArchitectDraft.roleTitle,
         description: initialArchitectDraft.description,
         systemPrompt: initialArchitectDraft.systemPrompt,
-        avatarMofli: undefined,
+        avatarMofli: initialArchitectDraft.avatarMofli,
         skillIds: initialArchitectDraft.skillIds.length > 0 ? initialArchitectDraft.skillIds : base.skillIds,
         defaultCwd: initialArchitectDraft.defaultCwd,
         workspacePolicy: initialArchitectDraft.workspacePolicy,
@@ -957,17 +961,34 @@ export function PartnerSettingsView({
     setSavedToast(false);
   }, [defaultProviderId]);
 
+  const existingTeamPalette = useMemo<PartnerPaletteUsage[]>(() => (
+    agents
+      .filter((a) => creating || a.id !== selectedAgent?.id)
+      .map((a) => extractMofliPaletteUsage(resolvePartnerMofliConfig(a), a.name))
+      .filter((entry): entry is PartnerPaletteUsage => Boolean(entry))
+  ), [agents, creating, selectedAgent?.id]);
+
   const handleApplyPreset = useCallback((preset: PartnerPreset) => {
     setActivePresetId(preset.id);
+    const designedPresetMofli = preset.id === "blank"
+      ? undefined
+      : designDistinctPartnerAppearance({
+          name: preset.name,
+          roleTitle: preset.roleTitle,
+          description: preset.description,
+          isSecretary: preset.id === "chief",
+          existingPalette: existingTeamPalette,
+        }).mofli;
     setDraft((prev) => ({
       ...prev,
       name: preset.name,
       roleTitle: preset.roleTitle,
       description: preset.description,
+      avatarMofli: designedPresetMofli,
       systemPrompt: preset.systemPrompt,
       ruleResources: [...preset.resources],
     }));
-  }, []);
+  }, [existingTeamPalette]);
 
   const handleReset = useCallback(() => {
     setCwdError(null);
@@ -1082,6 +1103,16 @@ export function PartnerSettingsView({
     const extensionsList = draft.ruleExtensions.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
     const keywordsList = draft.ruleKeywords.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
 
+    const persistedAvatarMofli = wasCreating && draft.avatarMofli == null
+      ? designDistinctPartnerAppearance({
+          name: trimmedName,
+          roleTitle: draft.roleTitle.trim(),
+          description: draft.description.trim(),
+          isSecretary: agents.length === 0,
+          existingPalette: existingTeamPalette,
+        }).mofli
+      : draft.avatarMofli;
+
     setSaving(true);
     try {
       const saved = await onSaveAgent({
@@ -1090,7 +1121,7 @@ export function PartnerSettingsView({
           name: trimmedName,
           roleTitle: draft.roleTitle.trim(),
           description: draft.description.trim(),
-          ...(draft.avatarMofli !== undefined ? { avatarMofli: draft.avatarMofli } : {}),
+          ...(persistedAvatarMofli !== undefined ? { avatarMofli: persistedAvatarMofli } : {}),
           runtimeProviderId: draft.providerId,
           ...(nextRuntimeOverride ? { runtimeOverride: nextRuntimeOverride } : {}),
           defaultCwd: draft.defaultCwd.trim() || undefined,
@@ -1134,7 +1165,7 @@ export function PartnerSettingsView({
     } finally {
       setSaving(false);
     }
-  }, [creating, defaultProviderId, draft, hasValidProvider, isDirty, onSaveAgent, onSavedAgent, saving, selectedAgent]);
+  }, [agents.length, creating, defaultProviderId, draft, existingTeamPalette, hasValidProvider, isDirty, onSaveAgent, onSavedAgent, saving, selectedAgent]);
 
   // Support Cmd+S / Ctrl+S inside partner settings
   useEffect(() => {
@@ -1390,12 +1421,27 @@ export function PartnerSettingsView({
     avatar: creating ? undefined : selectedAgent?.avatar,
   }), [agents.length, creating, draft.description, draft.name, draft.roleTitle, selectedAgent]);
 
-  const resolvedDraftMofli = useMemo(
-    () => resolvePartnerMofliConfig(
-      previewPartnerIdentity,
-      draft.avatarMofli === null ? undefined : draft.avatarMofli,
-    ),
-    [previewPartnerIdentity, draft.avatarMofli],
+  const resolvedDraftMofli = useMemo(() => {
+    if (draft.avatarMofli) {
+      return resolvePartnerMofliConfig(previewPartnerIdentity, draft.avatarMofli);
+    }
+    if (creating) {
+      return designDistinctPartnerAppearance({
+        name: previewPartnerIdentity.name,
+        roleTitle: previewPartnerIdentity.roleTitle,
+        description: previewPartnerIdentity.description,
+        isSecretary: previewPartnerIdentity.isSecretary,
+        existingPalette: existingTeamPalette,
+      }).mofli as unknown as ReturnType<typeof resolvePartnerMofliConfig>;
+    }
+    const effectiveIdentity = draft.avatarMofli === null
+      ? { ...previewPartnerIdentity, avatar: undefined }
+      : previewPartnerIdentity;
+    return resolvePartnerMofliConfig(effectiveIdentity);
+  }, [creating, draft.avatarMofli, existingTeamPalette, previewPartnerIdentity]);
+  const draftAppearanceSummary = useMemo(
+    () => describePartnerAppearance(resolvedDraftMofli),
+    [resolvedDraftMofli],
   );
 
   const settingsNavRail = (
@@ -1616,8 +1662,8 @@ export function PartnerSettingsView({
                         <div className="pp-mofli-quick-copy">
                           <strong>{draft.name.trim() || selectedAgent?.name || "新伙伴"}</strong>
                           <span>
-                            {draft.avatarMofli
-                              ? `已自定义 · 佩戴 ${resolvedDraftMofli.attachments.length} 件饰品`
+                            {draftAppearanceSummary
+                              ? `${draftAppearanceSummary.summary} · 佩戴 ${resolvedDraftMofli.attachments.length} 件饰品${draft.avatarMofli ? "（已设计）" : ""}`
                               : "按角色自动匹配 Mofli 形象，对话运行时自动联动动作"}
                           </span>
                         </div>

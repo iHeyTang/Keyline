@@ -6,6 +6,20 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "./automation-draft.ts";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
+import {
+  compilePartnerAppearance,
+  describePartnerAppearance,
+  designDistinctPartnerAppearance,
+  extractMofliPaletteUsage,
+  MOFLI_VALID_EYES,
+  MOFLI_VALID_MATERIALS,
+  MOFLI_VALID_SHAPE_IDS,
+  MOFLI_VALID_SKIN_IDS,
+  MOFLI_VALID_TEMPERAMENTS,
+  normalizePartnerAppearanceSpec,
+  type PartnerAppearanceSpec,
+  type PartnerPaletteUsage,
+} from "./mofli-appearance.ts";
 import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import {
@@ -1515,7 +1529,7 @@ export class LocalMcpBridge {
         }] : []),
         {
           name: "team_upsert_agent",
-          description: "Create or update a partner in the current organization, binding shared skillIds, Keyline extensionIds, shared external mcpServerIds, capability flags, runtime engine, and optional workspace seedFiles.",
+          description: "Create or update a partner in the current organization, designing their Mofli visual appearance (color, tactile material, skin, accessories) and binding shared skillIds, Keyline extensionIds, shared external mcpServerIds, capability flags, runtime engine, and optional workspace seedFiles.",
           inputSchema: {
             type: "object",
             properties: {
@@ -1526,6 +1540,52 @@ export class LocalMcpBridge {
               systemPrompt: {
                 type: "string",
                 description: "Role instructions for this partner. NEVER hardcode the organization's literal name (organizations can be renamed); use the dynamic {{org_name}} / {{org_mission}} placeholders or neutral phrasing like '本组织'.",
+              },
+              appearance: {
+                type: "object",
+                description: "Design this partner's Mofli visual appearance (color, tactile material, skin, shape, eyes, temperament, accessories). When creating a new partner, intentionally choose a vibrant, role-matched color and tactile material distinct from existing teammates instead of leaving default monochrome matte.",
+                properties: {
+                  color: {
+                    type: "string",
+                    description: "Body color ID: bleu(钴蓝), turquoise(青黛), vert(森绿), violet(紫罗兰), orange(暖橙), ambre(琥珀), rouge(朱红), rose(柔粉), brun(栗棕), gris(雾灰), creme(奶白), encre(墨黑), or a #RRGGBB hex.",
+                  },
+                  material: {
+                    type: "string",
+                    enum: [...MOFLI_VALID_MATERIALS],
+                    description: "Surface tactile material: ceramic(陶瓷), clay(陶泥), vinyl(乙烯), fluffy(毛绒), felt(毛毡), velvet(丝绒), paper(纸感), matte(哑光).",
+                  },
+                  skin: {
+                    type: "string",
+                    enum: [...MOFLI_VALID_SKIN_IDS],
+                    description: "Character base: mofli-dough(棉花糖), mofli-bean(豆豆), mofli-stone(鹅卵石), bloub-reference(经典团).",
+                  },
+                  shape: {
+                    type: "string",
+                    enum: [...MOFLI_VALID_SHAPE_IDS],
+                    description: "Optional torso silhouette shape ID.",
+                  },
+                  preset: {
+                    type: "string",
+                    description: "Optional starter preset (gentleman, scholar, artist, cool, royal, sprout, angel, dapper-cat, bunny, puppy, wizard, dj, imp, cherub, pirate, chef, baby, kitsune).",
+                  },
+                  eyes: {
+                    type: "string",
+                    enum: [...MOFLI_VALID_EYES],
+                    description: "Eye style: solid or socket.",
+                  },
+                  temperament: {
+                    type: "string",
+                    enum: [...MOFLI_VALID_TEMPERAMENTS],
+                    description: "Animation temperament: mellow, spry, steady, or classic.",
+                  },
+                  accessories: {
+                    type: "array",
+                    maxItems: 4,
+                    items: { type: "string" },
+                    description: "1-3 role-matched accessory IDs (e.g. square-glasses, round-glasses, sunglasses, monocle, hat, beret, crown, witch-hat, beanie, cap, sprout, antenna, headphones, cat-ears, fox-ears, scarf, necktie, bow, cape-collar, orbit-stars, cheek-blush).",
+                  },
+                },
+                additionalProperties: false,
               },
               runtimeProviderId: { type: "string", description: "Optional runtime provider ID; defaults to a ready local CLI." },
               model: { type: "string", description: "Optional model override for the chosen runtime provider." },
@@ -1991,25 +2051,28 @@ export class LocalMcpBridge {
       case "team_list_agents": {
         const channel = ws.getChannel(grant.channelId);
         const loads = this.callbacks.listRunningAgentCounts();
+        const formatAgentRow = (profile: AgentProfile, role: string) => {
+          const effectiveMofli = profile.avatar?.mofli ?? designDistinctPartnerAppearance({
+            id: profile.id,
+            name: profile.name,
+            roleTitle: profile.roleTitle,
+            description: profile.description,
+            isSecretary: profile.isSecretary,
+          }).mofli;
+          const appearance = describePartnerAppearance(effectiveMofli);
+          return {
+            id: profile.id, slug: profile.slug, name: profile.name,
+            description: profile.description, role,
+            ...(appearance ? { appearance: appearance.summary, color: appearance.colorId ?? appearance.colorHex, material: appearance.material } : {}),
+            activeRuns: loads[profile.id] ?? 0, maxConcurrency: profile.maxConcurrency,
+            chatLink: `keyline://agent/${profile.id}`,
+            configLink: `keyline://agent/${profile.id}/config`,
+          };
+        };
         if (channel.kind === "team" && channel.members?.length) {
-          return channel.members.map((member) => {
-            const profile = ws.getAgent(member.agentId);
-            return {
-              id: profile.id, slug: profile.slug, name: profile.name,
-              description: profile.description, role: member.role,
-              activeRuns: loads[profile.id] ?? 0, maxConcurrency: profile.maxConcurrency,
-              chatLink: `keyline://agent/${profile.id}`,
-              configLink: `keyline://agent/${profile.id}/config`,
-            };
-          });
+          return channel.members.map((member) => formatAgentRow(ws.getAgent(member.agentId), member.role));
         }
-        return ws.listAgents(false, grant.agent.orgId).map((profile) => ({
-          id: profile.id, slug: profile.slug, name: profile.name,
-          description: profile.description, role: "worker",
-          activeRuns: loads[profile.id] ?? 0, maxConcurrency: profile.maxConcurrency,
-          chatLink: `keyline://agent/${profile.id}`,
-          configLink: `keyline://agent/${profile.id}/config`,
-        }));
+        return ws.listAgents(false, grant.agent.orgId).map((profile) => formatAgentRow(profile, "worker"));
       }
 
       case "team_create_task": {
@@ -4145,11 +4208,71 @@ export class LocalMcpBridge {
           ...(mcpServerIds !== undefined ? { serverIds: mcpServerIds } : {}),
         };
 
+        const roleTitle = typeof args.roleTitle === "string" && args.roleTitle.trim()
+          ? args.roleTitle.trim()
+          : existing?.roleTitle;
+        const requestedAppearance = normalizePartnerAppearanceSpec(args.appearance);
+        const existingPalette = ws
+          .listAgents(false, grant.agent.orgId)
+          .filter((a) => !existing || a.id !== existing.id)
+          .map((a) => {
+            const mofli = a.avatar?.mofli ?? designDistinctPartnerAppearance({
+              id: a.id,
+              name: a.name,
+              roleTitle: a.roleTitle,
+              description: a.description,
+              isSecretary: a.isSecretary,
+            }).mofli;
+            return extractMofliPaletteUsage(mofli, a.name);
+          })
+          .filter((item): item is PartnerPaletteUsage => Boolean(item));
+
+        let nextAvatar = existing?.avatar;
+        if (!existing) {
+          const autoDesigned = designDistinctPartnerAppearance({
+            name,
+            roleTitle,
+            description,
+            existingPalette,
+          });
+          const mergedSpec: PartnerAppearanceSpec = requestedAppearance
+            ? {
+                ...autoDesigned.spec,
+                ...requestedAppearance,
+                color: requestedAppearance.color ?? autoDesigned.spec.color,
+                material: requestedAppearance.material ?? autoDesigned.spec.material,
+                ...(requestedAppearance.accessories !== undefined ? { accessories: requestedAppearance.accessories } : {}),
+              }
+            : autoDesigned.spec;
+          const nextMofli = compilePartnerAppearance(mergedSpec, autoDesigned.mofli);
+          nextAvatar = {
+            icon: "sparkles",
+            color: nextMofli.skin.colors.body,
+            mofli: nextMofli,
+          };
+        } else if (requestedAppearance) {
+          const baseMofli = existing.avatar?.mofli ?? designDistinctPartnerAppearance({
+            id: existing.id,
+            name: existing.name,
+            roleTitle: existing.roleTitle,
+            description: existing.description,
+            isSecretary: existing.isSecretary,
+            existingPalette,
+          }).mofli;
+          const nextMofli = compilePartnerAppearance(requestedAppearance, baseMofli);
+          nextAvatar = {
+            icon: existing.avatar?.icon || "sparkles",
+            color: nextMofli.skin.colors.body,
+            mofli: nextMofli,
+          };
+        }
+
         const upsertInput: AgentProfileInput = {
-          ...(existing ? { id: existing.id, slug: existing.slug, avatar: existing.avatar } : {}),
+          ...(existing ? { id: existing.id, slug: existing.slug } : {}),
+          ...(nextAvatar ? { avatar: nextAvatar } : {}),
           ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
           name,
-          ...(typeof args.roleTitle === "string" && args.roleTitle.trim() ? { roleTitle: args.roleTitle.trim() } : {}),
+          ...(roleTitle ? { roleTitle } : {}),
           description,
           systemPrompt,
           runtimeProviderId,
@@ -4218,6 +4341,7 @@ export class LocalMcpBridge {
         ].join("\n");
         return {
           agent: saved,
+          appearance: describePartnerAppearance(saved.avatar?.mofli),
           workspaceDir: targetDir,
           syncedSkills: syncedSkills.map((s) => ({ id: s.id, name: s.name, path: s.path })),
           boundMcpServerIds: saved.mcpPolicy.serverIds ?? [],

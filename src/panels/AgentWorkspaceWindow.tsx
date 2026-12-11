@@ -65,7 +65,7 @@ import {
 } from "./PaperclipViews";
 import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
 import { MatterXrayView } from "./MatterXrayView";
-import { derivePartnerCompanionScene } from "./mofli-partner";
+import { compilePartnerAppearance, derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { UserMessageText } from "./UserMessageText";
 import { applyAgentOrder } from "./partner-reorder";
@@ -1197,6 +1197,14 @@ export function AgentWorkspaceWindow({
     setOnboardingBusy(true);
     setOnboardingError("");
     try {
+      const firstMofli = compilePartnerAppearance({
+        preset: "gentleman",
+        skin: "mofli-dough",
+        color: payload.color || "violet",
+        material: "velvet",
+        eyes: "solid",
+        temperament: "mellow",
+      });
       const created = await workspaceRpc<AgentProfile>("agent_upsert", {
         orgId: activeOrg.id,
         name: payload.name,
@@ -1205,7 +1213,11 @@ export function AgentWorkspaceWindow({
         systemPrompt: payload.systemPrompt,
         runtimeProviderId: payload.runtimeProviderId,
         ...(payload.model?.trim() ? { runtimeOverride: { model: payload.model.trim() } } : {}),
-        avatar: { icon: "sparkles", color: payload.color },
+        avatar: {
+          icon: "sparkles",
+          color: firstMofli.skin.colors.body || payload.color,
+          mofli: firstMofli,
+        },
         workspacePolicy: "isolated_dir",
         memoryMode: "read_global_write_private",
         isSecretary: true,
@@ -2591,7 +2603,11 @@ export function AgentWorkspaceWindow({
         },
         avatar: {
           icon: existing?.avatar?.icon ?? "sparkles",
-          ...(existing?.avatar?.color ? { color: existing.avatar.color } : {}),
+          ...(draft.avatarMofli?.skin?.colors?.body
+            ? { color: draft.avatarMofli.skin.colors.body }
+            : existing?.avatar?.color
+              ? { color: existing.avatar.color }
+              : {}),
           ...(draft.avatarMofli !== undefined ? { mofli: draft.avatarMofli } : {}),
         },
         ...(existing ? {

@@ -1,4 +1,12 @@
-import type { AgentContextResource, WorkspacePolicy } from "./protocol.ts";
+import type { AgentContextResource, AgentMofliConfig, WorkspacePolicy } from "./protocol.ts";
+import {
+  compilePartnerAppearance,
+  designDistinctPartnerAppearance,
+  formatMofliAppearanceGuidance,
+  normalizePartnerAppearanceSpec,
+  type PartnerAppearanceSpec,
+  type PartnerPaletteUsage,
+} from "./mofli-appearance.ts";
 
 export interface ArchitectSkillCandidate {
   id: string;
@@ -11,6 +19,8 @@ export interface PartnerArchitectDraft {
   roleTitle: string;
   description: string;
   systemPrompt: string;
+  appearance: PartnerAppearanceSpec;
+  avatarMofli: AgentMofliConfig;
   skillIds: string[];
   matchedSkillNames: string[];
   defaultCwd: string;
@@ -208,6 +218,7 @@ function inferCustomName(brief: string, fallback: string): string {
 export function draftPartnerLocally(
   rawBrief: string,
   installedSkills: readonly ArchitectSkillCandidate[] = [],
+  existingPalette: readonly PartnerPaletteUsage[] = [],
 ): PartnerArchitectDraft {
   const brief = rawBrief.trim();
   const defaultCwd = extractLocalPathFromBrief(brief);
@@ -219,6 +230,13 @@ export function draftPartnerLocally(
     const name = repoBase && /审查|review|开发|研发|测试/i.test(brief)
       ? `${repoBase} ${archetype.name}`.slice(0, 24)
       : archetype.name;
+    const description = brief.length <= 72 ? brief : archetype.description;
+    const designed = designDistinctPartnerAppearance({
+      name,
+      roleTitle: archetype.roleTitle,
+      description,
+      existingPalette,
+    });
     const cwdClause = defaultCwd
       ? `\n\n默认工作目录为 \`${defaultCwd}\`，优先在该目录内核对上下文与产物。`
       : "";
@@ -228,8 +246,10 @@ export function draftPartnerLocally(
     return {
       name,
       roleTitle: archetype.roleTitle,
-      description: brief.length <= 72 ? brief : archetype.description,
+      description,
       systemPrompt: `${archetype.systemPrompt}${cwdClause}${userGoalClause}`,
+      appearance: designed.spec,
+      avatarMofli: designed.mofli,
       skillIds: matched.map((s) => s.id),
       matchedSkillNames: matched.map((s) => s.name),
       defaultCwd,
@@ -238,20 +258,29 @@ export function draftPartnerLocally(
       ruleKeywords: [...archetype.keywords],
       ruleActionLabel: archetype.actionLabel,
       summaryNote: matched.length > 0
-        ? `已根据描述生成「${name}」全套设定，并自动匹配 ${matched.length} 项本地技能。`
-        : `已根据描述生成「${name}」全套设定，可直接创建或微调细节。`,
+        ? `已根据描述生成「${name}」全套设定与专属形象，并自动匹配 ${matched.length} 项本地技能。`
+        : `已根据描述生成「${name}」全套设定与专属形象，可直接创建或微调细节。`,
       usedAi: false,
     };
   }
 
   const matched = matchSkillsForBrief(brief, installedSkills);
   const name = inferCustomName(brief, "专属伙伴");
+  const description = brief.slice(0, 88) || "处理指定领域的专项任务与日常协作。";
+  const designed = designDistinctPartnerAppearance({
+    name,
+    roleTitle: "Specialist Partner",
+    description,
+    existingPalette,
+  });
   const cwdClause = defaultCwd ? `\n\n默认工作目录为 \`${defaultCwd}\`。` : "";
   return {
     name,
     roleTitle: "Specialist Partner",
-    description: brief.slice(0, 88) || "处理指定领域的专项任务与日常协作。",
+    description,
     systemPrompt: `你是用户的专属伙伴「${name}」。核心职责：${brief || "高效协作并交付清晰结果"}。沟通克制凝练、结论先行，先确认事实与依据再给出可执行方案，复杂任务主动拆解推进。${cwdClause}`,
+    appearance: designed.spec,
+    avatarMofli: designed.mofli,
     skillIds: matched.map((s) => s.id),
     matchedSkillNames: matched.map((s) => s.name),
     defaultCwd,
@@ -260,8 +289,8 @@ export function draftPartnerLocally(
     ruleKeywords: [],
     ruleActionLabel: `交给${name}`,
     summaryNote: matched.length > 0
-      ? `已生成「${name}」设定，并自动匹配 ${matched.length} 项本地技能。`
-      : `已生成「${name}」设定，可直接创建或微调细节。`,
+      ? `已生成「${name}」设定与专属形象，并自动匹配 ${matched.length} 项本地技能。`
+      : `已生成「${name}」设定与专属形象，可直接创建或微调细节。`,
     usedAi: false,
   };
 }
@@ -269,24 +298,35 @@ export function draftPartnerLocally(
 export function buildPartnerArchitectPrompt(
   brief: string,
   installedSkills: readonly ArchitectSkillCandidate[],
+  existingPalette: readonly PartnerPaletteUsage[] = [],
 ): string {
   const skillLines = installedSkills.slice(0, 40).map((s) =>
     `- id: "${s.id}" | name: "${s.name}" | desc: ${s.description.slice(0, 120)}`,
   ).join("\n");
   return [
-    "你是 Keyline 伙伴配置架构师。请根据用户的一句话需求，返回严格的 JSON 对象（不要输出任何 Markdown 代码围栏或额外说明）。",
+    "你是 Keyline 伙伴配置与形象设计师。请根据用户的一句话需求，完整设计新伙伴的职责设定与 Mofli 视觉形象，返回严格的 JSON 对象（不要输出任何 Markdown 代码围栏或额外说明）。",
     "JSON 字段如下：",
     '{',
     '  "name": "简洁中文伙伴名称（2-12字）",',
     '  "roleTitle": "简短专业头衔（中或英，2-24字）",',
     '  "description": "一句话职责简介（12-56字）",',
     '  "systemPrompt": "高质量、克制具体、可执行的中文系统提示词（100-360字）；切勿硬编码当前组织名，如需指代组织请使用动态变量 {{org_name}} 或「本组织」",',
+    '  "appearance": {',
+    '    "color": "根据角色个性设计的主色 ID（优先选彩色：bleu/turquoise/vert/violet/orange/ambre/rouge/rose/brun，尽量避免与已有伙伴撞色）",',
+    '    "material": "贴合角色质感的表面材质（ceramic/clay/vinyl/fluffy/felt/velvet/paper/matte，勿全部留作默认 matte）",',
+    '    "skin": "角色基底（mofli-dough/mofli-bean/mofli-stone/bloub-reference）",',
+    '    "eyes": "solid 或 socket",',
+    '    "temperament": "mellow | spry | steady | classic",',
+    '    "accessories": ["1-3件贴合该角色职业的饰品 ID"]',
+    '  },',
     '  "skillIds": ["仅从下方已安装技能列表中选择最相关的 0-4 个 id"],',
     '  "defaultCwd": "若用户提到本地目录路径则填写原路径，否则为空字符串",',
     '  "ruleResources": ["从 code, text, image, file, url 中选 1-3 个最适合右键呼出的类型"],',
     '  "ruleKeywords": ["2-5个简短关键词"],',
     '  "ruleActionLabel": "右键菜单动作短标签（4-8字，如 交给代码审查）"',
     '}',
+    "",
+    formatMofliAppearanceGuidance(existingPalette),
     "",
     "当前本机已启用技能列表：",
     skillLines || "（无已安装技能，skillIds 请返回空数组）",
@@ -301,6 +341,7 @@ export function mergeArchitectAiOutput(
   rawText: string,
   fallback: PartnerArchitectDraft,
   installedSkills: readonly ArchitectSkillCandidate[],
+  existingPalette: readonly PartnerPaletteUsage[] = [],
 ): PartnerArchitectDraft {
   const trimmed = rawText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
   const start = trimmed.indexOf("{");
@@ -328,6 +369,25 @@ export function mergeArchitectAiOutput(
   const systemPrompt = typeof parsed.systemPrompt === "string" && parsed.systemPrompt.trim()
     ? parsed.systemPrompt.trim().slice(0, 2000)
     : fallback.systemPrompt;
+
+  const baseDesigned = designDistinctPartnerAppearance({
+    name,
+    roleTitle,
+    description,
+    existingPalette,
+  });
+  const parsedAppearance = normalizePartnerAppearanceSpec(parsed.appearance);
+  const appearance: PartnerAppearanceSpec = parsedAppearance
+    ? {
+        ...baseDesigned.spec,
+        ...parsedAppearance,
+        color: parsedAppearance.color ?? baseDesigned.spec.color,
+        material: parsedAppearance.material ?? baseDesigned.spec.material,
+        ...(parsedAppearance.accessories !== undefined ? { accessories: parsedAppearance.accessories } : {}),
+      }
+    : baseDesigned.spec;
+  const avatarMofli = compilePartnerAppearance(appearance, baseDesigned.mofli);
+
   const rawSkills = Array.isArray(parsed.skillIds)
     ? parsed.skillIds.filter((id): id is string => typeof id === "string" && skillById.has(id))
     : [];
@@ -360,6 +420,8 @@ export function mergeArchitectAiOutput(
     roleTitle,
     description,
     systemPrompt,
+    appearance,
+    avatarMofli,
     skillIds: finalSkillIds,
     matchedSkillNames,
     defaultCwd,
@@ -367,8 +429,8 @@ export function mergeArchitectAiOutput(
     ruleKeywords,
     ruleActionLabel,
     summaryNote: matchedSkillNames.length > 0
-      ? `AI 已生成「${name}」全套设定，并匹配了 ${matchedSkillNames.length} 项本地技能。`
-      : `AI 已生成「${name}」全套设定，可直接确认创建或按需微调。`,
+      ? `AI 已为「${name}」设计专属形象与全套设定，并匹配了 ${matchedSkillNames.length} 项本地技能。`
+      : `AI 已为「${name}」设计专属形象与全套设定，可直接确认创建或按需微调。`,
     usedAi: true,
   };
 }
