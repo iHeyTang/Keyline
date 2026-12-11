@@ -134,3 +134,31 @@ export function isExpertDirectSelected(
     && currentChannel.primaryAgentId === agentId,
   );
 }
+
+export interface PartnerExternalListExpansionInput {
+  extCount: number;
+  hasSelectedExt: boolean;
+  hasSearchQuery: boolean;
+  userExpanded?: boolean;
+}
+
+/**
+ * Determines whether a partner's nested external platform conversations
+ * (e.g. Feishu group chats / DMs) should be expanded in the sidebar.
+ *
+ * Collapsed by default so the partner list stays compact; expands when
+ * explicitly toggled open by the user, when a search query matches, or
+ * (unless the user explicitly collapsed it) when one of its external
+ * conversations is currently active.
+ */
+export function isPartnerExternalListExpanded({
+  extCount,
+  hasSelectedExt,
+  hasSearchQuery,
+  userExpanded,
+}: PartnerExternalListExpansionInput): boolean {
+  if (extCount <= 0) return false;
+  if (hasSearchQuery) return true;
+  if (userExpanded !== undefined) return userExpanded;
+  return hasSelectedExt;
+}

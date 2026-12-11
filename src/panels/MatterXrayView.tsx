@@ -35,6 +35,7 @@ import { WorkspaceSidebar, type SharedArtifactItem } from "./WorkspaceSidebar";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { DeskHeader } from "./DeskHeader";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
+import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
@@ -1910,24 +1911,7 @@ export function MatterXrayView({
           </div>
         </div>
         {threadScroll.showLatest && (
-          <Tooltip
-            className="agent-latest-anchor"
-            content="回到底部"
-            placement="up"
-            renderAnchor={(props) => (
-              <Button
-                {...props}
-                variant="glass"
-                size="large"
-                iconOnly
-                className="agent-latest"
-                aria-label="回到底部"
-                onClick={() => threadScroll.scrollToBottom("smooth")}
-              >
-                ↓
-              </Button>
-            )}
-          />
+          <ScrollToBottomButton onClick={() => threadScroll.scrollToBottom("smooth")} />
         )}
       </div>
 

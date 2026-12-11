@@ -5,6 +5,7 @@ import {
   isExpertDirectSelected,
   isExternalChannel,
   isExternalChannelSelected,
+  isPartnerExternalListExpanded,
   isPrimaryDirectChannel,
   isTopicChannel,
   isTopicSelected,
@@ -157,4 +158,72 @@ test("external Feishu DM and group channels appear in selectExternalChannels and
   // Selecting an external group does not highlight the local partner row as active.
   assert.equal(isExternalChannelSelected(feishuGroup, feishuGroup.id), true);
   assert.equal(isExpertDirectSelected(feishuGroup, "agent:coder"), false);
+});
+
+test("partner external group/DM lists default to collapsed and respond cleanly to toggle, selection, and search", () => {
+  // Collapsed by default regardless of small count (1, 3, 5)
+  for (const extCount of [1, 3, 5, 8]) {
+    assert.equal(
+      isPartnerExternalListExpanded({
+        extCount,
+        hasSelectedExt: false,
+        hasSearchQuery: false,
+        userExpanded: undefined,
+      }),
+      false,
+    );
+  }
+
+  // Never expands when there are zero external chats
+  assert.equal(
+    isPartnerExternalListExpanded({
+      extCount: 0,
+      hasSelectedExt: true,
+      hasSearchQuery: true,
+      userExpanded: true,
+    }),
+    false,
+  );
+
+  // Explicit user toggle opens and closes
+  assert.equal(
+    isPartnerExternalListExpanded({
+      extCount: 3,
+      hasSelectedExt: false,
+      hasSearchQuery: false,
+      userExpanded: true,
+    }),
+    true,
+  );
+  assert.equal(
+    isPartnerExternalListExpanded({
+      extCount: 3,
+      hasSelectedExt: true,
+      hasSearchQuery: false,
+      userExpanded: false,
+    }),
+    false,
+  );
+
+  // Active external chat expands unless user explicitly collapsed it
+  assert.equal(
+    isPartnerExternalListExpanded({
+      extCount: 3,
+      hasSelectedExt: true,
+      hasSearchQuery: false,
+      userExpanded: undefined,
+    }),
+    true,
+  );
+
+  // Active search query expands matching external chats
+  assert.equal(
+    isPartnerExternalListExpanded({
+      extCount: 2,
+      hasSelectedExt: false,
+      hasSearchQuery: true,
+      userExpanded: false,
+    }),
+    true,
+  );
 });

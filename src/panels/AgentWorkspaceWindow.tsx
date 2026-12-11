@@ -102,6 +102,7 @@ import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWor
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
+import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import {
   FirstAgentOnboardingStage,
@@ -117,6 +118,7 @@ import {
   isExpertDirectSelected,
   isExternalChannel,
   isExternalChannelSelected,
+  isPartnerExternalListExpanded,
   isTopicChannel,
   isTopicSelected,
   resolveActiveDirectChannel,
@@ -614,7 +616,7 @@ export function AgentWorkspaceWindow({
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(false);
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
-  const [collapsedExtPartners, setCollapsedExtPartners] = useState<Record<string, boolean>>({});
+  const [expandedExtPartners, setExpandedExtPartners] = useState<Record<string, boolean>>({});
   const [extSwitcherOpen, setExtSwitcherOpen] = useState(false);
   const extSwitcherRef = useRef<HTMLDivElement>(null);
   const [chatLayoutRef, chatLayoutWidth] = useContainerWidth<HTMLDivElement>();
@@ -1811,7 +1813,7 @@ export function AgentWorkspaceWindow({
       setChannelId(target.channelId);
       const ch = (bundle?.channels ?? []).find((c) => c.id === target.channelId);
       if (ch && isExternalChannel(ch) && ch.primaryAgentId) {
-        setCollapsedExtPartners((prev) => (prev[ch.primaryAgentId!] ? { ...prev, [ch.primaryAgentId!]: false } : prev));
+        setExpandedExtPartners((prev) => (prev[ch.primaryAgentId!] ? prev : { ...prev, [ch.primaryAgentId!]: true }));
       }
       openDocIfNeeded();
       return;
@@ -4117,12 +4119,12 @@ export function AgentWorkspaceWindow({
                           const dotState: "busy" | "ready" | "offline" = busyCount > 0 ? "busy" : p?.available ? "ready" : "offline";
                           const agentExts = externalChannelsByAgentId.get(ag.id) ?? [];
                           const hasSelectedExt = agentExts.some((ch) => !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id));
-                          const userCollapsePref = collapsedExtPartners[ag.id];
-                          const isExtExpanded = agentExts.length > 0 && (
-                            hasSelectedExt
-                            || Boolean(normalizedQuery)
-                            || (userCollapsePref === undefined ? agentExts.length <= 5 : !userCollapsePref)
-                          );
+                          const isExtExpanded = isPartnerExternalListExpanded({
+                            extCount: agentExts.length,
+                            hasSelectedExt,
+                            hasSearchQuery: Boolean(normalizedQuery),
+                            userExpanded: expandedExtPartners[ag.id],
+                          });
                           const extPlatSummary = agentExts.length > 0
                             ? [...new Set(agentExts.map((ch) =>
                                 formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id)).platformLabel,
@@ -4200,9 +4202,9 @@ export function AgentWorkspaceWindow({
                                         aria-expanded={isExtExpanded}
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          setCollapsedExtPartners((prev) => ({
+                                          setExpandedExtPartners((prev) => ({
                                             ...prev,
-                                            [ag.id]: isExtExpanded,
+                                            [ag.id]: !isExtExpanded,
                                           }));
                                         }}
                                       >
@@ -4891,17 +4893,7 @@ export function AgentWorkspaceWindow({
                 </div>
 
                     {chatScroll.showLatest && hasRuns && (
-                      <Tooltip
-                        className="agent-latest-anchor"
-                        content="回到底部"
-                        placement="up"
-                        renderAnchor={(props) => (
-                          <Button {...props} variant="glass" size="large" iconOnly className="agent-latest"
-                            aria-label="回到底部" onClick={() => chatScroll.scrollToBottom("smooth")}>
-                            ↓
-                          </Button>
-                        )}
-                      />
+                      <ScrollToBottomButton onClick={() => chatScroll.scrollToBottom("smooth")} />
                     )}
                   </>
                 )}

@@ -37,6 +37,15 @@
   bottom: 10px;
   left: 50%;
   translate: -50% 0;
+  z-index: 4;
+}
+
+.keyline-button.agent-latest {
+  inline-size: 34px;
+  block-size: 34px;
+  min-height: 0;
+  padding: 0;
+  border-radius: var(--keyline-radius-pill);
 }
 
 .agent-empty {
