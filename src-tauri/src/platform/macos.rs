@@ -875,6 +875,187 @@ pub fn open_app(path: &Path) -> Result<(), String> {
     }
 }
 
+fn escape_mdfind_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '"' | '\'' | '*' | '?' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '\n' | '\r' | '\0' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn mdfind_home_files(
+    home: &Path,
+    query: &str,
+    max_raw: usize,
+    max_kept: usize,
+    timeout: Duration,
+) -> Vec<PathBuf> {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+        sync::mpsc,
+        time::Instant,
+    };
+
+    let escaped = escape_mdfind_query(query);
+    if escaped.is_empty() {
+        return Vec::new();
+    }
+    let predicate = format!("kMDItemFSName == \"*{escaped}*\"cdw");
+    let Ok(mut child) = Command::new("/usr/bin/mdfind")
+        .arg("-onlyin")
+        .arg(home)
+        .arg(predicate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Vec::new();
+    };
+
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut kept = Vec::new();
+    let mut raw_count = 0usize;
+    loop {
+        if raw_count >= max_raw || kept.len() >= max_kept {
+            break;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        match rx.recv_timeout(remaining) {
+            Ok(line) => {
+                raw_count += 1;
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let candidate = PathBuf::from(trimmed);
+                if !super::is_noisy_local_path(&candidate, Some(home)) {
+                    kept.push(candidate);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    drop(rx);
+    let _ = child.kill();
+    let _ = child.wait();
+    kept
+}
+
+pub fn search_local_files(query: &str, limit: usize) -> Vec<super::LocalFileHit> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let mut candidates = mdfind_home_files(&home, trimmed, 180, 48, Duration::from_millis(500));
+    let shallow_roots = [
+        home.join("Desktop"),
+        home.join("Documents"),
+        home.join("Downloads"),
+    ];
+    let query_lower = trimmed.to_lowercase();
+    super::scan_shallow_dirs(&shallow_roots, &query_lower, 2, 2500, &mut candidates);
+    super::rank_and_dedupe_file_hits(candidates, Some(&home), trimmed, limit)
+}
+
+pub fn reveal_path(target: &Path) -> Result<(), String> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(target)
+        .status()
+        .map_err(|error| format!("无法在访达中定位路径：{error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("无法在访达中定位该路径。".into())
+    }
+}
+
+pub fn run_system_action(action_id: &str) -> Result<(), String> {
+    match action_id {
+        "toggle_appearance" => {
+            let output = std::process::Command::new("/usr/bin/osascript")
+                .args([
+                    "-e",
+                    "tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode",
+                ])
+                .output()
+                .map_err(|error| format!("无法执行外观切换：{error}"))?;
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err("无法切换深浅色模式，请在「系统设置 → 隐私与安全性 → 自动化」中允许 Keyline 控制「系统事件」。".into())
+            }
+        }
+        "lock_screen" => {
+            let status = std::process::Command::new("/usr/bin/pmset")
+                .arg("displaysleepnow")
+                .status()
+                .map_err(|error| format!("无法锁定屏幕：{error}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err("无法锁定屏幕。".into())
+            }
+        }
+        "open_system_settings" => {
+            let status = std::process::Command::new("/usr/bin/open")
+                .arg("x-apple.systempreferences:")
+                .status()
+                .map_err(|error| format!("无法打开系统设置：{error}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                open_app(Path::new("/System/Applications/System Settings.app"))
+            }
+        }
+        "open_trash" => {
+            let home = std::env::var_os("HOME").ok_or("无法定位用户目录。")?;
+            let trash = PathBuf::from(home).join(".Trash");
+            let status = std::process::Command::new("/usr/bin/open")
+                .arg(&trash)
+                .status()
+                .map_err(|error| format!("无法打开废纸篓：{error}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err("无法打开废纸篓。".into())
+            }
+        }
+        _ => Err(format!("不支持的系统动作：{action_id}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
