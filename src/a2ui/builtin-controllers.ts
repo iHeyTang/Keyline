@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
   A2UIComponent,
   A2UIEffect,
@@ -63,11 +63,13 @@ function looksLikeUrl(text: string): boolean {
 }
 
 async function readHostClipboardText(): Promise<string> {
-  try {
-    const preview = await invoke<{ kind: string; text?: string } | null>("launcher_clipboard_preview");
-    if (preview?.kind === "text" && preview.text) return preview.text;
-  } catch {
-    // ignore
+  if (isTauri()) {
+    try {
+      const text = await invoke<string | null>("read_clipboard_text");
+      return typeof text === "string" ? text : "";
+    } catch {
+      return "";
+    }
   }
   try {
     return await navigator.clipboard.readText();

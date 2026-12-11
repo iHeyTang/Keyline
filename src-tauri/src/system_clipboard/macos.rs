@@ -102,3 +102,30 @@ pub(super) fn read(expected: u64) -> ClipboardRead {
         text.map_or(ClipboardRead::Skip, ClipboardRead::Text)
     })
 }
+
+pub(super) fn read_plain_text(max_bytes: usize) -> Option<String> {
+    autoreleasepool(|_| {
+        let clipboard = NSPasteboard::generalPasteboard();
+        let types = clipboard.types()?;
+        if types
+            .iter()
+            .any(|kind| EXCLUDED_TYPES.contains(&kind.to_string().as_str()))
+        {
+            return None;
+        }
+        // Skip image-bearing pasteboards in O(1) without decoding pixel buffers.
+        let image_types = unsafe { [NSPasteboardTypePNG, NSPasteboardTypeTIFF] };
+        if image_types.iter().any(|kind| types.containsObject(kind)) {
+            return None;
+        }
+        let string_type = unsafe { NSPasteboardTypeString };
+        if !types.containsObject(string_type) {
+            return None;
+        }
+        let text = clipboard.stringForType(string_type)?.to_string();
+        if text.is_empty() || text.len() > max_bytes || text.contains('\0') {
+            return None;
+        }
+        Some(text)
+    })
+}
