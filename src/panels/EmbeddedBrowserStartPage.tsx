@@ -266,7 +266,6 @@ export function EmbeddedBrowserStartPage({
 
   const handleSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (ime.shouldIgnoreKeyDown(e)) {
-      if (e.key === "Enter") e.preventDefault();
       return;
     }
     if (suggestions.length > 0) {
@@ -581,9 +580,8 @@ export function EmbeddedBrowserStartPage({
                   onCompositionEnd={ime.onCompositionEnd}
                   onBlur={ime.onBlur}
                   onKeyDown={(e) => {
-                    if ((e.key === "Enter" || e.key === "Escape") && ime.shouldIgnoreKeyDown(e)) {
-                      e.preventDefault();
-                      e.stopPropagation();
+                    if (ime.shouldIgnoreKeyDown(e, { stopPropagationOnGhost: true })) {
+                      if (e.key === "Escape") e.stopPropagation();
                     }
                   }}
                   onChange={(e) => {
@@ -600,9 +598,8 @@ export function EmbeddedBrowserStartPage({
                   onCompositionEnd={ime.onCompositionEnd}
                   onBlur={ime.onBlur}
                   onKeyDown={(e) => {
-                    if ((e.key === "Enter" || e.key === "Escape") && ime.shouldIgnoreKeyDown(e)) {
-                      e.preventDefault();
-                      e.stopPropagation();
+                    if (ime.shouldIgnoreKeyDown(e, { stopPropagationOnGhost: true })) {
+                      if (e.key === "Escape") e.stopPropagation();
                     }
                   }}
                   onChange={(e) => setAddLabel(e.target.value)}

@@ -566,7 +566,6 @@ export function EmbeddedBrowserView({
 
   const handleAddressKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (omniboxIme.shouldIgnoreKeyDown(e)) {
-      if (e.key === "Enter") e.preventDefault();
       return;
     }
     if (e.key === "ArrowDown") {
