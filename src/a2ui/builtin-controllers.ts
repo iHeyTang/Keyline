@@ -837,7 +837,7 @@ function buildQrSurface(state: {
       id: "gen_split",
       type: "SplitPane",
       direction: "horizontal",
-      ratio: 0.48,
+      ratio: 0.5,
       leftId: "qr_text_input",
       rightId: "gen_right",
       visible: { path: "/isGenerate" },
@@ -856,7 +856,7 @@ function buildQrSurface(state: {
       type: "Column",
       gap: "sm",
       grow: true,
-      children: ["qr_error", "qr_image", "qr_actions"],
+      children: ["qr_error", "qr_image"],
     },
     {
       id: "qr_error",
@@ -872,14 +872,7 @@ function buildQrSurface(state: {
       frame: "qr",
       alt: "二维码预览",
       emptyText: "在左侧输入内容即可生成",
-    },
-    {
-      id: "qr_actions",
-      type: "Row",
-      gap: "sm",
-      justify: "center",
-      children: ["btn_copy_png", "btn_save_png"],
-      visible: { path: "/hasQr" },
+      footerIds: ["btn_copy_png", "btn_save_png"],
     },
     {
       id: "btn_copy_png",
@@ -888,6 +881,7 @@ function buildQrSurface(state: {
       variant: "filled",
       size: "small",
       action: { name: "copy_png" },
+      visible: { path: "/hasQr" },
     },
     {
       id: "btn_save_png",
@@ -896,6 +890,7 @@ function buildQrSurface(state: {
       variant: "glass",
       size: "small",
       action: { name: "save_png" },
+      visible: { path: "/hasQr" },
     },
 
     /* Decode Tab */
@@ -903,17 +898,10 @@ function buildQrSurface(state: {
       id: "dec_split",
       type: "SplitPane",
       direction: "horizontal",
-      ratio: 0.48,
-      leftId: "dec_left",
+      ratio: 0.5,
+      leftId: "dec_drop",
       rightId: "dec_right",
       visible: { path: "/isDecode" },
-    },
-    {
-      id: "dec_left",
-      type: "Column",
-      gap: "sm",
-      grow: true,
-      children: ["dec_drop", "dec_left_actions"],
     },
     {
       id: "dec_drop",
@@ -922,13 +910,8 @@ function buildQrSurface(state: {
       accept: "image",
       pickNativeImage: true,
       previewSrc: { path: "/decodeImgSrc" },
+      footerIds: ["dec_clip_btn"],
       action: { name: "decode_image" },
-    },
-    {
-      id: "dec_left_actions",
-      type: "Row",
-      justify: "center",
-      children: ["dec_clip_btn"],
     },
     {
       id: "dec_clip_btn",

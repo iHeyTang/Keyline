@@ -418,6 +418,7 @@ function A2UIFileDropView({
   hint,
   previewSrc,
   pickNativeImage,
+  footer,
   onFileData,
 }: {
   accept?: "image" | "text" | "any";
@@ -425,6 +426,7 @@ function A2UIFileDropView({
   hint?: string;
   previewSrc?: string;
   pickNativeImage?: boolean;
+  footer?: ReactNode;
   onFileData: (payload: { name: string; mime: string; base64?: string; text?: string }) => void;
 }) {
   const [dragging, setDragging] = useState(false);
@@ -497,8 +499,10 @@ function A2UIFileDropView({
       tabIndex={0}
       className="a2ui-filedrop"
       data-dragging={dragging ? "true" : undefined}
+      data-has-footer={footer ? "true" : undefined}
       onClick={() => { void handleClick(); }}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           void handleClick();
@@ -526,6 +530,15 @@ function A2UIFileDropView({
       )}
       <div className="a2ui-empty-title">{label || "拖入或点击选择文件"}</div>
       {hint && <div className="a2ui-empty-desc">{hint}</div>}
+      {footer && (
+        <div
+          className="a2ui-stage-footer"
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          {footer}
+        </div>
+      )}
     </div>
   );
 }
@@ -856,8 +869,16 @@ export function KeylineA2UIRenderer({
         const src = String(resolveA2UIValue<string>(comp.src, dm) ?? "");
         const caption = resolveA2UIValue<string>(comp.caption, dm);
         const frame = comp.frame ?? "default";
+        const footerNodes = (comp.footerIds ?? [])
+          .map((cid) => renderNode(cid, nextVisited))
+          .filter((node): node is Exclude<ReactNode, null | undefined | boolean> => Boolean(node));
         return (
-          <div key={comp.id} className="a2ui-image-stage" data-frame={frame}>
+          <div
+            key={comp.id}
+            className="a2ui-image-stage"
+            data-frame={frame}
+            data-has-footer={footerNodes.length > 0 ? "true" : undefined}
+          >
             {src ? (
               frame === "qr" ? (
                 <div className="a2ui-image-qr-card">
@@ -883,6 +904,9 @@ export function KeylineA2UIRenderer({
               </div>
             )}
             {caption && <div className="a2ui-image-caption">{caption}</div>}
+            {footerNodes.length > 0 && (
+              <div className="a2ui-stage-footer">{footerNodes}</div>
+            )}
           </div>
         );
       }
@@ -1204,6 +1228,9 @@ export function KeylineA2UIRenderer({
         const label = resolveA2UIValue<string>(comp.label, dm);
         const hint = resolveA2UIValue<string>(comp.hint, dm);
         const previewSrc = resolveA2UIValue<string>(comp.previewSrc, dm);
+        const footerNodes = (comp.footerIds ?? [])
+          .map((cid) => renderNode(cid, nextVisited))
+          .filter((node): node is Exclude<ReactNode, null | undefined | boolean> => Boolean(node));
         return (
           <A2UIFileDropView
             key={comp.id}
@@ -1212,6 +1239,7 @@ export function KeylineA2UIRenderer({
             hint={hint}
             previewSrc={previewSrc}
             pickNativeImage={comp.pickNativeImage}
+            footer={footerNodes.length > 0 ? footerNodes : undefined}
             onFileData={(payload) => triggerAction(comp.id, comp.action, dm, payload)}
           />
         );
